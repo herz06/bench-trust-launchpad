@@ -66,7 +66,7 @@ Holders want to see a pull coming: anyone who knew in advance could sell first a
         - anything else: the bytes after the challenge, which must still name Bench's origin. If such a format makes the pull too large, the browser asks for the approval again.
 
       This keeps the pull's size independent of the browser and proves the approval was made on Bench's site.
-    - reject an `expires_at` in the past or more than 300 s ahead (the browser sets it about 2 minutes ahead), then increase the token's pull counter, so an approval works only once
+    - reject an `expires_at` in the past or more than 300 s ahead (the browser sets it about 2 minutes ahead), then increase the counter in the owner's `pull_keys` (the pull counter above, which key changes increase too; `connections-and-approvals.md`, Wallet authority), so an approval works only once
     - **[VERIFIED on devnet 2026-11-08** (`spike/scripts/13-pull-passkey.ts`, through a test program at the devnet program ID)**]:**
         - A real passkey (Windows Hello, synced) registered, then approved a pull that landed as one instruction: fee claim, removal, drop to `P_min`, restart, unwrap and fee split, at 121k CU.
         - Bad approvals were refused, each for its own reason: wrong challenge, other token, expired or too long, no user verification, unregistered key, client data from another site or not matching its format code, the check not directly before, two signatures, high-S, replay.
