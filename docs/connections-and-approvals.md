@@ -62,15 +62,16 @@ Phase 2 keeps phase 1's Postgres database (`frontend_demo`, live at bench.market
 
 ## 3. Transition from phase 1
 
-1. Deploy phase 2 against the same database and apply its new migrations (the permanence rules above, plus new tables).
+1. Deploy phase 2 against the same database and apply its new migrations (the permanence rules above, plus new tables). That database is live: phase 1 keeps taking new members, invites and connections until phase 2 replaces it, so nothing may rely on a snapshot taken earlier.
 2. Nothing to copy: members, token numbers, wallets, pending invites and connections are already in place. Pending phase-1 invites stay valid.
 3. **Every phase-1 member has a wallet** (phase 1 creates it at sign-up). The go-live job checks this first and stops if any member's `wallet_ciphertext` is empty.
-4. **Go-live job: open every phase-1 trusted sale at once.** Creating a token needs no signature from its owner (`creator-withdrawal-model.md`, Token creation), so one job opens the trusted sale of every phase-1 member with at least one connection:
-    - count them first; at roughly 0.01–0.02 SOL each, that's the cost
+4. **Go-live job: open every phase-1 trusted sale at once.** Creating a token needs no signature from its owner (`creator-withdrawal-model.md`, Token creation), so one job opens the trusted sale of every phase-1 member who has at least one connection when the job runs:
+    - count them when the job starts; at roughly 0.01–0.02 SOL each, that's the cost
     - run every check in **Opening tokens safely**, then create the tokens in token-number order, resending until each exists (a second attempt for the same member fails harmlessly)
-5. From then on, every first connection opens the new member's trusted sale automatically, and section 1 applies: connections can deposit as soon as a trusted sale is open.
-6. **Sign-up is open to any X account; the network is not.** Move phase 1's invite check (a pending invite or a founder handle) from sign-up to network access (section 1): anyone can sign up, but only members with at least one invitation, and founders, can use the Connections page. Every phase-1 member is already in the network, since each signed up with an invitation or as a founder; carry the founders over by X account id. Everyone still gets their wallet and token number at sign-up; the on-chain token only comes with the first connection, so open sign-up costs Bench nothing on-chain.
-7. If a separate database is ever unavoidable: copy it while phase 1 is read-only, keep every id and token number, set the token-number sequence above the highest number, and keep the same `WALLET_ENCRYPTION_KEY` and Turnkey organization.
+5. From then on, every first connection opens the new member's trusted sale automatically, also for anyone who got their first connection while the job ran (a second attempt fails harmlessly), and section 1 applies: connections can deposit as soon as a trusted sale is open.
+6. **Launches open later, with one switch.** Until Bench turns on the launch switch (`creator-withdrawal-model.md`, Closing the trusted sale, rule 6), nobody can close a trusted sale; deposits and withdrawals work as usual. Bench turns it on once, for every token, and can't turn it off again. Closing also needs a registered passkey (Wallet authority), which phase-1 members add at their first phase-2 sign-in.
+7. **Sign-up is open to any X account; the network is not.** Move phase 1's invite check (a pending invite or a founder handle) from sign-up to network access (section 1): anyone can sign up, but only members with at least one invitation, and founders, can use the Connections page. Every phase-1 member is already in the network, since each signed up with an invitation or as a founder; carry the founders over by X account id. Everyone still gets their wallet and token number at sign-up; the on-chain token only comes with the first connection, so open sign-up costs Bench nothing on-chain.
+8. If a separate database is ever unavoidable: copy it while phase 1 is read-only (it keeps changing otherwise), keep every id and token number, set the token-number sequence above the highest number, and keep the same `WALLET_ENCRYPTION_KEY` and Turnkey organization.
 
 ## 4. Opening tokens safely (MUST)
 
@@ -79,7 +80,7 @@ Bench opens tokens without the owner's signature, both at go-live and at every f
 **Right wallet.** A wrong pairing must be caught before anything is sent, and must be impossible to repeat on-chain:
 
 1. **One member row in, one token out.** A single function derives the token's owner wallet and number from the same member row: the wallet by decrypting that row (the ciphertext only opens with that member's X account id, so no other member's wallet can come out), and the number from the same row. No lists or joins that pair wallets and numbers separately.
-2. **Independent check with Turnkey.** Before sending, the backend confirms with Turnkey that the wallet sits in the Turnkey sub-organization belonging to this member's X account. Turnkey's record is independent of Bench's database, so a wrong pairing there is caught. **[VERIFY]** that Bench's Turnkey organization can read this for every member (the X account recorded for each sub-organization, and in which format).
+2. **Independent check with Turnkey.** Before sending, the backend confirms with Turnkey that the wallet sits in the Turnkey sub-organization belonging to this member's X account. Turnkey's record is independent of Bench's database, so a wrong pairing there is caught. Bench's Turnkey organization has read-only access to every member's sub-organization, where an X login is recorded as `x:<numeric X user id>`; the backend compares that with the member's `x_user_id`. Every phase-1 login went through Turnkey, so phase-1 sub-organizations have it too (Turnkey's docs; settled 2026-11-08).
 3. **Unique on-chain.** The program allows one token per wallet (token-state PDA seeded by the wallet) and one token per number (a PDA seeded by the number), and builds the name `TT <n>` itself from that number. No bug can give a wallet or a number a second token, or give a token a name that doesn't match its number.
 4. **Read back.** After the transaction lands, the backend reads the token from the chain and checks the owner wallet and number again. Until that passes, the token isn't shown and no approvals are issued for it.
 5. **Stop on any mismatch.** A failed check stops the go-live job, or that single creation, before anything else is sent.
@@ -134,13 +135,15 @@ On-chain, no: a deposit needs a fresh approval, signed with Bench's key, for exa
 | Reuse a devnet or staging approval on mainnet | No | Each environment has its own approval key |
 | Dev login in a deployment with production data | Must be impossible | Environment rule above |
 | Write to Bench's database, or use the approval key | Yes | The accepted trust in Bench's backend. Limited by a private database, a least-privilege database role, the key in a key-management service, and rotation by the admin multisig |
-| Take over a member's X account | Yes, today | X is the wallet's only credential. See Wallet authority below |
+| Take over a member's X account | Partly | X sign-in signs everything except a pull: moving the wallet's SOL, deposits, closing the sale, claiming fees. See Wallet authority below |
+| Pull liquidity without the owner's passkey | No | `withdraw_all` checks a passkey signature on-chain, whoever sends it. See Wallet authority below |
 | A connection deposits for an outsider, or someone connects their own second X account | Yes | Accepted limit (`creator-withdrawal-model.md`, Known limit) |
 
 ## 7. Wallet authority (MUST)
 
-Phase-1 wallets have one credential: signing in with X. Whoever takes over a member's X account controls their wallet, which for an owner includes pulling all liquidity of their token. The README already plans a passkey at onboarding.
+Phase-1 wallets have one credential: signing in with X, through Turnkey. That stays, with one exception: pulling liquidity also needs the owner's passkey, and the program checks it on-chain.
 
-1. Add a passkey to each member's Turnkey sub-organization: new members during onboarding (as in the README), phase-1 members at their first phase-2 sign-in.
-2. From then on, signing a transaction requires the passkey; X sign-in alone only logs in to Bench. **[VERIFY]** the Turnkey setup on devnet: X sign-in must not be able to sign, while Turnkey still records which X account the wallet belongs to (the Turnkey check in Opening tokens safely relies on it).
-3. Recovery after a lost passkey is part of the wallet setup **[VERIFY]**.
+1. **X sign-in signs everything except the pull:** deposits and taking them back, closing the trusted sale, claiming fees, trading, and sending SOL out of the wallet. Turnkey's setup stays as in phase 1, with no passkey in Turnkey. Accepted: whoever takes over a member's X account can move the wallet's SOL, claim its fees and close its trusted sale, but can't pull.
+2. **The pull needs a passkey.** Each network member creates a passkey on Bench: WebAuthn, with Bench's top-level domain as the relying party. Fix that domain before the first passkey, because passkeys can't move to another domain. The passkey's P-256 public key is stored on-chain as the wallet's **pull key**, in a `pull_keys` PDA seeded by the wallet (up to 4 keys; Bench pays the rent, about 0.0014 SOL). Registering a key needs the wallet's signature and a signature from the new passkey, so a wrong key can't lock the owner out. `withdraw_all` verifies a fresh passkey approval itself (`creator-withdrawal-model.md`, Pull without warning, item 1). `close_sale` requires a registered pull key, so no token goes live without one.
+3. **Register early.** New members register their passkey during onboarding, when they join the network; phase-1 members at their first phase-2 sign-in. Members outside the network don't need one, since they have no token. Accepted: until a member has registered, whoever takes over their X account could register a key of their own.
+4. **Changing keys.** Adding or removing a pull key needs a signature from one of the registered keys. **Every passkey lost:** a replacement signed with the wallet alone takes effect only after 7 days. Any registered key can cancel it during that time, Bench emails the member when one starts, and the old keys keep working until then. Accepted: a member who has lost both their passkeys and their X account can't be protected.

@@ -23,6 +23,7 @@ This makes the model more trustworthy for buyers: the creator can't sell into th
 
 1. **The program owns the liquidity position, not the creator.** The position MUST belong to a PDA of our program. If the creator held it directly, they could remove liquidity partially (every AMM allows that) and receive tokens. The creator can only call our program's instructions.
 2. **`withdraw_all` is the creator's main instruction.** In one atomic transaction, the program MUST:
+    - verify the owner's passkey approval of this pull (see **Pull without warning**, item 1)
     - claim and split the position's fees, exactly like `claim_fees`, so there's never a reason to claim right before a pull
     - remove 100% of the liquidity through a CPI to the AMM
     - unwrap and send only the **SOL** to the creator
@@ -56,12 +57,16 @@ Holders want to see a pull coming: anyone who knew in advance could sell first a
 
 **Who could see it early.** Outsiders can't: Solana has no public mempool, and the pull is never broadcast (item 5). Before it lands, it passes only through the owner's browser, Turnkey (which signs it), Bench's backend (for milliseconds), Jito, and the validator that produces the block. A dishonest validator is the one realistic way to front-run: it sees the pull in its own block and could put its own sell first. Items 5 and 7 make that unlikely; nothing on Solana can rule it out completely.
 
-1. **Confirmation (2FA).** Pull liquidity asks for an email code, then the passkey. The program itself only requires the owner's signature, so Bench can never block a pull; Bench checks the email code before it co-signs.
-2. **A generic email.** The code email is the same one Bench sends for every confirmed action (at least pulls and SOL withdrawals to outside addresses): "Your Bench confirmation code: 123456", with no action, token or amount in it. The code is typed into Bench; no link to click, because mail scanners open links on their own. Reuse phase 1's email-code handling (hashed codes, 10-minute expiry, limited attempts).
+1. **Confirmation: the owner's passkey, checked on-chain.** Pull liquidity is the only action on Bench that needs a second factor. The owner approves it with a passkey registered for their wallet (`connections-and-approvals.md`, Wallet authority), and `withdraw_all` MUST verify that approval itself. So nobody can pull with the X account alone, not even by sending the transaction without Bench. The program needs no signature from Bench, so Bench can never block a pull. `withdraw_all` MUST:
+    - check that the instruction directly before it is a secp256r1 check (Solana's P-256 precompile, which verifies passkey signatures; active on mainnet and devnet) of **exactly one** signature whose signature, public key and message all sit inside that same instruction, as for the approval's Ed25519 check (see **Connections**)
+    - check that the public key is one of the owner's registered pull keys
+    - check that the signed message is WebAuthn's: `authenticatorData` followed by `SHA-256(clientDataJSON)`, with both passed to `withdraw_all`. `clientDataJSON` must have type `webauthn.get` and the challenge `SHA-256("bench-pull-v1" + program id + mint + pull counter + expires_at)`, and the authenticator flags must show user presence and user verification
+    - reject an `expires_at` in the past (the browser sets it about 2 minutes ahead), then increase the token's pull counter, so an approval works only once
+    - **[VERIFY]** on devnet that a real passkey approval passes this check, and that the pull still fits one transaction. Estimate: about 350 bytes more, about 1,140 bytes with the shared lookup table, against the 1,232-byte limit; a v1 transaction allows 4,096.
+2. **No email, no code.** Nothing goes out before the pull: no code request, no email, no message to Bench's backend. The member's email is confirmed once at onboarding, never for a pull.
 3. **Bench learns of the pull only when it submits it.**
-    - The code request doesn't say what it's for.
-    - The browser builds the pull transaction itself, from the pool data the token page already loads, and the owner signs it with the passkey.
-    - The browser then sends the signed transaction and the code together. In one step, the backend checks the code, checks that the transaction contains exactly the owner's pull, a compute budget and a Jito tip, adds `bench_payer`'s signature and submits it.
+    - The browser builds the pull transaction itself, from the pool data the token page already loads. The owner approves it with the passkey and signs it with their wallet.
+    - The browser then sends the signed transaction. In one step, the backend checks that it contains exactly the owner's pull (with its passkey check), a compute budget and a Jito tip, adds `bench_payer`'s signature and submits it.
     - So there is no pending pull on the server. Nothing about it goes into the database, logs, error reports or analytics, and no dashboard, alert or admin tool at Bench, Turnkey's included, shows it.
     - While the owner confirms, nothing anyone else can see changes: no change on token pages, profiles, lists or APIs, no notification, nothing on-chain. Bench pages load no session recording, and analytics never record which button was pressed.
 4. **One transaction, no preparation.** The pull is a single transaction: fees, liquidity, payout, price drop and restart. Nothing is sent on-chain before it: no account creation, no funding of the owner's wallet, no separate fee claim. Everything it needs already exists, or is created and closed inside it. `bench_payer` pays the fee.
@@ -111,7 +116,7 @@ The token number (`TT` + sign-up number) is assigned at sign-up, off-chain. The 
 
 1. **Gate:** the backend creates the token as soon as the owner has at least one connection (every member has a wallet from sign-up), and the program requires the `bench_payer` signature, so a token can't appear any other way. One token per owner.
 2. **No owner signature:** `create_token` is signed only by `bench_payer` and the new mint. The owner's wallet is an argument, not a signer: Bench created that wallet at sign-up and knows its address. When two people connect, the backend opens the token of whichever of them doesn't have one yet, right away, and resends the transaction until it lands (idempotent: the token-state PDA allows one token per owner). Checks before and after creating it, and how the link between member and wallet stays hidden: `connections-and-approvals.md`, Opening tokens safely. Phase-1 members get theirs in one job at go-live (`connections-and-approvals.md`, Transition).
-3. **Consent:** signing up is the consent. Bench's terms MUST say that a member's trusted sale opens at their first connection. Nothing goes live without the owner: closing the trusted sale needs their signature.
+3. **Consent:** signing up is the consent. Bench's terms MUST say that a member's trusted sale opens at their first connection. Nothing goes live without the owner: closing the trusted sale needs their signature, and it's only possible once Bench has opened launches (see **Closing the trusted sale**, rule 6).
 4. **Who pays:** Bench. `bench_payer` pays the rent and the transaction fee, so nobody needs SOL for their trusted sale to open. Measured on devnet 2026-11-08 (`spike/scripts/10-costs-and-pull-tx.ts`; mainnet rent is the same): 0.0163 SOL for the mint, metadata and vault, of which 0.01 SOL is Metaplex's protocol fee for the metadata. About 0.019 SOL per token with Bench's own accounts (estimate).
 5. **What is created** (one transaction, Bench pays):
     - the mint: classic SPL Token, 6 decimals, no freeze authority
@@ -127,7 +132,7 @@ The token number (`TT` + sign-up number) is assigned at sign-up, off-chain. The 
     - image: one shared Bench image for every token, without a number (the name carries it), uploaded once to permanent storage before the first token
     - `uri`: the token's own JSON file (name, symbol, description, link to the shared image). Before creating the token, the backend uploads it to permanent storage (for example Arweave), checks that it matches the token, and passes the link to `create_token`. It MUST NOT point to Bench's own server, where it could still be changed.
 6. **Mint address:** the mint is a fresh keypair generated off-chain until its address sorts before WSOL (`token-order-requirement.md`). The program MUST reject a mint that doesn't. One token per owner is enforced by a token-state PDA seeded by the owner's wallet, and one token per number by a PDA seeded by the token number. The program builds the name `TT <n>` itself from that number.
-7. **Launch gate:** `close_sale` MUST require `presale_total > 0`, so a trusted sale can't be closed with 0 SOL. Every deposit carries a Bench approval that checked the connection, so a deposit also proves a connection without putting connections on-chain.
+7. **Launch gate:** `close_sale` MUST require `presale_total > 0`, so a trusted sale can't be closed with 0 SOL (all preconditions: **Closing the trusted sale**, rule 2). Every deposit carries a Bench approval that checked the connection, so a deposit also proves a connection without putting connections on-chain.
 8. **Launch costs:** Bench also pays the rent for the pool, position and vaults at launch (`bench_payer` sends the launch). This more expensive part is only created once real SOL has been deposited, which keeps the cost of fake accounts low.
 9. **No pool front-running:** the mint exists long before launch, so the pool MUST be created through a **Bench-dedicated DAMM v2 dynamic config** whose `pool_creator_authority` is our program's PDA. Only our program can create a pool with that config. Dedicated configs are created by Meteora on request **[ASK METEORA]**.
 
@@ -196,14 +201,15 @@ The presale decides the token's opening price. More presale SOL means a higher o
 
 ## Closing the trusted sale (must implement)
 
-The trusted sale opens at the owner's first connection and has **no time limit**. It stays open until the owner closes it, possibly forever. Closing it launches the token in two transactions: the owner's `close_sale` freezes the trusted sale, and `launch` follows automatically within seconds. For the owner it is one button and one signature.
+The trusted sale opens at the owner's first connection and has **no time limit**. It stays open until the owner closes it, possibly forever. Closing is possible once Bench has opened launches, a one-time switch for every token (rule 6). Closing it launches the token in two transactions: the owner's `close_sale` freezes the trusted sale, and `launch` follows automatically within seconds. For the owner it is one button and one signature.
 
 ### Rules
 1. **No expiry.** The program has no deadline for the trusted-sale phase. Depositors can withdraw their own SOL at any time while it's open, so funds are never stuck.
-2. **Only the owner closes it.** `close_sale` requires the owner's signature; `bench_payer` pays the fee. Preconditions: the sale is open and `presale_total > 0`.
+2. **Only the owner closes it.** `close_sale` requires the owner's signature; `bench_payer` pays the fee. Preconditions: launches are open (rule 6), the sale is open, the owner has a registered pull key (`connections-and-approvals.md`, Wallet authority), and `presale_total > 0`.
 3. **The close freezes the amount.** From the close on, deposits and trusted-sale withdrawals are rejected, so whatever is in the sale when the close executes is exactly what launches. There is no guard against last-second changes: the owner decides to close the sale, not to close it at a specific amount. Deposits and withdrawals that land before the close are included; later ones are rejected.
 4. **Anyone can complete the launch.** `launch` needs no signature from the owner and only runs on a closed sale, exactly once; the phase then changes to live. Bench's backend sends it as soon as the close lands. If Bench is down, the owner or anyone else can send it.
 5. **A stuck close lapses.** If the token hasn't launched 7 days after the close (only possible during an outage or a breaking Meteora change), the sale reopens: depositors can withdraw again, and the owner can close again later.
+6. **Launches open once, for every token.** At go-live, trusted sales open and take deposits, but nobody can close one yet. The program's global settings hold a launch switch (`launches_open`), off at deployment. The admin multisig turns it on once (`open_launches`); no instruction can turn it off again, so Bench can't stop launches afterwards. From then on, every owner closes whenever they want, including owners whose trusted sale opens later. Deposits and withdrawals work as usual before the switch.
 
 ### No front-running (MUST hold)
 1. **Nothing to trade before launch.** No tokens exist outside the program before launch, so nobody can buy, sell or provide liquidity early. This also makes the seconds between the close and the launch harmless.
@@ -217,7 +223,7 @@ The trusted sale opens at the owner's first connection and has **no time limit**
 
 Goal: pressing "Close trusted sale" always launches the token. The only intended way for it not to launch is a trusted sale that is empty at that moment.
 
-1. **The owner signs one small transaction, once.** `close_sale` only touches the token state, so it lands easily. It uses a durable nonce (Solana's native mechanism for transactions that don't expire; Bench keeps a pool of nonce accounts), so Bench's backend can resend the same signed transaction until it lands. The owner never signs twice because of congestion. **[VERIFY]** with Bench's Turnkey wallets and the passkey flow.
+1. **The owner signs one small transaction, once.** `close_sale` only touches the token state, so it lands easily. It uses a durable nonce (Solana's native mechanism for transactions that don't expire; Bench keeps a pool of nonce accounts), so Bench's backend can resend the same signed transaction until it lands. The owner never signs twice because of congestion. The owner signs with their Turnkey wallet after signing in with X; no passkey is needed, since only the pull needs one. Turnkey's `signTransaction` adds only the owner's signature and leaves the transaction unchanged: the nonce stays in the blockhash field, and the empty slot is left for `bench_payer`, which signs the identical message afterwards (settled 2026-11-08). Backup path: sign the message bytes with Turnkey's raw-payload signing (Ed25519, `HASH_FUNCTION_NOT_APPLICABLE`).
 2. **The launch can't fail on business rules.** The close already checked `presale_total > 0` and froze the sale, so last-second deposits or withdrawals can't affect the launch.
 3. **Unlimited retries without the owner.** Because `launch` needs no owner signature, the backend rebuilds it with a fresh blockhash and a higher priority fee on every retry until it lands.
 4. **Idempotent.** A resent close or launch that arrives after the first one landed fails harmlessly ("already closed", "already live"), and the backend treats that as success.
@@ -228,6 +234,7 @@ Goal: pressing "Close trusted sale" always launches the token. The only intended
 9. **Catch external changes early.** A scheduled test runs the close and launch against the live DAMM v2 program and Bench's config on a mainnet fork, so a Meteora upgrade or config change is noticed before an owner presses the button.
 
 **Remaining cases where the button doesn't launch:**
+- Launches aren't open yet (rule 6): the button isn't offered, and a close would be rejected.
 - The trusted sale is empty when the close executes (every depositor withdrew just before). The close is rejected and nothing changes; the owner can close again once there are deposits.
 - External outages: Solana halts, or Meteora pauses or changes its program. The close and the launch keep being resent and land once things recover. If the launch can't happen within 7 days, the close lapses (rule 5).
 
