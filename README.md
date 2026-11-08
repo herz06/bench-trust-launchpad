@@ -148,6 +148,19 @@ npm run anchor-test    # Run tests
 
 The tests are in `anchor/programs/vault/src/tests.rs` and automatically use the program ID from `declare_id!`.
 
+## Database
+
+`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed) and `0007_app_role` (the `bench_app` role the app connects as). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
+
+Local Postgres runs in WSL on port **5433**, reachable as `localhost:5433` from WSL and Windows alike (`sudo service postgresql start` if it isn't running). Port 5432 on Windows may be another server, such as phase 1's own local one. Run the database tests in WSL with Bun; they hang under Bun on Windows. The URL must be a superuser's, since the tests create and drop their own databases:
+
+```bash
+cd packages/db
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres ~/.bun/bin/bun test src
+```
+
+Apply migrations with the database owner's URL: `DATABASE_URL=... bun src/migrate.ts` from `packages/db`. Before migrating a database that must be phase 1's (the live one at go-live), run `DATABASE_URL=... bun src/preflight.ts` there first. It only reads, and stops with an error unless the database recorded phase 1's migrations 0000–0005 exactly (same file hashes and timestamps), plus at most ours on top. It prints counts and migration names, never member data. To add a migration, change `src/schema.ts` and run `DATABASE_URL=... npx drizzle-kit generate --name <name>` there (generating doesn't connect, but the config needs a URL). Every migration that adds a table also grants `bench_app` what the app needs.
+
 ## Regenerating the Client
 
 If you modify the program, regenerate the TypeScript client:
