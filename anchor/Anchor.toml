@@ -4,8 +4,14 @@
 resolution = true
 skip-lint = false
 
+[programs.localnet]
+bench = "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t"
+
 [programs.devnet]
 vault = "FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2"
+# Bench's program, at the devnet program ID tied to Meteora's devnet config
+# (deployed as an upgrade of the spike's test program; keypair in anchor/keys/, gitignored).
+bench = "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t"
 
 [provider]
 cluster = "devnet"

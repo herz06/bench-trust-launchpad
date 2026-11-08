@@ -1,0 +1,40 @@
+[package]
+name = "bench"
+version = "0.1.0"
+description = "Bench's on-chain program: global settings and the owners' pull keys (passkeys checked on-chain)"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bench"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+# Pinned to the Anchor CLI's version, as in spike/program (verified on devnet).
+anchor-lang = "=1.1.2"
+# Passkey checks: read the secp256r1 instruction through the Instructions
+# sysvar, and hash with the sha256 syscall. Same versions as anchor-lang's own
+# dependencies and the spike.
+solana-instructions-sysvar = "=3.0.1"
+solana-sha256-hasher = "=3.1.0"
+
+[dev-dependencies]
+# `precompiles` loads the secp256r1 precompile, so the tests verify real signatures.
+litesvm = { version = "0.16.0", features = ["precompiles"] }
+solana-sdk = "4.0.1"
+# Software passkey for the tests: P-256 ECDSA with deterministic (RFC 6979) signatures.
+p256 = { version = "0.13", features = ["ecdsa", "sha256", "pkcs8"] }
+sha2 = "0.10"
+serde_json = "1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

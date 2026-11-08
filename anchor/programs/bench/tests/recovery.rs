@@ -1,0 +1,228 @@
+//! Recovery when every passkey is lost: the wallet alone sets a replacement
+//! that takes effect after 7 days; any registered key cancels it, without the
+//! wallet; the old keys keep working until then.
+
+mod common;
+
+use anchor_lang::error::ErrorCode as AnchorError;
+use bench::BenchError;
+use common::*;
+use solana_sdk::signature::{Keypair, Signer};
+
+fn registered(env: &mut Env) -> (Keypair, SoftPasskey) {
+    let owner = Keypair::new();
+    let k1 = SoftPasskey::from_seed("k1");
+    ok(env.register(&owner, &k1));
+    (owner, k1)
+}
+
+#[test]
+fn the_wallet_alone_starts_a_recovery() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    assert!(pull_keys.recovery_pending());
+    assert_eq!(pull_keys.recovery_key, r.key());
+    assert_eq!(pull_keys.recovery_started_at, NOW);
+    assert_eq!(pull_keys.recovery_takes_effect_at(), NOW + RECOVERY_DELAY);
+    assert_eq!(pull_keys.registered(), &[k1.key()]);
+    assert_eq!(pull_keys.counter, 1);
+}
+
+#[test]
+fn the_old_keys_work_until_the_seventh_day_and_not_after() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+
+    // One second before: k1 still approves, the replacement doesn't, and the recovery stays.
+    env.set_time(NOW + RECOVERY_DELAY - 1);
+    let k2 = SoftPasskey::from_seed("k2");
+    ok(env.add(&owner, &k1, &k2));
+    fails_bench(env.add(&owner, &r, &SoftPasskey::from_seed("k3")), 2, BenchError::UnknownPasskey);
+    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    assert_eq!(pull_keys.registered(), &[k1.key(), k2.key()]);
+    assert_eq!(pull_keys.recovery_key, r.key());
+
+    // At exactly 7 days: the replacement is the only key.
+    env.set_time(NOW + RECOVERY_DELAY);
+    let k3 = SoftPasskey::from_seed("k3");
+    fails_bench(env.add(&owner, &k1, &k3), 2, BenchError::UnknownPasskey);
+    fails_bench(env.add(&owner, &k2, &k3), 2, BenchError::UnknownPasskey);
+    ok(env.add(&owner, &r, &k3));
+    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    assert_eq!(pull_keys.registered(), &[r.key(), k3.key()]);
+    assert!(!pull_keys.recovery_pending());
+    assert_eq!(pull_keys.recovery_key, [0u8; 33]);
+}
+
+#[test]
+fn a_new_start_restarts_the_clock() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let r1 = SoftPasskey::from_seed("r1");
+    let r2 = SoftPasskey::from_seed("r2");
+    ok(env.start_recovery(&owner, &r1));
+    env.set_time(NOW + 3 * DAY);
+    ok(env.start_recovery(&owner, &r2));
+    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    assert_eq!(pull_keys.recovery_key, r2.key());
+    assert_eq!(pull_keys.recovery_started_at, NOW + 3 * DAY);
+
+    // When the first one would have taken effect, nothing changes.
+    env.set_time(NOW + RECOVERY_DELAY);
+    ok(env.add(&owner, &k1, &SoftPasskey::from_seed("k2")));
+    fails_bench(env.add(&owner, &r1, &SoftPasskey::from_seed("k3")), 2, BenchError::UnknownPasskey);
+
+    // 7 days after the second start, the second replacement takes over.
+    env.set_time(NOW + 3 * DAY + RECOVERY_DELAY);
+    fails_bench(env.add(&owner, &k1, &SoftPasskey::from_seed("k3")), 2, BenchError::UnknownPasskey);
+    ok(env.add(&owner, &r2, &SoftPasskey::from_seed("k3")));
+    assert_eq!(
+        env.pull_keys(&owner.pubkey()).unwrap().registered(),
+        &[r2.key(), SoftPasskey::from_seed("k3").key()]
+    );
+}
+
+#[test]
+fn starting_needs_the_wallet() {
+    let mut env = Env::new();
+    let (owner, _k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let r = SoftPasskey::from_seed("replacement");
+    let (proof_ix, proof) = env.proof(&r, &o, &r.key(), &Opts::default());
+    let ix = unsigned(start_recovery_ix(&o, r.key(), proof), &o);
+    fails_with(env.send(&[proof_ix, ix], &[]), 1, AnchorError::AccountNotSigner as u32);
+}
+
+#[test]
+fn starting_needs_registered_pull_keys() {
+    let mut env = Env::new();
+    let owner = Keypair::new();
+    fails_with(
+        env.start_recovery(&owner, &SoftPasskey::from_seed("replacement")),
+        1,
+        AnchorError::AccountNotInitialized as u32,
+    );
+}
+
+#[test]
+fn starting_refuses_a_registered_key() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    fails_bench(env.start_recovery(&owner, &k1), 1, BenchError::PullKeyAlreadyRegistered);
+}
+
+#[test]
+fn starting_needs_the_replacements_proof() {
+    let mut env = Env::new();
+    let (owner, _k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let r = SoftPasskey::from_seed("replacement");
+    let other = SoftPasskey::from_seed("other");
+    let (proof_ix, proof) = env.proof(&other, &o, &r.key(), &Opts::default());
+    fails_bench(
+        env.send(&[proof_ix, start_recovery_ix(&o, r.key(), proof)], &[&owner]),
+        1,
+        BenchError::WrongPasskey,
+    );
+}
+
+#[test]
+fn any_registered_key_cancels_without_the_wallet() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let k2 = SoftPasskey::from_seed("k2");
+    ok(env.add(&owner, &k1, &k2));
+    ok(env.start_recovery(&owner, &SoftPasskey::from_seed("replacement")));
+    let before = env.pull_keys(&owner.pubkey()).unwrap().counter;
+
+    // Only Bench's payer signs the transaction.
+    ok(env.cancel_recovery(&owner.pubkey(), &k2));
+    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    assert!(!pull_keys.recovery_pending());
+    assert_eq!(pull_keys.recovery_key, [0u8; 33]);
+    assert_eq!(pull_keys.registered(), &[k1.key(), k2.key()]);
+    assert_eq!(pull_keys.counter, before + 1);
+}
+
+#[test]
+fn the_replacement_cannot_cancel_its_own_recovery() {
+    let mut env = Env::new();
+    let (owner, _k1) = registered(&mut env);
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+    fails_bench(env.cancel_recovery(&owner.pubkey(), &r), 1, BenchError::UnknownPasskey);
+}
+
+#[test]
+fn cancelling_needs_a_pending_recovery() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let (approval_ix, approval) = env.approval(&k1, &o, CANCEL, &[0u8; 33], &Opts::default());
+    fails_bench(
+        env.send(&[approval_ix, cancel_recovery_ix(&o, approval)], &[]),
+        1,
+        BenchError::NoRecoveryPending,
+    );
+}
+
+#[test]
+fn a_recovery_that_took_effect_cannot_be_cancelled() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+    // Signed while still pending, sent once the 7 days have passed.
+    let o = owner.pubkey();
+    let opts = Opts {
+        expires_in: 300,
+        ..Opts::default()
+    };
+    env.set_time(NOW + RECOVERY_DELAY - 100);
+    let (approval_ix, approval) = env.approval(&k1, &o, CANCEL, &r.key(), &opts);
+    env.set_time(NOW + RECOVERY_DELAY);
+    fails_bench(
+        env.send(&[approval_ix, cancel_recovery_ix(&o, approval)], &[]),
+        1,
+        BenchError::NoRecoveryPending,
+    );
+}
+
+#[test]
+fn a_cancel_approval_works_once() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let o = owner.pubkey();
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+    let (approval_ix, approval) = env.approval(&k1, &o, CANCEL, &r.key(), &Opts::default());
+    ok(env.send(&[approval_ix.clone(), cancel_recovery_ix(&o, approval.clone())], &[]));
+    // The same replacement started again: the old cancel approval no longer counts.
+    ok(env.start_recovery(&owner, &r));
+    fails_bench(
+        env.send(&[approval_ix, cancel_recovery_ix(&o, approval)], &[]),
+        1,
+        BenchError::WrongPasskeyChallenge,
+    );
+    assert!(env.pull_keys(&o).unwrap().recovery_pending());
+}
+
+#[test]
+fn key_changes_leave_a_pending_recovery_alone() {
+    let mut env = Env::new();
+    let (owner, k1) = registered(&mut env);
+    let k2 = SoftPasskey::from_seed("k2");
+    let r = SoftPasskey::from_seed("replacement");
+    ok(env.start_recovery(&owner, &r));
+    ok(env.add(&owner, &k1, &k2));
+    ok(env.remove(&owner, &k2, &k1.key()));
+    let pull_keys = env.pull_keys(&owner.pubkey()).unwrap();
+    assert_eq!(pull_keys.registered(), &[k2.key()]);
+    assert_eq!(pull_keys.recovery_key, r.key());
+    assert_eq!(pull_keys.recovery_started_at, NOW);
+}
