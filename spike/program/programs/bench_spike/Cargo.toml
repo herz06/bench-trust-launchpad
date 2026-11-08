@@ -1,0 +1,29 @@
+[package]
+name = "bench_spike"
+version = "0.1.0"
+description = "Devnet test harness that signs as Bench's DAMM v2 pool-creator PDA. Not Bench's program."
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bench_spike"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+# Pinned to the Anchor CLI's version (anchor/ locks 1.1.2 too).
+anchor-lang = "=1.1.2"
+# declare_program! expands DAMM v2's zero-copy accounts with #[zero_copy],
+# which derives bytemuck::Pod and needs the crate as a direct dependency.
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
