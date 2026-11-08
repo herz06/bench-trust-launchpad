@@ -19,6 +19,7 @@ npx ts-node scripts/08-fee-tiers-referral.ts
 npx ts-node scripts/09-outside-liquidity.ts  # ~40 transactions
 npx ts-node scripts/10-costs-and-pull-tx.ts
 BENCH_DAMM_CONFIG=63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu npx ts-node scripts/11-dynamic-config.ts  # devnet config
+npx ts-node scripts/12-config-pool.ts  # needs the test program (below)
 npx tsc --noEmit                     # type-check
 ```
 
@@ -29,22 +30,45 @@ npx tsc --noEmit                     # type-check
 - The harmless `bigint: Failed to load bindings` warning comes from a dependency; it falls back to pure JS.
 - The public devnet RPC rate-limits (`429 Too Many Requests`); web3.js retries on its own. Set `RPC_URL` to a private devnet endpoint for a quieter run.
 
+## The test program (`spike/program/`)
+
+Pools through Bench's devnet DAMM v2 config need a signature from its pool creator authority, the PDA `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR` (seed `damm_pool_creator`) of Bench's devnet program ID `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`. Only a program at that ID can give it, so a minimal test program, `bench_spike`, is deployed there. It is **not Bench's program**.
+
+- **One instruction, `launch_test`:** creates the pool through the config (the PDA signs with `invoke_signed`), then optionally swaps the presale in and permanently locks an anchor. All three are CPIs. The `owner` wallet stands in for Bench's vault and position PDAs. Only the spike payer may call it (`NotTestAdmin` otherwise), so nobody else can create pools through Bench's devnet config with it.
+- **CPIs from the IDL:** Anchor 1.1.2's `declare_program!(cp_amm)` generates them from `idls/cp_amm.json`, the SDK's DAMM v2 IDL (cp_amm 0.2.5). DAMM v2's zero-copy accounts need `bytemuck` as a direct dependency. `lib/benchSpike.ts` encodes the instruction for the scripts.
+- **Build (WSL):** `cd spike/program && anchor build` gives `target/deploy/bench_spike.so` (151,040 bytes).
+- **Deploy (WSL, from the repo root):**
+
+  ```bash
+  solana program deploy spike/program/target/deploy/bench_spike.so \
+    --program-id anchor/keys/bench-devnet-program-keypair.json \
+    --upgrade-authority anchor/keys/bench-devnet-upgrade-authority-keypair.json \
+    --keypair spike/.keys/payer-keypair.json --url devnet \
+    --with-compute-unit-price 10000 --max-sign-attempts 30
+  ```
+
+  With `--use-rpc` the public RPC dropped buffer writes and the deploy failed; the default send path worked. A failed deploy leaves a buffer whose authority is the upgrade authority: `solana program close <BUFFER> --authority anchor/keys/bench-devnet-upgrade-authority-keypair.json --recipient <payer> --url devnet` returns its SOL.
+
+- **Deployed 2026-11-08** (slot 520087326). Upgrade authority `Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B`, a dedicated devnet key in `anchor/keys/` (gitignored, with a backup outside the repo). Rent: 0.768 SOL, locked in the program-data account.
+- **Never close it:** a closed program ID can't be reused, and the config's authority is this ID's PDA. Bench's real devnet program later replaces it as an upgrade (same ID, so the config stays valid), signed by the upgrade authority. If the new program is larger than 151,040 bytes, run `solana program extend 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t <extra bytes>` first.
+
 ## Results
 
-| Checklist item                                      | Script                     | Status                                                           | Evidence                             |
-| --------------------------------------------------- | -------------------------- | ---------------------------------------------------------------- | ------------------------------------ |
-| Setup: wallets, DAMM v2 deployment                  | `00-setup.ts`              | Done (all checks pass)                                           | `results/00-setup.json`              |
-| damm 1, fee 2, fee 3, token order, `sqrt_min_price` | `01-concentrated-pool.ts`  | Done (31 PASS)                                                   | `results/01-concentrated-pool.json`  |
-| fee 1 (scheduler expiration)                        | `02-fee-expiration.ts`     | Done (7 PASS)                                                    | `results/02-fee-expiration.json`     |
-| damm 2 (anchor lock)                                | `03-anchor-lock.ts`        | Done (10 PASS); anchor 1e-4 chosen                               | `results/03-anchor-lock.json`        |
-| damm 4, fee 4 (price drop, fee reset)               | `04-price-drop.ts`         | Done (8 PASS)                                                    | `results/04-price-drop.json`         |
-| damm 5 (restart at `P_min`)                         | `05-restart-at-min.ts`     | Done (7 PASS)                                                    | `results/05-restart-at-min.json`     |
-| damm 3 (launch in one transaction, griefing)        | `06-launch-one-tx.ts`      | Done (5 PASS); CPI version in build step 5                       | `results/06-launch-one-tx.json`      |
-| damm 6 (`OnlyB` fees)                               | `07-onlyb-fees.ts`         | Done (7 PASS)                                                    | `results/07-onlyb-fees.json`         |
-| fee 5, fee 6 (fee per swap, referral)               | `08-fee-tiers-referral.ts` | Done (4 PASS)                                                    | `results/08-fee-tiers-referral.json` |
-| damm 7 (outside liquidity)                          | `09-outside-liquidity.ts`  | Done (10 PASS), new drop/reseed rules                            | `results/09-outside-liquidity.json`  |
-| damm 8 (costs, pull in one transaction)             | `10-costs-and-pull-tx.ts`  | Done (6 PASS)                                                    | `results/10-costs-and-pull-tx.json`  |
-| damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Done (4 PASS); the pool through the config waits for the program | `results/11-dynamic-config.json`     |
+| Checklist item                                      | Script                     | Status                                               | Evidence                             |
+| --------------------------------------------------- | -------------------------- | ---------------------------------------------------- | ------------------------------------ |
+| Setup: wallets, DAMM v2 deployment                  | `00-setup.ts`              | Done (all checks pass)                               | `results/00-setup.json`              |
+| damm 1, fee 2, fee 3, token order, `sqrt_min_price` | `01-concentrated-pool.ts`  | Done (31 PASS)                                       | `results/01-concentrated-pool.json`  |
+| fee 1 (scheduler expiration)                        | `02-fee-expiration.ts`     | Done (7 PASS)                                        | `results/02-fee-expiration.json`     |
+| damm 2 (anchor lock)                                | `03-anchor-lock.ts`        | Done (10 PASS); anchor 1e-4 chosen                   | `results/03-anchor-lock.json`        |
+| damm 4, fee 4 (price drop, fee reset)               | `04-price-drop.ts`         | Done (8 PASS)                                        | `results/04-price-drop.json`         |
+| damm 5 (restart at `P_min`)                         | `05-restart-at-min.ts`     | Done (7 PASS)                                        | `results/05-restart-at-min.json`     |
+| damm 3 (launch in one transaction, griefing)        | `06-launch-one-tx.ts`      | Done (5 PASS); CPI version in script 12              | `results/06-launch-one-tx.json`      |
+| damm 6 (`OnlyB` fees)                               | `07-onlyb-fees.ts`         | Done (7 PASS)                                        | `results/07-onlyb-fees.json`         |
+| fee 5, fee 6 (fee per swap, referral)               | `08-fee-tiers-referral.ts` | Done (4 PASS)                                        | `results/08-fee-tiers-referral.json` |
+| damm 7 (outside liquidity)                          | `09-outside-liquidity.ts`  | Done (10 PASS), new drop/reseed rules                | `results/09-outside-liquidity.json`  |
+| damm 8 (costs, pull in one transaction)             | `10-costs-and-pull-tx.ts`  | Done (6 PASS)                                        | `results/10-costs-and-pull-tx.json`  |
+| damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Done (4 PASS); pools through the config in script 12 | `results/11-dynamic-config.json`     |
+| damm 9, damm 3, token order, fees (config pools)    | `12-config-pool.ts`        | Done (18 PASS), through the test program             | `results/12-config-pool.json`        |
 
 ## Notes from setup
 
@@ -100,7 +124,7 @@ npx tsc --noEmit                     # type-check
 - **Bench's one-instruction version is smaller:** an estimate (one instruction of our program listing the same accounts plus Bench's own, 30 accounts) comes to 887 bytes as v0 with the table, 1,192 bytes with every account inline. With a PDA as the position NFT mint (1 signature), 823 / 1,128 bytes. The limit is 1,232 bytes, and 64 accounts.
 - **v1 transactions make the lookup table optional:** v1 (SIMD-0385, live on mainnet since 2026-09-15) allows 4,096 bytes with all accounts inline but no tables, so the 1,192-byte launch fits easily. The docs' plan (one global lookup table) works too. web3.js v1, which the Meteora SDK uses, can't build v1 transactions; `@solana/kit` can.
 - **Pre-funding doesn't block creation:** an outsider sent 0.001 SOL to all six future addresses (pool, both vaults, position, NFT account, NFT mint) before creation; the pool was still created. DAMM v2's Anchor `init` tops up pre-funded accounts instead of failing. The pool and vault addresses are predictable as soon as the mint exists; the position, NFT account and NFT mint only if the NFT mint is a PDA.
-- **Left for the program (build step 5):** the real CPI version (one instruction, PDA signers through `invoke_signed`) gets its final size and CU there. Each CPI adds a few thousand CU.
+- **The CPI version:** script 12 ran the launch as one instruction of the test program, with real CPIs and the PDA signing: 983 bytes with the table, 138–154k CU.
 
 ## Notes from 07 (`OnlyB` fees)
 
@@ -144,8 +168,20 @@ Rules decided 2026-11-08 and written into `docs/creator-withdrawal-model.md` (Pu
 
 - **What a dynamic config fixes:** only the pool creator authority (and a permission mask). The pool's range, fees and collect mode are passed at creation, exactly as for the customizable pools tested in 01–10. Config pools live at `["pool", config, max(a,b), min(a,b)]`; customizable pools at `["cpool", max(a,b), min(a,b)]`.
 - **Part A (runs now): no pool for a Bench mint can exist before launch.** An outsider with 0.01 SOL and 0 tokens tried to create a SOL-only customizable pool for a Bench mint and was rejected (the token program's `0x1`, insufficient funds). With 1 base unit of the token, the same attempt passes. So DAMM v2 needs at least 1 unit of each token at creation, and before launch every token is in the program. Today this holds even without the dedicated config. The config stays the robust choice: it doesn't depend on that DAMM v2 rule, which an upgrade could change.
-- **Part B, against Meteora's devnet config `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu` (received 2026-11-08):** it's a DAMM v2 dynamic config (index 8901, permission 0) whose authority is exactly Bench's pool-creator PDA `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR` (seed `damm_pool_creator` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`; the script derives it from the program keypair's public key). A pool creation through it by any other signer is refused (Anchor's `has_one` constraint, 2001). Such a creation is 1,257 bytes as a legacy transaction, over the 1,232 limit, and 1,138 with the shared lookup table, so the launch needs the table or a v1 transaction. The config stores a 0% protocol and referral fee; whether its pools get the standard 20% / 20% shows at the first pool. The positive case (our range, scheduler and `OnlyB` through the config) needs the program to sign as the PDA: build step 5.
+- **Part B, against Meteora's devnet config `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu` (received 2026-11-08):** it's a DAMM v2 dynamic config (index 8901, permission 0) whose authority is exactly Bench's pool-creator PDA `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR` (seed `damm_pool_creator` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`; the script derives it from the program keypair's public key). A pool creation through it by any other signer is refused (Anchor's `has_one` constraint, 2001). Such a creation is 1,257 bytes as a legacy transaction, over the 1,232 limit, and 1,138 with the shared lookup table, so the launch needs the table or a v1 transaction. The config stores a 0% protocol and referral fee. Script 12 shows its pools still get the standard 20% / 20%, and runs the positive case (our range, scheduler and `OnlyB` through the config) with the test program signing as the PDA.
+
+## Notes from 12 (pools through the config, with the test program)
+
+- **One instruction does the launch:** `launch_test` created the pool through the devnet config (the PDA signing as pool creator), swapped the 0.01 SOL presale in and locked the 1e-4 anchor, all as CPIs. DAMM v2 appears only as inner instructions, and the pool, swap and lock events come from one signature. The presale bought exactly the curve's amount (4,136.185171 tokens) and the price opened on the curve.
+- **Size and compute:** with the WSOL wrap and close, 983 bytes as v0 with the shared lookup table (23 accounts, 3 signatures: payer, owner, NFT mint) and 1,164 bytes all inline, so a v1 transaction needs no table. `launch_test` alone: 850 / 1,093 bytes, 22 accounts. 138–154k CU for the instruction in two runs (DAMM v2's PDA searches vary with the addresses). Bench's instruction adds its own accounts, and the owner becomes a PDA that signs without a signature; the estimate from 06 (887 bytes, 30 accounts) still applies.
+- **The config accepts our parameters:** range [`P_min`, global maximum], the market-cap scheduler stored exactly (mode 3, 15,000,000 / 19 / 22,803 / 600,000, expiration u32::MAX), `OnlyB` and timestamp activation. The pool lives at `["pool", config, max, min]`, not at the pair's customizable address.
+- **No WSOL minimum through the config:** creation took 0 lamports of WSOL (event `total_amount_b` 0; the SOL vault held exactly the presale afterwards), so wrapping only the presale is enough. A customizable pool takes 1 lamport (01). The owner's WSOL account must still exist, as an account of the instruction.
+- **Config pools pay the standard fees:** the config account stores 0% protocol and 0% referral, but the pool stores 20% / 20% and charges it. The presale (a CPI swap), a holder's buy and a buy with Bench as referral each paid Meteora exactly 20% of the 1.50% fee, and with the referral Bench's WSOL account got 20% of that. The 20 / 40 / 40 split in `fee-schedule.md` holds for Bench's pools.
+- **Token order:** a mint that sorts after WSOL, passed as token A, was accepted and kept as token A. Dynamic configs don't sort either. Grinding stays (one code path, the pool PDA is order-independent).
+- **No blocking:** an outsider sent 0.001 SOL to all six future addresses (pool, both vaults, position, NFT account, NFT mint) first; the launch through the config still succeeded.
+- **The pull cycle works the same on a config pool:** remove all left exactly the anchor. A PartialFill sell offering half the vault sold 1.24 tokens and landed exactly on `P_min`. The token-only restart needed 0 SOL, and the new cycle traded from the start price at 1.50%. The claim paid 0.00048 SOL of LP fees, in SOL only, exactly the unclaimed amount.
+- **The guard holds:** `launch_test` with any other payer fails with `NotTestAdmin` (6000) before any CPI.
 
 ## Docs marked as verified
 
-Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1, 2 (anchor 1e-4 chosen), 4, 5, 6, 7 and 8, plus the transaction and griefing parts of item 3; `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, no blocking the launch, referral, measured token-creation cost); `token-order-requirement.md` (customizable pools only, so dynamic configs stay open); `docs-index.md` (Meteora question 2, and the referral part of question 4, answered on devnet).
+Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1–9 (anchor 1e-4 chosen in item 2; items 3 and 9 through the test program); `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, nobody else can create the pool, pool and presale in one instruction, no blocking the launch, referral, measured token-creation cost); `token-order-requirement.md` (A and B as passed, for customizable pools and dynamic configs); `docs-index.md` (Meteora questions 1 for devnet and 2, and the referral part of question 4, answered on devnet).

@@ -1,0 +1,247 @@
+{
+  "script": "12-config-pool",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T16:57:16.293Z",
+  "finishedAt": "2026-11-08T16:58:12.178Z",
+  "counts": {
+    "PASS": 18,
+    "MEASURED": 2,
+    "INFO": 2
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "the test program is deployed at Bench's devnet program ID",
+      "status": "PASS",
+      "detail": "https://solscan.io/account/5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t?cluster=devnet: executable true, upgrade authority Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B (the dedicated devnet key), deployed in slot 520087326"
+    },
+    {
+      "item": "setup",
+      "check": "the program's PDA is the config's pool creator authority",
+      "status": "PASS",
+      "detail": "dynamic config 63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu, authority 5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR = PDA [\"damm_pool_creator\"] of 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t"
+    },
+    {
+      "item": "guard",
+      "check": "launch_test from a payer other than the spike payer is refused",
+      "status": "PASS",
+      "detail": "rejected: Program log: AnchorError caused by account: payer. Error Code: NotTestAdmin. Error Number: 6000. Error Message: Only the spike payer may call this test instruction."
+    },
+    {
+      "item": "damm 3",
+      "check": "size of the launch transaction",
+      "status": "MEASURED",
+      "detail": "with the WSOL wrap and close: 983 bytes v0 with the shared table (16 inline + 7 from the table), 1164 all inline; 23 accounts, 3 signatures. launch_test alone: 850 / 1093 bytes, 22 accounts"
+    },
+    {
+      "item": "damm 3",
+      "check": "the launch fits one v0 transaction with the table, and one v1 without it",
+      "status": "PASS",
+      "detail": "983 of 1232 bytes (v0), 1164 of 4096 (v1), 23 of 64 accounts"
+    },
+    {
+      "item": "damm 3",
+      "check": "pool creation, presale swap and anchor lock are CPIs of one instruction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/2Qs2veM5yeeEqQqFPUidKWM1VZpcq1DpXCWfLA5iWao8wqJ5k51kmWrXYqiFnn5CA9rzVTS2mCNehPKPdRLEJghY?cluster=devnet: one launch_test instruction; DAMM v2 appears only as inner instructions (pool, swap and lock events from the one signature)"
+    },
+    {
+      "item": "damm 3",
+      "check": "launch compute",
+      "status": "MEASURED",
+      "detail": "launch_test: 137,892 CU (the three CPIs included); whole transaction 152,171 of 1,400,000 CU; 983 bytes sent; fee 0.000029 SOL"
+    },
+    {
+      "item": "damm 9",
+      "check": "the config accepts our range, fee scheduler, OnlyB and timestamp activation",
+      "status": "PASS",
+      "detail": "range [P_min, global max]; market-cap scheduler mode 3, cliff 15000000, 19 periods, step 22803 bps, reduction 600000, expiration 4294967295 s; collect_fee_mode 1; activation type 1"
+    },
+    {
+      "item": "damm 9",
+      "check": "the pool lives at [\"pool\", config, max, min], signed by our PDA",
+      "status": "PASS",
+      "detail": "E7BaYovwjZuDo1RZxy48ZXCmWgz38fdXBrMW1jGTHNfd (not the pair's customizable address); creator 5bsHBEoSdkqqrMekMyju9xQZWo2BGSTLyb7MQaK5qhMh (the owner, Bench's vault stand-in)"
+    },
+    {
+      "item": "damm 9",
+      "check": "WSOL taken at pool creation",
+      "status": "INFO",
+      "detail": "0 lamports (event total_amount_b; the position's own deposit 0). The SOL vault held 10000000 lamports after the launch: exactly the presale, and only the presale was wrapped. A customizable pool takes a 1-lamport WSOL minimum (01); a pool through the config takes none"
+    },
+    {
+      "item": "token order",
+      "check": "config pool: our mint is token A, WSOL token B",
+      "status": "PASS",
+      "detail": "A 13V8xeCQ9zWCoUZMJ2gzHjCYWfFhNZ1LA328WBFE8vzd, B So11111111111111111111111111111111111111112"
+    },
+    {
+      "item": "damm 3",
+      "check": "the price opened on the curve and the anchor is locked",
+      "status": "PASS",
+      "detail": "presale 0.01 SOL bought 4136.185171 tokens; anchor 1890228783177062959680243984 of 18902287831770629596802439841552 locked (1e-4); price on the curve"
+    },
+    {
+      "item": "config fees",
+      "check": "fee shares stored in the pool",
+      "status": "INFO",
+      "detail": "protocol 20% of each fee, referral 20% of the protocol fee. The config itself stores 0% / 0%"
+    },
+    {
+      "item": "config fees",
+      "check": "Meteora gets 20% of every fee, as on customizable pools (fee-schedule.md)",
+      "status": "PASS",
+      "detail": "presale (CPI): 0.00003 SOL of 0.00015 SOL (20.0000%); holder buy: 0.00003 SOL of 0.00015 SOL (20.0000%); holder buy, Bench referral: 0.00003 SOL of 0.00015 SOL (20.0000%)"
+    },
+    {
+      "item": "config fees",
+      "check": "Bench as referral gets 20% of the protocol fee, in SOL",
+      "status": "PASS",
+      "detail": "referral 0.000006 SOL of the protocol fee 0.00003 SOL; Bench's WSOL account got 0.000006 SOL: https://solscan.io/tx/3EWR9oqmm1UFB5u8ZRoP1D4aJDZtoj6SRzXc11nvPFaKRZWa5rGWi3jD9nrqzdtdDiKXpeDjLGkg7YLZZPh4XpmD?cluster=devnet"
+    },
+    {
+      "item": "token order",
+      "check": "dynamic config: A and B kept as passed (not sorted)",
+      "status": "PASS",
+      "detail": "token A = DRKPY7NWDdkha7cVLrhvSKqtE6FJLUTN4qWjB7vxAU66 although it sorts after WSOL; pool 7K5koLx2sE4PUgQPNsqdqz6JViy4xVvSFZ2ocGwBXRUm: https://solscan.io/tx/4zTHxYsKd6W17ysa7EXUh6jqTVkzRyzLGfDRh2sMn7LdXjbF5P6BbuZ48u7Xf5TpZz2FmuMyQ9chgbnHqYczMTA9?cluster=devnet"
+    },
+    {
+      "item": "no blocking",
+      "check": "pre-funding the config pool's future addresses doesn't block the launch",
+      "status": "PASS",
+      "detail": "all six (pool, token A vault, token B vault, position, position NFT account, position NFT mint) got 0.001 SOL each first; launch_test still created the pool, swapped and locked: https://solscan.io/tx/38HjWyiuPMTjvttu3N3yDWFhrTeAG6KL5pFf4C2kC67dprxKRH7abyRJ5xx5n47HEe8nujJLpoa8nKfH44NeMS46?cluster=devnet"
+    },
+    {
+      "item": "pull cycle",
+      "check": "remove_all_liquidity leaves exactly the anchor",
+      "status": "PASS",
+      "detail": "got 20985497.570935 tokens and 0.029547044 SOL back; pool liquidity 1890228783177062959680243984 = the anchor: https://solscan.io/tx/2ysX23ckEfEqBZXjfsqqkpwzHdmS22haGwoudc3TsMgNoRA4vqpETA96kXXyebe4U8ZYY7FyNQpwm38L6yaQEeAm?cluster=devnet"
+    },
+    {
+      "item": "pull cycle",
+      "check": "a PartialFill sell of at most half the vault lands exactly on P_min",
+      "status": "PASS",
+      "detail": "offered 10492748.785467 tokens (half the vault), sold 1.240367 tokens for 0.000002909 SOL: https://solscan.io/tx/43ENK42e4YoX31mxGiZzinWKcejYYmiy4GPZzFSRd63pMc5kCAmQPQ9yvFsuktVVCNt176e5f6th98nECYy5FN79?cluster=devnet"
+    },
+    {
+      "item": "pull cycle",
+      "check": "the token-only restart at P_min needs 0 SOL",
+      "status": "PASS",
+      "detail": "deposited 20985496.330568 tokens and 0 lamports; the price stays at P_min: https://solscan.io/tx/J6X4nBLf3FFGgugAWHxHRtZbbkojwb5WjuNHCwQyirk45cr9bcuSXM412rBHeTNengo6aDHqaBZCHgkXKP2MWed?cluster=devnet"
+    },
+    {
+      "item": "pull cycle",
+      "check": "the new cycle trades from the start price at 1.50%",
+      "status": "PASS",
+      "detail": "a 0.01 SOL buy paid 0.00015 SOL and got 4136.18469 tokens: https://solscan.io/tx/2NbgevdxkHUyFxRn1ATH7vmyjn6bCFLQQmgq8c2Km2rUicyC5vsHxvxgdo2pN6oEME2vLXggVL51JR2kNq4JStRD?cluster=devnet"
+    },
+    {
+      "item": "pull cycle",
+      "check": "the claim pays the position's fees in SOL only",
+      "status": "PASS",
+      "detail": "claimed 0 tokens and 0.000480033 SOL (all fees since the launch, LP share); the owner's SOL rose by 0.000480033 SOL: https://solscan.io/tx/4AV8zycbjxaaiKqpGdmt87FnNeYtYmpcrhFHXPfmDhvnMy9s869QJpP1yF2UFsv1qVLWkJ6oEhe2HBUVi3FnBC6v?cluster=devnet"
+    }
+  ],
+  "program": {
+    "id": "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t",
+    "executable": true,
+    "programData": "3jpQFwoJUhZauKsLRq246SgjKw5LZoSxTbAJt8ynyrQa",
+    "slot": 520087326,
+    "authority": "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B"
+  },
+  "config": "63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu",
+  "poolCreator": "5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR",
+  "table": "UPxwM1WqUV8G9AwL9m5J7gG128S4NHckFyUta9bQkXf",
+  "launch": {
+    "pool": "E7BaYovwjZuDo1RZxy48ZXCmWgz38fdXBrMW1jGTHNfd",
+    "position": "AaXEcU2xgL6sV1BNPVmQEdD5LB2sg2DkXFaSXtN6cacr",
+    "mint": "13V8xeCQ9zWCoUZMJ2gzHjCYWfFhNZ1LA328WBFE8vzd",
+    "signature": "2Qs2veM5yeeEqQqFPUidKWM1VZpcq1DpXCWfLA5iWao8wqJ5k51kmWrXYqiFnn5CA9rzVTS2mCNehPKPdRLEJghY",
+    "computeUnits": {
+      "launchTest": 137892,
+      "transaction": 152171
+    },
+    "sizes": {
+      "transaction": {
+        "withTable": {
+          "version": "v0",
+          "sizeBytes": 983,
+          "signatures": 3,
+          "staticKeys": 16,
+          "loadedFromTables": 7,
+          "totalAccounts": 23,
+          "instructions": 7
+        },
+        "inline": {
+          "version": "legacy",
+          "sizeBytes": 1164,
+          "signatures": 3,
+          "staticKeys": 23,
+          "loadedFromTables": 0,
+          "totalAccounts": 23,
+          "instructions": 7
+        }
+      },
+      "launchTestOnly": {
+        "withTable": {
+          "version": "v0",
+          "sizeBytes": 850,
+          "signatures": 3,
+          "staticKeys": 13,
+          "loadedFromTables": 9,
+          "totalAccounts": 22,
+          "instructions": 3
+        },
+        "inline": {
+          "version": "legacy",
+          "sizeBytes": 1093,
+          "signatures": 3,
+          "staticKeys": 22,
+          "loadedFromTables": 0,
+          "totalAccounts": 22,
+          "instructions": 3
+        }
+      }
+    }
+  },
+  "feeSplits": [
+    {
+      "name": "presale (CPI)",
+      "includedFeeInputAmount": "10000000",
+      "excludedFeeInputAmount": "9850000",
+      "amountLeft": "0",
+      "outputAmount": "4136185171",
+      "nextSqrtPrice": "900286265821840542",
+      "claimingFee": "120000",
+      "protocolFee": "30000",
+      "compoundingFee": "0",
+      "referralFee": "0"
+    },
+    {
+      "name": "holder buy",
+      "includedFeeInputAmount": "10000000",
+      "excludedFeeInputAmount": "9850000",
+      "amountLeft": "0",
+      "outputAmount": "4134556156",
+      "nextSqrtPrice": "900463587283877408",
+      "claimingFee": "120000",
+      "protocolFee": "30000",
+      "compoundingFee": "0",
+      "referralFee": "0"
+    },
+    {
+      "name": "holder buy, Bench referral",
+      "includedFeeInputAmount": "10000000",
+      "excludedFeeInputAmount": "9850000",
+      "amountLeft": "0",
+      "outputAmount": "4132928103",
+      "nextSqrtPrice": "900640908745914274",
+      "claimingFee": "120000",
+      "protocolFee": "24000",
+      "compoundingFee": "0",
+      "referralFee": "6000"
+    }
+  ],
+  "tokenOrderPool": "7K5koLx2sE4PUgQPNsqdqz6JViy4xVvSFZ2ocGwBXRUm",
+  "griefPool": "9Y8zu2sMgbWRFXqfwkzsSDsC1Qg4vPDxyJvoCaKqWND7"
+}
