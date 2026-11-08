@@ -1,0 +1,8 @@
+# The program tests run LiteSVM with its `precompiles` feature (the secp256r1
+# check that verifies passkey signatures). That pulls in openssl-sys with a
+# vendored OpenSSL, built from source, which takes very long on WSL's /mnt/c.
+# Use the system OpenSSL instead (libssl-dev and pkg-config; present in WSL
+# and on GitHub's Ubuntu runners). Only host builds use it; the program itself
+# never links OpenSSL.
+[env]
+OPENSSL_NO_VENDOR = "1"
