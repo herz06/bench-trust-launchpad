@@ -1,0 +1,136 @@
+{
+  "script": "07-onlyb-fees",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T14:12:19.632Z",
+  "finishedAt": "2026-11-08T14:12:57.222Z",
+  "counts": {
+    "PASS": 7,
+    "MEASURED": 1,
+    "INFO": 1
+  },
+  "entries": [
+    {
+      "item": "damm 6",
+      "check": "every fee was taken in SOL (OnlyB)",
+      "status": "PASS",
+      "detail": "after each of 5 trades: token A fees 0 (LP, protocol, per-liquidity accumulator). SOL totals: LP 0.001071902 SOL, protocol 0.000267974 SOL"
+    },
+    {
+      "item": "damm 6",
+      "check": "buys pay from the SOL in, sells from the SOL out, at 1.50%",
+      "status": "PASS",
+      "detail": "every trade's fee is 1.5000% of the SOL side (tier 0)"
+    },
+    {
+      "item": "damm 6",
+      "check": "Meteora takes 20%, the position gets 80%",
+      "status": "PASS",
+      "detail": "protocol 0.000267974 SOL = 19.9999% of all fees (presale included); this script's trades: LP 0.000951902 SOL, protocol 0.000237974 SOL"
+    },
+    {
+      "item": "damm 6",
+      "check": "the position's unclaimed fees are SOL only",
+      "status": "PASS",
+      "detail": "unclaimed: 0 tokens, 0.001071901 SOL (pool's LP total 0.001071902 SOL: the position holds all liquidity, anchor included)"
+    },
+    {
+      "item": "damm 6",
+      "check": "the claim pays SOL only, as native SOL",
+      "status": "PASS",
+      "detail": "claimed 0 tokens and 0.001071901 SOL; the owner's SOL rose by 0.001071901 SOL, its tokens by 0: https://solscan.io/tx/279sEayFtJ1b4gatneACMFj3hiv4ANMcD8Gh2RmdyPswVQyhorUc3pWpRnGx2WhJL5Cj4KoH81xbhD7uq9QZG4bk?cluster=devnet"
+    },
+    {
+      "item": "damm 6",
+      "check": "claiming doesn't touch the liquidity or the price",
+      "status": "PASS",
+      "detail": "unlocked 18900397602987452533842759597568, locked 1890228783177062959680243984, pool liquidity and price unchanged"
+    },
+    {
+      "item": "damm 6",
+      "check": "nothing is left to claim",
+      "status": "PASS",
+      "detail": "unclaimed after: 0 / 0"
+    },
+    {
+      "item": "damm 6",
+      "check": "claim transaction",
+      "status": "MEASURED",
+      "detail": "37902 CU, 815 bytes (SDK-built, with the WSOL account setup and unwrap)"
+    },
+    {
+      "item": "damm 6",
+      "check": "claim_fees split (Bench's program)",
+      "status": "INFO",
+      "detail": "the 0.001071901 SOL claimed would go 0.00053595 SOL to the owner and 0.000535951 SOL to Bench (an odd lamport needs a rule, e.g. to Bench)"
+    }
+  ],
+  "pool": "2ZvNQJzX9iDhWF3kAFJC5KdHG8AsaJWQHDy9LPhqxwPi",
+  "mint": "8u1U9ksNcWyuMmGnc292ZH9PpowzQPY2mG33yY2zNfb",
+  "trades": [
+    {
+      "trade": "1 buy",
+      "in": "0.01 SOL",
+      "out": "4134.556156 tokens",
+      "feeSol": "0.00015 SOL",
+      "rate": "1.5000% of the SOL in",
+      "lp": "0.00012 SOL",
+      "protocol": "0.00003 SOL",
+      "tx": "https://solscan.io/tx/JwAK1KmGjbod8oNybSivWswkhvBgDvDihKrmmZa9h2xD2mRDkVQRNhB5gQofWTkPD8HcJSecnPxQAV7MGbjLtrf?cluster=devnet"
+    },
+    {
+      "trade": "2 buy",
+      "in": "0.02 SOL",
+      "out": "8264.229115 tokens",
+      "feeSol": "0.0003 SOL",
+      "rate": "1.5000% of the SOL in",
+      "lp": "0.00024 SOL",
+      "protocol": "0.00006 SOL",
+      "tx": "https://solscan.io/tx/2gvq88yy7UkH2YETTPCgKfSvTeUjKgVB86tYRQEbvbAArrBoukEVPDqwHscpPuY9bS3VR6fs9TLmR4qLXoSD3yzE?cluster=devnet"
+    },
+    {
+      "trade": "3 sell",
+      "in": "8267.485221 tokens",
+      "out": "0.019412141 SOL",
+      "feeSol": "0.000295617 SOL",
+      "rate": "1.5000% of the gross SOL out",
+      "lp": "0.000236494 SOL",
+      "protocol": "0.000059123 SOL",
+      "tx": "https://solscan.io/tx/5M9nd9MCoDxesRWyTNSnoLu2ZGXLCQGUffj8MWnPMm71h7AZgMLkvL1c2JBJwRTx5brFAa1Lhprn46h5aF95BTaN?cluster=devnet"
+    },
+    {
+      "trade": "4 buy",
+      "in": "0.005 SOL",
+      "out": "2066.668139 tokens",
+      "feeSol": "0.000075 SOL",
+      "rate": "1.5000% of the SOL in",
+      "lp": "0.00006 SOL",
+      "protocol": "0.000015 SOL",
+      "tx": "https://solscan.io/tx/of4qRUXRMpbszvEEESq29p7fcidiktAisPhp9fXjy8si77PyRftd5f4KVFFYZuTsf5aUDr9zoLwQy6hcaPo1uiD?cluster=devnet"
+    },
+    {
+      "trade": "5 sell",
+      "in": "10334.15336 tokens",
+      "out": "0.024247982 SOL",
+      "feeSol": "0.000369259 SOL",
+      "rate": "1.5000% of the gross SOL out",
+      "lp": "0.000295408 SOL",
+      "protocol": "0.000073851 SOL",
+      "tx": "https://solscan.io/tx/naawKbvYjEd5FVfC7BaqaZWLSVXjfybiUnXhJWDBbKoN6t1ooKw357gpKgJHdvJgiPmZ2Sc2aBiunin3dPRrhxE?cluster=devnet"
+    }
+  ],
+  "claimed": {
+    "pool": "2ZvNQJzX9iDhWF3kAFJC5KdHG8AsaJWQHDy9LPhqxwPi",
+    "position": "DQYND4jm9BCx5wFiYw4qECH1pFvzz45xqo8itQ6RWUXU",
+    "owner": "5bsHBEoSdkqqrMekMyju9xQZWo2BGSTLyb7MQaK5qhMh",
+    "feeAClaimed": "0",
+    "feeBClaimed": "1071901"
+  },
+  "unclaimedBefore": {
+    "feeTokenA": "0",
+    "feeTokenB": "1071901",
+    "rewards": [
+      "0",
+      "0"
+    ]
+  }
+}

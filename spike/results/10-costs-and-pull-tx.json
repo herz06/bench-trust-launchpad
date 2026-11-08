@@ -1,0 +1,143 @@
+{
+  "script": "10-costs-and-pull-tx",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T15:00:52.139Z",
+  "finishedAt": "2026-11-08T15:01:26.986Z",
+  "counts": {
+    "PASS": 6,
+    "MEASURED": 5,
+    "INFO": 1
+  },
+  "entries": [
+    {
+      "item": "token creation",
+      "check": "one transaction: mint, immutable metadata, full supply in the vault, mint authority revoked",
+      "status": "PASS",
+      "detail": "metadata CEQWvqqAsqrWAWRTL5sH62bwvSJEPFGeLFAXRT9TiKoX (is_mutable false), 21000000 tokens in the vault, no mint authority: https://solscan.io/tx/i9hhunE8CKBEFxPuCzEHCZe7pucHFwF9Wa9UoQFRoq3xA3aMX2uTJgBYjT2xjkV3Wa8hqc52QoP4v8nneTEvm4J?cluster=devnet"
+    },
+    {
+      "item": "token creation",
+      "check": "cost (measured)",
+      "status": "MEASURED",
+      "detail": "0.01631304 SOL: Metaplex's protocol fee 0.01 SOL (held in the metadata account above its rent), rent 0.00628904 SOL (mint 82 B 0.0010668 SOL, metadata 607 B 0.0037338 SOL, vault 165 B 0.00148844 SOL), transaction fee 0.000024 SOL. 53268 CU, 734 bytes"
+    },
+    {
+      "item": "token creation",
+      "check": "rent is the same on mainnet",
+      "status": "PASS",
+      "detail": "0 B: devnet 650240, mainnet 650240; 82 B: devnet 1066800, mainnet 1066800; 165 B: devnet 1488440, mainnet 1488440; 607 B: devnet 3733800, mainnet 3733800; 1112 B: devnet 6299200, mainnet 6299200 lamports"
+    },
+    {
+      "item": "token creation",
+      "check": "total per token, with Bench's own accounts (estimate)",
+      "status": "MEASURED",
+      "detail": "0.01936104 SOL: the measured 0.01631304 SOL plus 0.003048 SOL for a token state (200 B, assumed), the one-per-number PDA (16 B, assumed) and the trusted-sale SOL vault (empty system account). The docs estimate 0.01–0.02 SOL"
+    },
+    {
+      "item": "damm 8",
+      "check": "cost per launch",
+      "status": "MEASURED",
+      "detail": "0.018017281 SOL: rent 0.016499841 SOL for the pool, position, NFT mint and account, and both vaults; 0.00148844 SOL for Bench's presale token vault; about 0.000029 SOL in fees (script 06: one transaction, 3 signatures, 1.4M CU limit at 10,000 µlamports)"
+    },
+    {
+      "item": "damm 8",
+      "check": "withdraw_all fits one transaction (v0 with the shared table)",
+      "status": "PASS",
+      "detail": "10 instructions (compute budget, WSOL account, claim, remove all, drop, restart, unwrap, fee split, tip), 20 accounts, 2 signatures: 987 of 1232 bytes"
+    },
+    {
+      "item": "damm 8",
+      "check": "withdraw_all fits one v1 transaction (no table needed)",
+      "status": "PASS",
+      "detail": "all accounts inline: 1044 of 4096 bytes"
+    },
+    {
+      "item": "damm 8",
+      "check": "Bench's withdraw_all as one instruction (estimate)",
+      "status": "MEASURED",
+      "detail": "24 accounts, 2 signatures (bench_payer and the creator's passkey wallet; the vault PDA signs through invoke_signed): 783 bytes with the shared table, 995 inline"
+    },
+    {
+      "item": "damm 8",
+      "check": "withdraw_all landed: fees, payout, price drop and restart in one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/2TTdSxMsyUjn437jELbDUYmdZ3SaH8nYkhWpB4fnXMFkrjsuxdtHjt4SV66YDEmFso8rfyRw84jmbSbfSep9q9pg?cluster=devnet: claimed 0.000299117 SOL, removed 0.014772067 SOL + 20991697.564308 tokens, the drop sold 0.620306 tokens for 0.000001454 SOL and reached P_min, and the restart put 20991696.943991 tokens back token-only"
+    },
+    {
+      "item": "damm 8",
+      "check": "the owner gets native SOL only, Bench half the fees",
+      "status": "PASS",
+      "detail": "owner +0.014923079 SOL (position SOL + drop SOL + half the fees), Bench +0.000149559 SOL; the owner's tokens stay in the vault and the new position"
+    },
+    {
+      "item": "damm 8",
+      "check": "cost per restart (the pull)",
+      "status": "MEASURED",
+      "detail": "0.000034 SOL: transaction fee 0.000024 SOL plus a 0.00001 SOL tip stand-in (Jito's real tip is set at send time). No new accounts. 96445 CU, 987 bytes. bench_payer pays it"
+    },
+    {
+      "item": "damm 8",
+      "check": "fees scale with the compute limit",
+      "status": "INFO",
+      "detail": "These transactions set a 1.4M CU limit at 10,000 µlamports. Setting the limit near the measured use (plus a margin) cuts the priority fee to a fraction."
+    }
+  ],
+  "mint": "F5a1HaCn6bqrQiaLEfJv5dB17Qu289xLg3YXVBjLo8t",
+  "metadata": "CEQWvqqAsqrWAWRTL5sH62bwvSJEPFGeLFAXRT9TiKoX",
+  "pool": "3fGhTMKVYWccW9x11AkPjD92yEoeBvWUD8zpUQaEQBuw",
+  "tokenCreation": {
+    "spent": 16313040,
+    "rents": {
+      "mint": 1066800,
+      "metadata": 3733800,
+      "vault": 1488440
+    },
+    "metaplexFee": 10000000,
+    "fee": 24000,
+    "other": 0
+  },
+  "launchRent": 16499841,
+  "pull": {
+    "signature": "2TTdSxMsyUjn437jELbDUYmdZ3SaH8nYkhWpB4fnXMFkrjsuxdtHjt4SV66YDEmFso8rfyRw84jmbSbfSep9q9pg",
+    "inline": {
+      "version": "legacy",
+      "sizeBytes": 1044,
+      "signatures": 2,
+      "staticKeys": 20,
+      "loadedFromTables": 0,
+      "totalAccounts": 20,
+      "instructions": 10
+    },
+    "withTable": {
+      "version": "v0",
+      "sizeBytes": 987,
+      "signatures": 2,
+      "staticKeys": 17,
+      "loadedFromTables": 3,
+      "totalAccounts": 20,
+      "instructions": 10
+    },
+    "estimate": {
+      "withTable": {
+        "version": "v0",
+        "sizeBytes": 783,
+        "signatures": 2,
+        "staticKeys": 16,
+        "loadedFromTables": 8,
+        "totalAccounts": 24,
+        "instructions": 3
+      },
+      "inline": {
+        "version": "legacy",
+        "sizeBytes": 995,
+        "signatures": 2,
+        "staticKeys": 24,
+        "loadedFromTables": 0,
+        "totalAccounts": 24,
+        "instructions": 3
+      }
+    },
+    "computeUnits": 96445,
+    "fee": 24000
+  }
+}

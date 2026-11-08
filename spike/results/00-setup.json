@@ -1,0 +1,135 @@
+{
+  "script": "00-setup",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T12:20:56.334Z",
+  "finishedAt": "2026-11-08T12:20:59.843Z",
+  "counts": {
+    "PASS": 7,
+    "INFO": 8
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "RPC is devnet",
+      "status": "PASS",
+      "detail": "https://api.devnet.solana.com (genesis hash is devnet's)"
+    },
+    {
+      "item": "setup",
+      "check": "payer wallet",
+      "status": "INFO",
+      "detail": "HnbaK9jQPW4SJ5iHxAZ5fkLQ6ZvdCxWo6iVd6eam6eHN (loaded): pays rent and fees (stands in for bench_payer); the only wallet to fund"
+    },
+    {
+      "item": "setup",
+      "check": "owner wallet",
+      "status": "INFO",
+      "detail": "5bsHBEoSdkqqrMekMyju9xQZWo2BGSTLyb7MQaK5qhMh (loaded): owns the position and holds the vault tokens (stands in for the program PDA)"
+    },
+    {
+      "item": "setup",
+      "check": "holder wallet",
+      "status": "INFO",
+      "detail": "HjLvLSwgfRjcLgc7kqbbJ11tubp172DwsNzcmq1AVa5B (loaded): trader who buys and sells"
+    },
+    {
+      "item": "setup",
+      "check": "outsider wallet",
+      "status": "INFO",
+      "detail": "BGbBGGnDQEaY2Ego2YSFHEPmYLXE6ithQF2HHC6cuZpb (loaded): adds outside liquidity"
+    },
+    {
+      "item": "setup",
+      "check": "bench wallet",
+      "status": "INFO",
+      "detail": "hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t (loaded): Bench treasury and referral receiver"
+    },
+    {
+      "item": "setup",
+      "check": "keypair files gitignored",
+      "status": "PASS",
+      "detail": "spike/.keys/*-keypair.json are ignored"
+    },
+    {
+      "item": "setup",
+      "check": "payer funded",
+      "status": "PASS",
+      "detail": "6 SOL (need ≥ 0.5 to start script 01, about 5 for the whole run)"
+    },
+    {
+      "item": "setup",
+      "check": "SDK program id",
+      "status": "PASS",
+      "detail": "@meteora-ag/cp-amm-sdk 1.5.1 targets cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+    },
+    {
+      "item": "setup",
+      "check": "SDK MAX_SQRT_PRICE",
+      "status": "PASS",
+      "detail": "79226673521066979257578248091 (program source: 79226673521066979257578248091)"
+    },
+    {
+      "item": "setup",
+      "check": "DAMM v2 deployed on devnet",
+      "status": "PASS",
+      "detail": "executable, upgradeable loader"
+    },
+    {
+      "item": "setup",
+      "check": "devnet deployment",
+      "status": "INFO",
+      "detail": "last deployed at slot 503166267 (2026-09-23), ELF 1430785 bytes, sha256 f838b2ae3ed23721…"
+    },
+    {
+      "item": "setup",
+      "check": "IDL versions",
+      "status": "INFO",
+      "detail": "SDK bundles cp_amm 0.2.5; devnet on-chain IDL: 0.2.0 (the IDL account is often not updated on deploys; the changelog lists no layout change for the instructions these scripts use)"
+    },
+    {
+      "item": "setup",
+      "check": "devnet vs mainnet binary",
+      "status": "INFO",
+      "detail": "DIFFERENT builds (mainnet last deployed at slot 457080014, 2026-10-15, sha256 0712ca6d350757b9…). Re-check key results on a mainnet fork before relying on them."
+    },
+    {
+      "item": "setup",
+      "check": "WSOL mint",
+      "status": "PASS",
+      "detail": "So11111111111111111111111111111111111111112 (classic SPL Token)"
+    }
+  ],
+  "wallets": {
+    "payer": "HnbaK9jQPW4SJ5iHxAZ5fkLQ6ZvdCxWo6iVd6eam6eHN",
+    "owner": "5bsHBEoSdkqqrMekMyju9xQZWo2BGSTLyb7MQaK5qhMh",
+    "holder": "HjLvLSwgfRjcLgc7kqbbJ11tubp172DwsNzcmq1AVa5B",
+    "outsider": "BGbBGGnDQEaY2Ego2YSFHEPmYLXE6ithQF2HHC6cuZpb",
+    "bench": "hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t"
+  },
+  "sdk": {
+    "version": "1.5.1",
+    "idlVersion": "0.2.5"
+  },
+  "devnetProgram": {
+    "executable": true,
+    "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+    "programData": "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH",
+    "lastDeploySlot": "503166267",
+    "upgradeAuthority": "DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX",
+    "elfBytes": 1430785,
+    "elfSha256": "f838b2ae3ed237211319493045b0a172c0946fd72ba8152895b98bb4d8a29a9c"
+  },
+  "mainnetProgram": {
+    "executable": true,
+    "owner": "BPFLoaderUpgradeab1e11111111111111111111111",
+    "programData": "AUh8bm2XsMfex3KjYGcM3G4uBqUNSDw6HEhWaWMYnyPH",
+    "lastDeploySlot": "457080014",
+    "upgradeAuthority": "JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd",
+    "elfBytes": 1430777,
+    "elfSha256": "0712ca6d350757b9a71a0ea40da8fe9d5b48fca044f2deae0b65a33320e6a59b"
+  },
+  "onchainIdl": {
+    "address": "F1hSvutXSc9iAvB9bQPmjNDwiN2tCXzazTEEvDgNCBMa",
+    "version": "0.2.0"
+  }
+}

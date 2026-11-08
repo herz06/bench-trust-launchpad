@@ -1,0 +1,100 @@
+{
+  "script": "04-price-drop",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T13:55:26.475Z",
+  "finishedAt": "2026-11-08T13:56:38.952Z",
+  "counts": {
+    "PASS": 8,
+    "MEASURED": 3,
+    "INFO": 1
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "the presale lifted the price into fee tier 1",
+      "status": "PASS",
+      "detail": "12.68x the start price (tier 1 from 10.76x; market cap equivalent 634 SOL on the real template)"
+    },
+    {
+      "item": "fee 4",
+      "check": "before the pull the fee follows the market cap",
+      "status": "PASS",
+      "detail": "a 0.001 SOL buy paid 0.0000144 SOL = 1.44% (scheduler predicts 1.44%, cliff 1.50%): https://solscan.io/tx/649NYnX1o2uRRmwUCtU1Y487Tm4C3Sy7BFMjTZooSVR1n8E5w6HJSW4x775iYEiNAPEBPjeCTd1Je5zkgjgwtPAn?cluster=devnet"
+    },
+    {
+      "item": "damm 4",
+      "check": "main: the pull leaves only the anchor",
+      "status": "PASS",
+      "detail": "owner received 1.281357451 SOL and 58933.678721 tokens; pool liquidity = anchor (18902287831770629596802439 Q64), price 12.695x the start"
+    },
+    {
+      "item": "damm 4",
+      "check": "the price drop reaches P_min exactly (no outside liquidity)",
+      "status": "PASS",
+      "detail": "from 12.69x to 1.000000x the start: https://solscan.io/tx/2hBcfCqRHvPMMZ9kat6sPYo31SJAJBJiLWZXwghxykofHEh8saVtGrp4V8Y9YYw8EuoLiYCcg1S8ASg5GndkZgGt?cluster=devnet"
+    },
+    {
+      "item": "damm 4",
+      "check": "only the tokens needed leave the vault",
+      "status": "PASS",
+      "detail": "offered the whole vault (58933.678721 tokens), used 15.106043 tokens (needed 15.106042 tokens); 58918.572678 tokens stayed in the vault"
+    },
+    {
+      "item": "damm 4",
+      "check": "SOL from the price drop (goes to the owner)",
+      "status": "MEASURED",
+      "detail": "0.000126302 SOL after a fee of 0.000001846 SOL (1.44%: the tier at the pre-swap price). CU 33164"
+    },
+    {
+      "item": "fee 4",
+      "check": "after the pull the fee is back at 1.50%",
+      "status": "PASS",
+      "detail": "a 0.001 SOL buy paid 0.000015 SOL = 1.50%: https://solscan.io/tx/zE2SvZE8cEbPEys6kYk5utRuQ8yEPHTRPihH1RKpDfLxXAW6dPhwoaYmPM6jh2wSQySTtT6UyZXf9tR7ARDonxF?cluster=devnet"
+    },
+    {
+      "item": "damm 4",
+      "check": "ExactIn exact: the pull leaves only the anchor",
+      "status": "PASS",
+      "detail": "owner received 0.295470449 SOL and 131979.258327 tokens; pool liquidity = anchor (18902287831770629596802439 Q64), price 2.531x the start"
+    },
+    {
+      "item": "damm 4",
+      "check": "ExactIn with the computed amount",
+      "status": "MEASURED",
+      "detail": "sold 7.800754 tokens: the price ends 10400443038 Q64 units above P_min (rounding): https://solscan.io/tx/2dJE78TNxXyuXw58jqd4a8m2it5st85qqAZndF3sGA2SB2xqKFD4Rjyrroo9dG3Uq2qrasmkqPASE79mnP17fUc1?cluster=devnet"
+    },
+    {
+      "item": "damm 4",
+      "check": "ExactIn surplus: the pull leaves only the anchor",
+      "status": "PASS",
+      "detail": "owner received 0.295470449 SOL and 131979.258327 tokens; pool liquidity = anchor (18902287831770629596802439 Q64), price 2.531x the start"
+    },
+    {
+      "item": "damm 4",
+      "check": "ExactIn with twice the amount",
+      "status": "MEASURED",
+      "detail": "rejected by the program: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x177f"
+    },
+    {
+      "item": "damm 4",
+      "check": "what Bench's program should do",
+      "status": "INFO",
+      "detail": "Sell the vault's tokens with swap2 PartialFill (minimum out 0 is fine: the range's bottom is the price limit). DAMM v2 stops exactly at P_min and takes only the tokens it needs, so the program needs no price math."
+    }
+  ],
+  "template": {
+    "name": "scaled",
+    "supplyTokens": 210000,
+    "m0Sol": 0.5,
+    "supply": "210000000000",
+    "m0Lamports": "500000000",
+    "sqrtMinPrice": "900108944359803676",
+    "sqrtMaxPrice": "79226673521066979257578248091"
+  },
+  "anchorDivisor": "10000",
+  "presaleMain": "1300000000",
+  "main": {
+    "pool": "HfWDKAr9E85WqpT8fstCm3tRESHf6jH6e1HyaoJsiBvJ",
+    "mint": "12PKucsmwPsZewYym11zF2wFkCJxfYAHsFQGXLLrgYCR"
+  }
+}

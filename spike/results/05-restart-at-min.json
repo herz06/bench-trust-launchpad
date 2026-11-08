@@ -1,0 +1,146 @@
+{
+  "script": "05-restart-at-min",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T13:53:52.265Z",
+  "finishedAt": "2026-11-08T13:55:24.146Z",
+  "counts": {
+    "PASS": 7,
+    "MEASURED": 5,
+    "INFO": 2
+  },
+  "entries": [
+    {
+      "item": "damm 5",
+      "check": "the price is at P_min before the restart",
+      "status": "PASS",
+      "detail": "sqrt price 900108944359803676"
+    },
+    {
+      "item": "damm 5",
+      "check": "at P_min the restart needs 0 SOL (SDK quote)",
+      "status": "PASS",
+      "detail": "adding 131971.457572 tokens → liquidity 118788689362107119879530507448, SOL 0 lamports"
+    },
+    {
+      "item": "damm 5",
+      "check": "token-only add at P_min succeeds",
+      "status": "PASS",
+      "detail": "deposited 131971.457572 tokens and 0 lamports; the price stays at P_min: https://solscan.io/tx/5pTsKHSJas6SC1tuXp89UaPmMcTbEkodWZd3qKQMxUD4dyxQQukZuEN9xvGELSxWbHMz7iuNidHJ4ryobYLgoM5Q?cluster=devnet"
+    },
+    {
+      "item": "damm 5",
+      "check": "the position holds the restart plus the anchor",
+      "status": "PASS",
+      "detail": "unlocked 118788689362107119879530507448, locked 18902287831770629596802439, pool liquidity 118807591649938890509127309887"
+    },
+    {
+      "item": "damm 5",
+      "check": "restart transaction",
+      "status": "MEASURED",
+      "detail": "131971.457572 tokens of the vault's 131971.457572 tokens went into the position, 0 base units of dust stayed; 44387 CU, 836 bytes"
+    },
+    {
+      "item": "damm 5",
+      "check": "the restarted pool trades from the start price at 1.50%",
+      "status": "PASS",
+      "detail": "a 0.01 SOL buy got 4011.275786 tokens and paid 0.00015 SOL: https://solscan.io/tx/4oUyzv1g4hTchZDq2PJUjDTHALB272Mhj375kb7hjxP5pqQC5CetCrfzoj51EhEWkXRzW5Nzy3sngoUsPXcYecEQ?cluster=devnet"
+    },
+    {
+      "item": "damm 5",
+      "check": "same SOL, faster price rise in the new cycle",
+      "status": "INFO",
+      "detail": "0.01 SOL lifts the price 6.367% in cycle 2 vs 3.979% in cycle 1 (the position holds 131971.457572 tokens instead of 210000 tokens; accepted in the docs)"
+    },
+    {
+      "item": "damm 5",
+      "check": "gap 1000000 base units: SOL to restart there",
+      "status": "MEASURED",
+      "detail": "the price is 1.025e-1 above the start; adding 131958.52828 tokens needs 16494833 lamports (16.49 per base unit of gap)"
+    },
+    {
+      "item": "damm 5",
+      "check": "gap 10000 base units: SOL to restart there",
+      "status": "MEASURED",
+      "detail": "the price is 9.532e-4 above the start; adding 131943.608987 tokens needs 149753 lamports (14.98 per base unit of gap)"
+    },
+    {
+      "item": "damm 5",
+      "check": "gap 100 base units: SOL to restart there",
+      "status": "MEASURED",
+      "detail": "the price is 9.612e-6 above the start; adding 131929.669794 tokens needs 1510 lamports (15.10 per base unit of gap)"
+    },
+    {
+      "item": "damm 5",
+      "check": "gap 1 base units: SOL to restart there",
+      "status": "MEASURED",
+      "detail": "the price is 1.838e-7 above the start; adding 131915.740402 tokens needs 29 lamports (29.00 per base unit of gap)"
+    },
+    {
+      "item": "damm 5",
+      "check": "restart a hair above P_min with the quoted lamports",
+      "status": "PASS",
+      "detail": "deposited 131915.740402 tokens and 29 lamports; price unchanged: https://solscan.io/tx/3tQa94EqC6BvK9VdbkZjpuxK5VBAW9LTyQ94gb2wSHoS74RZUFWMiQBXQskxU3vCCDbjWu8P63JGUWsUuzoqpvUR?cluster=devnet"
+    },
+    {
+      "item": "damm 5",
+      "check": "the SDK quote is exactly the SOL the program needs",
+      "status": "PASS",
+      "detail": "for every gap, the quoted lamports pass and 1 lamport less fails"
+    },
+    {
+      "item": "damm 5",
+      "check": "what a gap costs",
+      "status": "INFO",
+      "detail": "lamports ≈ gap × P_min × (vault tokens / anchor tokens). Here the vault holds 6282× the anchor's tokens: ~15.0 lamports per base unit (the 1-unit gap adds a lamport of rounding). With the 1e-4 anchor the ratio is at most 10,000 (nothing sold), so at most ~23.8 lamports per base unit. PartialFill avoids a gap entirely; a gap appears only if holders' sells leave the price just above P_min before a reseed."
+    }
+  ],
+  "template": {
+    "name": "scaled",
+    "supplyTokens": 210000,
+    "m0Sol": 0.5,
+    "supply": "210000000000",
+    "m0Lamports": "500000000",
+    "sqrtMinPrice": "900108944359803676",
+    "sqrtMaxPrice": "79226673521066979257578248091"
+  },
+  "gaps": [
+    {
+      "gap": "1000000 (1 tokens)",
+      "priceAboveStart": "1.025e-1",
+      "sqrtPriceAboveMin": "45005491136821819",
+      "lamportsNeeded": "16494833 (formula 16494832)",
+      "lamportsPerBaseUnit": "16.49",
+      "quotePasses": "yes",
+      "oneLessFails": "yes: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x1772"
+    },
+    {
+      "gap": "10000 (0.01 tokens)",
+      "priceAboveStart": "9.532e-4",
+      "sqrtPriceAboveMin": "428867384537666",
+      "lamportsNeeded": "149753 (formula 149752)",
+      "lamportsPerBaseUnit": "14.98",
+      "quotePasses": "yes",
+      "oneLessFails": "yes: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x1772"
+    },
+    {
+      "gap": "100 (0.0001 tokens)",
+      "priceAboveStart": "9.612e-6",
+      "sqrtPriceAboveMin": "4326090020289",
+      "lamportsNeeded": "1510 (formula 1509)",
+      "lamportsPerBaseUnit": "15.10",
+      "quotePasses": "yes",
+      "oneLessFails": "yes: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x1772"
+    },
+    {
+      "gap": "1 (0.000001 tokens)",
+      "priceAboveStart": "1.838e-7",
+      "sqrtPriceAboveMin": "82698498350",
+      "lamportsNeeded": "29 (formula 28)",
+      "lamportsPerBaseUnit": "29.00",
+      "quotePasses": "yes",
+      "oneLessFails": "yes: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x1772"
+    }
+  ],
+  "poolA": "4ZBN2eXH1dMjExnjjHBydfdsgqFSy7ZNpeubb9fHMp7a",
+  "poolB": "AmuHeif9rGfSmPXXuWRuFq2DAqqd7zgTd19awVkNVHmy"
+}

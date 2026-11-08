@@ -1,0 +1,24 @@
+{
+  "name": "bench-devnet-spike",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Devnet checks for docs/damm-v2.md section 4 and docs/fee-schedule.md section 5, run before the program is written",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "00-setup": "ts-node scripts/00-setup.ts"
+  },
+  "dependencies": {
+    "@coral-xyz/anchor": "0.31.1",
+    "@meteora-ag/cp-amm-sdk": "1.5.1",
+    "@solana/spl-token": "0.4.15",
+    "@solana/web3.js": "1.98.4",
+    "bn.js": "5.2.5",
+    "decimal.js": "10.6.0"
+  },
+  "devDependencies": {
+    "@types/bn.js": "5.2.0",
+    "@types/node": "24.19.2",
+    "ts-node": "10.9.2",
+    "typescript": "5.9.3"
+  }
+}

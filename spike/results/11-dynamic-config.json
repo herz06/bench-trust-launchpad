@@ -1,0 +1,25 @@
+{
+  "script": "11-dynamic-config",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T15:08:34.189Z",
+  "finishedAt": "2026-11-08T15:08:41.435Z",
+  "counts": {
+    "PASS": 1,
+    "INFO": 1
+  },
+  "entries": [
+    {
+      "item": "front-running",
+      "check": "without the token, nobody can create a pool for a Bench mint",
+      "status": "PASS",
+      "detail": "an outsider with 0.01 SOL and 0 tokens tried a SOL-only customizable pool: rejected (Program TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA failed: custom program error: 0x1 | Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x1). With 1 base unit the same attempt passes, so DAMM v2 needs at least 1 unit of each token at creation. Before launch every token is in the program, so no pool for the mint can exist before Bench's."
+    },
+    {
+      "item": "damm 9",
+      "check": "part B skipped",
+      "status": "INFO",
+      "detail": "set BENCH_DAMM_CONFIG to the dynamic config's address once Meteora has created it (and BENCH_POOL_CREATOR=<role> if its authority is a spike wallet)"
+    }
+  ],
+  "mint": "NXr4XhesrnGnU1U82NMLsEHUGZhxRDWkASdSvZLM8Vp"
+}

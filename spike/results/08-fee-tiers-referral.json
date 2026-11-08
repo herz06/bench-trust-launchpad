@@ -1,0 +1,175 @@
+{
+  "script": "08-fee-tiers-referral",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T14:18:40.581Z",
+  "finishedAt": "2026-11-08T14:19:54.937Z",
+  "counts": {
+    "PASS": 4,
+    "MEASURED": 2,
+    "INFO": 2
+  },
+  "entries": [
+    {
+      "item": "fee 5",
+      "check": "every trade pays the doc's tier fee at its pre-swap price",
+      "status": "PASS",
+      "detail": "10 trades (7 buys, 3 sells) across tiers 0, 1, 2, 3: paid = scheduler = doc table"
+    },
+    {
+      "item": "fee 5",
+      "check": "a single large swap pays the fee at the pre-swap price",
+      "status": "PASS",
+      "detail": "one 0.4 SOL buy took the price from 1x to 78.9x (tier 3) and paid 0.006 SOL = 1.50% on the whole amount: https://solscan.io/tx/QP7FQhXormzNi8oQ6oaG8esT7j7TrCmQwnNFVxnF78HdtBtJA5TkeA1Kxu8i4kbDhA1twqAZSH1xmyfJC6qXihY?cluster=devnet"
+    },
+    {
+      "item": "fee 5",
+      "check": "the same kind of SOL spread over several buys",
+      "status": "MEASURED",
+      "detail": "7 buys of 0.06 SOL (0.42 SOL) paid 1.423% on average, vs 1.500% for the single buy"
+    },
+    {
+      "item": "fee 5",
+      "check": "for the presale",
+      "status": "INFO",
+      "detail": "The presale swap pays 1.50% on all of its SOL, because it starts at the start price. Spread over public buys, the same SOL would pay a little less as the price passes tier boundaries. This matches the doc's expectation."
+    },
+    {
+      "item": "fee 6",
+      "check": "Bench as referral on a buy: 20% of the protocol fee, in SOL",
+      "status": "PASS",
+      "detail": "fee 0.0003 SOL: LP 0.00024 SOL (80%), Meteora 0.000048 SOL (16%), Bench 0.000012 SOL (4%); Bench's WSOL account got 0.000012 SOL: https://solscan.io/tx/3iHNc29Bgwvqpfb6iE8uqozJ8LCZ7LmQkp2bCdAwjq3VoDtqXpiE3oiuBaWuBFPRi8R3GSgfUiWekNncKAcycLhv?cluster=devnet"
+    },
+    {
+      "item": "fee 6",
+      "check": "Bench as referral on a sell: 20% of the protocol fee, in SOL",
+      "status": "PASS",
+      "detail": "fee 0.000320299 SOL: LP 0.00025624 SOL (80%), Meteora 0.000051248 SOL (16%), Bench 0.000012811 SOL (4%); Bench's WSOL account got 0.000012811 SOL: https://solscan.io/tx/5JrVcJHp9kSWCTBLdWzfoi8nNp2iQgqRKLRBDL9UknaNDJEVkvFYrbYwWgmFwvNYvcPZFdZnadWWHizytvQw5sXU?cluster=devnet"
+    },
+    {
+      "item": "fee 6",
+      "check": "referral account with the wrong mint (token A instead of WSOL)",
+      "status": "MEASURED",
+      "detail": "rejected: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x3. Bench must pass its WSOL account."
+    },
+    {
+      "item": "setup",
+      "check": "SOL recovered from the test pools",
+      "status": "INFO",
+      "detail": "0.406701924 SOL back to the owner"
+    }
+  ],
+  "template": {
+    "name": "tiny",
+    "supplyTokens": 21000,
+    "m0Sol": 0.05,
+    "supply": "21000000000",
+    "m0Lamports": "50000000",
+    "sqrtMinPrice": "900108944359803676",
+    "sqrtMaxPrice": "79226673521066979257578248091"
+  },
+  "rows": [
+    {
+      "trade": "buy 1 (0.06 SOL)",
+      "priceBefore": "1.00x",
+      "tier": 0,
+      "schedulerFee": "1.50%",
+      "docFee": "1.50%",
+      "paid": "0.0009 SOL (1.5000%)",
+      "match": "yes"
+    },
+    {
+      "trade": "buy 2 (0.06 SOL)",
+      "priceBefore": "4.76x",
+      "tier": 0,
+      "schedulerFee": "1.50%",
+      "docFee": "1.50%",
+      "paid": "0.0009 SOL (1.5000%)",
+      "match": "yes"
+    },
+    {
+      "trade": "buy 3 (0.06 SOL)",
+      "priceBefore": "11.32x",
+      "tier": 1,
+      "schedulerFee": "1.44%",
+      "docFee": "1.44%",
+      "paid": "0.000864 SOL (1.4400%)",
+      "match": "yes"
+    },
+    {
+      "trade": "buy 4 (0.06 SOL)",
+      "priceBefore": "20.67x",
+      "tier": 1,
+      "schedulerFee": "1.44%",
+      "docFee": "1.44%",
+      "paid": "0.000864 SOL (1.4400%)",
+      "match": "yes"
+    },
+    {
+      "trade": "buy 5 (0.06 SOL)",
+      "priceBefore": "32.83x",
+      "tier": 2,
+      "schedulerFee": "1.38%",
+      "docFee": "1.38%",
+      "paid": "0.000828 SOL (1.3800%)",
+      "match": "yes"
+    },
+    {
+      "trade": "buy 6 (0.06 SOL)",
+      "priceBefore": "47.79x",
+      "tier": 2,
+      "schedulerFee": "1.38%",
+      "docFee": "1.38%",
+      "paid": "0.000828 SOL (1.3800%)",
+      "match": "yes"
+    },
+    {
+      "trade": "buy 7 (0.06 SOL)",
+      "priceBefore": "65.55x",
+      "tier": 3,
+      "schedulerFee": "1.32%",
+      "docFee": "1.32%",
+      "paid": "0.000792 SOL (1.3200%)",
+      "match": "yes"
+    },
+    {
+      "trade": "sell 1 (4684.296501 tokens)",
+      "priceBefore": "86.13x",
+      "tier": 3,
+      "schedulerFee": "1.32%",
+      "docFee": "1.32%",
+      "paid": "0.004130043 SOL (1.3200%)",
+      "match": "yes"
+    },
+    {
+      "trade": "sell 2 (4684.296501 tokens)",
+      "priceBefore": "9.14x",
+      "tier": 0,
+      "schedulerFee": "1.50%",
+      "docFee": "1.50%",
+      "paid": "0.000913038 SOL (1.5000%)",
+      "match": "yes"
+    },
+    {
+      "trade": "sell 3 (4684.296501 tokens)",
+      "priceBefore": "3.26x",
+      "tier": 0,
+      "schedulerFee": "1.50%",
+      "docFee": "1.50%",
+      "paid": "0.000388765 SOL (1.5000%)",
+      "match": "yes"
+    }
+  ],
+  "bigBuy": {
+    "trade": "one big buy (0.4 SOL)",
+    "priceBefore": "1.00x",
+    "tier": 0,
+    "schedulerFee": "1.50%",
+    "docFee": "1.50%",
+    "paid": "0.006 SOL (1.5000%)",
+    "match": "yes"
+  },
+  "pools": {
+    "tiers": "B7nBsni1xfe2P5R4SrJJh1NiMkg3f9bF36JXkmpkZkzZ",
+    "bigBuy": "3p6vSgfAnN9fhuQPQxi3SCvVNxT4xXHRJUZTWLuBzPTx"
+  }
+}

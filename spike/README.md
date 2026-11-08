@@ -1,0 +1,151 @@
+# Devnet spike
+
+Scripts that check the devnet checklists in `docs/damm-v2.md` (section 4) and `docs/fee-schedule.md` (section 5) before Bench's program is written (`docs/docs-index.md`, build step 1). This is throwaway verification code, kept separate from the app because Meteora's SDK needs web3.js v1 and Anchor 0.31.
+
+## Run
+
+```bash
+cd spike
+npm install
+npx ts-node scripts/00-setup.ts      # creates the test wallets, checks the DAMM v2 deployment
+npx ts-node scripts/01-concentrated-pool.ts
+npx ts-node scripts/02-fee-expiration.ts  # waits ~2 min for a short schedule to expire
+npx ts-node scripts/03-anchor-lock.ts
+npx ts-node scripts/04-price-drop.ts
+npx ts-node scripts/05-restart-at-min.ts
+npx ts-node scripts/06-launch-one-tx.ts
+npx ts-node scripts/07-onlyb-fees.ts
+npx ts-node scripts/08-fee-tiers-referral.ts
+npx ts-node scripts/09-outside-liquidity.ts  # ~40 transactions
+npx ts-node scripts/10-costs-and-pull-tx.ts
+npx ts-node scripts/11-dynamic-config.ts  # part A; part B: BENCH_DAMM_CONFIG=<address> [BENCH_POOL_CREATOR=<role>]
+npx tsc --noEmit                     # type-check
+```
+
+- Devnet only: every script checks the genesis hash and refuses any other cluster. Set `RPC_URL` to use another devnet endpoint.
+- Wallets live in `spike/.keys/<role>-keypair.json` (gitignored). Only `payer` needs SOL: the devnet RPC faucet is closed, so fund it at https://faucet.solana.com or from a CLI wallet (`solana transfer <payer> 6 --url devnet --allow-unfunded-recipient`). About 5 SOL covers the whole run.
+- Each script prints a PASS / FAIL / MEASURED / INFO table and writes `results/<script>.json`.
+- Stand-ins until the program exists: `owner` plays the program PDA that owns the position, and its token account plays the program vault. `payer` plays `bench_payer`. The presale buy is made by `owner` (the sale vault), and its tokens then move to `holder` (the depositors), so they're never part of a restart.
+- The harmless `bigint: Failed to load bindings` warning comes from a dependency; it falls back to pure JS.
+- The public devnet RPC rate-limits (`429 Too Many Requests`); web3.js retries on its own. Set `RPC_URL` to a private devnet endpoint for a quieter run.
+
+## Results
+
+| Checklist item                                      | Script                     | Status                                     | Evidence                             |
+| --------------------------------------------------- | -------------------------- | ------------------------------------------ | ------------------------------------ |
+| Setup: wallets, DAMM v2 deployment                  | `00-setup.ts`              | Done (all checks pass)                     | `results/00-setup.json`              |
+| damm 1, fee 2, fee 3, token order, `sqrt_min_price` | `01-concentrated-pool.ts`  | Done (31 PASS)                             | `results/01-concentrated-pool.json`  |
+| fee 1 (scheduler expiration)                        | `02-fee-expiration.ts`     | Done (7 PASS)                              | `results/02-fee-expiration.json`     |
+| damm 2 (anchor lock)                                | `03-anchor-lock.ts`        | Done (10 PASS); anchor 1e-4 chosen         | `results/03-anchor-lock.json`        |
+| damm 4, fee 4 (price drop, fee reset)               | `04-price-drop.ts`         | Done (8 PASS)                              | `results/04-price-drop.json`         |
+| damm 5 (restart at `P_min`)                         | `05-restart-at-min.ts`     | Done (7 PASS)                              | `results/05-restart-at-min.json`     |
+| damm 3 (launch in one transaction, griefing)        | `06-launch-one-tx.ts`      | Done (5 PASS); CPI version in build step 5 | `results/06-launch-one-tx.json`      |
+| damm 6 (`OnlyB` fees)                               | `07-onlyb-fees.ts`         | Done (7 PASS)                              | `results/07-onlyb-fees.json`         |
+| fee 5, fee 6 (fee per swap, referral)               | `08-fee-tiers-referral.ts` | Done (4 PASS)                              | `results/08-fee-tiers-referral.json` |
+| damm 7 (outside liquidity)                          | `09-outside-liquidity.ts`  | Done (10 PASS), new drop/reseed rules      | `results/09-outside-liquidity.json`  |
+| damm 8 (costs, pull in one transaction)             | `10-costs-and-pull-tx.ts`  | Done (6 PASS)                              | `results/10-costs-and-pull-tx.json`  |
+| damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Blocked until Meteora creates the config   |                                      |
+
+## Notes from setup
+
+- Devnet and mainnet run different DAMM v2 builds: devnet was last deployed 2026-09-23, mainnet 2026-10-15. Devnet builds can also differ by design (for example, compiled-in admin keys). Re-check the key results against mainnet on a mainnet fork before relying on them (`docs/creator-withdrawal-model.md`, Launch reliability 9).
+- The SDK (1.5.1) bundles the cp_amm 0.2.5 IDL. The devnet IDL account still says 0.2.0, but IDL accounts are often not updated on deploys.
+
+## Notes from 01 (concentrated pool)
+
+- **`sqrt_min_price` is right:** 900,108,944,359,803,676, both by exact integer math and by the SDK's `getSqrtPriceFromPrice`.
+- **Precise at the global maximum:** on-chain liquidity equals the SDK's and an independent formula exactly. Quotes from 0.001 SOL up to u64::MAX lamports follow the doc's curve (`supply·S/(M0+S)`, market cap `M0(1+S/M0)²`) within 1e-11, and a real buy and sell matched their quotes to the unit. Even u64::MAX lamports leaves 57,549 base units in the position, so it can't sell out.
+- **Token order:** DAMM v2 keeps A and B as passed. A mint that sorts after WSOL was accepted as token A. Grinding stays useful because the pool PDA is order-independent and the docs want one code path.
+- **"Quote amount 0" means 1 lamport:** the position deposits 0 SOL, but the program adds a 1-lamport WSOL minimum to the reserve, so the pool payer needs 1 lamport of WSOL.
+- **The pool-creation payer supplies the tokens:** `initialize_customizable_pool` takes token A from the payer's token account and charges the rent to the payer. In Bench's launch, that payer must be a data-less PDA that owns the vault tokens and holds the rent lamports (build step 5).
+- **Fees:** the market-cap scheduler works on this pool type with `OnlyB` and stores exactly 15,000,000 / 19 / 22,803 / 600,000 with expiration u32::MAX. Its reference price is the start price. A buy and a sell at the start each paid exactly 1.50% in SOL, split 20% protocol and 80% LP. The pool records protocol 20% and referral 20% of that.
+- **Cost:** pool creation is 0.0165 SOL rent (pool 1,112 B, position 408 B, NFT mint 465 B, NFT account and two vaults 165 B each), 106,591 CU and 1,127 bytes as a standalone transaction. That leaves little room for the presale swap in the same transaction (item damm 3, script 06).
+
+## Notes from 02 (fee expiration)
+
+- **The maximum is u32::MAX:** `scheduler_expiration_duration` is a u32 and the program only checks that it's above 0. A pool with u32::MAX (4,294,967,295 s) was accepted and stores it. With timestamp activation that's 136.1 years: a pool activated 2026-11-08 keeps its schedule until 2162-12-15.
+- **Expiry is real:** a pool with a 90-second schedule charged 1.50% 3 s after activation and **0.36% at 107 s, at the start price**. The SDK quote predicted the expired fee exactly.
+- **The boundary works:** the SDK's fee math (which mirrors the program's) gives 1.50% at activation + u32::MAX seconds and 0.36% one second later, with no overflow.
+- **Rule for the program:** every Bench pool must use expiration u32::MAX and timestamp activation. With slot activation the field would count slots, about 54 years at 400 ms per slot.
+
+## Notes from 03 (anchor lock)
+
+- **Lock and removal are exact:** for every anchor size, `permanent_lock_position` locked exactly the requested liquidity and `remove_all_liquidity` left exactly that slice (position unlocked 0, pool liquidity = the slice). Payouts equalled the SDK's withdraw quote to the unit. A second `remove_all_liquidity` fails with `InsufficientLiquidity` (6023).
+- **Every size keeps the price movable:** with only the anchor left, a PartialFill sell from the vault moved the price back to exactly `P_min` for anchors from 1e-2 to 1e-10 of the position. That held at ~3.9x the start price (sweep A, scaled template) and after the smallest possible launch of 0.001 SOL (sweep B, real template).
+- **Tiny anchors rely on 0-SOL swaps:** when the anchor holds less than 1 lamport at the pull price (1e-10 in sweep A, 1e-6 in sweep B), the SDK refuses to quote ("Amount out must be greater than 0"), but the program accepts the swap with minimum out 0 and still moves the price to `P_min`. Bench's program builds this swap itself, so it works today; it would break if Meteora added the SDK's check on-chain.
+- **What the size costs:** the anchor keeps `share × supply` tokens at `P_min` forever (real template: 1e-4 → 2,100 tokens, 1e-5 → 210, 1e-6 → 21). Its SOL at a pull is `share × position SOL`, and the price drop pays it out to the owner minus the fee. Tokens needed for the drop are ≤ `share × tokens sold`.
+- **Suggested size: 1e-4 of the launch liquidity.** Even after a 0.001 SOL launch the anchor then holds ~98 lamports at a pull, so the drop never depends on DAMM accepting a 0-SOL swap. It locks 2,100 tokens (0.01% of supply) for good. **Chosen 2026-11-08** and written into the template in `docs/creator-withdrawal-model.md`; scripts use `ANCHOR_DIVISOR` in `lib/template.ts`.
+- **Compute (SDK-built transactions, including ATA setup and unwrap):** lock ~7k CU, remove all ~43–51k CU, price drop ~33–40k CU.
+
+## Notes from 04 (price drop and fee reset)
+
+- **The drop lands exactly on `P_min`:** after a presale that lifted the price to 12.7x the start (tier 1, equivalent to a 634 SOL market cap on the real template), the pull left only the 1e-4 anchor. A `swap2` PartialFill sell offering the whole vault (58,934 tokens; the presale's tokens belong to the depositors and aren't in it) then brought the sqrt price to exactly `sqrt_min_price`.
+- **Only the needed tokens leave the vault:** that sell used 15.106043 tokens (computed need 15.106042, so 1 base unit of rounding), and the rest stayed in the vault. The SOL out (0.000126 SOL) goes to the owner, after a 1.44% fee: the tier at the pre-swap price.
+- **The fee follows the price both ways:** before the pull a 0.001 SOL buy paid 1.44% (tier 1, as the scheduler predicts). After the drop the same buy paid 1.50% again.
+- **ExactIn can't be used for the drop:** with the computed amount it stops just above `P_min` (10,400,443,038 Q64 units, about 2e-8 in price), because token amounts are whole base units. With twice the amount the program rejects the swap: `PriceRangeViolation` (6015, "Trade is over price range").
+- **For the program:** sell the vault's tokens with `swap2` PartialFill and minimum out 0. The range's bottom is the price limit; DAMM v2 stops exactly there and takes only what it needs, so no price math is needed. Script 05 checks the restart at `P_min`, including the "hair above" case ExactIn produces.
+
+## Notes from 05 (restart at `P_min`)
+
+- **At `P_min` the restart is token-only:** after a pull and the PartialFill drop, adding the whole vault (131,971 tokens) to the same position needed 0 lamports (SDK quote and on-chain). The price stayed at `P_min`, the position held the restart plus the 1e-4 anchor, and no dust was left. One add: ~43k CU, 836 bytes (SDK-built).
+- **The new cycle works:** the restarted pool trades from the start price at 1.50%. The same 0.01 SOL lifts the price 6.4% in cycle 2 vs 4.0% in cycle 1, because the position holds fewer tokens (accepted in the docs).
+- **A hair above `P_min` costs ~15–24 lamports per base unit of gap:** the SOL needed is `gap × P_min × (vault tokens / anchor tokens)`. Measured: 1 token of gap → 0.0165 SOL, 0.01 token → 149,753 lamports, 0.0001 token → 1,510, 1 base unit → 29. With the 1e-4 anchor the ratio is at most 10,000, so at most ~24 lamports per base unit.
+- **The SDK quote is exact:** for every gap the quoted lamports passed and 1 lamport less failed with `ExceededSlippage` (6002), so the program can compute the SOL it needs exactly. The 1-base-unit case was sent: 29 lamports, price unchanged.
+- **When a gap can occur:** never in `withdraw_all` without outside liquidity (PartialFill lands exactly on `P_min`). Only if holders' sells leave the price just above `P_min` before a `reseed` (script 09).
+- **Shared flows:** `lib/flows.ts` now holds the launch (with the presale tokens moved to the depositors) and the pull (lock 1e-4 anchor, remove all), used from script 04 on.
+
+## Notes from 06 (launch in one transaction, griefing)
+
+- **The whole launch lands in one transaction:** pool creation, wrapping the presale SOL, the presale swap and the 1e-4 anchor lock (12 instructions, 22 accounts, 3 signatures) landed atomically in one v0 transaction of 1,143 bytes, using one lookup table of shared accounts. It used 138,433 CU (9.9% of the 1.4M limit). The presale bought exactly the curve's amount and the price opened on the curve.
+- **Bench's one-instruction version is smaller:** an estimate (one instruction of our program listing the same accounts plus Bench's own, 30 accounts) comes to 887 bytes as v0 with the table, 1,192 bytes with every account inline. With a PDA as the position NFT mint (1 signature), 823 / 1,128 bytes. The limit is 1,232 bytes, and 64 accounts.
+- **v1 transactions make the lookup table optional:** v1 (SIMD-0385, live on mainnet since 2026-09-15) allows 4,096 bytes with all accounts inline but no tables, so the 1,192-byte launch fits easily. The docs' plan (one global lookup table) works too. web3.js v1, which the Meteora SDK uses, can't build v1 transactions; `@solana/kit` can.
+- **Pre-funding doesn't block creation:** an outsider sent 0.001 SOL to all six future addresses (pool, both vaults, position, NFT account, NFT mint) before creation; the pool was still created. DAMM v2's Anchor `init` tops up pre-funded accounts instead of failing. The pool and vault addresses are predictable as soon as the mint exists; the position, NFT account and NFT mint only if the NFT mint is a PDA.
+- **Left for the program (build step 5):** the real CPI version (one instruction, PDA signers through `invoke_signed`) gets its final size and CU there. Each CPI adds a few thousand CU.
+
+## Notes from 07 (`OnlyB` fees)
+
+- **Every fee is in SOL:** across a presale, three buys and two sells, the pool's token-A fee totals (LP, protocol, per-liquidity accumulator) stayed exactly 0 after every trade. Buys paid 1.5000% of the SOL in, sells 1.5000% of the gross SOL out.
+- **Split:** Meteora's protocol share came to 19.9999% of all fees (rounding), and the position got the rest: 0.001071902 SOL of LP fees.
+- **The claim is SOL only and leaves the liquidity alone:** the position's unclaimed fees were 0 tokens and 0.001071901 SOL (1 lamport of rounding stays in the pool). `claim_position_fee` paid exactly that, as native SOL after the unwrap, with no tokens. Unlocked liquidity, the 1e-4 anchor, the pool's liquidity and the price were all unchanged, and nothing was left to claim. ~38k CU, 815 bytes (SDK-built).
+- **The anchor earns too:** the position holds all the liquidity, anchor included, so its fees come with the same claim.
+- **For `claim_fees` (Bench's program):** the program splits the claimed SOL 50/50 between owner and Bench. An odd lamport needs a rule (e.g. it goes to Bench). The token-fee fallback in the spec never triggers with `OnlyB`.
+
+## Notes from 08 (fee tiers, referral)
+
+- **Every trade pays its tier, at the pre-swap price:** on the tiny template (1/1000 supply, same price and fees), 7 buys of 0.06 SOL and 3 sells crossed tiers 0–3. Each paid exactly the scheduler's fee for the price before the swap, which matches the doc's table (1.50 / 1.44 / 1.38 / 1.32%). Sells use the tier of the higher pre-swap price.
+- **One large swap pays the start fee on all of it:** a single 0.4 SOL buy took the price from 1x to 78.9x (tier 3) and paid 1.50% on the whole amount. The same SOL spread over 7 buys paid 1.423% on average. So the presale swap pays 1.50% on all of its SOL, as the doc expects.
+- **Bench as referral gets 4% of every fee:** with Bench's WSOL account as referral, a buy and a sell each split the fee into LP 80%, Meteora 16% and Bench 4% (20% of the protocol fee). It's paid in SOL, straight into Bench's WSOL account, on every swap.
+- **The referral account must be WSOL:** a token-A account as referral is rejected (`0x3`, the token program's `MintMismatch`). Bench's trade builder must pass its WSOL account.
+- The test pools' SOL (0.41 SOL) went back to the owner afterwards.
+
+## Notes from 09 (outside liquidity)
+
+Rules decided 2026-11-08 and written into `docs/creator-withdrawal-model.md` (Pull and restart 3–4): the price drop sells at most half the vault's unsold tokens; `reseed` finishes with a PartialFill sell of at most 0.1% of the vault, then adds the rest token-only.
+
+- **When the drop stops early:** in the first cycle, only if outside liquidity holds more SOL than M0 (50 SOL on the real template), or M0 / 2 = 25 SOL with the cap, at any price.
+- **Case 1 (moderate, 0.01 SOL outside on the tiny template):** the capped drop still reached `P_min`, using 1,328 of the 3,315 tokens allowed. The outsider's SOL went to the owner, and the restart (5,303 tokens, 0 SOL) worked in the same flow.
+- **Case 2 (large, 0.07 SOL outside, no cap, the old rule):** the drop sold the whole vault and stopped at 1.68x the start, leaving nothing to restart with. This is why the cap exists.
+- **Case 3 (large, 0.04 SOL outside, capped):** the drop stopped at 2.0x with half the vault kept. `reseed` was refused there: reaching `P_min` would take 1,388 vault tokens, far over the 0.1% limit (2.3 tokens), and a token-only add would need SOL. The holder then sold down to 0.23 tokens short of `P_min`. The finishing sell (0.23 tokens) landed exactly on `P_min`, and the token-only restart of 2,309 tokens needed 0 SOL.
+- **The outsider loses at the pull:** the pull sent most of its SOL to the owner inside the pull (case 1: all 0.01 SOL; case 3: 0.035 of 0.04 SOL, the rest to the selling holder). The tokens it took on during the crash cost 3.2x (case 1) and 4.5x (case 3) the start price on average, more than buyers pay from the restarted position. At the bottom its holdings were worth 0.0069 of 0.04 SOL (−83%) and 0.0177 of 0.14 SOL (−87%).
+- **But it owns a large share of the next cycle:** 27% (case 1), 67% (case 3) and 100% (case 2, no owner position) of the pool's liquidity. It collects that share of new buyers' SOL and LP fees, instead of the owner and Bench. Getting the price back to its entry would take 0.037 / 0.060 SOL of new buys (37 / 60 SOL on the real template). Even then its position only returns to its deposit, and its other tokens are unrealized.
+- **The cap is a dial:** a higher cap lets the owner take more outside SOL at the pull but hands more of the next cycle to the outsider; a lower cap does the reverse. 50% is the middle.
+
+## Notes from 10 (costs, the pull in one transaction)
+
+- **Rent is the same on devnet and mainnet:** both run the lower rent rate (an empty account needs 650,240 lamports, a 165-byte token account 1,488,440). The costs below apply to mainnet as measured.
+- **Token creation: 0.0163 SOL measured, ~0.0194 SOL with Bench's own accounts.** One transaction created the mint, immutable Metaplex metadata (607 B) and the vault with the full supply, and revoked the mint authority (53k CU, 734 bytes). Of the 0.0163 SOL, **0.01 SOL is Metaplex's protocol fee**, which it keeps in the metadata account above its rent. Rent is 0.0063 SOL and the transaction fee 0.000024 SOL. Bench's token state (200 B assumed), the one-per-number PDA (16 B assumed) and the trusted-sale SOL vault add ~0.003 SOL. That's inside the docs' 0.01–0.02 SOL, but mostly Metaplex's fee rather than rent.
+- **Launch: ~0.018 SOL.** Rent of 0.0165 SOL for the pool, position, NFT mint and account and both vaults, 0.0015 SOL for Bench's presale token vault, and ~0.00003 SOL of fees (script 06).
+- **`withdraw_all` fits one transaction.** Ten instructions (compute budget, WSOL account, fee claim, remove all, price drop, token-only restart, unwrap, 50/50 fee split, tip stand-in), 20 accounts and 2 signatures landed atomically: 987 bytes as v0 with the shared table, 1,044 inline (v1), 96,445 CU. The owner received exactly the position's SOL + the drop's SOL + half the fees, and Bench the other half. Bench's one-instruction version is estimated at 24 accounts and 2 signatures (bench_payer and the creator's passkey wallet): 783 bytes with the table, 995 inline, so it fits even a legacy transaction.
+- **Cost per restart: ~0.000034 SOL** (fee plus a 10,000-lamport tip stand-in; Jito's real tip is chosen at send time). No new accounts. bench_payer pays it.
+- **Priority fees scale with the compute limit:** these scripts set a 1.4M CU limit at 10,000 µlamports. Setting the limit near the measured use plus a margin cuts the priority fee to a fraction.
+- **Devnet flakes handled:** an account that has never held SOL can't receive a transfer below the rent minimum (the fee split needs Bench's treasury to exist). Lookup-table creation retries with a fresh slot when a lagging RPC node rejects it.
+
+## Notes from 11 (dynamic config)
+
+- **What a dynamic config fixes:** only the pool creator authority (and a permission mask). The pool's range, fees and collect mode are passed at creation, exactly as for the customizable pools tested in 01–10. Config pools live at `["pool", config, max(a,b), min(a,b)]`; customizable pools at `["cpool", max(a,b), min(a,b)]`.
+- **Part A (runs now): no pool for a Bench mint can exist before launch.** An outsider with 0.01 SOL and 0 tokens tried to create a SOL-only customizable pool for a Bench mint and was rejected (the token program's `0x1`, insufficient funds). With 1 base unit of the token, the same attempt passes. So DAMM v2 needs at least 1 unit of each token at creation, and before launch every token is in the program. Today this holds even without the dedicated config. The config stays the robust choice: it doesn't depend on that DAMM v2 rule, which an upgrade could change.
+- **Part B (needs the config):** reads the config, checks that a signer other than the authority can't create a pool with it, and, if the authority is a spike wallet, runs the positive case (our range, fee scheduler and `OnlyB`; the pool address; token order for config pools). Run it with `BENCH_DAMM_CONFIG=<address>` and, for a devnet config whose authority is a spike wallet, `BENCH_POOL_CREATOR=<role>` (e.g. `payer`). With the program PDA as authority, the positive case waits for the program (build step 5).
+
+## Docs marked as verified
+
+Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1, 2 (anchor 1e-4 chosen), 4, 5, 6, 7 and 8, plus the transaction and griefing parts of item 3; `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, no blocking the launch, referral, measured token-creation cost); `token-order-requirement.md` (customizable pools only, so dynamic configs stay open); `docs-index.md` (Meteora question 2, and the referral part of question 4, answered on devnet).

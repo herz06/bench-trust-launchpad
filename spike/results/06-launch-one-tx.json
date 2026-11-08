@@ -1,0 +1,140 @@
+{
+  "script": "06-launch-one-tx",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T14:04:01.489Z",
+  "finishedAt": "2026-11-08T14:04:24.225Z",
+  "counts": {
+    "INFO": 2,
+    "MEASURED": 3,
+    "PASS": 5
+  },
+  "entries": [
+    {
+      "item": "damm 3",
+      "check": "shared lookup table",
+      "status": "INFO",
+      "detail": "5exx7PCCfs5LS2AXZUowJaX7ucuUn2Ko318HGdNaC6wM: 11 addresses (DAMM v2, its pool and event authorities, token programs, system, WSOL, 3 Bench placeholders)"
+    },
+    {
+      "item": "damm 3",
+      "check": "the launch as one transaction (top-level DAMM v2 instructions)",
+      "status": "MEASURED",
+      "detail": "12 instructions, 22 accounts, 3 signatures. v0 with the shared table: 1143 bytes (18 inline + 4 from the table). All inline: 1231 bytes"
+    },
+    {
+      "item": "damm 3",
+      "check": "fits one v0 transaction with the shared table",
+      "status": "PASS",
+      "detail": "1143 of 1232 bytes, 22 of 64 accounts"
+    },
+    {
+      "item": "damm 3",
+      "check": "fits one v1 transaction (no table needed)",
+      "status": "PASS",
+      "detail": "all accounts inline: 1231 of 4096 bytes (v1 moves the compute budget into a few header bytes), 22 of 64 accounts"
+    },
+    {
+      "item": "damm 3",
+      "check": "pool, presale swap and anchor lock landed in one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/5PiaafNtvCHJHtjY4hwKwfmUYnS9VivEV5EXoo38R1g1aD93qqWfteGL1HMjGVjd2E6amD7FhNshpkCqrBmdswkh?cluster=devnet: presale 0.01 SOL bought 4136.185171 tokens; anchor 1890228783177062959680243984 of 18902287831770629596802439841552 locked; the price opened on the curve"
+    },
+    {
+      "item": "damm 3",
+      "check": "launch compute and cost",
+      "status": "MEASURED",
+      "detail": "138433 CU of 1,400,000 (9.9%), 1143 bytes sent, fee 0.000029 SOL"
+    },
+    {
+      "item": "damm 3",
+      "check": "Bench's single-instruction launch (estimate)",
+      "status": "MEASURED",
+      "detail": "30 accounts. With a fresh position NFT mint keypair (2 signatures): 887 bytes with the shared table, 1192 inline. With a PDA as NFT mint (1 signature): 823 / 1128 bytes"
+    },
+    {
+      "item": "damm 3",
+      "check": "one Bench instruction fits, in v0 with the table and in v1 without it",
+      "status": "PASS",
+      "detail": "887 of 1232 bytes (v0) and 1192 of 4096 (v1); 30 of 64 accounts"
+    },
+    {
+      "item": "damm 3",
+      "check": "left for the program (build step 5)",
+      "status": "INFO",
+      "detail": "The real CPI version (one instruction, PDA signers through invoke_signed) gets its final size and CU there; each CPI adds a few thousand CU, far below the limit."
+    },
+    {
+      "item": "damm 3",
+      "check": "pre-funded all six at once: pool creation still succeeds",
+      "status": "PASS",
+      "detail": "6 address(es) got 0.001 SOL each before creation: https://solscan.io/tx/45epxwGpPDuAom3dG1obKzmE6MfdGrKMDdJFRdSBLx2hGgocFuDMYEzZMy2mPoDKdZwtAxkMzGHVgCtG3i4gVDLN?cluster=devnet"
+    }
+  ],
+  "table": "5exx7PCCfs5LS2AXZUowJaX7ucuUn2Ko318HGdNaC6wM",
+  "launch": {
+    "pool": "3oGFHAYWNzaZzdp3hs9ZU3ksqyW24tZ1oexCdLsPVaB6",
+    "position": "JA1LzW18p5etBEJmzeZBzdn1T5NeqqdMh7hcJ9wJwAFv",
+    "mint": "6G6L3hnWkQSSdycK96i1CZxFhVr7Dph3EajhJYUF73N",
+    "signature": "5PiaafNtvCHJHtjY4hwKwfmUYnS9VivEV5EXoo38R1g1aD93qqWfteGL1HMjGVjd2E6amD7FhNshpkCqrBmdswkh",
+    "inline": {
+      "version": "legacy",
+      "sizeBytes": 1231,
+      "signatures": 3,
+      "staticKeys": 22,
+      "loadedFromTables": 0,
+      "totalAccounts": 22,
+      "instructions": 12
+    },
+    "withTable": {
+      "version": "v0",
+      "sizeBytes": 1143,
+      "signatures": 3,
+      "staticKeys": 18,
+      "loadedFromTables": 4,
+      "totalAccounts": 22,
+      "instructions": 12
+    }
+  },
+  "estimate": {
+    "fresh": {
+      "withTable": {
+        "version": "v0",
+        "sizeBytes": 887,
+        "signatures": 2,
+        "staticKeys": 19,
+        "loadedFromTables": 11,
+        "totalAccounts": 30,
+        "instructions": 3
+      },
+      "inline": {
+        "version": "legacy",
+        "sizeBytes": 1192,
+        "signatures": 2,
+        "staticKeys": 30,
+        "loadedFromTables": 0,
+        "totalAccounts": 30,
+        "instructions": 3
+      }
+    },
+    "pdaMint": {
+      "withTable": {
+        "version": "v0",
+        "sizeBytes": 823,
+        "signatures": 1,
+        "staticKeys": 19,
+        "loadedFromTables": 11,
+        "totalAccounts": 30,
+        "instructions": 3
+      },
+      "inline": {
+        "version": "legacy",
+        "sizeBytes": 1128,
+        "signatures": 1,
+        "staticKeys": 30,
+        "loadedFromTables": 0,
+        "totalAccounts": 30,
+        "instructions": 3
+      }
+    }
+  }
+}

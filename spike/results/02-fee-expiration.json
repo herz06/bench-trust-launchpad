@@ -1,0 +1,165 @@
+{
+  "script": "02-fee-expiration",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T13:08:51.643Z",
+  "finishedAt": "2026-11-08T13:10:51.994Z",
+  "counts": {
+    "INFO": 2,
+    "PASS": 7
+  },
+  "entries": [
+    {
+      "item": "fee 1",
+      "check": "what limits the value",
+      "status": "INFO",
+      "detail": "scheduler_expiration_duration is a u32 and the program only checks > 0 (cp_amm source), so u32::MAX is the largest value it can hold"
+    },
+    {
+      "item": "fee 1",
+      "check": "program accepts expiration u32::MAX",
+      "status": "PASS",
+      "detail": "stored 4294967295 s: https://solscan.io/tx/3ZPeEp2KogaFzVjsqNb4FQ4MbxxiaBV4jCvrfkQoxwPx8EDXapYHFPjSSkevM747ooUgFyXaG5dPkEZSRC74tyiz?cluster=devnet"
+    },
+    {
+      "item": "fee 1",
+      "check": "the maximum is long enough",
+      "status": "PASS",
+      "detail": "136.1 years: a pool activated 2026-11-08 keeps its schedule until 2162-12-15 (timestamp activation, so the field counts seconds)"
+    },
+    {
+      "item": "fee 1",
+      "check": "u32::MAX pool charges the cliff fee now",
+      "status": "PASS",
+      "detail": "fee 0.000015 SOL on 0.001 SOL = 1.50%"
+    },
+    {
+      "item": "fee 1",
+      "check": "fee math at the end of the schedule",
+      "status": "PASS",
+      "detail": "at the start price: 1.50% at activation + u32::MAX s, 0.36% one second later (no overflow)"
+    },
+    {
+      "item": "fee 1",
+      "check": "before expiry: cliff fee",
+      "status": "PASS",
+      "detail": "3 s after activation: fee 0.000015 SOL = 1.50%"
+    },
+    {
+      "item": "fee 1",
+      "check": "after expiry: minimum fee, even at the start price",
+      "status": "PASS",
+      "detail": "107 s after activation, price 0.0039% above the start: fee 0.0000036 SOL = 0.36%: https://solscan.io/tx/Kt4ESxFZnSZtiAvkQkaYSTRYGxqn6QYqFHXV2ZGZDwYtDmVqBAEA7gUsaE2mKD6U2ewXxN55TyCo54Du2FdLvLH?cluster=devnet"
+    },
+    {
+      "item": "fee 1",
+      "check": "SDK quote predicted the expired fee",
+      "status": "PASS",
+      "detail": "quote 0.0000036 SOL, on-chain 0.0000036 SOL"
+    },
+    {
+      "item": "fee 1",
+      "check": "conclusion",
+      "status": "INFO",
+      "detail": "An expired schedule charges the minimum at every price, so it would break \"fee returns to the top after a pull\". Every Bench pool must use expiration u32::MAX (136.1 years with timestamp activation)."
+    }
+  ],
+  "maxPool": {
+    "pool": "Bxe6z2jE4T9TaAd2QFAegXkCV3cJUiiaiiYEukW2kqNh",
+    "mint": "HKxgEztERU8QeJWrUgSqGQFMKKhaAUU16BoJMt6hNvN",
+    "created": "3ZPeEp2KogaFzVjsqNb4FQ4MbxxiaBV4jCvrfkQoxwPx8EDXapYHFPjSSkevM747ooUgFyXaG5dPkEZSRC74tyiz",
+    "activation": 1794143335,
+    "expiresAt": 6089110630
+  },
+  "shortPool": {
+    "pool": "3nAR2ShXbFQUX9HXQanA5qGiiCx5MBWu1fxep2rPBCC2",
+    "mint": "JpCrQJxdvrrpmYSg2LyXGZQZ4Y3bzxUR9FQPC9n63V8",
+    "created": "258Pm58ZzCFJLJAeYRwrZXtsn7bXnYmNWDPDtf5TmsuMfCwqwKfbRJQzj42ej3XJnMMXHPdvfZ6kpYWe88YMG28Q",
+    "activation": 1794143343
+  },
+  "buys": {
+    "maxBuy": {
+      "pool": "Bxe6z2jE4T9TaAd2QFAegXkCV3cJUiiaiiYEukW2kqNh",
+      "tradeDirection": 1,
+      "collectFeeMode": 1,
+      "hasReferral": false,
+      "params": {
+        "amount0": "1000000",
+        "amount1": "409554931",
+        "swapMode": 0
+      },
+      "swapResult": {
+        "includedFeeInputAmount": "1000000",
+        "excludedFeeInputAmount": "985000",
+        "amountLeft": "0",
+        "outputAmount": "413691850",
+        "nextSqrtPrice": "900126676506007362",
+        "claimingFee": "12000",
+        "protocolFee": "3000",
+        "compoundingFee": "0",
+        "referralFee": "0"
+      },
+      "includedTransferFeeAmountIn": "1000000",
+      "includedTransferFeeAmountOut": "413691850",
+      "excludedTransferFeeAmountOut": "413691850",
+      "currentTimestamp": "1794143338",
+      "reserveAAmount": "20999586308150",
+      "reserveBAmount": "985000"
+    },
+    "early": {
+      "pool": "3nAR2ShXbFQUX9HXQanA5qGiiCx5MBWu1fxep2rPBCC2",
+      "tradeDirection": 1,
+      "collectFeeMode": 1,
+      "hasReferral": false,
+      "params": {
+        "amount0": "1000000",
+        "amount1": "409554931",
+        "swapMode": 0
+      },
+      "swapResult": {
+        "includedFeeInputAmount": "1000000",
+        "excludedFeeInputAmount": "985000",
+        "amountLeft": "0",
+        "outputAmount": "413691850",
+        "nextSqrtPrice": "900126676506007362",
+        "claimingFee": "12000",
+        "protocolFee": "3000",
+        "compoundingFee": "0",
+        "referralFee": "0"
+      },
+      "includedTransferFeeAmountIn": "1000000",
+      "includedTransferFeeAmountOut": "413691850",
+      "excludedTransferFeeAmountOut": "413691850",
+      "currentTimestamp": "1794143346",
+      "reserveAAmount": "20999586308150",
+      "reserveBAmount": "985000"
+    },
+    "late": {
+      "pool": "3nAR2ShXbFQUX9HXQanA5qGiiCx5MBWu1fxep2rPBCC2",
+      "tradeDirection": 1,
+      "collectFeeMode": 1,
+      "hasReferral": false,
+      "params": {
+        "amount0": "1000000",
+        "amount1": "414278541",
+        "swapMode": 0
+      },
+      "swapResult": {
+        "includedFeeInputAmount": "1000000",
+        "excludedFeeInputAmount": "996400",
+        "amountLeft": "0",
+        "outputAmount": "418463173",
+        "nextSqrtPrice": "900144613877050360",
+        "claimingFee": "2880",
+        "protocolFee": "720",
+        "compoundingFee": "0",
+        "referralFee": "0"
+      },
+      "includedTransferFeeAmountIn": "1000000",
+      "includedTransferFeeAmountOut": "418463173",
+      "excludedTransferFeeAmountOut": "418463173",
+      "currentTimestamp": "1794143450",
+      "reserveAAmount": "20999167844977",
+      "reserveBAmount": "1981400"
+    }
+  }
+}

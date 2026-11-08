@@ -1,0 +1,333 @@
+{
+  "script": "03-anchor-lock",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T13:24:41.174Z",
+  "finishedAt": "2026-11-08T13:27:11.895Z",
+  "counts": {
+    "PASS": 10,
+    "MEASURED": 8,
+    "INFO": 2
+  },
+  "entries": [
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-2, presale 0.5 SOL (scaled): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 1890228783177062959680243984 of 189022878317706295968024398415 (Q64); after: unlocked 0, pool liquidity 1890228783177062959680243984. Owner got 0.487574999 SOL and 104735.516372 tokens: https://solscan.io/tx/64XcCixLBmEJaLc9BTdCwqqJcuzEKGyyshrE2iYEBbfd3MDhp6Uk1JTicDDdozfUFhKfb9XHLbmMhQtvaZU9R1sD?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "a second remove_all fails (nothing unlocked)",
+      "status": "PASS",
+      "detail": "Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x1787"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-2, presale 0.5 SOL (scaled): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min: sold 1042.065492 tokens (needed 1042.065491 tokens), got 4851124 lamports (fee 73875); the anchor holds 2100.000002 tokens at P_min: https://solscan.io/tx/yN2VrsXEfa6hjtspVDtiVokEQi1d31d61DHyCMd6Gy3AJqArLNSuq8SREdzeFZxW9cbsB2xFJZshqbb1REot9Nf?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-4, presale 0.5 SOL (scaled): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 18902287831770629596802439 of 189022878317706295968024398415 (Q64); after: unlocked 0, pool liquidity 18902287831770629596802439. Owner got 0.492450749 SOL and 105782.871535 tokens: https://solscan.io/tx/51z5JKKFqQJWPBqrjFZ12xAPFNWp9b4he6AU9DMcZBj5Kk9jMWLn5iAkSHUVwPvG4ZZumLmPJjXfoUeGaCLuhwkH?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-4, presale 0.5 SOL (scaled): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min: sold 10.420655 tokens (needed 10.420654 tokens), got 48510 lamports (fee 739); the anchor holds 21.000002 tokens at P_min: https://solscan.io/tx/5f7cdhA3btUnMd81xvtW7mron8yfiixpRSbXiR5PdeipsZdVFShppK4GhCRigHq3TArXC5GCDqDWitcPDzS1Zt5N?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-6, presale 0.5 SOL (scaled): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 189022878317706295968024 of 189022878317706295968024398415 (Q64); after: unlocked 0, pool liquidity 189022878317706295968024. Owner got 0.492499507 SOL and 105793.345087 tokens: https://solscan.io/tx/4GRjkDqaXCBw1KwxUnihbpiZFT9ZU3j1oNGVq4KWje4UvDUbJ3ym98ePN2qAwJUU2V5fowBRNAdK8X5M7yNCJ9Zj?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-6, presale 0.5 SOL (scaled): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min: sold 0.104207 tokens (needed 0.104206 tokens), got 484 lamports (fee 8); the anchor holds 0.210002 tokens at P_min: https://solscan.io/tx/2bsmLbWiPpzasSVAuyC6uKTmMxknwCLo6q6vR9yRXaTcvwYF24T7HGYk6o6bjvK1c2vjRipt5uajLBxp3V1xT3FD?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-8, presale 0.5 SOL (scaled): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 1890228783177062959680 of 189022878317706295968024398415 (Q64); after: unlocked 0, pool liquidity 1890228783177062959680. Owner got 0.492499995 SOL and 105793.449823 tokens: https://solscan.io/tx/3wKce1Y14zZ32h3CPbTgPv6iT6VgoiqyXV6qmt3eG8yaiTfPkL7in884wE4cUJe1DGchh96NcdrxLBbCLFy6PxGi?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-8, presale 0.5 SOL (scaled): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min: sold 0.001043 tokens (needed 0.001042 tokens), got 3 lamports (fee 1); the anchor holds 0.002102 tokens at P_min: https://solscan.io/tx/YMf553GMZuUF8jyP8Xau1vhRSM1DGbF2p8UvAJTVifpREvgBC4tLaXxU5AJMKrn9TCG6zDKdvgBRX3ttE7Lsraq?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-10, presale 0.5 SOL (scaled): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 18902287831770629596 of 189022878317706295968024398415 (Q64); after: unlocked 0, pool liquidity 18902287831770629596. Owner got 0.492499999 SOL and 105793.45087 tokens: https://solscan.io/tx/48Sd5kdyftJa4U7gBnekYpxZYJMb1auV6BqsBw1E4zr31wLiohPRYqAXZ8K9ja9e4T2tGExpqz3ff145J9Xk2Xb7?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "A: anchor 1e-10, presale 0.5 SOL (scaled): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min (program only; SDK won't quote 0 SOL out): sold 0.000011 tokens, got 0 lamports (fee 0); the anchor held 0 lamports at the pull price: https://solscan.io/tx/3WyaCjS2qqkTv9a4DT6xMMTmYJwgMC9gEoTcPdsRCs6mqAhV6zjG3VzmXDo2YZggMPMZsAQQXSAdKyUrud7gHQTz?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "B: anchor 1e-4, presale 0.001 SOL (real): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 1890228783177062959680243984 of 18902287831770629596802439841552 (Q64); after: unlocked 0, pool liquidity 1890228783177062959680243984. Owner got 0.000984901 SOL and 20997486.349518 tokens: https://solscan.io/tx/QbwgTaj92Ahcdz6fUEChFFPfHhe2qRP2W1qB4T12T5BKSir9kwivjxDgEkZ3c9VViT1Us1ZBG3VSJyrGhtcB9DC?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "B: anchor 1e-4, presale 0.001 SOL (real): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min: sold 0.04137 tokens (needed 0.041369 tokens), got 96 lamports (fee 2); the anchor holds 2100.000002 tokens at P_min: https://solscan.io/tx/RUpVvteGMZwq3MHcgpr5FwV2E3sgSa2y5iCLCk3N86JgGFtVzfYCDbPtCtx3EcGc5Dy9t5cJsCaFtVSrMCP5JQD?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "B: anchor 1e-5, presale 0.001 SOL (real): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 189022878317706295968024398 of 18902287831770629596802439841552 (Q64); after: unlocked 0, pool liquidity 189022878317706295968024398. Owner got 0.00098499 SOL and 20999376.312286 tokens: https://solscan.io/tx/5FA2X7XFD5E7VwbTLwRyrs13reMegDCGDGNpP7VVMBVHhpY5n1z2fvceeetC7LKUVejKDGYqXW81ZLM5iGQMXVLz?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "B: anchor 1e-5, presale 0.001 SOL (real): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min: sold 0.004137 tokens (needed 0.004136 tokens), got 8 lamports (fee 1); the anchor holds 210.000001 tokens at P_min: https://solscan.io/tx/25R62hLeb39QEneSPyVmKUMM2fLkWGxMtSiZhYsVjmLuNSCG5goZgxfvhiVabmd5C2nb1NrZ9Df14wVyJ3w8Dwwe?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "B: anchor 1e-6, presale 0.001 SOL (real): remove_all leaves exactly the locked slice",
+      "status": "PASS",
+      "detail": "locked 18902287831770629596802439 of 18902287831770629596802439841552 (Q64); after: unlocked 0, pool liquidity 18902287831770629596802439. Owner got 0.000984999 SOL and 20999565.308563 tokens: https://solscan.io/tx/2xZpY2FcRKseCLQMsKzUaMbjnA1HT7EzxY9Ln5xVVyV3FQXUfV2LKMHGNxEXVqRzpCnB6v4V77PYKBcfsYBoEEQK?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "B: anchor 1e-6, presale 0.001 SOL (real): price drop",
+      "status": "MEASURED",
+      "detail": "reached P_min (program only; SDK won't quote 0 SOL out): sold 0.000414 tokens, got 0 lamports (fee 0); the anchor held 0 lamports at the pull price: https://solscan.io/tx/41pTrz6tgRrvBsXSaU6JsRp6x4c7bik7qt93zsviPi8DV6xqweTxs6V2qsyxFcueubDL2xR73BRG3Wj8ep5UGh3g?cluster=devnet"
+    },
+    {
+      "item": "damm 2",
+      "check": "remove_all paid out exactly the SDK's withdraw quote",
+      "status": "PASS",
+      "detail": "token and SOL amounts equal the quote in every case"
+    },
+    {
+      "item": "damm 2",
+      "check": "sweep A: anchors that drop the price to P_min",
+      "status": "INFO",
+      "detail": "1e-2, 1e-4, 1e-6, 1e-8, 1e-10"
+    },
+    {
+      "item": "damm 2",
+      "check": "sweep B (0.001 SOL launch): anchors that drop the price to P_min",
+      "status": "INFO",
+      "detail": "1e-4, 1e-5, 1e-6"
+    }
+  ],
+  "sweeps": {
+    "A": [
+      {
+        "sweep": "A",
+        "template": {
+          "name": "scaled",
+          "supplyTokens": 210000,
+          "m0Sol": 0.5,
+          "supply": "210000000000",
+          "m0Lamports": "500000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "500000000",
+        "k": 2
+      },
+      {
+        "sweep": "A",
+        "template": {
+          "name": "scaled",
+          "supplyTokens": 210000,
+          "m0Sol": 0.5,
+          "supply": "210000000000",
+          "m0Lamports": "500000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "500000000",
+        "k": 4
+      },
+      {
+        "sweep": "A",
+        "template": {
+          "name": "scaled",
+          "supplyTokens": 210000,
+          "m0Sol": 0.5,
+          "supply": "210000000000",
+          "m0Lamports": "500000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "500000000",
+        "k": 6
+      },
+      {
+        "sweep": "A",
+        "template": {
+          "name": "scaled",
+          "supplyTokens": 210000,
+          "m0Sol": 0.5,
+          "supply": "210000000000",
+          "m0Lamports": "500000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "500000000",
+        "k": 8
+      },
+      {
+        "sweep": "A",
+        "template": {
+          "name": "scaled",
+          "supplyTokens": 210000,
+          "m0Sol": 0.5,
+          "supply": "210000000000",
+          "m0Lamports": "500000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "500000000",
+        "k": 10
+      }
+    ],
+    "B": [
+      {
+        "sweep": "B",
+        "template": {
+          "name": "real",
+          "supplyTokens": 21000000,
+          "m0Sol": 50,
+          "supply": "21000000000000",
+          "m0Lamports": "50000000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "1000000",
+        "k": 4
+      },
+      {
+        "sweep": "B",
+        "template": {
+          "name": "real",
+          "supplyTokens": 21000000,
+          "m0Sol": 50,
+          "supply": "21000000000000",
+          "m0Lamports": "50000000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "1000000",
+        "k": 5
+      },
+      {
+        "sweep": "B",
+        "template": {
+          "name": "real",
+          "supplyTokens": 21000000,
+          "m0Sol": 50,
+          "supply": "21000000000000",
+          "m0Lamports": "50000000000",
+          "sqrtMinPrice": "900108944359803676",
+          "sqrtMaxPrice": "79226673521066979257578248091"
+        },
+        "presaleLamports": "1000000",
+        "k": 6
+      }
+    ]
+  },
+  "rows": [
+    {
+      "case": "A 1e-2",
+      "price": "3.9402x start",
+      "anchorSolAtPull": "4924999 lamports",
+      "tokensToDrop": "1042.065491 tokens",
+      "drop": "reached P_min",
+      "solOut": "4851124 lamports (fee 73875)",
+      "anchorTokensAtMin": "2100.000002 tokens",
+      "cu": "lock 6954, remove 46524, drop 36165"
+    },
+    {
+      "case": "A 1e-4",
+      "price": "3.9402x start",
+      "anchorSolAtPull": "49249 lamports",
+      "tokensToDrop": "10.420654 tokens",
+      "drop": "reached P_min",
+      "solOut": "48510 lamports (fee 739)",
+      "anchorTokensAtMin": "21.000002 tokens",
+      "cu": "lock 6954, remove 43528, drop 33169"
+    },
+    {
+      "case": "A 1e-6",
+      "price": "3.9402x start",
+      "anchorSolAtPull": "492 lamports",
+      "tokensToDrop": "0.104206 tokens",
+      "drop": "reached P_min",
+      "solOut": "484 lamports (fee 8)",
+      "anchorTokensAtMin": "0.210002 tokens",
+      "cu": "lock 6954, remove 43529, drop 33168"
+    },
+    {
+      "case": "A 1e-8",
+      "price": "3.9402x start",
+      "anchorSolAtPull": "4 lamports",
+      "tokensToDrop": "0.001042 tokens",
+      "drop": "reached P_min",
+      "solOut": "3 lamports (fee 1)",
+      "anchorTokensAtMin": "0.002102 tokens",
+      "cu": "lock 6954, remove 43525, drop 33191"
+    },
+    {
+      "case": "A 1e-10",
+      "price": "3.9402x start",
+      "anchorSolAtPull": "0 lamports",
+      "tokensToDrop": "0.00001 tokens",
+      "drop": "reached P_min (program only; SDK won't quote 0 SOL out)",
+      "solOut": "0 lamports (fee 0)",
+      "anchorTokensAtMin": "0.000023 tokens",
+      "cu": "lock 6953, remove 46528, drop 35099"
+    },
+    {
+      "case": "B 1e-4",
+      "price": "1.0000x start",
+      "anchorSolAtPull": "98 lamports",
+      "tokensToDrop": "0.041369 tokens",
+      "drop": "reached P_min",
+      "solOut": "96 lamports (fee 2)",
+      "anchorTokensAtMin": "2100.000002 tokens",
+      "cu": "lock 6954, remove 46523, drop 35762"
+    },
+    {
+      "case": "B 1e-5",
+      "price": "1.0000x start",
+      "anchorSolAtPull": "9 lamports",
+      "tokensToDrop": "0.004136 tokens",
+      "drop": "reached P_min",
+      "solOut": "8 lamports (fee 1)",
+      "anchorTokensAtMin": "210.000001 tokens",
+      "cu": "lock 6954, remove 43522, drop 32770"
+    },
+    {
+      "case": "B 1e-6",
+      "price": "1.0000x start",
+      "anchorSolAtPull": "0 lamports",
+      "tokensToDrop": "0.000413 tokens",
+      "drop": "reached P_min (program only; SDK won't quote 0 SOL out)",
+      "solOut": "0 lamports (fee 0)",
+      "anchorTokensAtMin": "21.000001 tokens",
+      "cu": "lock 6953, remove 45026, drop 33192"
+    }
+  ]
+}

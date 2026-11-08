@@ -1,0 +1,182 @@
+{
+  "script": "09-outside-liquidity",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T14:46:03.166Z",
+  "finishedAt": "2026-11-08T14:47:46.629Z",
+  "counts": {
+    "INFO": 1,
+    "PASS": 10,
+    "MEASURED": 7
+  },
+  "entries": [
+    {
+      "item": "damm 7",
+      "check": "when the drop stops early",
+      "status": "INFO",
+      "detail": "in the first cycle, when outside liquidity holds more SOL than M0 (0.05 SOL here, 50 SOL on the real template), or M0 / 2 with the half-vault cap, at any price"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 1 (moderate, capped): an outsider can add liquidity to the Bench pool",
+      "status": "PASS",
+      "detail": "bought 1521.292953 tokens for 0.03 SOL, then deposited 611.987168 tokens + 0.01 SOL at 10.0x the start: https://solscan.io/tx/xELN6gbdKun1vSfCfzZACHb5CQan8dQxkfwLb2nRW6rP8aBwWhaBa1y95eqbQttNe56mdAuTSK7UexGL3Z1UpF7?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 1 (moderate, capped): the pull",
+      "status": "MEASURED",
+      "detail": "the owner got 0.108339164 SOL from the position and 0.009860671 SOL from the drop. The drop offered 3315.108935 tokens (half the vault), sold 1327.613104 tokens, and left the price at 1.000x the start. The vault keeps 5302.604767 tokens; the outsider's position still holds 0 SOL: https://solscan.io/tx/4hRpSse34tQDV6BwPGb1cgk4yiumkzEd8ewGK4gVGWc5SJrjy9bdfTJ96tEMXYYEjWPXJUh2TUYYVUv4s7dS7fAm?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "moderate outside liquidity: the drop still reaches P_min, within the cap",
+      "status": "PASS",
+      "detail": "used 1327.613104 tokens of the 3315.108935 tokens allowed; the outsider's SOL went to the owner"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 1 (moderate, capped): restart in the same flow: token-only restart at P_min",
+      "status": "PASS",
+      "detail": "added 5302.604767 tokens and 0 lamports; the price stays at P_min: https://solscan.io/tx/5kNLMPiDwr77jqYcg9yj1vm9MQjBebS8XQ3EpTbpxR7iWAU58wGKs3JDR8w8AH3PvhFyufW2inQ249Wp5qKTdzsp?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 1 (moderate, capped): the outsider afterwards",
+      "status": "MEASURED",
+      "detail": "put in 0.04 SOL; holds 2847.469144 tokens + 0.00012 SOL, worth 0.006899688 SOL at 1.000x the start. It owns 26.8% of the pool's liquidity, so it collects that share of new buyers' SOL. New buyers would have to bring 0.03736975 SOL to get the price back to its entry, where its holdings would be worth 0.046449522 SOL (staying in the pool)"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 2 (large, no cap): an outsider can add liquidity to the Bench pool",
+      "status": "PASS",
+      "detail": "bought 3901.161767 tokens for 0.12 SOL, then deposited 1510.51193 tokens + 0.07 SOL at 24.4x the start: https://solscan.io/tx/aVryRgtDq15219sG4p1E3UHNg4MGtBw6Gohzh3kddYhMhG9dj6kBr41Cpqf2nCzgw1zD7oqYcFJyrbS3r1hQNpU?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 2 (large, no cap): the pull",
+      "status": "MEASURED",
+      "detail": "the owner got 0.196980299 SOL from the position and 0.063835637 SOL from the drop. The drop offered 4250.587044 tokens (the whole vault), sold 4250.587044 tokens, and left the price at 1.678x the start. The vault keeps 0 tokens; the outsider's position still holds 0.005249921 SOL: https://solscan.io/tx/WkQPZdnpDU3TgkZVGguLVGXKMtAtdCrKRe1wjKUPTbyQmTbGAhvdiuoktbEAxtVeQg9NcXaC8JARPuqJLfAPhnr?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "without the cap, large outside liquidity empties the vault above P_min",
+      "status": "PASS",
+      "detail": "the drop sold the whole vault and stopped at 1.678x the start: nothing is left to restart with (why the cap exists)"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 2 (large, no cap): the outsider afterwards",
+      "status": "MEASURED",
+      "detail": "put in 0.19 SOL; holds 8150.55291 tokens + 0.005995843 SOL, worth 0.038565234 SOL at 1.678x the start. It owns 100.0% of the pool's liquidity, so it collects that share of new buyers' SOL. New buyers would have to bring 0.064768301 SOL to get the price back to its entry, where its holdings would be worth 0.297418282 SOL (staying in the pool)"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 3 (large, capped): an outsider can add liquidity to the Bench pool",
+      "status": "PASS",
+      "detail": "bought 3532.728246 tokens for 0.1 SOL, then deposited 1042.176124 tokens + 0.04 SOL at 20.7x the start: https://solscan.io/tx/5sTyvPjcFenat7ezCfprqzBDtefQupqbwEpj4aTMfiUgLrvoUrs75WjqgP4TCxu1cS6sajc5eWNwdvnfLGtFWERy?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 3 (large, capped): the pull",
+      "status": "MEASURED",
+      "detail": "the owner got 0.177282269 SOL from the position and 0.034836894 SOL from the drop. The drop offered 2309.49186 tokens (half the vault), sold 2309.49186 tokens, and left the price at 1.999x the start. The vault keeps 2309.491861 tokens; the outsider's position still holds 0.004669784 SOL: https://solscan.io/tx/25GHhrCzcdMYwxRU56oEdKcCwHhecDE1oxi7KXCiwmsayjBULKUzdJypPdn47nFdaZryX6oEeDHd6nFB37DUqS2P?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "with the cap, the drop stops early and keeps half the vault",
+      "status": "PASS",
+      "detail": "stopped at 1.999x the start; the vault keeps 2309.491861 tokens of 4618.983721 tokens"
+    },
+    {
+      "item": "damm 7",
+      "check": "reseed refuses while the price is far above P_min",
+      "status": "PASS",
+      "detail": "reaching P_min would take 1387.702728 tokens of vault tokens, above the 0.1% limit (2.309491 tokens); a token-only add there fails anyway (needs 0.003218733 SOL)"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 3 (large, capped): holders sell",
+      "status": "MEASURED",
+      "detail": "the holder sold 1387.471779 tokens for 0.004601234 SOL (the outsider's SOL); the price is 9.75e-5 above the start, 0.230949 tokens short of P_min"
+    },
+    {
+      "item": "damm 7",
+      "check": "reseed's finishing sell lands exactly on P_min",
+      "status": "PASS",
+      "detail": "sold 0.23095 tokens of the 2.309491 tokens allowed, for 5.4e-7 SOL (to the owner): https://solscan.io/tx/48jhzmqMBKdnzZG8U9VUjbBR4v4pQWjJRpy4yryGQZdUWXwNSLwabjekXSvKykRxwAcnWrbdDaFWMS47gQXvHGPU?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 3 (large, capped): reseed: token-only restart at P_min",
+      "status": "PASS",
+      "detail": "added 2309.260911 tokens and 0 lamports; the price stays at P_min: https://solscan.io/tx/ZhFyx8fVf1GXCSZNGVb3Z5MdPVXQfF22C1SnsFcXEeh3Y149LoNE7rhdYAPxBshPmv36dEBKMvBHvNfdJBPTqBT?cluster=devnet"
+    },
+    {
+      "item": "damm 7",
+      "check": "case 3 (large, capped): the outsider afterwards",
+      "status": "MEASURED",
+      "detail": "put in 0.14 SOL; holds 7228.284778 tokens + 0.000463043 SOL, worth 0.017673244 SOL at 1.000x the start. It owns 67.2% of the pool's liquidity, so it collects that share of new buyers' SOL. New buyers would have to bring 0.059514489 SOL to get the price back to its entry, where its holdings would be worth 0.21429107 SOL (staying in the pool)"
+    }
+  ],
+  "template": {
+    "name": "tiny",
+    "supplyTokens": 21000,
+    "m0Sol": 0.05,
+    "supply": "21000000000",
+    "m0Lamports": "50000000",
+    "sqrtMinPrice": "900108944359803676",
+    "sqrtMaxPrice": "79226673521066979257578248091"
+  },
+  "cases": [
+    {
+      "id": 1,
+      "name": "case 1 (moderate, capped)",
+      "outsiderBuy": "30000000",
+      "outsiderSol": "10000000",
+      "capped": true
+    },
+    {
+      "id": 2,
+      "name": "case 2 (large, no cap)",
+      "outsiderBuy": "120000000",
+      "outsiderSol": "70000000",
+      "capped": false
+    },
+    {
+      "id": 3,
+      "name": "case 3 (large, capped)",
+      "outsiderBuy": "100000000",
+      "outsiderSol": "40000000",
+      "capped": true
+    }
+  ],
+  "outsider": [
+    {
+      "case": "case 1 (moderate, capped)",
+      "solIn": "0.04 SOL",
+      "heldAtEnd": "2847.469144 tokens + 0.00012 SOL",
+      "valueAtEnd": "0.006899688 SOL",
+      "shareOfNextCycle": "26.8% of the pool's liquidity",
+      "newBuyersToReturnToEntry": "0.03736975 SOL",
+      "ifPriceReturnsToEntry": "0.046449522 SOL (staying in the pool)"
+    },
+    {
+      "case": "case 2 (large, no cap)",
+      "solIn": "0.19 SOL",
+      "heldAtEnd": "8150.55291 tokens + 0.005995843 SOL",
+      "valueAtEnd": "0.038565234 SOL",
+      "shareOfNextCycle": "100.0% of the pool's liquidity",
+      "newBuyersToReturnToEntry": "0.064768301 SOL",
+      "ifPriceReturnsToEntry": "0.297418282 SOL (staying in the pool)"
+    },
+    {
+      "case": "case 3 (large, capped)",
+      "solIn": "0.14 SOL",
+      "heldAtEnd": "7228.284778 tokens + 0.000463043 SOL",
+      "valueAtEnd": "0.017673244 SOL",
+      "shareOfNextCycle": "67.2% of the pool's liquidity",
+      "newBuyersToReturnToEntry": "0.059514489 SOL",
+      "ifPriceReturnsToEntry": "0.21429107 SOL (staying in the pool)"
+    }
+  ]
+}
