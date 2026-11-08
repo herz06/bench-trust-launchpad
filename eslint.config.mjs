@@ -16,6 +16,10 @@ const eslintConfig = defineConfig([
     "app/generated/**",
     // Devnet spike (own package, web3.js v1):
     "spike/**",
+    // Phase 1's database package, kept byte-identical (own tsconfig, Bun):
+    "packages/db/**",
+    // Local Claude Code settings and agent worktrees:
+    ".claude/**",
   ]),
 ]);
 

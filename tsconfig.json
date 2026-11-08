@@ -30,5 +30,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "spike"]
+  "exclude": ["node_modules", "spike", "packages/db", ".claude"]
 }
