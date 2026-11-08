@@ -19,13 +19,25 @@
  *    BENCH_POOL_CREATOR=<role>, e.g. payer), the positive case runs too: our
  *    params accepted and stored, token order, pool address. With Bench's program
  *    PDA as authority, the positive case waits for the program (build step 5).
+ *    The authority is checked against Bench's pool-creator PDA (seed
+ *    "damm_pool_creator") of BENCH_PROGRAM_ID, or of the devnet program keypair
+ *    in anchor/keys/ (only its public key is read).
  *
  * Run: npx ts-node scripts/11-dynamic-config.ts
  */
 import BN from "bn.js";
-import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import fs from "fs";
+import path from "path";
 import {
+  Keypair,
+  LAMPORTS_PER_SOL,
+  PublicKey,
+  SystemProgram,
+} from "@solana/web3.js";
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ID,
   NATIVE_MINT,
+  TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
   createTransferInstruction,
@@ -38,11 +50,13 @@ import {
   CpAmm,
   deriveCustomizablePoolAddress,
   derivePoolAddress,
+  derivePoolAuthority,
   getLiquidityDeltaFromAmountB,
 } from "@meteora-ag/cp-amm-sdk";
 import {
   DAMM_V2_PROGRAM_ID,
   ROLES,
+  SPIKE_DIR,
   Role,
   connectDevnet,
   loadWallets,
@@ -66,7 +80,11 @@ import {
 } from "../lib/template";
 import {
   Ctx,
+  TX_SIZE_LIMIT,
+  compileMessage,
+  createLookupTable,
   errorSummary,
+  messageStats,
   sendIxs,
   sendTx,
   simulateIxs,
@@ -76,6 +94,25 @@ import {
 /** ConfigType in the DAMM v2 program: Static = 0, Dynamic = 1. */
 const CONFIG_TYPE_DYNAMIC = 1;
 const ATTACKER_SOL = 10_000_000n;
+const POOL_CREATOR_SEED = "damm_pool_creator";
+const DEVNET_PROGRAM_KEYPAIR = path.resolve(
+  SPIKE_DIR,
+  "..",
+  "anchor",
+  "keys",
+  "bench-devnet-program-keypair.json"
+);
+
+/** Bench's program ID: BENCH_PROGRAM_ID, or the public key of the devnet program keypair (never printed). */
+function benchProgramId(): PublicKey | null {
+  if (process.env.BENCH_PROGRAM_ID)
+    return new PublicKey(process.env.BENCH_PROGRAM_ID);
+  if (!fs.existsSync(DEVNET_PROGRAM_KEYPAIR)) return null;
+  const secret = Uint8Array.from(
+    JSON.parse(fs.readFileSync(DEVNET_PROGRAM_KEYPAIR, "utf8"))
+  );
+  return Keypair.fromSecretKey(secret).publicKey;
+}
 
 run(async () => {
   const report = new Report("11-dynamic-config");
@@ -138,6 +175,46 @@ run(async () => {
     "pool creator authority",
     `${authority.toBase58()} (${PublicKey.isOnCurve(authority.toBytes()) ? "a keypair" : "a PDA, e.g. Bench's program"})`
   );
+  const programId = benchProgramId();
+  if (programId) {
+    const [pda] = PublicKey.findProgramAddressSync(
+      [Buffer.from(POOL_CREATOR_SEED)],
+      programId
+    );
+    report.check(
+      "damm 9",
+      "the authority is Bench's pool-creator PDA",
+      authority.equals(pda),
+      `expected ${pda.toBase58()}: PDA of program ${programId.toBase58()}, seed "${POOL_CREATOR_SEED}"`
+    );
+  }
+  report.info(
+    "damm 9",
+    "config fields",
+    `index ${c.index}, permission ${c.permission}, protocol fee ${c.poolFees.protocolFeePercent}%, referral ${c.poolFees.referralFeePercent}%. A dynamic config leaves the pool's fees to the creation params; whether its pools get the standard 20% / 20% shows at the first pool (build step 5)`
+  );
+
+  // A pool creation through the config carries the config and a second signer, so it
+  // needs the shared lookup table (or a v1 transaction), as the launch will.
+  const eventAuthority = PublicKey.findProgramAddressSync(
+    [Buffer.from("__event_authority")],
+    DAMM_V2_PROGRAM_ID
+  )[0];
+  const table = await createLookupTable(
+    ctx,
+    [
+      DAMM_V2_PROGRAM_ID,
+      derivePoolAuthority(),
+      eventAuthority,
+      TOKEN_PROGRAM_ID,
+      TOKEN_2022_PROGRAM_ID,
+      ASSOCIATED_TOKEN_PROGRAM_ID,
+      SystemProgram.programId,
+      NATIVE_MINT,
+      config,
+    ],
+    "B: shared table"
+  );
 
   // Only the authority may create pools with it.
   const outsiderTry = await buildConfigPool(
@@ -148,12 +225,25 @@ run(async () => {
     config,
     w.outsider.publicKey
   );
-  const sim = await simulateIxs(connection, outsiderTry.tx.instructions, [
-    ctx.payer,
-    w.owner,
-    outsiderTry.nft,
-    w.outsider,
-  ]);
+  const legacy = messageStats(
+    compileMessage(ctx.payer.publicKey, outsiderTry.tx.instructions)
+  );
+  const withTable = messageStats(
+    compileMessage(ctx.payer.publicKey, outsiderTry.tx.instructions, {
+      lookupTables: [table],
+    })
+  );
+  report.measure(
+    "damm 9",
+    "size of a pool creation through the config",
+    `${legacy.sizeBytes} bytes as a legacy transaction (limit ${TX_SIZE_LIMIT}), ${withTable.sizeBytes} with the shared table, ${legacy.signatures} signatures. The config and the pool creator authority make it larger than a customizable pool's creation (1,127 bytes), so the launch needs the table or a v1 transaction, as planned (script 06)`
+  );
+  const sim = await simulateIxs(
+    connection,
+    outsiderTry.tx.instructions,
+    [ctx.payer, w.owner, outsiderTry.nft, w.outsider],
+    { lookupTables: [table] }
+  );
   report.check(
     "damm 9",
     "a signer that isn't the authority can't create a pool with the config",
@@ -182,7 +272,8 @@ run(async () => {
     ctx,
     made.tx,
     [ctx.payer, w.owner, made.nft, w[role]],
-    "B: create pool with the config"
+    "B: create pool with the config",
+    { lookupTables: [table] }
   );
   const s = await ctx.cpAmm.fetchPoolState(made.pool);
   const stored = storedBaseFee(s);
@@ -231,7 +322,8 @@ run(async () => {
       ctx,
       u.tx,
       [ctx.payer, w.owner, u.nft, w[role]],
-      "B: config pool, unsorted pair"
+      "B: config pool, unsorted pair",
+      { lookupTables: [table] }
     );
     const su = await ctx.cpAmm.fetchPoolState(u.pool);
     report.check(

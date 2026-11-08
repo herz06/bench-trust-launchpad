@@ -18,7 +18,7 @@ npx ts-node scripts/07-onlyb-fees.ts
 npx ts-node scripts/08-fee-tiers-referral.ts
 npx ts-node scripts/09-outside-liquidity.ts  # ~40 transactions
 npx ts-node scripts/10-costs-and-pull-tx.ts
-npx ts-node scripts/11-dynamic-config.ts  # part A; part B: BENCH_DAMM_CONFIG=<address> [BENCH_POOL_CREATOR=<role>]
+BENCH_DAMM_CONFIG=63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu npx ts-node scripts/11-dynamic-config.ts  # devnet config
 npx tsc --noEmit                     # type-check
 ```
 
@@ -31,20 +31,20 @@ npx tsc --noEmit                     # type-check
 
 ## Results
 
-| Checklist item                                      | Script                     | Status                                     | Evidence                             |
-| --------------------------------------------------- | -------------------------- | ------------------------------------------ | ------------------------------------ |
-| Setup: wallets, DAMM v2 deployment                  | `00-setup.ts`              | Done (all checks pass)                     | `results/00-setup.json`              |
-| damm 1, fee 2, fee 3, token order, `sqrt_min_price` | `01-concentrated-pool.ts`  | Done (31 PASS)                             | `results/01-concentrated-pool.json`  |
-| fee 1 (scheduler expiration)                        | `02-fee-expiration.ts`     | Done (7 PASS)                              | `results/02-fee-expiration.json`     |
-| damm 2 (anchor lock)                                | `03-anchor-lock.ts`        | Done (10 PASS); anchor 1e-4 chosen         | `results/03-anchor-lock.json`        |
-| damm 4, fee 4 (price drop, fee reset)               | `04-price-drop.ts`         | Done (8 PASS)                              | `results/04-price-drop.json`         |
-| damm 5 (restart at `P_min`)                         | `05-restart-at-min.ts`     | Done (7 PASS)                              | `results/05-restart-at-min.json`     |
-| damm 3 (launch in one transaction, griefing)        | `06-launch-one-tx.ts`      | Done (5 PASS); CPI version in build step 5 | `results/06-launch-one-tx.json`      |
-| damm 6 (`OnlyB` fees)                               | `07-onlyb-fees.ts`         | Done (7 PASS)                              | `results/07-onlyb-fees.json`         |
-| fee 5, fee 6 (fee per swap, referral)               | `08-fee-tiers-referral.ts` | Done (4 PASS)                              | `results/08-fee-tiers-referral.json` |
-| damm 7 (outside liquidity)                          | `09-outside-liquidity.ts`  | Done (10 PASS), new drop/reseed rules      | `results/09-outside-liquidity.json`  |
-| damm 8 (costs, pull in one transaction)             | `10-costs-and-pull-tx.ts`  | Done (6 PASS)                              | `results/10-costs-and-pull-tx.json`  |
-| damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Blocked until Meteora creates the config   |                                      |
+| Checklist item                                      | Script                     | Status                                                           | Evidence                             |
+| --------------------------------------------------- | -------------------------- | ---------------------------------------------------------------- | ------------------------------------ |
+| Setup: wallets, DAMM v2 deployment                  | `00-setup.ts`              | Done (all checks pass)                                           | `results/00-setup.json`              |
+| damm 1, fee 2, fee 3, token order, `sqrt_min_price` | `01-concentrated-pool.ts`  | Done (31 PASS)                                                   | `results/01-concentrated-pool.json`  |
+| fee 1 (scheduler expiration)                        | `02-fee-expiration.ts`     | Done (7 PASS)                                                    | `results/02-fee-expiration.json`     |
+| damm 2 (anchor lock)                                | `03-anchor-lock.ts`        | Done (10 PASS); anchor 1e-4 chosen                               | `results/03-anchor-lock.json`        |
+| damm 4, fee 4 (price drop, fee reset)               | `04-price-drop.ts`         | Done (8 PASS)                                                    | `results/04-price-drop.json`         |
+| damm 5 (restart at `P_min`)                         | `05-restart-at-min.ts`     | Done (7 PASS)                                                    | `results/05-restart-at-min.json`     |
+| damm 3 (launch in one transaction, griefing)        | `06-launch-one-tx.ts`      | Done (5 PASS); CPI version in build step 5                       | `results/06-launch-one-tx.json`      |
+| damm 6 (`OnlyB` fees)                               | `07-onlyb-fees.ts`         | Done (7 PASS)                                                    | `results/07-onlyb-fees.json`         |
+| fee 5, fee 6 (fee per swap, referral)               | `08-fee-tiers-referral.ts` | Done (4 PASS)                                                    | `results/08-fee-tiers-referral.json` |
+| damm 7 (outside liquidity)                          | `09-outside-liquidity.ts`  | Done (10 PASS), new drop/reseed rules                            | `results/09-outside-liquidity.json`  |
+| damm 8 (costs, pull in one transaction)             | `10-costs-and-pull-tx.ts`  | Done (6 PASS)                                                    | `results/10-costs-and-pull-tx.json`  |
+| damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Done (4 PASS); the pool through the config waits for the program | `results/11-dynamic-config.json`     |
 
 ## Notes from setup
 
@@ -144,7 +144,7 @@ Rules decided 2026-11-08 and written into `docs/creator-withdrawal-model.md` (Pu
 
 - **What a dynamic config fixes:** only the pool creator authority (and a permission mask). The pool's range, fees and collect mode are passed at creation, exactly as for the customizable pools tested in 01–10. Config pools live at `["pool", config, max(a,b), min(a,b)]`; customizable pools at `["cpool", max(a,b), min(a,b)]`.
 - **Part A (runs now): no pool for a Bench mint can exist before launch.** An outsider with 0.01 SOL and 0 tokens tried to create a SOL-only customizable pool for a Bench mint and was rejected (the token program's `0x1`, insufficient funds). With 1 base unit of the token, the same attempt passes. So DAMM v2 needs at least 1 unit of each token at creation, and before launch every token is in the program. Today this holds even without the dedicated config. The config stays the robust choice: it doesn't depend on that DAMM v2 rule, which an upgrade could change.
-- **Part B (needs the config):** reads the config, checks that a signer other than the authority can't create a pool with it, and, if the authority is a spike wallet, runs the positive case (our range, fee scheduler and `OnlyB`; the pool address; token order for config pools). Run it with `BENCH_DAMM_CONFIG=<address>` and, for a devnet config whose authority is a spike wallet, `BENCH_POOL_CREATOR=<role>` (e.g. `payer`). With the program PDA as authority, the positive case waits for the program (build step 5).
+- **Part B, against Meteora's devnet config `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu` (received 2026-11-08):** it's a DAMM v2 dynamic config (index 8901, permission 0) whose authority is exactly Bench's pool-creator PDA `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR` (seed `damm_pool_creator` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`; the script derives it from the program keypair's public key). A pool creation through it by any other signer is refused (Anchor's `has_one` constraint, 2001). Such a creation is 1,257 bytes as a legacy transaction, over the 1,232 limit, and 1,138 with the shared lookup table, so the launch needs the table or a v1 transaction. The config stores a 0% protocol and referral fee; whether its pools get the standard 20% / 20% shows at the first pool. The positive case (our range, scheduler and `OnlyB` through the config) needs the program to sign as the PDA: build step 5.
 
 ## Docs marked as verified
 

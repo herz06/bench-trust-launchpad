@@ -1,11 +1,12 @@
 {
   "script": "11-dynamic-config",
   "rpc": "https://api.devnet.solana.com",
-  "startedAt": "2026-11-08T15:08:34.189Z",
-  "finishedAt": "2026-11-08T15:08:41.435Z",
+  "startedAt": "2026-11-08T16:18:42.911Z",
+  "finishedAt": "2026-11-08T16:18:56.874Z",
   "counts": {
-    "PASS": 1,
-    "INFO": 1
+    "PASS": 4,
+    "INFO": 3,
+    "MEASURED": 1
   },
   "entries": [
     {
@@ -16,10 +17,48 @@
     },
     {
       "item": "damm 9",
-      "check": "part B skipped",
+      "check": "the config is a DAMM v2 dynamic config",
+      "status": "PASS",
+      "detail": "https://solscan.io/account/63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu?cluster=devnet: owner cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG, config_type 1 (1 = dynamic), permission 0"
+    },
+    {
+      "item": "damm 9",
+      "check": "pool creator authority",
       "status": "INFO",
-      "detail": "set BENCH_DAMM_CONFIG to the dynamic config's address once Meteora has created it (and BENCH_POOL_CREATOR=<role> if its authority is a spike wallet)"
+      "detail": "5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR (a PDA, e.g. Bench's program)"
+    },
+    {
+      "item": "damm 9",
+      "check": "the authority is Bench's pool-creator PDA",
+      "status": "PASS",
+      "detail": "expected 5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR: PDA of program 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t, seed \"damm_pool_creator\""
+    },
+    {
+      "item": "damm 9",
+      "check": "config fields",
+      "status": "INFO",
+      "detail": "index 8901, permission 0, protocol fee 0%, referral 0%. A dynamic config leaves the pool's fees to the creation params; whether its pools get the standard 20% / 20% shows at the first pool (build step 5)"
+    },
+    {
+      "item": "damm 9",
+      "check": "size of a pool creation through the config",
+      "status": "MEASURED",
+      "detail": "1257 bytes as a legacy transaction (limit 1232), 1138 with the shared table, 4 signatures. The config and the pool creator authority make it larger than a customizable pool's creation (1,127 bytes), so the launch needs the table or a v1 transaction, as planned (script 06)"
+    },
+    {
+      "item": "damm 9",
+      "check": "a signer that isn't the authority can't create a pool with the config",
+      "status": "PASS",
+      "detail": "rejected: Program cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG failed: custom program error: 0x7d1"
+    },
+    {
+      "item": "damm 9",
+      "check": "positive case",
+      "status": "INFO",
+      "detail": "the authority isn't a spike wallet: creating a pool needs its signature (Bench's program PDA through invoke_signed, build step 5)"
     }
   ],
-  "mint": "NXr4XhesrnGnU1U82NMLsEHUGZhxRDWkASdSvZLM8Vp"
+  "config": "63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu",
+  "authority": "5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR",
+  "mint": "76xDxphtTKbc1Jiq6toEYVfUyLgYdaERcZ6BYJUBks8"
 }
