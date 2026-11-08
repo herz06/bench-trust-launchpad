@@ -1,0 +1,4 @@
+# Line endings: LF in the repository and in every checkout, on every OS.
+# This overrides Git for Windows' core.autocrlf=true, so Windows checkouts get
+# LF too and prettier's default check (endOfLine: lf) passes everywhere.
+* text=auto eol=lf
