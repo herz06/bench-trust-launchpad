@@ -1,11 +1,15 @@
 .next
 node_modules
+# Local Claude Code settings and agent worktrees
+.claude
 pnpm-lock.yaml
 app/generated
 .agents
 agent
 pnpm-workspace.yaml
 spike/results
+# Phase 1's database package: kept byte-identical to phase 1
+packages/db
 # Design docs: kept exactly as written
 docs
 CLAUDE.md
