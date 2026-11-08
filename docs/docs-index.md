@@ -1,0 +1,74 @@
+# Bench Design Docs: Index
+
+> **Status: design decided.** Still open: devnet checks marked **[VERIFY]** and questions for Meteora marked **[ASK METEORA]**. No design decisions are open.
+>
+> **Source of truth:** `creator-withdrawal-model.md`. If code and docs disagree, the docs win; ask before deviating.
+
+## Files
+
+| File | Covers | Status |
+|---|---|---|
+| `README__Bench.md` | Product: tokens, trusted sale, fees, connections, screens | Decided |
+| `creator-withdrawal-model.md` | **Main on-chain spec:** rules, pull and restart, fees, connections, template, presale and launch | Decided. Build from this |
+| `connections-and-approvals.md` | What a connection gives (trusted-sale access, targeted buys), storage in phase 1's database, transition from phase 1, approval flow, bypass check, wallet authority | Decided |
+| `fee-schedule.md` | DAMM v2 Fee Market Cap Scheduler: parameters, tiers, split | Decided |
+| `token-order-requirement.md` | Token A/B ordering against WSOL; mint address grinding | Decided |
+| `damm-v2.md` | How Bench uses Meteora DAMM v2: features, pull and restart mapping, custom logic list, devnet checklist | Decided |
+
+`decisions/` holds records of why things were chosen (e.g. `decisions/amm-options.md`). Don't build from them.
+
+## Key decisions at a glance
+
+Details and exact values live in the files above.
+
+| Topic | Decision |
+|---|---|
+| AMM | Meteora DAMM v2, concentrated range from the start price to the global maximum |
+| Quote token | SOL (wrapped SOL mint) |
+| Supply | 21,000,000, 6 decimals, fixed; minted into the program vault at token creation, mint authority revoked immediately |
+| Token metadata | Classic SPL Token with Metaplex metadata, unchangeable after creation: name `TT <n>`, symbol `TT<n>`, description `Bench Trust Token (TT <n>)`, one shared image; JSON on permanent storage |
+| Starting market cap | 50 SOL, same for every token |
+| Owner | Never holds tokens; earns only via `withdraw_all` (all SOL) and `claim_fees` |
+| Position | Owned by a program PDA; tiny permanently locked anchor slice |
+| Pull | One transaction: claim fees, remove all unlocked liquidity, pay all SOL to the owner, best-effort price drop, restart with unsold tokens (permissionless `reseed` if needed). Confirmed with an email code and the passkey; nothing visible until it lands: built and signed in the browser, Bench sees it only when submitting, sent as a private Jito bundle timed to a trusted validator, no preparation |
+| Fees | 1.5% falling to 0.36% with market cap (native scheduler); 20% Meteora, 40% owner, 40% Bench; paid in SOL; applies to every trade |
+| Token creation | Automatic at the owner's first connection, with no signature from the owner; it opens the trusted sale; Bench pays. Phase-1 members with connections get theirs in one job at go-live. Closing the trusted sale needs > 0 SOL in it |
+| Trusted sale | Connections only, via backend-signed approvals; no time limit; closed manually by the owner with one signature, which freezes the amount; a permissionless launch follows automatically, with pool creation and the presale buy in one instruction; depositors can withdraw until the close (and again if a launch is stuck 7 days after the close), the owner can't; minimum deposit 0.001 SOL |
+| Connections | Mutual and permanent; give access to each other's trusted sales while they're open. Connections always see whose token it is and what the other invests in; they can be made any time, and after a close that's what they give (targeted buys on the market). Stored in phase 1's Postgres tables (invites to X account ids, one row per pair, wallets encrypted), with permanence enforced by the database. Approvals only for the member's own Bench wallet, signed with a key in a key-management service |
+| Sign-up | Open to any X account. Only network members (at least one invitation received, or founders by X account id) can use the Connections page: see, accept and send invitations |
+| Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); a passkey is added at onboarding or at the first phase-2 sign-in, and required for signing |
+| "Trusted with" | SOL in the owner's position (display only) |
+
+## Suggested build order
+
+1. **Devnet spike first:** verify the checklists in `damm-v2.md` (section 4) and `fee-schedule.md` (section 5) with scripts before writing the program. Most important: the anchor and price drop after a pull, precision at the global maximum price, the fee scheduler's maximum expiration, that Bench's Turnkey wallets can sign `close_sale` with a durable nonce and a passkey, that Bench's Turnkey organization can read which X account each wallet belongs to, and that the pull's private submission works (Jito bundle, validator selection). Until Bench's dedicated DAMM v2 configs exist (Meteora creates them on request, for devnet and mainnet, with the program's PDA as pool creator authority), test with a customizable pool.
+2. **Database and wallets:** start from phase 1's `packages/db` (schema and migrations) and `wallet-crypto.ts`; don't recreate the schema. Add the permanence rules and the passkey step (`connections-and-approvals.md`, Storage and Wallet authority).
+3. **Token creation**, automatic at the owner's first connection (no owner signature), plus the one-time go-live job for phase-1 members, with every check in `connections-and-approvals.md` (Transition, Opening tokens safely): mint address grinding, mint (classic SPL Token) with unchangeable Metaplex metadata (JSON and the shared image on permanent storage), full supply into the program vault, mint authority revoked, token state, trusted-sale vault; Bench pays.
+4. **Trusted sale:** access per connection and approvals (`connections-and-approvals.md`, What a connection gives and Approval flow), tickets, deposit/withdraw, technical minimum per deposit.
+5. **Close and launch:** the owner's `close_sale` (small, signed once with a durable nonce, freezes the amount), then the permissionless `launch`: pool via the dedicated config with the program-owned position, anchor lock and presale swap, atomic and constant-size, retried by the backend until it lands; a close lapses if the launch is stuck for 7 days. Then token distribution to depositors in batches.
+6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; 2FA and private submission (`creator-withdrawal-model.md`, Pull without warning).
+7. **`claim_fees`** with the 50/50 split.
+8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
+9. **Frontend wiring.**
+10. **Tests and fuzzing**, then an independent audit before mainnet.
+
+## Questions for Meteora
+
+1. A **Bench-dedicated DAMM v2 dynamic config** with `pool_creator_authority` = our program PDA, supporting a concentrated range (custom minimum, global maximum), single-sided token-A launch, `OnlyB` fees, the Fee Market Cap Scheduler and permanent locks.
+2. The **maximum `scheduler_expiration_duration`** the program accepts (the fee schedule must effectively never expire). **Answered on devnet 2026-11-08:** u32::MAX, about 136 years (`spike/scripts/02-fee-expiration.ts`).
+3. Whether **fee parameters can be updated** after a pool is created.
+4. Whether an exception to the **fixed 20% protocol fee** is possible, and how the **referral share** is paid out. **Referral payout answered on devnet 2026-11-08:** paid in SOL straight into the referral's WSOL account on every swap (`spike/scripts/08-fee-tiers-referral.ts`). The protocol-fee exception is still for Meteora.
+
+## Using these docs with Claude Code
+
+Put the files in a `docs/` folder and add this to `CLAUDE.md`:
+
+```markdown
+## Design docs
+- Read `docs/docs-index.md` first. `docs/creator-withdrawal-model.md` is the source of truth.
+- If code and docs disagree, follow the docs and ask before deviating.
+- Items marked [VERIFY] must be confirmed on devnet before relying on them.
+- Items marked [DECIDE] are open decisions: ask before building anything they touch.
+- Ignore `docs/decisions/` unless asked: those files explain past choices, not what to build.
+- Phase 1's database (`packages/db` in the phase-1 repo, `frontend_demo`) is the starting point: keep its schema, migrations and `wallet-crypto.ts` unchanged.
+```

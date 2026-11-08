@@ -1,0 +1,97 @@
+# Bench: the capital market for trust
+
+Bench is a social trading network where every token is tied to a real person and backed by the money other people trust them with. You connect with people you trust with your money, which equals buying into each other's tokens, and the person who issued a token always stays in full control of the money behind it. This creates a direct connection between the token price and the amount of money a person is trusted with.
+
+---
+
+## Core idea
+
+- **Trust is the asset.** Each person can have one token, backed by the money that goes into buying the token.
+- **Full issuer control.** Once the token is live, the issuer can withdraw all the money in their token at any time, and buyers know this up front. Money committed in the trusted sale is used to buy the token at launch, and from then on it is withdrawable like the rest.
+- **Trust context replaces hype.** Traders see how much money a person is trusted with, by how many different people, not just a chart.
+- **Identity is optional for outsiders.** A token trades anonymously (`TT 31`, `TT 7` …) or publicly (the person's Bench handle). Connections and the link between X handles, Bench handles and wallets stay off-chain. Trusted-sale deposits are on-chain and publicly visible. This keeps handles and the connection graph private, but it is not full anonymity: a published profile, a connection (who sees whose token it is) or a traceable funding source can link a wallet to a person.
+
+---
+
+## Token
+
+Every person that signs up gets a token attached to them. The token number is assigned at sign-up; the token itself is created on-chain automatically at the person's first connection, which also opens their trusted sale. The person doesn't need to do or sign anything. People who connected during the first phase get their trusted sale opened when the new version goes live. Bench pays for creating it, so no SOL is needed to accept a connection.
+
+The token is named as TT followed by the sign-up number, e.g. TT 1, TT 45, etc.
+
+Every token has a fixed supply of 21,000,000 that can never be increased, and every token starts at the same market cap of 50 SOL.
+
+The token's stage is divided into two parts: a trusted sale and the live token.
+
+A token is not publicly available to buy from the start and always starts with the trusted sale. During the trusted sale, only connections of that person can participate. The trusted sale works like a presale, that connections deposit money into. All depositors get the same token price. The price is dependent on the total amount of money in the sale. While the trusted sale is open, everyone sees the projected opening market cap and the share of the supply the trusted sale will hold.
+
+The trusted sale has no time limit: it stays open from the first connection until the owner closes it, which could be never. Until then, depositors can take their SOL back at any time. It gets closed manually by the owner of the token, but only once at least one connection has deposited SOL: a trusted sale with 0 SOL can't be closed. Closing the trusted sale freezes the amount in it and launches the token directly into a liquidity pool: the pool is created and the trusted sale's money buys in a single step, so nobody can buy before the trusted sale's money is in. After that, the token is available to buy for everyone. If an outage kept the token from launching for 7 days after the close, the trusted sale would reopen and depositors could withdraw again. There is no bonding curve and no graduation: the owner's liquidity position in the pool works as the curve. All SOL committed in the trusted sale is used to buy at launch, so the more money was committed, the higher the token's opening price. Until the owner pulls liquidity, the same amount of SOL in a token always means the same price, whether it came from the trusted sale or from later buys.
+
+### Restrictions
+
+The token has a few restrictions:
+
+- The owner cannot buy or hold his own token.
+- The owner must have access to every dollar that goes into buying the token while it is live, meaning he has the option to take every dollar in the token's liquidity at all times. Money from the trusted sale is included: it buys the token at launch and becomes part of the liquidity. The owner cannot withdraw it before the token is live. This creates the connection between the token price and the amount of money the person is trusted with. The more a person is trusted with, the higher the token price.
+- A fee is applied to every buy and sell order, on Bench and through outside aggregators alike. It starts at 1.5% and decreases as the token's market cap grows, down to 0.36%. Of every fee, 40% goes to the token owner, 40% to Bench as protocol revenue and 20% to Meteora, the liquidity protocol the pools run on (at 1.5%: 0.6% / 0.6% / 0.3%). After a pull, the market cap falls back to the start and the fee returns to 1.5%. The owner's share is paid in SOL and shows up as claimable fees.
+
+---
+
+## Product
+
+### Header
+
+The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option and sign out. Withdrawals to outside addresses are confirmed with an email code and the passkey, like pulls.
+
+### 1. Signing Up
+
+Signing up is required via X account and handled with Turnkey. Every account gets a Solana wallet address. Only SOL can be sent to that wallet address.
+
+After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed and add a passkey after that.
+
+Any X account can sign up. Getting into the network takes an invitation (see Connections).
+
+### 2. Connections
+
+**Restriction:** Only accounts that have received at least one invitation from someone in the network can open this page, accept invitations and invite others. The first invitation unlocks it for good, even before it's accepted. Founders start the network. Everyone else can still sign up and trade live tokens.
+
+Users can send connection requests to other X accounts. These invitations are permanent and reveal their token number and how much money they are trusted with to the person they invite.
+
+Connections can be accepted or ignored. Only Accept is an action. When an invitation is accepted it becomes a connection. Connections are permanent and cannot be removed.
+
+Users that are connected with each other see who is behind each other's token (e.g. TT 5 (@benchdotmarkets) instead of just TT 5) and can participate in each other's trusted sale while it is open. They also see what the other invests in: if I'm connected to Peter (TT 3), I see that he invests in TT 7, so investment decisions can follow what your network is invested in. Connections can be made at any time, also after one or both trusted sales are closed. A closed trusted sale can't be entered anymore, but the connection still shows whose token it is, so each can buy the other's live token knowing whose trust it represents: a targeted buy.
+
+### 3. Trade
+
+All tokens that are live are listed here. Every token is listed by its token name, e.g. TT 12. The account connected to the token is not publicly available. It is only visible to connections of that person, to people they invited, or to everyone if the person sets their profile to public.
+
+The number of connections of a person is visible, as is how much money they are trusted with.
+
+Users can see when a connection of theirs is connected to a person. E.g. I am connected to @peter. I see a live token TT 34 with 12 connections. I see @peter is one of these connections since I am connected with him. I don't see the handles of the other 11 connections since I am not connected with them. I don't see the identity of TT 34.
+
+Each token has its dedicated token page where the token can be bought and sold.
+
+The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here.
+
+Presales are never publicly tradable. They are always only for connections of that person.
+
+### 4. Profile
+
+The profile of a person shows their Bench handle, their X handle and the user's token number. It also shows the total amount of money available on Bench, divided into Balance and Portfolio. All values are shown in dollars, with the SOL amount underneath.
+
+The profile is further divided into two parts: **My Token** and **My Portfolio**.
+
+#### My Token
+
+The My Token section shows the claimable fees, the amount of money a person is trusted with, the market cap of the user's token and the number of holders. Below that, it has three buttons:
+
+1a. **Close trusted sale.** This can only be pressed when the trusted sale holds SOL, and disappears once pressed. It only comes back if an outage kept the token from launching for 7 days.
+1b. **Claim fees.** This is naturally only possible after the token is live, so the button for closing the trusted sale can turn into this one once it is pressed.
+2. **Publish Profile** This button makes the profile publicly available and lets everyone, not only connections, see which trust token is connected to that person and which other tokens that person invests in. This is permanent.
+3. **Pull liquidity.** This is basically the rug-everything button that takes all the money from the liquidity of the live token. It is only available once the token is live; money in the trusted sale cannot be pulled before launch. When that happens, the token price drops to close to 0 and the token can continue to be traded from there. Pressing it asks for an email code and the passkey (2FA). Nothing about it is visible to anyone, on Bench or on-chain, until the pull has happened, so holders can't sell ahead of it.
+
+Below that it shows holders of that user's token or participants in the trusted sale.
+
+#### My Portfolio
+
+The portfolio shows the number of open positions, how much was invested, the current value and the PnL. Each position is listed and has a link to the person's token page.

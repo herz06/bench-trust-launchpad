@@ -1,0 +1,247 @@
+# Creator Withdrawal Model: The Creator Never Holds Tokens
+
+> **Status: DECIDED. This is the design we are going with.**
+> Implement exactly as specified below. Do not add alternatives, partial withdrawals, creator token allocations or creator mint access without an explicit decision to change this document.
+>
+> **AMM: Meteora DAMM v2.** How each rule maps to DAMM v2 instructions: `damm-v2.md`.
+
+## Quote token: SOL
+
+Every token is paired with **SOL**, not USDC. Presale deposits, pool liquidity, withdrawals and fees are all in SOL.
+
+- Pools use the standard **wrapped SOL** mint `So11111111111111111111111111111111111111112`, not the Token-2022 native mint (not supported by DAMM v2).
+- The program wraps SOL into a WSOL account before depositing or swapping, and unwraps it (closes the WSOL account) before paying the creator, so the creator receives native SOL.
+- "Same money → same price" holds **in SOL**. The USD price of two tokens with the same SOL in their pools still differs if SOL/USD changed in between. Accepted.
+
+## Rule
+
+The creator MUST never hold tokens they could sell. Their only income is withdrawing the whole liquidity position at once, which pays out all the SOL in it and drops the token's price to near zero, plus claiming trading fees in SOL.
+
+This makes the model more trustworthy for buyers: the creator can't sell into the pool bit by bit, can't mint and dump, and can't take a partial cut.
+
+## Requirements (must implement)
+
+1. **The program owns the liquidity position, not the creator.** The position MUST belong to a PDA of our program. If the creator held it directly, they could remove liquidity partially (every AMM allows that) and receive tokens. The creator can only call our program's instructions.
+2. **`withdraw_all` is the creator's main instruction.** In one atomic transaction, the program MUST:
+    - claim and split the position's fees, exactly like `claim_fees`, so there's never a reason to claim right before a pull
+    - remove 100% of the liquidity through a CPI to the AMM
+    - unwrap and send only the **SOL** to the creator
+    - keep the unsold tokens in a program-owned vault
+    - run the price drop and restart (see **Pull and restart**)
+
+    There MUST be no partial withdrawal and no token payout.
+3. **Fixed supply.** The full supply MUST be minted once, at token creation (the owner's first connection), into a program-owned vault, and the mint authority MUST be revoked in the same transaction. Nobody, including Bench and the creator, can ever mint again. At launch the vault's tokens go into the program-owned position; restarts use only the unsold tokens returned to the vault.
+4. **No token allocation for the creator.** No dev share or team allocation at launch. Every token sits in the pool position, in the program vault, or with a buyer.
+5. **`claim_fees` is the creator's second instruction.** The creator can claim trading fees at any time, separately from `withdraw_all`. The program MUST:
+    - claim the position's fees through a CPI to the AMM, without touching the liquidity
+    - split the position's **SOL** fees (the 80% left after Meteora's protocol fee) 50/50: unwrap and send half to the creator, half to the Bench treasury
+    - keep any **token** fees in the program vault, where they go into the next restart position (with the `OnlyB` mode there should be none; this is a fallback)
+
+    The creator never receives tokens through fees. The pool uses DAMM v2's `OnlyB` collect fee mode, so all fees are in SOL.
+
+## Pull and restart (must implement)
+
+A pull means the owner betrays the trust placed in them: they take every SOL that buyers put into the token. The price drops to near zero and the token keeps trading. The next cycle does **not** need to match the launch template, and the price does **not** need to land exactly on the starting price.
+
+1. **Anchor:** at launch, the program permanently locks a tiny slice of its own position (DAMM v2 native `permanent_lock_position`). It is never withdrawn and keeps the pool from being empty, so the price can still move after a pull. Its trading fees are paid out by `claim_fees`.
+2. **Pull (`withdraw_all`):** remove all unlocked liquidity (native `remove_all_liquidity`) and pay all SOL to the owner.
+3. **Price drop (best effort):** sell vault tokens into the pool with a price limit at the pool's minimum price (DAMM v2 `swap2` PartialFill, which stops exactly at the minimum and takes only the tokens it needs). The swap MUST use **at most half of the vault's unsold tokens**, so there is always something left to restart with. SOL from this swap also goes to the owner. Without outside liquidity the drop needs only about 0.01% of the vault (the anchor), so the cap never binds. If outside liquidity absorbs the allowed tokens before the bottom is reached, the swap stops where it ends up. The program MUST NOT mint extra tokens to force the price down.
+4. **Restart:** add the vault's remaining tokens as the owner's new token-only position. On DAMM v2 this is only possible at the pool's minimum price: if the price drop reached it, do it in the same transaction. Otherwise the permissionless `reseed` instruction does it once holders' selling has brought the price close to the minimum. `reseed` first sells a few vault tokens (PartialFill, price limit at the minimum) to land exactly on the minimum, then adds the remaining tokens token-only, so it needs no SOL. It MUST refuse unless that finishing sell is tiny (at most 0.1% of the vault's tokens), so nobody can call it early to sell vault tokens into outside liquidity. The SOL from the finishing sell goes to the owner.
+5. **Same SOL → same price** holds across tokens until their first pull. After a pull, the new cycle uses only the unsold tokens over the same price range, so the price (and market cap) rises faster per SOL than in the first cycle. Accepted.
+6. **No sell-out:** the price range has no practical top (see Presale and launch, step 3), so the position behaves like a constant-product curve and its last tokens can never actually be bought. There is always something left to restart with.
+
+### Pull without warning (MUST hold)
+
+Holders want to see a pull coming: anyone who knew in advance could sell first and take SOL that belongs to the owner. So pressing the button, the confirmation and the transaction MUST give nothing away until the pull has landed.
+
+**Who could see it early.** Outsiders can't: Solana has no public mempool, and the pull is never broadcast (item 5). Before it lands, it passes only through the owner's browser, Turnkey (which signs it), Bench's backend (for milliseconds), Jito, and the validator that produces the block. A dishonest validator is the one realistic way to front-run: it sees the pull in its own block and could put its own sell first. Items 5 and 7 make that unlikely; nothing on Solana can rule it out completely.
+
+1. **Confirmation (2FA).** Pull liquidity asks for an email code, then the passkey. The program itself only requires the owner's signature, so Bench can never block a pull; Bench checks the email code before it co-signs.
+2. **A generic email.** The code email is the same one Bench sends for every confirmed action (at least pulls and SOL withdrawals to outside addresses): "Your Bench confirmation code: 123456", with no action, token or amount in it. The code is typed into Bench; no link to click, because mail scanners open links on their own. Reuse phase 1's email-code handling (hashed codes, 10-minute expiry, limited attempts).
+3. **Bench learns of the pull only when it submits it.**
+    - The code request doesn't say what it's for.
+    - The browser builds the pull transaction itself, from the pool data the token page already loads, and the owner signs it with the passkey.
+    - The browser then sends the signed transaction and the code together. In one step, the backend checks the code, checks that the transaction contains exactly the owner's pull, a compute budget and a Jito tip, adds `bench_payer`'s signature and submits it.
+    - So there is no pending pull on the server. Nothing about it goes into the database, logs, error reports or analytics, and no dashboard, alert or admin tool at Bench, Turnkey's included, shows it.
+    - While the owner confirms, nothing anyone else can see changes: no change on token pages, profiles, lists or APIs, no notification, nothing on-chain. Bench pages load no session recording, and analytics never record which button was pressed.
+4. **One transaction, no preparation.** The pull is a single transaction: fees, liquidity, payout, price drop and restart. Nothing is sent on-chain before it: no account creation, no funding of the owner's wallet, no separate fee claim. Everything it needs already exists, or is created and closed inside it. `bench_payer` pays the fee.
+5. **Sent privately.**
+    - Only as a private Jito bundle, using Jito's protection against being bundled behind someone else's transaction (for example its `jitodontfront` marker). Never through a public RPC endpoint, and never from the browser.
+    - Timed so that the block is produced by a validator that isn't known for front-running. The leader schedule is public, so the backend skips the slots of validators on sandwiching blocklists and on Bench's own list (item 7).
+    - Simulation runs only on Bench's private RPC.
+    - The transaction uses a recent blockhash. A bundle that doesn't land leaves no trace on-chain and expires within about a minute. Signed pulls are never stored; the owner confirms with the passkey again.
+    - **[VERIFY]** that the submission path keeps the transaction private until it lands, how Jito's front-running protection currently works, and which validator blocklists are maintained.
+6. **What stays visible:** the pull itself, once it has landed, by design.
+7. **Watch every pull.** After each pull, the indexer checks the same slot and the slots before it for sells that look like front-running. A validator whose block front-ran a pull goes on Bench's blocklist. A front-run in an earlier slot means the pull leaked somewhere else, and must be investigated.
+
+## Fees (must implement)
+
+Every buy and sell pays the pool's trading fee, set by DAMM v2's native **Fee Market Cap Scheduler** (parameters in `fee-schedule.md`). It applies to every trade, including trades through Jupiter and other aggregators. There is no fee logic in a Bench swap wrapper.
+
+- **Rate:** 1.5% at the starting market cap, down 0.06% per tier as the market cap grows, to 0.36% from ~98,238 SOL market cap. The fee depends only on the current price versus the starting price, so after a pull it returns to 1.5%.
+- **Paid in SOL:** the pool uses the `OnlyB` collect fee mode.
+- **Split of every fee:** Meteora 20%, token owner 40%, Bench 40%. Meteora's share is taken by DAMM v2 directly; the remaining 80% accrues to the program-owned position and `claim_fees` splits it 50/50.
+
+| Share | Of each fee | At 1.5% | At 0.36% |
+|---|---|---|---|
+| Meteora protocol fee | 20% | 0.30% | 0.072% |
+| Token owner | 40% | 0.60% | 0.144% |
+| Bench | 40% | 0.60% | 0.144% |
+
+- **Fixed per pool:** the schedule is set at pool creation. Any change applies to new tokens only **[VERIFY whether fee parameters can be updated after creation]**.
+- **"Trusted with"** (display, leaderboard) is the SOL in the owner's position, computed from the position's liquidity and the pool price. It is not used for fees.
+- **Referral:** on trades made through Bench, pass Bench as the referral account; the referral share comes out of Meteora's protocol fee **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee (4% of each fee), paid in SOL into Bench's WSOL account]**.
+
+## Connections (must implement)
+
+Connections are stored **off-chain only**, in Bench's database (Postgres): phase 1's tables, kept, with permanence now enforced by the database. Members' wallets are stored only encrypted, with a keyed hash for lookups. None of this is written on-chain. Connections are **mutual** (both people can deposit into each other's trusted sale) and **permanent**: they can never be removed. A connection gives access to the other person's trusted sale only while it's open. Connections can also be made after one or both sales are closed: then they show whose token it is and what that person invests in, for targeted buys on the market. Access logic, storage, the transition from phase 1 and the bypass check: `connections-and-approvals.md`.
+
+Trusted-sale access is enforced with a **backend-signed approval**:
+
+1. **Backend check:** before preparing a deposit, the backend confirms in the database that the buyer is a connection of the token's owner and not the owner, and it only ever approves the buyer's own Bench wallet (full list of checks: `connections-and-approvals.md`, Approval flow).
+2. **Approval:** the backend signs the 121-byte message `"bench-approval-v1" + program id + buyer wallet + mint + expires_at` (about 10 minutes ahead) with the `approval_signer` key, and puts it in the transaction as an Ed25519 signature-check instruction directly before the deposit.
+3. **On-chain verification:** `presale_deposit` MUST only run as a top-level instruction (not through another program). It MUST verify that the instruction directly before it is an Ed25519 check of **exactly one** signature whose signature, public key and message all sit inside that same Ed25519 instruction (otherwise a crafted transaction could make the check read other bytes); that the public key is `global.approval_signer`; and that the message matches this program, the depositing wallet and this mint, is not expired, and is not reused (each ticket's approval expiry only moves forward). It MUST also reject the owner's own wallet and require the `bench_payer` signature (Bench pays the ticket rent, refunded when the ticket closes).
+4. **Key management:** `approval_signer` is stored in the program's global settings and can be rotated by the admin. The private key MUST live in a key-management service, never in an environment variable, a file or the database, and every environment MUST have its own key. A leaked key lets anyone deposit until it's rotated, but it can't move anyone's SOL or tokens.
+
+Trade-off (accepted): users trust Bench's backend to approve exactly the owner's connections. In return the connection graph stays private and invitees need no wallet to be invited.
+
+## Token creation and trusted sale opening (must implement)
+
+The token number (`TT` + sign-up number) is assigned at sign-up, off-chain. The on-chain token is created **automatically** at the owner's **first connection**, and creating it **opens the trusted sale**. The owner doesn't sign or confirm anything. A person without connections has no on-chain token and cannot launch.
+
+1. **Gate:** the backend creates the token as soon as the owner has at least one connection (every member has a wallet from sign-up), and the program requires the `bench_payer` signature, so a token can't appear any other way. One token per owner.
+2. **No owner signature:** `create_token` is signed only by `bench_payer` and the new mint. The owner's wallet is an argument, not a signer: Bench created that wallet at sign-up and knows its address. When two people connect, the backend opens the token of whichever of them doesn't have one yet, right away, and resends the transaction until it lands (idempotent: the token-state PDA allows one token per owner). Checks before and after creating it, and how the link between member and wallet stays hidden: `connections-and-approvals.md`, Opening tokens safely. Phase-1 members get theirs in one job at go-live (`connections-and-approvals.md`, Transition).
+3. **Consent:** signing up is the consent. Bench's terms MUST say that a member's trusted sale opens at their first connection. Nothing goes live without the owner: closing the trusted sale needs their signature.
+4. **Who pays:** Bench. `bench_payer` pays the rent and the transaction fee, so nobody needs SOL for their trusted sale to open. Measured on devnet 2026-11-08 (`spike/scripts/10-costs-and-pull-tx.ts`; mainnet rent is the same): 0.0163 SOL for the mint, metadata and vault, of which 0.01 SOL is Metaplex's protocol fee for the metadata. About 0.019 SOL per token with Bench's own accounts (estimate).
+5. **What is created** (one transaction, Bench pays):
+    - the mint: classic SPL Token, 6 decimals, no freeze authority
+    - its Metaplex metadata, made unchangeable in the same transaction (`is_mutable = false`), so nobody, Bench included, can rename the token or swap its image
+    - the full supply, minted into a program-owned token vault, then the mint authority revoked
+    - the token state and the trusted-sale SOL vault
+
+    Nothing launch-specific is created here, so a token that never launches costs Bench as little as possible.
+
+    **Token metadata** (no person, handle or wallet anywhere in it):
+    - name `TT <n>` and symbol `TT<n>`, built by the program from the token number
+    - description `Bench Trust Token (TT <n>)`, e.g. `Bench Trust Token (TT 31)`
+    - image: one shared Bench image for every token, without a number (the name carries it), uploaded once to permanent storage before the first token
+    - `uri`: the token's own JSON file (name, symbol, description, link to the shared image). Before creating the token, the backend uploads it to permanent storage (for example Arweave), checks that it matches the token, and passes the link to `create_token`. It MUST NOT point to Bench's own server, where it could still be changed.
+6. **Mint address:** the mint is a fresh keypair generated off-chain until its address sorts before WSOL (`token-order-requirement.md`). The program MUST reject a mint that doesn't. One token per owner is enforced by a token-state PDA seeded by the owner's wallet, and one token per number by a PDA seeded by the token number. The program builds the name `TT <n>` itself from that number.
+7. **Launch gate:** `close_sale` MUST require `presale_total > 0`, so a trusted sale can't be closed with 0 SOL. Every deposit carries a Bench approval that checked the connection, so a deposit also proves a connection without putting connections on-chain.
+8. **Launch costs:** Bench also pays the rent for the pool, position and vaults at launch (`bench_payer` sends the launch). This more expensive part is only created once real SOL has been deposited, which keeps the cost of fake accounts low.
+9. **No pool front-running:** the mint exists long before launch, so the pool MUST be created through a **Bench-dedicated DAMM v2 dynamic config** whose `pool_creator_authority` is our program's PDA. Only our program can create a pool with that config. Dedicated configs are created by Meteora on request **[ASK METEORA]**.
+
+## Access guarantees (must implement)
+
+Before launch, the token can only be obtained through the trusted sale, and only Bench's program can create the token's pool.
+
+1. **All tokens are locked in the program until launch.** The full supply is minted at token creation into a program-owned vault, and the mint authority is revoked immediately, so nobody can ever mint. Before launch, tokens can only leave the vault through `launch`, into the program-owned position. Nobody can buy, sell or pool the token before launch, because no tokens exist outside the program.
+2. **Only connections can enter the trusted sale.** Every deposit needs a backend-signed approval bound to the buyer's wallet, the mint and an expiry (see Connections). An approval can't be reused or passed to another wallet.
+3. **Only Bench can create a token.** `create_token` requires the `bench_payer` signature.
+4. **Only Bench's program can create the token's pool.** The pool is created through a Bench-dedicated DAMM v2 dynamic config whose `pool_creator_authority` is the program PDA, so nobody can create that pool beforehand.
+5. **No gap at launch.** Pool creation with the program-owned position, the anchor lock and the presale swap happen in one transaction. Public trading starts at the opening price set by the trusted sale.
+6. **Program upgrades.** The program's upgrade authority MUST be a multisig. Whoever can upgrade the program could add another mint path.
+7. **Copycat tokens.** Anyone can create a different token called "TT 31". The Bench UI and indexer MUST only show mints whose token state was created by Bench's program, and token pages show the mint address.
+8. **Other liquidity (accepted limit).** Nobody can be technically stopped from adding liquidity after launch, but the model makes it a losing bet:
+    - **Liquidity added to the Bench pool by others** is taken at a pull: the price-drop swap sells vault tokens into it (up to half the unsold tokens), and that SOL goes to the owner. The conversion happens inside the pull transaction, so outside LPs have no window to withdraw first.
+    - **Outside LPs share the LP fees.** Anyone can add liquidity to the Bench pool and earn a pro-rata share of the 80% LP fees, which otherwise go 50/50 to the owner and Bench. They also keep their share of the pool's liquidity in the next cycle, so they collect part of new buyers' SOL after a restart. What deters them is the pull: it converts their SOL into tokens at falling prices. Measured on devnet 2026-11-08 (`spike/scripts/09-outside-liquidity.ts`): the pull sent most of an outsider's SOL to the owner, and its holdings were worth 83–87% less at the bottom. It still held 27–67% of the next cycle's liquidity (100% without the drop cap).
+    - **Pools elsewhere** (Raydium, Orca, other DAMM v2 pools) can be created by anyone holding tokens. A pull doesn't touch them directly, but the price collapses and arbitrage drains them: arbitrageurs buy cheap tokens from the Bench pool (that SOL lands in the owner's new position) and sell them into the other pool until its price matches. Its funders are left holding near-worthless tokens.
+    - Blocking other pools technically would require restricting transfers (transfer hooks or frozen accounts), which DAMM v2 doesn't support and which would trap holders.
+
+## Template (must implement)
+
+Every token uses the same template, so the same SOL in a token means the same price (until its first pull).
+
+| Parameter | Value |
+|---|---|
+| Total supply | **21,000,000 tokens**, 6 decimals. Minted once at token creation; mint authority revoked immediately |
+| Quote token | SOL (wrapped SOL mint) |
+| Starting market cap (`M0`) | **50 SOL** |
+| Starting price (`P_min`) | ≈ 0.00000238 SOL per token (50 SOL / 21M) |
+| `sqrt_min_price` (DAMM v2, Q64.64) | 900,108,944,359,803,676 (token 6 decimals, SOL 9 decimals) **[VERIFIED on devnet 2026-11-08: the SDK's `getSqrtPriceFromPrice` and exact integer math agree]** |
+| `sqrt_max_price` | DAMM v2 global maximum |
+| Anchor slice | **1e-4 (0.01%) of the launch liquidity**, permanently locked at launch. Tuned on devnet 2026-11-08 (`spike/scripts/03-anchor-lock.ts`): even after the smallest launch (0.001 SOL) it holds ~98 lamports at a pull, so the price drop never depends on a 0-SOL swap; it keeps 2,100 tokens at `P_min` |
+| Fee scheduler `sqrt_price_step_bps` | 22,803, derived from `M0` (formula in `fee-schedule.md`); recompute if `M0` changes |
+
+**Curve (first cycle):** a constant-product curve with `M0` acting as a virtual SOL reserve.
+- Market cap = `M0 × (1 + SOL_in_position / M0)²`
+- Tokens bought with S SOL from the start = `supply × S / (M0 + S)`
+
+**Trusted sale of S SOL:**
+- Depositors' share of supply = `S / (M0 + S)`
+- Depositors' average entry market cap = `M0 + S`
+- Public opening market cap = `(M0 + S)² / M0`
+- Depositors' paper multiple at launch = `1 + S / M0` (only realizable against later buyers)
+
+**Calibration:** `M0` lives in the program's global settings during the closed beta and MUST be frozen before the public mainnet launch. Changing it afterwards would split tokens into two price classes and break "same SOL → same price" across tokens.
+
+**Transparency (must implement in the UI):**
+- During the trusted sale, show live the projected opening market cap and the share of supply the trusted sale will hold.
+- On the token page, show the share of supply bought in the trusted sale.
+
+## Presale and launch (must implement)
+
+The presale decides the token's opening price. More presale SOL means a higher opening price, following the same rule as normal buys: same SOL in → same price.
+
+1. **Deposits** are SOL, held by a PDA of our program. Each depositor's amount is stored in a per-user ticket account. Every deposit MUST carry a valid Bench approval (see Connections) and be at least the technical minimum (see **Launch reliability**, item 7). The trusted sale is open to every connection of the owner.
+2. **No withdrawal before launch.** Presale funds MUST NOT be withdrawable by the creator before launch. The creator's only access to them is `withdraw_all` after launch. Depositors can take their own SOL back at any time until the owner closes the sale (`presale_withdraw`), so funds are never stuck if the owner doesn't close it. If a closed sale can't launch for 7 days, withdrawals reopen (see **Closing the trusted sale**, rule 5).
+3. **Launch is one atomic transaction** that runs right after the owner closes the trusted sale (rules, front-running protection and reliability: see **Closing the trusted sale**). The program MUST, in this order:
+    1. create the pool through Bench's dedicated DAMM v2 config at the template starting price, with the program-owned, token-only position holding the full supply from the vault, and permanently lock its anchor slice. The pool's price range runs from the template starting price up to DAMM v2's **global maximum price** (effectively unlimited; costs almost no depth near the start) **[VERIFIED on devnet 2026-11-08: quotes follow the curve within 1e-11 up to u64::MAX lamports]**
+    2. wrap the total presale SOL and swap it into the position
+
+    The opening price is the price after step 2. The dedicated config prevents anyone else from creating the pool, and atomicity prevents anyone from buying between creating the pool (step 1) and the presale swap (step 2).
+4. **Payout:** the tokens from the presale swap go to a program vault. Each depositor gets `user_deposit / total_deposits × tokens_bought`, floored, paid out after launch in permissionless batches (see **Launch reliability**, item 5). Bench pays for each depositor's token account; closing the ticket refunds its rent to `bench_payer`.
+5. **No presale cap.** With no practical top to the price range, any realistic presale fills completely. The launch MUST revert if the presale swap does not use the full presale SOL apart from rounding dust of a few lamports (a guard against misconfiguration). Dust stays in the vault and goes to the owner with the first `withdraw_all`. No refund path is needed.
+6. **Disclosure at deposit time** (use this wording): "Your SOL is used to buy at launch. You can take it back until the owner closes the trusted sale. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens."
+
+## Closing the trusted sale (must implement)
+
+The trusted sale opens at the owner's first connection and has **no time limit**. It stays open until the owner closes it, possibly forever. Closing it launches the token in two transactions: the owner's `close_sale` freezes the trusted sale, and `launch` follows automatically within seconds. For the owner it is one button and one signature.
+
+### Rules
+1. **No expiry.** The program has no deadline for the trusted-sale phase. Depositors can withdraw their own SOL at any time while it's open, so funds are never stuck.
+2. **Only the owner closes it.** `close_sale` requires the owner's signature; `bench_payer` pays the fee. Preconditions: the sale is open and `presale_total > 0`.
+3. **The close freezes the amount.** From the close on, deposits and trusted-sale withdrawals are rejected, so whatever is in the sale when the close executes is exactly what launches. There is no guard against last-second changes: the owner decides to close the sale, not to close it at a specific amount. Deposits and withdrawals that land before the close are included; later ones are rejected.
+4. **Anyone can complete the launch.** `launch` needs no signature from the owner and only runs on a closed sale, exactly once; the phase then changes to live. Bench's backend sends it as soon as the close lands. If Bench is down, the owner or anyone else can send it.
+5. **A stuck close lapses.** If the token hasn't launched 7 days after the close (only possible during an outage or a breaking Meteora change), the sale reopens: depositors can withdraw again, and the owner can close again later.
+
+### No front-running (MUST hold)
+1. **Nothing to trade before launch.** No tokens exist outside the program before launch, so nobody can buy, sell or provide liquidity early. This also makes the seconds between the close and the launch harmless.
+2. **Nobody else can create the pool.** Only our program's PDA can create pools with Bench's dedicated DAMM v2 config, and the program only does so inside `launch`.
+3. **Pool creation and the presale buy are inseparable.** Creating the pool with the program-owned token-only position and the presale swap MUST happen in the **same instruction** of our program. No transaction can contain one without the other, so nobody can trade in between, and nothing can be inserted between them within a block.
+4. **Public trading starts at the opening price.** The pool opens for trading immediately, but only after the presale swap has moved the price. Anyone buying right after the launch, bots included, pays the curve price at the opening market cap and gets no advantage over the trusted sale.
+5. **If the launch is too large for one transaction:** only item 3 must stay together. The anchor lock may move to a follow-up transaction; `withdraw_all` is only allowed once it's done.
+6. **No blocking the launch:** a third party sending lamports to the pool's future addresses must not make pool creation fail **[VERIFIED on devnet 2026-11-08 for a customizable pool: pre-funding all six future addresses didn't block creation]**.
+
+### Launch reliability (MUST hold)
+
+Goal: pressing "Close trusted sale" always launches the token. The only intended way for it not to launch is a trusted sale that is empty at that moment.
+
+1. **The owner signs one small transaction, once.** `close_sale` only touches the token state, so it lands easily. It uses a durable nonce (Solana's native mechanism for transactions that don't expire; Bench keeps a pool of nonce accounts), so Bench's backend can resend the same signed transaction until it lands. The owner never signs twice because of congestion. **[VERIFY]** with Bench's Turnkey wallets and the passkey flow.
+2. **The launch can't fail on business rules.** The close already checked `presale_total > 0` and froze the sale, so last-second deposits or withdrawals can't affect the launch.
+3. **Unlimited retries without the owner.** Because `launch` needs no owner signature, the backend rebuilds it with a fresh blockhash and a higher priority fee on every retry until it lands.
+4. **Idempotent.** A resent close or launch that arrives after the first one landed fails harmlessly ("already closed", "already live"), and the backend treats that as success.
+5. **Constant-size launch.** `launch` MUST NOT read or write depositor tickets. Its cost is the same with 1 or 10,000 depositors; token distribution to depositors happens afterwards in separate, permissionless batches. One global address lookup table holds the shared accounts (programs, config, WSOL mint), so the launch stays well under Solana's transaction size limit.
+6. **Simulate first.** The backend simulates the close before the owner signs, and the launch before sending it, and fixes any problem first (for example, topping up `bench_payer`).
+7. **No dust failures.** Each single deposit must be at least a technical minimum of **0.001 SOL**, so the presale swap always produces tokens. This isn't a trust threshold; it only rules out amounts too small to swap.
+8. **Bench's payer never runs dry.** Monitor the `bench_payer` balance and top it up automatically; it pays the close fee, the launch rent, and the fee and Jito tip of every pull.
+9. **Catch external changes early.** A scheduled test runs the close and launch against the live DAMM v2 program and Bench's config on a mainnet fork, so a Meteora upgrade or config change is noticed before an owner presses the button.
+
+**Remaining cases where the button doesn't launch:**
+- The trusted sale is empty when the close executes (every depositor withdrew just before). The close is rejected and nothing changes; the owner can close again once there are deposits.
+- External outages: Solana halts, or Meteora pauses or changes its program. The close and the launch keep being resent and land once things recover. If the launch can't happen within 7 days, the close lapses (rule 5).
+
+## Known limit (accepted)
+
+Nothing on-chain can stop a creator from buying early with a second wallet, or joining the presale anonymously, and selling later like any holder. Solana has no identity layer.
+
+Required mitigations:
+
+- **Disclosure:** state the rule ("the creator receives only SOL, from a full withdrawal or from fees") and be honest that alt wallets can't be fully excluded.
+- **Monitoring:** the indexer flags wallets funded from the creator's wallet. Not proof, but it makes the pattern visible.
+- **Verified creators:** the platform knows who they are, which deters abuse.
+
+## Consequences
+
+- **No mint-and-drain.** The creator never has tokens, so they can't mint and sell into outside SOL liquidity. Outside liquidity stays unattractive anyway: once the main liquidity is pulled, the token has no value.
+- **Disclosure text shown to buyers** (use this wording): "The creator can withdraw all SOL in the pool at once, which drops the price to near zero, and can claim trading fees in SOL. The creator holds no tokens, and nobody can mint new tokens."

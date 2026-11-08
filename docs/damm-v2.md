@@ -1,0 +1,69 @@
+# Meteora DAMM v2: How Bench Uses It
+
+> **Status: DECIDED.** Bench builds on Meteora DAMM v2 (program `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`). Use its native, audited instructions for everything the AMM does; our program only orchestrates them. Items marked **[VERIFY]** must be confirmed on devnet. The rules themselves live in `creator-withdrawal-model.md`; this file maps them to DAMM v2.
+
+---
+
+## 1. What we use
+
+| Need | DAMM v2 feature |
+|---|---|
+| Only our program can create a token's pool | A **dynamic config** whose pool creator authority is our program's PDA (`initialize_pool_with_dynamic_config`). Meteora creates it on request, one for devnet and one for mainnet. Until it exists, test with a customizable pool (`initialize_customizable_pool`), which takes the same pool settings but has a different address and no creator check |
+| The launch curve | One concentrated range from `P_min` (the template's starting price) to DAMM v2's global maximum price. The whole pool is one constant-product range, so there are no bin or tick accounts, and the position can never sell out |
+| Token-only launch | A single-sided position (quote amount 0), held as a position NFT by our program's PDA |
+| Anchor | `permanent_lock_position` on a tiny slice of our own position. Locked liquidity can't be withdrawn but keeps trading and earning fees, so the pool never empties |
+| Pull | `remove_all_liquidity` removes the unlocked liquidity |
+| Price drop and presale buy | Native swaps |
+| Fees in SOL only | The `OnlyB` collect fee mode |
+| Market-cap fee schedule | The native Fee Market Cap Scheduler (`fee-schedule.md`) |
+| Claiming fees | `claim_position_fee` |
+
+Anyone can add liquidity to a public DAMM v2 pool. Outside SOL liquidity below the price can slow the price drop after a pull (the drop may use at most half the vault's unsold tokens); the drop then finishes as holders sell, and `reseed` adds the vault's tokens once the price is back near `P_min`. The program never mints extra tokens to force the price down.
+
+## 2. Pull and restart on DAMM v2
+
+The full rules are in `creator-withdrawal-model.md` (Pull and restart). On DAMM v2 they map to:
+
+1. **Launch:** create the pool through the dynamic config with our token-only position, permanently lock the anchor slice, then swap the presale SOL in.
+2. **Pull (`withdraw_all`):** claim the position's fees, `remove_all_liquidity`, and send all SOL to the owner.
+3. **Price drop:** one `swap2` PartialFill from the program vault with the price limit at `P_min`, offering at most half of the vault's tokens. With only the anchor left, very few tokens are needed, and the swap lands exactly on `P_min`.
+4. **Restart:** on DAMM v2, token-only liquidity can only be added at `P_min`. If the price drop reached it, add the vault's remaining tokens to the position in the same transaction. Otherwise the permissionless `reseed` does it once holders' sells have brought the price close: a finishing PartialFill sell of at most 0.1% of the vault's tokens lands exactly on `P_min`, then the remaining tokens go in token-only.
+
+## 3. Custom logic we write
+
+DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited until our audit:
+
+| Component | Status |
+|---|---|
+| Token creation: mint, unchangeable metadata, full supply into the vault, mint authority revoked, token state, one-token-per-number PDA | New |
+| Presale: approvals, tickets, deposit/withdraw | New |
+| Presale token payout (permissionless batches) | New |
+| `close_sale`: freeze the amount, 7-day lapse | New, small |
+| Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue |
+| Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
+| `claim_fees` with the 50/50 split of the LP share | New, CPI glue |
+| `withdraw_all` + fee claim + best-effort price drop + restart | New, CPI glue |
+| Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position |
+| Minting after token creation | None: fixed supply, mint authority revoked at token creation |
+| Account validation for every CPI | New. The most common source of Solana exploits, and the main audit focus |
+
+## 4. Devnet checklist (in order)
+
+1. [x] Concentrated pool with `sqrt_min_price` = template start and `sqrt_max_price` = global maximum, quote amount 0, position NFT held by a PDA. Check the math stays precise at that bound. **Verified on devnet 2026-11-08** (`spike/scripts/01-concentrated-pool.ts`). The position deposits 0 SOL; DAMM v2 adds a 1-lamport WSOL minimum to the reserve.
+2. [x] `permanent_lock_position` on a small slice; `remove_all_liquidity` leaves exactly that slice. Tune the anchor size. **Verified on devnet 2026-11-08** (`spike/scripts/03-anchor-lock.ts`); anchor sizes from 1e-2 to 1e-10 all keep the price movable to `P_min` (measurements in `spike/README.md`). **Chosen: 1e-4 of the launch liquidity** (template in `creator-withdrawal-model.md`).
+3. [ ] Pool creation (with the program-owned token-only position) and the presale swap fit in **one instruction** of our program. If the whole launch doesn't fit in one transaction, split the other steps as described in "Closing the trusted sale". Also confirm that lamports sent to the pool's future addresses can't block pool creation. **Partly verified on devnet 2026-11-08** (`spike/scripts/06-launch-one-tx.ts`): the whole launch (pool, presale swap, anchor lock) landed in one transaction (1,143 bytes v0 with the shared table, 138k CU). Bench's one-instruction version is estimated at 887 bytes and 30 accounts. Pre-funding all six future addresses didn't block creation. The single CPI instruction itself is confirmed in build step 5.
+4. [x] The swap-down from the vault after a pull moves the price to (or near) `P_min` when no outside liquidity exists. **Verified on devnet 2026-11-08** (`spike/scripts/04-price-drop.ts`): a `swap2` PartialFill sell lands exactly on `P_min` and takes only the tokens needed. ExactIn can't be used: it stops just above `P_min`, or fails with `PriceRangeViolation` if given surplus.
+5. [x] Token-only liquidity can be re-added at `P_min`; check how many lamports are needed if rounding leaves the price slightly above. **Verified on devnet 2026-11-08** (`spike/scripts/05-restart-at-min.ts`): 0 SOL at `P_min`. Slightly above, the SDK's deposit quote gives the exact lamports, `gap × P_min × vault/anchor tokens`: at most ~24 lamports per base unit of gap with the 1e-4 anchor.
+6. [x] The `OnlyB` mode pays fees in SOL only. **Verified on devnet 2026-11-08** (`spike/scripts/07-onlyb-fees.ts`): token-A fees stayed 0 across buys and sells. `claim_position_fee` paid SOL only (80% of all fees) without touching the liquidity.
+7. [x] Outside liquidity: an outside wallet adds SOL liquidity, the swap-down stops early, and `reseed` succeeds once holders' sells bring the price to `P_min`. **Verified on devnet 2026-11-08** (`spike/scripts/09-outside-liquidity.ts`), with the rules decided that day: the drop sells at most half the vault, and `reseed` finishes with a sell of at most 0.1% of the vault. Without the cap, large outside liquidity empties the vault before `P_min`.
+8. [x] Measure the real cost per launch and per restart, and confirm `withdraw_all` with the fee claim fits in one transaction. **Verified on devnet 2026-11-08** (`spike/scripts/10-costs-and-pull-tx.ts`): launch ~0.018 SOL (mostly rent), restart ~0.000034 SOL (fees and tip, no new accounts). The whole `withdraw_all` (fee claim, removal, price drop, restart, unwrap, fee split) landed in one transaction of 987 bytes and 96k CU; Bench's one-instruction version is estimated at 783 bytes.
+9. [ ] Once Meteora has created the dynamic configs: `initialize_pool_with_dynamic_config` accepts our range, fee scheduler and `OnlyB` mode, and only our PDA can create pools with it.
+
+---
+
+## Sources
+- [Meteora – DAMM v2 Pool Fee Configs](https://docs.meteora.ag/developer-guides/damm-v2/pool-fee-configs)
+- [Meteora – DAMM v2 Liquidity Locking](https://docs.meteora.ag/overview/products/damm-v2/liquidity-locking.md)
+- [Meteora – DAMM v2 NFT Positions](https://docs.meteora.ag/core-products/damm-v2/nft-positions)
+- [Meteora – DAMM v2 Concentrated Liquidity](https://docs.meteora.ag/core-products/damm-v2/concentrated-liquidity)
+- [Meteora – DAMM v2 Introduction (fee collection)](https://docs.meteora.ag/developer-guide/guides/damm-v2/introduction)
