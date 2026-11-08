@@ -24,6 +24,11 @@ anchor-lang = "=1.1.2"
 # declare_program! expands DAMM v2's zero-copy accounts with #[zero_copy],
 # which derives bytemuck::Pod and needs the crate as a direct dependency.
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+# The pull's passkey check: read the secp256r1 instruction through the
+# Instructions sysvar, and hash with the sha256 syscall. Same versions as
+# anchor-lang's own dependencies.
+solana-instructions-sysvar = "=3.0.1"
+solana-sha256-hasher = "=3.1.0"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

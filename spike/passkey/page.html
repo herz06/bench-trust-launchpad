@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Bench spike passkey</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #ffffff;
+        --fg: #1b1b1f;
+        --muted: #5c5c66;
+        --accent: #2f5bd3;
+        --ok: #1f7a3a;
+        --err: #b3261e;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #141418;
+          --fg: #ececf1;
+          --muted: #a2a2ad;
+          --accent: #7f9cff;
+          --ok: #6fd08c;
+          --err: #ff8a80;
+        }
+      }
+      body {
+        background: var(--bg);
+        color: var(--fg);
+        font-family: system-ui, sans-serif;
+        max-width: 40rem;
+        margin: 3rem auto;
+        padding: 0 1rem;
+        line-height: 1.5;
+      }
+      p.note {
+        color: var(--muted);
+      }
+      #status {
+        font-size: 1.15rem;
+        font-weight: 600;
+      }
+      button {
+        font-size: 1.1rem;
+        padding: 0.7rem 1.4rem;
+        border-radius: 0.5rem;
+        border: none;
+        background: var(--accent);
+        color: #fff;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: default;
+      }
+      #log {
+        margin-top: 1.5rem;
+        font-family: ui-monospace, monospace;
+        font-size: 0.85rem;
+        white-space: pre-wrap;
+        color: var(--muted);
+      }
+      .ok {
+        color: var(--ok);
+      }
+      .err {
+        color: var(--err);
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Bench spike: the pull's passkey</h1>
+    <p class="note">
+      This page runs only on this computer, for
+      <code>spike/scripts/13-pull-passkey.ts</code>. It creates one passkey for
+      <code>localhost</code> and approves what the script asks. Only public data
+      goes back to the script: the public key and signatures.
+    </p>
+    <p id="status">Waiting for the script…</p>
+    <button id="go" disabled>…</button>
+    <div id="log"></div>
+    <script>
+      const status = document.getElementById("status");
+      const button = document.getElementById("go");
+      const log = document.getElementById("log");
+      let pending = { kind: "none" };
+      let busy = false;
+
+      const enc = (buf) =>
+        btoa(String.fromCharCode(...new Uint8Array(buf)))
+          .replace(/\+/g, "-")
+          .replace(/\//g, "_")
+          .replace(/=+$/, "");
+      const dec = (s) =>
+        Uint8Array.from(
+          atob(
+            s.replace(/-/g, "+").replace(/_/g, "/") +
+              "===".slice((s.length + 3) % 4)
+          ),
+          (c) => c.charCodeAt(0)
+        );
+      const post = async (url, body) => {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok)
+          throw new Error(`${url}: ${res.status} ${await res.text()}`);
+        return res.json();
+      };
+      const note = (text, cls) => {
+        const line = document.createElement("div");
+        line.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
+        if (cls) line.className = cls;
+        log.prepend(line);
+      };
+
+      function render() {
+        if (busy) return;
+        if (pending.kind === "create") {
+          status.textContent = "Step: create the passkey (once).";
+          button.textContent = "Create passkey";
+          button.disabled = false;
+        } else if (pending.kind === "approve") {
+          status.textContent = `Step: approve the ${pending.label} with your passkey.`;
+          button.textContent = `Approve ${pending.label}`;
+          button.disabled = false;
+        } else if (pending.kind === "done") {
+          status.textContent = "Done. You can close this page.";
+          button.textContent = "…";
+          button.disabled = true;
+        } else {
+          status.textContent = "Waiting for the script…";
+          button.textContent = "…";
+          button.disabled = true;
+        }
+      }
+
+      async function poll() {
+        try {
+          pending = await (await fetch("/pending")).json();
+          render();
+        } catch {
+          status.textContent = "The script isn't running.";
+          button.disabled = true;
+        }
+        setTimeout(poll, 1000);
+      }
+
+      button.onclick = async () => {
+        busy = true;
+        button.disabled = true;
+        try {
+          if (pending.kind === "create") {
+            const cred = await navigator.credentials.create({
+              publicKey: {
+                rp: { id: "localhost", name: "Bench spike" },
+                user: {
+                  id: crypto.getRandomValues(new Uint8Array(16)),
+                  name: "bench-spike-owner",
+                  displayName: "Bench spike owner",
+                },
+                challenge: crypto.getRandomValues(new Uint8Array(32)),
+                pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+                authenticatorSelection: {
+                  userVerification: "required",
+                  residentKey: "discouraged",
+                },
+                attestation: "none",
+                timeout: 180000,
+              },
+            });
+            await post("/created", {
+              credentialId: enc(cred.rawId),
+              publicKeySpki: enc(cred.response.getPublicKey()),
+              algorithm: cred.response.getPublicKeyAlgorithm(),
+            });
+            note("Passkey created.", "ok");
+          } else if (pending.kind === "approve") {
+            const begin = await post("/begin", {});
+            const assertion = await navigator.credentials.get({
+              publicKey: {
+                challenge: dec(begin.challenge),
+                rpId: "localhost",
+                allowCredentials: [
+                  { type: "public-key", id: dec(pending.credentialId) },
+                ],
+                userVerification: "required",
+                timeout: 180000,
+              },
+            });
+            await post("/assertion", {
+              authenticatorData: enc(assertion.response.authenticatorData),
+              clientDataJSON: enc(assertion.response.clientDataJSON),
+              signature: enc(assertion.response.signature),
+            });
+            note(`Approved the ${pending.label}.`, "ok");
+          }
+        } catch (e) {
+          note(`Failed: ${e}`, "err");
+          await post("/error", { message: String(e) }).catch(() => {});
+        } finally {
+          busy = false;
+        }
+      };
+
+      poll();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,287 @@
+{
+  "script": "13-pull-passkey",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-08T21:17:22.698Z",
+  "finishedAt": "2026-11-08T21:19:04.062Z",
+  "counts": {
+    "PASS": 29,
+    "INFO": 1,
+    "MEASURED": 3
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "the upgraded test program is deployed",
+      "status": "PASS",
+      "detail": "https://solscan.io/account/5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t?cluster=devnet: last deployed in slot 520152093, upgrade authority Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B"
+    },
+    {
+      "item": "precompile",
+      "check": "accepts r‖s (big-endian, low-S) over the message bytes",
+      "status": "PASS",
+      "detail": "a software P-256 signature as 64 bytes r‖s, with the message as given"
+    },
+    {
+      "item": "precompile",
+      "check": "rejects the same signature with high S",
+      "status": "PASS",
+      "detail": "rejected: {\"InstructionError\":[2,{\"Custom\":2}]}; the client must normalize WebAuthn signatures to low-S"
+    },
+    {
+      "item": "precompile",
+      "check": "hashes the message itself (SHA-256)",
+      "status": "PASS",
+      "detail": "with SHA-256(message) as the message, the same signature fails: the precompile hashes, so pass authenticatorData ‖ SHA-256(clientDataJSON) unhashed"
+    },
+    {
+      "item": "pull",
+      "check": "pool ready",
+      "status": "INFO",
+      "detail": "https://solscan.io/account/E77qinHPGthNfZQrZV7jmin2KtRCZg8kDKqMeXwz34JD?cluster=devnet: launched through the config (0.01 SOL presale, 1e-4 anchor), then a 0.05 SOL holder buy"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: registering a key with a proof by another key",
+      "status": "PASS",
+      "detail": "WrongPasskey"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: an approval for the next pull (counter + 1)",
+      "status": "PASS",
+      "detail": "WrongPasskeyChallenge"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: an approval for another token",
+      "status": "PASS",
+      "detail": "WrongPasskeyChallenge"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: a format code that doesn't match what was signed",
+      "status": "PASS",
+      "detail": "WrongPasskeyChallenge"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: client data from another site",
+      "status": "PASS",
+      "detail": "WrongClientData"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: an expired approval",
+      "status": "PASS",
+      "detail": "ApprovalExpired"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: an approval valid for 10 minutes",
+      "status": "PASS",
+      "detail": "ApprovalTooLong"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: no user verification (UV flag missing)",
+      "status": "PASS",
+      "detail": "PasskeyNotVerified"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: an unregistered passkey",
+      "status": "PASS",
+      "detail": "UnknownPasskey"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: the check not directly before pull_test",
+      "status": "PASS",
+      "detail": "MissingPasskeySignature"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: no secp256r1 check at all",
+      "status": "PASS",
+      "detail": "MissingPasskeySignature"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: two signatures in the check",
+      "status": "PASS",
+      "detail": "BadPasskeySignature"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: offsets pointing at the check by index instead of 0xFFFF",
+      "status": "PASS",
+      "detail": "BadPasskeySignature"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: a high-S signature (by the precompile itself)",
+      "status": "PASS",
+      "detail": "{\"InstructionError\":[3,{\"Custom\":2}]}"
+    },
+    {
+      "item": "pull passkey",
+      "check": "passes: standard, sent as standard",
+      "status": "PASS",
+      "detail": "the whole pull runs (simulated): 135198 CU, 1066 bytes"
+    },
+    {
+      "item": "pull passkey",
+      "check": "passes: Chrome's extra member, sent as chromeExtra",
+      "status": "PASS",
+      "detail": "the whole pull runs (simulated): 135255 CU, 1066 bytes"
+    },
+    {
+      "item": "pull passkey",
+      "check": "passes: an unknown member, sent as raw (91 bytes)",
+      "status": "PASS",
+      "detail": "the whole pull runs (simulated): 135335 CU, 1162 bytes"
+    },
+    {
+      "item": "pull passkey",
+      "check": "the real passkey registers with its proof",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/29C7nmdJv8uha4hrKbcK5ooLZZGw4B3uAGqDwATi7Gw4SPzDo9Pf1Ydmt4cqB4RJGyVFz6eYJeJdfFDW6exrFwAB?cluster=devnet: authenticator data 37 bytes, flags 0x1d, clientDataJSON 134 bytes, sent as standard"
+    },
+    {
+      "item": "pull passkey",
+      "check": "a real passkey approval passes the on-chain check, and the pull lands",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/5XLH42WB3Ja86EyJhnQhjqmMa3u9cFVBKXreP3QeknB63fDgjuuiFkLKgML6xNiFkq6j3MtbqyaZWwpKJ6B9g2rp?cluster=devnet: sent as standard; the pull counter moved from 0 to 1"
+    },
+    {
+      "item": "pull",
+      "check": "fees, removal, drop to P_min and restart in one instruction",
+      "status": "PASS",
+      "detail": "claimed 0.000719999 SOL, removed 0.059094089 SOL + 20973109.784235 tokens, the drop sold 2.47927 tokens for 0.00000582 SOL and reached P_min, the restart put 20973107.304954 tokens back token-only; the 1e-4 anchor stayed"
+    },
+    {
+      "item": "pull",
+      "check": "the owner gets native SOL, Bench half the fees",
+      "status": "PASS",
+      "detail": "owner +0.059459908 SOL (position SOL + drop SOL + half the fees), Bench +0.00036 SOL"
+    },
+    {
+      "item": "pull passkey",
+      "check": "refused: the same approval again (replay)",
+      "status": "PASS",
+      "detail": "WrongPasskeyChallenge"
+    },
+    {
+      "item": "pull",
+      "check": "size of the pull with the passkey check",
+      "status": "MEASURED",
+      "detail": "sent: 1066 bytes as v0 with the shared table (24 accounts, 2 signatures), 1247 all inline. The browser's clientDataJSON: 134 bytes, sent as standard; authenticator data 37 bytes"
+    },
+    {
+      "item": "pull",
+      "check": "fits one v0 transaction as sent",
+      "status": "PASS",
+      "detail": "1066 of 1232 bytes"
+    },
+    {
+      "item": "pull",
+      "check": "with a format code, Chrome's extra member costs no bytes",
+      "status": "PASS",
+      "detail": "1066 bytes for standard and for Chrome's variant alike, of 1232"
+    },
+    {
+      "item": "pull",
+      "check": "Bench's withdraw_all with the passkey check fits (estimate)",
+      "status": "PASS",
+      "detail": "1103 of 1232 bytes, 129 to spare (pull_test's accounts plus Bench's token state, global settings and position authority); v1 would allow 4096"
+    },
+    {
+      "item": "pull",
+      "check": "the raw fallback",
+      "status": "MEASURED",
+      "detail": "a format no code covers is sent in full: Chrome's member sent that way would make Bench's version 1272 bytes. An unknown format fits only if it's short; otherwise the browser asks for the approval again"
+    },
+    {
+      "item": "pull",
+      "check": "compute",
+      "status": "MEASURED",
+      "detail": "pull_test: 121,335 CU (passkey check, 4 DAMM v2 CPIs, unwrap, fee split); whole transaction 135,198 of 1,400,000"
+    }
+  ],
+  "pool": "E77qinHPGthNfZQrZV7jmin2KtRCZg8kDKqMeXwz34JD",
+  "mint": "12FQfNLfMT3Xu7984Guby983ksiUyFQJMD7gDU8G8yRm",
+  "table": "DB3yEQNoF6pCWnpaAEGovf1cNB3Ly3EbxCDwWp5H8v8k",
+  "passkey": {
+    "real": true,
+    "publicKey": "03d08c33553301da6dab86a972bacd299a45a64fa7ea5d9c6128770d65c53b1e1c"
+  },
+  "approval": {
+    "authenticatorData": "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97631d00000000",
+    "clientDataJSON": "{\"type\":\"webauthn.get\",\"challenge\":\"wZtzFMA6NshAWSEnXcp2hdi0jTSXdgS7ciOmbYxuK4M\",\"origin\":\"http://localhost:8787\",\"crossOrigin\":false}",
+    "format": "standard"
+  },
+  "pull": {
+    "signature": "5XLH42WB3Ja86EyJhnQhjqmMa3u9cFVBKXreP3QeknB63fDgjuuiFkLKgML6xNiFkq6j3MtbqyaZWwpKJ6B9g2rp",
+    "sizeBytes": 1066,
+    "sizes": {
+      "withTable": {
+        "version": "v0",
+        "sizeBytes": 1066,
+        "signatures": 2,
+        "staticKeys": 17,
+        "loadedFromTables": 7,
+        "totalAccounts": 24,
+        "instructions": 6
+      },
+      "inline": {
+        "version": "legacy",
+        "sizeBytes": 1247,
+        "signatures": 2,
+        "staticKeys": 24,
+        "loadedFromTables": 0,
+        "totalAccounts": 24,
+        "instructions": 6
+      }
+    },
+    "coded": {
+      "version": "v0",
+      "sizeBytes": 1066,
+      "signatures": 2,
+      "staticKeys": 17,
+      "loadedFromTables": 7,
+      "totalAccounts": 24,
+      "instructions": 6
+    },
+    "codedChrome": {
+      "version": "v0",
+      "sizeBytes": 1066,
+      "signatures": 2,
+      "staticKeys": 17,
+      "loadedFromTables": 7,
+      "totalAccounts": 24,
+      "instructions": 6
+    },
+    "benchCoded": {
+      "version": "v0",
+      "sizeBytes": 1103,
+      "signatures": 2,
+      "staticKeys": 18,
+      "loadedFromTables": 9,
+      "totalAccounts": 27,
+      "instructions": 6
+    },
+    "rawChromeSize": {
+      "version": "v0",
+      "sizeBytes": 1272,
+      "signatures": 2,
+      "staticKeys": 18,
+      "loadedFromTables": 9,
+      "totalAccounts": 27,
+      "instructions": 6
+    },
+    "computeUnits": {
+      "pullTest": 121335,
+      "transaction": 135198
+    }
+  }
+}

@@ -20,6 +20,7 @@ npx ts-node scripts/09-outside-liquidity.ts  # ~40 transactions
 npx ts-node scripts/10-costs-and-pull-tx.ts
 BENCH_DAMM_CONFIG=63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu npx ts-node scripts/11-dynamic-config.ts  # devnet config
 npx ts-node scripts/12-config-pool.ts  # needs the test program (below)
+npx ts-node scripts/13-pull-passkey.ts  # the pull's passkey: needs you for two approvals (PASSKEY=software: none)
 npx tsc --noEmit                     # type-check
 ```
 
@@ -34,9 +35,12 @@ npx tsc --noEmit                     # type-check
 
 Pools through Bench's devnet DAMM v2 config need a signature from its pool creator authority, the PDA `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR` (seed `damm_pool_creator`) of Bench's devnet program ID `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`. Only a program at that ID can give it, so a minimal test program, `bench_spike`, is deployed there. It is **not Bench's program**.
 
-- **One instruction, `launch_test`:** creates the pool through the config (the PDA signs with `invoke_signed`), then optionally swaps the presale in and permanently locks an anchor. All three are CPIs. The `owner` wallet stands in for Bench's vault and position PDAs. Only the spike payer may call it (`NotTestAdmin` otherwise), so nobody else can create pools through Bench's devnet config with it.
-- **CPIs from the IDL:** Anchor 1.1.2's `declare_program!(cp_amm)` generates them from `idls/cp_amm.json`, the SDK's DAMM v2 IDL (cp_amm 0.2.5). DAMM v2's zero-copy accounts need `bytemuck` as a direct dependency. `lib/benchSpike.ts` encodes the instruction for the scripts.
-- **Build (WSL):** `cd spike/program && anchor build` gives `target/deploy/bench_spike.so` (151,040 bytes).
+- **Instructions:** the `owner` wallet stands in for Bench's vault and position PDAs, and for the member's wallet. Only the spike payer may call them (`NotTestAdmin` otherwise), so nobody else can create pools through Bench's devnet config with this program.
+  - `launch_test` creates the pool through the config (the PDA signs with `invoke_signed`), then optionally swaps the presale in and permanently locks an anchor. All three are CPIs. Script 12.
+  - `register_pull_key` registers the owner's passkey (P-256 public key) as a pull key, with a proof signed by that passkey. `close_pull_keys` is a test-only reset. Script 13.
+  - `pull_test` is `withdraw_all` as one instruction: the on-chain passkey check (secp256r1 precompile + WebAuthn, the clientDataJSON rebuilt from a format code), then fee claim, removal, PartialFill drop, token-only restart, unwrap and the 50/50 fee split. Script 13.
+- **CPIs from the IDL:** Anchor 1.1.2's `declare_program!(cp_amm)` generates them from `idls/cp_amm.json`, the SDK's DAMM v2 IDL (cp_amm 0.2.5). DAMM v2's zero-copy accounts need `bytemuck` as a direct dependency. `lib/benchSpike.ts` encodes the instructions for the scripts.
+- **Build (WSL):** `cd spike/program && anchor build` gives `target/deploy/bench_spike.so` (312,816 bytes).
 - **Deploy (WSL, from the repo root):**
 
   ```bash
@@ -49,8 +53,10 @@ Pools through Bench's devnet DAMM v2 config need a signature from its pool creat
 
   With `--use-rpc` the public RPC dropped buffer writes and the deploy failed; the default send path worked. A failed deploy leaves a buffer whose authority is the upgrade authority: `solana program close <BUFFER> --authority anchor/keys/bench-devnet-upgrade-authority-keypair.json --recipient <payer> --url devnet` returns its SOL.
 
-- **Deployed 2026-11-08** (slot 520087326). Upgrade authority `Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B`, a dedicated devnet key in `anchor/keys/` (gitignored, with a backup outside the repo). Rent: 0.768 SOL, locked in the program-data account.
-- **Never close it:** a closed program ID can't be reused, and the config's authority is this ID's PDA. Bench's real devnet program later replaces it as an upgrade (same ID, so the config stays valid), signed by the upgrade authority. If the new program is larger than 151,040 bytes, run `solana program extend 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t <extra bytes>` first.
+- **Deployed 2026-11-08** (slot 520087326), upgraded the same day with the pull instructions (slot 520152093). Upgrade authority `Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B`, a dedicated devnet key in `anchor/keys/` (gitignored, with a backup outside the repo). The program-data account holds 320,152 bytes; its rent, 1.627 SOL, stays locked there.
+- **Upgrading to a larger program:** extend first, by at least 10,240 bytes. The loader refuses smaller extensions, which is why the deploy's automatic extension (2,904 bytes) failed. The CLI only extends with the upgrade authority as fee payer, so that key needs a little SOL: `solana program extend 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t 10240 --keypair anchor/keys/bench-devnet-upgrade-authority-keypair.json --url devnet`. Then deploy as above with `--no-auto-extend`.
+- **Never close it:** a closed program ID can't be reused, and the config's authority is this ID's PDA. Bench's real devnet program later replaces it as an upgrade (same ID, so the config stays valid), signed by the upgrade authority.
+- **The passkey page (script 13):** `passkey/page.html`, served by the script on http://localhost:8787 (bound to 127.0.0.1). It creates one ES256 passkey for `localhost`, whose public data goes in `spike/.keys/passkey.json` (gitignored), and approves the challenges the script asks for. Only public keys and signatures go back to the script. Delete the test passkey afterwards in Windows under Settings → Accounts → Passkeys.
 
 ## Results
 
@@ -69,6 +75,7 @@ Pools through Bench's devnet DAMM v2 config need a signature from its pool creat
 | damm 8 (costs, pull in one transaction)             | `10-costs-and-pull-tx.ts`  | Done (6 PASS)                                        | `results/10-costs-and-pull-tx.json`  |
 | damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Done (4 PASS); pools through the config in script 12 | `results/11-dynamic-config.json`     |
 | damm 9, damm 3, token order, fees (config pools)    | `12-config-pool.ts`        | Done (18 PASS), through the test program             | `results/12-config-pool.json`        |
+| The pull's passkey (Pull without warning 1)         | `13-pull-passkey.ts`       | Done (29 PASS), with a real passkey                  | `results/13-pull-passkey.json`       |
 
 ## Notes from setup
 
@@ -182,6 +189,26 @@ Rules decided 2026-11-08 and written into `docs/creator-withdrawal-model.md` (Pu
 - **The pull cycle works the same on a config pool:** remove all left exactly the anchor. A PartialFill sell offering half the vault sold 1.24 tokens and landed exactly on `P_min`. The token-only restart needed 0 SOL, and the new cycle traded from the start price at 1.50%. The claim paid 0.00048 SOL of LP fees, in SOL only, exactly the unclaimed amount.
 - **The guard holds:** `launch_test` with any other payer fails with `NotTestAdmin` (6000) before any CPI.
 
+## Notes from 13 (the pull's passkey, checked on-chain)
+
+- **A real passkey passes the on-chain check:** a Windows Hello passkey (ES256, synced: flags 0x1d) registered with its proof, then approved a pull. The pull landed as one instruction of the test program: passkey check, fee claim, removal, PartialFill drop to `P_min`, token-only restart, unwrap and fee split. 121k CU for the instruction, 135k for the transaction.
+- **The precompile:** Solana's secp256r1 precompile takes the signature as 64 bytes `r‖s` and accepts only low-S; high-S fails with `Custom(2)`. It hashes the message itself. WebAuthn signatures are DER, so the browser converts them and normalizes S.
+- **Every bad approval is refused for its own reason:**
+  - a proof by another key: `WrongPasskey`
+  - an approval for the next pull, for another token, or with a format code that doesn't match what was signed: `WrongPasskeyChallenge`
+  - client data from another site: `WrongClientData`
+  - expired, or valid for more than 300 s
+  - no user verification, or an unregistered key
+  - the check missing, not directly before, with two signatures, or with offsets pointing elsewhere
+  - high-S, refused by the precompile itself
+  - a replay of the real approval
+- **Size, and why the program rebuilds clientDataJSON:** the first real pull failed at 1,236 bytes, 4 over the limit. Chrome had added its extra member (`other_keys_can_be_added_here`), which it does on one approval in five (confirmed in Chromium's source).
+  - Now the browser sends a 1-byte format code (standard, Chrome's variant, or the raw bytes for anything else), and the program rebuilds clientDataJSON from the challenge and the origin. That also checks the origin.
+  - The pull is 1,066 bytes whatever Chrome adds. Bench's `withdraw_all` is estimated at 1,103 of 1,232 bytes, 129 to spare.
+  - A format no code covers is sent in full. Short ones fit: a 91-byte raw suffix made the pull 1,162 bytes. Long ones don't, and then the browser asks for the approval again.
+- **Still invisible before it lands:** the approval happens on the device, nothing is sent before the pull, and the pull stays one transaction.
+- **Cost:** `pull_keys` is 182 bytes, 0.0016 SOL of rent, paid by Bench.
+
 ## Docs marked as verified
 
-Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1–9 (anchor 1e-4 chosen in item 2; items 3 and 9 through the test program); `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, nobody else can create the pool, pool and presale in one instruction, no blocking the launch, referral, measured token-creation cost); `token-order-requirement.md` (A and B as passed, for customizable pools and dynamic configs); `docs-index.md` (Meteora questions 1 for devnet and 2, and the referral part of question 4, answered on devnet).
+Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1–9 (anchor 1e-4 chosen in item 2; items 3 and 9 through the test program); `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, nobody else can create the pool, pool and presale in one instruction, no blocking the launch, referral, measured token-creation cost, the pull's passkey check and size); `connections-and-approvals.md` (pull-key registration with a proof); `token-order-requirement.md` (A and B as passed, for customizable pools and dynamic configs); `docs-index.md` (Meteora questions 1 for devnet and 2, the referral part of question 4, and the passkey check in build step 1, answered on devnet).

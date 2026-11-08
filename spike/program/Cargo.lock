@@ -250,6 +250,8 @@ version = "0.1.0"
 dependencies = [
  "anchor-lang",
  "bytemuck",
+ "solana-instructions-sysvar",
+ "solana-sha256-hasher",
 ]
 
 [[package]]
