@@ -207,11 +207,11 @@ The trusted sale opens at the owner's first connection and has **no time limit**
 
 ### No front-running (MUST hold)
 1. **Nothing to trade before launch.** No tokens exist outside the program before launch, so nobody can buy, sell or provide liquidity early. This also makes the seconds between the close and the launch harmless.
-2. **Nobody else can create the pool.** Only our program's PDA can create pools with Bench's dedicated DAMM v2 config, and the program only does so inside `launch`.
-3. **Pool creation and the presale buy are inseparable.** Creating the pool with the program-owned token-only position and the presale swap MUST happen in the **same instruction** of our program. No transaction can contain one without the other, so nobody can trade in between, and nothing can be inserted between them within a block.
+2. **Nobody else can create the pool.** Only our program's PDA can create pools with Bench's dedicated DAMM v2 config, and the program only does so inside `launch` **[VERIFIED on devnet 2026-11-08: other signers are refused; the PDA creates pools through a test program at the devnet program ID]**.
+3. **Pool creation and the presale buy are inseparable.** Creating the pool with the program-owned token-only position and the presale swap MUST happen in the **same instruction** of our program. No transaction can contain one without the other, so nobody can trade in between, and nothing can be inserted between them within a block **[VERIFIED on devnet 2026-11-08 with a test program: pool creation through the config, presale swap and anchor lock as CPIs of one instruction, 983 bytes with the shared lookup table]**.
 4. **Public trading starts at the opening price.** The pool opens for trading immediately, but only after the presale swap has moved the price. Anyone buying right after the launch, bots included, pays the curve price at the opening market cap and gets no advantage over the trusted sale.
 5. **If the launch is too large for one transaction:** only item 3 must stay together. The anchor lock may move to a follow-up transaction; `withdraw_all` is only allowed once it's done.
-6. **No blocking the launch:** a third party sending lamports to the pool's future addresses must not make pool creation fail **[VERIFIED on devnet 2026-11-08 for a customizable pool: pre-funding all six future addresses didn't block creation]**.
+6. **No blocking the launch:** a third party sending lamports to the pool's future addresses must not make pool creation fail **[VERIFIED on devnet 2026-11-08 for a customizable pool and for a pool through Bench's devnet config: pre-funding all six future addresses didn't block creation]**.
 
 ### Launch reliability (MUST hold)
 

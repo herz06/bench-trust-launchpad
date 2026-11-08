@@ -8,7 +8,7 @@
 
 1. **Grind the mint address.** At token creation, generate mint keypairs until the mint's **raw 32 bytes** sort before WSOL's raw bytes. WSOL's bytes start with `0x06 0x9b`, so roughly 2–3% of random keys qualify: about 40 attempts on average. Compare raw bytes, **not** base58 strings; they sort differently. Tokens are created automatically at the owner's first connection (or in the go-live job), so the grinding happens then.
 2. **The program rejects any other mint.** `create_token` MUST fail if the mint's bytes don't sort before WSOL.
-3. **Pass roles explicitly** when creating the DAMM v2 pool: our mint as token A (base), WSOL as token B (quote). DAMM v2 derives the pool address from the sorted mints; with measure 1 the sorted order and the roles always agree. **[VERIFY]** how DAMM v2 assigns A and B for dynamic configs. Customizable pools keep A and B as passed, without sorting (verified on devnet 2026-11-08).
+3. **Pass roles explicitly** when creating the DAMM v2 pool: our mint as token A (base), WSOL as token B (quote). DAMM v2 derives the pool address from the sorted mints; with measure 1 the sorted order and the roles always agree. DAMM v2 keeps A and B as passed, without sorting, for customizable pools and for dynamic configs **[VERIFIED on devnet 2026-11-08: a mint that sorts after WSOL was accepted as token A in both (`spike/scripts/01-concentrated-pool.ts`, `spike/scripts/12-config-pool.ts`)]**.
 
 With every token as token A, there is one code path for positions, the price drop, indexing and charts. Don't add branches for a token B case.
 
@@ -25,7 +25,7 @@ A wrong order would put positions on the wrong side, invert every price in the U
 
 ## Acceptance criteria
 
-- [ ] Confirmed on devnet how DAMM v2 assigns A and B (sorted or as passed). Customizable pools: as passed (2026-11-08). Dynamic configs: still open.
+- [x] Confirmed on devnet how DAMM v2 assigns A and B (sorted or as passed): as passed, for customizable pools and for dynamic configs (2026-11-08).
 - [ ] Mint grinding at token creation; the program rejects mints that don't sort before WSOL.
 - [ ] The launch position is token-only, above the current price.
 - [ ] The price-drop swap after a pull moves the price down toward the start.
