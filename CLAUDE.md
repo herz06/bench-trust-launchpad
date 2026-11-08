@@ -5,3 +5,13 @@
 - Items marked [DECIDE] are open decisions: ask before building anything they touch.
 - Ignore `docs/decisions/` unless asked: those files explain past choices, not what to build.
 - Phase 1's database (`packages/db` in the phase-1 repo, `frontend_demo`) is the starting point: keep its schema, migrations and `wallet-crypto.ts` unchanged.
+
+## Git and GitHub
+- The initial upload was the only commit made directly to `main`. From now on, never commit or push to `main` directly, and never force-push.
+- Start each build step on its own branch (e.g. `token-creation`). Ask me before creating one if unsure.
+- Commit when a piece works and its tests pass: small commits with clear messages. Show me the diff before committing.
+- Push the branch after each commit, so GitHub is always the backup.
+- When a step is done, open a pull request into `main` with a short summary of what changed and how it was tested. I merge it myself.
+- Before every commit, check that no keypairs (`*-keypair.json`, `anchor/target/`), `.env` files or other secrets are staged. If any are, stop and tell me.
+- When a design decision changes, update the matching file in `docs/` in the same pull request.
+- If work is in progress when a session ends, commit it on its branch with "WIP" in the message and push, so nothing is only local.
