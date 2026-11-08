@@ -27,21 +27,13 @@
  * Run: npx ts-node scripts/12-config-pool.ts
  */
 import BN from "bn.js";
-import {
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  SystemProgram,
-  TransactionInstruction,
-} from "@solana/web3.js";
+import { LAMPORTS_PER_SOL, PublicKey, SystemProgram } from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   NATIVE_MINT,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   createAssociatedTokenAccountIdempotentInstruction,
-  createCloseAccountInstruction,
-  createSyncNativeInstruction,
   createTransferInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
@@ -58,9 +50,10 @@ import {
   BENCH_DEVNET_CONFIG,
   BENCH_SPIKE_PROGRAM_ID,
   DAMM_EVENT_AUTHORITY,
-  LaunchTestAccounts,
-  launchTestInstruction,
+  buildLaunch,
+  consumedBy,
   poolCreatorPda,
+  programInfo,
 } from "../lib/benchSpike";
 import {
   DAMM_V2_PROGRAM_ID,
@@ -69,7 +62,7 @@ import {
   solscanAccount,
   solscanTx,
 } from "../lib/env";
-import { Wallets, tokenBalance } from "../lib/flows";
+import { tokenBalance } from "../lib/flows";
 import { createTestToken, grindMint, mintSortingAfterWsol } from "../lib/mint";
 import {
   LiquidityChangeEvent,
@@ -87,16 +80,13 @@ import {
 } from "../lib/pool";
 import { Report, run } from "../lib/report";
 import {
-  ANCHOR_DIVISOR,
   DOC_FEE,
   Decimal,
-  Template,
   U32_MAX,
   big,
   bn,
   curveSqrtPrice,
   curveTokensOut,
-  docBaseFee,
   fmtSol,
   fmtTokens,
   relErr,
@@ -105,7 +95,6 @@ import {
 import {
   Ctx,
   DEFAULT_CU_LIMIT,
-  Sent,
   TX_SIZE_LIMIT,
   compileMessage,
   createLookupTable,
@@ -130,17 +119,6 @@ const UPGRADE_AUTHORITY = new PublicKey(
 );
 /** Config type in the DAMM v2 program: Static = 0, Dynamic = 1. */
 const CONFIG_TYPE_DYNAMIC = 1;
-
-interface Launch {
-  mint: PublicKey;
-  nft: Keypair;
-  /** Wrap the presale SOL, launch_test, close the WSOL account. */
-  ixs: TransactionInstruction[];
-  launchIx: TransactionInstruction;
-  accounts: LaunchTestAccounts;
-  liquidity: bigint;
-  anchor: bigint;
-}
 
 run(async () => {
   const report = new Report("12-config-pool");
@@ -678,119 +656,3 @@ run(async () => {
     griefPool: lg.accounts.pool,
   });
 });
-
-/** The launch transaction's instructions for `mint`, with the template's range and fees. */
-function buildLaunch(
-  ctx: Ctx,
-  w: Wallets,
-  t: Template,
-  mint: PublicKey,
-  opts: { presale: bigint; anchor: boolean; payer?: PublicKey }
-): Launch {
-  const payer = opts.payer ?? ctx.payer.publicKey;
-  const nft = Keypair.generate();
-  const liquidity = big(
-    ctx.cpAmm.preparePoolCreationSingleSide({
-      tokenAAmount: bn(t.supply),
-      minSqrtPrice: bn(t.sqrtMinPrice),
-      maxSqrtPrice: bn(t.sqrtMaxPrice),
-      initSqrtPrice: bn(t.sqrtMinPrice),
-      collectFeeMode: CollectFeeMode.OnlyB,
-    })
-  );
-  const anchor = opts.anchor ? liquidity / ANCHOR_DIVISOR : 0n;
-  // Tier 0 fee (1.5%) rounded up, then 1% slippage on the curve's output.
-  const fee =
-    (opts.presale * BigInt(DOC_FEE.cliffFeeNumerator) + 999_999_999n) /
-    1_000_000_000n;
-  const minOut =
-    opts.presale > 0n
-      ? (curveTokensOut(t, opts.presale - fee) * 99n) / 100n
-      : 0n;
-  const { ix, accounts } = launchTestInstruction({
-    payer,
-    owner: w.owner.publicKey,
-    positionNft: nft.publicKey,
-    mint,
-    params: {
-      baseFee: docBaseFee(U32_MAX).data,
-      sqrtMinPrice: t.sqrtMinPrice,
-      sqrtMaxPrice: t.sqrtMaxPrice,
-      liquidity,
-      presaleAmount: opts.presale,
-      presaleMinOut: minOut,
-      anchorLiquidity: anchor,
-    },
-  });
-  // Exactly the presale: unlike a customizable pool (01: a 1-lamport WSOL
-  // minimum), creation through the config takes no WSOL (see the report).
-  const wrap =
-    opts.presale > 0n
-      ? [
-          SystemProgram.transfer({
-            fromPubkey: w.owner.publicKey,
-            toPubkey: accounts.ownerWsol,
-            lamports: opts.presale,
-          }),
-          createSyncNativeInstruction(accounts.ownerWsol),
-        ]
-      : [];
-  const ixs = [
-    createAssociatedTokenAccountIdempotentInstruction(
-      payer,
-      accounts.ownerWsol,
-      w.owner.publicKey,
-      NATIVE_MINT
-    ),
-    ...wrap,
-    ix,
-    createCloseAccountInstruction(
-      accounts.ownerWsol,
-      w.owner.publicKey,
-      w.owner.publicKey
-    ),
-  ];
-  return { mint, nft, ixs, launchIx: ix, accounts, liquidity, anchor };
-}
-
-/** CU a top-level program consumed, from its "consumed X of Y" log line. */
-function consumedBy(sent: Sent, programId: PublicKey): number {
-  const prefix = `Program ${programId.toBase58()} consumed `;
-  const line = sent.logs.find((l) => l.startsWith(prefix));
-  return line ? Number(line.slice(prefix.length).split(" ")[0]) : NaN;
-}
-
-/** Upgradeable program: executable flag, then the program-data header (slot, upgrade authority). */
-async function programInfo(
-  ctx: Ctx,
-  programId: PublicKey
-): Promise<{
-  executable: boolean;
-  programData: PublicKey | null;
-  slot: number;
-  authority: PublicKey | null;
-}> {
-  const account = await ctx.connection.getAccountInfo(programId, "confirmed");
-  if (!account || account.data.length < 36) {
-    return { executable: false, programData: null, slot: 0, authority: null };
-  }
-  // UpgradeableLoaderState::Program { programdata_address }: u32 tag 2, then 32 bytes.
-  const programData = new PublicKey(account.data.subarray(4, 36));
-  // ::ProgramData { slot, upgrade_authority_address: Option<Pubkey> }: u32 tag 3, u64, option.
-  const header = await ctx.connection.getAccountInfo(programData, {
-    commitment: "confirmed",
-    dataSlice: { offset: 0, length: 45 },
-  });
-  if (!header) {
-    return {
-      executable: account.executable,
-      programData,
-      slot: 0,
-      authority: null,
-    };
-  }
-  const slot = Number(header.data.readBigUInt64LE(4));
-  const authority =
-    header.data[12] === 1 ? new PublicKey(header.data.subarray(13, 45)) : null;
-  return { executable: account.executable, programData, slot, authority };
-}
