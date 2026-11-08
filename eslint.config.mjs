@@ -14,6 +14,8 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // Generated Codama files:
     "app/generated/**",
+    // Devnet spike (own package, web3.js v1):
+    "spike/**",
   ]),
 ]);
 

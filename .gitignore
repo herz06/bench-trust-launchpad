@@ -46,3 +46,12 @@ next-env.d.ts
 
 # solana local validator
 test-ledger/
+
+# solana keypairs (never commit)
+*-keypair.json
+*keypair*.json
+id.json
+
+# devnet spike (spike/): dependencies and test keypairs
+/spike/node_modules/
+/spike/.keys/

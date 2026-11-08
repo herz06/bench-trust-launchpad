@@ -5,3 +5,7 @@ app/generated
 .agents
 agent
 pnpm-workspace.yaml
+spike/results
+# Design docs: kept exactly as written
+docs
+CLAUDE.md
