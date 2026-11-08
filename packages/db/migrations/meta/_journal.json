@@ -43,6 +43,20 @@
       "when": 1793646531755,
       "tag": "0005_wallet_claims",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1794176144399,
+      "tag": "0006_permanent_connections",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1794176195455,
+      "tag": "0007_app_role",
+      "breakpoints": true
     }
   ]
 }

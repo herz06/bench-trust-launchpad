@@ -144,10 +144,10 @@ export const connections = pgTable(
     /** The smaller of the two user ids, so each pair is stored once. */
     userAId: uuid("user_a_id")
       .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+      .references(() => users.id, { onDelete: "restrict" }),
     userBId: uuid("user_b_id")
       .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+      .references(() => users.id, { onDelete: "restrict" }),
     requestId: uuid("request_id")
       .notNull()
       .unique()
