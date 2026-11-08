@@ -38,11 +38,13 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 | Token creation: mint, unchangeable metadata, full supply into the vault, mint authority revoked, token state, one-token-per-number PDA | New |
 | Presale: approvals, tickets, deposit/withdraw | New |
 | Presale token payout (permissionless batches) | New |
-| `close_sale`: freeze the amount, 7-day lapse | New, small |
+| `close_sale`: launch switch, registered pull key, freeze the amount, 7-day lapse | New, small |
+| Launch switch (`open_launches`, one-way) | New, small |
+| Pull keys: register, add/remove, 7-day replacement | New, small |
 | Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue |
 | Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
 | `claim_fees` with the 50/50 split of the LP share | New, CPI glue |
-| `withdraw_all` + fee claim + best-effort price drop + restart | New, CPI glue |
+| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue |
 | Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position |
 | Minting after token creation | None: fixed supply, mint authority revoked at token creation |
 | Account validation for every CPI | New. The most common source of Solana exploits, and the main audit focus |

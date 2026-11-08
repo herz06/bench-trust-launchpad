@@ -15,7 +15,7 @@ Bench is a social trading network where every token is tied to a real person and
 
 ## Token
 
-Every person that signs up gets a token attached to them. The token number is assigned at sign-up; the token itself is created on-chain automatically at the person's first connection, which also opens their trusted sale. The person doesn't need to do or sign anything. People who connected during the first phase get their trusted sale opened when the new version goes live. Bench pays for creating it, so no SOL is needed to accept a connection.
+Every person that signs up gets a token attached to them. The token number is assigned at sign-up; the token itself is created on-chain automatically at the person's first connection, which also opens their trusted sale. The person doesn't need to do or sign anything. People who connected during the first phase get their trusted sale opened when the new version goes live, and their connections can deposit from then on. Tokens can only go live once Bench opens launches, a one-time switch for every token. Bench pays for creating it, so no SOL is needed to accept a connection.
 
 The token is named as TT followed by the sign-up number, e.g. TT 1, TT 45, etc.
 
@@ -25,7 +25,7 @@ The token's stage is divided into two parts: a trusted sale and the live token.
 
 A token is not publicly available to buy from the start and always starts with the trusted sale. During the trusted sale, only connections of that person can participate. The trusted sale works like a presale, that connections deposit money into. All depositors get the same token price. The price is dependent on the total amount of money in the sale. While the trusted sale is open, everyone sees the projected opening market cap and the share of the supply the trusted sale will hold.
 
-The trusted sale has no time limit: it stays open from the first connection until the owner closes it, which could be never. Until then, depositors can take their SOL back at any time. It gets closed manually by the owner of the token, but only once at least one connection has deposited SOL: a trusted sale with 0 SOL can't be closed. Closing the trusted sale freezes the amount in it and launches the token directly into a liquidity pool: the pool is created and the trusted sale's money buys in a single step, so nobody can buy before the trusted sale's money is in. After that, the token is available to buy for everyone. If an outage kept the token from launching for 7 days after the close, the trusted sale would reopen and depositors could withdraw again. There is no bonding curve and no graduation: the owner's liquidity position in the pool works as the curve. All SOL committed in the trusted sale is used to buy at launch, so the more money was committed, the higher the token's opening price. Until the owner pulls liquidity, the same amount of SOL in a token always means the same price, whether it came from the trusted sale or from later buys.
+The trusted sale has no time limit: it stays open from the first connection until the owner closes it, which could be never. Until then, depositors can take their SOL back at any time. It gets closed manually by the owner of the token, but only once Bench has opened launches and at least one connection has deposited SOL: a trusted sale with 0 SOL can't be closed. Closing the trusted sale freezes the amount in it and launches the token directly into a liquidity pool: the pool is created and the trusted sale's money buys in a single step, so nobody can buy before the trusted sale's money is in. After that, the token is available to buy for everyone. If an outage kept the token from launching for 7 days after the close, the trusted sale would reopen and depositors could withdraw again. There is no bonding curve and no graduation: the owner's liquidity position in the pool works as the curve. All SOL committed in the trusted sale is used to buy at launch, so the more money was committed, the higher the token's opening price. Until the owner pulls liquidity, the same amount of SOL in a token always means the same price, whether it came from the trusted sale or from later buys.
 
 ### Restrictions
 
@@ -41,13 +41,13 @@ The token has a few restrictions:
 
 ### Header
 
-The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option and sign out. Withdrawals to outside addresses are confirmed with an email code and the passkey, like pulls.
+The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does.
 
 ### 1. Signing Up
 
 Signing up is required via X account and handled with Turnkey. Every account gets a Solana wallet address. Only SOL can be sent to that wallet address.
 
-After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed and add a passkey after that.
+After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed. Members of the network also add a passkey; it's only ever asked for to pull liquidity.
 
 Any X account can sign up. Getting into the network takes an invitation (see Connections).
 
@@ -85,10 +85,10 @@ The profile is further divided into two parts: **My Token** and **My Portfolio**
 
 The My Token section shows the claimable fees, the amount of money a person is trusted with, the market cap of the user's token and the number of holders. Below that, it has three buttons:
 
-1a. **Close trusted sale.** This can only be pressed when the trusted sale holds SOL, and disappears once pressed. It only comes back if an outage kept the token from launching for 7 days.
+1a. **Close trusted sale.** This can only be pressed once Bench has opened launches and while the trusted sale holds SOL, and disappears once pressed. It only comes back if an outage kept the token from launching for 7 days.
 1b. **Claim fees.** This is naturally only possible after the token is live, so the button for closing the trusted sale can turn into this one once it is pressed.
 2. **Publish Profile** This button makes the profile publicly available and lets everyone, not only connections, see which trust token is connected to that person and which other tokens that person invests in. This is permanent.
-3. **Pull liquidity.** This is basically the rug-everything button that takes all the money from the liquidity of the live token. It is only available once the token is live; money in the trusted sale cannot be pulled before launch. When that happens, the token price drops to close to 0 and the token can continue to be traded from there. Pressing it asks for an email code and the passkey (2FA). Nothing about it is visible to anyone, on Bench or on-chain, until the pull has happened, so holders can't sell ahead of it.
+3. **Pull liquidity.** This is basically the rug-everything button that takes all the money from the liquidity of the live token. It is only available once the token is live; money in the trusted sale cannot be pulled before launch. When that happens, the token price drops to close to 0 and the token can continue to be traded from there. Pressing it asks for the passkey, the only action on Bench that does. Bench's program checks the passkey on-chain, so nobody can pull with the X account alone. Nothing about it is visible to anyone, on Bench or on-chain, until the pull has happened, so holders can't sell ahead of it.
 
 Below that it shows holders of that user's token or participants in the trusted sale.
 
