@@ -55,3 +55,8 @@ id.json
 # devnet spike (spike/): dependencies and test keypairs
 /spike/node_modules/
 /spike/.keys/
+
+# devnet test program (spike/program/): build output and local validator
+/spike/program/target/
+/spike/program/.anchor/
+/spike/program/test-ledger/
