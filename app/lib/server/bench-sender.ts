@@ -1,0 +1,316 @@
+import "server-only";
+import {
+  appendTransactionMessageInstructions,
+  compileTransaction,
+  createNoopSigner,
+  createSolanaRpc,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  getSignatureFromTransaction,
+  pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signBytes,
+  type Base64EncodedWireTransaction,
+  type Blockhash,
+  type Instruction,
+  type KeyPairSigner,
+  type Signature,
+  type SignatureBytes,
+  type Transaction,
+} from "@solana/kit";
+import type { MessageSigner } from "./bench-payer";
+
+/**
+ * Sends Bench-only transactions: transactions Bench builds and pays for
+ * itself, with no member signing (create_token now; launches and payouts in
+ * later steps). Members' own transactions go through the relay
+ * (pull-key-relay.ts) instead.
+ *
+ * - A version 1 message with bench_payer as the fee payer. Both resource
+ *   limits sit in the message config (on v1 an unset limit means zero, and
+ *   ComputeBudget instructions do nothing).
+ * - The other signers (the new mint) sign first; bench_payer signs last,
+ *   once the message is final.
+ * - Simulated with signature checks, then sent and resent every
+ *   `resendIntervalMs` until it's confirmed. When its blockhash expires
+ *   unconfirmed, `landed()` asks the chain whether its effect is there
+ *   anyway; if not, the same instructions (same mint, same URI) are signed
+ *   again with a fresh blockhash. After `timeoutMs` it gives up: the
+ *   catch-up run retries later, and the chain allows one token per wallet,
+ *   so a late landing can't make a second one.
+ * - Nothing here logs. RPC errors stay out of outcomes too: the server's RPC
+ *   URL may carry an API key, which an error message could name.
+ */
+
+/** The RPC calls the sender makes; tests replace them. */
+export type SenderRpc = {
+  /** At "confirmed". */
+  latestBlockhash(): Promise<{
+    blockhash: string;
+    lastValidBlockHeight: bigint;
+  }>;
+  /** At "confirmed". */
+  blockHeight(): Promise<bigint>;
+  simulate(transaction: Base64EncodedWireTransaction): Promise<{
+    err: unknown;
+    logs: readonly string[] | null;
+    unitsConsumed: bigint | null;
+  }>;
+  /** skipPreflight (simulated just before); the sender resends itself. */
+  send(transaction: Base64EncodedWireTransaction): Promise<void>;
+  /** null while the cluster doesn't know the signature. */
+  signatureStatus(
+    signature: Signature
+  ): Promise<{ confirmed: boolean; err: unknown } | null>;
+};
+
+/** SenderRpc for SOLANA_RPC_URL (may carry an API key: never put its errors in a log or an outcome). */
+export function createSenderRpc(rpcUrl: string): SenderRpc {
+  const rpc = createSolanaRpc(rpcUrl);
+  return {
+    async latestBlockhash() {
+      const { value } = await rpc
+        .getLatestBlockhash({ commitment: "confirmed" })
+        .send();
+      return {
+        blockhash: value.blockhash,
+        lastValidBlockHeight: value.lastValidBlockHeight,
+      };
+    },
+    async blockHeight() {
+      return await rpc.getBlockHeight({ commitment: "confirmed" }).send();
+    },
+    async simulate(transaction) {
+      const { value } = await rpc
+        .simulateTransaction(transaction, {
+          encoding: "base64",
+          sigVerify: true,
+          commitment: "confirmed",
+        })
+        .send();
+      return {
+        err: value.err,
+        logs: value.logs,
+        unitsConsumed: value.unitsConsumed ?? null,
+      };
+    },
+    async send(transaction) {
+      await rpc
+        .sendTransaction(transaction, {
+          encoding: "base64",
+          // Simulated just before, with signature checks.
+          skipPreflight: true,
+          // The sender resends every resendIntervalMs itself.
+          maxRetries: 0n,
+        })
+        .send();
+    },
+    async signatureStatus(signature) {
+      const {
+        value: [status],
+      } = await rpc.getSignatureStatuses([signature]).send();
+      if (!status) return null;
+      return {
+        confirmed:
+          status.confirmationStatus === "confirmed" ||
+          status.confirmationStatus === "finalized",
+        err: status.err,
+      };
+    },
+  };
+}
+
+export type BenchTransaction = {
+  /** Built once, the same on every re-sign (same mint, same URI). */
+  instructions: readonly Instruction[];
+  /** Signers besides bench_payer (the new mint). */
+  signers: readonly KeyPairSigner[];
+  computeUnitLimit: number;
+  loadedAccountsDataSizeLimit: number;
+  /**
+   * Asked when a blockhash expired unconfirmed: is the effect on-chain anyway
+   * (create_token: the token state exists)? true ends as "landed"; false
+   * re-signs with a fresh blockhash.
+   */
+  landed(): Promise<boolean>;
+};
+
+export type SendDependencies = { rpc: SenderRpc; benchPayer: MessageSigner };
+
+export type SendOptions = {
+  /** Default 2000 ms. */
+  resendIntervalMs?: number;
+  /** Give up after this long; default 120_000 ms (the catch-up run retries later). */
+  timeoutMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+};
+
+export type SendOutcome =
+  | { status: "confirmed"; signature: Signature }
+  | { status: "landed" }
+  | {
+      status: "failed";
+      kind: "simulation-failed" | "landed-with-error" | "timeout" | "rpc-error";
+      logs?: readonly string[];
+    };
+
+const defaultSleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The transaction for one blockhash: a version 1 message paid by
+ * bench_payer, with both limits in its config, signed by the other signers
+ * and then by bench_payer. Throws if a signer the message needs is missing,
+ * or one is given that it doesn't need.
+ */
+export async function signBenchTransaction(
+  transaction: Omit<BenchTransaction, "landed">,
+  benchPayer: MessageSigner,
+  lifetime: { blockhash: string; lastValidBlockHeight: bigint }
+): Promise<{ wire: Base64EncodedWireTransaction; signature: Signature }> {
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) =>
+      setTransactionMessageFeePayerSigner(
+        createNoopSigner(benchPayer.address),
+        m
+      ),
+    (m) =>
+      setTransactionMessageLifetimeUsingBlockhash(
+        {
+          blockhash: lifetime.blockhash as Blockhash,
+          lastValidBlockHeight: lifetime.lastValidBlockHeight,
+        },
+        m
+      ),
+    (m) => appendTransactionMessageInstructions(transaction.instructions, m),
+    (m) =>
+      setTransactionMessageConfig(
+        {
+          computeUnitLimit: transaction.computeUnitLimit,
+          loadedAccountsDataSizeLimit: transaction.loadedAccountsDataSizeLimit,
+        },
+        m
+      )
+  );
+  const compiled = compileTransaction(message);
+  const messageBytes = new Uint8Array(compiled.messageBytes);
+  const signatures: Record<string, SignatureBytes | null> = {
+    ...compiled.signatures,
+  };
+  for (const signer of transaction.signers) {
+    if (
+      !(signer.address in signatures) ||
+      signer.address === benchPayer.address
+    )
+      throw new Error("A signer the transaction doesn't need");
+    signatures[signer.address] = await signBytes(
+      signer.keyPair.privateKey,
+      messageBytes
+    );
+  }
+  // bench_payer last, over the final message.
+  signatures[benchPayer.address] = await benchPayer.sign(messageBytes);
+  if (Object.values(signatures).some((signature) => !signature))
+    throw new Error("A signer the transaction needs is missing");
+  const signed = {
+    ...compiled,
+    signatures,
+  } as Transaction;
+  return {
+    wire: getBase64EncodedWireTransaction(signed),
+    signature: getSignatureFromTransaction(signed),
+  };
+}
+
+/** Version 1 message, bench_payer the fee payer and the last to sign; simulated, sent and resent until confirmed, re-signed with a fresh blockhash when one expires and `landed()` says no. */
+export async function sendBenchTransaction(
+  transaction: BenchTransaction,
+  deps: SendDependencies,
+  options: SendOptions = {}
+): Promise<SendOutcome> {
+  const resendIntervalMs = options.resendIntervalMs ?? 2_000;
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const sleep = options.sleep ?? defaultSleep;
+  const now = options.now ?? Date.now;
+  const deadline = now() + timeoutMs;
+
+  // One round per blockhash.
+  while (now() < deadline) {
+    let lifetime;
+    try {
+      lifetime = await deps.rpc.latestBlockhash();
+    } catch {
+      return { status: "failed", kind: "rpc-error" };
+    }
+    const { wire, signature } = await signBenchTransaction(
+      transaction,
+      deps.benchPayer,
+      lifetime
+    );
+
+    let simulation;
+    try {
+      simulation = await deps.rpc.simulate(wire);
+    } catch {
+      return { status: "failed", kind: "rpc-error" };
+    }
+    if (simulation.err) {
+      return {
+        status: "failed",
+        kind: "simulation-failed",
+        ...(simulation.logs ? { logs: simulation.logs } : {}),
+      };
+    }
+
+    for (;;) {
+      try {
+        await deps.rpc.send(wire);
+      } catch {
+        // Sent again at the next interval.
+      }
+      await sleep(Math.max(0, Math.min(resendIntervalMs, deadline - now())));
+
+      const status = await deps.rpc
+        .signatureStatus(signature)
+        .catch(() => null);
+      if (status?.confirmed) {
+        return status.err
+          ? { status: "failed", kind: "landed-with-error" }
+          : { status: "confirmed", signature };
+      }
+      const height = await deps.rpc.blockHeight().catch(() => null);
+      if (height !== null && height > lifetime.lastValidBlockHeight) {
+        // This signature can't land anymore. Its effect may have landed
+        // between the two reads above, or through an earlier signing.
+        if (await transaction.landed().catch(() => false))
+          return { status: "landed" };
+        break; // sign again, with a fresh blockhash
+      }
+      if (now() >= deadline) return { status: "failed", kind: "timeout" };
+    }
+  }
+  return { status: "failed", kind: "timeout" };
+}
+
+/** One simulation (sigVerify), nothing sent. */
+export async function simulateBenchTransaction(
+  transaction: Omit<BenchTransaction, "landed">,
+  deps: SendDependencies
+): Promise<{
+  ok: boolean;
+  unitsConsumed: bigint | null;
+  logs: readonly string[] | null;
+}> {
+  const lifetime = await deps.rpc.latestBlockhash();
+  const { wire } = await signBenchTransaction(
+    transaction,
+    deps.benchPayer,
+    lifetime
+  );
+  const { err, logs, unitsConsumed } = await deps.rpc.simulate(wire);
+  return { ok: !err, unitsConsumed, logs };
+}
