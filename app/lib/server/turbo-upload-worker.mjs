@@ -8,7 +8,10 @@
 // - It can read only this file and node_modules. It can't write files, start
 //   processes or worker threads, load native addons, or use WASI or the
 //   inspector. Its environment is empty, apart from NODE_EXTRA_CA_CERTS when
-//   Bench's own process has one, so it trusts the same certificates.
+//   Bench's own process has one, so it trusts the same certificates, and
+//   TMPDIR/TEMP/TMP pointing at node_modules: the SDK's `tmp` dependency
+//   resolves the temp folder as it loads, and from Node 24.22 the sandbox
+//   checks that read (it grants nothing new: writes are still refused).
 // - The request, with the uploader key, arrives on stdin as one JSON object.
 //   The answer leaves on stdout as one JSON line, and nothing else is written
 //   there.
@@ -81,6 +84,10 @@ function sandboxProblem() {
     return "more than this file and node_modules is readable";
   const allowed = new Set([
     "NODE_EXTRA_CA_CERTS",
+    // The temp folder, pointed at node_modules (see the top of this file).
+    "TMPDIR",
+    "TEMP",
+    "TMP",
     ...(process.platform === "win32" ? WINDOWS_REQUIRED_ENV : []),
   ]);
   if (Object.keys(process.env).some((name) => !allowed.has(name.toUpperCase())))

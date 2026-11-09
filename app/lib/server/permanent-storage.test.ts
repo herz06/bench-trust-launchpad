@@ -513,11 +513,14 @@ describe("Turbo storage", () => {
       readWorker,
       readModules,
     ]);
-    // None of Bench's environment, secrets included (test-env.ts sets some).
-    expect(run.options.env).toEqual(uploadWorkerEnv(process.env));
+    // None of Bench's environment, secrets included (test-env.ts sets some):
+    // only the temp folder, pointed at the node_modules it may already read.
+    expect(run.options.env).toEqual(uploadWorkerEnv(process.env, nodeModules));
     expect(
       Object.keys(run.options.env!).filter((k) => k !== "NODE_EXTRA_CA_CERTS")
-    ).toEqual([]);
+    ).toEqual(["TMPDIR", "TEMP", "TMP"]);
+    for (const name of ["TMPDIR", "TEMP", "TMP"])
+      expect(run.options.env![name]).toBe(nodeModules);
     expect(run.options.stdio).toEqual(["pipe", "pipe", "ignore"]);
     expect(run.options.shell).toBeUndefined();
   });
@@ -857,19 +860,28 @@ describe("uploadWorkerFlags and uploadWorkerEnv", () => {
     }
   });
 
-  test("the environment is empty, or only NODE_EXTRA_CA_CERTS", () => {
+  test("the environment: only NODE_EXTRA_CA_CERTS, and the temp folder pointed at node_modules", () => {
+    const parent = {
+      DATABASE_URL: "postgres://secret",
+      SOLANA_RPC_URL: SECRET_RPC_URL,
+      HTTPS_PROXY: "http://proxy.example",
+      PATH: "/usr/bin",
+      TMPDIR: "/tmp",
+      NODE_EXTRA_CA_CERTS: "/etc/extra-ca.pem",
+    };
     expect(Object.entries(uploadWorkerEnv({}))).toEqual([]);
+    expect(Object.entries(uploadWorkerEnv(parent))).toEqual([
+      ["NODE_EXTRA_CA_CERTS", "/etc/extra-ca.pem"],
+    ]);
+    // The parent's own temp folder never passes: the worker's is node_modules.
     expect(
-      Object.entries(
-        uploadWorkerEnv({
-          DATABASE_URL: "postgres://secret",
-          SOLANA_RPC_URL: SECRET_RPC_URL,
-          HTTPS_PROXY: "http://proxy.example",
-          PATH: "/usr/bin",
-          NODE_EXTRA_CA_CERTS: "/etc/extra-ca.pem",
-        })
-      )
-    ).toEqual([["NODE_EXTRA_CA_CERTS", "/etc/extra-ca.pem"]]);
+      Object.entries(uploadWorkerEnv(parent, "/app/node_modules"))
+    ).toEqual([
+      ["NODE_EXTRA_CA_CERTS", "/etc/extra-ca.pem"],
+      ["TMPDIR", "/app/node_modules"],
+      ["TEMP", "/app/node_modules"],
+      ["TMP", "/app/node_modules"],
+    ]);
   });
 });
 
@@ -1046,6 +1058,7 @@ describe.skipIf(!NODE)("the real upload worker (node)", () => {
     const secretFile = tempFile("uploader-like.json", "[1,2,3]");
     const probe = `
       const fs = require("node:fs");
+      const os = require("node:os");
       const childProcess = require("node:child_process");
       const { Worker } = require("node:worker_threads");
       const attempt = (f) => { try { f(); return "allowed"; } catch (e) { return e.code || e.message; } };
@@ -1054,7 +1067,11 @@ describe.skipIf(!NODE)("the real upload worker (node)", () => {
         readSdk: attempt(() => fs.readFileSync(${JSON.stringify(join(nodeModulesDir, "@ardrive", "turbo-sdk", "package.json"))})),
         readProject: attempt(() => fs.readFileSync(${JSON.stringify(resolve("package.json"))})),
         readSecretFile: attempt(() => fs.readFileSync(${JSON.stringify(secretFile)})),
+        tmpdir: os.tmpdir(),
+        resolveTmpdir: attempt(() => fs.realpathSync(os.tmpdir())),
+        readSystemTemp: attempt(() => fs.readdirSync(${JSON.stringify(tmpdir())})),
         write: attempt(() => fs.writeFileSync(${JSON.stringify(join(tempDir, "written.txt"))}, "x")),
+        writeTemp: attempt(() => fs.writeFileSync(require("node:path").join(os.tmpdir(), "written.txt"), "x")),
         spawn: attempt(() => childProcess.spawnSync(process.execPath, ["--version"])),
         thread: attempt(() => new Worker("0", { eval: true })),
         env: Object.keys(process.env),
@@ -1063,7 +1080,10 @@ describe.skipIf(!NODE)("the real upload worker (node)", () => {
       execFile(
         NODE!,
         [...flags, "-e", probe],
-        { env: uploadWorkerEnv(process.env), windowsHide: true },
+        {
+          env: uploadWorkerEnv(process.env, nodeModulesDir),
+          windowsHide: true,
+        },
         (error, stdout) => (error ? fail(error) : done(JSON.parse(stdout)))
       )
     );
@@ -1072,11 +1092,18 @@ describe.skipIf(!NODE)("the real upload worker (node)", () => {
       readSdk: "allowed",
       readProject: "ERR_ACCESS_DENIED",
       readSecretFile: "ERR_ACCESS_DENIED",
+      // The SDK's tmp library resolves the temp folder as it loads (checked
+      // from Node 24.22): it's node_modules, which grants nothing new.
+      tmpdir: nodeModulesDir,
+      resolveTmpdir: "allowed",
+      readSystemTemp: "ERR_ACCESS_DENIED",
       write: "ERR_ACCESS_DENIED",
+      writeTemp: "ERR_ACCESS_DENIED",
       spawn: "ERR_ACCESS_DENIED",
       thread: "ERR_ACCESS_DENIED",
     });
     expect(existsSync(join(tempDir, "written.txt"))).toBe(false);
+    expect(existsSync(join(nodeModulesDir, "written.txt"))).toBe(false);
     // Windows children always get a few system variables from libuv; no
     // other variable reaches the worker, test-env.ts's secrets included.
     const windowsOnly = new Set([
@@ -1092,17 +1119,19 @@ describe.skipIf(!NODE)("the real upload worker (node)", () => {
       "USERPROFILE",
       "WINDIR",
     ]);
+    const tempNames = new Set(["TMPDIR", "TEMP", "TMP"]);
     const env = (result.env as string[]).filter(
       (name) =>
         name !== "NODE_EXTRA_CA_CERTS" &&
+        !tempNames.has(name.toUpperCase()) &&
         !(process.platform === "win32" && windowsOnly.has(name.toUpperCase()))
     );
     expect(env).toEqual([]);
   }, 30_000);
 
   test("refuses to run outside its sandbox, before it reads the key", async () => {
-    const { flags } = await sandboxFlags();
-    const env = uploadWorkerEnv(process.env);
+    const { flags, nodeModulesDir } = await sandboxFlags();
+    const env = uploadWorkerEnv(process.env, nodeModulesDir);
     for (const [args, workerEnv, reason] of [
       [[], env, "it wasn't started with --permission"],
       [[...flags, "--allow-fs-write=*"], env, "fs.write is allowed"],

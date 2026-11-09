@@ -322,20 +322,30 @@ export function uploadWorkerFlags(worker: {
 }
 
 /**
- * The worker's environment: empty, so none of Bench's secrets (database URL,
- * keys, RPC URLs) reach the SDK. Only NODE_EXTRA_CA_CERTS passes, a public
- * certificate's path, so the worker trusts the same roots as this process
- * (a machine whose antivirus inspects TLS, say). Proxy variables don't pass.
+ * The worker's environment: none of Bench's secrets (database URL, keys, RPC
+ * URLs) reach the SDK. Only these pass:
+ * - NODE_EXTRA_CA_CERTS, a public certificate's path, so the worker trusts the
+ *   same roots as this process (a machine whose antivirus inspects TLS, say).
+ * - TMPDIR, TEMP and TMP, set to the node_modules folder the sandbox already
+ *   reads (and never writes). The SDK's `tmp` dependency resolves the temp
+ *   folder when it loads (fs.realpathSync), and from Node 24.22 the sandbox
+ *   checks that read: the system's temp folder would be refused. This grants
+ *   nothing new; a temp file the SDK tried to write would still be refused.
+ * Proxy variables don't pass.
  */
 export function uploadWorkerEnv(
-  parentEnv: Readonly<Record<string, string | undefined>>
+  parentEnv: Readonly<Record<string, string | undefined>>,
+  nodeModulesDir?: string
 ): NodeJS.ProcessEnv {
   const extraCaCerts = parentEnv.NODE_EXTRA_CA_CERTS;
   // Cast: Next's types make NODE_ENV required in every ProcessEnv, and the
   // worker gets none.
-  return (
-    extraCaCerts ? { NODE_EXTRA_CA_CERTS: extraCaCerts } : {}
-  ) as NodeJS.ProcessEnv;
+  return {
+    ...(extraCaCerts ? { NODE_EXTRA_CA_CERTS: extraCaCerts } : {}),
+    ...(nodeModulesDir
+      ? { TMPDIR: nodeModulesDir, TEMP: nodeModulesDir, TMP: nodeModulesDir }
+      : {}),
+  } as NodeJS.ProcessEnv;
 }
 
 /** The node_modules the worker loads the SDK from, as Node finds it: the nearest one up from the worker. */
@@ -432,12 +442,9 @@ async function uploadWorker(
     (nodePath === process.execPath && !underBun
       ? process.versions.node
       : await probeNodeVersion(nodePath));
+  const nodeModulesDir = findNodeModules(workerPath);
   const args = [
-    ...uploadWorkerFlags({
-      workerPath,
-      nodeModulesDir: findNodeModules(workerPath),
-      nodeVersion,
-    }),
+    ...uploadWorkerFlags({ workerPath, nodeModulesDir, nodeVersion }),
     workerPath,
   ];
   const timeoutMs = options.timeoutMs ?? 60_000;
@@ -458,7 +465,7 @@ async function uploadWorker(
       let child: ReturnType<typeof spawn>;
       try {
         child = spawnWorker(nodePath, args, {
-          env: uploadWorkerEnv(process.env),
+          env: uploadWorkerEnv(process.env, nodeModulesDir),
           stdio: ["pipe", "pipe", "ignore"],
           windowsHide: true,
         });
