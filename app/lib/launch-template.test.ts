@@ -5,6 +5,9 @@ import {
   FEE_FLOOR_MARKET_CAP,
   isqrt,
   launchTemplate,
+  openingSqrtPrice,
+  presaleFee,
+  presaleTokens,
   solToLamports,
   TOTAL_SUPPLY,
 } from "./launch-template";
@@ -75,6 +78,46 @@ describe("the launch template", () => {
       expect((root + 1n) * (root + 1n) > n).toBe(true);
     }
     expect(() => isqrt(-1n)).toThrow();
+  });
+
+  test("the presale buys what DAMM v2 gave in the program's tests", () => {
+    // Tokens the real DAMM v2 program handed out in the LiteSVM launches
+    // (anchor/programs/bench/tests: launch.rs and close_sale.rs), per
+    // starting market cap and presale.
+    const bought: Array<[m0: bigint, presale: bigint, tokens: bigint]> = [
+      [50n * SOL, 1_000_000n, 413_691_850n],
+      [50n * SOL, 1_750_000_000n, 699_847_748_858n],
+      [50n * SOL, 2n * SOL, 796_036_174_716n],
+      [50n * SOL, 10_000n * SOL, 20_893_939_394_175n],
+      [1_000_000n, 2n * SOL, 20_989_345_509_894n],
+      [SOL, 2n * SOL, 13_929_292_929_307n],
+      [1_000n * SOL, 2n * SOL, 41_288_661_337n],
+      [97_000n * SOL, 2n * SOL, 426_486_183n],
+    ];
+    for (const [m0, presale, tokens] of bought)
+      expect(presaleTokens(launchTemplate(m0), presale)).toBe(tokens);
+
+    // The fee is 1.5% of the presale, rounded up.
+    expect(presaleFee(SOL)).toBe(15_000_000n);
+    expect(presaleFee(1_000_000n)).toBe(15_000n);
+    expect(presaleFee(1n)).toBe(1n);
+    expect(presaleFee(1_000_000_001n)).toBe(15_000_001n);
+
+    // Without the range's top the curve gives a little less: 236 base units
+    // on 10,000 SOL (docs/creator-withdrawal-model.md, Template).
+    const net = 10_000n * SOL - presaleFee(10_000n * SOL);
+    const withoutTop = (TOTAL_SUPPLY * net) / (50n * SOL + net);
+    expect(20_893_939_394_175n - withoutTop).toBe(236n);
+  });
+
+  test("the opening price is the pool's after the presale", () => {
+    // The pool's sqrt price after a 1 SOL presale in the program's tests.
+    expect(openingSqrtPrice(launchTemplate(50n * SOL), SOL)).toBe(
+      917_841_090_563_490_350n
+    );
+    // No presale, no move.
+    const template = launchTemplate(50n * SOL);
+    expect(openingSqrtPrice(template, 0n)).toBe(template.sqrtMinPrice);
   });
 
   test("SOL amounts convert exactly", () => {

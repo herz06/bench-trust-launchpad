@@ -76,6 +76,57 @@ export function launchTemplate(startingMarketCap: bigint): LaunchTemplate {
   };
 }
 
+/** The pool's fee at the starting price: 1.5%, as DAMM v2 writes it (parts in 10^9). */
+export const FEE_CLIFF_NUMERATOR = 15_000_000n;
+const FEE_DENOMINATOR = 1_000_000_000n;
+
+/**
+ * The pool's fee on the presale buy, in lamports: 1.5% of it, rounded up. The
+ * buy starts at the starting price, so the whole of it pays the top fee
+ * (docs/fee-schedule.md, section 5, item 5).
+ */
+export function presaleFee(presaleLamports: bigint): bigint {
+  return (
+    (presaleLamports * FEE_CLIFF_NUMERATOR + FEE_DENOMINATOR - 1n) /
+    FEE_DENOMINATOR
+  );
+}
+
+/**
+ * The tokens (base units) a trusted sale of `presaleLamports` buys at launch:
+ * with `S` the presale after the pool's fee,
+ * `supply * S / (M0 + S * (1 - sqrtMin / sqrtMax))`.
+ *
+ * The curve in docs/creator-withdrawal-model.md (Template),
+ * `supply * S / (M0 + S)`, is for a range without a top. The pool's range ends
+ * at DAMM v2's maximum price, which gives slightly more: at most 1.1 parts in
+ * 10^11 for M0 = 50 SOL. DAMM v2's own rounding can move the result by a base
+ * unit.
+ */
+export function presaleTokens(
+  template: LaunchTemplate,
+  presaleLamports: bigint
+): bigint {
+  const net = presaleLamports - presaleFee(presaleLamports);
+  return (
+    (TOTAL_SUPPLY * net * DAMM_MAX_SQRT_PRICE) /
+    (template.startingMarketCap * DAMM_MAX_SQRT_PRICE +
+      net * (DAMM_MAX_SQRT_PRICE - template.sqrtMinPrice))
+  );
+}
+
+/**
+ * The pool's sqrt price right after the presale buy, the opening price:
+ * `sqrtMin + S * 2^128 / liquidity`, with `S` the presale after the fee.
+ */
+export function openingSqrtPrice(
+  template: LaunchTemplate,
+  presaleLamports: bigint
+): bigint {
+  const net = presaleLamports - presaleFee(presaleLamports);
+  return template.sqrtMinPrice + (net << 128n) / template.launchLiquidity;
+}
+
 /** Lamports for an amount in SOL written as a decimal ("50", "0.5"), exactly. */
 export function solToLamports(sol: string): bigint {
   const match = /^(\d+)(?:\.(\d{1,9}))?$/.exec(sol.trim());
