@@ -2,8 +2,9 @@
  * Settings for the server modules' tests. Every test file imports this first:
  * env.ts reads the environment once per process, so all files share one set.
  * Dev mocks on, a fixed test encryption key, a server RPC URL that stands for
- * a secret (it must never show up in a response), and the fake Turnkey
- * organization in place of the real one.
+ * a secret (it must never show up in a response), the fake Turnkey
+ * organization in place of the real one, and the fake permanent storage in
+ * place of Arweave.
  */
 export const TEST_FOUNDER_X_USER_ID = "fake_founder";
 export const TEST_APP_ORIGIN = "http://localhost:3002";
@@ -26,5 +27,7 @@ Object.assign(process.env, {
   PASSKEY_ORIGIN: "http://localhost:3002",
   APP_URL: TEST_APP_ORIGIN,
   TURNKEY_FAKE: "1",
+  PERMANENT_STORAGE_FAKE: "1",
+  METADATA_UPLOADER_KEYPAIR_PATH: "",
   FOUNDER_X_USER_IDS: TEST_FOUNDER_X_USER_ID,
 });

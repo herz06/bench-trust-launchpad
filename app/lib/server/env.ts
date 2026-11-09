@@ -67,6 +67,18 @@ const runtimeEnvSchema = z
      * dev mocks; refused in production.
      */
     TURNKEY_FAKE: optionalString.transform((value) => value === "1"),
+    /**
+     * Bench's uploader key for token files on Arweave (Turbo): a Solana CLI
+     * keypair file outside git, one per environment, never bench_payer's
+     * (permanent-storage.ts).
+     */
+    METADATA_UPLOADER_KEYPAIR_PATH: optionalString,
+    /**
+     * Local development and rehearsals only: the fake permanent storage
+     * (app/lib/server/permanent-storage-fake.dev.ts) stands in for Arweave, so
+     * nothing goes onto the real one. Needs dev mocks; refused in production.
+     */
+    PERMANENT_STORAGE_FAKE: optionalString.transform((value) => value === "1"),
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -88,6 +100,13 @@ const runtimeEnvSchema = z
       context.addIssue({
         code: "custom",
         path: ["TURNKEY_FAKE"],
+        message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
+      });
+    }
+    if (env.PERMANENT_STORAGE_FAKE && !devMocks) {
+      context.addIssue({
+        code: "custom",
+        path: ["PERMANENT_STORAGE_FAKE"],
         message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
       });
     }
@@ -178,6 +197,9 @@ const runtimeEnvSchema = z
       SOLANA_RPC_URL: env.SOLANA_RPC_URL ?? publicRpcUrl,
       PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL ?? publicRpcUrl,
       BENCH_PAYER_KEYPAIR_PATH: env.BENCH_PAYER_KEYPAIR_PATH ?? "",
+      METADATA_UPLOADER_KEYPAIR_PATH: env.METADATA_UPLOADER_KEYPAIR_PATH ?? "",
+      /** Token files go to the fake permanent storage (dev builds only), not Arweave. */
+      PERMANENT_STORAGE_FAKE: Boolean(env.PERMANENT_STORAGE_FAKE && devMocks),
       PASSKEY_RP_ID: env.PASSKEY_RP_ID ?? "localhost",
       PASSKEY_ORIGIN: (env.PASSKEY_ORIGIN ?? "http://localhost:3002").replace(
         /\/+$/,
