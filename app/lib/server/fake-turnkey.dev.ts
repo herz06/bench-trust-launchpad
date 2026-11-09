@@ -29,6 +29,11 @@ import {
   serverEnv,
 } from "./env";
 import type { TurnkeyApi, TurnkeyServer, XProfile } from "./turnkey-server";
+import {
+  sealWallet,
+  type SealedWallet,
+  type WalletDetails,
+} from "./wallet-crypto";
 
 /**
  * The fake Turnkey organization and fake X login (dev builds with
@@ -50,6 +55,13 @@ import type { TurnkeyApi, TurnkeyServer, XProfile } from "./turnkey-server";
  * derived from the X account id, so they survive restarts; session keys live
  * in memory, so a restart means signing in again. Anyone can rebuild these
  * wallets' keys, so they must never hold anything of value.
+ *
+ * Lookups by sub-organization or wallet address (the check before Bench opens
+ * a token, without a sign-in) answer for the X accounts the fake knows: those
+ * seen at sign-in, plus those dev tooling registers with
+ * registerFakeTurnkeyAccounts. What it answers is still derived from the X id
+ * alone, never read from Bench's database, so a wrong wallet there is caught
+ * as it would be by the real organization.
  */
 
 /** The HMAC key everything here derives from, and the marker scripts/check-production-build.mjs looks for. */
@@ -82,6 +94,8 @@ const walletIdFor = (xUserId: string) =>
   `fake-wallet-${hexId(`wallet:${xUserId}`)}`;
 const accountIdFor = (xUserId: string) =>
   `fake-account-${hexId(`account:${xUserId}`)}`;
+const providerIdFor = (xUserId: string) =>
+  `fake-oauth-${hexId(`oauth:${xUserId}`)}`;
 
 async function walletKeys(xUserId: string) {
   const keyPair = await createKeyPairFromPrivateKeyBytes(
@@ -90,9 +104,36 @@ async function walletKeys(xUserId: string) {
   return { keyPair, address: await getAddressFromPublicKey(keyPair.publicKey) };
 }
 
+/** Wallet addresses by X account id: derived, so they can be cached forever. */
+const addresses = new Map<string, Address>();
+
 /** The fake wallet's address for an X account id (tests and scripts). */
 export async function fakeWalletAddress(xUserId: string): Promise<Address> {
-  return (await walletKeys(xUserId)).address;
+  let address = addresses.get(xUserId);
+  if (!address) {
+    address = (await walletKeys(xUserId)).address;
+    addresses.set(xUserId, address);
+  }
+  return address;
+}
+
+/** The fake organization's record of an X account's wallet, as Bench saves it at sign-up. */
+export async function fakeTurnkeyWalletDetails(
+  xUserId: string
+): Promise<WalletDetails> {
+  return {
+    turnkeySubOrganizationId: subOrganizationId(xUserId),
+    turnkeyWalletId: walletIdFor(xUserId),
+    walletAddress: await fakeWalletAddress(xUserId),
+  };
+}
+
+/** A generated member's wallet, sealed as sign-up seals a real one (dev tooling and tests). */
+export async function sealFakeTurnkeyWallet(
+  xUserId: string
+): Promise<SealedWallet> {
+  assertFake();
+  return sealWallet(xUserId, await fakeTurnkeyWalletDetails(xUserId));
 }
 
 // ---------------------------------------------------------------- shared state
@@ -108,7 +149,10 @@ type FakeState = {
   sessions: Map<string, FakeSession>;
   /** Authorization codes already exchanged: X codes work once. */
   usedCodes: Set<string>;
-  /** Which X account each sub-organization belongs to, as seen in OIDC tokens. */
+  /**
+   * Which X account each sub-organization belongs to: the X accounts seen in
+   * OIDC tokens, plus those registered with registerFakeTurnkeyAccounts.
+   */
   organizations: Map<string, string>;
 };
 // One dev server process: the routes and Bench's own server code share this.
@@ -121,11 +165,26 @@ const state: FakeState = (globalFake.benchFakeTurnkey ??= {
   organizations: new Map(),
 });
 
-/** Forgets every session and used code (tests). */
+/** Forgets every session, used code and known X account (tests). */
 export function resetFakeTurnkey() {
   state.sessions.clear();
   state.usedCodes.clear();
   state.organizations.clear();
+}
+
+/**
+ * Makes X accounts known to the fake organization without a sign-in, so the
+ * check before opening a token can find their sub-organizations and wallets.
+ * Dev tooling passes the `x_user_id` column; any id is fine, since everything
+ * the fake answers is derived from the id itself.
+ */
+export function registerFakeTurnkeyAccounts(xUserIds: readonly string[]) {
+  assertFake();
+  for (const xUserId of xUserIds) {
+    if (typeof xUserId !== "string" || !xUserId)
+      throw new Error("Not an X account id");
+    state.organizations.set(subOrganizationId(xUserId), xUserId);
+  }
 }
 
 // ---------------------------------------------------------------- encodings
@@ -400,15 +459,58 @@ const fakeApi = {
 
   async getSubOrgIds(input: Input<"getSubOrgIds">) {
     assertFake();
+    if (input?.filterType === "WALLET_ACCOUNT_ADDRESS" && input.filterValue) {
+      if (input.organizationId !== FAKE_TURNKEY_ORGANIZATION_ID)
+        throw new FakeTurnkeyError(5, "Unknown organization");
+      // Every known X account whose derived wallet has this address.
+      const organizationIds: string[] = [];
+      for (const [organizationId, xUserId] of state.organizations) {
+        if ((await fakeWalletAddress(xUserId)) === input.filterValue)
+          organizationIds.push(organizationId);
+      }
+      return { organizationIds } as unknown as Output<"getSubOrgIds">;
+    }
     if (input?.filterType !== "OIDC_TOKEN" || !input.filterValue)
       throw new FakeTurnkeyError(
         3,
-        "The fake organization filters by OIDC token only"
+        "The fake organization filters by OIDC token or wallet address only"
       );
     const { sub } = readOidcToken(input.filterValue);
     return {
       organizationIds: [subOrganizationId(sub)],
     } as unknown as Output<"getSubOrgIds">;
+  },
+
+  /** The sub-organization's root user, with the X login as the parent organization reads it. */
+  async getUsers(input: Input<"getUsers">) {
+    assertFake();
+    const xUserId = xUserIdFor(input?.organizationId ?? "");
+    return {
+      users: [
+        {
+          userId: userIdFor(xUserId),
+          userName: "Bench member",
+          authenticators: [],
+          apiKeys: [],
+          userTags: [],
+          oauthProviders: [
+            {
+              providerId: providerIdFor(xUserId),
+              providerName: "X",
+              issuer: FAKE_ISSUER,
+              audience: FAKE_X_CLIENT_ID,
+              // How the real organization records an X login (§4.2).
+              subject: `x:${xUserId}`,
+              createdAt: timestamp(),
+              updatedAt: timestamp(),
+            },
+          ],
+          createdAt: timestamp(),
+          updatedAt: timestamp(),
+          mfaPolicies: [],
+        },
+      ],
+    } as unknown as Output<"getUsers">;
   },
 
   async createSubOrganization(): Promise<Output<"createSubOrganization">> {

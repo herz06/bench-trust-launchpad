@@ -8,3 +8,4 @@
 
 export * from "./clientData";
 export * from "./passkeyApproval";
+export * from "./salePhase";

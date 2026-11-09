@@ -59,20 +59,50 @@ export const BENCH_ERROR__NO_RECOVERY_PENDING = 0x1783; // 6019
 export const BENCH_ERROR__WRONG_OWNER = 0x1784; // 6020
 /** Overflow: Arithmetic overflow */
 export const BENCH_ERROR__OVERFLOW = 0x1785; // 6021
+/** InvalidBenchPayer: Bench's payer can't be the all-zero key */
+export const BENCH_ERROR__INVALID_BENCH_PAYER = 0x1786; // 6022
+/** BenchPayerNotSet: The admin hasn't set Bench's payer yet */
+export const BENCH_ERROR__BENCH_PAYER_NOT_SET = 0x1787; // 6023
+/** NotBenchPayer: Only Bench's payer can create tokens */
+export const BENCH_ERROR__NOT_BENCH_PAYER = 0x1788; // 6024
+/** InvalidTokenNumber: Token numbers run from 1 to 99,999,999 */
+export const BENCH_ERROR__INVALID_TOKEN_NUMBER = 0x1789; // 6025
+/** InvalidMetadataUri: The metadata link must be https://arweave.net/ followed by a 43-character Arweave id */
+export const BENCH_ERROR__INVALID_METADATA_URI = 0x178a; // 6026
+/** MintNotBeforeWsol: The mint's address must sort before wrapped SOL's, so the token is always token A */
+export const BENCH_ERROR__MINT_NOT_BEFORE_WSOL = 0x178b; // 6027
+/** OwnerNotSystemOwned: The owner must be a wallet: an account of the System Program */
+export const BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED = 0x178c; // 6028
+/** OwnerHasData: The owner must be a wallet: an account without data */
+export const BENCH_ERROR__OWNER_HAS_DATA = 0x178d; // 6029
+/** OwnerIsBenchPayer: Bench's payer can't own a token */
+export const BENCH_ERROR__OWNER_IS_BENCH_PAYER = 0x178e; // 6030
+/** OwnerNotWalletKey: The owner must be a wallet key, not a program address */
+export const BENCH_ERROR__OWNER_NOT_WALLET_KEY = 0x178f; // 6031
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_EXPIRED
   | typeof BENCH_ERROR__APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__BAD_PASSKEY_MESSAGE
   | typeof BENCH_ERROR__BAD_PASSKEY_SIGNATURE
+  | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
+  | typeof BENCH_ERROR__INVALID_BENCH_PAYER
+  | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
+  | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
   | typeof BENCH_ERROR__LAST_PULL_KEY
+  | typeof BENCH_ERROR__MINT_NOT_BEFORE_WSOL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
+  | typeof BENCH_ERROR__NOT_BENCH_PAYER
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof BENCH_ERROR__OVERFLOW
+  | typeof BENCH_ERROR__OWNER_HAS_DATA
+  | typeof BENCH_ERROR__OWNER_IS_BENCH_PAYER
+  | typeof BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED
+  | typeof BENCH_ERROR__OWNER_NOT_WALLET_KEY
   | typeof BENCH_ERROR__PASSKEY_NOT_VERIFIED
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
@@ -91,14 +121,24 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__APPROVAL_TOO_LONG]: `The passkey approval is valid for too long`,
     [BENCH_ERROR__BAD_PASSKEY_MESSAGE]: `The signed message is not WebAuthn authenticator data plus a client data hash`,
     [BENCH_ERROR__BAD_PASSKEY_SIGNATURE]: `The secp256r1 instruction must verify exactly one signature, all inside itself`,
+    [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
+    [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key`,
+    [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
+    [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
+    [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so the token is always token A`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
+    [BENCH_ERROR__NOT_BENCH_PAYER]: `Only Bench's payer can create tokens`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
     [BENCH_ERROR__OVERFLOW]: `Arithmetic overflow`,
+    [BENCH_ERROR__OWNER_HAS_DATA]: `The owner must be a wallet: an account without data`,
+    [BENCH_ERROR__OWNER_IS_BENCH_PAYER]: `Bench's payer can't own a token`,
+    [BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED]: `The owner must be a wallet: an account of the System Program`,
+    [BENCH_ERROR__OWNER_NOT_WALLET_KEY]: `The owner must be a wallet key, not a program address`,
     [BENCH_ERROR__PASSKEY_NOT_VERIFIED]: `The passkey approval lacks user presence or user verification`,
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,

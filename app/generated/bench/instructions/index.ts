@@ -8,8 +8,10 @@
 
 export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
+export * from "./createToken";
 export * from "./initializeGlobal";
 export * from "./registerPullKey";
 export * from "./removePullKey";
+export * from "./setBenchPayer";
 export * from "./setPasskeyOrigin";
 export * from "./startPullKeyRecovery";

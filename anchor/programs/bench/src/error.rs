@@ -46,4 +46,24 @@ pub enum BenchError {
     WrongOwner,
     #[msg("Arithmetic overflow")]
     Overflow,
+    #[msg("Bench's payer can't be the all-zero key")]
+    InvalidBenchPayer,
+    #[msg("The admin hasn't set Bench's payer yet")]
+    BenchPayerNotSet,
+    #[msg("Only Bench's payer can create tokens")]
+    NotBenchPayer,
+    #[msg("Token numbers run from 1 to 99,999,999")]
+    InvalidTokenNumber,
+    #[msg("The metadata link must be https://arweave.net/ followed by a 43-character Arweave id")]
+    InvalidMetadataUri,
+    #[msg("The mint's address must sort before wrapped SOL's, so the token is always token A")]
+    MintNotBeforeWsol,
+    #[msg("The owner must be a wallet: an account of the System Program")]
+    OwnerNotSystemOwned,
+    #[msg("The owner must be a wallet: an account without data")]
+    OwnerHasData,
+    #[msg("Bench's payer can't own a token")]
+    OwnerIsBenchPayer,
+    #[msg("The owner must be a wallet key, not a program address")]
+    OwnerNotWalletKey,
 }

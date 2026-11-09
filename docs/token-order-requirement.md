@@ -26,7 +26,7 @@ A wrong order would put positions on the wrong side, invert every price in the U
 ## Acceptance criteria
 
 - [x] Confirmed on devnet how DAMM v2 assigns A and B (sorted or as passed): as passed, for customizable pools and for dynamic configs (2026-11-08).
-- [ ] Mint grinding at token creation; the program rejects mints that don't sort before WSOL.
+- [x] Mint grinding at token creation; the program rejects mints that don't sort before WSOL (built 2026-11-09: the backend's `grindMint` compares raw bytes; `create_token` refuses with `MintNotBeforeWsol`, covered by the LiteSVM tests, and the read-back checks the order again).
 - [ ] The launch position is token-only, above the current price.
 - [ ] The price-drop swap after a pull moves the price down toward the start.
 - [ ] The indexer reports every price as SOL per token.

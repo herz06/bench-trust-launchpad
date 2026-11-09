@@ -1,14 +1,17 @@
 /**
  * Members' Turnkey wallets (turnkey-wallet.ts): phase 1's wallet tests, ported,
  * plus the cross-check at every sign-in (Turnkey's record must be exactly the
- * saved wallet).
+ * saved wallet) and the check without a sign-in, before a token is opened.
  */
 import { describe, expect, test } from "bun:test";
 import "./test-env";
+import { serverEnv } from "./env";
 import {
   checkTurnkeyWallet,
+  checkWalletWithTurnkey,
   ensureTurnkeyWallet,
   WalletMismatchError,
+  type WalletCheckClient,
   type WalletClient,
 } from "./turnkey-wallet";
 
@@ -160,6 +163,263 @@ describe("checkTurnkeyWallet: Turnkey's record against the saved wallet", () => 
       await expect(
         checkTurnkeyWallet(client, oidcToken, saved)
       ).rejects.toBeInstanceOf(WalletMismatchError);
+    }
+  });
+});
+
+describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
+  const xUserId = "1234567890";
+  const saved = {
+    turnkeySubOrganizationId: "org-lena",
+    turnkeyWalletId: "wallet-lena",
+    walletAddress: "LenaWa11etAddress111111111111111111111111111",
+  };
+  const xLogin = (subject = `x:${xUserId}`, providerName = "X") => ({
+    providerId: "provider-1",
+    providerName,
+    issuer: "https://turnkey.example",
+    audience: "bench-x-app",
+    subject,
+  });
+  const solanaAccount = (overrides: Record<string, string> = {}) => ({
+    walletAccountId: "account-1",
+    organizationId: saved.turnkeySubOrganizationId,
+    walletId: saved.turnkeyWalletId,
+    addressFormat: "ADDRESS_FORMAT_SOLANA",
+    address: saved.walletAddress,
+    ...overrides,
+  });
+
+  type Fields = Record<string, unknown>;
+  function checkClient(state: {
+    organizations?: string[] | ((page: number) => string[]);
+    users?: { oauthProviders: Fields[] }[];
+    accounts?: Fields[] | ((page: number) => Fields[]);
+  }) {
+    const calls: { name: string; input: Fields }[] = [];
+    let subOrgPage = 0;
+    let accountPage = 0;
+    const client = {
+      getSubOrgIds: async (input: Fields) => {
+        calls.push({ name: "getSubOrgIds", input });
+        const { organizations = [saved.turnkeySubOrganizationId] } = state;
+        return {
+          organizationIds:
+            typeof organizations === "function"
+              ? organizations(subOrgPage++)
+              : organizations,
+        };
+      },
+      getUsers: async (input: Fields) => {
+        calls.push({ name: "getUsers", input });
+        return { users: state.users ?? [{ oauthProviders: [xLogin()] }] };
+      },
+      getWalletAccounts: async (input: Fields) => {
+        calls.push({ name: "getWalletAccounts", input });
+        const { accounts = [solanaAccount()] } = state;
+        return {
+          accounts:
+            typeof accounts === "function" ? accounts(accountPage++) : accounts,
+        };
+      },
+    } as unknown as WalletCheckClient;
+    return { client, calls };
+  }
+
+  const check = (client: WalletCheckClient, details = saved, id = xUserId) =>
+    checkWalletWithTurnkey(client, { xUserId: id, wallet: details });
+
+  test("passes when Turnkey places exactly the saved wallet with this X login, reading only", async () => {
+    const { client, calls } = checkClient({});
+    await check(client);
+    expect(calls.map((call) => call.name)).toEqual([
+      "getSubOrgIds",
+      "getUsers",
+      "getWalletAccounts",
+    ]);
+    // Found from the address, with the parent organization's key.
+    expect(calls[0].input).toMatchObject({
+      organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+      filterType: "WALLET_ACCOUNT_ADDRESS",
+      filterValue: saved.walletAddress,
+    });
+    // Then read inside the saved sub-organization, every account of it.
+    expect(calls[1].input).toEqual({
+      organizationId: saved.turnkeySubOrganizationId,
+    });
+    expect(calls[2].input).toMatchObject({
+      organizationId: saved.turnkeySubOrganizationId,
+    });
+    expect(calls[2].input.walletId).toBeUndefined();
+  });
+
+  test("other OAuth logins and other chains' accounts don't count", async () => {
+    const { client } = checkClient({
+      users: [
+        {
+          oauthProviders: [
+            xLogin(),
+            {
+              ...xLogin("google-sub-1", "Google"),
+              issuer: "https://accounts.google.com",
+            },
+          ],
+        },
+      ],
+      accounts: [
+        solanaAccount(),
+        solanaAccount({
+          walletAccountId: "account-2",
+          addressFormat: "ADDRESS_FORMAT_ETHEREUM",
+          address: "0x1234",
+        }),
+      ],
+    });
+    await check(client);
+  });
+
+  test("follows Turnkey's pages for sub-organizations and accounts", async () => {
+    const others = Array.from({ length: 100 }, (_, i) => `org-other-${i}`);
+    const { client: twoPagesOfOrgs, calls } = checkClient({
+      organizations: (page) =>
+        page === 0 ? others : [saved.turnkeySubOrganizationId],
+    });
+    // 101 sub-organizations hold the address: refused, but only after both pages.
+    await expect(check(twoPagesOfOrgs)).rejects.toBeInstanceOf(
+      WalletMismatchError
+    );
+    const subOrgCalls = calls.filter((call) => call.name === "getSubOrgIds");
+    expect(subOrgCalls).toHaveLength(2);
+    expect(subOrgCalls[1].input.paginationOptions).toEqual({
+      limit: "100",
+      after: "org-other-99",
+    });
+
+    const hundredOtherAccounts = Array.from({ length: 100 }, (_, i) =>
+      solanaAccount({
+        walletAccountId: `account-eth-${i}`,
+        addressFormat: "ADDRESS_FORMAT_ETHEREUM",
+        address: `0x${i}`,
+      })
+    );
+    const { client: twoPagesOfAccounts } = checkClient({
+      accounts: (page) =>
+        page === 0 ? hundredOtherAccounts : [solanaAccount()],
+    });
+    await check(twoPagesOfAccounts);
+  });
+
+  const mismatches: [string, ReturnType<typeof checkClient>][] = [
+    [
+      "no sub-organization holds the address",
+      checkClient({ organizations: [] }),
+    ],
+    [
+      "another member's sub-organization holds it (the database pairs this member with another's wallet)",
+      checkClient({ organizations: ["org-mira"] }),
+    ],
+    [
+      "two sub-organizations hold it",
+      checkClient({
+        organizations: [saved.turnkeySubOrganizationId, "org-mira"],
+      }),
+    ],
+    [
+      "the X login is another X account's",
+      checkClient({ users: [{ oauthProviders: [xLogin("x:999")] }] }),
+    ],
+    [
+      "the X login's subject isn't in X's x: form",
+      checkClient({ users: [{ oauthProviders: [xLogin(xUserId)] }] }),
+    ],
+    [
+      "no X login",
+      checkClient({
+        users: [{ oauthProviders: [xLogin("google-sub-1", "Google")] }],
+      }),
+    ],
+    ["no user at all", checkClient({ users: [] })],
+    [
+      "two X logins on one user",
+      checkClient({
+        users: [{ oauthProviders: [xLogin(), xLogin("x:999")] }],
+      }),
+    ],
+    [
+      "two X logins on two users",
+      checkClient({
+        users: [{ oauthProviders: [xLogin()] }, { oauthProviders: [xLogin()] }],
+      }),
+    ],
+    [
+      "a second X login under another provider name",
+      checkClient({
+        users: [{ oauthProviders: [xLogin(), xLogin("x:999", "Twitter")] }],
+      }),
+    ],
+    ["no Solana account", checkClient({ accounts: [] })],
+    [
+      "two Solana accounts",
+      checkClient({
+        accounts: [
+          solanaAccount(),
+          solanaAccount({
+            walletAccountId: "account-2",
+            address: "Other1Address",
+          }),
+        ],
+      }),
+    ],
+    [
+      "the Solana account has another address",
+      checkClient({ accounts: [solanaAccount({ address: "Other1Address" })] }),
+    ],
+    [
+      "the Solana account is in another wallet",
+      checkClient({ accounts: [solanaAccount({ walletId: "wallet-other" })] }),
+    ],
+    [
+      "the account belongs to another organization",
+      checkClient({
+        accounts: [solanaAccount({ organizationId: "org-mira" })],
+      }),
+    ],
+  ];
+
+  for (const [name, { client }] of mismatches) {
+    test(`refuses when ${name}, without naming wallets or accounts`, async () => {
+      const error = await check(client).then(
+        () => undefined,
+        (caught: unknown) => caught
+      );
+      expect(error).toBeInstanceOf(WalletMismatchError);
+      const { message } = error as Error;
+      for (const secret of [
+        saved.walletAddress,
+        saved.turnkeySubOrganizationId,
+        saved.turnkeyWalletId,
+        xUserId,
+        "org-mira",
+        "Other1Address",
+        "999",
+      ]) {
+        expect(message).not.toContain(secret);
+      }
+    });
+  }
+
+  test("refuses an incomplete saved wallet before asking Turnkey", async () => {
+    for (const [details, id] of [
+      [{ ...saved, walletAddress: "" }, xUserId],
+      [{ ...saved, turnkeySubOrganizationId: "" }, xUserId],
+      [{ ...saved, turnkeyWalletId: "" }, xUserId],
+      [saved, ""],
+    ] as const) {
+      const { client, calls } = checkClient({});
+      await expect(check(client, details, id)).rejects.toBeInstanceOf(
+        WalletMismatchError
+      );
+      expect(calls).toEqual([]);
     }
   });
 });

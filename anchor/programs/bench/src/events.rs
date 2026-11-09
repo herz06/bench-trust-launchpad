@@ -49,3 +49,16 @@ pub struct PullKeyRecoveryCompleted {
     pub owner: Pubkey,
     pub key: [u8; PASSKEY_LEN],
 }
+
+#[event]
+pub struct BenchPayerSet {
+    pub bench_payer: Pubkey,
+}
+
+/// A member's token was created and its trusted sale opened.
+#[event]
+pub struct TokenCreated {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    pub number: u32,
+}

@@ -127,6 +127,35 @@ describe("server settings", () => {
     expect(fake.TURNKEY_API_PRIVATE_KEY).toBe("");
   });
 
+  test("the fake permanent storage: dev mocks only, never in production", () => {
+    expect(() =>
+      parseServerEnv({ ...production, PERMANENT_STORAGE_FAKE: "1" })
+    ).toThrow(/PERMANENT_STORAGE_FAKE/);
+    expect(() =>
+      parseServerEnv({
+        DATABASE_URL: base.DATABASE_URL,
+        WALLET_ENCRYPTION_KEY: production.WALLET_ENCRYPTION_KEY,
+        PERMANENT_STORAGE_FAKE: "1",
+      })
+    ).toThrow(/PERMANENT_STORAGE_FAKE/);
+    expect(
+      parseServerEnv({ ...base, PERMANENT_STORAGE_FAKE: "1" })
+        .PERMANENT_STORAGE_FAKE
+    ).toBe(true);
+    expect(parseServerEnv(base).PERMANENT_STORAGE_FAKE).toBe(false);
+    expect(parseServerEnv(production).PERMANENT_STORAGE_FAKE).toBe(false);
+  });
+
+  test("the uploader key: a file path, optional (token creation refuses without it)", () => {
+    expect(parseServerEnv(base).METADATA_UPLOADER_KEYPAIR_PATH).toBe("");
+    expect(
+      parseServerEnv({
+        ...production,
+        METADATA_UPLOADER_KEYPAIR_PATH: " /keys/uploader-keypair.json ",
+      }).METADATA_UPLOADER_KEYPAIR_PATH
+    ).toBe("/keys/uploader-keypair.json");
+  });
+
   test("founders by X account id", () => {
     expect(
       parseServerEnv({ ...base, FOUNDER_X_USER_IDS: " 123, 456 ,," })

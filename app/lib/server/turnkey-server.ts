@@ -17,6 +17,7 @@ export type TurnkeyApi = Pick<
   | "oauthLogin"
   | "getSubOrgIds"
   | "createSubOrganization"
+  | "getUsers"
   | "getWallets"
   | "createWallet"
   | "getWalletAccounts"
