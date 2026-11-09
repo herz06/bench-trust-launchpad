@@ -1,0 +1,289 @@
+//! The owners' pull keys: the passkeys that approve a pull
+//! (`docs/connections-and-approvals.md`, Wallet authority). Registering the
+//! first key, adding and removing keys, and the 7-day recovery.
+//!
+//! Each `handle_<instruction>` is that instruction's body; its rules are on
+//! its entry point in `lib.rs`.
+
+use anchor_lang::prelude::*;
+
+use crate::error::BenchError;
+use crate::events::{
+    PullKeyAdded, PullKeyRecoveryCancelled, PullKeyRecoveryCompleted, PullKeyRecoveryStarted,
+    PullKeyRegistered, PullKeyRemoved,
+};
+use crate::passkey::{
+    check_expiry, key_change_challenge, passkey_signature_before, pull_key_challenge,
+    require_top_level, verify_webauthn, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID,
+};
+use crate::state::{Global, PullKeys};
+use crate::{
+    GLOBAL_SEED, KEY_CHANGE_ADD, KEY_CHANGE_CANCEL_RECOVERY, KEY_CHANGE_REMOVE, MAX_PULL_KEYS,
+    PASSKEY_LEN, PULL_KEYS_SEED,
+};
+
+pub fn handle_register_pull_key(
+    ctx: Context<RegisterPullKey>,
+    key: [u8; PASSKEY_LEN],
+    proof: PasskeyApproval,
+) -> Result<()> {
+    let instructions = ctx.accounts.instructions.to_account_info();
+    require_top_level(&instructions)?;
+    let now = Clock::get()?.unix_timestamp;
+    let owner = ctx.accounts.owner.key();
+    verify_new_key_proof(
+        &instructions,
+        1,
+        &owner,
+        &key,
+        &proof,
+        ctx.accounts.global.origin(),
+        now,
+    )?;
+
+    let pull_keys = &mut ctx.accounts.pull_keys;
+    pull_keys.owner = owner;
+    pull_keys.keys = [[0u8; PASSKEY_LEN]; MAX_PULL_KEYS];
+    pull_keys.keys[0] = key;
+    pull_keys.key_count = 1;
+    pull_keys.counter = 0;
+    pull_keys.recovery_key = [0u8; PASSKEY_LEN];
+    pull_keys.recovery_started_at = 0;
+    pull_keys.bump = ctx.bumps.pull_keys;
+    emit!(PullKeyRegistered { owner, key });
+    Ok(())
+}
+
+pub fn handle_add_pull_key(
+    ctx: Context<ChangePullKeys>,
+    new_key: [u8; PASSKEY_LEN],
+    approval: PasskeyApproval,
+    proof: PasskeyApproval,
+) -> Result<()> {
+    let instructions = ctx.accounts.instructions.to_account_info();
+    require_top_level(&instructions)?;
+    let now = Clock::get()?.unix_timestamp;
+    let origin = ctx.accounts.global.origin();
+    let pull_keys = &mut ctx.accounts.pull_keys;
+    settle(pull_keys, now);
+
+    require!(!pull_keys.is_registered(&new_key), BenchError::PullKeyAlreadyRegistered);
+    require!(
+        usize::from(pull_keys.key_count) < MAX_PULL_KEYS,
+        BenchError::TooManyPullKeys
+    );
+    verify_key_change_approval(&instructions, 2, pull_keys, KEY_CHANGE_ADD, &new_key, &approval, origin, now)?;
+    verify_new_key_proof(&instructions, 1, &pull_keys.owner, &new_key, &proof, origin, now)?;
+
+    pull_keys.add(new_key)?;
+    pull_keys.bump_counter()?;
+    emit!(PullKeyAdded {
+        owner: pull_keys.owner,
+        key: new_key,
+        counter: pull_keys.counter,
+    });
+    Ok(())
+}
+
+pub fn handle_remove_pull_key(
+    ctx: Context<ChangePullKeys>,
+    key: [u8; PASSKEY_LEN],
+    approval: PasskeyApproval,
+) -> Result<()> {
+    let instructions = ctx.accounts.instructions.to_account_info();
+    require_top_level(&instructions)?;
+    let now = Clock::get()?.unix_timestamp;
+    let origin = ctx.accounts.global.origin();
+    let pull_keys = &mut ctx.accounts.pull_keys;
+    settle(pull_keys, now);
+
+    require!(pull_keys.is_registered(&key), BenchError::PullKeyNotRegistered);
+    require!(pull_keys.key_count > 1, BenchError::LastPullKey);
+    verify_key_change_approval(&instructions, 1, pull_keys, KEY_CHANGE_REMOVE, &key, &approval, origin, now)?;
+
+    pull_keys.remove(&key)?;
+    pull_keys.bump_counter()?;
+    emit!(PullKeyRemoved {
+        owner: pull_keys.owner,
+        key,
+        counter: pull_keys.counter,
+    });
+    Ok(())
+}
+
+pub fn handle_start_pull_key_recovery(
+    ctx: Context<ChangePullKeys>,
+    new_key: [u8; PASSKEY_LEN],
+    proof: PasskeyApproval,
+) -> Result<()> {
+    let instructions = ctx.accounts.instructions.to_account_info();
+    require_top_level(&instructions)?;
+    let now = Clock::get()?.unix_timestamp;
+    let origin = ctx.accounts.global.origin();
+    let pull_keys = &mut ctx.accounts.pull_keys;
+    settle(pull_keys, now);
+
+    require!(!pull_keys.is_registered(&new_key), BenchError::PullKeyAlreadyRegistered);
+    verify_new_key_proof(&instructions, 1, &pull_keys.owner, &new_key, &proof, origin, now)?;
+
+    pull_keys.recovery_key = new_key;
+    // 0 means "no recovery pending"; a real clock is never there.
+    pull_keys.recovery_started_at = now.max(1);
+    pull_keys.bump_counter()?;
+    emit!(PullKeyRecoveryStarted {
+        owner: pull_keys.owner,
+        key: new_key,
+        takes_effect_at: pull_keys.recovery_takes_effect_at(),
+        counter: pull_keys.counter,
+    });
+    Ok(())
+}
+
+pub fn handle_cancel_pull_key_recovery(
+    ctx: Context<CancelPullKeyRecovery>,
+    approval: PasskeyApproval,
+) -> Result<()> {
+    let instructions = ctx.accounts.instructions.to_account_info();
+    require_top_level(&instructions)?;
+    let now = Clock::get()?.unix_timestamp;
+    let origin = ctx.accounts.global.origin();
+    let pull_keys = &mut ctx.accounts.pull_keys;
+    settle(pull_keys, now);
+
+    require!(pull_keys.recovery_pending(), BenchError::NoRecoveryPending);
+    let key = pull_keys.recovery_key;
+    verify_key_change_approval(
+        &instructions,
+        1,
+        pull_keys,
+        KEY_CHANGE_CANCEL_RECOVERY,
+        &key,
+        &approval,
+        origin,
+        now,
+    )?;
+
+    pull_keys.recovery_key = [0u8; PASSKEY_LEN];
+    pull_keys.recovery_started_at = 0;
+    pull_keys.bump_counter()?;
+    emit!(PullKeyRecoveryCancelled {
+        owner: pull_keys.owner,
+        key,
+        counter: pull_keys.counter,
+    });
+    Ok(())
+}
+
+/// Applies a matured recovery before the keys are used (see `PullKeys::settle`).
+fn settle(pull_keys: &mut PullKeys, now: i64) {
+    if let Some(key) = pull_keys.settle(now) {
+        emit!(PullKeyRecoveryCompleted {
+            owner: pull_keys.owner,
+            key,
+        });
+    }
+}
+
+/// The new key's proof, `back` instructions before: a WebAuthn assertion by
+/// exactly `key` over the pull-key challenge, current and made on `origin`.
+fn verify_new_key_proof(
+    instructions: &AccountInfo,
+    back: usize,
+    owner: &Pubkey,
+    key: &[u8; PASSKEY_LEN],
+    proof: &PasskeyApproval,
+    origin: &[u8],
+    now: i64,
+) -> Result<()> {
+    check_expiry(proof.expires_at, now)?;
+    let (signer, message) = passkey_signature_before(instructions, back)?;
+    require!(signer == *key, BenchError::WrongPasskey);
+    let challenge = pull_key_challenge(&crate::ID, owner, key, proof.expires_at);
+    verify_webauthn(&message, &challenge, &proof.client_data, origin)
+}
+
+/// A registered key's approval of one key change, `back` instructions before:
+/// a WebAuthn assertion over the key-change challenge with the current counter.
+#[allow(clippy::too_many_arguments)]
+fn verify_key_change_approval(
+    instructions: &AccountInfo,
+    back: usize,
+    pull_keys: &PullKeys,
+    action: u8,
+    key: &[u8; PASSKEY_LEN],
+    approval: &PasskeyApproval,
+    origin: &[u8],
+    now: i64,
+) -> Result<()> {
+    check_expiry(approval.expires_at, now)?;
+    let (signer, message) = passkey_signature_before(instructions, back)?;
+    require!(pull_keys.is_registered(&signer), BenchError::UnknownPasskey);
+    let challenge = key_change_challenge(
+        &crate::ID,
+        &pull_keys.owner,
+        action,
+        key,
+        pull_keys.counter,
+        approval.expires_at,
+    );
+    verify_webauthn(&message, &challenge, &approval.client_data, origin)
+}
+
+#[derive(Accounts)]
+pub struct RegisterPullKey<'info> {
+    /// Pays the account's rent (Bench's payer in practice).
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    /// The owner's wallet (the member's Turnkey wallet).
+    pub owner: Signer<'info>,
+    #[account(seeds = [GLOBAL_SEED], bump = global.bump)]
+    pub global: Account<'info, Global>,
+    #[account(
+        init,
+        payer = payer,
+        space = PullKeys::SPACE,
+        seeds = [PULL_KEYS_SEED, owner.key().as_ref()],
+        bump
+    )]
+    pub pull_keys: Account<'info, PullKeys>,
+    /// CHECK: the Instructions sysvar (address checked).
+    #[account(address = INSTRUCTIONS_SYSVAR_ID @ BenchError::WrongSysvar)]
+    pub instructions: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+/// Accounts of the key changes the owner's wallet signs: adding and removing a
+/// key, and starting a recovery.
+#[derive(Accounts)]
+pub struct ChangePullKeys<'info> {
+    /// The owner's wallet.
+    pub owner: Signer<'info>,
+    #[account(seeds = [GLOBAL_SEED], bump = global.bump)]
+    pub global: Account<'info, Global>,
+    #[account(
+        mut,
+        seeds = [PULL_KEYS_SEED, owner.key().as_ref()],
+        bump = pull_keys.bump,
+        has_one = owner @ BenchError::WrongOwner
+    )]
+    pub pull_keys: Account<'info, PullKeys>,
+    /// CHECK: the Instructions sysvar (address checked).
+    #[account(address = INSTRUCTIONS_SYSVAR_ID @ BenchError::WrongSysvar)]
+    pub instructions: UncheckedAccount<'info>,
+}
+
+/// Cancelling needs only a registered passkey's approval, not the wallet.
+#[derive(Accounts)]
+pub struct CancelPullKeyRecovery<'info> {
+    #[account(seeds = [GLOBAL_SEED], bump = global.bump)]
+    pub global: Account<'info, Global>,
+    #[account(
+        mut,
+        seeds = [PULL_KEYS_SEED, pull_keys.owner.as_ref()],
+        bump = pull_keys.bump
+    )]
+    pub pull_keys: Account<'info, PullKeys>,
+    /// CHECK: the Instructions sysvar (address checked).
+    #[account(address = INSTRUCTIONS_SYSVAR_ID @ BenchError::WrongSysvar)]
+    pub instructions: UncheckedAccount<'info>,
+}
