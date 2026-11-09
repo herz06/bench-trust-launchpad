@@ -13,6 +13,26 @@ To check it against mainnet, dump it again and compare the hash.
 
 Devnet's copy is a different, upgradeable build (1,295,389-byte program data), so devnet results can differ slightly from these tests.
 
+## `cp_amm.so`
+
+Meteora DAMM v2 (`cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`), the program `launch` calls to create each token's pool, lock the anchor and buy with the presale. The LiteSVM tests (`launch.rs`) load it.
+
+- **Source:** mainnet, dumped 2026-11-09 at slot 467,460,745 with `solana program dump cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG cp_amm.so -um`.
+- **Version:** last deployed in slot 457,080,014. The program is upgradeable (authority `JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd`), so this copy can go stale.
+- **Size:** the dump is 2,174,352 bytes, the program-data account's whole capacity. This file is the dump cut at the end of the ELF (the section headers' end): 1,430,792 bytes. The 743,560 bytes after it are zero padding.
+- **SHA-256:** `ca7a32627e284798de74eab2c8c3fe5c904c02b282f93a3314d5ad5bc92e5a67` (this file); `967ff9fb161eec2e62f66d2c899100739fb747c445f697b8625c86b31b9a2022` (the dump).
+
+To check it against mainnet, dump it again and compare the dump's hash.
+
+Devnet runs a different build (last deployed in slot 503,166,267; dump 1,559,448 bytes, ELF 1,430,800 bytes). The launch tests passed against it too on 2026-11-09, with 4–8k more compute units.
+
+## `damm_config_devnet.bin`
+
+Bench's dedicated DAMM v2 config on devnet (`63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`): the account's 328 bytes. Its pool creator authority (bytes 40–72) is the PDA `["damm_pool_creator"]` of Bench's program ID, `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR`. The launch tests place it at its devnet address, owned by DAMM v2.
+
+- **Source:** devnet, dumped 2026-11-09 at slot 520,510,429 with `solana account 63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu -ud --output-file damm_config_devnet.bin`.
+- **SHA-256:** `30951d0a1b414aa3824529f7cf662c5eb15fd9076d757569372e7ba95a814347`
+
 ## `vectors.json`
 
 Golden vectors for the browser's passkey encoders, checked by `vectors.rs`.
