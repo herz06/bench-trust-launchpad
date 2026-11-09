@@ -1,0 +1,258 @@
+import "server-only";
+import { getAddressDecoder, isAddress, type Address } from "@solana/kit";
+import {
+  getTokenDecoder,
+  getTokenSize,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findTokenStatePda,
+  findTokenVaultPda,
+  getTokenStateSize,
+  TOKEN_STATE_DISCRIMINATOR,
+} from "../../generated/bench";
+import type { AccountReader } from "./token-chain";
+
+/**
+ * Who may deposit into a trusted sale: the backend's checks before it signs
+ * an approval (docs/connections-and-approvals.md §5, in that order). The
+ * program then enforces the approval itself; these checks decide whether
+ * Bench issues one.
+ *
+ *   1. The requester is signed in, has finished onboarding and has a wallet.
+ *   2. The mint is a Bench token (its token state is our program's PDA), and
+ *      its trusted sale is open.
+ *   3. The owner is the member whose wallet_lookup_hash matches the owner
+ *      wallet in the token state.
+ *   4. The requester is not the owner.
+ *   5. A `connections` row exists for the two of them.
+ *   6. The buyer wallet is the requester's own wallet, decrypted on the server.
+ *   7. The amount is at least the technical minimum deposit (0.001 SOL).
+ *
+ * Approvals are rate-limited per member (`allow`), right after the member is
+ * known and before any chain or database work.
+ *
+ * Nothing here logs. A granted access holds the member's wallet and the
+ * owner's: memory only, never logged, stored together or sent to another
+ * member's browser (docs §4, Hidden wallets).
+ */
+
+/** The technical minimum per deposit: 0.001 SOL, so the presale swap always produces tokens. */
+export const MIN_DEPOSIT_LAMPORTS = 1_000_000n;
+const U64_MAX = 2n ** 64n - 1n;
+
+/** The signed-in member as the session reads them (a `users` row's fields). */
+export type DepositRequester = {
+  id: string;
+  /** Set when the member finished onboarding (phase 1's flow). */
+  onboardedAt: Date | null;
+  walletCiphertext: string | null;
+};
+
+export type DepositAccessDependencies = {
+  /** Reads the chain (token-chain.ts: createAccountReader on SOLANA_RPC_URL). */
+  accounts: AccountReader;
+  /** The member a wallet belongs to, through its keyed hash (wallets.ts). */
+  memberIdForWallet(wallet: Address): Promise<string | null>;
+  /** Whether two members are connected (connections.ts). */
+  areConnected(memberA: string, memberB: string): Promise<boolean>;
+  /** The member's own wallet, decrypted from their row (wallets.ts). */
+  memberWallet(memberId: string): Promise<Address | null>;
+  /** Rate limit per member (rate-limit.ts: allowTrustedSaleApproval). */
+  allow?(memberId: string): boolean;
+  programAddress?: Address;
+};
+
+export type DepositRefusalCode =
+  /** The request's mint or amount can't be read. */
+  | "bad_request"
+  | "signed_out"
+  | "not_onboarded"
+  | "no_wallet"
+  | "rate_limited"
+  | "not_a_bench_token"
+  | "sale_not_open"
+  | "owner_unknown"
+  | "own_token"
+  | "not_connected"
+  /** The request named a buyer wallet that isn't the member's own. */
+  | "not_own_wallet"
+  | "below_minimum";
+
+/** HTTP statuses for the routes. */
+export const DEPOSIT_REFUSAL_STATUS: Record<DepositRefusalCode, number> = {
+  bad_request: 400,
+  signed_out: 401,
+  not_onboarded: 403,
+  no_wallet: 403,
+  rate_limited: 429,
+  not_a_bench_token: 404,
+  sale_not_open: 409,
+  owner_unknown: 404,
+  own_token: 403,
+  not_connected: 403,
+  not_own_wallet: 403,
+  below_minimum: 400,
+};
+
+export type DepositRefusal = {
+  ok: false;
+  code: DepositRefusalCode;
+  /** Names no wallet, member or token. */
+  message: string;
+};
+
+/**
+ * A Bench token's identity, read from its token state's leading fields. These
+ * sit at fixed offsets (state.rs: owner at 8, mint at 40, number at 72, phase
+ * at 76), so this reading holds as later steps add fields and sale phases.
+ */
+export type BenchToken = {
+  /** The token state's address (`["token_state", owner wallet]`). */
+  address: Address;
+  /** The owner's wallet. */
+  owner: Address;
+  mint: Address;
+  number: number;
+  /** The sale phase's discriminant: 0 is `Open` (later steps add others). */
+  phase: number;
+};
+
+/** `SalePhase::Open`: the trusted sale takes deposits and withdrawals. */
+export const SALE_PHASE_OPEN = 0;
+
+export type DepositAccess = {
+  ok: true;
+  member: { id: string };
+  /** The buyer: the member's own wallet, decrypted on the server. */
+  wallet: Address;
+  owner: { memberId: string; wallet: Address };
+  token: BenchToken;
+  lamports: bigint;
+};
+
+const refuse = (code: DepositRefusalCode, message: string): DepositRefusal => ({
+  ok: false,
+  code,
+  message,
+});
+
+/**
+ * The token state of a Bench token, found from its mint without scanning:
+ * the token's vault `["token_vault", mint]` is held by its token state, so
+ * the vault names it; the token state must then be our program's account,
+ * at the PDA of the owner it names, for this mint. Null if the mint isn't a
+ * Bench token.
+ */
+export async function findBenchToken(
+  accounts: AccountReader,
+  mint: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<BenchToken | null> {
+  const [vaultAddress] = await findTokenVaultPda({ mint }, { programAddress });
+  const vault = await accounts.getAccount(vaultAddress);
+  if (
+    !vault ||
+    vault.owner !== TOKEN_PROGRAM_ADDRESS ||
+    vault.data.length !== getTokenSize()
+  )
+    return null;
+  const vaultData = getTokenDecoder().decode(vault.data);
+  if (vaultData.mint !== mint) return null;
+  const address = vaultData.owner;
+  const account = await accounts.getAccount(address);
+  if (
+    !account ||
+    account.owner !== programAddress ||
+    account.data.length !== getTokenStateSize() ||
+    !TOKEN_STATE_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
+  )
+    return null;
+  const data = Uint8Array.from(account.data);
+  const decoder = getAddressDecoder();
+  const owner = decoder.decode(data.subarray(8, 40));
+  if (decoder.decode(data.subarray(40, 72)) !== mint) return null;
+  const [expected] = await findTokenStatePda({ owner }, { programAddress });
+  if (expected !== address) return null;
+  return {
+    address,
+    owner,
+    mint,
+    number: new DataView(data.buffer).getUint32(72, true),
+    phase: data[76],
+  };
+}
+
+/**
+ * Runs the approval checks (see above) for `member` depositing `lamports`
+ * into `mint`'s trusted sale. `wallet`, when a request names one, must be the
+ * member's own. Database and RPC errors throw: they aren't a refusal.
+ */
+export async function checkDepositAccess(
+  request: {
+    member: DepositRequester | null;
+    mint: string;
+    lamports: bigint;
+    wallet?: string;
+  },
+  deps: DepositAccessDependencies
+): Promise<DepositAccess | DepositRefusal> {
+  const { member, mint, lamports } = request;
+  if (!isAddress(mint)) return refuse("bad_request", "Not a token address");
+  if (typeof lamports !== "bigint" || lamports <= 0n || lamports > U64_MAX)
+    return refuse("bad_request", "Not an amount of lamports");
+
+  // 1. Signed in, onboarded, with a wallet.
+  if (!member) return refuse("signed_out", "Sign in first");
+  if (!member.onboardedAt)
+    return refuse("not_onboarded", "Finish onboarding first");
+  if (!member.walletCiphertext)
+    return refuse("no_wallet", "Your wallet is still being created");
+  if (deps.allow && !deps.allow(member.id))
+    return refuse(
+      "rate_limited",
+      "Too many deposit requests; try again in a few minutes"
+    );
+
+  // 2. A Bench token, with its trusted sale open.
+  const token = await findBenchToken(deps.accounts, mint, deps.programAddress);
+  if (!token) return refuse("not_a_bench_token", "Not a Bench token");
+  if (token.phase !== SALE_PHASE_OPEN)
+    return refuse("sale_not_open", "This trusted sale isn't open");
+
+  // 3. The owner, from the token state's wallet.
+  const ownerId = await deps.memberIdForWallet(token.owner);
+  if (!ownerId)
+    return refuse("owner_unknown", "This token's owner isn't a member");
+
+  // 4. Not the owner.
+  if (ownerId === member.id)
+    return refuse("own_token", "You can't deposit into your own trusted sale");
+
+  // 5. Connected.
+  if (!(await deps.areConnected(member.id, ownerId)))
+    return refuse(
+      "not_connected",
+      "Only the owner's connections can enter this trusted sale"
+    );
+
+  // 6. The buyer wallet is the member's own, decrypted on the server.
+  const wallet = await deps.memberWallet(member.id);
+  if (!wallet) return refuse("no_wallet", "Your wallet can't be read");
+  if (request.wallet !== undefined && request.wallet !== wallet)
+    return refuse("not_own_wallet", "Deposits come only from your own wallet");
+
+  // 7. The technical minimum.
+  if (lamports < MIN_DEPOSIT_LAMPORTS)
+    return refuse("below_minimum", "The minimum deposit is 0.001 SOL");
+
+  return {
+    ok: true,
+    member: { id: member.id },
+    wallet,
+    owner: { memberId: ownerId, wallet: token.owner },
+    token,
+    lamports,
+  };
+}
