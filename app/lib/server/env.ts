@@ -13,6 +13,11 @@ const optionalString = z
   .optional()
   .transform((value) => (value?.trim() ? value.trim() : undefined));
 
+/** The fake Turnkey organization's ids (dev builds with TURNKEY_FAKE=1; fake-turnkey.dev.ts). */
+export const FAKE_TURNKEY_ORGANIZATION_ID = "fake-bench-organization";
+export const FAKE_X_CREDENTIAL_ID = "fake-x-credential";
+export const FAKE_X_CLIENT_ID = "fake-x-client";
+
 export const CLUSTERS = ["localnet", "devnet"] as const;
 export type Cluster = (typeof CLUSTERS)[number];
 
@@ -46,6 +51,29 @@ const runtimeEnvSchema = z
     PASSKEY_RP_ID: optionalString,
     /** Bench's origin, which every passkey approval must name. */
     PASSKEY_ORIGIN: optionalString.pipe(z.url().optional()),
+    /** Bench's public URL: same-origin checks and the X login's redirect. */
+    APP_URL: optionalString.pipe(z.url().optional()),
+    /** Turnkey: the X login, members' wallets and their browsers' signing sessions. */
+    TURNKEY_API_URL: optionalString.pipe(z.url().optional()),
+    TURNKEY_ORGANIZATION_ID: optionalString,
+    TURNKEY_API_PUBLIC_KEY: optionalString,
+    TURNKEY_API_PRIVATE_KEY: optionalString,
+    /** The X app's OAuth 2.0 credential in Turnkey, and the X app's client ID. */
+    TURNKEY_X_OAUTH2_CREDENTIAL_ID: optionalString,
+    TURNKEY_X_CLIENT_ID: optionalString,
+    /**
+     * Local development only: a fake Turnkey organization and a fake X login
+     * stand in for the real ones (app/lib/server/fake-turnkey.dev.ts). Needs
+     * dev mocks; refused in production.
+     */
+    TURNKEY_FAKE: optionalString.transform((value) => value === "1"),
+    /** Founders by X account id (comma-separated): network members without an invitation. */
+    FOUNDER_X_USER_IDS: optionalString.transform((value) =>
+      (value ?? "")
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean)
+    ),
   })
   .transform((env, context) => {
     const devMocks = env.BENCH_DEV_MOCKS && env.NODE_ENV !== "production";
@@ -54,6 +82,13 @@ const runtimeEnvSchema = z
         code: "custom",
         path: ["BENCH_DEV_MOCKS"],
         message: "must not be set in production",
+      });
+    }
+    if (env.TURNKEY_FAKE && !devMocks) {
+      context.addIssue({
+        code: "custom",
+        path: ["TURNKEY_FAKE"],
+        message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
       });
     }
     if (!devMocks && !env.WALLET_ENCRYPTION_KEY) {
@@ -79,6 +114,12 @@ const runtimeEnvSchema = z
         SOLANA_RPC_URL: env.SOLANA_RPC_URL,
         PASSKEY_RP_ID: env.PASSKEY_RP_ID,
         PASSKEY_ORIGIN: env.PASSKEY_ORIGIN,
+        APP_URL: env.APP_URL,
+        TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID,
+        TURNKEY_API_PUBLIC_KEY: env.TURNKEY_API_PUBLIC_KEY,
+        TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY,
+        TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
+        TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
       };
       for (const [key, value] of Object.entries(required)) {
         if (!value) {
@@ -91,7 +132,44 @@ const runtimeEnvSchema = z
       }
     }
     const publicRpcUrl = PUBLIC_RPC_URLS[env.SOLANA_CLUSTER];
+    const appUrl = (env.APP_URL ?? "http://localhost:3002").replace(/\/+$/, "");
+    const fake = Boolean(env.TURNKEY_FAKE && devMocks);
+    // The fake organization answers on this app's own dev routes and pages.
+    const turnkey = fake
+      ? {
+          TURNKEY_ORGANIZATION_ID: FAKE_TURNKEY_ORGANIZATION_ID,
+          TURNKEY_API_PUBLIC_KEY: "",
+          TURNKEY_API_PRIVATE_KEY: "",
+          TURNKEY_X_OAUTH2_CREDENTIAL_ID: FAKE_X_CREDENTIAL_ID,
+          TURNKEY_X_CLIENT_ID: FAKE_X_CLIENT_ID,
+        }
+      : {
+          TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID ?? "",
+          TURNKEY_API_PUBLIC_KEY: env.TURNKEY_API_PUBLIC_KEY ?? "",
+          TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY ?? "",
+          TURNKEY_X_OAUTH2_CREDENTIAL_ID:
+            env.TURNKEY_X_OAUTH2_CREDENTIAL_ID ?? "",
+          TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID ?? "",
+        };
     return {
+      ...turnkey,
+      TURNKEY_FAKE: fake,
+      /** Sign-in with X works only with every Turnkey setting in place, or the fake org. */
+      SIGN_IN_CONFIGURED: fake || Object.values(turnkey).every(Boolean),
+      TURNKEY_API_URL: fake
+        ? `${appUrl}/api/dev/turnkey`
+        : (env.TURNKEY_API_URL ?? "https://api.turnkey.com").replace(
+            /\/+$/,
+            ""
+          ),
+      APP_URL: appUrl,
+      APP_ORIGIN: new URL(appUrl).origin,
+      /** Must match the callback URL registered with the X app (phase 1's path). */
+      X_REDIRECT_URI: `${appUrl}/auth/turnkey/callback`,
+      X_AUTHORIZE_URL: fake
+        ? `${appUrl}/dev/fake-x`
+        : "https://x.com/i/oauth2/authorize",
+      FOUNDER_X_USER_IDS: env.FOUNDER_X_USER_IDS,
       NODE_ENV: env.NODE_ENV,
       DATABASE_URL: env.DATABASE_URL,
       DEV_MOCKS: devMocks,

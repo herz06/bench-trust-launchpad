@@ -36,7 +36,8 @@ Details and exact values live in the files above.
 | Trusted sale | Connections only, via backend-signed approvals; no time limit; closed manually by the owner with one signature once Bench has opened launches (a one-time, irreversible switch for every token), which freezes the amount; a permissionless launch follows automatically, with pool creation and the presale buy in one instruction; depositors can withdraw until the close (and again if a launch is stuck 7 days after the close), the owner can't; minimum deposit 0.001 SOL |
 | Connections | Mutual and permanent; give access to each other's trusted sales while they're open. Connections always see whose token it is and what the other invests in; they can be made any time, and after a close that's what they give (targeted buys on the market). Stored in phase 1's Postgres tables (invites to X account ids, one row per pair, wallets encrypted), with permanence enforced by the database. Approvals only for the member's own Bench wallet, signed with a key in a key-management service |
 | Sign-up | Open to any X account. Only network members (at least one invitation received, or founders by X account id) can use the Connections page: see, accept and send invitations |
-| Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); X sign-in signs everything except the pull. The pull also needs a passkey, registered on-chain as the wallet's pull key (network members, at onboarding or the first phase-2 sign-in) and checked by the program |
+| Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); X sign-in signs everything except the pull, through a 30-day signing session in the member's browser (one device at a time). The pull also needs a passkey, registered on-chain as the wallet's pull key (network members, at onboarding or the first phase-2 sign-in) and checked by the program |
+| Fee payer | Bench pays fees and rent wherever the member may hold no SOL or funding the wallet would warn others (token creation, pull keys, deposits and taking them back, close, launch, payouts, pull, claims); members pay for trades and sending SOL out (`creator-withdrawal-model.md`, Who pays) |
 | "Trusted with" | SOL in the owner's position (display only) |
 
 ## Suggested build order
@@ -48,8 +49,8 @@ Details and exact values live in the files above.
         - The `bench` program with pull keys, on devnet at the devnet program ID, upgraded from the spike.
         - Bench's relay for pull-key transactions, and a dev page.
         - The key lifecycle, verified on devnet with a real passkey (`connections-and-approvals.md`, Wallet authority).
+        - Sign-in with X and browser signing through Turnkey: the browser's 30-day signing session, the cross-check with Turnkey's record, and the relay taking the member from the session (`connections-and-approvals.md`, Wallet authority, item 1). Built and tested against a fake Turnkey organization, and verified 2026-11-09 in a browser with Windows Hello on Surfpool and devnet; the real organization is first used, and checked with one account, at go-live.
     - **Deferred:**
-        - Browser signing through Turnkey, the next step.
         - The recovery-started email.
         - Production storage for `bench_payer`.
         - The stack-height check, in step 6.

@@ -1,9 +1,12 @@
 /**
  * Settings for the server modules' tests. Every test file imports this first:
  * env.ts reads the environment once per process, so all files share one set.
- * Dev mocks on, a fixed test encryption key, and a server RPC URL that
- * stands for a secret (it must never show up in a response).
+ * Dev mocks on, a fixed test encryption key, a server RPC URL that stands for
+ * a secret (it must never show up in a response), and the fake Turnkey
+ * organization in place of the real one.
  */
+export const TEST_FOUNDER_X_USER_ID = "fake_founder";
+export const TEST_APP_ORIGIN = "http://localhost:3002";
 export const TEST_WALLET_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString(
   "base64"
 );
@@ -21,4 +24,7 @@ Object.assign(process.env, {
   BENCH_PAYER_KEYPAIR_PATH: "",
   PASSKEY_RP_ID: "localhost",
   PASSKEY_ORIGIN: "http://localhost:3002",
+  APP_URL: TEST_APP_ORIGIN,
+  TURNKEY_FAKE: "1",
+  FOUNDER_X_USER_IDS: TEST_FOUNDER_X_USER_ID,
 });

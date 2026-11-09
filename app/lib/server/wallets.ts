@@ -3,7 +3,11 @@ import { users } from "@bench-network/db";
 import { isAddress, type Address } from "@solana/kit";
 import { eq } from "drizzle-orm";
 import { db, type Database } from "./db";
-import { openWallet, walletLookupHash } from "./wallet-crypto";
+import {
+  openWallet,
+  walletLookupHash,
+  type WalletDetails,
+} from "./wallet-crypto";
 
 /**
  * The only ways from a member to their wallet and back
@@ -15,11 +19,14 @@ import { openWallet, walletLookupHash } from "./wallet-crypto";
  * member, or send it to another member's browser.
  */
 
-/** The member's Solana wallet; null if there's no such member or they have no wallet yet. */
-export async function memberWallet(
+/**
+ * The member's wallet details (Turnkey sub-organization, wallet and address);
+ * null if there's no such member or they have no wallet yet.
+ */
+export async function memberWalletDetails(
   userId: string,
   database: Database = db
-): Promise<Address | null> {
+): Promise<WalletDetails | null> {
   const [row] = await database
     .select({
       xUserId: users.xUserId,
@@ -29,8 +36,17 @@ export async function memberWallet(
     .where(eq(users.id, userId))
     .limit(1);
   if (!row?.walletCiphertext) return null;
-  const { walletAddress } = openWallet(row.xUserId, row.walletCiphertext);
-  return isAddress(walletAddress) ? walletAddress : null;
+  return openWallet(row.xUserId, row.walletCiphertext);
+}
+
+/** The member's Solana wallet; null if there's no such member or they have no wallet yet. */
+export async function memberWallet(
+  userId: string,
+  database: Database = db
+): Promise<Address | null> {
+  const details = await memberWalletDetails(userId, database);
+  if (!details) return null;
+  return isAddress(details.walletAddress) ? details.walletAddress : null;
 }
 
 /** The member a wallet belongs to, found through its keyed hash; null if none. */

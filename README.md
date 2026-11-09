@@ -165,7 +165,12 @@ Apply migrations with the database owner's URL: `DATABASE_URL=... bun src/migrat
 
 ## Pull keys (dev page)
 
-`/dev/pull-keys` registers and changes a dev member's pull keys, the passkeys Bench's program checks before a pull (`docs/connections-and-approvals.md`, Wallet authority). It uses real platform passkeys (Windows Hello). The browser builds each transaction (`app/lib/pull-keys/`) and sends it unsigned to `POST /api/pull-keys/relay`, which adds the member's signature (the dev signer, for now) and `bench_payer`'s. The page and `/api/dev/members` exist only in dev builds (`*.dev.tsx` / `*.dev.ts`).
+`/dev/pull-keys` registers and changes pull keys, the passkeys Bench's program checks before a pull (`docs/connections-and-approvals.md`, Wallet authority). It uses real platform passkeys (Windows Hello). The browser builds each transaction (`app/lib/pull-keys/`) and sends it to `POST /api/pull-keys/relay`, which adds `bench_payer`'s signature. Two kinds of member:
+
+- **Signed in with X:** your browser signs with your Turnkey wallet first (`app/lib/turnkey/`), and the relay takes you from Bench's session. Locally that's the fake Turnkey organization (see Sign in with X below).
+- **Dev members** (`dev_<handle>`): the relay signs for their dev wallets on the server.
+
+The page and `/api/dev/members` exist only in dev builds (`*.dev.tsx` / `*.dev.ts`).
 
 1. **Database:** Postgres in WSL on port 5433, with the local `bench` database migrated (see Database above). Create dev members with `scripts/dev-members.ts`, which seals each one's dev wallet into that database; its header has the exact command.
 2. **Local chain:** [Surfpool](https://github.com/solana-foundation/surfpool) in WSL, not `solana-test-validator`. Surfpool is LiteSVM behind the same JSON-RPC on port 8899, with its state in memory. It starts in under a second and uses under 100 MB, where the validator needs gigabytes. Install it once with `curl -sL https://run.surfpool.run/ | bash`. Don't use `cargo install surfpool`: that crate name belongs to an unrelated project. Two gitignored keypairs in `anchor/keys/` are needed: the local admin (the program's local upgrade authority) and `bench_payer`. Create each once with `solana-keygen new --no-bip39-passphrase -o <path>`. From the repository root in WSL:
@@ -192,6 +197,7 @@ Apply migrations with the database owner's URL: `DATABASE_URL=... bun src/migrat
    - the RPC URL `http://localhost:8899`, or devnet's
    - the path of the `bench_payer` keypair, which is gitignored and never committed
    - RP ID `localhost` and origin `http://localhost:3002`
+   - `APP_URL=http://localhost:3002` and `TURNKEY_FAKE=1`, with your fake X account as a founder: `FOUNDER_X_USER_IDS=fake_<handle>` (pull keys are for network members)
 4. **Run** `npm run dev` (port 3002) and open `http://localhost:3002/dev/pull-keys`. Open it exactly at the origin the program's settings name: passkey approvals from any other origin are refused on-chain.
 
 Each action asks for the passkey with Windows Hello:
@@ -217,7 +223,21 @@ PULL_KEYS_E2E_RPC=http://127.0.0.1:8899 PULL_KEYS_E2E_PROGRAM_SO=anchor/target/d
 PULL_KEYS_E2E_RPC=<rpc url> PULL_KEYS_E2E_PAYER_KEYPAIR=<bench_payer keypair file> npm run test:e2e
 ```
 
+The member signs as in production, through `signTurnkeySolanaTransaction` with a stand-in Turnkey holding the test key, and the relay gets no member signer.
+
 CI's "Program" job runs it on a fresh surfnet, after `anchor build` and the LiteSVM tests. It installs the pinned toolchain with `scripts/ci/install-solana-toolchain.sh`, checking each download's SHA-256.
+
+## Sign in with X (Turnkey)
+
+Members sign in with X through Turnkey, as in phase 1, and each sign-in gives their browser a 30-day signing session for their Turnkey wallet (`docs/connections-and-approvals.md`, Wallet authority, item 1):
+
+1. The browser makes a new key in IndexedDB (`@turnkey/core`) and goes to X; X returns to `/auth/turnkey/callback`.
+2. `POST /api/auth/x` exchanges the code through Turnkey (the OIDC nonce names the browser's key), signs the member in or up, checks Turnkey's record of the wallet, registers the key with `oauthLogin` and sets Bench's session.
+3. The browser stores Turnkey's session token and signs with `signWithTurnkey` (`app/lib/turnkey/`).
+
+**Locally: the fake Turnkey organization.** With `BENCH_DEV_MOCKS=1` and `TURNKEY_FAKE=1`, a fake organization (`app/lib/server/fake-turnkey.dev.ts`) stands in for Turnkey, and `/dev/fake-x` stands in for X: pick a handle, and you're signed in as `fake_<handle>`. Bench's server and the real `@turnkey/core` in the browser make the same calls as with the real organization: stamps, the nonce rule and session tokens are checked the same way. Every fake wallet's key can be rebuilt by anyone, so use it on localnet and devnet only. Session keys live in the dev server's memory: after a restart, sign in again. Production builds contain none of it (`npm run check:production-build`).
+
+**The real organization** is used only at go-live, with the `TURNKEY_*` settings in `.env.example`; production keeps phase 1's X app, Turnkey OAuth 2.0 credential and callback path. Check it there with one account before announcing.
 
 ## Regenerating the Client
 

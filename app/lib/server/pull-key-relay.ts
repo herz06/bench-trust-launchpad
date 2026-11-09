@@ -84,6 +84,9 @@ export type PullKeyAction =
 
 export type RelayErrorCode =
   | "bad_request"
+  | "forbidden"
+  | "signed_out"
+  | "not_in_network"
   | "unknown_member"
   | "bad_transaction"
   | "wrong_wallet"
@@ -91,8 +94,11 @@ export type RelayErrorCode =
   | "simulation_failed"
   | "send_failed";
 
-const STATUS: Record<RelayErrorCode, number> = {
+export const STATUS: Record<RelayErrorCode, number> = {
   bad_request: 400,
+  forbidden: 403,
+  signed_out: 401,
+  not_in_network: 403,
   unknown_member: 404,
   bad_transaction: 400,
   wrong_wallet: 403,
@@ -428,8 +434,9 @@ export type RelayDependencies = {
   /** Rate limit per member. */
   allow(memberId: string): boolean;
   /**
-   * Dev builds only: signs as a dev member when the browser sent no member
-   * signature. In production the member signs in the browser, through Turnkey.
+   * Dev builds only, for dev members only: signs as a dev member when the
+   * browser sent no member signature. Signed-in members always sign in their
+   * browser, through Turnkey, so the route never passes this for them.
    */
   signAsMember?: (
     memberId: string,

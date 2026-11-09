@@ -1,8 +1,11 @@
 /**
  * Pull keys end to end: the five key changes as version 1 transactions, built
- * by the dev page's builders, approved by software passkeys, and sent through
- * the relay's own code (checks, signatures, simulation, confirmation). Then the
- * program's refusals of a stale approval and of a removed key's approval.
+ * by the dev page's builders, approved by software passkeys, signed by the
+ * member as in production (signTurnkeySolanaTransaction, with a stand-in
+ * Turnkey holding the member's test key), and sent through the relay's own
+ * code (checks, signatures, simulation, confirmation) with no member signer
+ * on the server. Then the program's refusals of a stale approval and of a
+ * removed key's approval.
  *
  * Runs against the chain in PULL_KEYS_E2E_RPC and skips without it:
  * - a fresh surfnet: set PULL_KEYS_E2E_PROGRAM_SO to the built program, which
@@ -29,8 +32,12 @@ import {
   generateKeyPair,
   generateKeyPairSigner,
   getAddressFromPublicKey,
+  getBase64Decoder,
   getBase64EncodedWireTransaction,
+  getBase64Encoder,
   getSignatureFromTransaction,
+  getTransactionDecoder,
+  getTransactionEncoder,
   lamports,
   pipe,
   setTransactionMessageFeePayerSigner,
@@ -53,6 +60,7 @@ import {
 import {
   approvalExpiry,
   bytesToHex,
+  hexToBytes,
   KeyChangeAction,
   keyChangeChallenge,
   pullKeyChallenge,
@@ -69,6 +77,10 @@ import {
 import type { MessageSigner } from "@/app/lib/server/bench-payer";
 import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
+import {
+  signTurnkeySolanaTransaction,
+  type TurnkeySigningClient,
+} from "@/app/lib/turnkey/signer";
 import { writeProgram } from "../../scripts/lib/surfnet";
 import {
   createSoftwarePasskey,
@@ -211,17 +223,57 @@ suite("pull keys end to end (version 1, through the relay)", () => {
     estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
   });
 
-  /** The relay's own code, with the member's signature from their test key. */
-  const relay = async (transaction: string) => {
+  /** A stand-in Turnkey: the member's session holds their test key and adds only its signature. */
+  const turnkey: TurnkeySigningClient = {
+    getSession: async () => ({
+      organizationId: "e2e-sub-organization",
+      expiry: Math.floor(Date.now() / 1000) + 3600,
+    }),
+    fetchWallets: async () => [
+      {
+        accounts: [{ address: member, addressFormat: "ADDRESS_FORMAT_SOLANA" }],
+      },
+    ],
+    signTransaction: async ({ unsignedTransaction }) => {
+      const transaction = getTransactionDecoder().decode(
+        hexToBytes(unsignedTransaction)
+      );
+      const signature = await signBytes(
+        memberKeys.privateKey,
+        transaction.messageBytes
+      );
+      return bytesToHex(
+        new Uint8Array(
+          getTransactionEncoder().encode({
+            ...transaction,
+            signatures: { ...transaction.signatures, [member]: signature },
+          })
+        )
+      );
+    },
+  };
+
+  /**
+   * The member signs in "their browser" (signer.ts), then the relay's own code
+   * checks, signs for bench_payer and sends. It has no member signer.
+   * Cancelling a recovery needs no wallet signature.
+   */
+  const relay = async (transaction: string, { ownerSigns = true } = {}) => {
+    const wire = ownerSigns
+      ? getBase64Decoder().decode(
+          await signTurnkeySolanaTransaction(turnkey, {
+            expectedAddress: member,
+            transaction: getBase64Encoder().encode(transaction),
+          })
+        )
+      : transaction;
     const { signature } = await relayPullKeyTransaction(
-      { memberId: "e2e-member", transaction },
+      { memberId: "e2e-member", transaction: wire },
       {
         memberWallet: async () => member,
         benchPayer: payer,
         rpc: createRelayRpc(RPC!),
         allow: () => true,
-        signAsMember: (_memberId, _wallet, message) =>
-          signBytes(memberKeys.privateKey, message),
       }
     );
     const landed = await rpc
@@ -353,7 +405,8 @@ suite("pull keys end to end (version 1, through the relay)", () => {
             KeyChangeAction.CancelRecovery,
             replacement.publicKey
           ),
-        })
+        }),
+        { ownerSigns: false }
       );
       expect(await state()).toEqual({
         keys: [hex(second.publicKey)],

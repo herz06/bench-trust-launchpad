@@ -13,6 +13,12 @@ const production = {
   SOLANA_RPC_URL: SECRET_RPC_URL,
   PASSKEY_RP_ID: "bench.markets",
   PASSKEY_ORIGIN: "https://bench.markets",
+  APP_URL: "https://bench.markets",
+  TURNKEY_ORGANIZATION_ID: "org-id",
+  TURNKEY_API_PUBLIC_KEY: "public-key",
+  TURNKEY_API_PRIVATE_KEY: "private-key",
+  TURNKEY_X_OAUTH2_CREDENTIAL_ID: "credential-id",
+  TURNKEY_X_CLIENT_ID: "client-id",
 };
 
 describe("server settings", () => {
@@ -23,12 +29,18 @@ describe("server settings", () => {
     expect(parseServerEnv(production).DEV_MOCKS).toBe(false);
   });
 
-  test("production names its RPC and passkey settings, and needs the encryption key", () => {
+  test("production names its RPC, passkey, app and Turnkey settings, and needs the encryption key", () => {
     for (const key of [
       "SOLANA_RPC_URL",
       "PASSKEY_RP_ID",
       "PASSKEY_ORIGIN",
       "WALLET_ENCRYPTION_KEY",
+      "APP_URL",
+      "TURNKEY_ORGANIZATION_ID",
+      "TURNKEY_API_PUBLIC_KEY",
+      "TURNKEY_API_PRIVATE_KEY",
+      "TURNKEY_X_OAUTH2_CREDENTIAL_ID",
+      "TURNKEY_X_CLIENT_ID",
     ] as const) {
       expect(() => parseServerEnv({ ...production, [key]: "" })).toThrow(
         new RegExp(key)
@@ -79,5 +91,47 @@ describe("server settings", () => {
     });
     expect(badUrl).toContain("SOLANA_RPC_URL");
     expect(badUrl).not.toContain("secret-key");
+  });
+
+  test("sign-in: X callback on the app URL; configured only with every Turnkey setting", () => {
+    const env = parseServerEnv({ ...base, APP_URL: "http://localhost:3002/" });
+    expect(env.X_REDIRECT_URI).toBe(
+      "http://localhost:3002/auth/turnkey/callback"
+    );
+    expect(env.APP_ORIGIN).toBe("http://localhost:3002");
+    expect(env.SIGN_IN_CONFIGURED).toBe(false);
+    expect(env.TURNKEY_API_URL).toBe("https://api.turnkey.com");
+    const settings: Record<string, string> = { ...production };
+    delete settings.NODE_ENV;
+    expect(parseServerEnv({ ...base, ...settings }).SIGN_IN_CONFIGURED).toBe(
+      true
+    );
+  });
+
+  test("the fake Turnkey organization: dev mocks only, never in production, on this app's own routes", () => {
+    expect(() => parseServerEnv({ ...production, TURNKEY_FAKE: "1" })).toThrow(
+      /TURNKEY_FAKE/
+    );
+    expect(() =>
+      parseServerEnv({
+        DATABASE_URL: base.DATABASE_URL,
+        WALLET_ENCRYPTION_KEY: production.WALLET_ENCRYPTION_KEY,
+        TURNKEY_FAKE: "1",
+      })
+    ).toThrow(/TURNKEY_FAKE/);
+    const fake = parseServerEnv({ ...base, TURNKEY_FAKE: "1" });
+    expect(fake.TURNKEY_FAKE).toBe(true);
+    expect(fake.SIGN_IN_CONFIGURED).toBe(true);
+    expect(fake.TURNKEY_API_URL).toBe("http://localhost:3002/api/dev/turnkey");
+    expect(fake.X_AUTHORIZE_URL).toBe("http://localhost:3002/dev/fake-x");
+    expect(fake.TURNKEY_API_PRIVATE_KEY).toBe("");
+  });
+
+  test("founders by X account id", () => {
+    expect(
+      parseServerEnv({ ...base, FOUNDER_X_USER_IDS: " 123, 456 ,," })
+        .FOUNDER_X_USER_IDS
+    ).toEqual(["123", "456"]);
+    expect(parseServerEnv(base).FOUNDER_X_USER_IDS).toEqual([]);
   });
 });

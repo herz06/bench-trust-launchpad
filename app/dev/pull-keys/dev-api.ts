@@ -2,14 +2,23 @@
  * The dev page's calls to Bench's backend, as agreed with the relay:
  * - `GET /api/pull-keys/config`: public values (cluster, RPC, program, bench_payer, RP ID, origin)
  * - `GET /api/dev/members`: dev members and their wallets (dev builds only)
- * - `POST /api/pull-keys/relay`: `{ memberId, transaction }` → `{ signature }`
+ * - `GET /api/me`: the member signed in with X, and their own wallet
+ * - `POST /api/pull-keys/relay`: `{ transaction }` for the signed-in member,
+ *   signed in this browser with their Turnkey wallet; `{ memberId, transaction }`
+ *   for a dev member, signed by the dev signer → `{ signature }`
  *
- * Plus this browser's note of which passkeys it created for which dev member
+ * Plus this browser's note of which passkeys it created for which member
  * (credential id and public key), so prompts can offer the right ones.
  */
-import { address, type Address } from "@solana/kit";
+import {
+  address,
+  getBase64Decoder,
+  getBase64Encoder,
+  type Address,
+} from "@solana/kit";
 import { base64url, bytesToHex } from "../../lib/pull-keys/encoding";
 import type { NewPasskey } from "../../lib/pull-keys/webauthn";
+import { signWithTurnkey } from "../../lib/turnkey/client";
 
 export type PullKeysConfig = {
   cluster: "localnet" | "devnet";
@@ -22,8 +31,14 @@ export type PullKeysConfig = {
 
 export type DevMember = { id: string; handle: string; wallet: Address };
 
+/** A member the page can act for: the one signed in with X, or a dev member. */
+export type PageMember = DevMember & { kind: "session" | "dev" };
+
 export type RelayErrorCode =
   | "bad_request"
+  | "forbidden"
+  | "signed_out"
+  | "not_in_network"
   | "unknown_member"
   | "bad_transaction"
   | "wrong_wallet"
@@ -83,22 +98,57 @@ export async function fetchDevMembers(): Promise<DevMember[]> {
   }));
 }
 
-/** Sends a built transaction to the relay; returns its signature once it has landed. */
+/** The member signed in with X (their own wallet), or null when signed out. */
+export async function fetchSignedInMember(): Promise<PageMember | null> {
+  const response = await fetch("/api/me", { cache: "no-store" });
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error(`/api/me answered ${response.status}`);
+  const body = (await response.json()) as Record<string, unknown>;
+  const wallet = text(body.wallet, "wallet");
+  return {
+    kind: "session",
+    id: `session:${wallet}`,
+    handle: text(body.handle, "handle"),
+    wallet: address(wallet),
+  };
+}
+
+/**
+ * Sends a built transaction to the relay; returns its signature once it has
+ * landed. For the signed-in member, their Turnkey wallet signs it here first,
+ * unless the change needs no wallet signature (cancelling a recovery).
+ */
 export async function relay(
-  memberId: string,
-  transaction: string
+  member: PageMember,
+  transaction: string,
+  { ownerSigns }: { ownerSigns: boolean }
 ): Promise<string> {
+  let body: Record<string, string>;
+  if (member.kind === "session") {
+    const wire = ownerSigns
+      ? getBase64Decoder().decode(
+          await signWithTurnkey(
+            member.wallet,
+            getBase64Encoder().encode(transaction)
+          )
+        )
+      : transaction;
+    body = { transaction: wire };
+  } else {
+    body = { memberId: member.id, transaction };
+  }
   const response = await fetch("/api/pull-keys/relay", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ memberId, transaction }),
+    body: JSON.stringify(body),
   });
-  const body = (await response.json().catch(() => null)) as {
+  const answer = (await response.json().catch(() => null)) as {
     signature?: unknown;
     error?: { code?: RelayErrorCode; message?: string; logs?: unknown };
   } | null;
-  if (response.ok && typeof body?.signature === "string") return body.signature;
-  const error = body?.error;
+  if (response.ok && typeof answer?.signature === "string")
+    return answer.signature;
+  const error = answer?.error;
   throw new RelayError(
     error?.code ?? "http_error",
     error?.message ?? `The relay answered ${response.status}`,

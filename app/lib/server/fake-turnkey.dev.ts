@@ -1,0 +1,641 @@
+import "server-only";
+import {
+  createECDH,
+  createHash,
+  createHmac,
+  createPrivateKey,
+  randomUUID,
+  sign as nodeSign,
+  timingSafeEqual,
+} from "node:crypto";
+import {
+  hpkeEncrypt,
+  verifySessionJwtSignature,
+  verifyStampSignature,
+} from "@turnkey/crypto";
+import {
+  createKeyPairFromPrivateKeyBytes,
+  getAddressFromPublicKey,
+  getBase58Decoder,
+  getTransactionDecoder,
+  getTransactionEncoder,
+  signBytes,
+  type Address,
+} from "@solana/kit";
+import {
+  FAKE_TURNKEY_ORGANIZATION_ID,
+  FAKE_X_CLIENT_ID,
+  FAKE_X_CREDENTIAL_ID,
+  serverEnv,
+} from "./env";
+import type { TurnkeyApi, TurnkeyServer, XProfile } from "./turnkey-server";
+
+/**
+ * The fake Turnkey organization and fake X login (dev builds with
+ * TURNKEY_FAKE=1 only; this file is `*.dev.ts`). It stands in for Bench's real
+ * Turnkey organization, which is used only at go-live, so the whole sign-in
+ * and browser signing run locally with the real `@turnkey/core` library:
+ *
+ * - Bench's server calls it in-process, as `TurnkeyServer` (turnkey-server.ts):
+ *   the X login (`oauth2Authenticate`, with the X bearer token HPKE-encrypted
+ *   to the server's key as Turnkey does), sub-organization and wallet lookups,
+ *   and `oauthLogin`, which enforces Turnkey's nonce rule and returns a session
+ *   token signed with the fake's own notarizer key.
+ * - The browser calls it over HTTP, at /api/dev/turnkey/... (the routes
+ *   `@turnkey/core` uses to list wallets and sign), with stamps checked against
+ *   the session keys `oauthLogin` registered.
+ * - X itself is a dev page (/dev/fake-x) where you pick a handle.
+ *
+ * Every X account already has its sub-organization and one Solana wallet,
+ * derived from the X account id, so they survive restarts; session keys live
+ * in memory, so a restart means signing in again. Anyone can rebuild these
+ * wallets' keys, so they must never hold anything of value.
+ */
+
+/** The HMAC key everything here derives from, and the marker scripts/check-production-build.mjs looks for. */
+export const FAKE_TURNKEY_KEY = "bench-fake-turnkey-v1";
+export { FAKE_X_CLIENT_ID };
+const FAKE_ISSUER = "https://fake-turnkey.bench.invalid";
+const WALLET_NAME = "Bench Wallet";
+const READ_WRITE = "SESSION_TYPE_READ_WRITE";
+
+function assertFake() {
+  if (process.env.NODE_ENV === "production" || !serverEnv.TURNKEY_FAKE) {
+    throw new Error(
+      "The fake Turnkey organization needs TURNKEY_FAKE=1 in a dev build"
+    );
+  }
+}
+
+// ---------------------------------------------------------------- derived identities
+
+const hmac = (label: string) =>
+  createHmac("sha256", FAKE_TURNKEY_KEY).update(label).digest();
+const hexId = (label: string) => hmac(label).toString("hex").slice(0, 24);
+
+/** The fake X account id for a handle. */
+export const fakeXUserId = (handle: string) => `fake_${handle.toLowerCase()}`;
+const subOrganizationId = (xUserId: string) =>
+  `fake-suborg-${hexId(`suborg:${xUserId}`)}`;
+const userIdFor = (xUserId: string) => `fake-user-${hexId(`user:${xUserId}`)}`;
+const walletIdFor = (xUserId: string) =>
+  `fake-wallet-${hexId(`wallet:${xUserId}`)}`;
+const accountIdFor = (xUserId: string) =>
+  `fake-account-${hexId(`account:${xUserId}`)}`;
+
+async function walletKeys(xUserId: string) {
+  const keyPair = await createKeyPairFromPrivateKeyBytes(
+    new Uint8Array(hmac(`wallet-key:${xUserId}`))
+  );
+  return { keyPair, address: await getAddressFromPublicKey(keyPair.publicKey) };
+}
+
+/** The fake wallet's address for an X account id (tests and scripts). */
+export async function fakeWalletAddress(xUserId: string): Promise<Address> {
+  return (await walletKeys(xUserId)).address;
+}
+
+// ---------------------------------------------------------------- shared state
+
+type FakeSession = {
+  organizationId: string;
+  userId: string;
+  xUserId: string;
+  expiresAt: number;
+};
+type FakeState = {
+  /** Session keys `oauthLogin` registered, by compressed public key. */
+  sessions: Map<string, FakeSession>;
+  /** Authorization codes already exchanged: X codes work once. */
+  usedCodes: Set<string>;
+  /** Which X account each sub-organization belongs to, as seen in OIDC tokens. */
+  organizations: Map<string, string>;
+};
+// One dev server process: the routes and Bench's own server code share this.
+const globalFake = globalThis as typeof globalThis & {
+  benchFakeTurnkey?: FakeState;
+};
+const state: FakeState = (globalFake.benchFakeTurnkey ??= {
+  sessions: new Map(),
+  usedCodes: new Set(),
+  organizations: new Map(),
+});
+
+/** Forgets every session and used code (tests). */
+export function resetFakeTurnkey() {
+  state.sessions.clear();
+  state.usedCodes.clear();
+  state.organizations.clear();
+}
+
+// ---------------------------------------------------------------- encodings
+
+const base64url = (bytes: Uint8Array | Buffer) =>
+  Buffer.from(bytes).toString("base64url");
+const sha256 = (data: Uint8Array | string) =>
+  createHash("sha256").update(data).digest();
+const hexToBytes = (hex: string) => {
+  if (!/^([0-9a-f]{2})+$/i.test(hex)) throw new FakeTurnkeyError(3, "Not hex");
+  return new Uint8Array(Buffer.from(hex, "hex"));
+};
+const bytesToHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
+
+/** Base58Check, as Turnkey encodes credential bundles. */
+function base58check(payload: Uint8Array): string {
+  const checksum = sha256(sha256(payload)).subarray(0, 4);
+  return getBase58Decoder().decode(new Uint8Array([...payload, ...checksum]));
+}
+
+/** A JWT part that both base64url readers and `atob` (as @turnkey/core reads sessions) accept. */
+const jwtPart = (value: object) =>
+  Buffer.from(JSON.stringify(value)).toString("base64").replace(/=+$/, "");
+const readJwtPart = (part: string) =>
+  JSON.parse(Buffer.from(part, "base64").toString("utf8")) as Record<
+    string,
+    unknown
+  >;
+
+/** HMAC-sealed values: X codes, bearer tokens and OIDC tokens. */
+function seal(kind: string, payload: object): string {
+  const body = base64url(Buffer.from(JSON.stringify(payload)));
+  return `${body}.${base64url(hmac(`${kind}.${body}`))}`;
+}
+function open(kind: string, token: string): Record<string, unknown> {
+  const [body, mac] = token.split(".");
+  if (!body || !mac) throw new FakeTurnkeyError(3, `Invalid ${kind}`);
+  const expected = Buffer.from(base64url(hmac(`${kind}.${body}`)));
+  const given = Buffer.from(mac);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given))
+    throw new FakeTurnkeyError(16, `Invalid ${kind}`);
+  const payload = JSON.parse(
+    Buffer.from(body, "base64url").toString("utf8")
+  ) as Record<string, unknown>;
+  if (typeof payload.e === "number" && payload.e <= Date.now())
+    throw new FakeTurnkeyError(16, `Expired ${kind}`);
+  return payload;
+}
+
+// ---------------------------------------------------------------- the notarizer key
+
+/** The fake's P-256 key for session tokens, derived like everything else. */
+const notarizer = (() => {
+  const d = hmac("notarizer");
+  const ecdh = createECDH("prime256v1");
+  ecdh.setPrivateKey(d);
+  const publicKey = ecdh.getPublicKey(); // uncompressed, 65 bytes
+  const key = createPrivateKey({
+    key: {
+      kty: "EC",
+      crv: "P-256",
+      d: base64url(d),
+      x: base64url(publicKey.subarray(1, 33)),
+      y: base64url(publicKey.subarray(33)),
+    },
+    format: "jwk",
+  });
+  return { key, publicKeyHex: publicKey.toString("hex") };
+})();
+
+const P256_N = BigInt(
+  "0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+);
+
+/** Signs a session token as Turnkey's notarizer does: P-256 over sha256(sha256(header.payload)), low S. */
+function signSessionToken(claims: object): string {
+  const header = jwtPart({ alg: "ES256", typ: "JWT" });
+  const payload = jwtPart(claims);
+  const firstHash = sha256(`${header}.${payload}`);
+  const signature = nodeSign("sha256", firstHash, {
+    key: notarizer.key,
+    dsaEncoding: "ieee-p1363",
+  });
+  let s = BigInt(`0x${signature.subarray(32).toString("hex")}`);
+  if (s > P256_N / 2n) s = P256_N - s;
+  const lowS = Buffer.concat([
+    signature.subarray(0, 32),
+    Buffer.from(s.toString(16).padStart(64, "0"), "hex"),
+  ]);
+  return `${header}.${payload}.${base64url(lowS)}`;
+}
+
+// ---------------------------------------------------------------- errors
+
+/** Turnkey-style errors: a gRPC-like code and a message. */
+export class FakeTurnkeyError extends Error {
+  constructor(
+    readonly code: number,
+    message: string
+  ) {
+    super(message);
+    this.name = "FakeTurnkeyError";
+  }
+  get status() {
+    return this.code === 16 ? 401 : this.code === 7 ? 403 : 400;
+  }
+}
+
+// ---------------------------------------------------------------- fake X
+
+/** The fake X page's authorization code for a handle, bound to the PKCE challenge and redirect. */
+export function fakeXAuthorizationCode(input: {
+  handle: string;
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  codeChallengeMethod: string;
+}): string {
+  assertFake();
+  if (input.clientId !== FAKE_X_CLIENT_ID)
+    throw new FakeTurnkeyError(3, "Unknown X app");
+  if (input.redirectUri !== serverEnv.X_REDIRECT_URI)
+    throw new FakeTurnkeyError(
+      3,
+      "The redirect URI isn't the X app's callback"
+    );
+  if (input.codeChallengeMethod !== "S256" || !input.codeChallenge)
+    throw new FakeTurnkeyError(3, "PKCE S256 is required");
+  if (!/^[a-z0-9_]{1,15}$/.test(input.handle))
+    throw new FakeTurnkeyError(3, "Not an X handle");
+  return seal("code", {
+    h: input.handle,
+    r: input.redirectUri,
+    c: input.codeChallenge,
+    n: randomUUID(),
+    e: Date.now() + 10 * 60 * 1000,
+  });
+}
+
+function profileFor(handle: string): XProfile {
+  return { id: fakeXUserId(handle), username: handle, name: `Fake ${handle}` };
+}
+
+// ---------------------------------------------------------------- OIDC tokens
+
+type OidcClaims = { sub: string; nonce: string; aud: string };
+
+function readOidcToken(token: string): OidcClaims {
+  const [header, payload, signature] = token.split(".");
+  if (!header || !payload || !signature)
+    throw new FakeTurnkeyError(3, "Invalid OIDC token");
+  open("oidc", `${payload}.${signature}`);
+  const claims = readJwtPart(payload);
+  if (
+    typeof claims.sub !== "string" ||
+    typeof claims.nonce !== "string" ||
+    claims.iss !== FAKE_ISSUER ||
+    typeof claims.exp !== "number" ||
+    claims.exp * 1000 <= Date.now()
+  ) {
+    throw new FakeTurnkeyError(16, "Invalid or expired OIDC token");
+  }
+  state.organizations.set(subOrganizationId(claims.sub), claims.sub);
+  return { sub: claims.sub, nonce: claims.nonce, aud: String(claims.aud) };
+}
+
+function issueOidcToken(claims: Record<string, unknown>): string {
+  const header = jwtPart({ alg: "HS256", typ: "JWT" });
+  const sealed = seal("oidc", claims);
+  // The token's payload is the sealed body, readable like any JWT payload.
+  const [body, mac] = sealed.split(".");
+  return `${header}.${body}.${mac}`;
+}
+
+// ---------------------------------------------------------------- the API Bench's server calls
+
+type Input<K extends keyof TurnkeyApi> = Parameters<TurnkeyApi[K]>[0];
+type Output<K extends keyof TurnkeyApi> = Awaited<ReturnType<TurnkeyApi[K]>>;
+
+function xUserIdFor(organizationId: string): string {
+  const xUserId = state.organizations.get(organizationId);
+  if (!xUserId)
+    throw new FakeTurnkeyError(
+      5,
+      "No such sub-organization in the fake organization"
+    );
+  return xUserId;
+}
+
+const timestamp = () => ({
+  seconds: String(Math.floor(Date.now() / 1000)),
+  nanos: "0",
+});
+
+function walletRecord(xUserId: string) {
+  return {
+    walletId: walletIdFor(xUserId),
+    walletName: WALLET_NAME,
+    createdAt: timestamp(),
+    updatedAt: timestamp(),
+    exported: false,
+    imported: false,
+  };
+}
+
+async function accountRecord(xUserId: string, withWalletDetails = false) {
+  const { address } = await walletKeys(xUserId);
+  return {
+    walletAccountId: accountIdFor(xUserId),
+    organizationId: subOrganizationId(xUserId),
+    walletId: walletIdFor(xUserId),
+    curve: "CURVE_ED25519",
+    pathFormat: "PATH_FORMAT_BIP32",
+    path: "m/44'/501'/0'/0'",
+    addressFormat: "ADDRESS_FORMAT_SOLANA",
+    address,
+    createdAt: timestamp(),
+    updatedAt: timestamp(),
+    ...(withWalletDetails ? { walletDetails: walletRecord(xUserId) } : {}),
+  };
+}
+
+const fakeApi = {
+  async oauth2Authenticate(input: Input<"oauth2Authenticate">) {
+    assertFake();
+    if (
+      input.organizationId !== FAKE_TURNKEY_ORGANIZATION_ID ||
+      input.oauth2CredentialId !== FAKE_X_CREDENTIAL_ID
+    ) {
+      throw new FakeTurnkeyError(
+        5,
+        "Unknown organization or OAuth 2.0 credential"
+      );
+    }
+    const code = open("code", input.authCode);
+    if (state.usedCodes.has(input.authCode))
+      throw new FakeTurnkeyError(16, "The authorization code was already used");
+    state.usedCodes.add(input.authCode);
+    if (code.r !== input.redirectUri)
+      throw new FakeTurnkeyError(
+        3,
+        "The redirect URI doesn't match the authorization"
+      );
+    const challenge = base64url(sha256(input.codeVerifier));
+    if (challenge !== code.c)
+      throw new FakeTurnkeyError(
+        3,
+        "The PKCE verifier doesn't match the challenge"
+      );
+    if (!input.nonce) throw new FakeTurnkeyError(3, "A nonce is required");
+    const handle = String(code.h);
+    const bearerToken = seal("bearer", {
+      h: handle,
+      e: Date.now() + 2 * 60 * 60 * 1000,
+    });
+    const encrypted = hpkeEncrypt({
+      plainTextBuf: new TextEncoder().encode(bearerToken),
+      targetKeyBuf: hexToBytes(input.bearerTokenTargetPublicKey ?? ""),
+    });
+    const now = Math.floor(Date.now() / 1000);
+    const oidcToken = issueOidcToken({
+      iss: FAKE_ISSUER,
+      aud: FAKE_X_CLIENT_ID,
+      sub: fakeXUserId(handle),
+      nonce: input.nonce,
+      iat: now,
+      exp: now + 10 * 60,
+      encrypted_bearer_token: base58check(encrypted),
+    });
+    return { oidcToken } as unknown as Output<"oauth2Authenticate">;
+  },
+
+  async getSubOrgIds(input: Input<"getSubOrgIds">) {
+    assertFake();
+    if (input?.filterType !== "OIDC_TOKEN" || !input.filterValue)
+      throw new FakeTurnkeyError(
+        3,
+        "The fake organization filters by OIDC token only"
+      );
+    const { sub } = readOidcToken(input.filterValue);
+    return {
+      organizationIds: [subOrganizationId(sub)],
+    } as unknown as Output<"getSubOrgIds">;
+  },
+
+  async createSubOrganization(): Promise<Output<"createSubOrganization">> {
+    // Every X account already has its sub-organization here; sign-up never gets this far.
+    throw new FakeTurnkeyError(
+      9,
+      "The fake organization already has every X account's sub-organization"
+    );
+  },
+
+  async getWallets(input: Input<"getWallets">) {
+    assertFake();
+    return {
+      wallets: [walletRecord(xUserIdFor(input?.organizationId ?? ""))],
+    } as unknown as Output<"getWallets">;
+  },
+
+  async createWallet(): Promise<Output<"createWallet">> {
+    throw new FakeTurnkeyError(
+      9,
+      "The fake organization already has every wallet"
+    );
+  },
+
+  async getWalletAccounts(input: Input<"getWalletAccounts">) {
+    assertFake();
+    const xUserId = xUserIdFor(input.organizationId ?? "");
+    if (input.walletId && input.walletId !== walletIdFor(xUserId))
+      return { accounts: [] } as unknown as Output<"getWalletAccounts">;
+    return {
+      accounts: [await accountRecord(xUserId)],
+    } as unknown as Output<"getWalletAccounts">;
+  },
+
+  async createWalletAccounts(): Promise<Output<"createWalletAccounts">> {
+    throw new FakeTurnkeyError(
+      9,
+      "The fake organization already has every wallet account"
+    );
+  },
+
+  async oauthLogin(input: Input<"oauthLogin">) {
+    assertFake();
+    const claims = readOidcToken(input.oidcToken);
+    // Turnkey's rule: the OIDC nonce is SHA-256 of the session key's hex text.
+    const expectedNonce = createHash("sha256")
+      .update(input.publicKey, "utf8")
+      .digest("hex");
+    if (claims.nonce !== expectedNonce)
+      throw new FakeTurnkeyError(
+        3,
+        "The OIDC token's nonce doesn't name this public key"
+      );
+    if (input.organizationId !== subOrganizationId(claims.sub))
+      throw new FakeTurnkeyError(
+        7,
+        "The OIDC token isn't for a user of this organization"
+      );
+    if (!/^0[23][0-9a-f]{64}$/.test(input.publicKey))
+      throw new FakeTurnkeyError(3, "Not a compressed P-256 public key");
+    const seconds = Number(input.expirationSeconds ?? 900);
+    if (!Number.isInteger(seconds) || seconds <= 0)
+      throw new FakeTurnkeyError(3, "Invalid expiration");
+    const userId = userIdFor(claims.sub);
+    if (input.invalidateExisting) {
+      for (const [key, session] of state.sessions)
+        if (session.userId === userId) state.sessions.delete(key);
+    }
+    const expiresAt = Date.now() + seconds * 1000;
+    state.sessions.set(input.publicKey, {
+      organizationId: input.organizationId,
+      userId,
+      xUserId: claims.sub,
+      expiresAt,
+    });
+    const session = signSessionToken({
+      exp: Math.floor(expiresAt / 1000),
+      public_key: input.publicKey,
+      session_type: READ_WRITE,
+      user_id: userId,
+      organization_id: input.organizationId,
+    });
+    return { session } as unknown as Output<"oauthLogin">;
+  },
+};
+
+/** The fake organization as Bench's server sees it. */
+export function fakeTurnkeyServer(): TurnkeyServer {
+  assertFake();
+  return {
+    api: fakeApi as unknown as TurnkeyApi,
+    verifySessionSignature: (token) =>
+      verifySessionJwtSignature(token, notarizer.publicKeyHex),
+    fetchXProfile: async (bearerToken) =>
+      profileFor(String(open("bearer", bearerToken).h)),
+  };
+}
+
+// ---------------------------------------------------------------- the API the browser calls
+
+async function sessionForStamp(
+  stampHeader: string | null,
+  body: string
+): Promise<FakeSession> {
+  if (!stampHeader) throw new FakeTurnkeyError(16, "The request has no stamp");
+  let stamp: { publicKey?: string; scheme?: string; signature?: string };
+  try {
+    stamp = JSON.parse(Buffer.from(stampHeader, "base64url").toString("utf8"));
+  } catch {
+    throw new FakeTurnkeyError(16, "The stamp can't be read");
+  }
+  if (
+    stamp.scheme !== "SIGNATURE_SCHEME_TK_API_P256" ||
+    !stamp.publicKey ||
+    !stamp.signature
+  )
+    throw new FakeTurnkeyError(16, "Unsupported stamp");
+  let valid = false;
+  try {
+    valid = await verifyStampSignature(stamp.publicKey, stamp.signature, body);
+  } catch {
+    valid = false;
+  }
+  if (!valid)
+    throw new FakeTurnkeyError(16, "The stamp's signature is invalid");
+  const session = state.sessions.get(stamp.publicKey);
+  if (!session || session.expiresAt <= Date.now())
+    throw new FakeTurnkeyError(
+      16,
+      "No active session for this key. Sign in again."
+    );
+  return session;
+}
+
+async function signTransaction(
+  session: FakeSession,
+  request: Record<string, unknown>
+) {
+  const parameters = (request.parameters ?? {}) as Record<string, unknown>;
+  if (request.type !== "ACTIVITY_TYPE_SIGN_TRANSACTION_V2")
+    throw new FakeTurnkeyError(3, "Unsupported activity type");
+  if (parameters.type !== "TRANSACTION_TYPE_SOLANA")
+    throw new FakeTurnkeyError(3, "Only Solana transactions");
+  const { keyPair, address } = await walletKeys(session.xUserId);
+  if (parameters.signWith !== address)
+    throw new FakeTurnkeyError(
+      5,
+      "signWith isn't a wallet account of this organization"
+    );
+  const transaction = getTransactionDecoder().decode(
+    hexToBytes(String(parameters.unsignedTransaction ?? ""))
+  );
+  // Turnkey adds only the signer's signature, and none if it isn't a required
+  // signer (Turnkey team, 2026-11-09); every other byte stays as sent.
+  const signatures = { ...transaction.signatures };
+  if (address in signatures) {
+    signatures[address] = await signBytes(
+      keyPair.privateKey,
+      transaction.messageBytes
+    );
+  }
+  const signedTransaction = bytesToHex(
+    new Uint8Array(
+      getTransactionEncoder().encode({ ...transaction, signatures })
+    )
+  );
+  return {
+    activity: {
+      id: randomUUID(),
+      organizationId: session.organizationId,
+      status: "ACTIVITY_STATUS_COMPLETED",
+      type: request.type,
+      result: { signTransactionResult: { signedTransaction } },
+      createdAt: timestamp(),
+      updatedAt: timestamp(),
+    },
+  };
+}
+
+/** Answers one of @turnkey/core's requests: /public/v1/<path>. */
+export async function handleFakeTurnkeyRequest(
+  path: string,
+  request: Request
+): Promise<Response> {
+  try {
+    assertFake();
+    const body = await request.text();
+    const session = await sessionForStamp(request.headers.get("x-stamp"), body);
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(body) as Record<string, unknown>;
+    } catch {
+      throw new FakeTurnkeyError(3, "The body isn't JSON");
+    }
+    if (parsed.organizationId !== session.organizationId)
+      throw new FakeTurnkeyError(7, "The session is for another organization");
+    switch (path) {
+      case "public/v1/query/list_wallets":
+        return Response.json({ wallets: [walletRecord(session.xUserId)] });
+      case "public/v1/query/list_wallet_accounts": {
+        if (parsed.walletId && parsed.walletId !== walletIdFor(session.xUserId))
+          return Response.json({ accounts: [] });
+        return Response.json({
+          accounts: [
+            await accountRecord(
+              session.xUserId,
+              parsed.includeWalletDetails === true
+            ),
+          ],
+        });
+      }
+      case "public/v1/submit/sign_transaction":
+        return Response.json(await signTransaction(session, parsed));
+      default:
+        throw new FakeTurnkeyError(
+          12,
+          `The fake organization doesn't answer ${path}`
+        );
+    }
+  } catch (error) {
+    const fake =
+      error instanceof FakeTurnkeyError
+        ? error
+        : new FakeTurnkeyError(13, "The fake organization failed");
+    return Response.json(
+      { code: fake.code, message: fake.message, details: [] },
+      { status: fake.code === 13 ? 500 : fake.status }
+    );
+  }
+}
