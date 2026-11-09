@@ -206,6 +206,19 @@ Each action asks for the passkey with Windows Hello:
 
 The page remembers which passkeys this browser created for which member (`localStorage`), to narrow the prompts. A passkey made elsewhere still works, because the page finds which registered key signed.
 
+### End-to-end test
+
+`tests/e2e/pull-keys.e2e.test.ts` runs the same five changes as version 1 transactions through the relay's own code. It uses software passkeys and a new random wallet each run, then checks that the program refuses a stale approval and a removed key's approval. It skips unless `PULL_KEYS_E2E_RPC` names a chain:
+
+```bash
+# A fresh surfnet: the test loads the program and creates the global settings itself.
+PULL_KEYS_E2E_RPC=http://127.0.0.1:8899 PULL_KEYS_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+# A chain that already has the program and settings (a devnet fork, or devnet), paid by a funded bench_payer:
+PULL_KEYS_E2E_RPC=<rpc url> PULL_KEYS_E2E_PAYER_KEYPAIR=<bench_payer keypair file> npm run test:e2e
+```
+
+CI's "Program" job runs it on a fresh surfnet, after `anchor build` and the LiteSVM tests. It installs the pinned toolchain with `scripts/ci/install-solana-toolchain.sh`, checking each download's SHA-256.
+
 ## Regenerating the Client
 
 If you modify the program, regenerate the TypeScript client:

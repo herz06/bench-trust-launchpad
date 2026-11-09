@@ -1,0 +1,400 @@
+/**
+ * Pull keys end to end: the five key changes as version 1 transactions, built
+ * by the dev page's builders, approved by software passkeys, and sent through
+ * the relay's own code (checks, signatures, simulation, confirmation). Then the
+ * program's refusals of a stale approval and of a removed key's approval.
+ *
+ * Runs against the chain in PULL_KEYS_E2E_RPC and skips without it:
+ * - a fresh surfnet: set PULL_KEYS_E2E_PROGRAM_SO to the built program, which
+ *   the test loads with Surfpool's cheatcode before creating the global
+ *   settings with its own authority, and the payer gets an airdrop;
+ * - a chain with Bench's program and global settings (a devnet fork, or
+ *   devnet): the origin comes from the settings, and PULL_KEYS_E2E_PAYER_KEYPAIR
+ *   names a funded bench_payer keypair file.
+ * Each run registers keys for a new random wallet.
+ *
+ *   PULL_KEYS_E2E_RPC=http://127.0.0.1:8899 \
+ *   PULL_KEYS_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+ */
+import { beforeAll, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import {
+  appendTransactionMessageInstruction,
+  createKeyPairFromBytes,
+  createSolanaRpc,
+  createTransactionMessage,
+  estimateAndSetResourceLimitsFactory,
+  estimateResourceLimitsFactory,
+  fillTransactionMessageProvisoryResourceLimits,
+  generateKeyPair,
+  generateKeyPairSigner,
+  getAddressFromPublicKey,
+  getBase64EncodedWireTransaction,
+  getSignatureFromTransaction,
+  lamports,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signBytes,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+  type Signature,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  fetchMaybeGlobal,
+  fetchMaybePullKeys,
+  findGlobalPda,
+  findPullKeysPda,
+  getInitializeGlobalInstructionAsync,
+} from "@/app/generated/bench";
+import {
+  approvalExpiry,
+  bytesToHex,
+  KeyChangeAction,
+  keyChangeChallenge,
+  pullKeyChallenge,
+} from "@/app/lib/pull-keys/encoding";
+import {
+  buildAddPullKeyTransaction,
+  buildCancelPullKeyRecoveryTransaction,
+  buildRegisterPullKeyTransaction,
+  buildRemovePullKeyTransaction,
+  buildStartPullKeyRecoveryTransaction,
+  TransactionSimulationError,
+  type PullKeyTransactionContext,
+} from "@/app/lib/pull-keys/transactions";
+import type { MessageSigner } from "@/app/lib/server/bench-payer";
+import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
+import { createRelayRpc } from "@/app/lib/server/relay-rpc";
+import { writeProgram } from "../../scripts/lib/surfnet";
+import {
+  createSoftwarePasskey,
+  type SoftwarePasskey,
+} from "./software-passkey";
+
+const RPC = process.env.PULL_KEYS_E2E_RPC;
+const PROGRAM_SO = process.env.PULL_KEYS_E2E_PROGRAM_SO;
+const PAYER_KEYPAIR = process.env.PULL_KEYS_E2E_PAYER_KEYPAIR;
+/** The origin the test's global settings name on a fresh surfnet. */
+const FRESH_ORIGIN = "http://localhost:3002";
+const TIMEOUT_MS = 180_000;
+
+const suite = RPC ? describe : describe.skip;
+
+suite("pull keys end to end (version 1, through the relay)", () => {
+  const rpc = createSolanaRpc(RPC ?? "http://127.0.0.1:8899");
+  let origin: string;
+  let payer: MessageSigner;
+  let memberKeys: CryptoKeyPair;
+  let member: Address;
+  let pullKeys: Address;
+
+  async function confirmed(signature: Signature) {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const {
+        value: [status],
+      } = await rpc.getSignatureStatuses([signature]).send();
+      if (status?.err)
+        throw new Error(`${signature}: ${JSON.stringify(status.err)}`);
+      if (
+        status?.confirmationStatus === "confirmed" ||
+        status?.confirmationStatus === "finalized"
+      )
+        return;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error(`${signature} wasn't confirmed`);
+  }
+
+  async function airdrop(to: Address) {
+    await confirmed(
+      await rpc.requestAirdrop(to, lamports(10_000_000_000n)).send()
+    );
+  }
+
+  /** One instruction in a version 1 transaction, budget measured by simulation. */
+  async function send(signer: KeyPairSigner, instruction: Instruction) {
+    const { value: lifetime } = await rpc
+      .getLatestBlockhash({ commitment: "confirmed" })
+      .send();
+    const message = await estimateAndSetResourceLimitsFactory(
+      estimateResourceLimitsFactory({ rpc })
+    )(
+      pipe(
+        createTransactionMessage({ version: 1 }),
+        (m) => setTransactionMessageFeePayerSigner(signer, m),
+        (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+        (m) => appendTransactionMessageInstruction(instruction, m),
+        (m) => fillTransactionMessageProvisoryResourceLimits(m)
+      )
+    );
+    const transaction = await signTransactionMessageWithSigners(message);
+    await rpc
+      .sendTransaction(getBase64EncodedWireTransaction(transaction), {
+        encoding: "base64",
+      })
+      .send();
+    await confirmed(getSignatureFromTransaction(transaction));
+  }
+
+  beforeAll(async () => {
+    // The program: loaded by the test on a fresh surfnet, otherwise already there.
+    let authority: KeyPairSigner | undefined;
+    const program = await rpc
+      .getAccountInfo(BENCH_PROGRAM_ADDRESS, { encoding: "base64" })
+      .send();
+    if (!program.value) {
+      if (!PROGRAM_SO)
+        throw new Error(
+          "Bench's program isn't on this chain: on a fresh surfnet, set PULL_KEYS_E2E_PROGRAM_SO"
+        );
+      authority = await generateKeyPairSigner();
+      await writeProgram(
+        RPC!,
+        BENCH_PROGRAM_ADDRESS,
+        readFileSync(PROGRAM_SO),
+        authority.address
+      );
+      await airdrop(authority.address);
+    }
+
+    // bench_payer: a funded keypair file, or a new key with an airdrop.
+    const payerKeys = PAYER_KEYPAIR
+      ? await createKeyPairFromBytes(
+          new Uint8Array(JSON.parse(readFileSync(PAYER_KEYPAIR, "utf8")))
+        )
+      : await generateKeyPair();
+    payer = {
+      address: await getAddressFromPublicKey(payerKeys.publicKey),
+      sign: (message) => signBytes(payerKeys.privateKey, message),
+    };
+    if (!PAYER_KEYPAIR) await airdrop(payer.address);
+
+    // The global settings, whose origin the passkeys must sign for.
+    const [global] = await findGlobalPda();
+    let settings = await fetchMaybeGlobal(rpc, global);
+    if (!settings.exists) {
+      if (!authority)
+        throw new Error(
+          "No global settings on this chain, and the test didn't load the program"
+        );
+      await send(
+        authority,
+        await getInitializeGlobalInstructionAsync({
+          authority,
+          passkeyOrigin: new TextEncoder().encode(FRESH_ORIGIN),
+        })
+      );
+      settings = await fetchMaybeGlobal(rpc, global);
+      if (!settings.exists)
+        throw new Error("The global settings weren't created");
+    }
+    origin = new TextDecoder().decode(
+      settings.data.passkeyOrigin.slice(0, settings.data.passkeyOriginLen)
+    );
+
+    // A new member wallet each run: it signs, but never pays.
+    memberKeys = await generateKeyPair();
+    member = await getAddressFromPublicKey(memberKeys.publicKey);
+    [pullKeys] = await findPullKeysPda({ owner: member });
+  }, TIMEOUT_MS);
+
+  const context = async (): Promise<PullKeyTransactionContext> => ({
+    programId: BENCH_PROGRAM_ADDRESS,
+    benchPayer: payer.address,
+    owner: member,
+    lifetime: (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send())
+      .value,
+    estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
+  });
+
+  /** The relay's own code, with the member's signature from their test key. */
+  const relay = async (transaction: string) => {
+    const { signature } = await relayPullKeyTransaction(
+      { memberId: "e2e-member", transaction },
+      {
+        memberWallet: async () => member,
+        benchPayer: payer,
+        rpc: createRelayRpc(RPC!),
+        allow: () => true,
+        signAsMember: (_memberId, _wallet, message) =>
+          signBytes(memberKeys.privateKey, message),
+      }
+    );
+    const landed = await rpc
+      .getTransaction(signature, {
+        commitment: "confirmed",
+        encoding: "base64",
+        maxSupportedTransactionVersion: 1,
+      })
+      .send();
+    expect(landed?.version).toBe(1);
+    expect(landed?.meta?.err).toBeNull();
+  };
+
+  const hex = (key: ArrayLike<number>) => bytesToHex(Uint8Array.from(key));
+
+  async function state() {
+    const account = await fetchMaybePullKeys(rpc, pullKeys);
+    if (!account.exists) throw new Error("No pull keys for the member");
+    const { keys, keyCount, counter, recoveryKey, recoveryStartedAt } =
+      account.data;
+    return {
+      keys: keys.slice(0, keyCount).map(hex),
+      counter,
+      recovery: recoveryStartedAt === 0n ? null : hex(recoveryKey),
+    };
+  }
+
+  /** The new key's proof: it signs for itself. */
+  function proof(key: SoftwarePasskey) {
+    const expiresAt = approvalExpiry();
+    return key.approve(
+      pullKeyChallenge(BENCH_PROGRAM_ADDRESS, member, key.publicKey, expiresAt),
+      expiresAt
+    );
+  }
+
+  /** A registered key's approval of one key change, at the current counter unless given. */
+  async function approval(
+    by: SoftwarePasskey,
+    action: KeyChangeAction,
+    key: Uint8Array,
+    counter?: bigint
+  ) {
+    const expiresAt = approvalExpiry();
+    return by.approve(
+      keyChangeChallenge(
+        BENCH_PROGRAM_ADDRESS,
+        member,
+        action,
+        key,
+        counter ?? (await state()).counter,
+        expiresAt
+      ),
+      expiresAt
+    );
+  }
+
+  let first: SoftwarePasskey;
+  let second: SoftwarePasskey;
+
+  test(
+    "register, add, remove, start recovery and cancel it",
+    async () => {
+      first = await createSoftwarePasskey(origin);
+      second = await createSoftwarePasskey(origin);
+      const replacement = await createSoftwarePasskey(origin);
+
+      await relay(
+        await buildRegisterPullKeyTransaction(await context(), {
+          key: first.publicKey,
+          proof: await proof(first),
+        })
+      );
+      expect(await state()).toEqual({
+        keys: [hex(first.publicKey)],
+        counter: 0n,
+        recovery: null,
+      });
+
+      await relay(
+        await buildAddPullKeyTransaction(await context(), {
+          newKey: second.publicKey,
+          approval: await approval(
+            first,
+            KeyChangeAction.Add,
+            second.publicKey
+          ),
+          proof: await proof(second),
+        })
+      );
+      expect(await state()).toEqual({
+        keys: [hex(first.publicKey), hex(second.publicKey)],
+        counter: 1n,
+        recovery: null,
+      });
+
+      await relay(
+        await buildRemovePullKeyTransaction(await context(), {
+          key: first.publicKey,
+          approval: await approval(
+            second,
+            KeyChangeAction.Remove,
+            first.publicKey
+          ),
+        })
+      );
+      expect(await state()).toEqual({
+        keys: [hex(second.publicKey)],
+        counter: 2n,
+        recovery: null,
+      });
+
+      await relay(
+        await buildStartPullKeyRecoveryTransaction(await context(), {
+          newKey: replacement.publicKey,
+          proof: await proof(replacement),
+        })
+      );
+      expect(await state()).toEqual({
+        keys: [hex(second.publicKey)],
+        counter: 3n,
+        recovery: hex(replacement.publicKey),
+      });
+
+      await relay(
+        await buildCancelPullKeyRecoveryTransaction(await context(), {
+          approval: await approval(
+            second,
+            KeyChangeAction.CancelRecovery,
+            replacement.publicKey
+          ),
+        })
+      );
+      expect(await state()).toEqual({
+        keys: [hex(second.publicKey)],
+        counter: 4n,
+        recovery: null,
+      });
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "the program refuses a stale approval and a removed key's approval",
+    async () => {
+      const another = await createSoftwarePasskey(origin);
+      const refusal = async (approvalOf: () => ReturnType<typeof approval>) => {
+        const error = await buildAddPullKeyTransaction(await context(), {
+          newKey: another.publicKey,
+          approval: await approvalOf(),
+          proof: await proof(another),
+        }).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(TransactionSimulationError);
+        return (error as TransactionSimulationError).logs.join("\n");
+      };
+
+      // Signed for the counter before the last change: each approval works once.
+      const { counter } = await state();
+      expect(
+        await refusal(() =>
+          approval(second, KeyChangeAction.Add, another.publicKey, counter - 1n)
+        )
+      ).toContain("WrongPasskeyChallenge");
+
+      // The first key was removed: its approval no longer counts.
+      expect(
+        await refusal(() =>
+          approval(first, KeyChangeAction.Add, another.publicKey)
+        )
+      ).toContain("UnknownPasskey");
+
+      expect((await state()).counter).toBe(counter);
+    },
+    TIMEOUT_MS
+  );
+});
