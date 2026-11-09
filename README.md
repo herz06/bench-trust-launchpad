@@ -313,7 +313,53 @@ Connections deposit SOL into each other's open trusted sales and take it back (`
 TRUSTED_SALE_E2E_RPC=http://127.0.0.1:8899 TRUSTED_SALE_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
 ```
 
-CI's "Program" job runs it last, after the pull-key and token-creation tests, on the same surfnet.
+CI's "Program" job runs it after the pull-key and token-creation tests, on the same surfnet.
+
+## Close and launch
+
+Once Bench has opened launches, an owner closes their trusted sale with one signature. A permissionless `launch` then creates the token's Meteora DAMM v2 pool, locks the position's anchor and buys with the presale, all in one instruction, and the depositors' tokens are paid out in batches (`docs/creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `docs/damm-v2.md`).
+
+1. **The launch settings.** The admin keypair sets them, one script each, from the repository root. Each prints the settings before and after:
+
+   ```bash
+   bun scripts/set-damm-config.ts <rpc-url> <admin-keypair.json> <config address>   # Bench's dedicated DAMM v2 config
+   bun scripts/set-template.ts    <rpc-url> <admin-keypair.json> 50                 # the starting market cap M0, in SOL
+   bun scripts/open-launches.ts   <rpc-url> <admin-keypair.json> --irreversible     # from now on owners can close
+   bun scripts/freeze-template.ts <rpc-url> <admin-keypair.json> --irreversible     # before the public mainnet launch
+   ```
+
+   - Opening launches and freezing the template can't be undone, on any cluster: both scripts refuse to run without `--irreversible`.
+   - Devnet's config is `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`. The program accepts only a dynamic DAMM v2 config whose pool creator authority is its own PDA.
+
+2. **A local surfnet** that doesn't fork a cluster has neither Meteora's program nor Bench's config. Load both from the test fixtures, then set the config as above:
+
+   ```bash
+   bun scripts/surfnet-load-damm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
+   ```
+
+3. **A run on a real cluster** (devnet), with the generated members in a local database. Run it on Windows, where Node is:
+
+   ```bash
+   npm run close-and-launch:devnet                              # a survey: settings, sales, connections. Sends nothing
+   npm run close-and-launch:devnet -- --deposit dn4:dn3:0.001   # dn4 deposits into dn3's sale, through prepare and relay
+   npm run close-and-launch:devnet -- --expect-refusal dn1      # while launches are closed: a close must be refused
+   npm run close-and-launch:devnet -- --launch dn1              # pull key, close_sale, launch, payouts, then the read-back
+   ```
+
+   - `--deposit` needs `APPROVAL_SIGNER_KEYPAIR_PATH`. A variable set on the command line wins over `.env.local`, so a rehearsal on a surfnet that forks devnet is the same commands with `SOLANA_RPC_URL=http://127.0.0.1:8899` in front.
+   - The owner's pull key is a software passkey derived from their X id, so a later run can approve with it again. Anyone could compute it: generated members only.
+   - `--launch` can be run again: it picks up where an earlier run stopped, and on a finished launch it only reads back.
+   - A second opinion on what it reads back: `spike/scripts/15-check-launch.ts <mint>` checks a launched token with Meteora's own SDK. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key: its results file records the URL.
+
+### End-to-end test
+
+`tests/e2e/close-and-launch.e2e.test.ts` loads Meteora DAMM v2 and Bench's config from the fixtures into the surfnet, lets connections deposit into two owners' sales, and checks that a close is refused until the admin has set the config and the template and opened launches. Then each owner closes with one signature, Bench's payer launches and pays out, and the test reads back the pool, the position, the tokens bought, the opening price and every depositor's share. It skips unless `CLOSE_LAUNCH_E2E_RPC` names a surfnet:
+
+```bash
+CLOSE_LAUNCH_E2E_RPC=http://127.0.0.1:8899 CLOSE_LAUNCH_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+```
+
+Opening launches can't be undone, so on a surfnet where an earlier run opened them the refusal before the switch is skipped. CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
 
 ## Regenerating the Client
 
