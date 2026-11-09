@@ -156,6 +156,25 @@ describe("server settings", () => {
     ).toBe("/keys/uploader-keypair.json");
   });
 
+  test("the approval key: a file on local and devnet only, refused in production", () => {
+    expect(parseServerEnv(base).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
+    expect(
+      parseServerEnv({
+        ...base,
+        APPROVAL_SIGNER_KEYPAIR_PATH: " /keys/approval-keypair.json ",
+      }).APPROVAL_SIGNER_KEYPAIR_PATH
+    ).toBe("/keys/approval-keypair.json");
+    expect(() =>
+      parseServerEnv({
+        ...production,
+        APPROVAL_SIGNER_KEYPAIR_PATH: "/keys/approval-keypair.json",
+      })
+    ).toThrow(
+      /APPROVAL_SIGNER_KEYPAIR_PATH: a key file is refused in production/
+    );
+    expect(parseServerEnv(production).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
+  });
+
   test("founders by X account id", () => {
     expect(
       parseServerEnv({ ...base, FOUNDER_X_USER_IDS: " 123, 456 ,," })
