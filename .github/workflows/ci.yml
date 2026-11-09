@@ -125,10 +125,12 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      - name: Pull keys and token creation end to end (v1 transactions; the relay, the opener and the go-live job; Metaplex from the test fixture)
+      - name: Pull keys, token creation and the trusted sale end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals; Metaplex from the test fixture)
         env:
           PULL_KEYS_E2E_RPC: http://127.0.0.1:8899
           PULL_KEYS_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
           TOKEN_E2E_RPC: http://127.0.0.1:8899
           TOKEN_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+          TRUSTED_SALE_E2E_RPC: http://127.0.0.1:8899
+          TRUSTED_SALE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
         run: npm run test:e2e
