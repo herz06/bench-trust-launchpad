@@ -16,11 +16,13 @@ import {
 } from "@solana/kit";
 
 /**
- * Where a token's trusted sale stands. `Open` from token creation on; the
- * close and the launch (steps 4–5) add their phases.
+ * Where a token's trusted sale stands: `Open` from token creation on, `Closed`
+ * by the owner's `close_sale`, `Live` once `launch` has run.
  */
 export enum SalePhase {
   Open,
+  Closed,
+  Live,
 }
 
 export type SalePhaseArgs = SalePhase;

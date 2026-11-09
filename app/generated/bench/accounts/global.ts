@@ -17,10 +17,18 @@ import {
   fixEncoderSize,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
+  getU128Decoder,
+  getU128Encoder,
+  getU32Decoder,
+  getU32Encoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -75,8 +83,40 @@ export type Global = {
    */
   approvalSigner: Address;
   /**
-   * Room for later steps' settings (launch switch, M0, …), so they can be
-   * added without resizing the account. All zero for now.
+   * The launch switch: off at deployment, turned on once by the admin with
+   * `open_launches`, and never off again. Owners can close their trusted
+   * sale only while it's on. A Global from before this field reads as off.
+   */
+  launchesOpen: boolean;
+  /** Once set (`freeze_template`), the template below can't change again. */
+  templateFrozen: boolean;
+  /**
+   * Bench's dedicated DAMM v2 config, whose pool creator authority is this
+   * program's PDA `["damm_pool_creator"]`. All zero (unset) until the admin
+   * sets it with `set_damm_config`.
+   */
+  dammConfig: Address;
+  /** The template's starting market cap M0, in lamports. 0 while unset. */
+  startingMarketCap: bigint;
+  /**
+   * The starting price as DAMM v2 stores it: floor(sqrt(M0 / supply) * 2^64),
+   * in lamports per base unit. Checked against M0 when it's set.
+   */
+  sqrtMinPrice: bigint;
+  /**
+   * Liquidity of the token-only launch position holding the full supply
+   * between `sqrt_min_price` and DAMM v2's maximum price. Computed by the
+   * program when the template is set.
+   */
+  launchLiquidity: bigint;
+  /**
+   * The fee scheduler's `sqrt_price_step_bps`, derived from M0
+   * (`docs/fee-schedule.md`). Checked against M0 when it's set.
+   */
+  feeSqrtPriceStepBps: number;
+  /**
+   * Room for later steps' settings, so they can be added without resizing
+   * the account. All zero for now.
    */
   reserved: ReadonlyUint8Array;
 };
@@ -106,8 +146,40 @@ export type GlobalArgs = {
    */
   approvalSigner: Address | HasAddress;
   /**
-   * Room for later steps' settings (launch switch, M0, …), so they can be
-   * added without resizing the account. All zero for now.
+   * The launch switch: off at deployment, turned on once by the admin with
+   * `open_launches`, and never off again. Owners can close their trusted
+   * sale only while it's on. A Global from before this field reads as off.
+   */
+  launchesOpen: boolean;
+  /** Once set (`freeze_template`), the template below can't change again. */
+  templateFrozen: boolean;
+  /**
+   * Bench's dedicated DAMM v2 config, whose pool creator authority is this
+   * program's PDA `["damm_pool_creator"]`. All zero (unset) until the admin
+   * sets it with `set_damm_config`.
+   */
+  dammConfig: Address | HasAddress;
+  /** The template's starting market cap M0, in lamports. 0 while unset. */
+  startingMarketCap: number | bigint;
+  /**
+   * The starting price as DAMM v2 stores it: floor(sqrt(M0 / supply) * 2^64),
+   * in lamports per base unit. Checked against M0 when it's set.
+   */
+  sqrtMinPrice: number | bigint;
+  /**
+   * Liquidity of the token-only launch position holding the full supply
+   * between `sqrt_min_price` and DAMM v2's maximum price. Computed by the
+   * program when the template is set.
+   */
+  launchLiquidity: number | bigint;
+  /**
+   * The fee scheduler's `sqrt_price_step_bps`, derived from M0
+   * (`docs/fee-schedule.md`). Checked against M0 when it's set.
+   */
+  feeSqrtPriceStepBps: number;
+  /**
+   * Room for later steps' settings, so they can be added without resizing
+   * the account. All zero for now.
    */
   reserved: ReadonlyUint8Array;
 };
@@ -123,7 +195,14 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["bump", getU8Encoder()],
       ["benchPayer", getAddressEncoder()],
       ["approvalSigner", getAddressEncoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 192)],
+      ["launchesOpen", getBooleanEncoder()],
+      ["templateFrozen", getBooleanEncoder()],
+      ["dammConfig", getAddressEncoder()],
+      ["startingMarketCap", getU64Encoder()],
+      ["sqrtMinPrice", getU128Encoder()],
+      ["launchLiquidity", getU128Encoder()],
+      ["feeSqrtPriceStepBps", getU32Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 114)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -139,7 +218,14 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["bump", getU8Decoder()],
     ["benchPayer", getAddressDecoder()],
     ["approvalSigner", getAddressDecoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 192)],
+    ["launchesOpen", getBooleanDecoder()],
+    ["templateFrozen", getBooleanDecoder()],
+    ["dammConfig", getAddressDecoder()],
+    ["startingMarketCap", getU64Decoder()],
+    ["sqrtMinPrice", getU128Decoder()],
+    ["launchLiquidity", getU128Decoder()],
+    ["feeSqrtPriceStepBps", getU32Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 114)],
   ]);
 }
 

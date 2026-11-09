@@ -7,6 +7,7 @@
  */
 
 export * from "./global";
+export * from "./launchRecord";
 export * from "./pullKeys";
 export * from "./ticket";
 export * from "./tokenNumber";

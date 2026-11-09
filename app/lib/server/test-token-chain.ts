@@ -158,7 +158,15 @@ export async function deployPrograms(
         bump,
         benchPayer: options.benchPayer ?? SYSTEM_PROGRAM,
         approvalSigner: SYSTEM_PROGRAM,
-        reserved: new Uint8Array(192),
+        // The launch settings (step 5): unset, as on a fresh deployment.
+        launchesOpen: false,
+        templateFrozen: false,
+        dammConfig: SYSTEM_PROGRAM,
+        startingMarketCap: 0n,
+        sqrtMinPrice: 0n,
+        launchLiquidity: 0n,
+        feeSqrtPriceStepBps: 0,
+        reserved: new Uint8Array(114),
       })
     ),
   });
@@ -287,7 +295,8 @@ export async function writeToken(
         saleVaultBump,
         presaleTotal: 0n,
         depositors: 0,
-        reserved: new Uint8Array(52),
+        closedAt: 0n,
+        reserved: new Uint8Array(44),
       })
     ),
   });

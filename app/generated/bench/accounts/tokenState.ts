@@ -86,9 +86,11 @@ export type TokenState = {
   /** Tickets holding more than 0. */
   depositors: number;
   /**
-   * Room for the close and the launch (step 5). All zero for now; a token
-   * state from before the trusted sale's fields existed reads as 0 deposits.
+   * Unix time of the owner's `close_sale`; 0 while the sale is open. A token
+   * state from before this field existed reads as 0.
    */
+  closedAt: bigint;
+  /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
 
@@ -116,9 +118,11 @@ export type TokenStateArgs = {
   /** Tickets holding more than 0. */
   depositors: number;
   /**
-   * Room for the close and the launch (step 5). All zero for now; a token
-   * state from before the trusted sale's fields existed reads as 0 deposits.
+   * Unix time of the owner's `close_sale`; 0 while the sale is open. A token
+   * state from before this field existed reads as 0.
    */
+  closedAt: number | bigint;
+  /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
 
@@ -137,7 +141,8 @@ export function getTokenStateEncoder(): FixedSizeEncoder<TokenStateArgs> {
       ["saleVaultBump", getU8Encoder()],
       ["presaleTotal", getU64Encoder()],
       ["depositors", getU32Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 52)],
+      ["closedAt", getI64Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 44)],
     ]),
     (value) => ({ ...value, discriminator: TOKEN_STATE_DISCRIMINATOR })
   );
@@ -157,7 +162,8 @@ export function getTokenStateDecoder(): FixedSizeDecoder<TokenState> {
     ["saleVaultBump", getU8Decoder()],
     ["presaleTotal", getU64Decoder()],
     ["depositors", getU32Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 52)],
+    ["closedAt", getI64Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 44)],
   ]);
 }
 

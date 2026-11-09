@@ -115,6 +115,44 @@ export const BENCH_ERROR__EMPTY_TICKET = 0x179f; // 6047
 export const BENCH_ERROR__TICKET_NOT_EMPTY = 0x17a0; // 6048
 /** TicketApprovalLive: The ticket's last approval hasn't expired yet */
 export const BENCH_ERROR__TICKET_APPROVAL_LIVE = 0x17a1; // 6049
+/** SaleNotClosed: The trusted sale isn't closed, or the token is already live */
+export const BENCH_ERROR__SALE_NOT_CLOSED = 0x17a2; // 6050
+/** CloseLapsed: The close lapsed: the owner has to close the trusted sale again */
+export const BENCH_ERROR__CLOSE_LAPSED = 0x17a3; // 6051
+/** LaunchSettingsNotSet: The admin hasn't set the DAMM v2 config and the template yet */
+export const BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET = 0x17a4; // 6052
+/** EmptySale: The trusted sale is empty */
+export const BENCH_ERROR__EMPTY_SALE = 0x17a5; // 6053
+/** WrongMint: Not this token's mint, or not wrapped SOL */
+export const BENCH_ERROR__WRONG_MINT = 0x17a6; // 6054
+/** WrongDammProgram: Not the DAMM v2 program */
+export const BENCH_ERROR__WRONG_DAMM_PROGRAM = 0x17a7; // 6055
+/** WrongDammConfig: Not Bench's DAMM v2 config */
+export const BENCH_ERROR__WRONG_DAMM_CONFIG = 0x17a8; // 6056
+/** WrongPoolAuthority: Not DAMM v2's pool authority */
+export const BENCH_ERROR__WRONG_POOL_AUTHORITY = 0x17a9; // 6057
+/** SupplyNotInPool: The pool didn't take the full supply */
+export const BENCH_ERROR__SUPPLY_NOT_IN_POOL = 0x17aa; // 6058
+/** PresaleNotFullyUsed: The presale swap didn't use the whole presale */
+export const BENCH_ERROR__PRESALE_NOT_FULLY_USED = 0x17ab; // 6059
+/** NothingBought: The presale swap bought no tokens */
+export const BENCH_ERROR__NOTHING_BOUGHT = 0x17ac; // 6060
+/** InvalidDammConfig: Not a DAMM v2 config whose pool creator authority is this program's PDA */
+export const BENCH_ERROR__INVALID_DAMM_CONFIG = 0x17ad; // 6061
+/** InvalidTemplate: The starting price or the fee step doesn't follow from the starting market cap */
+export const BENCH_ERROR__INVALID_TEMPLATE = 0x17ae; // 6062
+/** TemplateIsFrozen: The template is frozen */
+export const BENCH_ERROR__TEMPLATE_IS_FROZEN = 0x17af; // 6063
+/** LaunchesAlreadyOpen: Launches are already open */
+export const BENCH_ERROR__LAUNCHES_ALREADY_OPEN = 0x17b0; // 6064
+/** LaunchesNotOpen: Launches aren't open yet */
+export const BENCH_ERROR__LAUNCHES_NOT_OPEN = 0x17b1; // 6065
+/** OddPayoutAccounts: Payout accounts come in pairs: a ticket and a token account */
+export const BENCH_ERROR__ODD_PAYOUT_ACCOUNTS = 0x17b2; // 6066
+/** WrongPayoutTicket: Not a ticket of this token's trusted sale */
+export const BENCH_ERROR__WRONG_PAYOUT_TICKET = 0x17b3; // 6067
+/** WrongPayoutDestination: The token account isn't the depositor's, or holds another token */
+export const BENCH_ERROR__WRONG_PAYOUT_DESTINATION = 0x17b4; // 6068
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -128,24 +166,33 @@ export type BenchError =
   | typeof BENCH_ERROR__BAD_PASSKEY_MESSAGE
   | typeof BENCH_ERROR__BAD_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
+  | typeof BENCH_ERROR__CLOSE_LAPSED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
+  | typeof BENCH_ERROR__EMPTY_SALE
   | typeof BENCH_ERROR__EMPTY_TICKET
   | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
+  | typeof BENCH_ERROR__INVALID_DAMM_CONFIG
   | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
+  | typeof BENCH_ERROR__INVALID_TEMPLATE
   | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
   | typeof BENCH_ERROR__LAST_PULL_KEY
+  | typeof BENCH_ERROR__LAUNCHES_ALREADY_OPEN
+  | typeof BENCH_ERROR__LAUNCHES_NOT_OPEN
+  | typeof BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET
   | typeof BENCH_ERROR__MINT_NOT_BEFORE_WSOL
   | typeof BENCH_ERROR__MISSING_APPROVAL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
   | typeof BENCH_ERROR__NOT_BENCH_PAYER
+  | typeof BENCH_ERROR__NOTHING_BOUGHT
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
+  | typeof BENCH_ERROR__ODD_PAYOUT_ACCOUNTS
   | typeof BENCH_ERROR__OVERFLOW
   | typeof BENCH_ERROR__OWNER_CANT_DEPOSIT
   | typeof BENCH_ERROR__OWNER_HAS_DATA
@@ -153,18 +200,28 @@ export type BenchError =
   | typeof BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED
   | typeof BENCH_ERROR__OWNER_NOT_WALLET_KEY
   | typeof BENCH_ERROR__PASSKEY_NOT_VERIFIED
+  | typeof BENCH_ERROR__PRESALE_NOT_FULLY_USED
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
+  | typeof BENCH_ERROR__SALE_NOT_CLOSED
   | typeof BENCH_ERROR__SALE_NOT_OPEN
+  | typeof BENCH_ERROR__SUPPLY_NOT_IN_POOL
+  | typeof BENCH_ERROR__TEMPLATE_IS_FROZEN
   | typeof BENCH_ERROR__TICKET_APPROVAL_LIVE
   | typeof BENCH_ERROR__TICKET_NOT_EMPTY
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
+  | typeof BENCH_ERROR__WRONG_DAMM_CONFIG
+  | typeof BENCH_ERROR__WRONG_DAMM_PROGRAM
+  | typeof BENCH_ERROR__WRONG_MINT
   | typeof BENCH_ERROR__WRONG_OWNER
   | typeof BENCH_ERROR__WRONG_PASSKEY
   | typeof BENCH_ERROR__WRONG_PASSKEY_CHALLENGE
+  | typeof BENCH_ERROR__WRONG_PAYOUT_DESTINATION
+  | typeof BENCH_ERROR__WRONG_PAYOUT_TICKET
+  | typeof BENCH_ERROR__WRONG_POOL_AUTHORITY
   | typeof BENCH_ERROR__WRONG_SYSVAR
   | typeof BENCH_ERROR__WRONG_TICKET;
 
@@ -182,24 +239,33 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__BAD_PASSKEY_MESSAGE]: `The signed message is not WebAuthn authenticator data plus a client data hash`,
     [BENCH_ERROR__BAD_PASSKEY_SIGNATURE]: `The secp256r1 instruction must verify exactly one signature, all inside itself`,
     [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
+    [BENCH_ERROR__CLOSE_LAPSED]: `The close lapsed: the owner has to close the trusted sale again`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
+    [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key`,
+    [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
+    [BENCH_ERROR__INVALID_TEMPLATE]: `The starting price or the fee step doesn't follow from the starting market cap`,
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
+    [BENCH_ERROR__LAUNCHES_ALREADY_OPEN]: `Launches are already open`,
+    [BENCH_ERROR__LAUNCHES_NOT_OPEN]: `Launches aren't open yet`,
+    [BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET]: `The admin hasn't set the DAMM v2 config and the template yet`,
     [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so the token is always token A`,
     [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
     [BENCH_ERROR__NOT_BENCH_PAYER]: `Only Bench's payer can create tokens`,
+    [BENCH_ERROR__NOTHING_BOUGHT]: `The presale swap bought no tokens`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
+    [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in pairs: a ticket and a token account`,
     [BENCH_ERROR__OVERFLOW]: `Arithmetic overflow`,
     [BENCH_ERROR__OWNER_CANT_DEPOSIT]: `The owner can't deposit into their own trusted sale`,
     [BENCH_ERROR__OWNER_HAS_DATA]: `The owner must be a wallet: an account without data`,
@@ -207,18 +273,28 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED]: `The owner must be a wallet: an account of the System Program`,
     [BENCH_ERROR__OWNER_NOT_WALLET_KEY]: `The owner must be a wallet key, not a program address`,
     [BENCH_ERROR__PASSKEY_NOT_VERIFIED]: `The passkey approval lacks user presence or user verification`,
+    [BENCH_ERROR__PRESALE_NOT_FULLY_USED]: `The presale swap didn't use the whole presale`,
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,
+    [BENCH_ERROR__SALE_NOT_CLOSED]: `The trusted sale isn't closed, or the token is already live`,
     [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
+    [BENCH_ERROR__SUPPLY_NOT_IN_POOL]: `The pool didn't take the full supply`,
+    [BENCH_ERROR__TEMPLATE_IS_FROZEN]: `The template is frozen`,
     [BENCH_ERROR__TICKET_APPROVAL_LIVE]: `The ticket's last approval hasn't expired yet`,
     [BENCH_ERROR__TICKET_NOT_EMPTY]: `The ticket still holds a deposit`,
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
+    [BENCH_ERROR__WRONG_DAMM_CONFIG]: `Not Bench's DAMM v2 config`,
+    [BENCH_ERROR__WRONG_DAMM_PROGRAM]: `Not the DAMM v2 program`,
+    [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,
     [BENCH_ERROR__WRONG_OWNER]: `These pull keys belong to another owner`,
     [BENCH_ERROR__WRONG_PASSKEY]: `The proof is not signed by the key being registered`,
     [BENCH_ERROR__WRONG_PASSKEY_CHALLENGE]: `The passkey approval is not for this challenge`,
+    [BENCH_ERROR__WRONG_PAYOUT_DESTINATION]: `The token account isn't the depositor's, or holds another token`,
+    [BENCH_ERROR__WRONG_PAYOUT_TICKET]: `Not a ticket of this token's trusted sale`,
+    [BENCH_ERROR__WRONG_POOL_AUTHORITY]: `Not DAMM v2's pool authority`,
     [BENCH_ERROR__WRONG_SYSVAR]: `Not the Instructions sysvar`,
     [BENCH_ERROR__WRONG_TICKET]: `This ticket belongs to another depositor or token`,
   };
