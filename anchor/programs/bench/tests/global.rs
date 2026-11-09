@@ -17,7 +17,9 @@ fn the_upgrade_authority_initializes_global() {
     assert_eq!(global.origin(), ORIGIN.as_bytes());
     assert_eq!(global.bench_payer, solana_sdk::pubkey::Pubkey::default());
     assert!(!global.has_bench_payer());
-    assert_eq!(global.reserved, [0u8; 224]);
+    assert_eq!(global.approval_signer, solana_sdk::pubkey::Pubkey::default());
+    assert!(!global.has_approval_signer());
+    assert_eq!(global.reserved, [0u8; 192]);
     assert_eq!(env.svm.get_account(&global_pda()).unwrap().data.len(), 362);
 }
 

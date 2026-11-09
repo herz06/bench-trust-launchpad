@@ -6,7 +6,9 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./approvalSignerSet";
 export * from "./benchPayerSet";
+export * from "./deposited";
 export * from "./passkeyOriginSet";
 export * from "./pullKeyAdded";
 export * from "./pullKeyRecoveryCancelled";
@@ -14,4 +16,6 @@ export * from "./pullKeyRecoveryCompleted";
 export * from "./pullKeyRecoveryStarted";
 export * from "./pullKeyRegistered";
 export * from "./pullKeyRemoved";
+export * from "./ticketClosed";
 export * from "./tokenCreated";
+export * from "./withdrawn";

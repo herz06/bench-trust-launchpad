@@ -68,8 +68,15 @@ export type Global = {
    */
   benchPayer: Address;
   /**
-   * Room for later steps' settings (approval signer, launch switch, M0, …),
-   * so they can be added without resizing the account. All zero for now.
+   * The key whose Ed25519 approvals `presale_deposit` requires: Bench's
+   * backend signs one for each deposit by a connection. All zero (unset)
+   * until the admin sets it with `set_approval_signer`; a Global from before
+   * this field existed reads as unset, and deposits are refused until then.
+   */
+  approvalSigner: Address;
+  /**
+   * Room for later steps' settings (launch switch, M0, …), so they can be
+   * added without resizing the account. All zero for now.
    */
   reserved: ReadonlyUint8Array;
 };
@@ -92,8 +99,15 @@ export type GlobalArgs = {
    */
   benchPayer: Address | HasAddress;
   /**
-   * Room for later steps' settings (approval signer, launch switch, M0, …),
-   * so they can be added without resizing the account. All zero for now.
+   * The key whose Ed25519 approvals `presale_deposit` requires: Bench's
+   * backend signs one for each deposit by a connection. All zero (unset)
+   * until the admin sets it with `set_approval_signer`; a Global from before
+   * this field existed reads as unset, and deposits are refused until then.
+   */
+  approvalSigner: Address | HasAddress;
+  /**
+   * Room for later steps' settings (launch switch, M0, …), so they can be
+   * added without resizing the account. All zero for now.
    */
   reserved: ReadonlyUint8Array;
 };
@@ -108,7 +122,8 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["passkeyOrigin", fixEncoderSize(getBytesEncoder(), 64)],
       ["bump", getU8Encoder()],
       ["benchPayer", getAddressEncoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 224)],
+      ["approvalSigner", getAddressEncoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 192)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -123,7 +138,8 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["passkeyOrigin", fixDecoderSize(getBytesDecoder(), 64)],
     ["bump", getU8Decoder()],
     ["benchPayer", getAddressDecoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 224)],
+    ["approvalSigner", getAddressDecoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 192)],
   ]);
 }
 

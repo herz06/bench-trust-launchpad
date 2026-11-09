@@ -3,12 +3,23 @@
 //! Build step 2: the global settings and the owners' pull keys, the passkeys
 //! that approve a pull (`docs/connections-and-approvals.md`, Wallet authority).
 //! Build step 3: token creation, which opens the owner's trusted sale
-//! (`docs/creator-withdrawal-model.md`, Token creation). Later steps add the
-//! trusted sale's deposits, launch, the pull and fees.
+//! (`docs/creator-withdrawal-model.md`, Token creation). Build step 4: the
+//! trusted sale's deposits and withdrawals (Connections; Presale and launch).
+//! Later steps add the close and launch, the pull and fees.
 //!
 //! - `initialize_global` (the program's upgrade authority) and
 //!   `set_passkey_origin` (admin): Bench's site, which every passkey approval
-//!   must come from. `set_bench_payer` (admin): the payer `create_token` requires.
+//!   must come from. `set_bench_payer` (admin): the payer `create_token` and
+//!   deposits require. `set_approval_signer` (admin): the key whose Ed25519
+//!   approvals deposits require.
+//! - `presale_deposit`: a connection deposits SOL into an open trusted sale,
+//!   with a Bench approval for their wallet and this token directly before
+//!   (an Ed25519 check), signed by them and Bench's payer, which pays the
+//!   fee and the ticket's rent. At least 0.001 SOL; never the owner.
+//! - `presale_withdraw`: the depositor takes their whole deposit back while
+//!   the sale is open. Only the depositor signs: Bench pays the fee by policy
+//!   but can't block it. `close_ticket` (anyone): closes an empty ticket once
+//!   its last approval has expired, refunding Bench's payer.
 //! - `create_token`: signed only by Bench's payer and the new mint. Creates
 //!   the mint (classic SPL Token, 6 decimals, no freeze authority), its
 //!   unchangeable Metaplex metadata (`TT <n>`), mints the full supply into the
@@ -32,6 +43,7 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::bpf_loader_upgradeable;
 use anchor_lang::system_program;
+use anchor_lang::AccountsClose;
 use anchor_spl::metadata::{
     create_metadata_accounts_v3, mpl_token_metadata::types::DataV2, CreateMetadataAccountsV3,
     Metadata,
@@ -40,18 +52,21 @@ use anchor_spl::token::{
     self, spl_token::instruction::AuthorityType, Mint, MintTo, SetAuthority, Token, TokenAccount,
 };
 
+pub mod approval;
 mod error;
 mod events;
 pub mod passkey;
 mod state;
 pub mod token_rules;
 
+pub use approval::ED25519_PROGRAM_ID;
 pub use error::BenchError;
 pub use events::*;
 pub use passkey::{ClientData, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID, SECP256R1_PROGRAM_ID};
-pub use state::{Global, PullKeys, SalePhase, TokenNumber, TokenState};
+pub use state::{Global, PullKeys, SalePhase, Ticket, TokenNumber, TokenState};
 pub use token_rules::WSOL_MINT;
 
+use approval::{approval_signature_before, check_approval_message, check_deposit_approval_expiry};
 use passkey::{
     check_expiry, key_change_challenge, passkey_signature_before, pull_key_challenge,
     require_top_level, verify_webauthn,
@@ -127,6 +142,24 @@ pub const METADATA_URI_PREFIX: &[u8] = b"https://arweave.net/";
 /// An Arweave id: 32 bytes in base64url, without padding.
 pub const ARWEAVE_ID_LEN: usize = 43;
 
+/// Seed of a depositor's ticket, followed by the mint and the depositor's wallet.
+#[constant]
+pub const TICKET_SEED: &[u8] = b"ticket";
+/// The smallest single deposit, in lamports (0.001 SOL): not a trust
+/// threshold, only enough that the presale swap always produces tokens.
+#[constant]
+pub const MIN_DEPOSIT_LAMPORTS: u64 = 1_000_000;
+/// A deposit approval may be valid for at most this long (seconds). Bench's
+/// backend issues them about 10 minutes ahead.
+#[constant]
+pub const MAX_DEPOSIT_APPROVAL_LIFETIME: i64 = 900;
+/// Domain of a deposit approval (see `approval::approval_message`).
+#[constant]
+pub const APPROVAL_DOMAIN: &[u8] = b"bench-approval-v1";
+/// A deposit approval's message: the domain (17), program id, wallet and
+/// mint (32 each), and `expires_at` (8).
+pub const APPROVAL_MESSAGE_LEN: usize = 121;
+
 #[program]
 pub mod bench {
     use super::*;
@@ -139,7 +172,8 @@ pub mod bench {
         global.set_origin(&passkey_origin)?;
         global.bump = ctx.bumps.global;
         global.bench_payer = Pubkey::default();
-        global.reserved = [0u8; 224];
+        global.approval_signer = Pubkey::default();
+        global.reserved = [0u8; 192];
         emit!(PasskeyOriginSet { origin: passkey_origin });
         Ok(())
     }
@@ -157,6 +191,22 @@ pub mod bench {
         require!(bench_payer != Pubkey::default(), BenchError::InvalidBenchPayer);
         ctx.accounts.global.bench_payer = bench_payer;
         emit!(BenchPayerSet { bench_payer });
+        Ok(())
+    }
+
+    /// Sets the approval signer: the key whose Ed25519 approvals
+    /// `presale_deposit` requires (Bench's backend signs one per deposit, for
+    /// a connection's own wallet and one token). The admin can rotate it.
+    pub fn set_approval_signer(
+        ctx: Context<SetApprovalSigner>,
+        approval_signer: Pubkey,
+    ) -> Result<()> {
+        require!(
+            approval_signer != Pubkey::default(),
+            BenchError::InvalidApprovalSigner
+        );
+        ctx.accounts.global.approval_signer = approval_signer;
+        emit!(ApprovalSignerSet { approval_signer });
         Ok(())
     }
 
@@ -258,13 +308,164 @@ pub mod bench {
         token_state.bump = ctx.bumps.token_state;
         token_state.token_vault_bump = ctx.bumps.token_vault;
         token_state.sale_vault_bump = ctx.bumps.sale_vault;
-        token_state.reserved = [0u8; 64];
+        token_state.presale_total = 0;
+        token_state.depositors = 0;
+        token_state.reserved = [0u8; 52];
 
         let token_number = &mut ctx.accounts.token_number;
         token_number.mint = mint;
         token_number.bump = ctx.bumps.token_number;
 
         emit!(TokenCreated { mint, owner, number });
+        Ok(())
+    }
+
+    /// A connection deposits `amount` lamports into an open trusted sale
+    /// (`docs/creator-withdrawal-model.md`, Connections and Presale and
+    /// launch). The Ed25519 instruction directly before must be a Bench
+    /// approval for exactly this wallet and this token, current, and newer
+    /// than the last one the depositor's ticket used. The depositor and Bench's
+    /// payer sign; the payer pays the fee and the ticket's rent.
+    pub fn presale_deposit(ctx: Context<PresaleDeposit>, amount: u64) -> Result<()> {
+        let instructions = ctx.accounts.instructions.to_account_info();
+        // Only as a top-level instruction, so the one before it is the approval.
+        require_top_level(&instructions)?;
+        // The approval directly before: one Ed25519 signature, all inside it.
+        let (signer, message) = approval_signature_before(&instructions)?;
+        // Signed with Bench's approval key.
+        let global = &ctx.accounts.global;
+        require!(global.has_approval_signer(), BenchError::ApprovalSignerNotSet);
+        require!(
+            signer == global.approval_signer,
+            BenchError::WrongApprovalSigner
+        );
+        // For this program, this wallet and this token; current, short-lived,
+        // and newer than the last approval the ticket used.
+        let depositor = ctx.accounts.depositor.key();
+        let mint = ctx.accounts.token_state.mint;
+        let expires_at = check_approval_message(&message, &depositor, &mint)?;
+        let now = Clock::get()?.unix_timestamp;
+        check_deposit_approval_expiry(expires_at, now)?;
+        let ticket = &mut ctx.accounts.ticket;
+        if ticket.depositor == Pubkey::default() {
+            // A new ticket (its first deposit, or the first since it closed).
+            ticket.depositor = depositor;
+            ticket.mint = mint;
+            ticket.amount = 0;
+            ticket.last_approval_expires_at = 0;
+            ticket.bump = ctx.bumps.ticket;
+            ticket.reserved = [0u8; 32];
+        } else {
+            require!(
+                ticket.depositor == depositor && ticket.mint == mint,
+                BenchError::WrongTicket
+            );
+        }
+        require!(
+            expires_at > ticket.last_approval_expires_at,
+            BenchError::ApprovalAlreadyUsed
+        );
+        // An open sale, not the owner's own, and at least the technical minimum.
+        let state = &mut ctx.accounts.token_state;
+        require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
+        require!(depositor != state.owner, BenchError::OwnerCantDeposit);
+        require!(amount >= MIN_DEPOSIT_LAMPORTS, BenchError::DepositTooSmall);
+
+        system_program::transfer(
+            CpiContext::new(
+                ctx.accounts.system_program.key(),
+                system_program::Transfer {
+                    from: ctx.accounts.depositor.to_account_info(),
+                    to: ctx.accounts.sale_vault.to_account_info(),
+                },
+            ),
+            amount,
+        )?;
+
+        if ticket.amount == 0 {
+            state.depositors = state.depositors.checked_add(1).ok_or(BenchError::Overflow)?;
+        }
+        ticket.amount = ticket.amount.checked_add(amount).ok_or(BenchError::Overflow)?;
+        ticket.last_approval_expires_at = expires_at;
+        state.presale_total = state
+            .presale_total
+            .checked_add(amount)
+            .ok_or(BenchError::Overflow)?;
+        emit!(Deposited {
+            mint,
+            depositor,
+            amount,
+            ticket_amount: ticket.amount,
+            presale_total: state.presale_total,
+        });
+        Ok(())
+    }
+
+    /// The depositor takes their whole deposit back while the sale is open.
+    /// The ticket closes (refunding its rent to Bench's payer) only if its last
+    /// approval has expired; otherwise it stays, empty, so that approval can't
+    /// be used again, and `close_ticket` closes it later. A new deposit reuses
+    /// it with a fresh approval, with no waiting.
+    pub fn presale_withdraw(ctx: Context<PresaleWithdraw>) -> Result<()> {
+        let amount = ctx.accounts.ticket.amount;
+        require!(amount > 0, BenchError::EmptyTicket);
+        let state = &mut ctx.accounts.token_state;
+        require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
+        let mint = state.mint;
+        let vault_bump = [state.sale_vault_bump];
+        let vault_seeds: &[&[u8]] = &[SALE_VAULT_SEED, mint.as_ref(), &vault_bump];
+
+        // Only the deposit: the vault keeps its rent and anything sent to it directly.
+        system_program::transfer(
+            CpiContext::new_with_signer(
+                ctx.accounts.system_program.key(),
+                system_program::Transfer {
+                    from: ctx.accounts.sale_vault.to_account_info(),
+                    to: ctx.accounts.depositor.to_account_info(),
+                },
+                &[vault_seeds],
+            ),
+            amount,
+        )?;
+
+        state.presale_total = state
+            .presale_total
+            .checked_sub(amount)
+            .ok_or(BenchError::Overflow)?;
+        state.depositors = state.depositors.checked_sub(1).ok_or(BenchError::Overflow)?;
+        let presale_total = state.presale_total;
+        let depositor = ctx.accounts.depositor.key();
+        let ticket = &mut ctx.accounts.ticket;
+        ticket.amount = 0;
+        let ticket_closed = Clock::get()?.unix_timestamp > ticket.last_approval_expires_at;
+        if ticket_closed {
+            ctx.accounts
+                .ticket
+                .close(ctx.accounts.bench_payer.to_account_info())?;
+        }
+        emit!(Withdrawn {
+            mint,
+            depositor,
+            amount,
+            presale_total,
+            ticket_closed,
+        });
+        Ok(())
+    }
+
+    /// Closes an empty ticket whose last approval has expired, refunding its
+    /// rent to Bench's payer. Anyone can send it; Bench's backend does.
+    pub fn close_ticket(ctx: Context<CloseTicket>) -> Result<()> {
+        let ticket = &ctx.accounts.ticket;
+        require!(ticket.amount == 0, BenchError::TicketNotEmpty);
+        require!(
+            Clock::get()?.unix_timestamp > ticket.last_approval_expires_at,
+            BenchError::TicketApprovalLive
+        );
+        emit!(TicketClosed {
+            mint: ticket.mint,
+            depositor: ticket.depositor,
+        });
         Ok(())
     }
 
@@ -627,6 +828,124 @@ pub struct CreateToken<'info> {
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub rent: Sysvar<'info, Rent>,
+}
+
+#[derive(Accounts)]
+pub struct SetApprovalSigner<'info> {
+    pub admin: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        has_one = admin @ BenchError::NotAdmin
+    )]
+    pub global: Account<'info, Global>,
+}
+
+#[derive(Accounts)]
+pub struct PresaleDeposit<'info> {
+    /// The depositing connection's wallet: pays the deposit, signs.
+    #[account(mut)]
+    pub depositor: Signer<'info>,
+    /// Bench's payer: pays the fee and the ticket's rent (refunded when the
+    /// ticket closes), and must sign, as for every deposit.
+    #[account(mut)]
+    pub bench_payer: Signer<'info>,
+    #[account(
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        constraint = global.has_bench_payer() @ BenchError::BenchPayerNotSet,
+        constraint = global.bench_payer == bench_payer.key() @ BenchError::NotBenchPayer
+    )]
+    pub global: Box<Account<'info, Global>>,
+    /// The token's state, at its owner's PDA.
+    #[account(
+        mut,
+        seeds = [TOKEN_STATE_SEED, token_state.owner.as_ref()],
+        bump = token_state.bump
+    )]
+    pub token_state: Box<Account<'info, TokenState>>,
+    /// The trusted sale's SOL vault.
+    #[account(
+        mut,
+        seeds = [SALE_VAULT_SEED, token_state.mint.as_ref()],
+        bump = token_state.sale_vault_bump
+    )]
+    pub sale_vault: SystemAccount<'info>,
+    /// The depositor's ticket in this sale: created by their first deposit.
+    #[account(
+        init_if_needed,
+        payer = bench_payer,
+        space = Ticket::SPACE,
+        seeds = [TICKET_SEED, token_state.mint.as_ref(), depositor.key().as_ref()],
+        bump
+    )]
+    pub ticket: Box<Account<'info, Ticket>>,
+    /// CHECK: the Instructions sysvar (address checked).
+    #[account(address = INSTRUCTIONS_SYSVAR_ID @ BenchError::WrongSysvar)]
+    pub instructions: UncheckedAccount<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct PresaleWithdraw<'info> {
+    /// The depositor: gets their whole deposit back.
+    #[account(mut)]
+    pub depositor: Signer<'info>,
+    /// Bench's payer: gets the ticket's rent back if it closes. Not a signer:
+    /// Bench pays the fee by policy (its relay is the fee payer), but can't
+    /// block a withdrawal; a depositor can send one without Bench, paying
+    /// their own fee, so their SOL is never stuck.
+    #[account(mut)]
+    pub bench_payer: SystemAccount<'info>,
+    #[account(
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        constraint = global.has_bench_payer() @ BenchError::BenchPayerNotSet,
+        constraint = global.bench_payer == bench_payer.key() @ BenchError::NotBenchPayer
+    )]
+    pub global: Box<Account<'info, Global>>,
+    #[account(
+        mut,
+        seeds = [TOKEN_STATE_SEED, token_state.owner.as_ref()],
+        bump = token_state.bump
+    )]
+    pub token_state: Box<Account<'info, TokenState>>,
+    #[account(
+        mut,
+        seeds = [SALE_VAULT_SEED, token_state.mint.as_ref()],
+        bump = token_state.sale_vault_bump
+    )]
+    pub sale_vault: SystemAccount<'info>,
+    /// The depositor's own ticket in this sale (seeds bind it to both).
+    #[account(
+        mut,
+        seeds = [TICKET_SEED, token_state.mint.as_ref(), depositor.key().as_ref()],
+        bump = ticket.bump
+    )]
+    pub ticket: Box<Account<'info, Ticket>>,
+    pub system_program: Program<'info, System>,
+}
+
+/// Permissionless: any fee payer may send it.
+#[derive(Accounts)]
+pub struct CloseTicket<'info> {
+    #[account(
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        constraint = global.has_bench_payer() @ BenchError::BenchPayerNotSet
+    )]
+    pub global: Box<Account<'info, Global>>,
+    /// Bench's payer, which paid the ticket's rent and gets it back.
+    #[account(mut, address = global.bench_payer @ BenchError::NotBenchPayer)]
+    pub bench_payer: SystemAccount<'info>,
+    #[account(
+        mut,
+        close = bench_payer,
+        seeds = [TICKET_SEED, ticket.mint.as_ref(), ticket.depositor.as_ref()],
+        bump = ticket.bump
+    )]
+    pub ticket: Box<Account<'info, Ticket>>,
 }
 
 #[derive(Accounts)]

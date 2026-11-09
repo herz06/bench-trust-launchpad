@@ -18,18 +18,28 @@ pub struct Global {
     /// appear any other way. All zero (unset) until the admin sets it with
     /// `set_bench_payer`; a Global from before this field existed reads as unset.
     pub bench_payer: Pubkey,
-    /// Room for later steps' settings (approval signer, launch switch, M0, …),
-    /// so they can be added without resizing the account. All zero for now.
-    pub reserved: [u8; 224],
+    /// The key whose Ed25519 approvals `presale_deposit` requires: Bench's
+    /// backend signs one for each deposit by a connection. All zero (unset)
+    /// until the admin sets it with `set_approval_signer`; a Global from before
+    /// this field existed reads as unset, and deposits are refused until then.
+    pub approval_signer: Pubkey,
+    /// Room for later steps' settings (launch switch, M0, …), so they can be
+    /// added without resizing the account. All zero for now.
+    pub reserved: [u8; 192],
 }
 
 impl Global {
     /// 362 bytes.
-    pub const SPACE: usize = 8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 224;
+    pub const SPACE: usize = 8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 192;
 
     /// Whether the admin has set Bench's payer.
     pub fn has_bench_payer(&self) -> bool {
         self.bench_payer != Pubkey::default()
+    }
+
+    /// Whether the admin has set the approval signer.
+    pub fn has_approval_signer(&self) -> bool {
+        self.approval_signer != Pubkey::default()
     }
 
     /// The origin passkey approvals must come from.
@@ -102,13 +112,20 @@ pub struct TokenState {
     pub token_vault_bump: u8,
     /// Bump of the trusted-sale SOL vault `["sale_vault", mint]`.
     pub sale_vault_bump: u8,
-    /// Room for the trusted sale's fields (step 4). All zero for now.
-    pub reserved: [u8; 64],
+    /// Lamports deposited into the trusted sale and not taken back: the sum
+    /// of the tickets. The vault also holds its rent and any SOL sent to it
+    /// directly, neither of which counts.
+    pub presale_total: u64,
+    /// Tickets holding more than 0.
+    pub depositors: u32,
+    /// Room for the close and the launch (step 5). All zero for now; a token
+    /// state from before the trusted sale's fields existed reads as 0 deposits.
+    pub reserved: [u8; 52],
 }
 
 impl TokenState {
     /// 152 bytes.
-    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 64;
+    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 8 + 4 + 52;
     /// Offset of `mint`, for memcmp filters (mint → token state).
     pub const MINT_OFFSET: usize = 40;
 }
@@ -126,10 +143,36 @@ impl TokenNumber {
     pub const SPACE: usize = 8 + 32 + 1;
 }
 
+/// A connection's deposit in one token's trusted sale (`["ticket", mint,
+/// depositor]`). Created by their first deposit (Bench's payer pays the rent),
+/// added to by later ones, emptied by `presale_withdraw`. It also remembers
+/// the last approval used, so no approval works twice; it closes (refunding
+/// the rent to Bench's payer) once it's empty and that approval has expired.
+#[account]
+pub struct Ticket {
+    /// The depositing connection's wallet.
+    pub depositor: Pubkey,
+    /// The token whose trusted sale this is.
+    pub mint: Pubkey,
+    /// Lamports deposited and not taken back.
+    pub amount: u64,
+    /// Expiry of the last approval a deposit used; the next must expire later.
+    pub last_approval_expires_at: i64,
+    pub bump: u8,
+    /// Room for the payout (step 5). All zero for now.
+    pub reserved: [u8; 32],
+}
+
+impl Ticket {
+    /// 121 bytes.
+    pub const SPACE: usize = 8 + 32 + 32 + 8 + 8 + 1 + 32;
+}
+
 const _: () = assert!(Global::SPACE == 362);
 const _: () = assert!(PullKeys::SPACE == 223);
 const _: () = assert!(TokenState::SPACE == 152);
 const _: () = assert!(TokenNumber::SPACE == 41);
+const _: () = assert!(Ticket::SPACE == 121);
 
 impl PullKeys {
     /// 223 bytes.

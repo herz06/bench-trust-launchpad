@@ -863,6 +863,143 @@ pub fn filler_ix() -> Instruction {
     }
 }
 
+// ------------------------------------------------------------------ trusted sale
+
+/// Solana's Ed25519 signature-verification precompile.
+pub const ED25519_PROGRAM_ID: Pubkey = bench::ED25519_PROGRAM_ID;
+/// The smallest single deposit: 0.001 SOL.
+pub const MIN_DEPOSIT: u64 = 1_000_000;
+
+pub fn ticket_pda(mint: &Pubkey, depositor: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"ticket", mint.as_ref(), depositor.as_ref()], &PROGRAM_ID).0
+}
+
+/// A deposit approval's message, built here independently of the program:
+/// `"bench-approval-v1" ‖ program id ‖ wallet ‖ mint ‖ expires_at (i64 LE)`.
+pub fn approval_preimage(program: &Pubkey, wallet: &Pubkey, mint: &Pubkey, expires_at: i64) -> Vec<u8> {
+    [
+        b"bench-approval-v1".as_slice(),
+        program.as_ref(),
+        wallet.as_ref(),
+        mint.as_ref(),
+        &expires_at.to_le_bytes(),
+    ]
+    .concat()
+}
+
+/// Ed25519 precompile instruction data, laid out as Solana's own helper
+/// (`new_ed25519_instruction_with_signature`): count, padding, `count` offsets
+/// structs, then the public key (32), the signature (64) and the message.
+/// `index` goes into every offsets struct's instruction-index fields (0xFFFF =
+/// this instruction).
+pub fn ed25519_data(key: &[u8; 32], signature: &[u8; 64], message: &[u8], count: u8, index: u16) -> Vec<u8> {
+    let n = usize::from(count);
+    let key_offset = 2 + 14 * n;
+    let sig_offset = key_offset + 32;
+    let msg_offset = sig_offset + 64;
+    let mut data = vec![0u8; msg_offset + message.len()];
+    data[0] = count;
+    data[1] = 0;
+    let put = |data: &mut Vec<u8>, at: usize, v: usize| {
+        data[at..at + 2].copy_from_slice(&(v as u16).to_le_bytes());
+    };
+    for i in 0..n {
+        let at = 2 + 14 * i;
+        put(&mut data, at, sig_offset);
+        put(&mut data, at + 2, usize::from(index));
+        put(&mut data, at + 4, key_offset);
+        put(&mut data, at + 6, usize::from(index));
+        put(&mut data, at + 8, msg_offset);
+        put(&mut data, at + 10, message.len());
+        put(&mut data, at + 12, usize::from(index));
+    }
+    data[key_offset..key_offset + 32].copy_from_slice(key);
+    data[sig_offset..sig_offset + 64].copy_from_slice(signature);
+    data[msg_offset..].copy_from_slice(message);
+    data
+}
+
+pub fn ed25519_ix(data: Vec<u8>) -> Instruction {
+    Instruction {
+        program_id: ED25519_PROGRAM_ID,
+        accounts: vec![],
+        data,
+    }
+}
+
+/// The Ed25519 instruction for `signer`'s signature over `message`.
+pub fn signed_ed25519_ix(signer: &Keypair, message: &[u8]) -> Instruction {
+    let signature = signer.sign_message(message);
+    let signature: [u8; 64] = signature.as_ref().try_into().unwrap();
+    ed25519_ix(ed25519_data(&signer.pubkey().to_bytes(), &signature, message, 1, 0xFFFF))
+}
+
+pub fn set_approval_signer_ix(admin: &Pubkey, approval_signer: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::SetApprovalSigner {
+            admin: *admin,
+            global: global_pda(),
+        }
+        .to_account_metas(None),
+        data: bench::instruction::SetApprovalSigner {
+            approval_signer: *approval_signer,
+        }
+        .data(),
+    }
+}
+
+/// `presale_deposit` by `depositor` into the trusted sale of `owner`'s token `mint`.
+pub fn deposit_ix(bench_payer: &Pubkey, depositor: &Pubkey, owner: &Pubkey, mint: &Pubkey, amount: u64) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::PresaleDeposit {
+            depositor: *depositor,
+            bench_payer: *bench_payer,
+            global: global_pda(),
+            token_state: token_state_pda(owner),
+            sale_vault: sale_vault_pda(mint),
+            ticket: ticket_pda(mint, depositor),
+            instructions: INSTRUCTIONS_SYSVAR_ID,
+            system_program: SYSTEM_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::PresaleDeposit { amount }.data(),
+    }
+}
+
+/// `presale_withdraw` by `depositor` from the trusted sale of `owner`'s token `mint`.
+pub fn withdraw_ix(bench_payer: &Pubkey, depositor: &Pubkey, owner: &Pubkey, mint: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::PresaleWithdraw {
+            depositor: *depositor,
+            bench_payer: *bench_payer,
+            global: global_pda(),
+            token_state: token_state_pda(owner),
+            sale_vault: sale_vault_pda(mint),
+            ticket: ticket_pda(mint, depositor),
+            system_program: SYSTEM_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::PresaleWithdraw {}.data(),
+    }
+}
+
+/// `close_ticket` for `ticket`, refunding `bench_payer`.
+pub fn close_ticket_ix(bench_payer: &Pubkey, ticket: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::CloseTicket {
+            global: global_pda(),
+            bench_payer: *bench_payer,
+            ticket: *ticket,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::CloseTicket {}.data(),
+    }
+}
+
 // ------------------------------------------------------------------ assertions
 
 pub fn bench_code(error: bench::BenchError) -> u32 {

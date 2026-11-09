@@ -157,7 +157,8 @@ export async function deployPrograms(
         passkeyOrigin: new Uint8Array(64),
         bump,
         benchPayer: options.benchPayer ?? SYSTEM_PROGRAM,
-        reserved: new Uint8Array(224),
+        approvalSigner: SYSTEM_PROGRAM,
+        reserved: new Uint8Array(192),
       })
     ),
   });
@@ -284,7 +285,9 @@ export async function writeToken(
         bump: stateBump,
         tokenVaultBump: vaultBump,
         saleVaultBump,
-        reserved: new Uint8Array(64),
+        presaleTotal: 0n,
+        depositors: 0,
+        reserved: new Uint8Array(52),
       })
     ),
   });

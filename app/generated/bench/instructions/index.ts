@@ -8,10 +8,14 @@
 
 export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
+export * from "./closeTicket";
 export * from "./createToken";
 export * from "./initializeGlobal";
+export * from "./presaleDeposit";
+export * from "./presaleWithdraw";
 export * from "./registerPullKey";
 export * from "./removePullKey";
+export * from "./setApprovalSigner";
 export * from "./setBenchPayer";
 export * from "./setPasskeyOrigin";
 export * from "./startPullKeyRecovery";

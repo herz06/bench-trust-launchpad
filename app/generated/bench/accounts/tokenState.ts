@@ -25,6 +25,8 @@ import {
   getStructEncoder,
   getU32Decoder,
   getU32Encoder,
+  getU64Decoder,
+  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -75,7 +77,18 @@ export type TokenState = {
   tokenVaultBump: number;
   /** Bump of the trusted-sale SOL vault `["sale_vault", mint]`. */
   saleVaultBump: number;
-  /** Room for the trusted sale's fields (step 4). All zero for now. */
+  /**
+   * Lamports deposited into the trusted sale and not taken back: the sum
+   * of the tickets. The vault also holds its rent and any SOL sent to it
+   * directly, neither of which counts.
+   */
+  presaleTotal: bigint;
+  /** Tickets holding more than 0. */
+  depositors: number;
+  /**
+   * Room for the close and the launch (step 5). All zero for now; a token
+   * state from before the trusted sale's fields existed reads as 0 deposits.
+   */
   reserved: ReadonlyUint8Array;
 };
 
@@ -94,7 +107,18 @@ export type TokenStateArgs = {
   tokenVaultBump: number;
   /** Bump of the trusted-sale SOL vault `["sale_vault", mint]`. */
   saleVaultBump: number;
-  /** Room for the trusted sale's fields (step 4). All zero for now. */
+  /**
+   * Lamports deposited into the trusted sale and not taken back: the sum
+   * of the tickets. The vault also holds its rent and any SOL sent to it
+   * directly, neither of which counts.
+   */
+  presaleTotal: number | bigint;
+  /** Tickets holding more than 0. */
+  depositors: number;
+  /**
+   * Room for the close and the launch (step 5). All zero for now; a token
+   * state from before the trusted sale's fields existed reads as 0 deposits.
+   */
   reserved: ReadonlyUint8Array;
 };
 
@@ -111,7 +135,9 @@ export function getTokenStateEncoder(): FixedSizeEncoder<TokenStateArgs> {
       ["bump", getU8Encoder()],
       ["tokenVaultBump", getU8Encoder()],
       ["saleVaultBump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 64)],
+      ["presaleTotal", getU64Encoder()],
+      ["depositors", getU32Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 52)],
     ]),
     (value) => ({ ...value, discriminator: TOKEN_STATE_DISCRIMINATOR })
   );
@@ -129,7 +155,9 @@ export function getTokenStateDecoder(): FixedSizeDecoder<TokenState> {
     ["bump", getU8Decoder()],
     ["tokenVaultBump", getU8Decoder()],
     ["saleVaultBump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 64)],
+    ["presaleTotal", getU64Decoder()],
+    ["depositors", getU32Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 52)],
   ]);
 }
 
