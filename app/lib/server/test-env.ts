@@ -1,0 +1,24 @@
+/**
+ * Settings for the server modules' tests. Every test file imports this first:
+ * env.ts reads the environment once per process, so all files share one set.
+ * Dev mocks on, a fixed test encryption key, and a server RPC URL that
+ * stands for a secret (it must never show up in a response).
+ */
+export const TEST_WALLET_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString(
+  "base64"
+);
+export const SECRET_RPC_URL =
+  "https://rpc.example.com/?api-key=secret-test-key";
+
+Object.assign(process.env, {
+  NODE_ENV: "test",
+  DATABASE_URL: "postgres://unused@localhost:5433/unused",
+  BENCH_DEV_MOCKS: "1",
+  WALLET_ENCRYPTION_KEY: TEST_WALLET_ENCRYPTION_KEY,
+  SOLANA_CLUSTER: "localnet",
+  SOLANA_RPC_URL: SECRET_RPC_URL,
+  PUBLIC_SOLANA_RPC_URL: "",
+  BENCH_PAYER_KEYPAIR_PATH: "",
+  PASSKEY_RP_ID: "localhost",
+  PASSKEY_ORIGIN: "http://localhost:3002",
+});
