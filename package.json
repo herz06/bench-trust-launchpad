@@ -7,6 +7,7 @@
     "check:audit": "node scripts/check-audit.mjs",
     "check:production-build": "node scripts/check-production-build.mjs",
     "ci": "npm test && npm run build && npm run check:production-build && npm run check:audit && npm run lint && npm run format:check",
+    "close-and-launch:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/close-and-launch-devnet.ts",
     "codama:js": "codama run js",
     "codama:bench": "node scripts/codama.mjs codama.bench.json",
     "dev": "next dev -p 3002",

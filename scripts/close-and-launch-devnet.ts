@@ -1,0 +1,864 @@
+/**
+ * The close, the launch and the payout on a real cluster (devnet), with
+ * generated members only (build step 5): a generated owner closes their
+ * trusted sale, Bench's payer launches the token and pays the depositors
+ * out, and the script reads everything back and checks it against the
+ * template (docs/creator-withdrawal-model.md, Presale and launch; Closing the
+ * trusted sale).
+ *
+ *   npm run close-and-launch:devnet
+ *       the survey: the launch settings and every generated member's token,
+ *       trusted sale and connections. Sends nothing.
+ *   npm run close-and-launch:devnet -- --deposit <from>:<owner>:<SOL>
+ *       <from> deposits into <owner>'s trusted sale, through Bench's prepare
+ *       and relay code (to shape a sale before closing it).
+ *   npm run close-and-launch:devnet -- --expect-refusal <owner>
+ *       while launches aren't open: a close must be refused. The close is
+ *       only simulated; a pull key is registered first if the owner has none.
+ *   npm run close-and-launch:devnet -- --launch <owner>
+ *       the owner's pull key (registered if they have none), `close_sale`,
+ *       `launch`, the payouts, and the read-back.
+ *
+ * Members are named by their handle (`dn3` for `fake_dn3`). The steps run in
+ * the order given and may be repeated; a `--launch` picks up where an earlier
+ * run stopped.
+ *
+ * What stands in for what:
+ * - The owner signs `close_sale` with their fake-Turnkey wallet, where their
+ *   browser would sign with its Turnkey session. It goes out with a recent
+ *   blockhash; the durable nonce and Bench's relay for it come with the
+ *   backend.
+ * - The pull key is a software passkey derived from the owner's X id
+ *   (software-passkey.dev.ts), so a later script can approve a pull with it.
+ *   Anyone could: generated members only.
+ * - `launch` and `payout` are sent by Bench's payer, as the backend will.
+ *
+ * It never opens launches: that is `scripts/open-launches.ts`, which can't be
+ * undone.
+ *
+ * Settings come from .env.local (SOLANA_RPC_URL, BENCH_PAYER_KEYPAIR_PATH,
+ * APPROVAL_SIGNER_KEYPAIR_PATH, DATABASE_URL). Dev builds with the fake
+ * Turnkey organization only, on a local database: never real members.
+ */
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token";
+import {
+  createNoopSigner,
+  createSolanaRpc,
+  estimateResourceLimitsFactory,
+  getAddressDecoder,
+  getBase64Encoder,
+  getU64Decoder,
+  type Address,
+  type Signature,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  fetchGlobal,
+  fetchMaybeLaunchRecord,
+  fetchMaybePullKeys,
+  fetchMaybeTokenState,
+  findGlobalPda,
+  findPullKeysPda,
+  findTokenStatePda,
+  SalePhase,
+  type Global,
+} from "../app/generated/bench";
+import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
+import {
+  DAMM_V2_PROGRAM_ADDRESS,
+  findLaunchAddresses,
+  WSOL_MINT_ADDRESS,
+  type LaunchAddresses,
+} from "../app/lib/launch-addresses";
+import {
+  DAMM_MAX_SQRT_PRICE,
+  FEE_CLIFF_NUMERATOR,
+  launchTemplate,
+  openingSqrtPrice,
+  presaleFee,
+  presaleTokens,
+  solToLamports,
+  TOTAL_SUPPLY,
+  type LaunchTemplate,
+} from "../app/lib/launch-template";
+import {
+  approvalExpiry,
+  pullKeyChallenge,
+  sameKey,
+} from "../app/lib/pull-keys/encoding";
+import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
+import { buildRegisterPullKeyTransaction } from "../app/lib/pull-keys/transactions";
+import { benchPayer } from "../app/lib/server/bench-payer";
+import {
+  createSenderRpc,
+  sendBenchTransaction,
+  simulateBenchTransaction,
+  type BenchTransaction,
+} from "../app/lib/server/bench-sender";
+import { serverEnv } from "../app/lib/server/env";
+import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
+import {
+  buildCloseSaleInstruction,
+  buildLaunchInstruction,
+  buildPayoutInstruction,
+  effectivePhase,
+  LAUNCH_COMPUTE_UNIT_LIMIT,
+  LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  listUnpaidTickets,
+  type UnpaidTicket,
+} from "../app/lib/server/launch-chain";
+import { relayPullKeyTransaction } from "../app/lib/server/pull-key-relay";
+import { createRelayRpc } from "../app/lib/server/relay-rpc";
+import {
+  prepareTrustedSaleTransaction,
+  relayTrustedSaleTransaction,
+  TrustedSaleError,
+} from "../app/lib/server/trusted-sale-relay";
+import { createTrustedSaleDependencies } from "../app/lib/server/trusted-sale-runtime";
+import { memberWallet } from "../app/lib/server/wallets";
+import {
+  generatedConnections,
+  generatedMembers,
+  generatedMembersOnlyRefusal,
+  signAsMember,
+  type GeneratedMember,
+} from "./lib/generated-members";
+
+const TAG = "close-and-launch:devnet";
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+const USAGE =
+  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--expect-refusal <owner>] [--launch <owner>] …";
+
+/**
+ * `close_sale` used 9,006 compute units in the program's tests; the program
+ * itself is what the transaction loads (0.65 MB).
+ */
+const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
+const CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+/**
+ * Depositors per payout transaction when each one's associated token account
+ * is created in front of it. A creation takes 5 of the transaction's 64 trace
+ * entries and the payout's transfer a sixth, so 10 would fit; 8 leaves room.
+ */
+const PAYOUT_BATCH = 8;
+/** Measured in the program's tests: about 20,000 compute units per depositor with a creation. */
+const PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR = 30_000;
+const PAYOUT_COMPUTE_UNITS_BASE = 40_000;
+const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
+
+const say = (line: string) => console.log(`[${TAG}] ${line}`);
+function refuse(message: string): never {
+  console.error(`[${TAG}] ${message}`);
+  process.exit(2);
+}
+
+const formatSol = (lamports: bigint) => {
+  const sign = lamports < 0n ? "-" : "";
+  const value = lamports < 0n ? -lamports : lamports;
+  const fraction = (value % LAMPORTS_PER_SOL)
+    .toString()
+    .padStart(9, "0")
+    .replace(/0+$/, "");
+  return `${sign}${value / LAMPORTS_PER_SOL}${fraction ? `.${fraction}` : ""}`;
+};
+
+// ---------------------------------------------------------------- arguments and guards
+
+type Step =
+  | { kind: "deposit"; from: string; owner: string; lamports: bigint }
+  | { kind: "expect-refusal"; owner: string }
+  | { kind: "launch"; owner: string };
+
+function parseSteps(args: readonly string[]): Step[] {
+  const steps: Step[] = [];
+  for (let i = 0; i < args.length; i += 2) {
+    const [flag, value] = [args[i], args[i + 1]];
+    if (!value) refuse(`${flag} needs a value; ${USAGE}`);
+    if (flag === "--launch") steps.push({ kind: "launch", owner: value });
+    else if (flag === "--expect-refusal")
+      steps.push({ kind: "expect-refusal", owner: value });
+    else if (flag === "--deposit") {
+      const [from, owner, sol, ...rest] = value.split(":");
+      if (!from || !owner || !sol || rest.length > 0)
+        refuse(`--deposit takes <from>:<owner>:<SOL>; ${USAGE}`);
+      let lamports: bigint;
+      try {
+        lamports = solToLamports(sol);
+      } catch {
+        refuse(`--deposit: ${sol} isn't an amount of SOL`);
+      }
+      steps.push({ kind: "deposit", from, owner, lamports });
+    } else refuse(`unknown argument ${flag}; ${USAGE}`);
+  }
+  return steps;
+}
+
+const steps = parseSteps(process.argv.slice(2));
+const refusal = generatedMembersOnlyRefusal();
+if (refusal) refuse(refusal);
+
+// ---------------------------------------------------------------- the chain
+
+const rpcUrl = serverEnv.SOLANA_RPC_URL;
+const rpc = createSolanaRpc(rpcUrl);
+const sender = createSenderRpc(rpcUrl);
+const payer = await benchPayer();
+const confirmed = { commitment: "confirmed" } as const;
+
+/** Checks that failed, by name: the exit code. */
+const failures: string[] = [];
+function check(what: string, ok: boolean, detail = "") {
+  say(`  ${ok ? "ok    " : "FAILED"} ${what}${detail ? ` (${detail})` : ""}`);
+  if (!ok) failures.push(what);
+}
+
+async function balance(address: Address): Promise<bigint> {
+  return (await rpc.getBalance(address, confirmed).send()).value;
+}
+
+/** An account's data and owner; null if nothing lives there. */
+async function account(address: Address) {
+  const { value } = await rpc
+    .getAccountInfo(address, { ...confirmed, encoding: "base64" })
+    .send();
+  if (!value) return null;
+  return {
+    owner: value.owner,
+    data: new Uint8Array(getBase64Encoder().encode(value.data[0])),
+  };
+}
+
+/** A token account's mint, owner and amount (the same layout in SPL Token and Token-2022). */
+async function tokenAccount(address: Address) {
+  const found = await account(address);
+  if (!found || found.data.length < 72) return null;
+  const key = (at: number) =>
+    getAddressDecoder().decode(found.data.subarray(at, at + 32));
+  return {
+    program: found.owner,
+    mint: key(0),
+    owner: key(32),
+    amount: getU64Decoder().decode(found.data, 64),
+  };
+}
+
+/** What a landed transaction used: compute units, size and fee. */
+async function measured(signature: Signature): Promise<string> {
+  // A node may know a signature's status a moment before the transaction.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const found = await rpc
+      .getTransaction(signature, {
+        ...confirmed,
+        encoding: "base64",
+        maxSupportedTransactionVersion: 1,
+      })
+      .send();
+    if (found) {
+      const bytes = getBase64Encoder().encode(found.transaction[0]).length;
+      return `${found.meta?.computeUnitsConsumed ?? "?"} compute units, ${bytes} bytes, fee ${found.meta?.fee ?? "?"} lamports`;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return "not measured: the node doesn't serve the transaction yet";
+}
+
+/** Sends one of Bench's transactions (simulated first, resent until it lands) and prints the outcome. */
+async function send(
+  label: string,
+  transaction: BenchTransaction
+): Promise<boolean> {
+  const outcome = await sendBenchTransaction(transaction, {
+    rpc: sender,
+    benchPayer: payer,
+  });
+  if (outcome.status === "confirmed") {
+    say(
+      `${label}: ${outcome.signature} (${await measured(outcome.signature)})`
+    );
+    return true;
+  }
+  if (outcome.status === "landed") {
+    say(`${label}: landed (under an earlier signature)`);
+    return true;
+  }
+  say(`${label}: FAILED (${outcome.kind})`);
+  for (const line of (outcome.logs ?? []).slice(-12)) say(`    ${line}`);
+  failures.push(label);
+  return false;
+}
+
+async function readGlobal(): Promise<Global> {
+  const [address] = await findGlobalPda();
+  return (await fetchGlobal(rpc, address, confirmed)).data;
+}
+
+/** The template the global settings hold, or null while it isn't set. */
+function templateOf(global: Global): LaunchTemplate | null {
+  if (global.startingMarketCap === 0n) return null;
+  return launchTemplate(global.startingMarketCap);
+}
+
+// ---------------------------------------------------------------- the generated members
+
+const members = await generatedMembers();
+const connected = await generatedConnections(members);
+
+function memberNamed(name: string): GeneratedMember {
+  const handle = name.toLowerCase().replace(/^fake_/, "");
+  const member = members.find((candidate) => candidate.handle === handle);
+  if (!member) refuse(`no generated member ${name}`);
+  return member;
+}
+
+/** The token state at `address` as the chain has it now, or null. */
+async function tokenStateAt(address: Address) {
+  const found = await fetchMaybeTokenState(rpc, address, confirmed);
+  return found.exists ? found.data : null;
+}
+
+/** A generated member's token as the chain has it, or null without one. */
+async function tokenOf(member: GeneratedMember) {
+  const wallet = await memberWallet(member.id);
+  if (!wallet) return null;
+  const [statePda] = await findTokenStatePda({ owner: wallet });
+  const state = await tokenStateAt(statePda);
+  return state ? { wallet, statePda, state } : null;
+}
+
+const PHASES = {
+  [SalePhase.Open]: "open",
+  [SalePhase.Closed]: "closed",
+  [SalePhase.Live]: "live",
+} as const;
+const now = () => BigInt(Math.floor(Date.now() / 1000));
+
+// ---------------------------------------------------------------- the survey
+
+async function survey() {
+  const global = await readGlobal();
+  const template = templateOf(global);
+  say(
+    `launches ${global.launchesOpen ? "open" : "NOT open"}; template ${
+      template
+        ? `M0 ${formatSol(global.startingMarketCap)} SOL${global.templateFrozen ? " (frozen)" : ""}`
+        : "not set"
+    }; DAMM v2 config ${global.dammConfig}`
+  );
+  say(
+    `Bench's payer ${payer.address}: ${formatSol(await balance(payer.address))} SOL`
+  );
+  say(`generated members: ${members.length}`);
+  for (const member of members) {
+    const token = await tokenOf(member);
+    const peers = connected.get(member.id) ?? [];
+    if (!token) {
+      say(`${member.handle} (member ${member.id}): no token`);
+      continue;
+    }
+    const { wallet, state } = token;
+    const [pullKeysPda] = await findPullKeysPda({ owner: wallet });
+    const pullKeys = await fetchMaybePullKeys(rpc, pullKeysPda, confirmed);
+    const tickets = new Map(
+      (await listUnpaidTickets(rpcUrl, state.mint)).map((ticket) => [
+        ticket.depositor,
+        ticket.amount,
+      ])
+    );
+    const peerLines = await Promise.all(
+      peers.map(async (peer) => {
+        const peerWallet = await memberWallet(peer.id);
+        const amount = peerWallet ? tickets.get(peerWallet) : undefined;
+        return `${peer.handle}${amount ? ` (${formatSol(amount)} SOL in)` : ""}`;
+      })
+    );
+    say(
+      `${member.handle} (member ${member.id}): TT ${state.number}, ${
+        PHASES[effectivePhase(state, now())]
+      }, ${formatSol(state.presaleTotal)} SOL from ${state.depositors} depositor(s), pull keys ${
+        pullKeys.exists ? pullKeys.data.keyCount : "none"
+      }; connected to ${peerLines.join(", ") || "nobody generated"}`
+    );
+  }
+}
+
+// ---------------------------------------------------------------- a deposit
+
+async function deposit(step: Extract<Step, { kind: "deposit" }>) {
+  const from = memberNamed(step.from);
+  const owner = memberNamed(step.owner);
+  const label = `${from.handle} → sale of ${owner.handle}: deposit ${formatSol(step.lamports)} SOL`;
+  const token = await tokenOf(owner);
+  if (!token) {
+    say(`${label}: ${owner.handle} has no token`);
+    failures.push(label);
+    return;
+  }
+  try {
+    // As the routes wire it (no rate limit for this script).
+    const deps = await createTrustedSaleDependencies(() => true);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      from,
+      { action: "deposit", mint: token.state.mint, lamports: step.lamports },
+      deps
+    );
+    const result = await relayTrustedSaleTransaction(
+      from,
+      await signAsMember(from, transaction),
+      deps
+    );
+    say(`${label}: ${result.signature}`);
+  } catch (error) {
+    say(
+      `${label}: failed (${error instanceof TrustedSaleError ? error.code : "error"})`
+    );
+    failures.push(label);
+  }
+}
+
+// ---------------------------------------------------------------- the pull key
+
+/**
+ * The owner's pull key: the software passkey derived from their X id,
+ * registered through Bench's own builder and relay if they have none.
+ */
+async function ensurePullKey(
+  owner: GeneratedMember,
+  wallet: Address,
+  global: Global
+): Promise<boolean> {
+  const origin = new TextDecoder().decode(
+    Uint8Array.from(global.passkeyOrigin).subarray(0, global.passkeyOriginLen)
+  );
+  const passkey = await createSoftwarePasskeyFromSeed(origin, owner.xUserId);
+  const [pullKeysPda] = await findPullKeysPda({ owner: wallet });
+  const existing = await fetchMaybePullKeys(rpc, pullKeysPda, confirmed);
+  if (existing.exists) {
+    const keys = existing.data.keys.slice(0, existing.data.keyCount);
+    const seeded = keys.some((key) =>
+      sameKey(Uint8Array.from(key), passkey.publicKey)
+    );
+    say(
+      `pull key: ${keys.length} registered${seeded ? " (the software passkey of this script)" : " (not this script's software passkey)"}`
+    );
+    return true;
+  }
+  const expiresAt = approvalExpiry();
+  const proof = await passkey.approve(
+    pullKeyChallenge(
+      BENCH_PROGRAM_ADDRESS,
+      wallet,
+      passkey.publicKey,
+      expiresAt
+    ),
+    expiresAt
+  );
+  try {
+    const unsigned = await buildRegisterPullKeyTransaction(
+      {
+        programId: BENCH_PROGRAM_ADDRESS,
+        benchPayer: payer.address,
+        owner: wallet,
+        lifetime: (await rpc.getLatestBlockhash(confirmed).send()).value,
+        estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
+      },
+      { key: passkey.publicKey, proof }
+    );
+    const { signature } = await relayPullKeyTransaction(
+      { memberId: owner.id, transaction: await signAsMember(owner, unsigned) },
+      {
+        memberWallet: (memberId) => memberWallet(memberId),
+        benchPayer: payer,
+        rpc: createRelayRpc(rpcUrl),
+        allow: () => true,
+      }
+    );
+    say(`pull key registered: ${signature} (${await measured(signature)})`);
+    return true;
+  } catch (error) {
+    say(
+      `pull key: registration failed (${error instanceof Error ? error.name : "error"})`
+    );
+    failures.push("register the pull key");
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- a close while launches are closed
+
+async function closeTransaction(owner: GeneratedMember, wallet: Address) {
+  return {
+    instructions: [await buildCloseSaleInstruction(wallet)],
+    signers: [await fakeTurnkeyWalletSigner(owner.xUserId)],
+    computeUnitLimit: CLOSE_COMPUTE_UNIT_LIMIT,
+    loadedAccountsDataSizeLimit: CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  };
+}
+
+async function expectRefusal(owner: GeneratedMember) {
+  say(`--- ${owner.handle}: a close while launches aren't open ---`);
+  const global = await readGlobal();
+  const token = await tokenOf(owner);
+  if (!token) return check(`${owner.handle} has a token`, false);
+  if (global.launchesOpen)
+    return check("launches aren't open yet", false, "they are");
+  // Without pull keys the close fails earlier, on its accounts.
+  if (!(await ensurePullKey(owner, token.wallet, global))) return;
+  const simulation = await simulateBenchTransaction(
+    await closeTransaction(owner, token.wallet),
+    { rpc: sender, benchPayer: payer }
+  );
+  const logs = simulation.logs ?? [];
+  check(
+    "the close is refused with LaunchesNotOpen",
+    !simulation.ok && logs.some((line) => line.includes("LaunchesNotOpen")),
+    logs.find((line) => line.includes("Error")) ?? "no error in the logs"
+  );
+}
+
+// ---------------------------------------------------------------- close, launch, pay out, read back
+
+async function launchSale(owner: GeneratedMember) {
+  say(`--- ${owner.handle} (member ${owner.id}): close, launch, pay out ---`);
+  const token = await tokenOf(owner);
+  if (!token) return check(`${owner.handle} has a token`, false);
+  const { wallet, statePda } = token;
+  const mint = token.state.mint;
+  const global = await readGlobal();
+  const template = templateOf(global);
+  if (!global.launchesOpen || !template)
+    return check(
+      "launches are open and the template is set",
+      false,
+      "run the admin scripts first (set-damm-config, set-template, open-launches)"
+    );
+  const a = await findLaunchAddresses({ mint, dammConfig: global.dammConfig });
+  const atStart = await balance(payer.address);
+  const readState = () => tokenStateAt(statePda);
+
+  // 1. The pull key: no token goes live without one.
+  if (!(await ensurePullKey(owner, wallet, global))) return;
+  const afterKey = await balance(payer.address);
+
+  // 2. The close, signed by the owner; Bench's payer pays the fee.
+  let state = (await readState()) ?? token.state;
+  const presale = state.presaleTotal;
+  say(
+    `TT ${state.number} (mint ${mint}): ${PHASES[effectivePhase(state, now())]}, ${formatSol(presale)} SOL from ${state.depositors} depositor(s)`
+  );
+  if (effectivePhase(state, now()) === SalePhase.Open) {
+    if (presale === 0n)
+      return check("the trusted sale holds deposits", false, "it's empty");
+    const closed = await send("close_sale", {
+      ...(await closeTransaction(owner, wallet)),
+      landed: async () => (await readState())?.phase !== SalePhase.Open,
+    });
+    if (!closed) return;
+    state = (await readState()) ?? state;
+    check("the sale is closed", state.phase === SalePhase.Closed);
+    check("the close froze the amount", state.presaleTotal === presale);
+  }
+  const afterClose = await balance(payer.address);
+
+  // 3. The launch: one instruction, sent by Bench's payer.
+  const recordExists = async () =>
+    (await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed)).exists;
+  if (!(await recordExists())) {
+    const launched = await send("launch", {
+      instructions: [
+        await buildLaunchInstruction({
+          payer: payer.address,
+          owner: wallet,
+          mint,
+          dammConfig: global.dammConfig,
+        }),
+      ],
+      signers: [],
+      computeUnitLimit: LAUNCH_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      landed: recordExists,
+    });
+    if (!launched) return;
+  } else say("launch: already live");
+  const afterLaunch = await balance(payer.address);
+  const record = await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed);
+  if (!record.exists) return check("the launch record exists", false);
+  const bought = record.data.tokensBought;
+  // Read the pool before anything else: once it trades, its price moves.
+  await readBackLaunch({ owner: statePda, mint, a, template, presale, bought });
+  const vaultAfterLaunch = (await tokenAccount(a.tokenVault))?.amount ?? 0n;
+
+  // 4. The payouts, in batches, each depositor's token account created in front.
+  const unpaid = await listUnpaidTickets(rpcUrl, mint);
+  const paysEveryone = unpaid.length === record.data.unpaidTickets;
+  for (let i = 0; i < unpaid.length; i += PAYOUT_BATCH) {
+    const batch = unpaid.slice(i, i + PAYOUT_BATCH);
+    const pairs = await Promise.all(
+      batch.map(async (ticket) => ({
+        ticket: ticket.address,
+        destination: await associatedAccount(ticket.depositor, mint),
+      }))
+    );
+    const paid = await send(`payout of ${batch.length} depositor(s)`, {
+      instructions: [
+        ...batch.map((ticket, index) =>
+          getCreateAssociatedTokenIdempotentInstruction({
+            payer: createNoopSigner(payer.address),
+            ata: pairs[index].destination,
+            owner: ticket.depositor,
+            mint,
+          })
+        ),
+        await buildPayoutInstruction({
+          benchPayer: payer.address,
+          owner: wallet,
+          mint,
+          dammConfig: global.dammConfig,
+          pairs,
+        }),
+      ],
+      signers: [],
+      computeUnitLimit:
+        PAYOUT_COMPUTE_UNITS_BASE +
+        PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR * batch.length,
+      loadedAccountsDataSizeLimit: PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      landed: async () => {
+        const left = new Set(
+          (await listUnpaidTickets(rpcUrl, mint)).map(
+            (ticket) => ticket.address
+          )
+        );
+        return batch.every((ticket) => !left.has(ticket.address));
+      },
+    });
+    if (!paid) return;
+  }
+  const afterPayouts = await balance(payer.address);
+  await readBackPayouts({
+    mint,
+    a,
+    presale,
+    bought,
+    unpaid,
+    paysEveryone,
+    vaultAfterLaunch,
+  });
+
+  say(
+    `Bench's payer paid: pull key ${formatSol(atStart - afterKey)} SOL, close ${formatSol(
+      afterKey - afterClose
+    )}, launch ${formatSol(afterClose - afterLaunch)}, payouts ${formatSol(
+      afterLaunch - afterPayouts
+    )} (negative: rent came back); in all ${formatSol(atStart - afterPayouts)} SOL`
+  );
+}
+
+async function associatedAccount(owner: Address, mint: Address) {
+  const [address] = await findAssociatedTokenPda({
+    owner,
+    mint,
+    tokenProgram: TOKEN_PROGRAM_ADDRESS,
+  });
+  return address;
+}
+
+/** The pool, the position and the vaults right after the launch, against the template. */
+async function readBackLaunch(input: {
+  owner: Address;
+  mint: Address;
+  a: LaunchAddresses;
+  template: LaunchTemplate;
+  presale: bigint;
+  bought: bigint;
+}) {
+  const { owner: tokenState, mint, a, template, presale, bought } = input;
+  const state = await tokenStateAt(tokenState);
+  check("the token is live", state?.phase === SalePhase.Live);
+  check("the frozen amount is unchanged", state?.presaleTotal === presale);
+
+  const expected = presaleTokens(template, presale);
+  const off = bought > expected ? bought - expected : expected - bought;
+  check(
+    "the presale bought the curve's tokens",
+    off <= 2n,
+    `${bought} bought, ${expected} expected`
+  );
+
+  const poolAccount = await account(a.pool);
+  if (!poolAccount || poolAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
+    return check("the pool exists at its address", false);
+  const pool = decodeDammPool(poolAccount.data);
+  check(
+    "the pool pairs the token with wrapped SOL",
+    pool.tokenAMint === mint && pool.tokenBMint === WSOL_MINT_ADDRESS
+  );
+  check(
+    "the pool's vaults are the derived ones",
+    pool.tokenAVault === a.dammTokenAVault &&
+      pool.tokenBVault === a.dammTokenBVault
+  );
+  check(
+    "the range runs from the template's price to DAMM v2's maximum",
+    pool.sqrtMinPrice === template.sqrtMinPrice &&
+      pool.sqrtMaxPrice === DAMM_MAX_SQRT_PRICE
+  );
+  check(
+    "the pool holds the template's liquidity",
+    pool.liquidity === template.launchLiquidity
+  );
+  check(
+    "the anchor is locked for good",
+    pool.permanentLockLiquidity === template.anchorLiquidity
+  );
+  check(
+    "the fee schedule is the template's",
+    pool.fee.cliffFeeNumerator === FEE_CLIFF_NUMERATOR &&
+      pool.fee.baseFeeMode === 3 &&
+      pool.fee.numberOfPeriod === 19 &&
+      pool.fee.sqrtPriceStepBps === template.feeSqrtPriceStepBps &&
+      pool.fee.schedulerExpirationDuration === 0xffff_ffff &&
+      pool.fee.reductionFactor === 600_000n &&
+      pool.initSqrtPrice === template.sqrtMinPrice,
+    `step ${pool.fee.sqrtPriceStepBps}, Meteora ${pool.protocolFeePercent}%, referral ${pool.referralFeePercent}% of that`
+  );
+  check(
+    "fees are in SOL only and trading is open",
+    pool.collectFeeMode === 1 &&
+      pool.activationType === 1 &&
+      pool.poolStatus === 0
+  );
+  check("the token state created the pool", pool.creator === tokenState);
+  const opening = openingSqrtPrice(template, presale);
+  check(
+    "the opening price is the presale's",
+    pool.sqrtPrice === opening,
+    pool.sqrtPrice === opening
+      ? `sqrt price ${opening}`
+      : `sqrt price ${pool.sqrtPrice}, expected ${opening}: someone may have traded already`
+  );
+
+  const positionAccount = await account(a.position);
+  if (!positionAccount || positionAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
+    return check("the position exists at its address", false);
+  const position = decodeDammPosition(positionAccount.data);
+  check(
+    "the position is this pool's, under the derived NFT mint",
+    position.pool === a.pool && position.nftMint === a.positionNftMint
+  );
+  check(
+    "the position holds all the liquidity, its anchor locked",
+    position.permanentLockedLiquidity === template.anchorLiquidity &&
+      position.unlockedLiquidity ===
+        template.launchLiquidity - template.anchorLiquidity &&
+      position.vestedLiquidity === 0n
+  );
+  const nft = await tokenAccount(a.positionNftAccount);
+  check(
+    "the position's NFT belongs to the token state",
+    nft?.owner === tokenState && nft.amount === 1n
+  );
+
+  const solVault = await tokenAccount(a.dammTokenBVault);
+  check(
+    "the pool got the whole presale",
+    solVault?.amount === presale,
+    `${formatSol(solVault?.amount ?? 0n)} SOL`
+  );
+  const left = (await tokenAccount(a.tokenVault))?.amount ?? 0n;
+  const inPool = (await tokenAccount(a.dammTokenAVault))?.amount;
+  check(
+    "the supply is in the pool",
+    inPool !== undefined && left <= 1_000n,
+    `${left} base units left in the token vault`
+  );
+  check(
+    "the launch's helper accounts are gone",
+    (await account(a.launchPayer)) === null &&
+      (await account(a.launchWsol)) === null
+  );
+  // (M0 + S)^2 / M0, with S the presale after the pool's fee.
+  const net = presale - presaleFee(presale);
+  const m0 = template.startingMarketCap;
+  say(
+    `  opening market cap ${formatSol(((m0 + net) * (m0 + net)) / m0)} SOL; the depositors hold ${
+      (bought * 10_000n) / TOTAL_SUPPLY
+    } bps of the supply`
+  );
+}
+
+/** Every depositor's tokens, the closed tickets and the payout vault, after the payouts. */
+async function readBackPayouts(input: {
+  mint: Address;
+  a: LaunchAddresses;
+  presale: bigint;
+  bought: bigint;
+  unpaid: readonly UnpaidTicket[];
+  paysEveryone: boolean;
+  vaultAfterLaunch: bigint;
+}) {
+  const { mint, a, presale, bought, unpaid, paysEveryone, vaultAfterLaunch } =
+    input;
+  let paid = 0n;
+  let wrong = 0;
+  for (const ticket of unpaid) {
+    const share = (ticket.amount * bought) / presale;
+    paid += share;
+    const held = await tokenAccount(
+      await associatedAccount(ticket.depositor, mint)
+    );
+    const closed = (await account(ticket.address)) === null;
+    if (held?.amount !== share || held.owner !== ticket.depositor || !closed)
+      wrong += 1;
+  }
+  check(
+    `each of the ${unpaid.length} depositor(s) holds their floored share and their ticket is closed`,
+    wrong === 0,
+    wrong === 0 ? `${paid} base units paid` : `${wrong} wrong`
+  );
+  const record = await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed);
+  const left = record.exists ? record.data.unpaidTickets : -1;
+  check("no ticket is left unpaid", left === 0, `${left} left`);
+  if (left !== 0) return;
+  check("the payout vault is closed", (await account(a.payoutVault)) === null);
+  if (!paysEveryone) return;
+  // Flooring leaves less than one base unit per depositor.
+  const dust = bought - paid;
+  const vault = (await tokenAccount(a.tokenVault))?.amount;
+  check(
+    "the rounding dust went to the token vault",
+    vault === vaultAfterLaunch + dust && dust < BigInt(unpaid.length),
+    `${dust} base units`
+  );
+}
+
+// ---------------------------------------------------------------- the run
+
+try {
+  if (steps.length === 0) await survey();
+  for (const step of steps) {
+    if (step.kind === "deposit") await deposit(step);
+    else if (step.kind === "expect-refusal")
+      await expectRefusal(memberNamed(step.owner));
+    else await launchSale(memberNamed(step.owner));
+  }
+  if (steps.length > 0)
+    say(
+      failures.length === 0
+        ? "all checks passed"
+        : `FAILED: ${failures.join("; ")}`
+    );
+  process.exit(failures.length === 0 ? 0 : 1);
+} catch (error) {
+  // Names no wallet; the RPC URL stays out (it may carry an API key).
+  console.error(
+    `[${TAG}] stopped: ${error instanceof Error ? error.name : "error"}${
+      error instanceof Error && !/https?:\/\//i.test(error.message)
+        ? `: ${error.message}`
+        : ""
+    }`
+  );
+  process.exit(1);
+}
