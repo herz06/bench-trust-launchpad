@@ -105,6 +105,8 @@ The included vault program is already deployed to devnet. To deploy your own:
 - [Solana CLI](https://solana.com/docs/intro/installation)
 - [Anchor](https://www.anchor-lang.com/docs/installation)
 
+The versions are pinned in `anchor/Anchor.toml` (`[toolchain]`): Anchor 1.2.2 (`avm install 1.2.2 && avm use 1.2.2`) and Solana CLI 4.1.2. `anchor build` then compiles SBPF v3 programs with platform-tools v1.57, which devnet and mainnet both run.
+
 ### Steps
 
 1. **Configure Solana CLI for devnet**
