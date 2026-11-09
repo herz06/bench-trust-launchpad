@@ -8,8 +8,9 @@ app/generated
 agent
 pnpm-workspace.yaml
 spike/results
-# Phase 1's database package: kept byte-identical to phase 1
+# Phase 1's database package and wallet-crypto.ts: kept byte-identical to phase 1
 packages/db
+app/lib/server/wallet-crypto.ts
 # Design docs: kept exactly as written
 docs
 CLAUDE.md
