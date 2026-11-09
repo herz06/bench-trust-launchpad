@@ -98,3 +98,18 @@ pub struct TicketClosed {
     pub mint: Pubkey,
     pub depositor: Pubkey,
 }
+
+/// A closed trusted sale launched: the pool exists and the token trades.
+#[event]
+pub struct Launched {
+    pub mint: Pubkey,
+    pub pool: Pubkey,
+    pub position: Pubkey,
+    /// Lamports the presale swap spent (the frozen trusted sale).
+    pub presale_total: u64,
+    /// Tokens it bought, for the depositors.
+    pub tokens_bought: u64,
+    /// Liquidity of the launch position, and the slice of it locked for good.
+    pub liquidity: u128,
+    pub anchor_liquidity: u128,
+}

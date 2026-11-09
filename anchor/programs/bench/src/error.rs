@@ -103,4 +103,27 @@ pub enum BenchError {
     TicketNotEmpty,
     #[msg("The ticket's last approval hasn't expired yet")]
     TicketApprovalLive,
+    // Close and launch (step 5). New codes only at the end.
+    #[msg("The trusted sale isn't closed, or the token is already live")]
+    SaleNotClosed,
+    #[msg("The close lapsed: the owner has to close the trusted sale again")]
+    CloseLapsed,
+    #[msg("The admin hasn't set the DAMM v2 config and the template yet")]
+    LaunchSettingsNotSet,
+    #[msg("The trusted sale is empty")]
+    EmptySale,
+    #[msg("Not this token's mint, or not wrapped SOL")]
+    WrongMint,
+    #[msg("Not the DAMM v2 program")]
+    WrongDammProgram,
+    #[msg("Not Bench's DAMM v2 config")]
+    WrongDammConfig,
+    #[msg("Not DAMM v2's pool authority")]
+    WrongPoolAuthority,
+    #[msg("The pool didn't take the full supply")]
+    SupplyNotInPool,
+    #[msg("The presale swap didn't use the whole presale")]
+    PresaleNotFullyUsed,
+    #[msg("The presale swap bought no tokens")]
+    NothingBought,
 }

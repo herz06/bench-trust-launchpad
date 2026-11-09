@@ -5,8 +5,12 @@
 //! Build step 3: token creation, which opens the owner's trusted sale
 //! (`docs/creator-withdrawal-model.md`, Token creation). Build step 4: the
 //! trusted sale's deposits and withdrawals (Connections; Presale and launch).
-//! Later steps add the close and launch, the pull and fees.
+//! Build step 5: the close, the launch and the payout (Closing the trusted
+//! sale). Later steps add the pull and fees.
 //!
+//! - `launch` (anyone): launches a closed trusted sale in one instruction: the
+//!   token's DAMM v2 pool through Bench's config with the program-owned,
+//!   token-only position, the anchor lock, and the presale buy (`launch.rs`).
 //! - `initialize_global` (the program's upgrade authority) and
 //!   `set_passkey_origin` (admin): Bench's site, which every passkey approval
 //!   must come from. `set_bench_payer` (admin): the payer `create_token` and
@@ -55,6 +59,7 @@ use anchor_spl::token::{
 pub mod approval;
 mod error;
 mod events;
+pub mod launch;
 pub mod passkey;
 mod state;
 pub mod token_rules;
@@ -62,8 +67,9 @@ pub mod token_rules;
 pub use approval::ED25519_PROGRAM_ID;
 pub use error::BenchError;
 pub use events::*;
+pub use launch::*;
 pub use passkey::{ClientData, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID, SECP256R1_PROGRAM_ID};
-pub use state::{Global, PullKeys, SalePhase, Ticket, TokenNumber, TokenState};
+pub use state::{Global, LaunchRecord, PullKeys, SalePhase, Ticket, TokenNumber, TokenState};
 pub use token_rules::WSOL_MINT;
 
 use approval::{approval_signature_before, check_approval_message, check_deposit_approval_expiry};
@@ -77,6 +83,9 @@ use token_rules::{
 };
 
 declare_id!("5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t");
+
+// CPI helpers for Meteora DAMM v2, generated from its IDL (`anchor/idls/cp_amm.json`).
+declare_program!(cp_amm);
 
 /// Seed of the global settings PDA.
 #[constant]
@@ -160,6 +169,38 @@ pub const APPROVAL_DOMAIN: &[u8] = b"bench-approval-v1";
 /// mint (32 each), and `expires_at` (8).
 pub const APPROVAL_MESSAGE_LEN: usize = 121;
 
+/// Seed of a launched token's record, followed by the mint.
+#[constant]
+pub const LAUNCH_SEED: &[u8] = b"launch";
+/// Seed of the vault holding the depositors' tokens until they're paid out,
+/// followed by the mint.
+#[constant]
+pub const PAYOUT_VAULT_SEED: &[u8] = b"payout_vault";
+/// Seed of the mint of the position NFT (DAMM v2 creates it), followed by the
+/// token's mint. A program address, so the position's address follows from the
+/// token and the launch needs no extra keypair.
+#[constant]
+pub const POSITION_NFT_MINT_SEED: &[u8] = b"position_nft_mint";
+/// Seed of the account that pays DAMM v2's rent during the launch, followed by
+/// the mint. It holds lamports only inside `launch`.
+#[constant]
+pub const LAUNCH_PAYER_SEED: &[u8] = b"launch_payer";
+/// Seed of the wrapped-SOL account the presale SOL passes through during the
+/// launch, followed by the mint. It exists only inside `launch`.
+#[constant]
+pub const LAUNCH_WSOL_SEED: &[u8] = b"launch_wsol";
+/// Seed of the PDA that is the pool creator authority of Bench's DAMM v2 config.
+#[constant]
+pub const DAMM_POOL_CREATOR_SEED: &[u8] = b"damm_pool_creator";
+/// A close lapses this long after it if the token hasn't launched: 7 days, in
+/// seconds. (A plain literal, because the IDL carries the constant's source text.)
+#[constant]
+pub const CLOSE_LAPSE: i64 = 604800;
+const _: () = assert!(CLOSE_LAPSE == 7 * 24 * 60 * 60);
+/// The launch may leave at most this many lamports of the presale unused.
+#[constant]
+pub const PRESALE_DUST_LAMPORTS: u64 = 10;
+
 #[program]
 pub mod bench {
     use super::*;
@@ -173,7 +214,14 @@ pub mod bench {
         global.bump = ctx.bumps.global;
         global.bench_payer = Pubkey::default();
         global.approval_signer = Pubkey::default();
-        global.reserved = [0u8; 192];
+        global.launches_open = false;
+        global.template_frozen = false;
+        global.damm_config = Pubkey::default();
+        global.starting_market_cap = 0;
+        global.sqrt_min_price = 0;
+        global.launch_liquidity = 0;
+        global.fee_sqrt_price_step_bps = 0;
+        global.reserved = [0u8; 114];
         emit!(PasskeyOriginSet { origin: passkey_origin });
         Ok(())
     }
@@ -310,7 +358,8 @@ pub mod bench {
         token_state.sale_vault_bump = ctx.bumps.sale_vault;
         token_state.presale_total = 0;
         token_state.depositors = 0;
-        token_state.reserved = [0u8; 52];
+        token_state.closed_at = 0;
+        token_state.reserved = [0u8; 44];
 
         let token_number = &mut ctx.accounts.token_number;
         token_number.mint = mint;
@@ -467,6 +516,17 @@ pub mod bench {
             depositor: ticket.depositor,
         });
         Ok(())
+    }
+
+    /// Launches a closed trusted sale, for anyone who pays the fee: creates the
+    /// token's DAMM v2 pool through Bench's config with the program-owned,
+    /// token-only position holding the full supply, locks its anchor slice for
+    /// good, and buys with the whole presale, all in this one instruction.
+    /// The tokens bought wait in the payout vault for `payout`.
+    /// `rent_budget` is what the payer lends for DAMM v2's new accounts; the
+    /// unused part comes back at the end.
+    pub fn launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> {
+        launch::run(ctx, rent_budget)
     }
 
     /// Registers the owner's first pull key. The secp256r1 instruction directly

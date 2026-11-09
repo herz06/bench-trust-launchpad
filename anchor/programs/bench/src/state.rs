@@ -23,14 +23,47 @@ pub struct Global {
     /// until the admin sets it with `set_approval_signer`; a Global from before
     /// this field existed reads as unset, and deposits are refused until then.
     pub approval_signer: Pubkey,
-    /// Room for later steps' settings (launch switch, M0, …), so they can be
-    /// added without resizing the account. All zero for now.
-    pub reserved: [u8; 192],
+    /// The launch switch: off at deployment, turned on once by the admin with
+    /// `open_launches`, and never off again. Owners can close their trusted
+    /// sale only while it's on. A Global from before this field reads as off.
+    pub launches_open: bool,
+    /// Once set (`freeze_template`), the template below can't change again.
+    pub template_frozen: bool,
+    /// Bench's dedicated DAMM v2 config, whose pool creator authority is this
+    /// program's PDA `["damm_pool_creator"]`. All zero (unset) until the admin
+    /// sets it with `set_damm_config`.
+    pub damm_config: Pubkey,
+    /// The template's starting market cap M0, in lamports. 0 while unset.
+    pub starting_market_cap: u64,
+    /// The starting price as DAMM v2 stores it: floor(sqrt(M0 / supply) * 2^64),
+    /// in lamports per base unit. Checked against M0 when it's set.
+    pub sqrt_min_price: u128,
+    /// Liquidity of the token-only launch position holding the full supply
+    /// between `sqrt_min_price` and DAMM v2's maximum price. Computed by the
+    /// program when the template is set.
+    pub launch_liquidity: u128,
+    /// The fee scheduler's `sqrt_price_step_bps`, derived from M0
+    /// (`docs/fee-schedule.md`). Checked against M0 when it's set.
+    pub fee_sqrt_price_step_bps: u32,
+    /// Room for later steps' settings, so they can be added without resizing
+    /// the account. All zero for now.
+    pub reserved: [u8; 114],
 }
 
 impl Global {
     /// 362 bytes.
-    pub const SPACE: usize = 8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 192;
+    pub const SPACE: usize =
+        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 114;
+
+    /// Whether the admin has set Bench's DAMM v2 config.
+    pub fn has_damm_config(&self) -> bool {
+        self.damm_config != Pubkey::default()
+    }
+
+    /// Whether the admin has set the template (M0 and what derives from it).
+    pub fn has_template(&self) -> bool {
+        self.starting_market_cap != 0 && self.sqrt_min_price != 0 && self.launch_liquidity != 0
+    }
 
     /// Whether the admin has set Bench's payer.
     pub fn has_bench_payer(&self) -> bool {
@@ -85,12 +118,18 @@ pub struct PullKeys {
     pub bump: u8,
 }
 
-/// Where a token's trusted sale stands. `Open` from token creation on; the
-/// close and the launch (steps 4–5) add their phases.
+/// Where a token's trusted sale stands: `Open` from token creation on, `Closed`
+/// by the owner's `close_sale`, `Live` once `launch` has run.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SalePhase {
     /// The trusted sale takes deposits and withdrawals.
     Open,
+    /// The owner closed the sale: the amount is frozen and `launch` may run.
+    /// If it hasn't 7 days after `closed_at`, the close lapses and the sale
+    /// counts as open again.
+    Closed,
+    /// Launched: the pool exists and the token trades. Final.
+    Live,
 }
 
 /// A member's token, one per owner wallet (`["token_state", wallet]`).
@@ -118,14 +157,16 @@ pub struct TokenState {
     pub presale_total: u64,
     /// Tickets holding more than 0.
     pub depositors: u32,
-    /// Room for the close and the launch (step 5). All zero for now; a token
-    /// state from before the trusted sale's fields existed reads as 0 deposits.
-    pub reserved: [u8; 52],
+    /// Unix time of the owner's `close_sale`; 0 while the sale is open. A token
+    /// state from before this field existed reads as 0.
+    pub closed_at: i64,
+    /// Room for later steps. All zero for now.
+    pub reserved: [u8; 44],
 }
 
 impl TokenState {
     /// 152 bytes.
-    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 8 + 4 + 52;
+    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 8 + 4 + 8 + 44;
     /// Offset of `mint`, for memcmp filters (mint → token state).
     pub const MINT_OFFSET: usize = 40;
 }
@@ -168,7 +209,40 @@ impl Ticket {
     pub const SPACE: usize = 8 + 32 + 32 + 8 + 8 + 1 + 32;
 }
 
+/// A launched token's pool and position, one per mint (`["launch", mint]`),
+/// created by `launch`. Later steps (the pull, fee claims) pin the pool and
+/// the position against it.
+#[account]
+pub struct LaunchRecord {
+    /// The token's mint.
+    pub mint: Pubkey,
+    /// The token's DAMM v2 pool, created through Bench's config.
+    pub pool: Pubkey,
+    /// The program-owned position (its NFT belongs to the token state).
+    pub position: Pubkey,
+    /// Unix time of the launch.
+    pub launched_at: i64,
+    /// Tokens the presale swap bought: the depositors' tokens, paid out as
+    /// `floor(deposit * tokens_bought / presale_total)` each.
+    pub tokens_bought: u64,
+    /// Tickets not paid out yet.
+    pub unpaid_tickets: u32,
+    pub bump: u8,
+    /// Bump of the payout vault `["payout_vault", mint]`.
+    pub payout_vault_bump: u8,
+    /// Bump of the position NFT mint `["position_nft_mint", mint]`.
+    pub position_nft_mint_bump: u8,
+    /// Room for later steps. All zero for now.
+    pub reserved: [u8; 64],
+}
+
+impl LaunchRecord {
+    /// 191 bytes.
+    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 64;
+}
+
 const _: () = assert!(Global::SPACE == 362);
+const _: () = assert!(LaunchRecord::SPACE == 191);
 const _: () = assert!(PullKeys::SPACE == 223);
 const _: () = assert!(TokenState::SPACE == 152);
 const _: () = assert!(TokenNumber::SPACE == 41);
