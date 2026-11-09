@@ -283,6 +283,38 @@ TOKEN_E2E_RPC=http://127.0.0.1:8899 TOKEN_E2E_PROGRAM_SO=anchor/target/deploy/be
 
 CI's "Program" job runs it after the pull-key test, on the same surfnet.
 
+## Trusted sale
+
+Connections deposit SOL into each other's open trusted sales and take it back (`docs/creator-withdrawal-model.md`, Connections and Presale and launch; `docs/connections-and-approvals.md`, Approval flow). Every deposit carries an approval signed with Bench's approval key, which the program checks on-chain.
+
+1. **The approval key.**
+   - Locally and on devnet, it's a gitignored keypair file: `solana-keygen new --no-bip39-passphrase -o anchor/keys/bench-local-approval-keypair.json`. Production refuses a file; there, the key comes from the key-management service.
+   - Set it in the program's settings with the admin keypair, from the repository root in WSL:
+
+     ```bash
+     ~/.bun/bin/bun scripts/set-approval-signer.ts http://127.0.0.1:8899 anchor/keys/bench-local-admin-keypair.json \
+       "$(solana-keygen pubkey anchor/keys/bench-local-approval-keypair.json)"
+     ```
+
+   - Then set `APPROVAL_SIGNER_KEYPAIR_PATH` in `.env.local` to the file's path.
+2. **The endpoints:** `POST /api/trusted-sale/prepare` builds the signed-in member's deposit or withdrawal, the member signs it in the browser with their Turnkey session, and `POST /api/trusted-sale/relay` checks it again and sends it. `app/lib/trusted-sale/client.ts` wraps both for the UI (`depositIntoTrustedSale`, `withdrawFromTrustedSale`).
+3. **A run on a real cluster** (devnet), for the connected generated members in a local database, through the same prepare and relay code. Run it on Windows, where Node is:
+
+   ```bash
+   npm run trusted-sale:devnet -- --fund-from <keypair.json>   # tops up each depositor to 0.05 SOL, then deposits, withdraws and deposits again
+   npm run trusted-sale:devnet -- --close-due                  # about 10 minutes later: closes empty tickets, refunding their rent
+   ```
+
+### End-to-end test
+
+`tests/e2e/trusted-sale.e2e.test.ts` sets up the approval key and two opened tokens on a surfnet. It goes through the real prepare and relay code with fake-Turnkey members: deposits, a withdrawal, a deposit again right after, the refusals, a withdrawal without Bench, and closing a ticket after time travel. It skips unless `TRUSTED_SALE_E2E_RPC` names a surfnet:
+
+```bash
+TRUSTED_SALE_E2E_RPC=http://127.0.0.1:8899 TRUSTED_SALE_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+```
+
+CI's "Program" job runs it last, after the pull-key and token-creation tests, on the same surfnet.
+
 ## Regenerating the Client
 
 If you modify the program, regenerate the TypeScript client:

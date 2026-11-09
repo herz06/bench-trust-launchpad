@@ -128,8 +128,22 @@ Before signing an approval, the backend checks, in this order:
 
 Then it signs the 121-byte message `"bench-approval-v1"` (17) + program id (32) + buyer wallet (32) + mint (32) + `expires_at` (8, about 10 minutes ahead) and adds it as an Ed25519 instruction directly before `presale_deposit`. `bench_payer` pays the fee, and the member signs with their wallet. Approvals are rate-limited per member.
 
+**Built 2026-11-09:**
+- **Prepare:** `POST /api/trusted-sale/prepare` runs the checks above in order. It builds the member's unsigned transaction: the approval and `presale_deposit` for a deposit, or `presale_withdraw` from the member's own ticket for a withdrawal. Every deposit gets a fresh approval, newer than the last one the member's ticket used.
+- **Sign:** the member signs in their browser with their Turnkey session (`app/lib/trusted-sale/client.ts`).
+- **Relay:** `POST /api/trusted-sale/relay` trusts nothing from the prepare step. It checks again:
+  - the exact transaction and its accounts, for the member's own wallet and this token;
+  - the approval (Bench's key, this program, wallet and token, its time window);
+  - the minimum, and the checks above;
+  - the member's signature.
+
+  Then `bench_payer` signs, and the relay simulates, sends and confirms.
+- **Both routes** are same-origin only and rate-limited per member, and their logs carry refusal codes only.
+- **Withdrawals need no approval.** The relay pays their fee as well, but the program doesn't need Bench's signature for one, so a depositor can also withdraw without Bench.
+- **Verified on devnet 2026-11-09** with generated members: deposits, withdrawals, a deposit again right after a withdrawal, and a refusal for a member who wasn't connected.
+
 **Keys:**
-- The approval key lives in a key-management service (for example a key in Bench's own Turnkey organization, used through Turnkey's API), never in an environment variable, a file or the database.
+- The approval key lives in a key-management service (for example a key in Bench's own Turnkey organization, used through Turnkey's API), never in an environment variable, a file or the database. Exception for local development and devnet (decided 2026-11-09): a gitignored keypair file, like `bench_payer`'s. Production refuses a file, and the key-management signer comes before go-live.
 - Every environment (local, devnet, staging, mainnet) has its own approval key, so an approval from a test environment is useless on mainnet. The program id in the message also ties each approval to one program.
 - The approval key only decides who may deposit. It can't move anyone's SOL or tokens.
 
@@ -142,6 +156,8 @@ On-chain, no: a deposit needs a fresh approval, signed with Bench's key, for exa
 | Way around it | Possible? | Why not, or what limits it |
 |---|---|---|
 | Deposit without an approval | No | The program requires the Ed25519 check directly before the deposit |
+| Reuse an approval, even after taking the deposit back | No | Each deposit needs an approval newer than the last one the depositor's ticket used, and the ticket keeps it until that approval has expired |
+| Bench keeps a depositor from taking their SOL back | No | `presale_withdraw` doesn't need Bench's signature: without Bench, the depositor sends it and pays the fee (decided 2026-11-09) |
 | Use someone else's approval | No | It names the buyer's wallet, and that wallet must sign the deposit |
 | Get an approval for an outside wallet | No | The backend only approves the member's own Bench wallet |
 | Connect without the owner's consent | No | A connection needs the owner to invite you or to accept your invite |
