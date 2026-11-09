@@ -15,8 +15,9 @@
  *   e2e tests in the same run, as CI runs them).
  * The global settings are created if missing; if they exist, the test makes
  * its own key their admin (surfnet_setAccount), then sets its own bench_payer
- * and approval key. Its last test moves the surfnet's clock forward
- * (surfnet_timeTravel), so it runs after the other e2e files.
+ * and approval key. It never moves the surfnet's clock: the e2e files share
+ * one surfnet, and Linux runs them in no fixed order (a clock moved forward
+ * here made the pull-key test's approvals expire in CI).
  *
  *   TRUSTED_SALE_E2E_RPC=http://127.0.0.1:8997 \
  *   TRUSTED_SALE_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
@@ -123,6 +124,8 @@ const SOL = 1_000_000_000n;
 const MIN_DEPOSIT = 1_000_000n;
 /** An approval about 10 minutes ahead, as Bench's backend issues it. */
 const TEN_MINUTES = 600n;
+/** The close test's approval: long enough to deposit and withdraw first, short enough to wait out. */
+const SHORT_APPROVAL_SECONDS = 30n;
 /** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 /** Budget for the direct deposits and withdrawals (measured ~21k and ~14k CU). */
@@ -679,10 +682,14 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
   );
 
   test(
-    "an empty ticket closes once its last approval expired, refunding Bench's payer (surfnet time travel)",
+    "an empty ticket closes once its last approval expired, refunding Bench's payer",
     async () => {
+      // A ticket of its own, from an approval that lives only seconds (the
+      // program takes any expiry up to 15 minutes ahead), so the test waits
+      // in real time instead of moving the shared surfnet's clock.
       const mint = mints.get(ids.owner2)!;
-      const ticket = { mint, depositor: walletOf(ids.depositor) };
+      const depositor = signerOf(ids.outsider);
+      const ticket = { mint, depositor: depositor.address };
       // "Due" follows the surfnet's clock; resent every 0.5 s, not every 2.
       const closeDeps = {
         accounts: createAccountReader(RPC!),
@@ -690,23 +697,51 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
         now: () => clock,
         send: { resendIntervalMs: 500 },
       };
-      const before = await chainSale(ids.owner2, ids.depositor);
+      const expiresAt = (await chainNow()) + SHORT_APPROVAL_SECONDS;
+      const deposited = await depositDirectly(
+        ids.owner2,
+        ids.outsider,
+        MIN_DEPOSIT,
+        expiresAt
+      );
+      expect(deposited.status).toBe("confirmed");
+      // Taken back while that approval lives: the ticket stays, empty.
+      const [tokenState] = await findTokenStatePda({
+        owner: walletOf(ids.owner2),
+      });
+      const [saleVault] = await findSaleVaultPda({ mint });
+      await send(
+        depositor,
+        await getPresaleWithdrawInstructionAsync({
+          depositor,
+          benchPayer: payer.address,
+          tokenState,
+          saleVault,
+          ticket: await ticketAddress(mint, depositor.address),
+        })
+      );
+      const before = await chainSale(ids.owner2, ids.outsider);
       expect(before.ticket?.amount).toBe(0n);
+      expect(before.ticket?.lastApprovalExpiresAt).toBe(expiresAt);
 
       await syncClock();
+      expect(clock <= expiresAt).toBe(true);
       expect(await closeExpiredTicket(ticket, closeDeps)).toBe("not-due");
 
-      // Past the approval's expiry on the surfnet's clock.
-      const target = before.ticket!.lastApprovalExpiresAt + 5n;
-      await surfnetCall(RPC!, "surfnet_timeTravel", [
-        { absoluteTimestamp: Number(target) * 1000 },
-      ]);
+      // Past the approval's expiry on the surfnet's clock, in real time.
+      const deadline = Date.now() + 2 * Number(SHORT_APPROVAL_SECONDS) * 1000;
+      while ((await chainNow()) <= expiresAt) {
+        if (Date.now() > deadline)
+          throw new Error(
+            "The surfnet's clock didn't pass the approval's expiry"
+          );
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+      }
       await syncClock();
-      expect(clock >= target).toBe(true);
 
       const payerBefore = await balance(payer.address);
       expect(await closeExpiredTicket(ticket, closeDeps)).toBe("closed");
-      const after = await chainSale(ids.owner2, ids.depositor);
+      const after = await chainSale(ids.owner2, ids.outsider);
       expect(after.ticket).toBeNull();
       // The rent came back (less the close transaction's fee).
       expect((await balance(payer.address)) > payerBefore).toBe(true);
