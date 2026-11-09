@@ -11,9 +11,7 @@
 import { readFileSync } from "node:fs";
 import { address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../app/generated/bench";
-
-/** Bytes per call: well under the surfnet's request size limit once hex-encoded. */
-const CHUNK_BYTES = 512 * 1024;
+import { writeProgram } from "./lib/surfnet";
 
 const [rpcUrl, programPath, authorityArg] = process.argv.slice(2);
 if (!rpcUrl || !programPath || !authorityArg) {
@@ -25,29 +23,7 @@ if (!rpcUrl || !programPath || !authorityArg) {
 const authority = address(authorityArg);
 const program = readFileSync(programPath);
 
-async function rpc(method: string, params: unknown[]): Promise<unknown> {
-  const response = await fetch(rpcUrl!, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  const body = (await response.json()) as {
-    result?: unknown;
-    error?: { message: string };
-  };
-  if (body.error) throw new Error(`${method}: ${body.error.message}`);
-  return body.result;
-}
-
-for (let offset = 0; offset < program.length; offset += CHUNK_BYTES) {
-  const chunk = program.subarray(offset, offset + CHUNK_BYTES);
-  await rpc("surfnet_writeProgram", [
-    BENCH_PROGRAM_ADDRESS,
-    chunk.toString("hex"),
-    offset,
-    authority,
-  ]);
-}
+await writeProgram(rpcUrl, BENCH_PROGRAM_ADDRESS, program, authority);
 console.log(
   JSON.stringify(
     {
