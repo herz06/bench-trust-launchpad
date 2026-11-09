@@ -43,6 +43,16 @@ Details and exact values live in the files above.
 
 1. **Devnet spike first:** verify the checklists in `damm-v2.md` (section 4) and `fee-schedule.md` (section 5) with scripts before writing the program. Most important: the anchor and price drop after a pull, precision at the global maximum price, the fee scheduler's maximum expiration, that a passkey approval can be checked on-chain inside the pull transaction (secp256r1) and the pull still fits one transaction (**verified on devnet 2026-11-08**, `spike/scripts/13-pull-passkey.ts`), and that the pull's private submission works (Jito bundle, validator selection; Jito runs only on mainnet and testnet, so this check runs on mainnet with a stand-in transaction). The Turnkey points (signing `close_sale` with a durable nonce, reading the X account behind each wallet) are settled (`creator-withdrawal-model.md`, Launch reliability; `connections-and-approvals.md`, Opening tokens safely). Until Bench's dedicated DAMM v2 configs exist (Meteora creates them on request, for devnet and mainnet, with the program's PDA as pool creator authority), test with a customizable pool.
 2. **Database and wallets:** start from phase 1's `packages/db` (schema and migrations) and `wallet-crypto.ts`; don't recreate the schema. Add the permanence rules and passkey registration as pull keys (`connections-and-approvals.md`, Storage and Wallet authority).
+    - **Done 2026-11-09:**
+        - Phase 1's database with the permanence rules and the `bench_app` role.
+        - The `bench` program with pull keys, on devnet at the devnet program ID, upgraded from the spike.
+        - Bench's relay for pull-key transactions, and a dev page.
+        - The key lifecycle, verified on devnet with a real passkey (`connections-and-approvals.md`, Wallet authority).
+    - **Deferred:**
+        - Browser signing through Turnkey, the next step.
+        - The recovery-started email.
+        - Production storage for `bench_payer`.
+        - The stack-height check, in step 6.
 3. **Token creation**, automatic at the owner's first connection (no owner signature), plus the one-time go-live job for phase-1 members, with every check in `connections-and-approvals.md` (Transition, Opening tokens safely): mint address grinding, mint (classic SPL Token) with unchangeable Metaplex metadata (JSON and the shared image on permanent storage), full supply into the program vault, mint authority revoked, token state, trusted-sale vault; Bench pays.
 4. **Trusted sale:** access per connection and approvals (`connections-and-approvals.md`, What a connection gives and Approval flow), tickets, deposit/withdraw, technical minimum per deposit.
 5. **Close and launch:** Bench's one-time launch switch; the owner's `close_sale` (small, signed once with a durable nonce, needs the switch and a registered pull key, freezes the amount), then the permissionless `launch`: pool via the dedicated config with the program-owned position, anchor lock and presale swap, atomic and constant-size, retried by the backend until it lands; a close lapses if the launch is stuck for 7 days. Then token distribution to depositors in batches.
