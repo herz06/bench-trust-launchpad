@@ -19,12 +19,18 @@ import { serverEnv } from "./env";
 import {
   FAKE_X_CLIENT_ID,
   fakeTurnkeyServer,
+  fakeTurnkeyWalletDetails,
   fakeWalletAddress,
   fakeXAuthorizationCode,
   fakeXUserId,
   handleFakeTurnkeyRequest,
+  registerFakeTurnkeyAccounts,
   resetFakeTurnkey,
+  sealFakeTurnkeyWallet,
 } from "./fake-turnkey.dev";
+import { sealDevWallet } from "./dev-wallets.dev";
+import { checkWalletWithTurnkey, WalletMismatchError } from "./turnkey-wallet";
+import { openWallet, walletLookupHash } from "./wallet-crypto";
 import { createBrowserSession } from "./turnkey-session";
 import { completeXLogin, sessionKeyNonce } from "./x-oauth";
 import { pkcePair, testSessionKey, type TestSessionKey } from "./test-turnkey";
@@ -343,5 +349,127 @@ describe("the browser API: stamps and signing", () => {
     // Another organization's wallet can't be named.
     const mira = await fakeWalletAddress(fakeXUserId("mira"));
     expect((await sign(register, mira)).status).toBe(400);
+  });
+});
+
+describe("the check before opening a token, without a sign-in", () => {
+  const lena = fakeXUserId("lena");
+  const mira = fakeXUserId("mira");
+  const check = (
+    xUserId: string,
+    wallet: Awaited<ReturnType<typeof fakeTurnkeyWalletDetails>>
+  ) => checkWalletWithTurnkey(turnkey.api, { xUserId, wallet });
+
+  test("a generated member passes once the fake knows the X account", async () => {
+    const wallet = await fakeTurnkeyWalletDetails(lena);
+    await expect(check(lena, wallet)).rejects.toBeInstanceOf(
+      WalletMismatchError
+    );
+    registerFakeTurnkeyAccounts([lena]);
+    await check(lena, wallet);
+  });
+
+  test("a member seen at sign-in is known without registering", async () => {
+    await signIn("lena");
+    await check(lena, await fakeTurnkeyWalletDetails(lena));
+  });
+
+  test("a database pairing a member with another member's wallet is caught", async () => {
+    registerFakeTurnkeyAccounts([lena, mira]);
+    const lenas = await fakeTurnkeyWalletDetails(lena);
+    const miras = await fakeTurnkeyWalletDetails(mira);
+    for (const wallet of [
+      miras,
+      { ...lenas, walletAddress: miras.walletAddress },
+      { ...lenas, turnkeyWalletId: miras.turnkeyWalletId },
+      { ...lenas, turnkeySubOrganizationId: miras.turnkeySubOrganizationId },
+    ]) {
+      await expect(check(lena, wallet)).rejects.toBeInstanceOf(
+        WalletMismatchError
+      );
+    }
+  });
+
+  test("a dev member's wallet isn't in the fake organization, even when its X id is registered", async () => {
+    const dev = "dev_lena";
+    registerFakeTurnkeyAccounts([dev]);
+    const sealed = await sealDevWallet(dev);
+    await expect(
+      check(dev, openWallet(dev, sealed.walletCiphertext))
+    ).rejects.toBeInstanceOf(WalletMismatchError);
+  });
+
+  test("sealFakeTurnkeyWallet seals the fake's own record, as sign-up seals a real wallet", async () => {
+    const sealed = await sealFakeTurnkeyWallet(lena);
+    const details = await fakeTurnkeyWalletDetails(lena);
+    expect(openWallet(lena, sealed.walletCiphertext)).toEqual(details);
+    expect(sealed.walletLookupHash).toBe(
+      walletLookupHash(details.walletAddress)
+    );
+    expect(details.walletAddress).toBe(await fakeWalletAddress(lena));
+    // Bound to the X account: another member's row can't open it.
+    expect(() => openWallet(mira, sealed.walletCiphertext)).toThrow();
+  });
+
+  test("the reads answer like Turnkey's, from the X id alone", async () => {
+    registerFakeTurnkeyAccounts([lena]);
+    const wallet = await fakeTurnkeyWalletDetails(lena);
+    const byAddress = (
+      filterValue: string,
+      organizationId: string = serverEnv.TURNKEY_ORGANIZATION_ID
+    ) =>
+      turnkey.api.getSubOrgIds({
+        organizationId,
+        filterType: "WALLET_ACCOUNT_ADDRESS",
+        filterValue,
+      });
+
+    expect((await byAddress(wallet.walletAddress)).organizationIds).toEqual([
+      wallet.turnkeySubOrganizationId,
+    ]);
+    expect(
+      (await byAddress(await fakeWalletAddress(mira))).organizationIds
+    ).toEqual([]);
+    await expect(
+      byAddress(wallet.walletAddress, "another-organization")
+    ).rejects.toThrow("Unknown organization");
+    await expect(
+      turnkey.api.getSubOrgIds({
+        organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+        filterType: "EMAIL",
+        filterValue: "lena@example.com",
+      })
+    ).rejects.toThrow("OIDC token or wallet address only");
+
+    const { users } = await turnkey.api.getUsers({
+      organizationId: wallet.turnkeySubOrganizationId,
+    });
+    expect(users).toHaveLength(1);
+    expect(users[0].oauthProviders).toHaveLength(1);
+    expect(users[0].oauthProviders[0]).toMatchObject({
+      providerName: "X",
+      subject: `x:${lena}`,
+    });
+
+    const { accounts } = await turnkey.api.getWalletAccounts({
+      organizationId: wallet.turnkeySubOrganizationId,
+    });
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]).toMatchObject({
+      address: wallet.walletAddress,
+      walletId: wallet.turnkeyWalletId,
+      addressFormat: "ADDRESS_FORMAT_SOLANA",
+    });
+  });
+
+  test("resetting forgets registered accounts; ids must be real strings", async () => {
+    registerFakeTurnkeyAccounts([lena]);
+    resetFakeTurnkey();
+    await expect(
+      check(lena, await fakeTurnkeyWalletDetails(lena))
+    ).rejects.toBeInstanceOf(WalletMismatchError);
+    expect(() => registerFakeTurnkeyAccounts([""])).toThrow(
+      "Not an X account id"
+    );
   });
 });

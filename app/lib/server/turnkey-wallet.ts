@@ -19,6 +19,8 @@ import type { XIdentity } from "./x-oauth";
  */
 
 const PAGE_SIZE = 100;
+/** A member's records fit in one page; this many full pages means something is wrong. */
+const MAX_PAGES = 20;
 const WALLET_NAME = "Bench Wallet";
 
 export type WalletClient = Pick<
@@ -31,6 +33,12 @@ export type WalletClient = Pick<
   | "createWalletAccounts"
 >;
 
+/** The read-only calls of the check without a sign-in (checkWalletWithTurnkey). */
+export type WalletCheckClient = Pick<
+  TurnkeyApi,
+  "getSubOrgIds" | "getUsers" | "getWalletAccounts"
+>;
+
 /** Thrown when Turnkey's record and Bench's database disagree about a member's wallet. */
 export class WalletMismatchError extends Error {
   constructor(message: string) {
@@ -39,25 +47,51 @@ export class WalletMismatchError extends Error {
   }
 }
 
-async function findSubOrganizations(client: WalletClient, oidcToken: string) {
-  const ids: string[] = [];
+/**
+ * Every item of a paginated Turnkey list: pages of PAGE_SIZE, each continuing
+ * after the previous page's last item.
+ */
+async function allPages<T>(
+  fetchPage: (after: string | undefined) => Promise<T[]>,
+  cursorOf: (item: T) => string
+): Promise<T[]> {
+  const items: T[] = [];
   let after: string | undefined;
-  do {
-    const page = await client.getSubOrgIds({
-      organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
-      filterType: "OIDC_TOKEN",
-      filterValue: oidcToken,
-      paginationOptions: {
-        limit: String(PAGE_SIZE),
-        ...(after ? { after } : {}),
-      },
-    });
-    ids.push(...page.organizationIds);
-    after =
-      page.organizationIds.length === PAGE_SIZE
-        ? page.organizationIds.at(-1)
-        : undefined;
-  } while (after);
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const batch = await fetchPage(after);
+    items.push(...batch);
+    if (batch.length < PAGE_SIZE) return items;
+    const next = cursorOf(batch[batch.length - 1]);
+    // An API that ignores the cursor would repeat the same page forever.
+    if (next === after) return items;
+    after = next;
+  }
+  throw new Error("Turnkey kept returning full pages");
+}
+
+const paginationOptions = (after: string | undefined) => ({
+  limit: String(PAGE_SIZE),
+  ...(after ? { after } : {}),
+});
+
+/** The sub-organizations Turnkey finds for a filter, with the parent organization's key. */
+async function findSubOrganizations(
+  client: Pick<TurnkeyApi, "getSubOrgIds">,
+  filterType: "OIDC_TOKEN" | "WALLET_ACCOUNT_ADDRESS",
+  filterValue: string
+) {
+  const ids = await allPages(
+    async (after) =>
+      (
+        await client.getSubOrgIds({
+          organizationId: serverEnv.TURNKEY_ORGANIZATION_ID,
+          filterType,
+          filterValue,
+          paginationOptions: paginationOptions(after),
+        })
+      ).organizationIds ?? [],
+    (id) => id
+  );
   return [...new Set(ids)];
 }
 
@@ -115,7 +149,11 @@ export async function ensureTurnkeyWallet(
   client: WalletClient,
   oidcToken: string
 ): Promise<WalletDetails> {
-  const organizations = await findSubOrganizations(client, oidcToken);
+  const organizations = await findSubOrganizations(
+    client,
+    "OIDC_TOKEN",
+    oidcToken
+  );
   if (organizations.length > 1)
     throw new Error("The X account maps to multiple Turnkey organizations");
 
@@ -168,7 +206,11 @@ export async function checkTurnkeyWallet(
   oidcToken: string,
   saved: WalletDetails
 ): Promise<void> {
-  const organizations = await findSubOrganizations(client, oidcToken);
+  const organizations = await findSubOrganizations(
+    client,
+    "OIDC_TOKEN",
+    oidcToken
+  );
   if (
     organizations.length !== 1 ||
     organizations[0] !== saved.turnkeySubOrganizationId
@@ -192,6 +234,104 @@ export async function checkTurnkeyWallet(
   if (accounts.length !== 1 || accounts[0].address !== saved.walletAddress) {
     throw new WalletMismatchError(
       "The Turnkey wallet's Solana account isn't the member's"
+    );
+  }
+}
+
+/** How Turnkey records an X login's subject: `x:<numeric X user id>` (§4.2). */
+const X_SUBJECT_PREFIX = "x:";
+
+type OauthProviderRecord = { providerName?: string; subject?: string };
+
+/**
+ * Whether an OAuth provider is an X login: named "X" (as Bench and phase 1
+ * create it) or with a subject in X's `x:` namespace. Either is enough, so a
+ * second X login can't hide under another name.
+ */
+function isXLogin(provider: OauthProviderRecord) {
+  return (
+    provider.providerName?.toLowerCase() === "x" ||
+    (provider.subject ?? "").toLowerCase().startsWith(X_SUBJECT_PREFIX)
+  );
+}
+
+/**
+ * The independent check before Bench opens a member's token, when the member
+ * isn't signing in (docs/connections-and-approvals.md, Opening tokens safely,
+ * rule 2). Without an OIDC token, it starts from the wallet:
+ *
+ * 1. Turnkey finds the wallet's address in exactly one sub-organization, the
+ *    member's saved one.
+ * 2. That sub-organization has exactly one X login, and it's this member's:
+ *    subject `x:<x_user_id>`.
+ * 3. It holds exactly one Solana account: the saved address, in the saved
+ *    wallet.
+ *
+ * Turnkey's record is independent of Bench's database, so a wallet paired
+ * with the wrong member there fails here. Read-only. Messages never name a
+ * wallet, sub-organization or X account, since callers report them next to
+ * a member id.
+ */
+export async function checkWalletWithTurnkey(
+  client: WalletCheckClient,
+  { xUserId, wallet }: { xUserId: string; wallet: WalletDetails }
+): Promise<void> {
+  if (
+    !xUserId ||
+    !wallet.walletAddress ||
+    !wallet.turnkeySubOrganizationId ||
+    !wallet.turnkeyWalletId
+  ) {
+    throw new WalletMismatchError("The member's saved wallet is incomplete");
+  }
+  const organizationId = wallet.turnkeySubOrganizationId;
+
+  const organizations = await findSubOrganizations(
+    client,
+    "WALLET_ACCOUNT_ADDRESS",
+    wallet.walletAddress
+  );
+  if (organizations.length !== 1 || organizations[0] !== organizationId) {
+    throw new WalletMismatchError(
+      "Turnkey doesn't hold the wallet in the member's sub-organization"
+    );
+  }
+
+  const { users } = await client.getUsers({ organizationId });
+  const xLogins = (users ?? [])
+    .flatMap((user) => (user.oauthProviders ?? []) as OauthProviderRecord[])
+    .filter(isXLogin);
+  if (
+    xLogins.length !== 1 ||
+    xLogins[0].subject !== `${X_SUBJECT_PREFIX}${xUserId}`
+  ) {
+    throw new WalletMismatchError(
+      "The sub-organization's X login isn't the member's"
+    );
+  }
+
+  const accounts = await allPages(
+    async (after) =>
+      (
+        await client.getWalletAccounts({
+          organizationId,
+          paginationOptions: paginationOptions(after),
+        })
+      ).accounts ?? [],
+    (account) => account.walletAccountId
+  );
+  const solana = accounts.filter(
+    (account) => account.addressFormat === "ADDRESS_FORMAT_SOLANA"
+  );
+  const [account] = solana;
+  if (
+    solana.length !== 1 ||
+    account.address !== wallet.walletAddress ||
+    account.walletId !== wallet.turnkeyWalletId ||
+    (account.organizationId && account.organizationId !== organizationId)
+  ) {
+    throw new WalletMismatchError(
+      "The sub-organization's Solana account isn't the member's saved wallet"
     );
   }
 }
