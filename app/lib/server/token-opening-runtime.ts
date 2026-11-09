@@ -4,7 +4,11 @@ import { benchPayer, type MessageSigner } from "./bench-payer";
 import { createSenderRpc } from "./bench-sender";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
-import { createTurboStorage, type PermanentStorage } from "./permanent-storage";
+import {
+  createTurboStorage,
+  type PermanentStorage,
+  type VerifyOptions,
+} from "./permanent-storage";
 import { createAccountReader } from "./token-chain";
 import { requireTokenImage } from "./token-metadata";
 import { loadMemberForOpening, memberHasConnection } from "./token-members";
@@ -42,6 +46,20 @@ export type OpeningRuntimeOptions = {
   benchPayer?: MessageSigner;
   /** Default: SOLANA_RPC_URL (may carry an API key: never log it or its errors). */
   rpcUrl?: string;
+};
+
+/**
+ * How long a fresh upload may take to be served at arweave.net before the
+ * read-back gives up. Measured on devnet 2026-11-09: Turbo accepts an upload
+ * at once (status CONFIRMED), and ArDrive's own gateway serves it at once, but
+ * arweave.net answered 404 for minutes before serving it: the image at once,
+ * two token JSONs after about 4 and 9 minutes. Nothing is sent before the
+ * read-back passes; the go-live job runs creations in parallel
+ * (--concurrency) so these waits overlap.
+ */
+export const UPLOAD_READ_BACK: VerifyOptions = {
+  timeoutMs: 15 * 60_000,
+  intervalMs: 10_000,
 };
 
 let turnkeyClient: Promise<WalletCheckClient> | undefined;
@@ -98,6 +116,7 @@ async function permanentStorage(
   return createTurboStorage({
     uploaderKeypairPath: serverEnv.METADATA_UPLOADER_KEYPAIR_PATH,
     mustDifferFrom: [benchPayerAddress],
+    verify: UPLOAD_READ_BACK,
   });
 }
 
@@ -117,5 +136,6 @@ export async function createOpeningDependencies(
     image: requireTokenImage(serverEnv.SOLANA_CLUSTER, storage.kind),
     accounts: createAccountReader(rpcUrl),
     sender: { rpc: createSenderRpc(rpcUrl), benchPayer: payer },
+    uploadVerify: UPLOAD_READ_BACK,
   };
 }

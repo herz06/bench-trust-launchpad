@@ -7,25 +7,17 @@ import {
 } from "@solana/kit";
 import type { MessageSigner } from "./bench-payer";
 import { fakeTurnkeyWalletDetails, fakeXUserId } from "./fake-turnkey.dev";
-import { createAccountReader } from "./token-chain";
 import { FAKE_STORAGE_IMAGE } from "./token-metadata";
-import { createOpeningDependencies } from "./token-opening-runtime";
+import {
+  createOpeningDependencies,
+  UPLOAD_READ_BACK,
+} from "./token-opening-runtime";
 import { WalletMismatchError } from "./turnkey-wallet";
 
 /**
  * The wiring from the test settings (test-env.ts): dev mocks, the fake Turnkey
- * organization and the fake permanent storage, on localnet. Until D's modules
- * replace the stubs in a worktree, there is nothing to wire: skipped.
+ * organization and the fake permanent storage, on localnet.
  */
-const opening = (() => {
-  try {
-    createAccountReader("http://127.0.0.1:1");
-    return true;
-  } catch (error) {
-    return !String(error).includes("stub: D implements this");
-  }
-})();
-const run = opening ? describe : describe.skip;
 
 async function testPayer(): Promise<MessageSigner> {
   const keys = await generateKeyPair();
@@ -35,13 +27,16 @@ async function testPayer(): Promise<MessageSigner> {
   };
 }
 
-run("opening tokens' dependencies from the settings", () => {
+describe("opening tokens' dependencies from the settings", () => {
   test("dev settings: the shared fake storage, its placeholder image, the given payer", async () => {
     const payer = await testPayer();
     const deps = await createOpeningDependencies({ benchPayer: payer });
     expect(deps.storage.kind).toBe("fake");
     expect(deps.image).toEqual(FAKE_STORAGE_IMAGE);
     expect(deps.sender.benchPayer).toBe(payer);
+    // arweave.net may take minutes to serve a fresh upload (measured on devnet).
+    expect(deps.uploadVerify).toEqual(UPLOAD_READ_BACK);
+    expect(UPLOAD_READ_BACK.timeoutMs).toBeGreaterThanOrEqual(15 * 60_000);
     // One fake storage per process: what one part uploads, another reads.
     const again = await createOpeningDependencies({ benchPayer: payer });
     expect(again.storage).toBe(deps.storage);
