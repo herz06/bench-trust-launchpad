@@ -8,9 +8,18 @@
 //! Build step 5: the close, the launch and the payout (Closing the trusted
 //! sale). Later steps add the pull and fees.
 //!
+//! - `set_damm_config`, `set_template`, `freeze_template` and `open_launches`
+//!   (admin): the launch settings. Bench's dedicated DAMM v2 config; the
+//!   template, which follows from the starting market cap; and two one-way
+//!   switches: freezing the template, and opening launches for every token.
+//! - `close_sale` (the owner): closes their trusted sale once launches are
+//!   open. The amount freezes and `launch` may run; a close lapses if the
+//!   token hasn't launched 7 days later.
 //! - `launch` (anyone): launches a closed trusted sale in one instruction: the
 //!   token's DAMM v2 pool through Bench's config with the program-owned,
-//!   token-only position, the anchor lock, and the presale buy (`launch.rs`).
+//!   token-only position, the anchor lock, and the presale buy.
+//! - `payout` (anyone): pays depositors their tokens after the launch, in
+//!   batches; each paid ticket closes, refunding Bench's payer.
 //! - `initialize_global` (the program's upgrade authority) and
 //!   `set_passkey_origin` (admin): Bench's site, which every passkey approval
 //!   must come from. `set_bench_payer` (admin): the payer `create_token` and
@@ -251,8 +260,8 @@ pub mod bench {
         instructions::handle_close_ticket(ctx)
     }
 
-    /// Sets Bench's dedicated DAMM v2 config: an account of DAMM v2 whose pool
-    /// creator authority is this program's PDA `["damm_pool_creator"]`.
+    /// Sets Bench's dedicated DAMM v2 config: a dynamic config of DAMM v2 whose
+    /// pool creator authority is this program's PDA `["damm_pool_creator"]`.
     pub fn set_damm_config(ctx: Context<SetDammConfig>) -> Result<()> {
         instructions::handle_set_damm_config(ctx)
     }
