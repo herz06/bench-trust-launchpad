@@ -66,4 +66,41 @@ pub enum BenchError {
     OwnerIsBenchPayer,
     #[msg("The owner must be a wallet key, not a program address")]
     OwnerNotWalletKey,
+    // Trusted sale (step 4). New codes only at the end, so earlier ones keep their numbers.
+    #[msg("The approval signer can't be the all-zero key")]
+    InvalidApprovalSigner,
+    #[msg("The admin hasn't set the approval signer yet")]
+    ApprovalSignerNotSet,
+    #[msg("No Ed25519 approval directly before the deposit")]
+    MissingApproval,
+    #[msg("The Ed25519 instruction must verify exactly one signature, all inside itself")]
+    BadApprovalSignature,
+    #[msg("The approval isn't signed by Bench's approval key")]
+    WrongApprovalSigner,
+    #[msg("The approval isn't a Bench deposit approval for this program")]
+    BadApprovalMessage,
+    #[msg("The approval is for another wallet")]
+    ApprovalNotForThisWallet,
+    #[msg("The approval is for another token")]
+    ApprovalNotForThisToken,
+    #[msg("The deposit approval has expired")]
+    DepositApprovalExpired,
+    #[msg("The deposit approval is valid for too long")]
+    DepositApprovalTooLong,
+    #[msg("This approval was already used: each deposit needs a new one")]
+    ApprovalAlreadyUsed,
+    #[msg("The trusted sale isn't open")]
+    SaleNotOpen,
+    #[msg("The owner can't deposit into their own trusted sale")]
+    OwnerCantDeposit,
+    #[msg("A deposit must be at least 0.001 SOL")]
+    DepositTooSmall,
+    #[msg("This ticket belongs to another depositor or token")]
+    WrongTicket,
+    #[msg("Nothing to withdraw: the ticket is empty")]
+    EmptyTicket,
+    #[msg("The ticket still holds a deposit")]
+    TicketNotEmpty,
+    #[msg("The ticket's last approval hasn't expired yet")]
+    TicketApprovalLive,
 }

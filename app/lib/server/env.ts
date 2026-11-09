@@ -79,6 +79,13 @@ const runtimeEnvSchema = z
      * nothing goes onto the real one. Needs dev mocks; refused in production.
      */
     PERMANENT_STORAGE_FAKE: optionalString.transform((value) => value === "1"),
+    /**
+     * Local and devnet only: the trusted-sale approval key, a Solana CLI
+     * keypair file outside git, one per environment (approval-signer.ts).
+     * Refused in production, where the key lives in a key-management service
+     * (docs/connections-and-approvals.md, Approval flow, Keys).
+     */
+    APPROVAL_SIGNER_KEYPAIR_PATH: optionalString,
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -108,6 +115,14 @@ const runtimeEnvSchema = z
         code: "custom",
         path: ["PERMANENT_STORAGE_FAKE"],
         message: "needs BENCH_DEV_MOCKS=1 and is refused in production",
+      });
+    }
+    if (env.APPROVAL_SIGNER_KEYPAIR_PATH && env.NODE_ENV === "production") {
+      context.addIssue({
+        code: "custom",
+        path: ["APPROVAL_SIGNER_KEYPAIR_PATH"],
+        message:
+          "a key file is refused in production: the approval key lives in a key-management service",
       });
     }
     if (!devMocks && !env.WALLET_ENCRYPTION_KEY) {
@@ -198,6 +213,7 @@ const runtimeEnvSchema = z
       PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL ?? publicRpcUrl,
       BENCH_PAYER_KEYPAIR_PATH: env.BENCH_PAYER_KEYPAIR_PATH ?? "",
       METADATA_UPLOADER_KEYPAIR_PATH: env.METADATA_UPLOADER_KEYPAIR_PATH ?? "",
+      APPROVAL_SIGNER_KEYPAIR_PATH: env.APPROVAL_SIGNER_KEYPAIR_PATH ?? "",
       /** Token files go to the fake permanent storage (dev builds only), not Arweave. */
       PERMANENT_STORAGE_FAKE: Boolean(env.PERMANENT_STORAGE_FAKE && devMocks),
       PASSKEY_RP_ID: env.PASSKEY_RP_ID ?? "localhost",

@@ -62,3 +62,39 @@ pub struct TokenCreated {
     pub owner: Pubkey,
     pub number: u32,
 }
+
+#[event]
+pub struct ApprovalSignerSet {
+    pub approval_signer: Pubkey,
+}
+
+/// A connection deposited into a trusted sale.
+#[event]
+pub struct Deposited {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    pub amount: u64,
+    /// The depositor's ticket afterwards.
+    pub ticket_amount: u64,
+    /// The trusted sale's total afterwards.
+    pub presale_total: u64,
+}
+
+/// A depositor took their whole deposit back.
+#[event]
+pub struct Withdrawn {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    pub amount: u64,
+    /// The trusted sale's total afterwards.
+    pub presale_total: u64,
+    /// Whether the ticket closed (its last approval had expired).
+    pub ticket_closed: bool,
+}
+
+/// An empty ticket whose last approval had expired was closed.
+#[event]
+pub struct TicketClosed {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+}

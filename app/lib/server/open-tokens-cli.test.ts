@@ -63,4 +63,13 @@ run("the scripts under node", () => {
     expect(flagged.code).toBe(2);
     expect(flagged.stderr).toContain(usage);
   }, 60_000);
+
+  test("trusted-sale:devnet loads its import graph and refuses an unknown argument", () => {
+    const { code, stderr } = runScript("scripts/trusted-sale-devnet.ts", [
+      "--yes",
+    ]);
+    expect(code).toBe(2);
+    expect(stderr).toContain("unknown argument --yes");
+    expect(stderr).toContain("npm run trusted-sale:devnet --");
+  }, 60_000);
 });

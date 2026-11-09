@@ -73,6 +73,20 @@ Details and exact values live in the files above.
         - The production dry run and the one-account check with the real Turnkey organization, both at go-live.
         - Production key storage for `bench_payer` and the uploader key.
 4. **Trusted sale:** access per connection and approvals (`connections-and-approvals.md`, What a connection gives and Approval flow), tickets, deposit/withdraw, technical minimum per deposit.
+    - **Built 2026-11-09:**
+        - The program: `presale_deposit` with the on-chain approval check, `presale_withdraw` (only the depositor signs, so Bench can't block it), `close_ticket`, and `set_approval_signer` (`creator-withdrawal-model.md`, Connections and Presale and launch).
+        - The backend: the approval checks, the approval key, and the prepare and relay endpoints with the browser helper (`connections-and-approvals.md`, Approval flow).
+        - Tests: LiteSVM, unit and database tests, and end to end on Surfpool.
+    - **Verified on devnet 2026-11-09:**
+        - The upgrade: extended by 73,728 bytes; signature `2UJ6nJ8bA3pzvC8vVZXxFANqn43E2XtAXR5SaBpdKD8kXfeAnAX5YZPVfhtaRBpff41dX64eTWRRrzwpWausW2kx`.
+        - `set_approval_signer` over the existing settings: signature `5q3B3GyJsXnBwgnpQjwfJuW56mcCxeJVTaWACa8cxdyC4Z7WxmmGM8MVkLo5kEDNDknNvMHphzoQPnZsBHfQdaW1`.
+        - Generated members (`npm run trusted-sale:devnet`): 7 deposits, 2 withdrawals, a deposit again right after a withdrawal, and a refusal for a member who wasn't connected.
+        - Ten minutes later, `close_ticket` closed the ticket left empty by a withdrawal. Its rent came back to `bench_payer`: signature `2gCXRmhZCAQDtMkeubTZe9p39Lv6YmZhPFbhJb7jDb8dge94MwgaFfsRJLzWvA4LBFD1kSfpVGWVeyiEc9r7vfJG`, 6,117 compute units.
+        - Deposits used 19,029–25,029 compute units in a 763-byte version 1 transaction (15,000 lamports); withdrawals 13,580 (453 bytes, 10,000 lamports).
+    - **Deferred:**
+        - The key-management signer for the approval key (with `bench_payer`'s, before go-live).
+        - A test that `presale_deposit` refuses a CPI call (step 6, with the stack-height check).
+        - The deposit UI (step 9).
 5. **Close and launch:** Bench's one-time launch switch; the owner's `close_sale` (small, signed once with a durable nonce, needs the switch and a registered pull key, freezes the amount), then the permissionless `launch`: pool via the dedicated config with the program-owned position, anchor lock and presale swap, atomic and constant-size, retried by the backend until it lands; a close lapses if the launch is stuck for 7 days. Then token distribution to depositors in batches.
 6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; the on-chain passkey check and private submission (`creator-withdrawal-model.md`, Pull without warning).
 7. **`claim_fees`** with the 50/50 split.

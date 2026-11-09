@@ -38,12 +38,15 @@ import {
 import {
   getGlobalCodec,
   getPullKeysCodec,
+  getTicketCodec,
   getTokenNumberCodec,
   getTokenStateCodec,
   type Global,
   type GlobalArgs,
   type PullKeys,
   type PullKeysArgs,
+  type Ticket,
+  type TicketArgs,
   type TokenNumber,
   type TokenNumberArgs,
   type TokenState,
@@ -52,37 +55,53 @@ import {
 import {
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
+  getCloseTicketInstructionAsync,
   getCreateTokenInstructionAsync,
   getInitializeGlobalInstructionAsync,
+  getPresaleDepositInstructionAsync,
+  getPresaleWithdrawInstructionAsync,
   getRegisterPullKeyInstructionAsync,
   getRemovePullKeyInstructionAsync,
+  getSetApprovalSignerInstructionAsync,
   getSetBenchPayerInstructionAsync,
   getSetPasskeyOriginInstructionAsync,
   getStartPullKeyRecoveryInstructionAsync,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
+  parseCloseTicketInstruction,
   parseCreateTokenInstruction,
   parseInitializeGlobalInstruction,
+  parsePresaleDepositInstruction,
+  parsePresaleWithdrawInstruction,
   parseRegisterPullKeyInstruction,
   parseRemovePullKeyInstruction,
+  parseSetApprovalSignerInstruction,
   parseSetBenchPayerInstruction,
   parseSetPasskeyOriginInstruction,
   parseStartPullKeyRecoveryInstruction,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
+  type CloseTicketAsyncInput,
   type CreateTokenAsyncInput,
   type InitializeGlobalAsyncInput,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
+  type ParsedCloseTicketInstruction,
   type ParsedCreateTokenInstruction,
   type ParsedInitializeGlobalInstruction,
+  type ParsedPresaleDepositInstruction,
+  type ParsedPresaleWithdrawInstruction,
   type ParsedRegisterPullKeyInstruction,
   type ParsedRemovePullKeyInstruction,
+  type ParsedSetApprovalSignerInstruction,
   type ParsedSetBenchPayerInstruction,
   type ParsedSetPasskeyOriginInstruction,
   type ParsedStartPullKeyRecoveryInstruction,
+  type PresaleDepositAsyncInput,
+  type PresaleWithdrawAsyncInput,
   type RegisterPullKeyAsyncInput,
   type RemovePullKeyAsyncInput,
+  type SetApprovalSignerAsyncInput,
   type SetBenchPayerAsyncInput,
   type SetPasskeyOriginAsyncInput,
   type StartPullKeyRecoveryAsyncInput,
@@ -103,6 +122,7 @@ export const BENCH_PROGRAM_ADDRESS =
 export enum BenchAccount {
   Global,
   PullKeys,
+  Ticket,
   TokenNumber,
   TokenState,
 }
@@ -137,6 +157,17 @@ export function identifyBenchAccount(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([41, 228, 24, 165, 78, 90, 235, 200])
+      ),
+      0
+    )
+  ) {
+    return BenchAccount.Ticket;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([27, 20, 112, 174, 134, 174, 158, 99])
       ),
       0
@@ -162,7 +193,9 @@ export function identifyBenchAccount(
 }
 
 export enum BenchEvent {
+  ApprovalSignerSet,
   BenchPayerSet,
+  Deposited,
   PasskeyOriginSet,
   PullKeyAdded,
   PullKeyRecoveryCancelled,
@@ -170,7 +203,9 @@ export enum BenchEvent {
   PullKeyRecoveryStarted,
   PullKeyRegistered,
   PullKeyRemoved,
+  TicketClosed,
   TokenCreated,
+  Withdrawn,
 }
 
 export function identifyBenchEvent(
@@ -181,12 +216,34 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([126, 136, 224, 212, 174, 101, 190, 127])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.ApprovalSignerSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([161, 32, 151, 180, 236, 223, 196, 197])
       ),
       0
     )
   ) {
     return BenchEvent.BenchPayerSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([111, 141, 26, 45, 161, 35, 100, 57])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.Deposited;
   }
   if (
     containsBytes(
@@ -269,12 +326,34 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([48, 69, 175, 107, 31, 27, 141, 71])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.TicketClosed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([236, 19, 41, 255, 130, 78, 147, 172])
       ),
       0
     )
   ) {
     return BenchEvent.TokenCreated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([20, 89, 223, 198, 194, 124, 219, 13])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.Withdrawn;
   }
   throw new Error(
     "The provided event could not be identified as a bench event."
@@ -284,10 +363,14 @@ export function identifyBenchEvent(
 export enum BenchInstruction {
   AddPullKey,
   CancelPullKeyRecovery,
+  CloseTicket,
   CreateToken,
   InitializeGlobal,
+  PresaleDeposit,
+  PresaleWithdraw,
   RegisterPullKey,
   RemovePullKey,
+  SetApprovalSigner,
   SetBenchPayer,
   SetPasskeyOrigin,
   StartPullKeyRecovery,
@@ -323,6 +406,17 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([66, 209, 114, 197, 75, 27, 182, 117])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.CloseTicket;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([84, 52, 204, 228, 24, 140, 234, 75])
       ),
       0
@@ -345,6 +439,28 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([160, 217, 26, 146, 187, 150, 222, 104])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.PresaleDeposit;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([155, 95, 55, 187, 106, 117, 122, 143])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.PresaleWithdraw;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([89, 38, 224, 213, 114, 99, 173, 0])
       ),
       0
@@ -362,6 +478,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.RemovePullKey;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([153, 138, 245, 255, 239, 87, 64, 156])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.SetApprovalSigner;
   }
   if (
     containsBytes(
@@ -412,17 +539,29 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CancelPullKeyRecovery;
     } & ParsedCancelPullKeyRecoveryInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.CloseTicket;
+    } & ParsedCloseTicketInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.CreateToken;
     } & ParsedCreateTokenInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.InitializeGlobal;
     } & ParsedInitializeGlobalInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.PresaleDeposit;
+    } & ParsedPresaleDepositInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.PresaleWithdraw;
+    } & ParsedPresaleWithdrawInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.RegisterPullKey;
     } & ParsedRegisterPullKeyInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.RemovePullKey;
     } & ParsedRemovePullKeyInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.SetApprovalSigner;
+    } & ParsedSetApprovalSignerInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.SetBenchPayer;
     } & ParsedSetBenchPayerInstruction<TProgram>)
@@ -452,6 +591,13 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseCancelPullKeyRecoveryInstruction(instruction),
       };
     }
+    case BenchInstruction.CloseTicket: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.CloseTicket,
+        ...parseCloseTicketInstruction(instruction),
+      };
+    }
     case BenchInstruction.CreateToken: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -466,6 +612,20 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseInitializeGlobalInstruction(instruction),
       };
     }
+    case BenchInstruction.PresaleDeposit: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.PresaleDeposit,
+        ...parsePresaleDepositInstruction(instruction),
+      };
+    }
+    case BenchInstruction.PresaleWithdraw: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.PresaleWithdraw,
+        ...parsePresaleWithdrawInstruction(instruction),
+      };
+    }
     case BenchInstruction.RegisterPullKey: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -478,6 +638,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.RemovePullKey,
         ...parseRemovePullKeyInstruction(instruction),
+      };
+    }
+    case BenchInstruction.SetApprovalSigner: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.SetApprovalSigner,
+        ...parseSetApprovalSignerInstruction(instruction),
       };
     }
     case BenchInstruction.SetBenchPayer: {
@@ -523,6 +690,8 @@ export type BenchPluginAccounts = {
     SelfFetchFunctions<GlobalArgs, Global>;
   pullKeys: ReturnType<typeof getPullKeysCodec> &
     SelfFetchFunctions<PullKeysArgs, PullKeys>;
+  ticket: ReturnType<typeof getTicketCodec> &
+    SelfFetchFunctions<TicketArgs, Ticket>;
   tokenNumber: ReturnType<typeof getTokenNumberCodec> &
     SelfFetchFunctions<TokenNumberArgs, TokenNumber>;
   tokenState: ReturnType<typeof getTokenStateCodec> &
@@ -540,6 +709,11 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCancelPullKeyRecoveryInstructionAsync> &
     SelfPlanAndSendFunctions;
+  closeTicket: (
+    input: CloseTicketAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getCloseTicketInstructionAsync> &
+    SelfPlanAndSendFunctions;
   createToken: (
     input: CreateTokenAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -550,6 +724,16 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getInitializeGlobalInstructionAsync> &
     SelfPlanAndSendFunctions;
+  presaleDeposit: (
+    input: PresaleDepositAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getPresaleDepositInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  presaleWithdraw: (
+    input: PresaleWithdrawAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getPresaleWithdrawInstructionAsync> &
+    SelfPlanAndSendFunctions;
   registerPullKey: (
     input: MakeOptional<RegisterPullKeyAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress }
@@ -559,6 +743,11 @@ export type BenchPluginInstructions = {
     input: RemovePullKeyAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getRemovePullKeyInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setApprovalSigner: (
+    input: SetApprovalSignerAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetApprovalSignerInstructionAsync> &
     SelfPlanAndSendFunctions;
   setBenchPayer: (
     input: SetBenchPayerAsyncInput,
@@ -605,6 +794,7 @@ export function benchProgram(
         accounts: {
           global: addSelfFetchFunctions(client, getGlobalCodec()),
           pullKeys: addSelfFetchFunctions(client, getPullKeysCodec()),
+          ticket: addSelfFetchFunctions(client, getTicketCodec()),
           tokenNumber: addSelfFetchFunctions(client, getTokenNumberCodec()),
           tokenState: addSelfFetchFunctions(client, getTokenStateCodec()),
         },
@@ -625,6 +815,14 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
+          closeTicket: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCloseTicketInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           createToken: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -637,6 +835,22 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getInitializeGlobalInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          presaleDeposit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getPresaleDepositInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          presaleWithdraw: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getPresaleWithdrawInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
@@ -656,6 +870,14 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getRemovePullKeyInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          setApprovalSigner: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetApprovalSignerInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })

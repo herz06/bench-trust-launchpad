@@ -1,0 +1,769 @@
+import "server-only";
+import {
+  appendTransactionMessageInstructions,
+  compileTransaction,
+  createNoopSigner,
+  createTransactionMessage,
+  decompileTransactionMessage,
+  getAddressDecoder,
+  getAddressEncoder,
+  getBase64EncodedWireTransaction,
+  getCompiledTransactionMessageDecoder,
+  getCompiledTransactionMessageEncoder,
+  getProgramDerivedAddress,
+  getPublicKeyFromAddress,
+  getSignatureFromTransaction,
+  isAddress,
+  pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  verifySignature,
+  type Address,
+  type Blockhash,
+  type Instruction,
+  type ReadonlyUint8Array,
+  type Signature,
+  type SignatureBytes,
+  type Transaction,
+  type V1TransactionConfig,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findGlobalPda,
+  findSaleVaultPda,
+  getPresaleDepositInstruction,
+  getPresaleDepositInstructionDataDecoder,
+  getPresaleWithdrawInstruction,
+  getPresaleWithdrawInstructionDataDecoder,
+  getTicketDecoder,
+  getTicketSize,
+  getTokenStateSize,
+  PRESALE_DEPOSIT_DISCRIMINATOR,
+  PRESALE_WITHDRAW_DISCRIMINATOR,
+  TICKET_DISCRIMINATOR,
+  TICKET_SEED,
+  TOKEN_STATE_DISCRIMINATOR,
+  type Ticket,
+} from "../../generated/bench";
+import {
+  approvalExpiry,
+  approvalInstruction,
+  ED25519_PROGRAM_ADDRESS,
+  isApprovalSignatureValid,
+  MAX_APPROVAL_LIFETIME_SECONDS,
+  readApprovalInstruction,
+  readApprovalMessage,
+  signApproval,
+} from "./approval-signer";
+import type { MessageSigner } from "./bench-payer";
+import {
+  decodeWireTransaction,
+  INSTRUCTIONS_SYSVAR_ADDRESS,
+  MAX_PRIORITY_FEE_LAMPORTS,
+  SYSTEM_PROGRAM_ADDRESS,
+  type RelayRpc,
+} from "./pull-key-relay";
+import type { AccountReader } from "./token-chain";
+import {
+  checkDepositAccess,
+  DEPOSIT_REFUSAL_STATUS,
+  findBenchToken,
+  MIN_DEPOSIT_LAMPORTS,
+  SALE_PHASE_OPEN,
+  type DepositAccessDependencies,
+  type DepositRefusalCode,
+  type DepositRequester,
+} from "./trusted-sale-access";
+
+/**
+ * A member's trusted-sale transactions (docs/creator-withdrawal-model.md,
+ * Connections and Presale and launch; docs/connections-and-approvals.md §5):
+ *
+ * - `prepareTrustedSaleTransaction` builds the unsigned version 1 transaction
+ *   on the server. A deposit runs the approval checks (trusted-sale-access.ts),
+ *   then signs a fresh approval, always later than the ticket's last one, so
+ *   depositing, withdrawing and depositing again never waits. bench_payer is
+ *   the fee payer; the member's wallet is the other signer.
+ * - The member signs it in their browser with their Turnkey wallet.
+ * - `relayTrustedSaleTransaction` trusts nothing from prepare: it checks the
+ *   exact shape, the accounts, the approval, the amount and the member's
+ *   signature again (and, for a deposit, the approval checks), then adds
+ *   bench_payer's signature, simulates, sends and confirms.
+ *
+ * A withdrawal needs no approval, and on-chain not even bench_payer's
+ * signature (Bench can't block it); Bench's relay still pays its fee.
+ * Nothing here logs, and refusals name no wallet, member or token.
+ */
+
+/**
+ * The budgets these transactions state in their v1 message config (on v1 an
+ * unset limit means zero). Measured in LiteSVM on 2026-11-09: a first deposit
+ * (it creates the ticket) used 20,529 compute units, a withdrawal 13,573; the
+ * caps leave about three times that. Loaded account data is Bench's program
+ * (455,152 bytes in step 4) and a few small accounts.
+ */
+export const DEPOSIT_COMPUTE_UNIT_LIMIT = 60_000;
+export const WITHDRAW_COMPUTE_UNIT_LIMIT = 40_000;
+export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 1024 * 1024;
+
+export type TrustedSaleAction = "deposit" | "withdraw";
+
+export type PrepareRequest =
+  | { action: "deposit"; mint: string; lamports: bigint }
+  | { action: "withdraw"; mint: string };
+
+export type TrustedSaleDependencies = DepositAccessDependencies & {
+  /** Fee payer of every trusted-sale transaction; signs in the relay only. */
+  benchPayer: MessageSigner;
+  /** The approval key (approvalSigner()). */
+  approvalKey: MessageSigner;
+  /** simulate/send/confirm (relay-rpc.ts) plus the latest blockhash. */
+  rpc: RelayRpc & {
+    latestBlockhash(): Promise<{
+      blockhash: string;
+      lastValidBlockHeight: bigint;
+    }>;
+  };
+  /** Unix seconds; tests inject. */
+  now?: () => bigint;
+};
+
+export type TrustedSaleErrorCode =
+  | DepositRefusalCode
+  | "bad_transaction"
+  | "no_ticket"
+  | "simulation_failed"
+  | "send_failed"
+  | "signed_out"
+  | "rate_limited";
+
+/** HTTP statuses for the routes. */
+export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
+  ...DEPOSIT_REFUSAL_STATUS,
+  bad_transaction: 400,
+  no_ticket: 404,
+  simulation_failed: 422,
+  send_failed: 502,
+};
+
+export class TrustedSaleError extends Error {
+  readonly status: number;
+  constructor(
+    readonly code: TrustedSaleErrorCode,
+    message: string,
+    readonly logs?: readonly string[]
+  ) {
+    super(message);
+    this.name = "TrustedSaleError";
+    this.status = TRUSTED_SALE_STATUS[code];
+  }
+}
+
+const badTransaction = (message: string) =>
+  new TrustedSaleError("bad_transaction", message);
+
+const nowSeconds = (deps: { now?: () => bigint }) =>
+  deps.now?.() ?? BigInt(Math.floor(Date.now() / 1000));
+
+const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
+  a.length === b.length && a.every((byte, i) => byte === b[i]);
+
+const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
+  data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
+
+// ---------------------------------------------------------------- tickets
+
+/** A depositor's ticket in a mint's trusted sale: `["ticket", mint, depositor]`. */
+export async function findTicketAddress(
+  mint: Address,
+  depositor: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Address> {
+  const encoder = getAddressEncoder();
+  const [ticket] = await getProgramDerivedAddress({
+    programAddress,
+    seeds: [TICKET_SEED, encoder.encode(mint), encoder.encode(depositor)],
+  });
+  return ticket;
+}
+
+/** The ticket at `address`, if it is our program's ticket account; else null. */
+export async function readTicket(
+  accounts: AccountReader,
+  address: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Ticket | null> {
+  const account = await accounts.getAccount(address);
+  if (
+    !account ||
+    account.owner !== programAddress ||
+    account.data.length !== getTicketSize() ||
+    !startsWith(account.data, TICKET_DISCRIMINATOR)
+  )
+    return null;
+  return getTicketDecoder().decode(account.data);
+}
+
+// ---------------------------------------------------------------- prepare
+
+/** The unsigned v1 transaction: bench_payer pays, both limits in the config. */
+async function compileUnsigned(
+  deps: TrustedSaleDependencies,
+  instructions: readonly Instruction[],
+  computeUnitLimit: number
+): Promise<string> {
+  const lifetime = await deps.rpc.latestBlockhash();
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) =>
+      setTransactionMessageFeePayerSigner(
+        createNoopSigner(deps.benchPayer.address),
+        m
+      ),
+    (m) =>
+      setTransactionMessageLifetimeUsingBlockhash(
+        {
+          blockhash: lifetime.blockhash as Blockhash,
+          lastValidBlockHeight: lifetime.lastValidBlockHeight,
+        },
+        m
+      ),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) =>
+      setTransactionMessageConfig(
+        {
+          computeUnitLimit,
+          loadedAccountsDataSizeLimit:
+            TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        },
+        m
+      )
+  );
+  return getBase64EncodedWireTransaction(compileTransaction(message));
+}
+
+/**
+ * Builds the unsigned v1 transaction for the signed-in member. Deposit:
+ * checkDepositAccess, then the ticket's last expiry → approvalExpiry →
+ * signApproval → [Ed25519 approval, presale_deposit]. Withdraw: the member's
+ * own ticket must hold SOL → [presale_withdraw]. bench_payer is the fee
+ * payer; the member's wallet the other required signer. Returns base64 wire
+ * bytes with empty signatures.
+ */
+export async function prepareTrustedSaleTransaction(
+  member: DepositRequester | null,
+  request: PrepareRequest,
+  deps: TrustedSaleDependencies
+): Promise<{ transaction: string }> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const [global] = await findGlobalPda({ programAddress });
+
+  if (request.action === "deposit") {
+    const access = await checkDepositAccess(
+      { member, mint: request.mint, lamports: request.lamports },
+      deps
+    );
+    if (!access.ok) throw new TrustedSaleError(access.code, access.message);
+    const mint = access.token.mint;
+    const ticket = await findTicketAddress(mint, access.wallet, programAddress);
+    const existing = await readTicket(deps.accounts, ticket, programAddress);
+    let expiresAt: bigint;
+    try {
+      expiresAt = approvalExpiry(
+        nowSeconds(deps),
+        existing?.lastApprovalExpiresAt ?? 0n
+      );
+    } catch {
+      throw new TrustedSaleError(
+        "bad_request",
+        "Your last approval is still too far ahead; try again in a minute"
+      );
+    }
+    const approval = await signApproval(
+      { programId: programAddress, wallet: access.wallet, mint, expiresAt },
+      deps.approvalKey
+    );
+    const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
+    const deposit = getPresaleDepositInstruction(
+      {
+        depositor: createNoopSigner(access.wallet),
+        benchPayer: createNoopSigner(deps.benchPayer.address),
+        global,
+        tokenState: access.token.address,
+        saleVault,
+        ticket,
+        amount: access.lamports,
+      },
+      { programAddress }
+    );
+    return {
+      transaction: await compileUnsigned(
+        deps,
+        [approvalInstruction(approval), deposit],
+        DEPOSIT_COMPUTE_UNIT_LIMIT
+      ),
+    };
+  }
+
+  // A withdrawal: the member's own ticket in an open sale, holding SOL.
+  if (!member) throw new TrustedSaleError("signed_out", "Sign in first");
+  if (deps.allow && !deps.allow(member.id))
+    throw new TrustedSaleError(
+      "rate_limited",
+      "Too many requests; try again in a few minutes"
+    );
+  if (!isAddress(request.mint))
+    throw new TrustedSaleError("bad_request", "Not a token address");
+  const wallet = await deps.memberWallet(member.id);
+  if (!wallet)
+    throw new TrustedSaleError("no_wallet", "Your wallet can't be read");
+  const token = await findBenchToken(
+    deps.accounts,
+    request.mint,
+    programAddress
+  );
+  if (!token)
+    throw new TrustedSaleError("not_a_bench_token", "Not a Bench token");
+  if (token.phase !== SALE_PHASE_OPEN)
+    throw new TrustedSaleError("sale_not_open", "This trusted sale isn't open");
+  const ticket = await findTicketAddress(token.mint, wallet, programAddress);
+  const existing = await readTicket(deps.accounts, ticket, programAddress);
+  if (!existing || existing.amount === 0n)
+    throw new TrustedSaleError(
+      "no_ticket",
+      "You have no deposit in this trusted sale"
+    );
+  const [saleVault] = await findSaleVaultPda(
+    { mint: token.mint },
+    { programAddress }
+  );
+  const withdraw = getPresaleWithdrawInstruction(
+    {
+      depositor: createNoopSigner(wallet),
+      // Not a signer on-chain: Bench pays the fee as fee payer, by policy.
+      benchPayer: deps.benchPayer.address,
+      global,
+      tokenState: token.address,
+      saleVault,
+      ticket,
+    },
+    { programAddress }
+  );
+  return {
+    transaction: await compileUnsigned(
+      deps,
+      [withdraw],
+      WITHDRAW_COMPUTE_UNIT_LIMIT
+    ),
+  };
+}
+
+// ---------------------------------------------------------------- the relay
+
+/** Refuses a budget that's missing, over `computeUnitCap`, or asks for more heap. */
+function checkBudget(
+  config: V1TransactionConfig | undefined,
+  computeUnitCap: number
+) {
+  const {
+    computeUnitLimit,
+    loadedAccountsDataSizeLimit,
+    priorityFeeLamports,
+    heapSize,
+  } = config ?? {};
+  if (!computeUnitLimit || computeUnitLimit > computeUnitCap)
+    throw badTransaction(
+      `The transaction must set a compute unit limit of at most ${computeUnitCap}`
+    );
+  if (
+    !loadedAccountsDataSizeLimit ||
+    loadedAccountsDataSizeLimit > TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT
+  )
+    throw badTransaction(
+      `The transaction must set a loaded accounts data size limit of at most ${TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT} bytes`
+    );
+  if (
+    priorityFeeLamports !== undefined &&
+    priorityFeeLamports > MAX_PRIORITY_FEE_LAMPORTS
+  )
+    throw badTransaction(
+      `The priority fee may be at most ${MAX_PRIORITY_FEE_LAMPORTS} lamports`
+    );
+  if (heapSize !== undefined)
+    throw badTransaction(
+      "A trusted-sale transaction doesn't need a larger heap"
+    );
+}
+
+/** The instruction's accounts must be exactly `want`; the depositor's slot is the member's wallet. */
+function checkAccounts(
+  instruction: Instruction,
+  want: readonly Address[],
+  action: TrustedSaleAction
+) {
+  const got = (instruction.accounts ?? []).map((meta) => meta.address);
+  if (got.length !== want.length)
+    throw badTransaction(`The ${action} instruction has unexpected accounts`);
+  if (got[0] !== want[0])
+    throw new TrustedSaleError(
+      "not_own_wallet",
+      "Deposits and withdrawals come only from your own wallet"
+    );
+  want.forEach((account, position) => {
+    if (got[position] !== account)
+      throw badTransaction(`The ${action} instruction has unexpected accounts`);
+  });
+}
+
+/** The token state named at `address`: our program's, at its owner's PDA, for its mint. */
+async function tokenAt(
+  deps: TrustedSaleDependencies,
+  address: Address,
+  programAddress: Address
+) {
+  const account = await deps.accounts.getAccount(address);
+  if (
+    !account ||
+    account.owner !== programAddress ||
+    account.data.length !== getTokenStateSize() ||
+    !startsWith(account.data, TOKEN_STATE_DISCRIMINATOR)
+  )
+    throw new TrustedSaleError("not_a_bench_token", "Not a Bench token");
+  const mint = getAddressDecoder().decode(
+    Uint8Array.from(account.data).subarray(40, 72)
+  );
+  const token = await findBenchToken(deps.accounts, mint, programAddress);
+  if (!token || token.address !== address)
+    throw new TrustedSaleError("not_a_bench_token", "Not a Bench token");
+  return token;
+}
+
+/**
+ * Checks that `transaction` is exactly one of the member's trusted-sale
+ * transactions (see above) and returns which.
+ */
+async function checkTrustedSaleTransaction(
+  transaction: Transaction,
+  context: {
+    member: DepositRequester;
+    wallet: Address;
+    deps: TrustedSaleDependencies;
+    programAddress: Address;
+  }
+): Promise<TrustedSaleAction> {
+  const { member, wallet, deps, programAddress } = context;
+  let compiled;
+  try {
+    compiled = getCompiledTransactionMessageDecoder().decode(
+      transaction.messageBytes
+    );
+  } catch {
+    throw badTransaction("The transaction message can't be read");
+  }
+  if (
+    !sameBytes(
+      getCompiledTransactionMessageEncoder().encode(compiled),
+      transaction.messageBytes
+    )
+  )
+    throw badTransaction("The transaction message has unexpected bytes");
+  if (compiled.version !== 1)
+    throw badTransaction("Only version 1 transactions are relayed");
+  let message;
+  try {
+    message = decompileTransactionMessage(compiled);
+  } catch {
+    throw badTransaction("The transaction message can't be read");
+  }
+
+  const accounts = compiled.staticAccounts;
+  const {
+    numSignerAccounts,
+    numReadonlySignerAccounts,
+    numReadonlyNonSignerAccounts,
+  } = compiled.header;
+  const benchPayer = deps.benchPayer.address;
+  if (accounts[0] !== benchPayer)
+    throw badTransaction("The fee payer must be Bench's payer");
+
+  const instructions = message.instructions;
+  const last = instructions[instructions.length - 1];
+  if (!last || last.programAddress !== programAddress)
+    throw badTransaction("The transaction must end with a Bench instruction");
+  const data = last.data ?? new Uint8Array();
+  const action: TrustedSaleAction | null = startsWith(
+    data,
+    PRESALE_DEPOSIT_DISCRIMINATOR
+  )
+    ? "deposit"
+    : startsWith(data, PRESALE_WITHDRAW_DISCRIMINATOR)
+      ? "withdraw"
+      : null;
+  if (!action)
+    throw badTransaction(
+      "The Bench instruction isn't a trusted-sale deposit or withdrawal"
+    );
+
+  const [global] = await findGlobalPda({ programAddress });
+  let want: Address[];
+  let mint: Address;
+  if (action === "deposit") {
+    if (instructions.length !== 2)
+      throw badTransaction(
+        "A deposit is exactly the approval check and presale_deposit"
+      );
+    checkBudget(message.config, DEPOSIT_COMPUTE_UNIT_LIMIT);
+    const check = instructions[0];
+    if (
+      check.programAddress !== ED25519_PROGRAM_ADDRESS ||
+      check.accounts?.length
+    )
+      throw badTransaction(
+        "The instruction before presale_deposit must be the Ed25519 approval check"
+      );
+    const approval = readApprovalInstruction(check.data ?? new Uint8Array());
+    if (!approval)
+      throw badTransaction("The approval check isn't a single approval");
+    if (approval.signer !== deps.approvalKey.address)
+      throw badTransaction(
+        "The approval isn't signed with Bench's approval key"
+      );
+    const terms = readApprovalMessage(approval.message);
+    if (!terms) throw badTransaction("The approval message can't be read");
+    if (terms.programId !== programAddress)
+      throw badTransaction("The approval is for another program");
+    if (terms.wallet !== wallet)
+      throw new TrustedSaleError(
+        "not_own_wallet",
+        "Deposits come only from your own wallet"
+      );
+    const now = nowSeconds(deps);
+    if (terms.expiresAt < now)
+      throw badTransaction(
+        "The approval has expired; prepare the deposit again"
+      );
+    if (terms.expiresAt > now + MAX_APPROVAL_LIFETIME_SECONDS)
+      throw badTransaction("The approval is valid for too long");
+    if (!(await isApprovalSignatureValid(approval)))
+      throw badTransaction("The approval's signature is invalid");
+
+    let amount: bigint;
+    try {
+      const [decoded, end] = getPresaleDepositInstructionDataDecoder().read(
+        data,
+        0
+      );
+      if (end !== data.length) throw new Error("trailing bytes");
+      amount = decoded.amount;
+    } catch {
+      throw badTransaction("The deposit's data can't be read");
+    }
+    if (amount < MIN_DEPOSIT_LAMPORTS)
+      throw new TrustedSaleError(
+        "below_minimum",
+        "The minimum deposit is 0.001 SOL"
+      );
+    // Every approval check again: the token, its owner, the connection.
+    const access = await checkDepositAccess(
+      { member, mint: terms.mint, lamports: amount, wallet },
+      { ...deps, allow: undefined }
+    );
+    if (!access.ok) throw new TrustedSaleError(access.code, access.message);
+    mint = access.token.mint;
+    const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
+    want = [
+      wallet,
+      benchPayer,
+      global,
+      access.token.address,
+      saleVault,
+      await findTicketAddress(mint, wallet, programAddress),
+      INSTRUCTIONS_SYSVAR_ADDRESS,
+      SYSTEM_PROGRAM_ADDRESS,
+    ];
+  } else {
+    if (instructions.length !== 1)
+      throw badTransaction("A withdrawal is exactly presale_withdraw");
+    checkBudget(message.config, WITHDRAW_COMPUTE_UNIT_LIMIT);
+    try {
+      const [, end] = getPresaleWithdrawInstructionDataDecoder().read(data, 0);
+      if (end !== data.length) throw new Error("trailing bytes");
+    } catch {
+      throw badTransaction("The withdrawal's data can't be read");
+    }
+    const named = (last.accounts ?? []).map((meta) => meta.address);
+    if (named.length !== 7)
+      throw badTransaction("The withdraw instruction has unexpected accounts");
+    if (named[0] !== wallet)
+      throw new TrustedSaleError(
+        "not_own_wallet",
+        "Withdrawals go only to your own wallet"
+      );
+    const token = await tokenAt(deps, named[3], programAddress);
+    if (token.phase !== SALE_PHASE_OPEN)
+      throw new TrustedSaleError(
+        "sale_not_open",
+        "This trusted sale isn't open"
+      );
+    mint = token.mint;
+    const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
+    want = [
+      wallet,
+      benchPayer,
+      global,
+      token.address,
+      saleVault,
+      await findTicketAddress(mint, wallet, programAddress),
+      SYSTEM_PROGRAM_ADDRESS,
+    ];
+  }
+  checkAccounts(last, want, action);
+
+  // Nothing else named, signing or writable.
+  const allowed = new Set<Address>([
+    ...want,
+    programAddress,
+    ...(action === "deposit" ? [ED25519_PROGRAM_ADDRESS] : []),
+  ]);
+  if (accounts.some((account) => !allowed.has(account)))
+    throw badTransaction(
+      "The transaction names accounts a trusted-sale transaction doesn't use"
+    );
+  const signers = accounts.slice(0, numSignerAccounts);
+  if (
+    signers.length !== 2 ||
+    !signers.includes(benchPayer) ||
+    !signers.includes(wallet)
+  )
+    throw badTransaction("The transaction has unexpected signers");
+  const writableAllowed = new Set<Address>([
+    wallet,
+    benchPayer,
+    want[3],
+    want[4],
+    want[5],
+  ]);
+  const writable = accounts.filter((_, index) =>
+    index < numSignerAccounts
+      ? index < numSignerAccounts - numReadonlySignerAccounts
+      : index < accounts.length - numReadonlyNonSignerAccounts
+  );
+  if (writable.some((account) => !writableAllowed.has(account)))
+    throw badTransaction(
+      "Only the wallet, Bench's payer and the sale's accounts may be writable"
+    );
+  return action;
+}
+
+/**
+ * Re-checks everything, trusting nothing from prepare:
+ * - v1, fee payer bench_payer, budget within caps;
+ * - exactly [Ed25519, presale_deposit] or [presale_withdraw];
+ * - every account as expected for the member's own wallet and this mint;
+ * - the approval our key's, for this program, wallet and mint, now ≤ expiry ≤ now + 900;
+ * - amount ≥ minimum, and checkDepositAccess again for a deposit;
+ * - the member's signature valid.
+ * Then it adds bench_payer's signature, simulates, sends and confirms.
+ */
+export async function relayTrustedSaleTransaction(
+  member: DepositRequester | null,
+  transaction: string,
+  deps: TrustedSaleDependencies
+): Promise<{ action: TrustedSaleAction; signature: Signature }> {
+  if (!member) throw new TrustedSaleError("signed_out", "Sign in first");
+  if (deps.allow && !deps.allow(member.id))
+    throw new TrustedSaleError(
+      "rate_limited",
+      "Too many requests; try again in a few minutes"
+    );
+  const wallet = await deps.memberWallet(member.id);
+  if (!wallet)
+    throw new TrustedSaleError("no_wallet", "Your wallet can't be read");
+  let decoded: Transaction;
+  try {
+    decoded = decodeWireTransaction(transaction);
+  } catch (error) {
+    throw badTransaction(
+      error instanceof Error ? error.message : "The transaction can't be read"
+    );
+  }
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const action = await checkTrustedSaleTransaction(decoded, {
+    member,
+    wallet,
+    deps,
+    programAddress,
+  });
+
+  // The member's own signature, made in their browser; no other slot filled.
+  const benchPayer = deps.benchPayer.address;
+  for (const [slot, value] of Object.entries(decoded.signatures)) {
+    if (slot !== wallet && slot !== benchPayer)
+      throw badTransaction("The transaction has unexpected signers");
+    if (slot === benchPayer && value !== null)
+      throw badTransaction("Bench's payer's signature slot must be empty");
+  }
+  const sent = decoded.signatures[wallet];
+  let valid = false;
+  try {
+    valid =
+      !!sent &&
+      (await verifySignature(
+        await getPublicKeyFromAddress(wallet),
+        sent as SignatureBytes,
+        decoded.messageBytes
+      ));
+  } catch {
+    valid = false;
+  }
+  if (!valid) throw badTransaction("Your signature is missing or invalid");
+
+  const signed: Transaction = {
+    ...decoded,
+    signatures: {
+      ...decoded.signatures,
+      [benchPayer]: await deps.benchPayer.sign(
+        new Uint8Array(decoded.messageBytes)
+      ),
+    },
+  };
+  const wire = getBase64EncodedWireTransaction(signed);
+
+  let simulation;
+  try {
+    simulation = await deps.rpc.simulate(wire);
+  } catch {
+    throw new TrustedSaleError(
+      "send_failed",
+      "The RPC didn't answer the simulation"
+    );
+  }
+  if (simulation.err)
+    throw new TrustedSaleError(
+      "simulation_failed",
+      `The ${action} failed in simulation`,
+      simulation.logs ?? undefined
+    );
+  const signature = getSignatureFromTransaction(signed);
+  try {
+    await deps.rpc.send(wire);
+  } catch {
+    throw new TrustedSaleError("send_failed", "Sending the transaction failed");
+  }
+  let confirmation;
+  try {
+    confirmation = await deps.rpc.confirm(signature);
+  } catch {
+    throw new TrustedSaleError(
+      "send_failed",
+      "The transaction wasn't confirmed in time"
+    );
+  }
+  if (confirmation.err)
+    throw new TrustedSaleError(
+      "send_failed",
+      "The transaction landed with an error"
+    );
+  return { action, signature };
+}

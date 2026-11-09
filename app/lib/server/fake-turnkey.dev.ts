@@ -15,12 +15,14 @@ import {
 } from "@turnkey/crypto";
 import {
   createKeyPairFromPrivateKeyBytes,
+  createSignerFromKeyPair,
   getAddressFromPublicKey,
   getBase58Decoder,
   getTransactionDecoder,
   getTransactionEncoder,
   signBytes,
   type Address,
+  type KeyPairSigner,
 } from "@solana/kit";
 import {
   FAKE_TURNKEY_ORGANIZATION_ID,
@@ -126,6 +128,18 @@ export async function fakeTurnkeyWalletDetails(
     turnkeyWalletId: walletIdFor(xUserId),
     walletAddress: await fakeWalletAddress(xUserId),
   };
+}
+
+/**
+ * A generated member's fake wallet as a signer, for end-to-end tests and dev
+ * scripts: where a member's browser signs with their Turnkey session, these
+ * sign with the key the fake organization derives from the X id.
+ */
+export async function fakeTurnkeyWalletSigner(
+  xUserId: string
+): Promise<KeyPairSigner> {
+  assertFake();
+  return createSignerFromKeyPair((await walletKeys(xUserId)).keyPair);
 }
 
 /** A generated member's wallet, sealed as sign-up seals a real one (dev tooling and tests). */

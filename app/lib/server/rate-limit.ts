@@ -29,3 +29,16 @@ export function createRateLimiter(
 
 /** Relayed pull-key transactions: 10 per member per 10 minutes. */
 export const allowPullKeyRelay = createRateLimiter(10, 10 * 60_000);
+
+/**
+ * Trusted-sale approvals (a deposit prepared with Bench's signature): 20 per
+ * member per 10 minutes. Depositing, taking it back and depositing again is
+ * allowed at once (no cooldown), so the limit only stops floods.
+ */
+export const allowTrustedSaleApproval = createRateLimiter(20, 10 * 60_000);
+
+/**
+ * Relayed trusted-sale transactions (deposits and withdrawals), whose fees
+ * and ticket rent Bench pays: 20 per member per 10 minutes.
+ */
+export const allowTrustedSaleRelay = createRateLimiter(20, 10 * 60_000);

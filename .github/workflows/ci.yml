@@ -77,6 +77,15 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # The cached program build, its LiteSVM test binaries and node_modules
+      # don't fit on the runner's disk together: since step 4 the job ran out
+      # of space in `npm ci` ("No space left on device"). Remove preinstalled
+      # toolchains this job never uses.
+      - name: Free disk space (preinstalled Android SDK, .NET, Haskell, CodeQL)
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - name: Cache the Solana toolchain
         uses: actions/cache@v4
         with:
@@ -125,10 +134,12 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      - name: Pull keys and token creation end to end (v1 transactions; the relay, the opener and the go-live job; Metaplex from the test fixture)
+      - name: Pull keys, token creation and the trusted sale end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals; Metaplex from the test fixture)
         env:
           PULL_KEYS_E2E_RPC: http://127.0.0.1:8899
           PULL_KEYS_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
           TOKEN_E2E_RPC: http://127.0.0.1:8899
           TOKEN_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+          TRUSTED_SALE_E2E_RPC: http://127.0.0.1:8899
+          TRUSTED_SALE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
         run: npm run test:e2e

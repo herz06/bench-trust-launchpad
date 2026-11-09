@@ -8,5 +8,6 @@
 
 export * from "./global";
 export * from "./pullKeys";
+export * from "./ticket";
 export * from "./tokenNumber";
 export * from "./tokenState";

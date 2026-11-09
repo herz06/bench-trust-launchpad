@@ -8,6 +8,10 @@
 
 import type { ReadonlyUint8Array } from "@solana/kit";
 
+export const APPROVAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
+  98, 101, 110, 99, 104, 45, 97, 112, 112, 114, 111, 118, 97, 108, 45, 118, 49,
+]);
+
 export const GLOBAL_SEED: ReadonlyUint8Array = new Uint8Array([
   103, 108, 111, 98, 97, 108,
 ]);
@@ -25,12 +29,16 @@ export const KEY_CHANGE_REMOVE: number = 2;
 
 export const MAX_APPROVAL_LIFETIME: bigint = 300n;
 
+export const MAX_DEPOSIT_APPROVAL_LIFETIME: bigint = 900n;
+
 export const MAX_TOKEN_NUMBER: number = 99999999;
 
 export const METADATA_URI_PREFIX: ReadonlyUint8Array = new Uint8Array([
   104, 116, 116, 112, 115, 58, 47, 47, 97, 114, 119, 101, 97, 118, 101, 46, 110,
   101, 116, 47,
 ]);
+
+export const MIN_DEPOSIT_LAMPORTS: bigint = 1000000n;
 
 export const PULL_KEY_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   98, 101, 110, 99, 104, 45, 112, 117, 108, 108, 107, 101, 121, 45, 118, 49,
@@ -44,6 +52,10 @@ export const RECOVERY_DELAY: bigint = 604800n;
 
 export const SALE_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
   115, 97, 108, 101, 95, 118, 97, 117, 108, 116,
+]);
+
+export const TICKET_SEED: ReadonlyUint8Array = new Uint8Array([
+  116, 105, 99, 107, 101, 116,
 ]);
 
 export const TOKEN_DECIMALS: number = 6;

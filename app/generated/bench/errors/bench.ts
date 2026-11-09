@@ -79,19 +79,67 @@ export const BENCH_ERROR__OWNER_HAS_DATA = 0x178d; // 6029
 export const BENCH_ERROR__OWNER_IS_BENCH_PAYER = 0x178e; // 6030
 /** OwnerNotWalletKey: The owner must be a wallet key, not a program address */
 export const BENCH_ERROR__OWNER_NOT_WALLET_KEY = 0x178f; // 6031
+/** InvalidApprovalSigner: The approval signer can't be the all-zero key */
+export const BENCH_ERROR__INVALID_APPROVAL_SIGNER = 0x1790; // 6032
+/** ApprovalSignerNotSet: The admin hasn't set the approval signer yet */
+export const BENCH_ERROR__APPROVAL_SIGNER_NOT_SET = 0x1791; // 6033
+/** MissingApproval: No Ed25519 approval directly before the deposit */
+export const BENCH_ERROR__MISSING_APPROVAL = 0x1792; // 6034
+/** BadApprovalSignature: The Ed25519 instruction must verify exactly one signature, all inside itself */
+export const BENCH_ERROR__BAD_APPROVAL_SIGNATURE = 0x1793; // 6035
+/** WrongApprovalSigner: The approval isn't signed by Bench's approval key */
+export const BENCH_ERROR__WRONG_APPROVAL_SIGNER = 0x1794; // 6036
+/** BadApprovalMessage: The approval isn't a Bench deposit approval for this program */
+export const BENCH_ERROR__BAD_APPROVAL_MESSAGE = 0x1795; // 6037
+/** ApprovalNotForThisWallet: The approval is for another wallet */
+export const BENCH_ERROR__APPROVAL_NOT_FOR_THIS_WALLET = 0x1796; // 6038
+/** ApprovalNotForThisToken: The approval is for another token */
+export const BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN = 0x1797; // 6039
+/** DepositApprovalExpired: The deposit approval has expired */
+export const BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED = 0x1798; // 6040
+/** DepositApprovalTooLong: The deposit approval is valid for too long */
+export const BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG = 0x1799; // 6041
+/** ApprovalAlreadyUsed: This approval was already used: each deposit needs a new one */
+export const BENCH_ERROR__APPROVAL_ALREADY_USED = 0x179a; // 6042
+/** SaleNotOpen: The trusted sale isn't open */
+export const BENCH_ERROR__SALE_NOT_OPEN = 0x179b; // 6043
+/** OwnerCantDeposit: The owner can't deposit into their own trusted sale */
+export const BENCH_ERROR__OWNER_CANT_DEPOSIT = 0x179c; // 6044
+/** DepositTooSmall: A deposit must be at least 0.001 SOL */
+export const BENCH_ERROR__DEPOSIT_TOO_SMALL = 0x179d; // 6045
+/** WrongTicket: This ticket belongs to another depositor or token */
+export const BENCH_ERROR__WRONG_TICKET = 0x179e; // 6046
+/** EmptyTicket: Nothing to withdraw: the ticket is empty */
+export const BENCH_ERROR__EMPTY_TICKET = 0x179f; // 6047
+/** TicketNotEmpty: The ticket still holds a deposit */
+export const BENCH_ERROR__TICKET_NOT_EMPTY = 0x17a0; // 6048
+/** TicketApprovalLive: The ticket's last approval hasn't expired yet */
+export const BENCH_ERROR__TICKET_APPROVAL_LIVE = 0x17a1; // 6049
 
 export type BenchError =
+  | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
   | typeof BENCH_ERROR__APPROVAL_EXPIRED
+  | typeof BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN
+  | typeof BENCH_ERROR__APPROVAL_NOT_FOR_THIS_WALLET
+  | typeof BENCH_ERROR__APPROVAL_SIGNER_NOT_SET
   | typeof BENCH_ERROR__APPROVAL_TOO_LONG
+  | typeof BENCH_ERROR__BAD_APPROVAL_MESSAGE
+  | typeof BENCH_ERROR__BAD_APPROVAL_SIGNATURE
   | typeof BENCH_ERROR__BAD_PASSKEY_MESSAGE
   | typeof BENCH_ERROR__BAD_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
+  | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
+  | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
+  | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
+  | typeof BENCH_ERROR__EMPTY_TICKET
+  | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
   | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
   | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
   | typeof BENCH_ERROR__LAST_PULL_KEY
   | typeof BENCH_ERROR__MINT_NOT_BEFORE_WSOL
+  | typeof BENCH_ERROR__MISSING_APPROVAL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
@@ -99,6 +147,7 @@ export type BenchError =
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof BENCH_ERROR__OVERFLOW
+  | typeof BENCH_ERROR__OWNER_CANT_DEPOSIT
   | typeof BENCH_ERROR__OWNER_HAS_DATA
   | typeof BENCH_ERROR__OWNER_IS_BENCH_PAYER
   | typeof BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED
@@ -106,28 +155,45 @@ export type BenchError =
   | typeof BENCH_ERROR__PASSKEY_NOT_VERIFIED
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
+  | typeof BENCH_ERROR__SALE_NOT_OPEN
+  | typeof BENCH_ERROR__TICKET_APPROVAL_LIVE
+  | typeof BENCH_ERROR__TICKET_NOT_EMPTY
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
+  | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
   | typeof BENCH_ERROR__WRONG_OWNER
   | typeof BENCH_ERROR__WRONG_PASSKEY
   | typeof BENCH_ERROR__WRONG_PASSKEY_CHALLENGE
-  | typeof BENCH_ERROR__WRONG_SYSVAR;
+  | typeof BENCH_ERROR__WRONG_SYSVAR
+  | typeof BENCH_ERROR__WRONG_TICKET;
 
 let benchErrorMessages: Record<BenchError, string> | undefined;
 if (process.env["NODE_ENV"] !== "production") {
   benchErrorMessages = {
+    [BENCH_ERROR__APPROVAL_ALREADY_USED]: `This approval was already used: each deposit needs a new one`,
     [BENCH_ERROR__APPROVAL_EXPIRED]: `The passkey approval has expired`,
+    [BENCH_ERROR__APPROVAL_NOT_FOR_THIS_TOKEN]: `The approval is for another token`,
+    [BENCH_ERROR__APPROVAL_NOT_FOR_THIS_WALLET]: `The approval is for another wallet`,
+    [BENCH_ERROR__APPROVAL_SIGNER_NOT_SET]: `The admin hasn't set the approval signer yet`,
     [BENCH_ERROR__APPROVAL_TOO_LONG]: `The passkey approval is valid for too long`,
+    [BENCH_ERROR__BAD_APPROVAL_MESSAGE]: `The approval isn't a Bench deposit approval for this program`,
+    [BENCH_ERROR__BAD_APPROVAL_SIGNATURE]: `The Ed25519 instruction must verify exactly one signature, all inside itself`,
     [BENCH_ERROR__BAD_PASSKEY_MESSAGE]: `The signed message is not WebAuthn authenticator data plus a client data hash`,
     [BENCH_ERROR__BAD_PASSKEY_SIGNATURE]: `The secp256r1 instruction must verify exactly one signature, all inside itself`,
     [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
+    [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
+    [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
+    [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
+    [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
+    [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
     [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so the token is always token A`,
+    [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
@@ -135,6 +201,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
     [BENCH_ERROR__OVERFLOW]: `Arithmetic overflow`,
+    [BENCH_ERROR__OWNER_CANT_DEPOSIT]: `The owner can't deposit into their own trusted sale`,
     [BENCH_ERROR__OWNER_HAS_DATA]: `The owner must be a wallet: an account without data`,
     [BENCH_ERROR__OWNER_IS_BENCH_PAYER]: `Bench's payer can't own a token`,
     [BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED]: `The owner must be a wallet: an account of the System Program`,
@@ -142,13 +209,18 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__PASSKEY_NOT_VERIFIED]: `The passkey approval lacks user presence or user verification`,
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,
+    [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
+    [BENCH_ERROR__TICKET_APPROVAL_LIVE]: `The ticket's last approval hasn't expired yet`,
+    [BENCH_ERROR__TICKET_NOT_EMPTY]: `The ticket still holds a deposit`,
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
+    [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
     [BENCH_ERROR__WRONG_OWNER]: `These pull keys belong to another owner`,
     [BENCH_ERROR__WRONG_PASSKEY]: `The proof is not signed by the key being registered`,
     [BENCH_ERROR__WRONG_PASSKEY_CHALLENGE]: `The passkey approval is not for this challenge`,
     [BENCH_ERROR__WRONG_SYSVAR]: `Not the Instructions sysvar`,
+    [BENCH_ERROR__WRONG_TICKET]: `This ticket belongs to another depositor or token`,
   };
 }
 

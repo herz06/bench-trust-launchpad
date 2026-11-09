@@ -1,0 +1,279 @@
+import "server-only";
+import {
+  address,
+  getAddressDecoder,
+  getAddressEncoder,
+  getPublicKeyFromAddress,
+  verifySignature,
+  type Address,
+  type Instruction,
+  type ReadonlyUint8Array,
+  type SignatureBytes,
+} from "@solana/kit";
+import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { loadKeypairFile, type MessageSigner } from "./bench-payer";
+import { serverEnv } from "./env";
+
+/**
+ * Trusted-sale approvals (docs/creator-withdrawal-model.md, Connections;
+ * docs/connections-and-approvals.md §5): with its approval key, Bench's
+ * backend signs that one wallet may deposit into one token's trusted sale
+ * until `expiresAt`. The 121-byte message is
+ *
+ *   "bench-approval-v1" (17) ‖ program id (32) ‖ buyer wallet (32) ‖ mint (32) ‖ expires_at (i64 little-endian, 8)
+ *
+ * and goes into the deposit transaction as an Ed25519 precompile check
+ * directly before `presale_deposit`. The program rebuilds the same bytes and
+ * compares them, so an approval works for one program, one wallet, one token,
+ * once (each ticket's approval expiry only moves forward).
+ *
+ * The approval key decides only who may deposit; it can't move anyone's SOL
+ * or tokens. Local and devnet keep it in a keypair file outside git
+ * (APPROVAL_SIGNER_KEYPAIR_PATH); production refuses a file, and its
+ * key-management signer comes at go-live (docs, Approval flow, Keys).
+ */
+
+export const APPROVAL_DOMAIN = "bench-approval-v1";
+export const APPROVAL_MESSAGE_LENGTH = 121;
+/** How far ahead the backend issues an approval: about 10 minutes (docs §5). */
+export const APPROVAL_LIFETIME_SECONDS = 600n;
+/** The longest lifetime `presale_deposit` accepts. */
+export const MAX_APPROVAL_LIFETIME_SECONDS = 900n;
+/** Solana's Ed25519 signature-check precompile. */
+export const ED25519_PROGRAM_ADDRESS = address(
+  "Ed25519SigVerify111111111111111111111111111"
+);
+
+const DOMAIN_BYTES = new TextEncoder().encode(APPROVAL_DOMAIN);
+const I64_MIN = -(2n ** 63n);
+const I64_MAX = 2n ** 63n - 1n;
+
+export type ApprovalTerms = {
+  /** Default: Bench's program. The message names it, so an approval works for that program only. */
+  programId?: Address;
+  /** The buyer: the member's own Bench wallet, which must sign the deposit. */
+  wallet: Address;
+  mint: Address;
+  /** Unix seconds; the approval is valid until then. */
+  expiresAt: bigint;
+};
+
+/** The 121 bytes an approval signs (see above). */
+export function approvalMessage(terms: ApprovalTerms): Uint8Array {
+  const { expiresAt } = terms;
+  if (
+    typeof expiresAt !== "bigint" ||
+    expiresAt < I64_MIN ||
+    expiresAt > I64_MAX
+  )
+    throw new Error("expiresAt must be an i64 (bigint)");
+  const encoder = getAddressEncoder();
+  const message = new Uint8Array(APPROVAL_MESSAGE_LENGTH);
+  message.set(DOMAIN_BYTES, 0);
+  message.set(encoder.encode(terms.programId ?? BENCH_PROGRAM_ADDRESS), 17);
+  message.set(encoder.encode(terms.wallet), 49);
+  message.set(encoder.encode(terms.mint), 81);
+  new DataView(message.buffer).setBigInt64(113, expiresAt, true);
+  return message;
+}
+
+/** The terms an approval message names, or null if it isn't one. */
+export function readApprovalMessage(
+  message: ReadonlyUint8Array
+): Required<ApprovalTerms> | null {
+  if (message.length !== APPROVAL_MESSAGE_LENGTH) return null;
+  for (let i = 0; i < DOMAIN_BYTES.length; i++)
+    if (message[i] !== DOMAIN_BYTES[i]) return null;
+  const decoder = getAddressDecoder();
+  const bytes = Uint8Array.from(message);
+  return {
+    programId: decoder.decode(bytes.subarray(17, 49)),
+    wallet: decoder.decode(bytes.subarray(49, 81)),
+    mint: decoder.decode(bytes.subarray(81, 113)),
+    expiresAt: new DataView(bytes.buffer).getBigInt64(113, true),
+  };
+}
+
+/**
+ * The expiry of a fresh approval for a deposit: about 10 minutes ahead, and
+ * always later than the ticket's last approval, which the program requires
+ * (an approval works once). So a deposit right after a withdrawal never
+ * waits. `lastUsed` is the ticket's `last_approval_expires_at` (0 without a
+ * ticket). Throws if that would exceed the program's lifetime cap, which
+ * approvals issued here never reach.
+ */
+export function approvalExpiry(nowSeconds: bigint, lastUsed: bigint): bigint {
+  const ahead = nowSeconds + APPROVAL_LIFETIME_SECONDS;
+  const expiry = lastUsed >= ahead ? lastUsed + 1n : ahead;
+  if (expiry > nowSeconds + MAX_APPROVAL_LIFETIME_SECONDS)
+    throw new Error(
+      "The ticket's last approval expires too far ahead for a new one"
+    );
+  return expiry;
+}
+
+// ---------------------------------------------------------------- the approval key
+
+/** The settings the approval key comes from (serverEnv by default). */
+export type ApprovalKeySettings = {
+  NODE_ENV: string;
+  APPROVAL_SIGNER_KEYPAIR_PATH: string;
+};
+
+/**
+ * Loads the approval key from its settings: a keypair file on local and
+ * devnet (non-extractable, like bench_payer's). Production refuses a file:
+ * its key-management signer comes at go-live.
+ */
+export function loadApprovalSigner(
+  settings: ApprovalKeySettings
+): Promise<MessageSigner> {
+  if (settings.NODE_ENV === "production") {
+    return Promise.reject(
+      new Error(
+        "The approval key lives in a key-management service in production, and none is set up yet"
+      )
+    );
+  }
+  if (!settings.APPROVAL_SIGNER_KEYPAIR_PATH)
+    return Promise.reject(new Error("APPROVAL_SIGNER_KEYPAIR_PATH is not set"));
+  return loadKeypairFile(settings.APPROVAL_SIGNER_KEYPAIR_PATH);
+}
+
+let signer: Promise<MessageSigner> | undefined;
+
+/** Bench's approval key for this environment, loaded once. */
+export function approvalSigner(): Promise<MessageSigner> {
+  signer ??= loadApprovalSigner(serverEnv).catch((error: unknown) => {
+    signer = undefined; // a fixed setting works on the next request
+    throw error;
+  });
+  return signer;
+}
+
+export type SignedApproval = Required<ApprovalTerms> & {
+  message: Uint8Array;
+  signature: SignatureBytes;
+  /** The approval key's address: the program checks it is `global.approval_signer`. */
+  signer: Address;
+};
+
+/** Signs an approval with `key` (default: this environment's approval key). */
+export async function signApproval(
+  terms: ApprovalTerms,
+  key?: MessageSigner
+): Promise<SignedApproval> {
+  const approvalKey = key ?? (await approvalSigner());
+  const message = approvalMessage(terms);
+  return {
+    programId: terms.programId ?? BENCH_PROGRAM_ADDRESS,
+    wallet: terms.wallet,
+    mint: terms.mint,
+    expiresAt: terms.expiresAt,
+    message,
+    signature: await approvalKey.sign(message),
+    signer: approvalKey.address,
+  };
+}
+
+/** Whether `signature` is `signer`'s Ed25519 signature over `message`. */
+export async function isApprovalSignatureValid(approval: {
+  message: ReadonlyUint8Array;
+  signature: ReadonlyUint8Array;
+  signer: Address;
+}): Promise<boolean> {
+  if (approval.signature.length !== 64) return false;
+  try {
+    return await verifySignature(
+      await getPublicKeyFromAddress(approval.signer),
+      Uint8Array.from(approval.signature) as SignatureBytes,
+      approval.message
+    );
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------- the Ed25519 instruction
+
+/** num_signatures (1), padding (1), one 14-byte offsets struct. */
+const OFFSETS_END = 16;
+const PUBLIC_KEY_OFFSET = OFFSETS_END;
+const SIGNATURE_OFFSET = PUBLIC_KEY_OFFSET + 32;
+const MESSAGE_OFFSET = SIGNATURE_OFFSET + 64;
+/** An offset's instruction index meaning "this instruction". */
+const THIS_INSTRUCTION = 0xffff;
+
+/**
+ * The Ed25519 precompile instruction that carries an approval: exactly one
+ * signature, with its public key, signature and message all inside the
+ * instruction itself (every offset's instruction index 0xFFFF), in the layout
+ * of Solana's own helper (`new_ed25519_instruction_with_signature`). It goes
+ * directly before `presale_deposit`.
+ */
+export function approvalInstruction(approval: {
+  message: ReadonlyUint8Array;
+  signature: ReadonlyUint8Array;
+  signer: Address;
+}): Instruction {
+  if (approval.message.length !== APPROVAL_MESSAGE_LENGTH)
+    throw new Error("An approval message is 121 bytes");
+  if (approval.signature.length !== 64)
+    throw new Error("An Ed25519 signature is 64 bytes");
+  const data = new Uint8Array(MESSAGE_OFFSET + APPROVAL_MESSAGE_LENGTH);
+  const view = new DataView(data.buffer);
+  data[0] = 1; // one signature
+  data[1] = 0; // padding
+  view.setUint16(2, SIGNATURE_OFFSET, true);
+  view.setUint16(4, THIS_INSTRUCTION, true);
+  view.setUint16(6, PUBLIC_KEY_OFFSET, true);
+  view.setUint16(8, THIS_INSTRUCTION, true);
+  view.setUint16(10, MESSAGE_OFFSET, true);
+  view.setUint16(12, APPROVAL_MESSAGE_LENGTH, true);
+  view.setUint16(14, THIS_INSTRUCTION, true);
+  data.set(getAddressEncoder().encode(approval.signer), PUBLIC_KEY_OFFSET);
+  data.set(approval.signature, SIGNATURE_OFFSET);
+  data.set(approval.message, MESSAGE_OFFSET);
+  return { programAddress: ED25519_PROGRAM_ADDRESS, data };
+}
+
+/**
+ * Reads an Ed25519 precompile instruction's data as the program does: exactly
+ * one signature, whose signature, public key and message all sit inside this
+ * instruction (instruction index 0xFFFF) and within its data. Returns the
+ * signing key, the signature and the message the precompile verifies, or null
+ * for anything else (any offsets layout is accepted, as on-chain).
+ */
+export function readApprovalInstruction(data: ReadonlyUint8Array): {
+  signer: Address;
+  signature: SignatureBytes;
+  message: Uint8Array;
+} | null {
+  if (data.length < OFFSETS_END || data[0] !== 1) return null;
+  const field = (at: number) => data[at] | (data[at + 1] << 8);
+  const [sigOffset, sigIx] = [field(2), field(4)];
+  const [keyOffset, keyIx] = [field(6), field(8)];
+  const [msgOffset, msgLength, msgIx] = [field(10), field(12), field(14)];
+  if (
+    sigIx !== THIS_INSTRUCTION ||
+    keyIx !== THIS_INSTRUCTION ||
+    msgIx !== THIS_INSTRUCTION
+  )
+    return null;
+  const fits = (offset: number, length: number) =>
+    offset + length <= data.length;
+  if (
+    !fits(sigOffset, 64) ||
+    !fits(keyOffset, 32) ||
+    !fits(msgOffset, msgLength)
+  )
+    return null;
+  const bytes = Uint8Array.from(data);
+  return {
+    signer: getAddressDecoder().decode(
+      bytes.subarray(keyOffset, keyOffset + 32)
+    ),
+    signature: bytes.slice(sigOffset, sigOffset + 64) as SignatureBytes,
+    message: bytes.slice(msgOffset, msgOffset + msgLength),
+  };
+}
