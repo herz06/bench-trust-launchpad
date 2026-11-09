@@ -1,0 +1,109 @@
+/**
+ * wallets.ts against a real Postgres, in its own database (bench_test_c),
+ * created and dropped here. Needs a superuser URL, and skips without one:
+ *   TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres npm test
+ * Run it on Linux (WSL or CI): database tests hang under Bun on Windows.
+ */
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { users } from "@bench-network/db";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import postgres from "postgres";
+import "./test-env";
+import type { Database } from "./db";
+import { devWalletAddress, sealDevWallet } from "./dev-wallets.dev";
+import { memberIdForWallet, memberWallet } from "./wallets";
+
+const ADMIN_URL = process.env.TEST_DATABASE_URL;
+const DATABASE_NAME = "bench_test_c";
+const MIGRATIONS = fileURLToPath(
+  new URL("../../../packages/db/migrations", import.meta.url)
+);
+const run = ADMIN_URL ? describe : describe.skip;
+
+run("wallets.ts against Postgres", () => {
+  let admin: postgres.Sql;
+  let sql: postgres.Sql;
+  let database: Database;
+  const ids: Record<string, string> = {};
+
+  beforeAll(async () => {
+    admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
+    await admin
+      .unsafe(`drop database if exists "${DATABASE_NAME}" with (force)`)
+      .simple();
+    await admin.unsafe(`create database "${DATABASE_NAME}"`).simple();
+    const url = new URL(ADMIN_URL!);
+    url.pathname = `/${DATABASE_NAME}`;
+    sql = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    database = drizzle(sql);
+    await migrate(database, { migrationsFolder: MIGRATIONS });
+
+    for (const xUserId of ["dev_lena", "dev_mira"]) {
+      const [row] = await database
+        .insert(users)
+        .values({
+          xUserId,
+          xHandle: xUserId,
+          ...(await sealDevWallet(xUserId)),
+        })
+        .returning({ id: users.id });
+      ids[xUserId] = row.id;
+    }
+    const [withoutWallet] = await database
+      .insert(users)
+      .values({ xUserId: "dev_nowallet", xHandle: "nowallet" })
+      .returning({ id: users.id });
+    ids.dev_nowallet = withoutWallet.id;
+  }, 60_000);
+
+  afterAll(async () => {
+    await sql?.end();
+    await admin
+      ?.unsafe(`drop database if exists "${DATABASE_NAME}" with (force)`)
+      .simple();
+    await admin?.end();
+  }, 60_000);
+
+  test("one member row in, that member's wallet out", async () => {
+    expect(await memberWallet(ids.dev_lena, database)).toBe(
+      await devWalletAddress("dev_lena")
+    );
+    expect(await memberWallet(ids.dev_mira, database)).toBe(
+      await devWalletAddress("dev_mira")
+    );
+  });
+
+  test("no wallet for an unknown member, or a member without one", async () => {
+    expect(
+      await memberWallet("00000000-0000-4000-8000-000000000000", database)
+    ).toBeNull();
+    expect(await memberWallet(ids.dev_nowallet, database)).toBeNull();
+  });
+
+  test("a wallet leads back to its member through the lookup hash", async () => {
+    expect(
+      await memberIdForWallet(await devWalletAddress("dev_mira"), database)
+    ).toBe(ids.dev_mira);
+    expect(
+      await memberIdForWallet(
+        "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B",
+        database
+      )
+    ).toBeNull();
+  });
+
+  test("a ciphertext copied onto another member's row doesn't open", async () => {
+    const [lena] = await database
+      .select({ walletCiphertext: users.walletCiphertext })
+      .from(users)
+      .where(eq(users.id, ids.dev_lena));
+    await database
+      .update(users)
+      .set({ walletCiphertext: lena.walletCiphertext })
+      .where(eq(users.id, ids.dev_mira));
+    await expect(memberWallet(ids.dev_mira, database)).rejects.toThrow();
+  });
+});

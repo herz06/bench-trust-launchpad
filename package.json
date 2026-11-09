@@ -4,15 +4,18 @@
     "anchor-build": "cd anchor && anchor build --ignore-keys",
     "anchor-test": "cd anchor && anchor build --ignore-keys && cargo test",
     "build": "next build",
-    "ci": "npm run build && npm run lint && npm run format:check",
+    "check:production-build": "node scripts/check-production-build.mjs",
+    "ci": "npm test && npm run build && npm run check:production-build && npm run lint && npm run format:check",
     "codama:js": "codama run js",
     "codama:bench": "node scripts/codama.mjs codama.bench.json",
-    "dev": "next dev",
+    "dev": "next dev -p 3002",
+    "dev:members": "node --conditions=react-server --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/dev-members.ts",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint",
     "setup": "npm run anchor-build && npm run codama:js",
-    "start": "next start"
+    "start": "next start",
+    "test": "bun test --conditions=react-server ./app"
   },
   "description": "Next.js, Tailwind, @solana/kit, Anchor vault program",
   "keywords": [
@@ -40,11 +43,14 @@
     "drizzle-orm": "0.45.4",
     "next": "16.4.3",
     "next-themes": "^0.4.6",
+    "postgres": "^3.4.8",
     "react": "19.2.3",
     "react-dom": "19.2.3",
+    "server-only": "^0.0.1",
     "sonner": "^2.0.7",
     "swr": "^2.2.0",
-    "ws": "^8.18.3"
+    "ws": "^8.18.3",
+    "zod": "^4.3.6"
   },
   "devDependencies": {
     "@codama/nodes-from-anchor": "1.5.6",

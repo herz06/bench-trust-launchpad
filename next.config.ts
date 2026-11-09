@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
 const nextConfig: NextConfig = {
   serverExternalPackages: ["ws"],
@@ -19,4 +20,23 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default nextConfig;
+/** Page and route files every build reads. */
+const PAGE_EXTENSIONS = ["tsx", "ts", "jsx", "js"];
+/**
+ * Dev-only pages and routes are named `*.dev.tsx` / `*.dev.ts` (the pull-key
+ * dev page, the dev members route). Only `next dev` reads them, so production
+ * builds don't contain them: dev mocks must never be part of a production
+ * build (docs/connections-and-approvals.md, Approval flow, Environments).
+ * scripts/check-production-build.mjs checks the build output.
+ */
+const DEV_PAGE_EXTENSIONS = ["dev.tsx", "dev.ts"];
+
+export default function config(phase: string): NextConfig {
+  return {
+    ...nextConfig,
+    pageExtensions:
+      phase === PHASE_DEVELOPMENT_SERVER
+        ? [...DEV_PAGE_EXTENSIONS, ...PAGE_EXTENSIONS]
+        : PAGE_EXTENSIONS,
+  };
+}
