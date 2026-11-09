@@ -14,14 +14,23 @@ pub struct Global {
     /// clientDataJSON must name it as its origin. Zero-padded.
     pub passkey_origin: [u8; MAX_ORIGIN_LEN],
     pub bump: u8,
+    /// Bench's payer: `create_token` needs its signature, so no token can
+    /// appear any other way. All zero (unset) until the admin sets it with
+    /// `set_bench_payer`; a Global from before this field existed reads as unset.
+    pub bench_payer: Pubkey,
     /// Room for later steps' settings (approval signer, launch switch, M0, …),
     /// so they can be added without resizing the account. All zero for now.
-    pub reserved: [u8; 256],
+    pub reserved: [u8; 224],
 }
 
 impl Global {
     /// 362 bytes.
-    pub const SPACE: usize = 8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 256;
+    pub const SPACE: usize = 8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 224;
+
+    /// Whether the admin has set Bench's payer.
+    pub fn has_bench_payer(&self) -> bool {
+        self.bench_payer != Pubkey::default()
+    }
 
     /// The origin passkey approvals must come from.
     pub fn origin(&self) -> &[u8] {
@@ -66,8 +75,61 @@ pub struct PullKeys {
     pub bump: u8,
 }
 
+/// Where a token's trusted sale stands. `Open` from token creation on; the
+/// close and the launch (steps 4–5) add their phases.
+#[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SalePhase {
+    /// The trusted sale takes deposits and withdrawals.
+    Open,
+}
+
+/// A member's token, one per owner wallet (`["token_state", wallet]`).
+/// Fixed-size fields only, so offsets stay stable for memcmp filters:
+/// `owner` at 8, `mint` at 40, `number` at 72.
+#[account]
+pub struct TokenState {
+    /// The owner's wallet (the member's Turnkey wallet). Never a signer at creation.
+    pub owner: Pubkey,
+    /// The token's mint: classic SPL Token, 6 decimals, fixed supply.
+    pub mint: Pubkey,
+    /// The token number from sign-up; the name is `TT <number>`.
+    pub number: u32,
+    pub phase: SalePhase,
+    /// Unix time the token was created (its trusted sale opened).
+    pub created_at: i64,
+    pub bump: u8,
+    /// Bump of the token vault `["token_vault", mint]`, which holds the supply.
+    pub token_vault_bump: u8,
+    /// Bump of the trusted-sale SOL vault `["sale_vault", mint]`.
+    pub sale_vault_bump: u8,
+    /// Room for the trusted sale's fields (step 4). All zero for now.
+    pub reserved: [u8; 64],
+}
+
+impl TokenState {
+    /// 152 bytes.
+    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 64;
+    /// Offset of `mint`, for memcmp filters (mint → token state).
+    pub const MINT_OFFSET: usize = 40;
+}
+
+/// One token per number (`["token_number", number as u32 LE]`): which mint
+/// carries the name `TT <number>`.
+#[account]
+pub struct TokenNumber {
+    pub mint: Pubkey,
+    pub bump: u8,
+}
+
+impl TokenNumber {
+    /// 41 bytes.
+    pub const SPACE: usize = 8 + 32 + 1;
+}
+
 const _: () = assert!(Global::SPACE == 362);
 const _: () = assert!(PullKeys::SPACE == 223);
+const _: () = assert!(TokenState::SPACE == 152);
+const _: () = assert!(TokenNumber::SPACE == 41);
 
 impl PullKeys {
     /// 223 bytes.

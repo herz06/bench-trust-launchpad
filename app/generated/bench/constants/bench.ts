@@ -25,6 +25,13 @@ export const KEY_CHANGE_REMOVE: number = 2;
 
 export const MAX_APPROVAL_LIFETIME: bigint = 300n;
 
+export const MAX_TOKEN_NUMBER: number = 99999999;
+
+export const METADATA_URI_PREFIX: ReadonlyUint8Array = new Uint8Array([
+  104, 116, 116, 112, 115, 58, 47, 47, 97, 114, 119, 101, 97, 118, 101, 46, 110,
+  101, 116, 47,
+]);
+
 export const PULL_KEY_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   98, 101, 110, 99, 104, 45, 112, 117, 108, 108, 107, 101, 121, 45, 118, 49,
 ]);
@@ -34,3 +41,23 @@ export const PULL_KEYS_SEED: ReadonlyUint8Array = new Uint8Array([
 ]);
 
 export const RECOVERY_DELAY: bigint = 604800n;
+
+export const SALE_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
+  115, 97, 108, 101, 95, 118, 97, 117, 108, 116,
+]);
+
+export const TOKEN_DECIMALS: number = 6;
+
+export const TOKEN_NUMBER_SEED: ReadonlyUint8Array = new Uint8Array([
+  116, 111, 107, 101, 110, 95, 110, 117, 109, 98, 101, 114,
+]);
+
+export const TOKEN_STATE_SEED: ReadonlyUint8Array = new Uint8Array([
+  116, 111, 107, 101, 110, 95, 115, 116, 97, 116, 101,
+]);
+
+export const TOKEN_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
+  116, 111, 107, 101, 110, 95, 118, 97, 117, 108, 116,
+]);
+
+export const TOTAL_SUPPLY: bigint = 21000000000000n;

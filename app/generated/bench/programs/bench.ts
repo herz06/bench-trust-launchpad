@@ -38,42 +38,64 @@ import {
 import {
   getGlobalCodec,
   getPullKeysCodec,
+  getTokenNumberCodec,
+  getTokenStateCodec,
   type Global,
   type GlobalArgs,
   type PullKeys,
   type PullKeysArgs,
+  type TokenNumber,
+  type TokenNumberArgs,
+  type TokenState,
+  type TokenStateArgs,
 } from "../accounts";
 import {
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
+  getCreateTokenInstructionAsync,
   getInitializeGlobalInstructionAsync,
   getRegisterPullKeyInstructionAsync,
   getRemovePullKeyInstructionAsync,
+  getSetBenchPayerInstructionAsync,
   getSetPasskeyOriginInstructionAsync,
   getStartPullKeyRecoveryInstructionAsync,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
+  parseCreateTokenInstruction,
   parseInitializeGlobalInstruction,
   parseRegisterPullKeyInstruction,
   parseRemovePullKeyInstruction,
+  parseSetBenchPayerInstruction,
   parseSetPasskeyOriginInstruction,
   parseStartPullKeyRecoveryInstruction,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
+  type CreateTokenAsyncInput,
   type InitializeGlobalAsyncInput,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
+  type ParsedCreateTokenInstruction,
   type ParsedInitializeGlobalInstruction,
   type ParsedRegisterPullKeyInstruction,
   type ParsedRemovePullKeyInstruction,
+  type ParsedSetBenchPayerInstruction,
   type ParsedSetPasskeyOriginInstruction,
   type ParsedStartPullKeyRecoveryInstruction,
   type RegisterPullKeyAsyncInput,
   type RemovePullKeyAsyncInput,
+  type SetBenchPayerAsyncInput,
   type SetPasskeyOriginAsyncInput,
   type StartPullKeyRecoveryAsyncInput,
 } from "../instructions";
-import { findGlobalPda, findPullKeysPda } from "../pdas";
+import {
+  findGlobalPda,
+  findMetadataPda,
+  findPullKeysPda,
+  findSaleVaultPda,
+  findTokenNumberPda,
+  findTokenStatePda,
+  findTokenVaultPda,
+} from "../pdas";
 
 export const BENCH_PROGRAM_ADDRESS =
   "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" as Address<"5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t">;
@@ -81,6 +103,8 @@ export const BENCH_PROGRAM_ADDRESS =
 export enum BenchAccount {
   Global,
   PullKeys,
+  TokenNumber,
+  TokenState,
 }
 
 export function identifyBenchAccount(
@@ -109,6 +133,28 @@ export function identifyBenchAccount(
   ) {
     return BenchAccount.PullKeys;
   }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([27, 20, 112, 174, 134, 174, 158, 99])
+      ),
+      0
+    )
+  ) {
+    return BenchAccount.TokenNumber;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([218, 112, 6, 149, 55, 186, 168, 163])
+      ),
+      0
+    )
+  ) {
+    return BenchAccount.TokenState;
+  }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_ACCOUNT,
     { accountData: data, programName: "bench" }
@@ -116,6 +162,7 @@ export function identifyBenchAccount(
 }
 
 export enum BenchEvent {
+  BenchPayerSet,
   PasskeyOriginSet,
   PullKeyAdded,
   PullKeyRecoveryCancelled,
@@ -123,12 +170,24 @@ export enum BenchEvent {
   PullKeyRecoveryStarted,
   PullKeyRegistered,
   PullKeyRemoved,
+  TokenCreated,
 }
 
 export function identifyBenchEvent(
   event: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchEvent {
   const data = "data" in event ? event.data : event;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([161, 32, 151, 180, 236, 223, 196, 197])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.BenchPayerSet;
+  }
   if (
     containsBytes(
       data,
@@ -206,6 +265,17 @@ export function identifyBenchEvent(
   ) {
     return BenchEvent.PullKeyRemoved;
   }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([236, 19, 41, 255, 130, 78, 147, 172])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.TokenCreated;
+  }
   throw new Error(
     "The provided event could not be identified as a bench event."
   );
@@ -214,9 +284,11 @@ export function identifyBenchEvent(
 export enum BenchInstruction {
   AddPullKey,
   CancelPullKeyRecovery,
+  CreateToken,
   InitializeGlobal,
   RegisterPullKey,
   RemovePullKey,
+  SetBenchPayer,
   SetPasskeyOrigin,
   StartPullKeyRecovery,
 }
@@ -251,6 +323,17 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([84, 52, 204, 228, 24, 140, 234, 75])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.CreateToken;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([47, 225, 15, 112, 86, 51, 190, 231])
       ),
       0
@@ -279,6 +362,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.RemovePullKey;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([34, 149, 232, 78, 70, 44, 42, 206])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.SetBenchPayer;
   }
   if (
     containsBytes(
@@ -318,6 +412,9 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CancelPullKeyRecovery;
     } & ParsedCancelPullKeyRecoveryInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.CreateToken;
+    } & ParsedCreateTokenInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.InitializeGlobal;
     } & ParsedInitializeGlobalInstruction<TProgram>)
   | ({
@@ -326,6 +423,9 @@ export type ParsedBenchInstruction<
   | ({
       instructionType: BenchInstruction.RemovePullKey;
     } & ParsedRemovePullKeyInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.SetBenchPayer;
+    } & ParsedSetBenchPayerInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.SetPasskeyOrigin;
     } & ParsedSetPasskeyOriginInstruction<TProgram>)
@@ -352,6 +452,13 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseCancelPullKeyRecoveryInstruction(instruction),
       };
     }
+    case BenchInstruction.CreateToken: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.CreateToken,
+        ...parseCreateTokenInstruction(instruction),
+      };
+    }
     case BenchInstruction.InitializeGlobal: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -371,6 +478,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.RemovePullKey,
         ...parseRemovePullKeyInstruction(instruction),
+      };
+    }
+    case BenchInstruction.SetBenchPayer: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.SetBenchPayer,
+        ...parseSetBenchPayerInstruction(instruction),
       };
     }
     case BenchInstruction.SetPasskeyOrigin: {
@@ -409,6 +523,10 @@ export type BenchPluginAccounts = {
     SelfFetchFunctions<GlobalArgs, Global>;
   pullKeys: ReturnType<typeof getPullKeysCodec> &
     SelfFetchFunctions<PullKeysArgs, PullKeys>;
+  tokenNumber: ReturnType<typeof getTokenNumberCodec> &
+    SelfFetchFunctions<TokenNumberArgs, TokenNumber>;
+  tokenState: ReturnType<typeof getTokenStateCodec> &
+    SelfFetchFunctions<TokenStateArgs, TokenState>;
 };
 
 export type BenchPluginInstructions = {
@@ -421,6 +539,11 @@ export type BenchPluginInstructions = {
     input: CancelPullKeyRecoveryAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCancelPullKeyRecoveryInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  createToken: (
+    input: CreateTokenAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getCreateTokenInstructionAsync> &
     SelfPlanAndSendFunctions;
   initializeGlobal: (
     input: InitializeGlobalAsyncInput,
@@ -437,6 +560,11 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getRemovePullKeyInstructionAsync> &
     SelfPlanAndSendFunctions;
+  setBenchPayer: (
+    input: SetBenchPayerAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetBenchPayerInstructionAsync> &
+    SelfPlanAndSendFunctions;
   setPasskeyOrigin: (
     input: SetPasskeyOriginAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -452,6 +580,11 @@ export type BenchPluginInstructions = {
 export type BenchPluginPdas = {
   global: typeof findGlobalPda;
   pullKeys: typeof findPullKeysPda;
+  tokenState: typeof findTokenStatePda;
+  tokenNumber: typeof findTokenNumberPda;
+  tokenVault: typeof findTokenVaultPda;
+  saleVault: typeof findSaleVaultPda;
+  metadata: typeof findMetadataPda;
 };
 
 export type BenchPluginRequirements = ClientWithRpc<
@@ -472,6 +605,8 @@ export function benchProgram(
         accounts: {
           global: addSelfFetchFunctions(client, getGlobalCodec()),
           pullKeys: addSelfFetchFunctions(client, getPullKeysCodec()),
+          tokenNumber: addSelfFetchFunctions(client, getTokenNumberCodec()),
+          tokenState: addSelfFetchFunctions(client, getTokenStateCodec()),
         },
         instructions: {
           addPullKey: (input, instructionConfig) =>
@@ -486,6 +621,14 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getCancelPullKeyRecoveryInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          createToken: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCreateTokenInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
@@ -517,6 +660,14 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
+          setBenchPayer: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetBenchPayerInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           setPasskeyOrigin: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -542,6 +693,31 @@ export function benchProgram(
             }),
           pullKeys: (seeds, pdaConfig) =>
             findPullKeysPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          tokenState: (seeds, pdaConfig) =>
+            findTokenStatePda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          tokenNumber: (seeds, pdaConfig) =>
+            findTokenNumberPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          tokenVault: (seeds, pdaConfig) =>
+            findTokenVaultPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          saleVault: (seeds, pdaConfig) =>
+            findSaleVaultPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          metadata: (seeds, pdaConfig) =>
+            findMetadataPda(seeds, {
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

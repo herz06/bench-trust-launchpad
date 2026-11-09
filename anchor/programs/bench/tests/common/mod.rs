@@ -8,7 +8,7 @@
 #![allow(dead_code)]
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
-use bench::{ClientData, PasskeyApproval, PullKeys};
+use bench::{ClientData, PasskeyApproval, PullKeys, TokenNumber, TokenState};
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};
 use litesvm::LiteSVM;
 use p256::ecdsa::{signature::Signer as _, Signature, SigningKey};
@@ -48,6 +48,11 @@ pub type TxResult = Result<TransactionMetadata, FailedTransactionMetadata>;
 
 pub fn program_bytes() -> &'static [u8] {
     include_bytes!("../../../../target/deploy/bench.so")
+}
+
+/// Metaplex Token Metadata, dumped from mainnet (`tests/fixtures/README.md`).
+pub fn metaplex_bytes() -> &'static [u8] {
+    include_bytes!("../fixtures/mpl_token_metadata.so")
 }
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -486,6 +491,63 @@ impl Env {
         bench::Global::try_deserialize(&mut account.data.as_slice()).unwrap()
     }
 
+    // ---------------------------------------------------------- tokens
+
+    /// `new()` plus Metaplex Token Metadata, with `payer` set as Bench's payer.
+    pub fn tokens() -> Self {
+        let mut env = Self::new();
+        env.add_metaplex();
+        let admin = env.admin.insecure_clone();
+        let payer = env.payer.pubkey();
+        env.send(&[set_bench_payer_ix(&admin.pubkey(), &payer)], &[&admin])
+            .expect("set_bench_payer");
+        env
+    }
+
+    pub fn add_metaplex(&mut self) {
+        self.svm.add_program(MPL_ID, metaplex_bytes()).unwrap();
+    }
+
+    /// Creates `owner`'s token `number` the way the backend does: Bench's
+    /// payer and a fresh mint (sorted before wrapped SOL) sign, nobody else.
+    pub fn create_token(&mut self, owner: &Pubkey, number: u32) -> (Keypair, TxResult) {
+        let mint = grind_mint();
+        let ix = create_token_ix(&self.payer.pubkey(), owner, &mint.pubkey(), number, &arweave_uri(number));
+        let result = self.send(&[ix], &[&mint]);
+        (mint, result)
+    }
+
+    pub fn token_state(&self, owner: &Pubkey) -> Option<TokenState> {
+        let account = self.svm.get_account(&token_state_pda(owner))?;
+        if account.data.is_empty() {
+            return None;
+        }
+        Some(TokenState::try_deserialize(&mut account.data.as_slice()).unwrap())
+    }
+
+    pub fn token_number(&self, number: u32) -> Option<TokenNumber> {
+        let account = self.svm.get_account(&token_number_pda(number))?;
+        if account.data.is_empty() {
+            return None;
+        }
+        Some(TokenNumber::try_deserialize(&mut account.data.as_slice()).unwrap())
+    }
+
+    pub fn balance(&self, address: &Pubkey) -> u64 {
+        self.svm.get_balance(address).unwrap_or(0)
+    }
+
+    pub fn rent_exempt(&self, data_len: usize) -> u64 {
+        self.svm.minimum_balance_for_rent_exemption(data_len)
+    }
+
+    /// Sends `lamports` from a fresh funded wallet, as anyone could.
+    pub fn send_lamports(&mut self, to: &Pubkey, lamports: u64) {
+        let from = Keypair::new();
+        self.svm.airdrop(&from.pubkey(), lamports + LAMPORTS_PER_SOL).unwrap();
+        ok(self.send(&[transfer_ix(&from.pubkey(), to, lamports)], &[&from]));
+    }
+
     /// The new key's proof (secp256r1 instruction and approval data).
     pub fn proof(&self, signer: &SoftPasskey, owner: &Pubkey, key: &[u8; 33], opts: &Opts) -> (Instruction, PasskeyApproval) {
         let expires_at = self.now() + opts.expires_in;
@@ -661,6 +723,126 @@ pub fn cancel_recovery_ix(owner: &Pubkey, approval: PasskeyApproval) -> Instruct
     }
 }
 
+// ------------------------------------------------------------------ tokens
+
+/// Metaplex Token Metadata.
+pub const MPL_ID: Pubkey = anchor_spl::metadata::mpl_token_metadata::ID;
+/// The classic SPL Token program.
+pub const TOKEN_PROGRAM_ID: Pubkey = anchor_spl::token::ID;
+pub const SYSTEM_PROGRAM_ID: Pubkey = anchor_lang::system_program::ID;
+pub const RENT_SYSVAR_ID: Pubkey = anchor_lang::prelude::pubkey!("SysvarRent111111111111111111111111111111111");
+/// Wrapped SOL, token B of every Bench pool.
+pub const WSOL: Pubkey = bench::WSOL_MINT;
+/// 21,000,000 tokens with 6 decimals, in base units.
+pub const SUPPLY: u64 = 21_000_000_000_000;
+
+pub fn token_state_pda(owner: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"token_state", owner.as_ref()], &PROGRAM_ID).0
+}
+
+pub fn token_number_pda(number: u32) -> Pubkey {
+    Pubkey::find_program_address(&[b"token_number", &number.to_le_bytes()], &PROGRAM_ID).0
+}
+
+pub fn token_vault_pda(mint: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"token_vault", mint.as_ref()], &PROGRAM_ID).0
+}
+
+pub fn sale_vault_pda(mint: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"sale_vault", mint.as_ref()], &PROGRAM_ID).0
+}
+
+/// Metaplex's metadata account of `mint`.
+pub fn metadata_pda(mint: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(&[b"metadata", MPL_ID.as_ref(), mint.as_ref()], &MPL_ID).0
+}
+
+/// A metadata link of the accepted form: `https://arweave.net/` and a
+/// 43-character id (here 32 bytes of SHA-256 in base64url, like Arweave's).
+pub fn arweave_uri(seed: u32) -> String {
+    format!("https://arweave.net/{}", base64url(&sha256(&seed.to_le_bytes())))
+}
+
+/// A fresh keypair whose address matches `wanted`.
+pub fn keypair_where(wanted: impl Fn(&Pubkey) -> bool) -> Keypair {
+    loop {
+        let keypair = Keypair::new();
+        if wanted(&keypair.pubkey()) {
+            return keypair;
+        }
+    }
+}
+
+/// A mint keypair as the backend grinds it: raw bytes before wrapped SOL's.
+pub fn grind_mint() -> Keypair {
+    keypair_where(|key| key.to_bytes() < WSOL.to_bytes())
+}
+
+pub fn set_bench_payer_ix(admin: &Pubkey, bench_payer: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::SetBenchPayer {
+            admin: *admin,
+            global: global_pda(),
+        }
+        .to_account_metas(None),
+        data: bench::instruction::SetBenchPayer {
+            bench_payer: *bench_payer,
+        }
+        .data(),
+    }
+}
+
+/// `create_token` with the accounts the program expects for `owner`, `mint` and `number`.
+pub fn create_token_ix(bench_payer: &Pubkey, owner: &Pubkey, mint: &Pubkey, number: u32, uri: &str) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::CreateToken {
+            bench_payer: *bench_payer,
+            global: global_pda(),
+            owner: *owner,
+            token_state: token_state_pda(owner),
+            token_number: token_number_pda(number),
+            mint: *mint,
+            token_vault: token_vault_pda(mint),
+            sale_vault: sale_vault_pda(mint),
+            metadata: metadata_pda(mint),
+            token_metadata_program: MPL_ID,
+            token_program: TOKEN_PROGRAM_ID,
+            system_program: SYSTEM_PROGRAM_ID,
+            rent: RENT_SYSVAR_ID,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::CreateToken {
+            number,
+            uri: uri.to_string(),
+        }
+        .data(),
+    }
+}
+
+/// A System Program transfer.
+pub fn transfer_ix(from: &Pubkey, to: &Pubkey, lamports: u64) -> Instruction {
+    Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(*from, true), AccountMeta::new(*to, false)],
+        data: [2u32.to_le_bytes().as_slice(), &lamports.to_le_bytes()].concat(),
+    }
+}
+
+/// The same instruction with account `from` swapped for `to`, keeping its flags.
+pub fn with_account(mut ix: Instruction, from: &Pubkey, to: &Pubkey) -> Instruction {
+    let mut found = false;
+    for meta in ix.accounts.iter_mut() {
+        if meta.pubkey == *from {
+            meta.pubkey = *to;
+            found = true;
+        }
+    }
+    assert!(found, "account {from} isn't in the instruction");
+    ix
+}
+
 /// The same instruction with `account` no longer marked as a signer.
 pub fn unsigned(mut ix: Instruction, account: &Pubkey) -> Instruction {
     for meta in ix.accounts.iter_mut() {
@@ -738,6 +920,32 @@ pub fn fails_at(result: TxResult, index: u8) -> TransactionError {
                 other => panic!("unexpected error {other:?}"),
             }
             failed.err
+        }
+    }
+}
+
+/// The transaction failed in instruction `index` because the System Program
+/// found `address` already in use (custom error 0), so an `init` was refused.
+#[track_caller]
+pub fn fails_in_use(result: TxResult, index: u8, address: &Pubkey) {
+    match result {
+        Ok(meta) => panic!("expected `already in use` but succeeded; logs:\n{}", meta.logs.join("\n")),
+        Err(failed) => {
+            let logs = failed.meta.logs.join("\n");
+            assert_eq!(
+                failed.err,
+                TransactionError::InstructionError(index, InstructionError::Custom(0)),
+                "logs:\n{logs}"
+            );
+            let address = address.to_string();
+            assert!(
+                failed
+                    .meta
+                    .logs
+                    .iter()
+                    .any(|line| line.contains("already in use") && line.contains(&address)),
+                "expected {address} already in use; logs:\n{logs}"
+            );
         }
     }
 }

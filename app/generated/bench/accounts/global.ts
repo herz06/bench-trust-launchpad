@@ -62,6 +62,12 @@ export type Global = {
   passkeyOrigin: ReadonlyUint8Array;
   bump: number;
   /**
+   * Bench's payer: `create_token` needs its signature, so no token can
+   * appear any other way. All zero (unset) until the admin sets it with
+   * `set_bench_payer`; a Global from before this field existed reads as unset.
+   */
+  benchPayer: Address;
+  /**
    * Room for later steps' settings (approval signer, launch switch, M0, …),
    * so they can be added without resizing the account. All zero for now.
    */
@@ -80,6 +86,12 @@ export type GlobalArgs = {
   passkeyOrigin: ReadonlyUint8Array;
   bump: number;
   /**
+   * Bench's payer: `create_token` needs its signature, so no token can
+   * appear any other way. All zero (unset) until the admin sets it with
+   * `set_bench_payer`; a Global from before this field existed reads as unset.
+   */
+  benchPayer: Address | HasAddress;
+  /**
    * Room for later steps' settings (approval signer, launch switch, M0, …),
    * so they can be added without resizing the account. All zero for now.
    */
@@ -95,7 +107,8 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["passkeyOriginLen", getU8Encoder()],
       ["passkeyOrigin", fixEncoderSize(getBytesEncoder(), 64)],
       ["bump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 256)],
+      ["benchPayer", getAddressEncoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 224)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -109,7 +122,8 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["passkeyOriginLen", getU8Decoder()],
     ["passkeyOrigin", fixDecoderSize(getBytesDecoder(), 64)],
     ["bump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 256)],
+    ["benchPayer", getAddressDecoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 224)],
   ]);
 }
 
