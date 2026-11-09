@@ -148,7 +148,7 @@ npm run anchor-build   # Build the program first
 npm run anchor-test    # Run tests
 ```
 
-The tests are in `anchor/programs/vault/src/tests.rs` and automatically use the program ID from `declare_id!`.
+The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/tests.rs`, and use each program's ID from `declare_id!`. CI runs them in the "Program" job, together with the pull-key end-to-end test (see Pull keys below).
 
 ## Database
 
