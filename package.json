@@ -4,8 +4,9 @@
     "anchor-build": "cd anchor && anchor build --ignore-keys",
     "anchor-test": "cd anchor && anchor build --ignore-keys && cargo test",
     "build": "next build",
+    "check:audit": "node scripts/check-audit.mjs",
     "check:production-build": "node scripts/check-production-build.mjs",
-    "ci": "npm test && npm run build && npm run check:production-build && npm run lint && npm run format:check",
+    "ci": "npm test && npm run build && npm run check:production-build && npm run check:audit && npm run lint && npm run format:check",
     "codama:js": "codama run js",
     "codama:bench": "node scripts/codama.mjs codama.bench.json",
     "dev": "next dev -p 3002",
@@ -34,6 +35,7 @@
     "packages/*"
   ],
   "dependencies": {
+    "@ardrive/turbo-sdk": "2.1.2",
     "@noble/hashes": "2.4.0",
     "@solana/kit": "^8.6.0",
     "@solana/kit-plugin-rpc": "^0.23.0",

@@ -25,6 +25,8 @@ jobs:
       - run: npm run build
       - name: No dev code or dev routes in the production build
         run: npm run check:production-build
+      - name: No unreviewed advisories in the production dependencies (scripts/reviewed-advisories.json)
+        run: npm run check:audit
       - run: npm run lint
       - run: npm run format:check
 

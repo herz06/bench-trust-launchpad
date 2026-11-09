@@ -1,0 +1,160 @@
+{
+  "about": "Advisories in the production dependencies, reviewed: each is accepted for the listed packages at the listed paths only. All of them come with @ardrive/turbo-sdk 2.1.2, and npm audit fix has no in-range fix for any: @dha-team/arbundles 1.2.0 pins ethers 5.7 (elliptic 6.5.4, ws 7.4.6) and secp256k1 5.0.0 exactly, jayson's uuid and stream-json need major bumps, and bigint-buffer has no fixed version. The SDK runs only in the sandboxed upload worker (app/lib/server/turbo-upload-worker.mjs): it reads only itself and node_modules, has no fs writes, processes, threads or native addons, an empty environment, and its answers are checked by reading the file back from arweave.net. scripts/check-audit.mjs fails on any advisory, package path or severity not listed here.",
+  "advisories": [
+    {
+      "id": "GHSA-3gc7-fjrx-p6mg",
+      "package": "bigint-buffer",
+      "severity": "high",
+      "title": "bigint-buffer Vulnerable to Buffer Overflow via toBigIntLE() Function",
+      "paths": ["node_modules/bigint-buffer"],
+      "reason": "The overflow is in the native binding, which can't load in the worker's sandbox (no addons, and no install scripts build it), so the pure-JS fallback runs; and only SPL-token payments decode with it, which an upload never makes."
+    },
+    {
+      "id": "GHSA-vjh7-7g9h-fjfh",
+      "package": "elliptic",
+      "severity": "critical",
+      "title": "Elliptic's private key extraction in ECDSA upon signing a malformed input (e.g. a string)",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "elliptic signs only for arbundles' Ethereum-type (secp256k1) signers; Bench's uploader key is ed25519 (token solana, signed with @noble/ed25519), so no Bench key ever reaches elliptic."
+    },
+    {
+      "id": "GHSA-434g-2637-qmqr",
+      "package": "elliptic",
+      "severity": "low",
+      "title": "Elliptic's verify function omits uniqueness validation",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "A signature-verification flaw; the worker verifies no signatures with elliptic, it only signs, with ed25519 through @noble/ed25519."
+    },
+    {
+      "id": "GHSA-49q7-c7j4-3p7m",
+      "package": "elliptic",
+      "severity": "low",
+      "title": "Elliptic allows BER-encoded signatures",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "A signature-verification flaw; the worker verifies no signatures with elliptic, it only signs, with ed25519 through @noble/ed25519."
+    },
+    {
+      "id": "GHSA-848j-6mx2-7j84",
+      "package": "elliptic",
+      "severity": "low",
+      "title": "Elliptic Uses a Cryptographic Primitive with a Risky Implementation",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "No elliptic version fixes it; elliptic never handles a Bench key or signature, since the uploader key is ed25519 and signs through @noble/ed25519."
+    },
+    {
+      "id": "GHSA-977x-g7h5-7qgw",
+      "package": "elliptic",
+      "severity": "low",
+      "title": "Elliptic's ECDSA missing check for whether leading bit of r and s is zero",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "A signature-verification flaw; the worker verifies no signatures with elliptic, it only signs, with ed25519 through @noble/ed25519."
+    },
+    {
+      "id": "GHSA-f7q4-pwc6-w24p",
+      "package": "elliptic",
+      "severity": "low",
+      "title": "Elliptic's EDDSA missing signature length check",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "In elliptic's own EdDSA verify, which nothing uses: arbundles does ed25519 with @noble/ed25519, and the worker verifies no signatures."
+    },
+    {
+      "id": "GHSA-fc9h-whq2-v747",
+      "package": "elliptic",
+      "severity": "low",
+      "title": "Valid ECDSA signatures erroneously rejected in Elliptic",
+      "paths": [
+        "node_modules/@ethersproject/abstract-provider/node_modules/elliptic",
+        "node_modules/@ethersproject/hdnode/node_modules/elliptic",
+        "node_modules/@ethersproject/json-wallets/node_modules/elliptic",
+        "node_modules/elliptic"
+      ],
+      "reason": "A signature-verification flaw; the worker verifies no signatures with elliptic, it only signs, with ed25519 through @noble/ed25519."
+    },
+    {
+      "id": "GHSA-584q-6j8j-r5pm",
+      "package": "secp256k1",
+      "severity": "high",
+      "title": "secp256k1-node allows private key extraction over ECDH",
+      "paths": ["node_modules/secp256k1"],
+      "reason": "Needs ECDH with a secp256k1 key; secp256k1 serves only arbundles' Ethereum signers, and the worker does no ECDH and holds only an ed25519 key."
+    },
+    {
+      "id": "GHSA-528h-pc64-c93x",
+      "package": "stream-json",
+      "severity": "moderate",
+      "title": "stream-json: pick/ignore/filter/replace filters are O(depth²) on nested input — small crafted JSON blocks the event loop for seconds→minutes (DoS)",
+      "paths": ["node_modules/stream-json"],
+      "reason": "Only jayson's TCP and TLS transports use stream-json; @solana/web3.js uses jayson's browser client (fetch and JSON.parse), so it never parses anything, and a worker hang ends at its 60 s limit."
+    },
+    {
+      "id": "GHSA-hqr4-qq8f-hg3x",
+      "package": "stream-json",
+      "severity": "moderate",
+      "title": "stream-json: JSONC parser and verifier re-scan the whole accumulated comment on every input chunk",
+      "paths": ["node_modules/stream-json"],
+      "reason": "Only jayson's TCP and TLS transports use stream-json; @solana/web3.js uses jayson's browser client (fetch and JSON.parse), so it never parses anything, and a worker hang ends at its 60 s limit."
+    },
+    {
+      "id": "GHSA-mjw6-4jj6-33hc",
+      "package": "stream-json",
+      "severity": "moderate",
+      "title": "stream-json has a prototype pollution issue: Assembler writes this.current[this.key] on plain objects",
+      "paths": ["node_modules/stream-json"],
+      "reason": "Only jayson's TCP and TLS transports use stream-json, and @solana/web3.js uses jayson's browser client; any pollution would stay inside the one-upload worker, whose answer is checked against arweave.net."
+    },
+    {
+      "id": "GHSA-w5hq-g745-h8pq",
+      "package": "uuid",
+      "severity": "moderate",
+      "title": "uuid: Missing buffer bounds check in v3/v5/v6 when buf is provided",
+      "paths": ["node_modules/jayson/node_modules/uuid"],
+      "reason": "jayson calls only uuid v4, without a buffer; the missing bounds check is in v3, v5 and v6 with a caller's buffer."
+    },
+    {
+      "id": "GHSA-3h5v-q93c-6h6q",
+      "package": "ws",
+      "severity": "high",
+      "title": "ws affected by a DoS when handling a request with many HTTP headers",
+      "paths": ["node_modules/@ethersproject/providers/node_modules/ws"],
+      "reason": "Hits a ws server; this ws is for ethers' WebSocketProvider (Ethereum RPC), and the worker runs no server and opens no WebSocket: uploads go over HTTPS."
+    },
+    {
+      "id": "GHSA-96hv-2xvq-fx4p",
+      "package": "ws",
+      "severity": "high",
+      "title": "ws: Memory exhaustion DoS from tiny fragments and data chunks",
+      "paths": ["node_modules/@ethersproject/providers/node_modules/ws"],
+      "reason": "Needs data received over a WebSocket; this ws is for ethers' WebSocketProvider (Ethereum RPC), and the worker opens no WebSocket: uploads go over HTTPS."
+    }
+  ]
+}
