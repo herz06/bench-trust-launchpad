@@ -239,6 +239,50 @@ Members sign in with X through Turnkey, as in phase 1, and each sign-in gives th
 
 **The real organization** is used only at go-live, with the `TURNKEY_*` settings in `.env.example`; production keeps phase 1's X app, Turnkey OAuth 2.0 credential and callback path. Check it there with one account before announcing.
 
+## Token creation
+
+Each member's token is created at their first connection, with no signature from them (`docs/creator-withdrawal-model.md`, Token creation; `docs/connections-and-approvals.md`, Opening tokens safely). Bench's payer signs and pays, and the metadata JSON goes to Arweave. Locally, the fake Turnkey organization and a fake permanent storage stand in.
+
+1. **Chain:** the local surfnet from Pull keys, plus Metaplex Token Metadata, which an offline surfnet doesn't have, and `bench_payer` in the program's settings. From the repository root in WSL:
+
+   ```bash
+   ~/.bun/bin/bun scripts/surfnet-load-program.ts http://127.0.0.1:8899 \
+     anchor/programs/bench/tests/fixtures/mpl_token_metadata.so \
+     "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)" \
+     metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s
+   ~/.bun/bin/bun scripts/set-bench-payer.ts http://127.0.0.1:8899 anchor/keys/bench-local-admin-keypair.json \
+     "$(solana-keygen pubkey anchor/keys/bench-local-payer-keypair.json)"
+   ```
+
+2. **`.env.local`:** as for Pull keys, plus `PERMANENT_STORAGE_FAKE=1`, so token files go to the fake storage instead of the real Arweave. For real Arweave (devnet), set `METADATA_UPLOADER_KEYPAIR_PATH` instead: a dedicated uploader keypair per environment, never `bench_payer`'s, outside git. Uploads run the Turbo SDK in a sandboxed `node` worker and need Node 22.13 or later.
+3. **Connect two members.** Dev builds with the fake Turnkey organization only, on a local database, since connections are permanent:
+
+   ```bash
+   npm run dev:connect -- alice bob                  # connects fake_alice and fake_bob and opens both tokens
+   npm run dev:connect -- --connect-only carol dave  # connects only: the go-live job opens them
+   ```
+
+4. **The go-live job**, which is also the catch-up run. Run it on Windows, where Node is: the Turbo worker needs a `node` binary.
+
+   ```bash
+   npm run open-tokens -- --dry-run            # every check and one simulated creation; uploads and sends nothing
+   npm run open-tokens -- --run --max-sol 0.5  # checks everyone first, then opens the tokens in token-number order
+   ```
+
+   Output is counts only; a failure names the member's internal id. Both scripts read `.env.local`, but variables already set in the environment win, so `SOLANA_RPC_URL=<url> npm run open-tokens -- --dry-run` points them elsewhere.
+
+5. **The token image:** each cluster's image URI and SHA-256 are pinned in `app/lib/server/token-metadata.ts`. `scripts/upload-token-image.ts` uploads it to Arweave once and prints both; its header has the command. Mainnet refuses to create tokens until the final image is set.
+
+### End-to-end test
+
+`tests/e2e/token-creation.e2e.test.ts` loads `bench` and the Metaplex fixture into a fresh surfnet and sets up the settings and `bench_payer`. Then it opens tokens through the hook and the go-live job, as version 1 transactions, with the fake Turnkey organization and the fake storage. It uses Surfpool's cheatcodes, so it skips unless `TOKEN_E2E_RPC` names a surfnet:
+
+```bash
+TOKEN_E2E_RPC=http://127.0.0.1:8899 TOKEN_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+```
+
+CI's "Program" job runs it after the pull-key test, on the same surfnet.
+
 ## Regenerating the Client
 
 If you modify the program, regenerate the TypeScript client:

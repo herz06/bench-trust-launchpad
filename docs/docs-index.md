@@ -55,6 +55,23 @@ Details and exact values live in the files above.
         - Production storage for `bench_payer`.
         - The stack-height check, in step 6.
 3. **Token creation**, automatic at the owner's first connection (no owner signature), plus the one-time go-live job for phase-1 members, with every check in `connections-and-approvals.md` (Transition, Opening tokens safely): mint address grinding, mint (classic SPL Token) with unchangeable Metaplex metadata (JSON and the shared image on permanent storage), full supply into the program vault, mint authority revoked, token state, trusted-sale vault; Bench pays.
+    - **Built 2026-11-09:**
+        - `create_token` and `set_bench_payer` in the `bench` program (`creator-withdrawal-model.md`, Token creation).
+        - Metadata on Arweave through Turbo, with the SDK in a sandboxed worker.
+        - The check with Turnkey without a sign-in, the opener with its read-back, the hook for the accept path, the go-live job (`npm run open-tokens`, also the catch-up run) and a dev trigger (`npm run dev:connect`).
+        - Tested in LiteSVM, in unit and database tests, end to end on Surfpool, and rehearsed on a devnet fork with generated members: the upgrade over devnet's settings, the dry run, a run that opened 8 tokens, and the hook.
+        - **Verified on devnet 2026-11-09:**
+            - The upgrade: extended by 65,536 bytes; signature `3vH1mziEtLEmSq9Buz9Tb9SyEePwPfqS7fyyNUGpvAqZ7EzCM6CEPyE5o5oL3MxPxj2b1bbH1if9p9ZpHtpUZbGJ`; the deployed bytes match the build.
+            - `set_bench_payer` over the existing settings: signature `25AxdCYmbRMx9RNDYFuWHKPkKqBjHKyQPrZxLWnuwRKS8bg69cd9TV9bjEe4pYDWXHZ9jZjqvArtaNWzf2AQmviN`.
+            - The placeholder image on Arweave.
+            - The go-live job with 8 generated members and real Arweave, then the hook for a ninth.
+            - 9 tokens, 0.0192302 SOL each. TT 10 (mint `9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy`) and TT 18 (mint `849cCUWpMxtXhBiBCpUfCg1jV8wcQ8ocoaBWDPvsR4y`) checked on-chain and on Arweave: name, symbol, unchangeable metadata, JSON and image.
+    - **Deferred:**
+        - The Connections page's accept path, which calls the hook.
+        - Scheduling the catch-up run, and monitoring `bench_payer`.
+        - The final token image, before mainnet's first token.
+        - The production dry run and the one-account check with the real Turnkey organization, both at go-live.
+        - Production key storage for `bench_payer` and the uploader key.
 4. **Trusted sale:** access per connection and approvals (`connections-and-approvals.md`, What a connection gives and Approval flow), tickets, deposit/withdraw, technical minimum per deposit.
 5. **Close and launch:** Bench's one-time launch switch; the owner's `close_sale` (small, signed once with a durable nonce, needs the switch and a registered pull key, freezes the amount), then the permissionless `launch`: pool via the dedicated config with the program-owned position, anchor lock and presale swap, atomic and constant-size, retried by the backend until it lands; a close lapses if the launch is stuck for 7 days. Then token distribution to depositors in batches.
 6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; the on-chain passkey check and private submission (`creator-withdrawal-model.md`, Pull without warning).
