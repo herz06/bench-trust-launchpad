@@ -1,12 +1,13 @@
 //! Closing the trusted sale (`docs/creator-withdrawal-model.md`, Closing the
 //! trusted sale, rules 1–5).
 //!
-//! CONTRACT (round 1 of build step 5): the accounts struct and the function
-//! signature below are fixed; the body is still to be written.
+//! One small instruction, signed by the owner once: it only touches the token
+//! state. The close freezes the amount; `launch` follows, sent by anyone.
 
 use anchor_lang::prelude::*;
 
-use crate::state::{Global, PullKeys, TokenState};
+use crate::events::{SaleClosed, SaleReopened};
+use crate::state::{Global, PullKeys, SalePhase, TokenState};
 use crate::{BenchError, GLOBAL_SEED, PULL_KEYS_SEED, TOKEN_STATE_SEED};
 
 /// The owner closes their trusted sale. In this order:
@@ -17,9 +18,33 @@ use crate::{BenchError, GLOBAL_SEED, PULL_KEYS_SEED, TOKEN_STATE_SEED};
 /// - `presale_total > 0`, else `EmptySale`.
 /// The owner's pull keys must exist (the accounts struct loads them).
 /// Then: phase `Closed`, `closed_at = now`; emits `SaleClosed`.
+///
+/// From here on deposits and withdrawals are refused, so what's in the sale
+/// now is exactly what launches.
 pub fn handle_close_sale(ctx: Context<CloseSale>) -> Result<()> {
-    let _ = ctx;
-    unimplemented!("round 1")
+    require!(ctx.accounts.global.launches_open, BenchError::LaunchesNotOpen);
+
+    let now = Clock::get()?.unix_timestamp;
+    let state = &mut ctx.accounts.token_state;
+    let mint = state.mint;
+    // A close that lapsed counts as open again: the owner closes anew.
+    if state.settle_lapse(now) {
+        emit!(SaleReopened { mint });
+    }
+    require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
+    require!(state.presale_total > 0, BenchError::EmptySale);
+
+    state.phase = SalePhase::Closed;
+    // 0 means "not closed"; a real clock is never there.
+    state.closed_at = now.max(1);
+    emit!(SaleClosed {
+        mint,
+        owner: state.owner,
+        presale_total: state.presale_total,
+        depositors: state.depositors,
+        closed_at: state.closed_at,
+    });
+    Ok(())
 }
 
 /// Only the owner signs. Bench pays the fee as the transaction's fee payer but

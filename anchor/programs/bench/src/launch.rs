@@ -485,3 +485,21 @@ pub struct LaunchToken<'info> {
     #[account(address = cp_amm::ID @ BenchError::WrongDammProgram)]
     pub damm_program: UncheckedAccount<'info>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The SDK's `encodeFeeMarketCapSchedulerParams(15_000_000, 19, 22_803,
+    /// u32::MAX, 600_000, FeeMarketCapSchedulerLinear)` (cp-amm-sdk 1.5.1).
+    #[test]
+    fn the_base_fee_bytes_match_the_sdk_s() {
+        assert_eq!(
+            base_fee_bytes(22_803),
+            [
+                192, 225, 228, 0, 0, 0, 0, 0, 19, 0, 19, 89, 0, 0, 255, 255, 255, 255, 192, 39,
+                9, 0, 0, 0, 0, 0, 3
+            ]
+        );
+    }
+}

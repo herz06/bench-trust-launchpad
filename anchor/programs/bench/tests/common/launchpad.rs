@@ -4,7 +4,8 @@
 
 use super::*;
 use anchor_lang::{AccountDeserialize, AccountSerialize};
-use bench::{cp_amm, Global, LaunchRecord, SalePhase, Ticket, TokenState};
+use bench::math::mul_div_floor;
+use bench::{cp_amm, LaunchRecord, SalePhase, Ticket, TokenState};
 use solana_sdk::{account::Account, hash::Hash, message::v1};
 
 /// Meteora DAMM v2.
@@ -124,8 +125,84 @@ impl Addresses {
     }
 }
 
-/// A token with its trusted sale open, DAMM v2 loaded and the launch settings
-/// in place.
+pub fn set_damm_config_ix(admin: &Pubkey, damm_config: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::SetDammConfig {
+            admin: *admin,
+            global: global_pda(),
+            damm_config: *damm_config,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::SetDammConfig {}.data(),
+    }
+}
+
+/// The accounts of `set_template`, `freeze_template` and `open_launches`.
+fn launch_settings_accounts(admin: &Pubkey) -> Vec<AccountMeta> {
+    bench::accounts::ChangeLaunchSettings {
+        admin: *admin,
+        global: global_pda(),
+    }
+    .to_account_metas(None)
+}
+
+pub fn set_template_ix(
+    admin: &Pubkey,
+    starting_market_cap: u64,
+    sqrt_min_price: u128,
+    fee_sqrt_price_step_bps: u32,
+) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: launch_settings_accounts(admin),
+        data: bench::instruction::SetTemplate {
+            starting_market_cap,
+            sqrt_min_price,
+            fee_sqrt_price_step_bps,
+        }
+        .data(),
+    }
+}
+
+pub fn freeze_template_ix(admin: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: launch_settings_accounts(admin),
+        data: bench::instruction::FreezeTemplate {}.data(),
+    }
+}
+
+pub fn open_launches_ix(admin: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: launch_settings_accounts(admin),
+        data: bench::instruction::OpenLaunches {}.data(),
+    }
+}
+
+/// `close_sale` signed by `signer`, naming `token_owner`'s token and
+/// `keys_owner`'s pull keys.
+pub fn close_sale_ix_for(signer: &Pubkey, token_owner: &Pubkey, keys_owner: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::CloseSale {
+            owner: *signer,
+            global: global_pda(),
+            token_state: token_state_pda(token_owner),
+            pull_keys: pull_keys_pda(keys_owner),
+        }
+        .to_account_metas(None),
+        data: bench::instruction::CloseSale {}.data(),
+    }
+}
+
+/// `close_sale` as the owner sends it.
+pub fn close_sale_ix(owner: &Pubkey) -> Instruction {
+    close_sale_ix_for(owner, owner, owner)
+}
+
+/// A token with its trusted sale open and DAMM v2 loaded.
 pub struct Launchpad {
     pub env: Env,
     /// Bench's approval key.
@@ -136,30 +213,42 @@ pub struct Launchpad {
 }
 
 impl Launchpad {
+    /// A token (TT 31) whose owner can close: the admin has set Bench's
+    /// config and the template (M0 = 50 SOL) and opened launches.
     pub fn new() -> Self {
+        let mut pad = Self::before_launches(31);
+        pad.open_launches();
+        pad
+    }
+
+    /// Token `number` as at go-live: its trusted sale takes deposits, but no
+    /// launch setting is set and launches aren't open.
+    pub fn before_launches(number: u32) -> Self {
         let mut env = Env::tokens();
         load_damm(&mut env);
         let approver = Keypair::new_from_array(sha256(b"bench-test-approval-key"));
         let admin = env.admin.insecure_clone();
         ok(env.send(&[set_approval_signer_ix(&admin.pubkey(), &approver.pubkey())], &[&admin]));
         let owner = Keypair::new();
-        let (mint, result) = env.create_token(&owner.pubkey(), 31);
+        let (mint, result) = env.create_token(&owner.pubkey(), number);
         ok(result);
-        let mut pad = Self { env, approver, owner, mint: mint.pubkey() };
-        // Until the settings instructions exist: write them into Global.
-        pad.rewrite::<Global>(global_pda(), |global| {
-            global.launches_open = true;
-            global.damm_config = CONFIG;
-            global.starting_market_cap = M0;
-            global.sqrt_min_price = SQRT_MIN_PRICE;
-            global.launch_liquidity = LAUNCH_LIQUIDITY;
-            global.fee_sqrt_price_step_bps = FEE_STEP_BPS;
-        });
-        pad
+        Self { env, approver, owner, mint: mint.pubkey() }
     }
 
-    /// A launched token: one deposit per amount, closed and launched by
-    /// Bench's payer. Returns the depositors' wallets, in order.
+    /// The admin sets Bench's config and the template (M0 = 50 SOL), then
+    /// opens launches.
+    pub fn open_launches(&mut self) {
+        let admin = self.env.admin.insecure_clone();
+        let a = admin.pubkey();
+        ok(self.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
+        ok(self.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
+        ok(self.env.send(&[open_launches_ix(&a)], &[&admin]));
+        // The program computed the launch liquidity itself: the SDK's number.
+        assert_eq!(self.env.global().launch_liquidity, LAUNCH_LIQUIDITY);
+    }
+
+    /// A launched token: one deposit per amount, closed by its owner and
+    /// launched by Bench's payer. Returns the depositors' wallets, in order.
     pub fn live(deposits: &[u64]) -> (Self, Vec<Keypair>) {
         let mut pad = Self::new();
         let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
@@ -169,7 +258,8 @@ impl Launchpad {
         (pad, wallets)
     }
 
-    /// Rewrites one of the program's accounts in place.
+    /// Rewrites one of the program's accounts in place, for states no
+    /// instruction leads to.
     pub fn rewrite<T: AccountDeserialize + AccountSerialize>(&mut self, address: Pubkey, change: impl FnOnce(&mut T)) {
         let mut account = self.env.svm.get_account(&address).unwrap();
         let mut value = T::try_deserialize(&mut account.data.as_slice()).unwrap();
@@ -206,13 +296,26 @@ impl Launchpad {
         self.env.send(&[ix], &[wallet])
     }
 
-    /// Until `close_sale` exists: the closed phase, written directly.
+    /// Registers a passkey as the owner's pull key, unless they have one.
+    pub fn register_pull_key(&mut self) {
+        let owner = self.owner.insecure_clone();
+        if self.env.pull_keys(&owner.pubkey()).is_none() {
+            ok(self.env.register(&owner, &SoftPasskey::from_seed("the owner's passkey")));
+        }
+    }
+
+    /// The owner's `close_sale`; Bench's payer pays the fee.
+    pub fn try_close(&mut self) -> TxResult {
+        let owner = self.owner.insecure_clone();
+        self.env.send(&[close_sale_ix(&owner.pubkey())], &[&owner])
+    }
+
+    /// The owner closes their trusted sale, registering a pull key first if
+    /// they have none.
     pub fn close(&mut self) {
-        let now = self.env.now();
-        self.rewrite::<TokenState>(token_state_pda(&self.owner.pubkey()), |state| {
-            state.phase = SalePhase::Closed;
-            state.closed_at = now;
-        });
+        self.register_pull_key();
+        ok(self.try_close());
+        assert_eq!(self.state().phase, SalePhase::Closed);
     }
 
     pub fn state(&self) -> TokenState {
@@ -291,6 +394,87 @@ impl Launchpad {
     pub fn exists(&self, address: &Pubkey) -> bool {
         self.env.svm.get_account(address).is_some_and(|account| account.lamports > 0)
     }
+
+    /// The token's DAMM v2 pool, as DAMM v2 stores it.
+    pub fn pool(&self) -> cp_amm::accounts::Pool {
+        read_damm(&self.env, &self.addresses().pool)
+    }
+
+    /// The program-owned position, as DAMM v2 stores it.
+    pub fn position(&self) -> cp_amm::accounts::Position {
+        read_damm(&self.env, &self.addresses().position)
+    }
+}
+
+/// Reads one of DAMM v2's zero-copy accounts (8 bytes of discriminator, then
+/// the struct as it lies in memory).
+pub fn read_damm<T: bytemuck::AnyBitPattern>(env: &Env, address: &Pubkey) -> T {
+    let account = env.svm.get_account(address).expect("a DAMM v2 account");
+    assert_eq!(account.owner, CP_AMM, "not owned by DAMM v2");
+    let size = std::mem::size_of::<T>();
+    assert_eq!(account.data.len(), 8 + size, "unexpected account size");
+    bytemuck::pod_read_unaligned(&account.data[8..8 + size])
+}
+
+/// Standard base64 with padding, as the runtime logs event data.
+fn base64_padded(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// The log line an `emit!` of `event` leaves: its data in base64.
+fn event_line(event: &impl anchor_lang::Event) -> String {
+    format!("Program data: {}", base64_padded(&event.data()))
+}
+
+/// Where in `logs` the program logged `event`, if it did.
+pub fn event_position(logs: &[String], event: &impl anchor_lang::Event) -> Option<usize> {
+    let line = event_line(event);
+    logs.iter().position(|log| *log == line)
+}
+
+/// How often the program logged `event`.
+pub fn times_logged(logs: &[String], event: &impl anchor_lang::Event) -> usize {
+    let line = event_line(event);
+    logs.iter().filter(|log| **log == line).count()
+}
+
+/// The transaction's logs carry `event`, exactly once.
+#[track_caller]
+pub fn logged(logs: &[String], event: &impl anchor_lang::Event) {
+    assert_eq!(times_logged(logs, event), 1, "expected the event once; logs:\n{}", logs.join("\n"));
+}
+
+/// How many events (`Program data:` lines) the logs hold.
+pub fn events(logs: &[String]) -> usize {
+    logs.iter().filter(|log| log.starts_with("Program data: ")).count()
+}
+
+/// Sends `ix` after a compute-budget instruction, paid by `payer`: `ix` is
+/// instruction 1.
+pub fn send_with_budget(env: &mut Env, payer: &Keypair, ix: Instruction) -> TxResult {
+    let tx = Transaction::new_signed_with_payer(
+        &[compute_limit_ix(1_400_000), ix],
+        Some(&payer.pubkey()),
+        &[payer],
+        env.svm.latest_blockhash(),
+    );
+    let result = env.svm.send_transaction(tx);
+    env.svm.expire_blockhash();
+    result
 }
 
 /// `SetComputeUnitLimit`, for the tests' legacy transactions. (A version 1
@@ -313,9 +497,29 @@ pub fn v1_size(payer: &Pubkey, ixs: &[Instruction]) -> usize {
     1 + message.size() + 64 * usize::from(message.header.num_required_signatures)
 }
 
-/// Tokens the curve gives for `net` lamports from the start: supply * S / (M0 + S).
+/// Tokens a buy of `net` lamports gets from the start of a pool whose range
+/// runs from `sqrt_min_price` (a starting market cap of `m0` lamports) up to
+/// DAMM v2's maximum price.
+///
+/// For a range without a top the curve is `supply * S / (M0 + S)`
+/// (`docs/creator-withdrawal-model.md`, Template). The pool's range has one,
+/// so the supply makes slightly more liquidity and the same SOL buys slightly
+/// more: `supply * S / (M0 + S * (1 - sqrt_min / sqrt_max))`. For M0 = 50 SOL
+/// that is at most 1.1 parts in 10^11 more (236 base units on a 10,000 SOL
+/// presale).
+pub fn curve_tokens_from(m0: u64, sqrt_min_price: u128, net: u64) -> u64 {
+    // Lamports in units of 2^-40, so the small correction keeps its digits.
+    const SCALE: u128 = 1 << 40;
+    let net = u128::from(net);
+    let top = mul_div_floor(net * sqrt_min_price, SCALE, bench::DAMM_MAX_SQRT_PRICE).unwrap();
+    let denominator = (u128::from(m0) + net) * SCALE - top;
+    let tokens = mul_div_floor(u128::from(SUPPLY) * net, SCALE, denominator).unwrap();
+    u64::try_from(tokens).unwrap()
+}
+
+/// The same for the template (M0 = 50 SOL).
 pub fn curve_tokens(net: u64) -> u64 {
-    (u128::from(SUPPLY) * u128::from(net) / (u128::from(M0) + u128::from(net))) as u64
+    curve_tokens_from(M0, SQRT_MIN_PRICE, net)
 }
 
 /// The pool's fee on a presale of `lamports`: 1.5%, rounded up.
