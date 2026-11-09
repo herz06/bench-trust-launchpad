@@ -150,10 +150,14 @@ export const FAKE_STORAGE_IMAGE: TokenImage = {
 };
 
 /**
- * The placeholder on the real Arweave: null until scripts/upload-token-image.ts
- * has uploaded it (round 3 of step 3), then the URI and SHA-256 it prints.
+ * The placeholder on the real Arweave, as scripts/upload-token-image.ts
+ * uploaded it on 2026-11-09 (signed by the devnet uploader key) and read it
+ * back: the URI and SHA-256 it printed.
  */
-const PLACEHOLDER_ON_ARWEAVE: TokenImage | null = null;
+const PLACEHOLDER_ON_ARWEAVE: TokenImage | null = {
+  uri: "https://arweave.net/-4oRf4UKUHcff0bPX89062QuEb9c6BqMoYNR7WkwkG8",
+  sha256: PLACEHOLDER_IMAGE_SHA256,
+};
 
 /**
  * The image each cluster's tokens link on the real Arweave, or null where
