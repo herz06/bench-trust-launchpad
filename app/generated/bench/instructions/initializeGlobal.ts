@@ -19,6 +19,8 @@ import {
   getStructEncoder,
   getU32Decoder,
   getU32Encoder,
+  SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
+  SolanaError,
   transformEncoder,
   type AccountMeta,
   type AccountSignerMeta,
@@ -31,21 +33,26 @@ import {
   type InstructionWithData,
   type ReadonlyAccount,
   type ReadonlyUint8Array,
-  type TransactionSigner,
   type WritableAccount,
   type WritableSignerAccount,
 } from "@solana/kit";
+import {
+  getAccountMetaFactory,
+  type InstructionAccountInput,
+  type InstructionAccountInputAddress,
+  type InstructionSignerInput,
+  type ResolvedInstructionAccount,
+  type ResolvedInstructionAccountMeta,
+} from "@solana/kit/program-client-core";
 import { findGlobalPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
-import { getAccountMetaFactory, type ResolvedAccount } from "../shared";
 
-export const INITIALIZE_GLOBAL_DISCRIMINATOR = new Uint8Array([
-  47, 225, 15, 112, 86, 51, 190, 231,
-]);
+export const INITIALIZE_GLOBAL_DISCRIMINATOR: ReadonlyUint8Array =
+  new Uint8Array([47, 225, 15, 112, 86, 51, 190, 231]);
 
-export function getInitializeGlobalDiscriminatorBytes() {
+export function getInitializeGlobalDiscriminatorBytes(): ReadonlyUint8Array {
   return fixEncoderSize(getBytesEncoder(), 8).encode(
-    INITIALIZE_GLOBAL_DISCRIMINATOR,
+    INITIALIZE_GLOBAL_DISCRIMINATOR
   );
 }
 
@@ -96,7 +103,7 @@ export function getInitializeGlobalInstructionDataEncoder(): Encoder<InitializeG
         addEncoderSizePrefix(getBytesEncoder(), getU32Encoder()),
       ],
     ]),
-    (value) => ({ ...value, discriminator: INITIALIZE_GLOBAL_DISCRIMINATOR }),
+    (value) => ({ ...value, discriminator: INITIALIZE_GLOBAL_DISCRIMINATOR })
   );
 }
 
@@ -113,30 +120,31 @@ export function getInitializeGlobalInstructionDataCodec(): Codec<
 > {
   return combineCodec(
     getInitializeGlobalInstructionDataEncoder(),
-    getInitializeGlobalInstructionDataDecoder(),
+    getInitializeGlobalInstructionDataDecoder()
   );
 }
 
 export type InitializeGlobalAsyncInput<
-  TAccountAuthority extends string = string,
-  TAccountGlobal extends string = string,
-  TAccountProgramData extends string = string,
-  TAccountSystemProgram extends string = string,
+  TAccountAuthority extends InstructionSignerInput = InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   /** The program's upgrade authority; pays the rent and becomes the admin. */
-  authority: TransactionSigner<TAccountAuthority>;
-  global?: Address<TAccountGlobal>;
+  authority: TAccountAuthority;
+  global?: TAccountGlobal;
   /** This program's ProgramData account, which names its upgrade authority. */
-  programData?: Address<TAccountProgramData>;
-  systemProgram?: Address<TAccountSystemProgram>;
+  programData?: TAccountProgramData;
+  systemProgram?: TAccountSystemProgram;
   passkeyOrigin: InitializeGlobalInstructionDataArgs["passkeyOrigin"];
 };
 
 export async function getInitializeGlobalInstructionAsync<
-  TAccountAuthority extends string,
-  TAccountGlobal extends string,
-  TAccountProgramData extends string,
-  TAccountSystemProgram extends string,
+  TAccountAuthority extends InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: InitializeGlobalAsyncInput<
@@ -145,29 +153,62 @@ export async function getInitializeGlobalInstructionAsync<
     TAccountProgramData,
     TAccountSystemProgram
   >,
-  config?: { programAddress?: TProgramAddress },
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  }
 ): Promise<
   InitializeGlobalInstruction<
     TProgramAddress,
-    TAccountAuthority,
-    TAccountGlobal,
-    TAccountProgramData,
-    TAccountSystemProgram
+    ResolvedInstructionAccountMeta<
+      TAccountAuthority,
+      InstructionAccountInputAddress<TAccountAuthority>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
+    >
   >
 > {
   // Program address.
-  const programAddress = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddressInput = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
   // Original accounts.
   const originalAccounts = {
-    authority: { value: input.authority ?? null, isWritable: true },
-    global: { value: input.global ?? null, isWritable: true },
-    programData: { value: input.programData ?? null, isWritable: false },
-    systemProgram: { value: input.systemProgram ?? null, isWritable: false },
+    authority: {
+      value: input.authority ?? null,
+      isSigner: true,
+      isWritable: true,
+    },
+    global: { value: input.global ?? null, isSigner: false, isWritable: true },
+    programData: {
+      value: input.programData ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
-    ResolvedAccount
+    ResolvedInstructionAccount
   >;
 
   // Original args.
@@ -175,7 +216,7 @@ export async function getInitializeGlobalInstructionAsync<
 
   // Resolve default values.
   if (!accounts.global.value) {
-    accounts.global.value = await findGlobalPda();
+    accounts.global.value = await findGlobalPda({ programAddress });
   }
   if (!accounts.programData.value) {
     accounts.programData.value = await getProgramDerivedAddress({
@@ -187,7 +228,7 @@ export async function getInitializeGlobalInstructionAsync<
             65, 106, 48, 219, 32, 198, 155, 206, 149, 203, 23, 237, 77, 39, 176,
             203, 96, 99, 124, 40, 2, 193, 71, 102, 12, 107, 202, 252, 84, 133,
             22, 95,
-          ]),
+          ])
         ),
       ],
     });
@@ -197,47 +238,59 @@ export async function getInitializeGlobalInstructionAsync<
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
 
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
     accounts: [
-      getAccountMeta(accounts.authority),
-      getAccountMeta(accounts.global),
-      getAccountMeta(accounts.programData),
-      getAccountMeta(accounts.systemProgram),
+      getAccountMeta("authority", accounts.authority),
+      getAccountMeta("global", accounts.global),
+      getAccountMeta("programData", accounts.programData),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getInitializeGlobalInstructionDataEncoder().encode(
-      args as InitializeGlobalInstructionDataArgs,
+      args as InitializeGlobalInstructionDataArgs
     ),
     programAddress,
   } as InitializeGlobalInstruction<
     TProgramAddress,
-    TAccountAuthority,
-    TAccountGlobal,
-    TAccountProgramData,
-    TAccountSystemProgram
+    ResolvedInstructionAccountMeta<
+      TAccountAuthority,
+      InstructionAccountInputAddress<TAccountAuthority>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
+    >
   >);
 }
 
 export type InitializeGlobalInput<
-  TAccountAuthority extends string = string,
-  TAccountGlobal extends string = string,
-  TAccountProgramData extends string = string,
-  TAccountSystemProgram extends string = string,
+  TAccountAuthority extends InstructionSignerInput = InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput = InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   /** The program's upgrade authority; pays the rent and becomes the admin. */
-  authority: TransactionSigner<TAccountAuthority>;
-  global: Address<TAccountGlobal>;
+  authority: TAccountAuthority;
+  global: TAccountGlobal;
   /** This program's ProgramData account, which names its upgrade authority. */
-  programData: Address<TAccountProgramData>;
-  systemProgram?: Address<TAccountSystemProgram>;
+  programData: TAccountProgramData;
+  systemProgram?: TAccountSystemProgram;
   passkeyOrigin: InitializeGlobalInstructionDataArgs["passkeyOrigin"];
 };
 
 export function getInitializeGlobalInstruction<
-  TAccountAuthority extends string,
-  TAccountGlobal extends string,
-  TAccountProgramData extends string,
-  TAccountSystemProgram extends string,
+  TAccountAuthority extends InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput,
+  TAccountProgramData extends InstructionAccountInput,
+  TAccountSystemProgram extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: InitializeGlobalInput<
@@ -246,27 +299,60 @@ export function getInitializeGlobalInstruction<
     TAccountProgramData,
     TAccountSystemProgram
   >,
-  config?: { programAddress?: TProgramAddress },
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  }
 ): InitializeGlobalInstruction<
   TProgramAddress,
-  TAccountAuthority,
-  TAccountGlobal,
-  TAccountProgramData,
-  TAccountSystemProgram
+  ResolvedInstructionAccountMeta<
+    TAccountAuthority,
+    InstructionAccountInputAddress<TAccountAuthority>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountGlobal,
+    InstructionAccountInputAddress<TAccountGlobal>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountProgramData,
+    InstructionAccountInputAddress<TAccountProgramData>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountSystemProgram,
+    InstructionAccountInputAddress<TAccountSystemProgram>
+  >
 > {
   // Program address.
-  const programAddress = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddressInput = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
   // Original accounts.
   const originalAccounts = {
-    authority: { value: input.authority ?? null, isWritable: true },
-    global: { value: input.global ?? null, isWritable: true },
-    programData: { value: input.programData ?? null, isWritable: false },
-    systemProgram: { value: input.systemProgram ?? null, isWritable: false },
+    authority: {
+      value: input.authority ?? null,
+      isSigner: true,
+      isWritable: true,
+    },
+    global: { value: input.global ?? null, isSigner: false, isWritable: true },
+    programData: {
+      value: input.programData ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
+    systemProgram: {
+      value: input.systemProgram ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
-    ResolvedAccount
+    ResolvedInstructionAccount
   >;
 
   // Original args.
@@ -278,24 +364,35 @@ export function getInitializeGlobalInstruction<
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
 
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
     accounts: [
-      getAccountMeta(accounts.authority),
-      getAccountMeta(accounts.global),
-      getAccountMeta(accounts.programData),
-      getAccountMeta(accounts.systemProgram),
+      getAccountMeta("authority", accounts.authority),
+      getAccountMeta("global", accounts.global),
+      getAccountMeta("programData", accounts.programData),
+      getAccountMeta("systemProgram", accounts.systemProgram),
     ],
     data: getInitializeGlobalInstructionDataEncoder().encode(
-      args as InitializeGlobalInstructionDataArgs,
+      args as InitializeGlobalInstructionDataArgs
     ),
     programAddress,
   } as InitializeGlobalInstruction<
     TProgramAddress,
-    TAccountAuthority,
-    TAccountGlobal,
-    TAccountProgramData,
-    TAccountSystemProgram
+    ResolvedInstructionAccountMeta<
+      TAccountAuthority,
+      InstructionAccountInputAddress<TAccountAuthority>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountProgramData,
+      InstructionAccountInputAddress<TAccountProgramData>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountSystemProgram,
+      InstructionAccountInputAddress<TAccountSystemProgram>
+    >
   >);
 }
 
@@ -321,11 +418,16 @@ export function parseInitializeGlobalInstruction<
 >(
   instruction: Instruction<TProgram> &
     InstructionWithAccounts<TAccountMetas> &
-    InstructionWithData<ReadonlyUint8Array>,
+    InstructionWithData<ReadonlyUint8Array>
 ): ParsedInitializeGlobalInstruction<TProgram, TAccountMetas> {
   if (instruction.accounts.length < 4) {
-    // TODO: Coded error.
-    throw new Error("Not enough accounts");
+    throw new SolanaError(
+      SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
+      {
+        actualAccountMetas: instruction.accounts.length,
+        expectedAccountMetas: 4,
+      }
+    );
   }
   let accountIndex = 0;
   const getNextAccount = () => {

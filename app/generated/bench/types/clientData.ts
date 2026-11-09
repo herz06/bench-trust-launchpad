@@ -83,10 +83,10 @@ export function getClientDataCodec(): Codec<ClientDataArgs, ClientData> {
 
 // Data Enum Helpers.
 export function clientData(
-  kind: "Standard",
+  kind: "Standard"
 ): GetDiscriminatedUnionVariant<ClientDataArgs, "__kind", "Standard">;
 export function clientData(
-  kind: "ChromeExtra",
+  kind: "ChromeExtra"
 ): GetDiscriminatedUnionVariant<ClientDataArgs, "__kind", "ChromeExtra">;
 export function clientData(
   kind: "Raw",
@@ -94,11 +94,11 @@ export function clientData(
     ClientDataArgs,
     "__kind",
     "Raw"
-  >["fields"],
+  >["fields"]
 ): GetDiscriminatedUnionVariant<ClientDataArgs, "__kind", "Raw">;
 export function clientData<K extends ClientDataArgs["__kind"], Data>(
   kind: K,
-  data?: Data,
+  data?: Data
 ) {
   return Array.isArray(data)
     ? { __kind: kind, fields: data }
@@ -107,7 +107,7 @@ export function clientData<K extends ClientDataArgs["__kind"], Data>(
 
 export function isClientData<K extends ClientData["__kind"]>(
   kind: K,
-  value: ClientData,
+  value: ClientData
 ): value is ClientData & { __kind: K } {
   return value.__kind === kind;
 }

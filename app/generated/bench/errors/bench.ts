@@ -9,6 +9,7 @@
 import {
   isProgramError,
   type Address,
+  type HasAddress,
   type SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
   type SolanaError,
 } from "@solana/kit";
@@ -84,7 +85,7 @@ export type BenchError =
   | typeof BENCH_ERROR__WRONG_SYSVAR;
 
 let benchErrorMessages: Record<BenchError, string> | undefined;
-if (process.env.NODE_ENV !== "production") {
+if (process.env["NODE_ENV"] !== "production") {
   benchErrorMessages = {
     [BENCH_ERROR__APPROVAL_EXPIRED]: `The passkey approval has expired`,
     [BENCH_ERROR__APPROVAL_TOO_LONG]: `The passkey approval is valid for too long`,
@@ -112,7 +113,7 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 export function getBenchErrorMessage(code: BenchError): string {
-  if (process.env.NODE_ENV !== "production") {
+  if (process.env["NODE_ENV"] !== "production") {
     return (benchErrorMessages as Record<BenchError, string>)[code];
   }
 
@@ -125,12 +126,18 @@ export function isBenchError<TProgramErrorCode extends BenchError>(
     instructions: Record<number, { programAddress: Address }>;
   },
   code?: TProgramErrorCode,
+  config: { programAddress?: Address | HasAddress } = {}
 ): error is SolanaError<typeof SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM> &
   Readonly<{ context: Readonly<{ code: TProgramErrorCode }> }> {
+  const programAddressInput = config.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
   return isProgramError<TProgramErrorCode>(
     error,
     transactionMessage,
-    BENCH_PROGRAM_ADDRESS,
-    code,
+    programAddress,
+    code
   );
 }

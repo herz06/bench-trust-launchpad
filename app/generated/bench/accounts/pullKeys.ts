@@ -32,22 +32,26 @@ import {
   transformEncoder,
   type Account,
   type Address,
+  type ClientWithRpc,
   type EncodedAccount,
   type FetchAccountConfig,
   type FetchAccountsConfig,
   type FixedSizeCodec,
   type FixedSizeDecoder,
   type FixedSizeEncoder,
+  type GetAccountInfoApi,
+  type GetMultipleAccountsApi,
+  type HasAddress,
   type MaybeAccount,
   type MaybeEncodedAccount,
   type ReadonlyUint8Array,
 } from "@solana/kit";
 
-export const PULL_KEYS_DISCRIMINATOR = new Uint8Array([
+export const PULL_KEYS_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
   207, 246, 147, 150, 140, 239, 198, 15,
 ]);
 
-export function getPullKeysDiscriminatorBytes() {
+export function getPullKeysDiscriminatorBytes(): ReadonlyUint8Array {
   return fixEncoderSize(getBytesEncoder(), 8).encode(PULL_KEYS_DISCRIMINATOR);
 }
 
@@ -72,7 +76,7 @@ export type PullKeys = {
 
 export type PullKeysArgs = {
   /** The owner's wallet (the member's Turnkey wallet). */
-  owner: Address;
+  owner: Address | HasAddress;
   /** Registered keys; the first `key_count` are in use, the rest are zero. */
   keys: Array<ReadonlyUint8Array>;
   keyCount: number;
@@ -104,7 +108,7 @@ export function getPullKeysEncoder(): FixedSizeEncoder<PullKeysArgs> {
       ["recoveryStartedAt", getI64Encoder()],
       ["bump", getU8Encoder()],
     ]),
-    (value) => ({ ...value, discriminator: PULL_KEYS_DISCRIMINATOR }),
+    (value) => ({ ...value, discriminator: PULL_KEYS_DISCRIMINATOR })
   );
 }
 
@@ -131,24 +135,26 @@ export function getPullKeysCodec(): FixedSizeCodec<PullKeysArgs, PullKeys> {
 }
 
 export function decodePullKeys<TAddress extends string = string>(
-  encodedAccount: EncodedAccount<TAddress>,
+  encodedAccount: EncodedAccount<TAddress>
 ): Account<PullKeys, TAddress>;
 export function decodePullKeys<TAddress extends string = string>(
-  encodedAccount: MaybeEncodedAccount<TAddress>,
+  encodedAccount: MaybeEncodedAccount<TAddress>
 ): MaybeAccount<PullKeys, TAddress>;
 export function decodePullKeys<TAddress extends string = string>(
-  encodedAccount: EncodedAccount<TAddress> | MaybeEncodedAccount<TAddress>,
+  encodedAccount: EncodedAccount<TAddress> | MaybeEncodedAccount<TAddress>
 ): Account<PullKeys, TAddress> | MaybeAccount<PullKeys, TAddress> {
   return decodeAccount(
     encodedAccount as MaybeEncodedAccount<TAddress>,
-    getPullKeysDecoder(),
+    getPullKeysDecoder()
   );
 }
 
 export async function fetchPullKeys<TAddress extends string = string>(
-  rpc: Parameters<typeof fetchEncodedAccount>[0],
-  address: Address<TAddress>,
-  config?: FetchAccountConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccount>[0]
+    | ClientWithRpc<GetAccountInfoApi>,
+  address: Address<TAddress> | HasAddress<TAddress>,
+  config?: FetchAccountConfig
 ): Promise<Account<PullKeys, TAddress>> {
   const maybeAccount = await fetchMaybePullKeys(rpc, address, config);
   assertAccountExists(maybeAccount);
@@ -156,18 +162,26 @@ export async function fetchPullKeys<TAddress extends string = string>(
 }
 
 export async function fetchMaybePullKeys<TAddress extends string = string>(
-  rpc: Parameters<typeof fetchEncodedAccount>[0],
-  address: Address<TAddress>,
-  config?: FetchAccountConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccount>[0]
+    | ClientWithRpc<GetAccountInfoApi>,
+  address: Address<TAddress> | HasAddress<TAddress>,
+  config?: FetchAccountConfig
 ): Promise<MaybeAccount<PullKeys, TAddress>> {
-  const maybeAccount = await fetchEncodedAccount(rpc, address, config);
+  const maybeAccount = await fetchEncodedAccount(
+    "rpc" in rpc ? rpc.rpc : rpc,
+    typeof address === "string" ? address : address.address,
+    config
+  );
   return decodePullKeys(maybeAccount);
 }
 
 export async function fetchAllPullKeys(
-  rpc: Parameters<typeof fetchEncodedAccounts>[0],
-  addresses: Array<Address>,
-  config?: FetchAccountsConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccounts>[0]
+    | ClientWithRpc<GetMultipleAccountsApi>,
+  addresses: Array<Address | HasAddress>,
+  config?: FetchAccountsConfig
 ): Promise<Account<PullKeys>[]> {
   const maybeAccounts = await fetchAllMaybePullKeys(rpc, addresses, config);
   assertAccountsExist(maybeAccounts);
@@ -175,11 +189,17 @@ export async function fetchAllPullKeys(
 }
 
 export async function fetchAllMaybePullKeys(
-  rpc: Parameters<typeof fetchEncodedAccounts>[0],
-  addresses: Array<Address>,
-  config?: FetchAccountsConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccounts>[0]
+    | ClientWithRpc<GetMultipleAccountsApi>,
+  addresses: Array<Address | HasAddress>,
+  config?: FetchAccountsConfig
 ): Promise<MaybeAccount<PullKeys>[]> {
-  const maybeAccounts = await fetchEncodedAccounts(rpc, addresses, config);
+  const maybeAccounts = await fetchEncodedAccounts(
+    "rpc" in rpc ? rpc.rpc : rpc,
+    addresses.map((a) => (typeof a === "string" ? a : a.address)),
+    config
+  );
   return maybeAccounts.map((maybeAccount) => decodePullKeys(maybeAccount));
 }
 

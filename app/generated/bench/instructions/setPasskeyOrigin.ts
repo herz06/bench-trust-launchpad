@@ -18,6 +18,8 @@ import {
   getStructEncoder,
   getU32Decoder,
   getU32Encoder,
+  SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
+  SolanaError,
   transformEncoder,
   type AccountMeta,
   type AccountSignerMeta,
@@ -30,20 +32,25 @@ import {
   type InstructionWithData,
   type ReadonlySignerAccount,
   type ReadonlyUint8Array,
-  type TransactionSigner,
   type WritableAccount,
 } from "@solana/kit";
+import {
+  getAccountMetaFactory,
+  type InstructionAccountInput,
+  type InstructionAccountInputAddress,
+  type InstructionSignerInput,
+  type ResolvedInstructionAccount,
+  type ResolvedInstructionAccountMeta,
+} from "@solana/kit/program-client-core";
 import { findGlobalPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
-import { getAccountMetaFactory, type ResolvedAccount } from "../shared";
 
-export const SET_PASSKEY_ORIGIN_DISCRIMINATOR = new Uint8Array([
-  58, 16, 200, 245, 156, 195, 224, 135,
-]);
+export const SET_PASSKEY_ORIGIN_DISCRIMINATOR: ReadonlyUint8Array =
+  new Uint8Array([58, 16, 200, 245, 156, 195, 224, 135]);
 
-export function getSetPasskeyOriginDiscriminatorBytes() {
+export function getSetPasskeyOriginDiscriminatorBytes(): ReadonlyUint8Array {
   return fixEncoderSize(getBytesEncoder(), 8).encode(
-    SET_PASSKEY_ORIGIN_DISCRIMINATOR,
+    SET_PASSKEY_ORIGIN_DISCRIMINATOR
   );
 }
 
@@ -85,7 +92,7 @@ export function getSetPasskeyOriginInstructionDataEncoder(): Encoder<SetPasskeyO
         addEncoderSizePrefix(getBytesEncoder(), getU32Encoder()),
       ],
     ]),
-    (value) => ({ ...value, discriminator: SET_PASSKEY_ORIGIN_DISCRIMINATOR }),
+    (value) => ({ ...value, discriminator: SET_PASSKEY_ORIGIN_DISCRIMINATOR })
   );
 }
 
@@ -102,40 +109,59 @@ export function getSetPasskeyOriginInstructionDataCodec(): Codec<
 > {
   return combineCodec(
     getSetPasskeyOriginInstructionDataEncoder(),
-    getSetPasskeyOriginInstructionDataDecoder(),
+    getSetPasskeyOriginInstructionDataDecoder()
   );
 }
 
 export type SetPasskeyOriginAsyncInput<
-  TAccountAdmin extends string = string,
-  TAccountGlobal extends string = string,
+  TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
 > = {
-  admin: TransactionSigner<TAccountAdmin>;
-  global?: Address<TAccountGlobal>;
+  admin: TAccountAdmin;
+  global?: TAccountGlobal;
   passkeyOrigin: SetPasskeyOriginInstructionDataArgs["passkeyOrigin"];
 };
 
 export async function getSetPasskeyOriginInstructionAsync<
-  TAccountAdmin extends string,
-  TAccountGlobal extends string,
+  TAccountAdmin extends InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: SetPasskeyOriginAsyncInput<TAccountAdmin, TAccountGlobal>,
-  config?: { programAddress?: TProgramAddress },
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  }
 ): Promise<
-  SetPasskeyOriginInstruction<TProgramAddress, TAccountAdmin, TAccountGlobal>
+  SetPasskeyOriginInstruction<
+    TProgramAddress,
+    ResolvedInstructionAccountMeta<
+      TAccountAdmin,
+      InstructionAccountInputAddress<TAccountAdmin>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >
+  >
 > {
   // Program address.
-  const programAddress = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddressInput = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
   // Original accounts.
   const originalAccounts = {
-    admin: { value: input.admin ?? null, isWritable: false },
-    global: { value: input.global ?? null, isWritable: true },
+    admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
+    global: { value: input.global ?? null, isSigner: false, isWritable: true },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
-    ResolvedAccount
+    ResolvedInstructionAccount
   >;
 
   // Original args.
@@ -143,67 +169,102 @@ export async function getSetPasskeyOriginInstructionAsync<
 
   // Resolve default values.
   if (!accounts.global.value) {
-    accounts.global.value = await findGlobalPda();
+    accounts.global.value = await findGlobalPda({ programAddress });
   }
 
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
-    accounts: [getAccountMeta(accounts.admin), getAccountMeta(accounts.global)],
+    accounts: [
+      getAccountMeta("admin", accounts.admin),
+      getAccountMeta("global", accounts.global),
+    ],
     data: getSetPasskeyOriginInstructionDataEncoder().encode(
-      args as SetPasskeyOriginInstructionDataArgs,
+      args as SetPasskeyOriginInstructionDataArgs
     ),
     programAddress,
   } as SetPasskeyOriginInstruction<
     TProgramAddress,
-    TAccountAdmin,
-    TAccountGlobal
+    ResolvedInstructionAccountMeta<
+      TAccountAdmin,
+      InstructionAccountInputAddress<TAccountAdmin>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >
   >);
 }
 
 export type SetPasskeyOriginInput<
-  TAccountAdmin extends string = string,
-  TAccountGlobal extends string = string,
+  TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
 > = {
-  admin: TransactionSigner<TAccountAdmin>;
-  global: Address<TAccountGlobal>;
+  admin: TAccountAdmin;
+  global: TAccountGlobal;
   passkeyOrigin: SetPasskeyOriginInstructionDataArgs["passkeyOrigin"];
 };
 
 export function getSetPasskeyOriginInstruction<
-  TAccountAdmin extends string,
-  TAccountGlobal extends string,
+  TAccountAdmin extends InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: SetPasskeyOriginInput<TAccountAdmin, TAccountGlobal>,
-  config?: { programAddress?: TProgramAddress },
-): SetPasskeyOriginInstruction<TProgramAddress, TAccountAdmin, TAccountGlobal> {
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  }
+): SetPasskeyOriginInstruction<
+  TProgramAddress,
+  ResolvedInstructionAccountMeta<
+    TAccountAdmin,
+    InstructionAccountInputAddress<TAccountAdmin>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountGlobal,
+    InstructionAccountInputAddress<TAccountGlobal>
+  >
+> {
   // Program address.
-  const programAddress = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddressInput = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
   // Original accounts.
   const originalAccounts = {
-    admin: { value: input.admin ?? null, isWritable: false },
-    global: { value: input.global ?? null, isWritable: true },
+    admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
+    global: { value: input.global ?? null, isSigner: false, isWritable: true },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
-    ResolvedAccount
+    ResolvedInstructionAccount
   >;
 
   // Original args.
   const args = { ...input };
 
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
-    accounts: [getAccountMeta(accounts.admin), getAccountMeta(accounts.global)],
+    accounts: [
+      getAccountMeta("admin", accounts.admin),
+      getAccountMeta("global", accounts.global),
+    ],
     data: getSetPasskeyOriginInstructionDataEncoder().encode(
-      args as SetPasskeyOriginInstructionDataArgs,
+      args as SetPasskeyOriginInstructionDataArgs
     ),
     programAddress,
   } as SetPasskeyOriginInstruction<
     TProgramAddress,
-    TAccountAdmin,
-    TAccountGlobal
+    ResolvedInstructionAccountMeta<
+      TAccountAdmin,
+      InstructionAccountInputAddress<TAccountAdmin>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >
   >);
 }
 
@@ -225,11 +286,16 @@ export function parseSetPasskeyOriginInstruction<
 >(
   instruction: Instruction<TProgram> &
     InstructionWithAccounts<TAccountMetas> &
-    InstructionWithData<ReadonlyUint8Array>,
+    InstructionWithData<ReadonlyUint8Array>
 ): ParsedSetPasskeyOriginInstruction<TProgram, TAccountMetas> {
   if (instruction.accounts.length < 2) {
-    // TODO: Coded error.
-    throw new Error("Not enough accounts");
+    throw new SolanaError(
+      SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
+      {
+        actualAccountMetas: instruction.accounts.length,
+        expectedAccountMetas: 2,
+      }
+    );
   }
   let accountIndex = 0;
   const getNextAccount = () => {

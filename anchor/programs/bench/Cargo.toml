@@ -19,8 +19,8 @@ custom-heap = []
 custom-panic = []
 
 [dependencies]
-# Pinned to the Anchor CLI's version, as in spike/program (verified on devnet).
-anchor-lang = "=1.1.2"
+# Pinned to the Anchor CLI's version (Anchor.toml [toolchain]).
+anchor-lang = "=1.2.2"
 # Passkey checks: read the secp256r1 instruction through the Instructions
 # sysvar, and hash with the sha256 syscall. Same versions as anchor-lang's own
 # dependencies and the spike.

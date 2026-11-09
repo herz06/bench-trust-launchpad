@@ -14,6 +14,8 @@ import {
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
+  SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
+  SolanaError,
   transformEncoder,
   type AccountMeta,
   type AccountSignerMeta,
@@ -27,16 +29,19 @@ import {
   type ReadonlyAccount,
   type ReadonlySignerAccount,
   type ReadonlyUint8Array,
-  type TransactionSigner,
   type WritableAccount,
 } from "@solana/kit";
+import {
+  getAccountMetaFactory,
+  getAddressFromResolvedInstructionAccount,
+  type InstructionAccountInput,
+  type InstructionAccountInputAddress,
+  type InstructionSignerInput,
+  type ResolvedInstructionAccount,
+  type ResolvedInstructionAccountMeta,
+} from "@solana/kit/program-client-core";
 import { findGlobalPda, findPullKeysPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
-import {
-  expectAddress,
-  getAccountMetaFactory,
-  type ResolvedAccount,
-} from "../shared";
 import {
   getPasskeyApprovalDecoder,
   getPasskeyApprovalEncoder,
@@ -44,13 +49,12 @@ import {
   type PasskeyApprovalArgs,
 } from "../types";
 
-export const START_PULL_KEY_RECOVERY_DISCRIMINATOR = new Uint8Array([
-  154, 70, 187, 26, 192, 162, 18, 17,
-]);
+export const START_PULL_KEY_RECOVERY_DISCRIMINATOR: ReadonlyUint8Array =
+  new Uint8Array([154, 70, 187, 26, 192, 162, 18, 17]);
 
-export function getStartPullKeyRecoveryDiscriminatorBytes() {
+export function getStartPullKeyRecoveryDiscriminatorBytes(): ReadonlyUint8Array {
   return fixEncoderSize(getBytesEncoder(), 8).encode(
-    START_PULL_KEY_RECOVERY_DISCRIMINATOR,
+    START_PULL_KEY_RECOVERY_DISCRIMINATOR
   );
 }
 
@@ -104,7 +108,7 @@ export function getStartPullKeyRecoveryInstructionDataEncoder(): Encoder<StartPu
     (value) => ({
       ...value,
       discriminator: START_PULL_KEY_RECOVERY_DISCRIMINATOR,
-    }),
+    })
   );
 }
 
@@ -122,30 +126,31 @@ export function getStartPullKeyRecoveryInstructionDataCodec(): Codec<
 > {
   return combineCodec(
     getStartPullKeyRecoveryInstructionDataEncoder(),
-    getStartPullKeyRecoveryInstructionDataDecoder(),
+    getStartPullKeyRecoveryInstructionDataDecoder()
   );
 }
 
 export type StartPullKeyRecoveryAsyncInput<
-  TAccountOwner extends string = string,
-  TAccountGlobal extends string = string,
-  TAccountPullKeys extends string = string,
-  TAccountInstructions extends string = string,
+  TAccountOwner extends InstructionSignerInput = InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPullKeys extends InstructionAccountInput = InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   /** The owner's wallet. */
-  owner: TransactionSigner<TAccountOwner>;
-  global?: Address<TAccountGlobal>;
-  pullKeys?: Address<TAccountPullKeys>;
-  instructions?: Address<TAccountInstructions>;
+  owner: TAccountOwner;
+  global?: TAccountGlobal;
+  pullKeys?: TAccountPullKeys;
+  instructions?: TAccountInstructions;
   newKey: StartPullKeyRecoveryInstructionDataArgs["newKey"];
   proof: StartPullKeyRecoveryInstructionDataArgs["proof"];
 };
 
 export async function getStartPullKeyRecoveryInstructionAsync<
-  TAccountOwner extends string,
-  TAccountGlobal extends string,
-  TAccountPullKeys extends string,
-  TAccountInstructions extends string,
+  TAccountOwner extends InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput,
+  TAccountPullKeys extends InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: StartPullKeyRecoveryAsyncInput<
@@ -154,29 +159,58 @@ export async function getStartPullKeyRecoveryInstructionAsync<
     TAccountPullKeys,
     TAccountInstructions
   >,
-  config?: { programAddress?: TProgramAddress },
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  }
 ): Promise<
   StartPullKeyRecoveryInstruction<
     TProgramAddress,
-    TAccountOwner,
-    TAccountGlobal,
-    TAccountPullKeys,
-    TAccountInstructions
+    ResolvedInstructionAccountMeta<
+      TAccountOwner,
+      InstructionAccountInputAddress<TAccountOwner>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPullKeys,
+      InstructionAccountInputAddress<TAccountPullKeys>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
+    >
   >
 > {
   // Program address.
-  const programAddress = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddressInput = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
   // Original accounts.
   const originalAccounts = {
-    owner: { value: input.owner ?? null, isWritable: false },
-    global: { value: input.global ?? null, isWritable: false },
-    pullKeys: { value: input.pullKeys ?? null, isWritable: true },
-    instructions: { value: input.instructions ?? null, isWritable: false },
+    owner: { value: input.owner ?? null, isSigner: true, isWritable: false },
+    global: { value: input.global ?? null, isSigner: false, isWritable: false },
+    pullKeys: {
+      value: input.pullKeys ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    instructions: {
+      value: input.instructions ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
-    ResolvedAccount
+    ResolvedInstructionAccount
   >;
 
   // Original args.
@@ -184,59 +218,77 @@ export async function getStartPullKeyRecoveryInstructionAsync<
 
   // Resolve default values.
   if (!accounts.global.value) {
-    accounts.global.value = await findGlobalPda();
+    accounts.global.value = await findGlobalPda({ programAddress });
   }
   if (!accounts.pullKeys.value) {
-    accounts.pullKeys.value = await findPullKeysPda({
-      owner: expectAddress(accounts.owner.value),
-    });
+    accounts.pullKeys.value = await findPullKeysPda(
+      {
+        owner: getAddressFromResolvedInstructionAccount(
+          "owner",
+          accounts.owner.value
+        ),
+      },
+      { programAddress }
+    );
   }
   if (!accounts.instructions.value) {
     accounts.instructions.value =
       "Sysvar1nstructions1111111111111111111111111" as Address<"Sysvar1nstructions1111111111111111111111111">;
   }
 
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
     accounts: [
-      getAccountMeta(accounts.owner),
-      getAccountMeta(accounts.global),
-      getAccountMeta(accounts.pullKeys),
-      getAccountMeta(accounts.instructions),
+      getAccountMeta("owner", accounts.owner),
+      getAccountMeta("global", accounts.global),
+      getAccountMeta("pullKeys", accounts.pullKeys),
+      getAccountMeta("instructions", accounts.instructions),
     ],
     data: getStartPullKeyRecoveryInstructionDataEncoder().encode(
-      args as StartPullKeyRecoveryInstructionDataArgs,
+      args as StartPullKeyRecoveryInstructionDataArgs
     ),
     programAddress,
   } as StartPullKeyRecoveryInstruction<
     TProgramAddress,
-    TAccountOwner,
-    TAccountGlobal,
-    TAccountPullKeys,
-    TAccountInstructions
+    ResolvedInstructionAccountMeta<
+      TAccountOwner,
+      InstructionAccountInputAddress<TAccountOwner>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPullKeys,
+      InstructionAccountInputAddress<TAccountPullKeys>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
+    >
   >);
 }
 
 export type StartPullKeyRecoveryInput<
-  TAccountOwner extends string = string,
-  TAccountGlobal extends string = string,
-  TAccountPullKeys extends string = string,
-  TAccountInstructions extends string = string,
+  TAccountOwner extends InstructionSignerInput = InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountPullKeys extends InstructionAccountInput = InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   /** The owner's wallet. */
-  owner: TransactionSigner<TAccountOwner>;
-  global: Address<TAccountGlobal>;
-  pullKeys: Address<TAccountPullKeys>;
-  instructions?: Address<TAccountInstructions>;
+  owner: TAccountOwner;
+  global: TAccountGlobal;
+  pullKeys: TAccountPullKeys;
+  instructions?: TAccountInstructions;
   newKey: StartPullKeyRecoveryInstructionDataArgs["newKey"];
   proof: StartPullKeyRecoveryInstructionDataArgs["proof"];
 };
 
 export function getStartPullKeyRecoveryInstruction<
-  TAccountOwner extends string,
-  TAccountGlobal extends string,
-  TAccountPullKeys extends string,
-  TAccountInstructions extends string,
+  TAccountOwner extends InstructionSignerInput,
+  TAccountGlobal extends InstructionAccountInput,
+  TAccountPullKeys extends InstructionAccountInput,
+  TAccountInstructions extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
   input: StartPullKeyRecoveryInput<
@@ -245,27 +297,56 @@ export function getStartPullKeyRecoveryInstruction<
     TAccountPullKeys,
     TAccountInstructions
   >,
-  config?: { programAddress?: TProgramAddress },
+  config?: {
+    programAddress?: TProgramAddress | { readonly address: TProgramAddress };
+  }
 ): StartPullKeyRecoveryInstruction<
   TProgramAddress,
-  TAccountOwner,
-  TAccountGlobal,
-  TAccountPullKeys,
-  TAccountInstructions
+  ResolvedInstructionAccountMeta<
+    TAccountOwner,
+    InstructionAccountInputAddress<TAccountOwner>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountGlobal,
+    InstructionAccountInputAddress<TAccountGlobal>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountPullKeys,
+    InstructionAccountInputAddress<TAccountPullKeys>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountInstructions,
+    InstructionAccountInputAddress<TAccountInstructions>
+  >
 > {
   // Program address.
-  const programAddress = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddressInput = config?.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
+
+  // Account meta helper.
+  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
 
   // Original accounts.
   const originalAccounts = {
-    owner: { value: input.owner ?? null, isWritable: false },
-    global: { value: input.global ?? null, isWritable: false },
-    pullKeys: { value: input.pullKeys ?? null, isWritable: true },
-    instructions: { value: input.instructions ?? null, isWritable: false },
+    owner: { value: input.owner ?? null, isSigner: true, isWritable: false },
+    global: { value: input.global ?? null, isSigner: false, isWritable: false },
+    pullKeys: {
+      value: input.pullKeys ?? null,
+      isSigner: false,
+      isWritable: true,
+    },
+    instructions: {
+      value: input.instructions ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
-    ResolvedAccount
+    ResolvedInstructionAccount
   >;
 
   // Original args.
@@ -277,24 +358,35 @@ export function getStartPullKeyRecoveryInstruction<
       "Sysvar1nstructions1111111111111111111111111" as Address<"Sysvar1nstructions1111111111111111111111111">;
   }
 
-  const getAccountMeta = getAccountMetaFactory(programAddress, "programId");
   return Object.freeze({
     accounts: [
-      getAccountMeta(accounts.owner),
-      getAccountMeta(accounts.global),
-      getAccountMeta(accounts.pullKeys),
-      getAccountMeta(accounts.instructions),
+      getAccountMeta("owner", accounts.owner),
+      getAccountMeta("global", accounts.global),
+      getAccountMeta("pullKeys", accounts.pullKeys),
+      getAccountMeta("instructions", accounts.instructions),
     ],
     data: getStartPullKeyRecoveryInstructionDataEncoder().encode(
-      args as StartPullKeyRecoveryInstructionDataArgs,
+      args as StartPullKeyRecoveryInstructionDataArgs
     ),
     programAddress,
   } as StartPullKeyRecoveryInstruction<
     TProgramAddress,
-    TAccountOwner,
-    TAccountGlobal,
-    TAccountPullKeys,
-    TAccountInstructions
+    ResolvedInstructionAccountMeta<
+      TAccountOwner,
+      InstructionAccountInputAddress<TAccountOwner>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountGlobal,
+      InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountPullKeys,
+      InstructionAccountInputAddress<TAccountPullKeys>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountInstructions,
+      InstructionAccountInputAddress<TAccountInstructions>
+    >
   >);
 }
 
@@ -319,11 +411,16 @@ export function parseStartPullKeyRecoveryInstruction<
 >(
   instruction: Instruction<TProgram> &
     InstructionWithAccounts<TAccountMetas> &
-    InstructionWithData<ReadonlyUint8Array>,
+    InstructionWithData<ReadonlyUint8Array>
 ): ParsedStartPullKeyRecoveryInstruction<TProgram, TAccountMetas> {
   if (instruction.accounts.length < 4) {
-    // TODO: Coded error.
-    throw new Error("Not enough accounts");
+    throw new SolanaError(
+      SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
+      {
+        actualAccountMetas: instruction.accounts.length,
+        expectedAccountMetas: 4,
+      }
+    );
   }
   let accountIndex = 0;
   const getNextAccount = () => {
@@ -340,7 +437,7 @@ export function parseStartPullKeyRecoveryInstruction<
       instructions: getNextAccount(),
     },
     data: getStartPullKeyRecoveryInstructionDataDecoder().decode(
-      instruction.data,
+      instruction.data
     ),
   };
 }

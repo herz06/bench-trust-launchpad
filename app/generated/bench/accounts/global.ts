@@ -26,22 +26,26 @@ import {
   transformEncoder,
   type Account,
   type Address,
+  type ClientWithRpc,
   type EncodedAccount,
   type FetchAccountConfig,
   type FetchAccountsConfig,
   type FixedSizeCodec,
   type FixedSizeDecoder,
   type FixedSizeEncoder,
+  type GetAccountInfoApi,
+  type GetMultipleAccountsApi,
+  type HasAddress,
   type MaybeAccount,
   type MaybeEncodedAccount,
   type ReadonlyUint8Array,
 } from "@solana/kit";
 
-export const GLOBAL_DISCRIMINATOR = new Uint8Array([
+export const GLOBAL_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
   167, 232, 232, 177, 200, 108, 114, 127,
 ]);
 
-export function getGlobalDiscriminatorBytes() {
+export function getGlobalDiscriminatorBytes(): ReadonlyUint8Array {
   return fixEncoderSize(getBytesEncoder(), 8).encode(GLOBAL_DISCRIMINATOR);
 }
 
@@ -66,7 +70,7 @@ export type Global = {
 
 export type GlobalArgs = {
   /** May change the settings; Bench's admin multisig on mainnet. */
-  admin: Address;
+  admin: Address | HasAddress;
   /** Length of `passkey_origin` in bytes. */
   passkeyOriginLen: number;
   /**
@@ -93,7 +97,7 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["bump", getU8Encoder()],
       ["reserved", fixEncoderSize(getBytesEncoder(), 256)],
     ]),
-    (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR }),
+    (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
 }
 
@@ -115,24 +119,26 @@ export function getGlobalCodec(): FixedSizeCodec<GlobalArgs, Global> {
 }
 
 export function decodeGlobal<TAddress extends string = string>(
-  encodedAccount: EncodedAccount<TAddress>,
+  encodedAccount: EncodedAccount<TAddress>
 ): Account<Global, TAddress>;
 export function decodeGlobal<TAddress extends string = string>(
-  encodedAccount: MaybeEncodedAccount<TAddress>,
+  encodedAccount: MaybeEncodedAccount<TAddress>
 ): MaybeAccount<Global, TAddress>;
 export function decodeGlobal<TAddress extends string = string>(
-  encodedAccount: EncodedAccount<TAddress> | MaybeEncodedAccount<TAddress>,
+  encodedAccount: EncodedAccount<TAddress> | MaybeEncodedAccount<TAddress>
 ): Account<Global, TAddress> | MaybeAccount<Global, TAddress> {
   return decodeAccount(
     encodedAccount as MaybeEncodedAccount<TAddress>,
-    getGlobalDecoder(),
+    getGlobalDecoder()
   );
 }
 
 export async function fetchGlobal<TAddress extends string = string>(
-  rpc: Parameters<typeof fetchEncodedAccount>[0],
-  address: Address<TAddress>,
-  config?: FetchAccountConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccount>[0]
+    | ClientWithRpc<GetAccountInfoApi>,
+  address: Address<TAddress> | HasAddress<TAddress>,
+  config?: FetchAccountConfig
 ): Promise<Account<Global, TAddress>> {
   const maybeAccount = await fetchMaybeGlobal(rpc, address, config);
   assertAccountExists(maybeAccount);
@@ -140,18 +146,26 @@ export async function fetchGlobal<TAddress extends string = string>(
 }
 
 export async function fetchMaybeGlobal<TAddress extends string = string>(
-  rpc: Parameters<typeof fetchEncodedAccount>[0],
-  address: Address<TAddress>,
-  config?: FetchAccountConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccount>[0]
+    | ClientWithRpc<GetAccountInfoApi>,
+  address: Address<TAddress> | HasAddress<TAddress>,
+  config?: FetchAccountConfig
 ): Promise<MaybeAccount<Global, TAddress>> {
-  const maybeAccount = await fetchEncodedAccount(rpc, address, config);
+  const maybeAccount = await fetchEncodedAccount(
+    "rpc" in rpc ? rpc.rpc : rpc,
+    typeof address === "string" ? address : address.address,
+    config
+  );
   return decodeGlobal(maybeAccount);
 }
 
 export async function fetchAllGlobal(
-  rpc: Parameters<typeof fetchEncodedAccounts>[0],
-  addresses: Array<Address>,
-  config?: FetchAccountsConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccounts>[0]
+    | ClientWithRpc<GetMultipleAccountsApi>,
+  addresses: Array<Address | HasAddress>,
+  config?: FetchAccountsConfig
 ): Promise<Account<Global>[]> {
   const maybeAccounts = await fetchAllMaybeGlobal(rpc, addresses, config);
   assertAccountsExist(maybeAccounts);
@@ -159,11 +173,17 @@ export async function fetchAllGlobal(
 }
 
 export async function fetchAllMaybeGlobal(
-  rpc: Parameters<typeof fetchEncodedAccounts>[0],
-  addresses: Array<Address>,
-  config?: FetchAccountsConfig,
+  rpc:
+    | Parameters<typeof fetchEncodedAccounts>[0]
+    | ClientWithRpc<GetMultipleAccountsApi>,
+  addresses: Array<Address | HasAddress>,
+  config?: FetchAccountsConfig
 ): Promise<MaybeAccount<Global>[]> {
-  const maybeAccounts = await fetchEncodedAccounts(rpc, addresses, config);
+  const maybeAccounts = await fetchEncodedAccounts(
+    "rpc" in rpc ? rpc.rpc : rpc,
+    addresses.map((a) => (typeof a === "string" ? a : a.address)),
+    config
+  );
   return maybeAccounts.map((maybeAccount) => decodeGlobal(maybeAccount));
 }
 

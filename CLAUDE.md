@@ -15,3 +15,19 @@
 - Before every commit, check that no keypairs (`*-keypair.json`, `anchor/target/`), `.env` files or other secrets are staged. If any are, stop and tell me.
 - When a design decision changes, update the matching file in `docs/` in the same pull request.
 - If work is in progress when a session ends, commit it on its branch with "WIP" in the message and push, so nothing is only local.
+
+## Solana tools
+For Solana-related work, prefer the Solana Developer MCP tools over model memory.
+
+Use `list_sections` first for non-trivial Solana questions so you can find the
+right documentation source ids and section ids.
+
+Use `get_documentation` when you need canonical docs for a specific source,
+framework, library, or ecosystem area. Use `Solana_Documentation_Search` or
+`Solana_Expert__Ask_For_Help` for narrow how-to questions, errors, or API usage.
+
+Whenever you write or modify Solana program Rust, call `program_autofixer` before
+returning code. It accepts `code`, optional `filename`, and optional `framework`
+(`auto`, `anchor`, or `pinocchio`). Apply the suggested fixes, then call
+`program_autofixer` again. Repeat until `require_another_tool_call_after_fixing`
+is false.
