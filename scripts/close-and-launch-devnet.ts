@@ -37,7 +37,9 @@
  * undone.
  *
  * Settings come from .env.local (SOLANA_RPC_URL, BENCH_PAYER_KEYPAIR_PATH,
- * APPROVAL_SIGNER_KEYPAIR_PATH, DATABASE_URL). Dev builds with the fake
+ * DATABASE_URL, and for `--deposit` APPROVAL_SIGNER_KEYPAIR_PATH). A variable
+ * set on the command line wins over the file: to rehearse on a local chain
+ * that forks devnet, set SOLANA_RPC_URL to it. Dev builds with the fake
  * Turnkey organization only, on a local database: never real members.
  */
 import {
@@ -380,7 +382,9 @@ async function survey() {
         PHASES[effectivePhase(state, now())]
       }, ${formatSol(state.presaleTotal)} SOL from ${state.depositors} depositor(s), pull keys ${
         pullKeys.exists ? pullKeys.data.keyCount : "none"
-      }; connected to ${peerLines.join(", ") || "nobody generated"}`
+      }, wallet ${formatSol(await balance(wallet))} SOL; connected to ${
+        peerLines.join(", ") || "nobody generated"
+      }`
     );
   }
 }
@@ -412,11 +416,19 @@ async function deposit(step: Extract<Step, { kind: "deposit" }>) {
     );
     say(`${label}: ${result.signature}`);
   } catch (error) {
-    say(
-      `${label}: failed (${error instanceof TrustedSaleError ? error.code : "error"})`
-    );
+    say(`${label}: failed (${reasonOf(error)})`);
     failures.push(label);
   }
+}
+
+/** Why something failed, for the output: a relay's code, else the error without any URL. */
+function reasonOf(error: unknown): string {
+  if (error instanceof TrustedSaleError) return error.code;
+  if (!(error instanceof Error)) return "error";
+  // The RPC URL may carry an API key: a message that names a URL stays out.
+  return /https?:\/\//i.test(error.message)
+    ? error.name
+    : `${error.name}: ${error.message}`;
 }
 
 // ---------------------------------------------------------------- the pull key
@@ -591,9 +603,16 @@ async function launchSale(owner: GeneratedMember) {
   await readBackLaunch({ owner: statePda, mint, a, template, presale, bought });
   const vaultAfterLaunch = (await tokenAccount(a.tokenVault))?.amount ?? 0n;
 
-  // 4. The payouts, in batches, each depositor's token account created in front.
-  const unpaid = await listUnpaidTickets(rpcUrl, mint);
-  const paysEveryone = unpaid.length === record.data.unpaidTickets;
+  // 4. The payouts, in batches, each depositor's token account created in
+  //    front. The launch record says how many tickets are left to pay.
+  const unpaid =
+    record.data.unpaidTickets === 0
+      ? []
+      : await listUnpaidTickets(rpcUrl, mint);
+  if (unpaid.length === 0) say("payouts: nothing left to pay");
+  // Only a run that pays every depositor can tell the rounding dust apart.
+  const paysEveryone =
+    unpaid.length > 0 && unpaid.length === record.data.unpaidTickets;
   for (let i = 0; i < unpaid.length; i += PAYOUT_BATCH) {
     const batch = unpaid.slice(i, i + PAYOUT_BATCH);
     const pairs = await Promise.all(

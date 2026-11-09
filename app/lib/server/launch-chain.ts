@@ -180,11 +180,18 @@ export type UnpaidTicket = {
   amount: bigint;
 };
 
+/** `getMultipleAccounts` takes at most this many addresses. */
+const MULTIPLE_ACCOUNTS_LIMIT = 100;
+
 /**
  * The tickets of `mint`'s trusted sale that still hold a deposit, in address
- * order: after the launch, the tickets not paid out yet. One
- * `getProgramAccounts` call filtered by size, discriminator and mint (the
- * mint sits at offset 40 of a ticket).
+ * order: after the launch, the tickets not paid out yet.
+ *
+ * One `getProgramAccounts` call filtered by size, discriminator and mint (the
+ * mint sits at offset 40 of a ticket) finds the candidates; then each is read
+ * again, directly, and only what the account itself says counts. A node's
+ * program-account index can trail its accounts, and a local chain that forks
+ * a cluster still lists accounts the fork has closed (seen on Surfpool).
  */
 export async function listUnpaidTickets(
   rpcUrl: string,
@@ -199,6 +206,8 @@ export async function listUnpaidTickets(
     .getProgramAccounts(programAddress, {
       encoding: "base64",
       commitment: "confirmed",
+      // The addresses are all this call is for.
+      dataSlice: { offset: 0, length: 0 },
       filters: [
         { dataSize: BigInt(getTicketSize()) },
         { memcmp: { offset: 0n, bytes: discriminator, encoding: "base58" } },
@@ -213,17 +222,35 @@ export async function listUnpaidTickets(
       ],
     })
     .send();
+  const candidates = found.map(({ pubkey }) => pubkey);
+
   const base64 = getBase64Encoder();
   const decoder = getTicketDecoder();
-  return found
-    .map(({ pubkey, account }) => {
-      const ticket = decoder.decode(base64.encode(account.data[0]));
-      return {
-        address: pubkey,
+  const tickets: UnpaidTicket[] = [];
+  for (let i = 0; i < candidates.length; i += MULTIPLE_ACCOUNTS_LIMIT) {
+    const addresses = candidates.slice(i, i + MULTIPLE_ACCOUNTS_LIMIT);
+    const { value } = await rpc
+      .getMultipleAccounts(addresses, {
+        encoding: "base64",
+        commitment: "confirmed",
+      })
+      .send();
+    value.forEach((account, index) => {
+      if (!account || account.owner !== programAddress) return;
+      const data = base64.encode(account.data[0]);
+      if (
+        data.length !== getTicketSize() ||
+        !TICKET_DISCRIMINATOR.every((byte, at) => data[at] === byte)
+      )
+        return;
+      const ticket = decoder.decode(data);
+      if (ticket.mint !== mint || ticket.amount === 0n) return;
+      tickets.push({
+        address: addresses[index],
         depositor: ticket.depositor,
         amount: ticket.amount,
-      };
-    })
-    .filter((ticket) => ticket.amount > 0n)
-    .sort((a, b) => (a.address < b.address ? -1 : 1));
+      });
+    });
+  }
+  return tickets.sort((a, b) => (a.address < b.address ? -1 : 1));
 }
