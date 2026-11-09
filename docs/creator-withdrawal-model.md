@@ -105,6 +105,25 @@ Every buy and sell pays the pool's trading fee, set by DAMM v2's native **Fee Ma
 - **"Trusted with"** (display, leaderboard) is the SOL in the owner's position, computed from the position's liquidity and the pool price. It is not used for fees.
 - **Referral:** on trades made through Bench, pass Bench as the referral account; the referral share comes out of Meteora's protocol fee **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee (4% of each fee), paid in SOL into Bench's WSOL account]**.
 
+## Who pays transaction fees and rent (must implement)
+
+Solana's network fees, not the trading fee above. **Rule:** Bench (`bench_payer`) pays whenever the member may hold no SOL at that moment, or funding the wallet first would warn others; the member pays for actions that spend their own SOL anyway. Whoever pays is the fee payer and signs last, on Bench's server, so Bench also sends what it pays for (simulated first, on its own RPC, resent where needed). The base fee is 5,000 lamports per signature, passkey and approval checks included; rent is the larger cost. **[VERIFIED on devnet 2026-11-09:** a pull-key registration (two signatures, one passkey check) paid 15,000 lamports, an addition (two and two) 20,000, a cancelled recovery (one and one) 10,000; the five key changes cost `bench_payer` 0.00185808 SOL in all, 0.00178308 of it the account's rent.**]**
+
+| Action | Who pays | Why |
+|---|---|---|
+| Token creation (first connection) | Bench | The owner doesn't sign at all; most members hold no SOL then (Token creation, rule 4). About 0.019 SOL per token |
+| Pull-key registration and changes | Bench | At onboarding new members usually hold no SOL (`connections-and-approvals.md`, Wallet authority). About 0.0018 SOL of rent once per network member |
+| Deposit | Bench | `bench_payer` signs anyway, since it pays the ticket rent (refunded when the ticket closes); the deposit amount stays exact |
+| Taking a deposit back | Bench (decided 2026-11-09) | The depositor may have put in all their SOL; closing the ticket refunds Bench's rent |
+| `close_sale` | Bench | Owners never hold tokens and may hold no SOL; Bench resends the durable-nonce transaction until it lands (Launch reliability, item 1) |
+| Launch, payout batches, `reseed` | Bench | Permissionless and run by Bench's backend; no member is there. About 0.018 SOL per launch and 0.002 SOL per depositor's token account |
+| Pull, plus its Jito tip | Bench | The owner's wallet may be empty, and funding it just before would be visible (Pull without warning, item 4) |
+| `claim_fees` | Bench (decided 2026-11-09) | An owner with an empty wallet couldn't otherwise claim their own fees |
+| Trading (buy, sell) | The member (decided 2026-11-09) | They spend their own SOL anyway; Bench paying would subsidize bots and spam |
+| Sending SOL out of the wallet | The member (decided 2026-11-09) | Same reason |
+
+Bench's costs are bounded: tokens open only at a first connection (connections need invites), deposits need an approval, pull keys are for network members only, and every relayed transaction is rate-limited per member.
+
 ## Connections (must implement)
 
 Connections are stored **off-chain only**, in Bench's database (Postgres): phase 1's tables, kept, with permanence now enforced by the database. Members' wallets are stored only encrypted, with a keyed hash for lookups. None of this is written on-chain. Connections are **mutual** (both people can deposit into each other's trusted sale) and **permanent**: they can never be removed. A connection gives access to the other person's trusted sale only while it's open. Connections can also be made after one or both sales are closed: then they show whose token it is and what that person invests in, for targeted buys on the market. Access logic, storage, the transition from phase 1 and the bypass check: `connections-and-approvals.md`.
