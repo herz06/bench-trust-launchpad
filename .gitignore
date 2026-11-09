@@ -49,6 +49,9 @@ next-env.d.ts
 # solana local validator
 test-ledger/
 
+# surfpool (the local chain, see README): its logs land where it starts
+.surfpool/
+
 # solana keypairs (never commit)
 *-keypair.json
 *keypair*.json
