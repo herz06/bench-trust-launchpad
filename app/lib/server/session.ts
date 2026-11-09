@@ -1,0 +1,107 @@
+import "server-only";
+import { createHash, randomBytes } from "node:crypto";
+import { sessions, users } from "@bench-network/db";
+import { and, eq, gt, lt } from "drizzle-orm";
+import { cookies } from "next/headers";
+import { db, type Database } from "./db";
+import { serverEnv } from "./env";
+
+/**
+ * Bench sessions (phase 1's session.ts): a random token in an HttpOnly cookie,
+ * its SHA-256 in the `sessions` table. Same cookie names, hashing, table and
+ * 30 days as phase 1, so phase-1 sessions stay valid at go-live. A sign-in
+ * gives the session the Turnkey session's expiry, so both end together.
+ */
+
+export const SESSION_DAYS = 30;
+
+export function sessionCookieName() {
+  return serverEnv.NODE_ENV === "production"
+    ? "__Host-bench_session"
+    : "bench_session";
+}
+
+function cookieOptions(expires: Date) {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: serverEnv.NODE_ENV === "production",
+    path: "/",
+    expires,
+  };
+}
+
+function hashToken(token: string) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export type SessionUser = typeof users.$inferSelect;
+
+/** Stores a new session and returns its token. Exported for tests. */
+export async function insertSession(
+  userId: string,
+  expiresAt: Date,
+  database: Database = db
+): Promise<string> {
+  const token = randomBytes(32).toString("base64url");
+  await database
+    .insert(sessions)
+    .values({ id: hashToken(token), userId, expiresAt });
+  // Opportunistic cleanup of this user's expired sessions.
+  await database
+    .delete(sessions)
+    .where(
+      and(eq(sessions.userId, userId), lt(sessions.expiresAt, new Date()))
+    );
+  return token;
+}
+
+/** The member a session token belongs to, while it hasn't expired. Exported for tests. */
+export async function findSessionUser(
+  token: string | undefined,
+  database: Database = db
+): Promise<SessionUser | null> {
+  if (!token || token.length > 200) return null;
+  const [row] = await database
+    .select({ user: users })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(
+      and(eq(sessions.id, hashToken(token)), gt(sessions.expiresAt, new Date()))
+    )
+    .limit(1);
+  return row?.user ?? null;
+}
+
+/** Deletes a session by its token. Exported for tests. */
+export async function deleteSession(
+  token: string,
+  database: Database = db
+): Promise<void> {
+  await database.delete(sessions).where(eq(sessions.id, hashToken(token)));
+}
+
+/**
+ * Creates a session and sets the cookie. Only call from a Route Handler or
+ * Server Function. Defaults to phase 1's 30 days.
+ */
+export async function createSession(
+  userId: string,
+  expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000)
+) {
+  const token = await insertSession(userId, expiresAt);
+  (await cookies()).set(sessionCookieName(), token, cookieOptions(expiresAt));
+}
+
+/** Reads the signed-in member from the session cookie, or null. Safe in Server Components. */
+export async function getSessionUser(): Promise<SessionUser | null> {
+  return findSessionUser((await cookies()).get(sessionCookieName())?.value);
+}
+
+/** Deletes the current session and clears the cookie. Route Handler or Server Function only. */
+export async function destroySession() {
+  const store = await cookies();
+  const token = store.get(sessionCookieName())?.value;
+  if (token) await deleteSession(token);
+  store.delete(sessionCookieName());
+}
