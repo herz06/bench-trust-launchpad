@@ -473,7 +473,14 @@ export function PullKeysDev() {
 
       <section className="space-y-3 rounded-xl border border-border bg-card p-5">
         <h2 className="text-lg font-semibold">Sign in with X</h2>
-        {signedIn ? (
+        {/* Until the setup arrives, say so: "not configured" is only true once it has. */}
+        {!setup.data ? (
+          <p className="text-sm text-muted">
+            {setup.error
+              ? "Sign-in is unavailable because the page's setup didn't load (the error is below)."
+              : "Loading…"}
+          </p>
+        ) : signedIn ? (
           <div className="space-y-2 text-sm">
             <p>
               Signed in as <span className="font-mono">@{signedIn.handle}</span>
