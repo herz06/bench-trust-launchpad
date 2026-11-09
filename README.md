@@ -163,6 +163,49 @@ TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres ~/.bun/bi
 
 Apply migrations with the database owner's URL: `DATABASE_URL=... bun src/migrate.ts` from `packages/db`. Before migrating a database that must be phase 1's (the live one at go-live), run `DATABASE_URL=... bun src/preflight.ts` there first. It only reads, and stops with an error unless the database recorded phase 1's migrations 0000–0005 exactly (same file hashes and timestamps), plus at most ours on top. It prints counts and migration names, never member data. To add a migration, change `src/schema.ts` and run `DATABASE_URL=... npx drizzle-kit generate --name <name>` there (generating doesn't connect, but the config needs a URL). Every migration that adds a table also grants `bench_app` what the app needs.
 
+## Pull keys (dev page)
+
+`/dev/pull-keys` registers and changes a dev member's pull keys, the passkeys Bench's program checks before a pull (`docs/connections-and-approvals.md`, Wallet authority). It uses real platform passkeys (Windows Hello). The browser builds each transaction (`app/lib/pull-keys/`) and sends it unsigned to `POST /api/pull-keys/relay`, which adds the member's signature (the dev signer, for now) and `bench_payer`'s. The page and `/api/dev/members` exist only in dev builds (`*.dev.tsx` / `*.dev.ts`).
+
+1. **Database:** Postgres in WSL on port 5433, with the local `bench` database migrated (see Database above). Create dev members with `scripts/dev-members.ts`, which seals each one's dev wallet into that database; its header has the exact command.
+2. **Local chain:** [Surfpool](https://github.com/solana-foundation/surfpool) in WSL, not `solana-test-validator`. Surfpool is LiteSVM behind the same JSON-RPC on port 8899, with its state in memory. It starts in under a second and uses under 100 MB, where the validator needs gigabytes. Install it once with `curl -sL https://run.surfpool.run/ | bash`. Don't use `cargo install surfpool`: that crate name belongs to an unrelated project. Two gitignored keypairs in `anchor/keys/` are needed: the local admin (the program's local upgrade authority) and `bench_payer`. Create each once with `solana-keygen new --no-bip39-passphrase -o <path>`. From the repository root in WSL:
+
+   ```bash
+   surfpool start --offline --no-deploy \
+     --airdrop "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)" \
+     --airdrop "$(solana-keygen pubkey anchor/keys/bench-local-payer-keypair.json)"
+   ```
+
+   `--offline` keeps it from fetching mainnet accounts. In a second WSL terminal, after `anchor build --ignore-keys`, load `bench` at its program ID with the local admin as upgrade authority, then initialize the program's settings with the origin `http://localhost:3002`:
+
+   ```bash
+   ~/.bun/bin/bun scripts/surfnet-load-program.ts http://127.0.0.1:8899 anchor/target/deploy/bench.so \
+     "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
+   ~/.bun/bin/bun scripts/init-global.ts http://127.0.0.1:8899 anchor/keys/bench-local-admin-keypair.json http://localhost:3002
+   ```
+
+   A restarted surfnet starts empty. Run both commands again, and register the members' pull keys again. Windows reaches the surfnet at `http://localhost:8899`.
+
+3. **`.env.local`** (variable names in `.env.example`):
+   - `BENCH_DEV_MOCKS=1`
+   - the database URL `postgres://postgres:postgres@localhost:5433/bench`
+   - the RPC URL `http://localhost:8899`, or devnet's
+   - the path of the `bench_payer` keypair, which is gitignored and never committed
+   - RP ID `localhost` and origin `http://localhost:3002`
+4. **Run** `npm run dev` (port 3002) and open `http://localhost:3002/dev/pull-keys`. Open it exactly at the origin the program's settings name: passkey approvals from any other origin are refused on-chain.
+
+Each action asks for the passkey with Windows Hello:
+
+| Action          | Prompts                                                    |
+| --------------- | ---------------------------------------------------------- |
+| Register        | 2: create, then the new key's proof                        |
+| Add             | 3: create, an approval by a registered key, then the proof |
+| Remove          | 1: an approval                                             |
+| Cancel recovery | 1: an approval                                             |
+| Start recovery  | 2: create, then the proof                                  |
+
+The page remembers which passkeys this browser created for which member (`localStorage`), to narrow the prompts. A passkey made elsewhere still works, because the page finds which registered key signed.
+
 ## Regenerating the Client
 
 If you modify the program, regenerate the TypeScript client:
