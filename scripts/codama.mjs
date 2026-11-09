@@ -20,7 +20,8 @@ for (const script of config.scripts?.js ?? []) {
   if (script.from !== "@codama/renderers-js") {
     throw new Error(`Unsupported Codama script: ${script.from}`);
   }
-  const [out, options] = script.args;
-  await codama.accept(renderJs(resolve(base, out), options));
-  console.log(`[codama] ${config.idl} -> ${out}`);
+  // Renderer 2.x: the package folder first, the output under `generatedFolder`.
+  const [packageFolder, options] = script.args;
+  await codama.accept(renderJs(resolve(base, packageFolder), options));
+  console.log(`[codama] ${config.idl} -> ${options?.generatedFolder}`);
 }

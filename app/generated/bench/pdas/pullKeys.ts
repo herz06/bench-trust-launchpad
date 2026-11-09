@@ -11,25 +11,31 @@ import {
   getBytesEncoder,
   getProgramDerivedAddress,
   type Address,
+  type HasAddress,
   type ProgramDerivedAddress,
 } from "@solana/kit";
 
 export type PullKeysSeeds = {
-  owner: Address;
+  owner: Address | HasAddress;
 };
 
 export async function findPullKeysPda(
   seeds: PullKeysSeeds,
-  config: { programAddress?: Address | undefined } = {},
+  config: { programAddress?: Address | HasAddress | undefined } = {}
 ): Promise<ProgramDerivedAddress> {
   const {
-    programAddress = "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" as Address<"5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t">,
+    programAddress:
+      programAddressInput = "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" as Address<"5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t">,
   } = config;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
   return await getProgramDerivedAddress({
     programAddress,
     seeds: [
       getBytesEncoder().encode(
-        new Uint8Array([112, 117, 108, 108, 95, 107, 101, 121, 115]),
+        new Uint8Array([112, 117, 108, 108, 95, 107, 101, 121, 115])
       ),
       getAddressEncoder().encode(seeds.owner),
     ],

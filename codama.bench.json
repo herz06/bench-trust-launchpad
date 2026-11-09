@@ -4,7 +4,14 @@
     "js": [
       {
         "from": "@codama/renderers-js",
-        "args": ["./app/generated/bench"]
+        "args": [
+          ".",
+          {
+            "generatedFolder": "app/generated/bench",
+            "syncPackageJson": false,
+            "kitImportStrategy": "rootOnly"
+          }
+        ]
       }
     ]
   }

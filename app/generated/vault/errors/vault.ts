@@ -9,6 +9,7 @@
 import {
   isProgramError,
   type Address,
+  type HasAddress,
   type SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
   type SolanaError,
 } from "@solana/kit";
@@ -23,7 +24,7 @@ export type VaultError =
   typeof VAULT_ERROR__INVALID_AMOUNT | typeof VAULT_ERROR__VAULT_ALREADY_EXISTS;
 
 let vaultErrorMessages: Record<VaultError, string> | undefined;
-if (process.env.NODE_ENV !== "production") {
+if (process.env["NODE_ENV"] !== "production") {
   vaultErrorMessages = {
     [VAULT_ERROR__INVALID_AMOUNT]: `Invalid amount`,
     [VAULT_ERROR__VAULT_ALREADY_EXISTS]: `Vault already exists`,
@@ -31,7 +32,7 @@ if (process.env.NODE_ENV !== "production") {
 }
 
 export function getVaultErrorMessage(code: VaultError): string {
-  if (process.env.NODE_ENV !== "production") {
+  if (process.env["NODE_ENV"] !== "production") {
     return (vaultErrorMessages as Record<VaultError, string>)[code];
   }
 
@@ -44,12 +45,18 @@ export function isVaultError<TProgramErrorCode extends VaultError>(
     instructions: Record<number, { programAddress: Address }>;
   },
   code?: TProgramErrorCode,
+  config: { programAddress?: Address | HasAddress } = {}
 ): error is SolanaError<typeof SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM> &
   Readonly<{ context: Readonly<{ code: TProgramErrorCode }> }> {
+  const programAddressInput = config.programAddress ?? VAULT_PROGRAM_ADDRESS;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
   return isProgramError<TProgramErrorCode>(
     error,
     transactionMessage,
-    VAULT_PROGRAM_ADDRESS,
-    code,
+    programAddress,
+    code
   );
 }

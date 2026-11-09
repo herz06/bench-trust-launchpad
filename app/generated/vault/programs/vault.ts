@@ -9,19 +9,36 @@
 import {
   assertIsInstructionWithAccounts,
   containsBytes,
+  extendClient,
   fixEncoderSize,
   getBytesEncoder,
+  SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
+  SOLANA_ERROR__PROGRAM_CLIENTS__UNRECOGNIZED_INSTRUCTION_TYPE,
+  SolanaError,
   type Address,
+  type ClientWithTransactionPlanning,
+  type ClientWithTransactionSending,
+  type ExtendedClient,
+  type HasAddress,
   type Instruction,
   type InstructionWithData,
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
+  addSelfPlanAndSendFunctions,
+  type SelfPlanAndSendFunctions,
+} from "@solana/kit/program-client-core";
+import {
+  getDepositInstructionAsync,
+  getWithdrawInstructionAsync,
   parseDepositInstruction,
   parseWithdrawInstruction,
+  type DepositAsyncInput,
   type ParsedDepositInstruction,
   type ParsedWithdrawInstruction,
+  type WithdrawAsyncInput,
 } from "../instructions";
+import { findVaultPda } from "../pdas";
 
 export const VAULT_PROGRAM_ADDRESS =
   "FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2" as Address<"FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2">;
@@ -32,16 +49,16 @@ export enum VaultInstruction {
 }
 
 export function identifyVaultInstruction(
-  instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
+  instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): VaultInstruction {
   const data = "data" in instruction ? instruction.data : instruction;
   if (
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([242, 35, 198, 137, 82, 225, 242, 182]),
+        new Uint8Array([242, 35, 198, 137, 82, 225, 242, 182])
       ),
-      0,
+      0
     )
   ) {
     return VaultInstruction.Deposit;
@@ -50,15 +67,16 @@ export function identifyVaultInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([183, 18, 70, 156, 148, 109, 161, 34]),
+        new Uint8Array([183, 18, 70, 156, 148, 109, 161, 34])
       ),
-      0,
+      0
     )
   ) {
     return VaultInstruction.Withdraw;
   }
-  throw new Error(
-    "The provided instruction could not be identified as a vault instruction.",
+  throw new SolanaError(
+    SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
+    { instructionData: data, programName: "vault" }
   );
 }
 
@@ -73,7 +91,7 @@ export type ParsedVaultInstruction<
     } & ParsedWithdrawInstruction<TProgram>);
 
 export function parseVaultInstruction<TProgram extends string>(
-  instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
+  instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>
 ): ParsedVaultInstruction<TProgram> {
   const instructionType = identifyVaultInstruction(instruction);
   switch (instructionType) {
@@ -92,8 +110,73 @@ export function parseVaultInstruction<TProgram extends string>(
       };
     }
     default:
-      throw new Error(
-        `Unrecognized instruction type: ${instructionType as string}`,
+      throw new SolanaError(
+        SOLANA_ERROR__PROGRAM_CLIENTS__UNRECOGNIZED_INSTRUCTION_TYPE,
+        { instructionType: instructionType as string, programName: "vault" }
       );
   }
+}
+
+export type VaultPlugin = {
+  instructions: VaultPluginInstructions;
+  pdas: VaultPluginPdas;
+  identifyInstruction: typeof identifyVaultInstruction;
+  parseInstruction: typeof parseVaultInstruction;
+};
+
+export type VaultPluginInstructions = {
+  deposit: (
+    input: DepositAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getDepositInstructionAsync> & SelfPlanAndSendFunctions;
+  withdraw: (
+    input: WithdrawAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getWithdrawInstructionAsync> &
+    SelfPlanAndSendFunctions;
+};
+
+export type VaultPluginPdas = { vault: typeof findVaultPda };
+
+export type VaultPluginRequirements = ClientWithTransactionPlanning &
+  ClientWithTransactionSending;
+
+export function vaultProgram(
+  config: { programAddress?: Address | HasAddress } = {}
+) {
+  return <T extends VaultPluginRequirements>(
+    client: T
+  ): ExtendedClient<T, { vault: VaultPlugin }> => {
+    return extendClient(client, {
+      vault: <VaultPlugin>{
+        instructions: {
+          deposit: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDepositInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          withdraw: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getWithdrawInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+        },
+        pdas: {
+          vault: (seeds, pdaConfig) =>
+            findVaultPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+        },
+        identifyInstruction: identifyVaultInstruction,
+        parseInstruction: parseVaultInstruction,
+      },
+    });
+  };
 }

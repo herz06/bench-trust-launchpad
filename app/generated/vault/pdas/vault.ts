@@ -11,20 +11,26 @@ import {
   getBytesEncoder,
   getProgramDerivedAddress,
   type Address,
+  type HasAddress,
   type ProgramDerivedAddress,
 } from "@solana/kit";
 
 export type VaultSeeds = {
-  signer: Address;
+  signer: Address | HasAddress;
 };
 
 export async function findVaultPda(
   seeds: VaultSeeds,
-  config: { programAddress?: Address | undefined } = {},
+  config: { programAddress?: Address | HasAddress | undefined } = {}
 ): Promise<ProgramDerivedAddress> {
   const {
-    programAddress = "FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2" as Address<"FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2">,
+    programAddress:
+      programAddressInput = "FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2" as Address<"FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2">,
   } = config;
+  const programAddress =
+    typeof programAddressInput === "string"
+      ? programAddressInput
+      : programAddressInput.address;
   return await getProgramDerivedAddress({
     programAddress,
     seeds: [

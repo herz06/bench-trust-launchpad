@@ -9,14 +9,48 @@
 import {
   assertIsInstructionWithAccounts,
   containsBytes,
+  extendClient,
   fixEncoderSize,
   getBytesEncoder,
+  SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_ACCOUNT,
+  SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
+  SOLANA_ERROR__PROGRAM_CLIENTS__UNRECOGNIZED_INSTRUCTION_TYPE,
+  SolanaError,
   type Address,
+  type ClientWithPayer,
+  type ClientWithRpc,
+  type ClientWithTransactionPlanning,
+  type ClientWithTransactionSending,
+  type ExtendedClient,
+  type GetAccountInfoApi,
+  type GetMultipleAccountsApi,
+  type HasAddress,
   type Instruction,
   type InstructionWithData,
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
+  addSelfFetchFunctions,
+  addSelfPlanAndSendFunctions,
+  type SelfFetchFunctions,
+  type SelfPlanAndSendFunctions,
+} from "@solana/kit/program-client-core";
+import {
+  getGlobalCodec,
+  getPullKeysCodec,
+  type Global,
+  type GlobalArgs,
+  type PullKeys,
+  type PullKeysArgs,
+} from "../accounts";
+import {
+  getAddPullKeyInstructionAsync,
+  getCancelPullKeyRecoveryInstructionAsync,
+  getInitializeGlobalInstructionAsync,
+  getRegisterPullKeyInstructionAsync,
+  getRemovePullKeyInstructionAsync,
+  getSetPasskeyOriginInstructionAsync,
+  getStartPullKeyRecoveryInstructionAsync,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
   parseInitializeGlobalInstruction,
@@ -24,6 +58,9 @@ import {
   parseRemovePullKeyInstruction,
   parseSetPasskeyOriginInstruction,
   parseStartPullKeyRecoveryInstruction,
+  type AddPullKeyAsyncInput,
+  type CancelPullKeyRecoveryAsyncInput,
+  type InitializeGlobalAsyncInput,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
   type ParsedInitializeGlobalInstruction,
@@ -31,7 +68,12 @@ import {
   type ParsedRemovePullKeyInstruction,
   type ParsedSetPasskeyOriginInstruction,
   type ParsedStartPullKeyRecoveryInstruction,
+  type RegisterPullKeyAsyncInput,
+  type RemovePullKeyAsyncInput,
+  type SetPasskeyOriginAsyncInput,
+  type StartPullKeyRecoveryAsyncInput,
 } from "../instructions";
+import { findGlobalPda, findPullKeysPda } from "../pdas";
 
 export const BENCH_PROGRAM_ADDRESS =
   "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" as Address<"5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t">;
@@ -42,16 +84,16 @@ export enum BenchAccount {
 }
 
 export function identifyBenchAccount(
-  account: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
+  account: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchAccount {
   const data = "data" in account ? account.data : account;
   if (
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([167, 232, 232, 177, 200, 108, 114, 127]),
+        new Uint8Array([167, 232, 232, 177, 200, 108, 114, 127])
       ),
-      0,
+      0
     )
   ) {
     return BenchAccount.Global;
@@ -60,15 +102,112 @@ export function identifyBenchAccount(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([207, 246, 147, 150, 140, 239, 198, 15]),
+        new Uint8Array([207, 246, 147, 150, 140, 239, 198, 15])
       ),
-      0,
+      0
     )
   ) {
     return BenchAccount.PullKeys;
   }
+  throw new SolanaError(
+    SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_ACCOUNT,
+    { accountData: data, programName: "bench" }
+  );
+}
+
+export enum BenchEvent {
+  PasskeyOriginSet,
+  PullKeyAdded,
+  PullKeyRecoveryCancelled,
+  PullKeyRecoveryCompleted,
+  PullKeyRecoveryStarted,
+  PullKeyRegistered,
+  PullKeyRemoved,
+}
+
+export function identifyBenchEvent(
+  event: { data: ReadonlyUint8Array } | ReadonlyUint8Array
+): BenchEvent {
+  const data = "data" in event ? event.data : event;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([156, 148, 136, 223, 95, 205, 155, 223])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PasskeyOriginSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([142, 106, 7, 220, 29, 247, 220, 124])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PullKeyAdded;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([107, 152, 85, 34, 233, 4, 151, 15])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PullKeyRecoveryCancelled;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([117, 51, 142, 163, 163, 53, 42, 99])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PullKeyRecoveryCompleted;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([105, 94, 177, 149, 249, 11, 112, 74])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PullKeyRecoveryStarted;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([217, 254, 232, 180, 200, 1, 77, 177])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PullKeyRegistered;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([220, 52, 223, 187, 221, 254, 224, 235])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.PullKeyRemoved;
+  }
   throw new Error(
-    "The provided account could not be identified as a bench account.",
+    "The provided event could not be identified as a bench event."
   );
 }
 
@@ -83,16 +222,16 @@ export enum BenchInstruction {
 }
 
 export function identifyBenchInstruction(
-  instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array,
+  instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchInstruction {
   const data = "data" in instruction ? instruction.data : instruction;
   if (
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([5, 50, 116, 85, 246, 206, 180, 138]),
+        new Uint8Array([5, 50, 116, 85, 246, 206, 180, 138])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.AddPullKey;
@@ -101,9 +240,9 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([166, 33, 56, 202, 178, 44, 87, 131]),
+        new Uint8Array([166, 33, 56, 202, 178, 44, 87, 131])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.CancelPullKeyRecovery;
@@ -112,9 +251,9 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([47, 225, 15, 112, 86, 51, 190, 231]),
+        new Uint8Array([47, 225, 15, 112, 86, 51, 190, 231])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.InitializeGlobal;
@@ -123,9 +262,9 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([89, 38, 224, 213, 114, 99, 173, 0]),
+        new Uint8Array([89, 38, 224, 213, 114, 99, 173, 0])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.RegisterPullKey;
@@ -134,9 +273,9 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([173, 191, 128, 223, 75, 95, 63, 149]),
+        new Uint8Array([173, 191, 128, 223, 75, 95, 63, 149])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.RemovePullKey;
@@ -145,9 +284,9 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([58, 16, 200, 245, 156, 195, 224, 135]),
+        new Uint8Array([58, 16, 200, 245, 156, 195, 224, 135])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.SetPasskeyOrigin;
@@ -156,15 +295,16 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([154, 70, 187, 26, 192, 162, 18, 17]),
+        new Uint8Array([154, 70, 187, 26, 192, 162, 18, 17])
       ),
-      0,
+      0
     )
   ) {
     return BenchInstruction.StartPullKeyRecovery;
   }
-  throw new Error(
-    "The provided instruction could not be identified as a bench instruction.",
+  throw new SolanaError(
+    SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
+    { instructionData: data, programName: "bench" }
   );
 }
 
@@ -194,7 +334,7 @@ export type ParsedBenchInstruction<
     } & ParsedStartPullKeyRecoveryInstruction<TProgram>);
 
 export function parseBenchInstruction<TProgram extends string>(
-  instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>,
+  instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>
 ): ParsedBenchInstruction<TProgram> {
   const instructionType = identifyBenchInstruction(instruction);
   switch (instructionType) {
@@ -248,8 +388,170 @@ export function parseBenchInstruction<TProgram extends string>(
       };
     }
     default:
-      throw new Error(
-        `Unrecognized instruction type: ${instructionType as string}`,
+      throw new SolanaError(
+        SOLANA_ERROR__PROGRAM_CLIENTS__UNRECOGNIZED_INSTRUCTION_TYPE,
+        { instructionType: instructionType as string, programName: "bench" }
       );
   }
 }
+
+export type BenchPlugin = {
+  accounts: BenchPluginAccounts;
+  instructions: BenchPluginInstructions;
+  pdas: BenchPluginPdas;
+  identifyAccount: typeof identifyBenchAccount;
+  identifyInstruction: typeof identifyBenchInstruction;
+  parseInstruction: typeof parseBenchInstruction;
+};
+
+export type BenchPluginAccounts = {
+  global: ReturnType<typeof getGlobalCodec> &
+    SelfFetchFunctions<GlobalArgs, Global>;
+  pullKeys: ReturnType<typeof getPullKeysCodec> &
+    SelfFetchFunctions<PullKeysArgs, PullKeys>;
+};
+
+export type BenchPluginInstructions = {
+  addPullKey: (
+    input: AddPullKeyAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getAddPullKeyInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  cancelPullKeyRecovery: (
+    input: CancelPullKeyRecoveryAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getCancelPullKeyRecoveryInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  initializeGlobal: (
+    input: InitializeGlobalAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getInitializeGlobalInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  registerPullKey: (
+    input: MakeOptional<RegisterPullKeyAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getRegisterPullKeyInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  removePullKey: (
+    input: RemovePullKeyAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getRemovePullKeyInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setPasskeyOrigin: (
+    input: SetPasskeyOriginAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetPasskeyOriginInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  startPullKeyRecovery: (
+    input: StartPullKeyRecoveryAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getStartPullKeyRecoveryInstructionAsync> &
+    SelfPlanAndSendFunctions;
+};
+
+export type BenchPluginPdas = {
+  global: typeof findGlobalPda;
+  pullKeys: typeof findPullKeysPda;
+};
+
+export type BenchPluginRequirements = ClientWithRpc<
+  GetAccountInfoApi & GetMultipleAccountsApi
+> &
+  ClientWithPayer &
+  ClientWithTransactionPlanning &
+  ClientWithTransactionSending;
+
+export function benchProgram(
+  config: { programAddress?: Address | HasAddress } = {}
+) {
+  return <T extends BenchPluginRequirements>(
+    client: T
+  ): ExtendedClient<T, { bench: BenchPlugin }> => {
+    return extendClient(client, {
+      bench: <BenchPlugin>{
+        accounts: {
+          global: addSelfFetchFunctions(client, getGlobalCodec()),
+          pullKeys: addSelfFetchFunctions(client, getPullKeysCodec()),
+        },
+        instructions: {
+          addPullKey: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getAddPullKeyInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          cancelPullKeyRecovery: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCancelPullKeyRecoveryInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          initializeGlobal: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getInitializeGlobalInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          registerPullKey: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRegisterPullKeyInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
+            ),
+          removePullKey: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getRemovePullKeyInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          setPasskeyOrigin: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetPasskeyOriginInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          startPullKeyRecovery: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getStartPullKeyRecoveryInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+        },
+        pdas: {
+          global: (pdaConfig) =>
+            findGlobalPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          pullKeys: (seeds, pdaConfig) =>
+            findPullKeysPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+        },
+        identifyAccount: identifyBenchAccount,
+        identifyInstruction: identifyBenchInstruction,
+        parseInstruction: parseBenchInstruction,
+      },
+    });
+  };
+}
+
+type MakeOptional<T, K extends keyof T> = Omit<T, K> & Partial<Pick<T, K>>;
