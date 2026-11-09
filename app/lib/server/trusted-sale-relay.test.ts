@@ -1,0 +1,783 @@
+import "./test-env";
+import { beforeEach, describe, expect, test } from "bun:test";
+import {
+  AccountRole,
+  appendTransactionMessageInstructions,
+  compileTransaction,
+  createNoopSigner,
+  createTransactionMessage,
+  decompileTransactionMessage,
+  generateKeyPair,
+  getAddressDecoder,
+  getAddressEncoder,
+  getAddressFromPublicKey,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
+  getProgramDerivedAddress,
+  getPublicKeyFromAddress,
+  getTransactionDecoder,
+  pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signBytes,
+  verifySignature,
+  type Address,
+  type Blockhash,
+  type Instruction,
+  type Signature,
+  type SignatureBytes,
+  type Transaction,
+  type V1TransactionConfig,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findGlobalPda,
+  findSaleVaultPda,
+  findTokenStatePda,
+  getPresaleDepositInstruction,
+  getPresaleDepositInstructionDataDecoder,
+  getPresaleWithdrawInstruction,
+  getTicketEncoder,
+  TICKET_SEED,
+} from "../../generated/bench";
+import {
+  approvalInstruction,
+  ED25519_PROGRAM_ADDRESS,
+  readApprovalInstruction,
+  readApprovalMessage,
+  signApproval,
+  type ApprovalTerms,
+} from "./approval-signer";
+import type { MessageSigner } from "./bench-payer";
+import { INSTRUCTIONS_SYSVAR_ADDRESS } from "./pull-key-relay";
+import {
+  createFakeChain,
+  deployPrograms,
+  rentFor,
+  testBlockhash,
+  testPayer,
+  writeToken,
+  type FakeChain,
+} from "./test-token-chain";
+import {
+  MIN_DEPOSIT_LAMPORTS,
+  type DepositRequester,
+} from "./trusted-sale-access";
+import {
+  DEPOSIT_COMPUTE_UNIT_LIMIT,
+  findTicketAddress,
+  prepareTrustedSaleTransaction,
+  relayTrustedSaleTransaction,
+  TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  TrustedSaleError,
+  WITHDRAW_COMPUTE_UNIT_LIMIT,
+  type TrustedSaleDependencies,
+} from "./trusted-sale-relay";
+
+/** A distinct, valid address from a seed byte (a stand-in that never signs). */
+const addressOf = (seed: number): Address =>
+  getAddressDecoder().decode(new Uint8Array(32).fill(seed));
+
+const SYSTEM = "11111111111111111111111111111111" as Address;
+const NOW = 1_800_000_000n;
+const OWNER = addressOf(11);
+const OWNER2 = addressOf(12);
+const MINT = addressOf(44);
+const MINT2 = addressOf(46);
+const URI = `https://arweave.net/${"A".repeat(43)}`;
+const OWNER_ID = "11111111-1111-4111-8111-111111111111";
+const OWNER2_ID = "12121212-1212-4121-8121-121212121212";
+const BUYER_ID = "22222222-2222-4222-8222-222222222222";
+const OTHER_ID = "33333333-3333-4333-8333-333333333333";
+const STRANGER_ID = "44444444-4444-4444-8444-444444444444";
+
+type Wallet = MessageSigner;
+
+async function wallet(): Promise<Wallet> {
+  const keys = await generateKeyPair();
+  return {
+    address: await getAddressFromPublicKey(keys.publicKey),
+    sign: (message) => signBytes(keys.privateKey, message),
+  };
+}
+
+const memberOf = (id: string): DepositRequester => ({
+  id,
+  onboardedAt: new Date("2026-01-01T00:00:00Z"),
+  walletCiphertext: "sealed",
+});
+
+type FakeRpc = TrustedSaleDependencies["rpc"] & {
+  simulations: string[];
+  sends: string[];
+  confirmed: Signature[];
+  simulationError?: unknown;
+  sendFails?: boolean;
+  confirmError?: unknown;
+};
+
+function fakeRpc(): FakeRpc {
+  const rpc: FakeRpc = {
+    simulations: [],
+    sends: [],
+    confirmed: [],
+    async latestBlockhash() {
+      return { blockhash: testBlockhash(1), lastValidBlockHeight: 1_000n };
+    },
+    async simulate(transaction) {
+      rpc.simulations.push(transaction);
+      return rpc.simulationError
+        ? { err: rpc.simulationError, logs: ["Program log: refused"] }
+        : { err: null, logs: ["Program log: Instruction: PresaleDeposit"] };
+    },
+    async send(transaction) {
+      if (rpc.sendFails) throw new Error("The RPC is down");
+      rpc.sends.push(transaction);
+    },
+    async confirm(signature) {
+      rpc.confirmed.push(signature);
+      return { err: rpc.confirmError ?? null };
+    },
+  };
+  return rpc;
+}
+
+let chain: FakeChain;
+let payer: Awaited<ReturnType<typeof testPayer>>;
+let approvalKey: Awaited<ReturnType<typeof testPayer>>;
+let buyer: Wallet;
+let other: Wallet;
+let stranger: Wallet;
+let rpc: FakeRpc;
+/** Connected pairs, as "idA idB" with the ids sorted. */
+let connected: Set<string>;
+
+const pair = (a: string, b: string) => [a, b].sort().join(" ");
+
+function deps(
+  overrides: Partial<TrustedSaleDependencies> = {}
+): TrustedSaleDependencies {
+  const wallets: Record<string, Address> = {
+    [OWNER_ID]: OWNER,
+    [OWNER2_ID]: OWNER2,
+    [BUYER_ID]: buyer.address,
+    [OTHER_ID]: other.address,
+    [STRANGER_ID]: stranger.address,
+  };
+  return {
+    accounts: chain.reader,
+    memberIdForWallet: async (address) =>
+      Object.entries(wallets).find(([, w]) => w === address)?.[0] ?? null,
+    areConnected: async (a, b) => connected.has(pair(a, b)),
+    memberWallet: async (id) => wallets[id] ?? null,
+    allow: () => true,
+    benchPayer: payer,
+    approvalKey,
+    rpc,
+    now: () => NOW,
+    ...overrides,
+  };
+}
+
+beforeEach(async () => {
+  chain = createFakeChain();
+  payer = await testPayer();
+  approvalKey = await testPayer();
+  buyer = await wallet();
+  other = await wallet();
+  stranger = await wallet();
+  rpc = fakeRpc();
+  connected = new Set([
+    pair(BUYER_ID, OWNER_ID),
+    pair(OTHER_ID, OWNER_ID),
+    pair(BUYER_ID, OWNER2_ID),
+  ]);
+  await deployPrograms(chain, { benchPayer: payer.address });
+  await writeToken(chain, { owner: OWNER, mint: MINT, number: 31, uri: URI });
+  await writeToken(chain, { owner: OWNER2, mint: MINT2, number: 32, uri: URI });
+});
+
+// ---------------------------------------------------------------- helpers
+
+const decode = (wire: string): Transaction =>
+  getTransactionDecoder().decode(getBase64Encoder().encode(wire));
+
+function messageOf(wire: string) {
+  const compiled = getCompiledTransactionMessageDecoder().decode(
+    decode(wire).messageBytes
+  );
+  if (compiled.version !== 1) throw new Error("Expected a version 1 message");
+  return { compiled, message: decompileTransactionMessage(compiled) };
+}
+
+/** Adds `signer`'s signature to its slot. */
+async function signAs(wire: string, signer: Wallet): Promise<string> {
+  const transaction = decode(wire);
+  const signature = await signer.sign(new Uint8Array(transaction.messageBytes));
+  return getBase64EncodedWireTransaction({
+    ...transaction,
+    signatures: { ...transaction.signatures, [signer.address]: signature },
+  });
+}
+
+/** A ticket as the program writes it. */
+async function writeTicket(
+  depositor: Address,
+  amount: bigint,
+  lastApprovalExpiresAt: bigint,
+  mint: Address = MINT
+) {
+  const encoder = getAddressEncoder();
+  const [address, bump] = await getProgramDerivedAddress({
+    programAddress: BENCH_PROGRAM_ADDRESS,
+    seeds: [TICKET_SEED, encoder.encode(mint), encoder.encode(depositor)],
+  });
+  chain.set({
+    address,
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: rentFor(121),
+    executable: false,
+    data: Uint8Array.from(
+      getTicketEncoder().encode({
+        depositor,
+        mint,
+        amount,
+        lastApprovalExpiresAt,
+        bump,
+        reserved: new Uint8Array(32),
+      })
+    ),
+  });
+  return address;
+}
+
+/** A v1 transaction of `instructions`, unsigned, Bench's payer paying by default. */
+function compile(
+  instructions: Instruction[],
+  options: { feePayer?: Address; config?: V1TransactionConfig } = {}
+): string {
+  const message = pipe(
+    createTransactionMessage({ version: 1 }),
+    (m) =>
+      setTransactionMessageFeePayerSigner(
+        createNoopSigner(options.feePayer ?? payer.address),
+        m
+      ),
+    (m) =>
+      setTransactionMessageLifetimeUsingBlockhash(
+        {
+          blockhash: testBlockhash(2) as Blockhash,
+          lastValidBlockHeight: 1_000n,
+        },
+        m
+      ),
+    (m) => appendTransactionMessageInstructions(instructions, m),
+    (m) =>
+      setTransactionMessageConfig(
+        options.config ?? {
+          computeUnitLimit: DEPOSIT_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit:
+            TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        },
+        m
+      )
+  );
+  return getBase64EncodedWireTransaction(compileTransaction(message));
+}
+
+/** A deposit's two instructions, built by hand (a crafted approval, accounts for `mint`). */
+async function depositInstructions(
+  options: {
+    terms?: Partial<ApprovalTerms>;
+    key?: MessageSigner;
+    amount?: bigint;
+    depositor?: Address;
+    mint?: Address;
+  } = {}
+): Promise<Instruction[]> {
+  const depositor = options.depositor ?? buyer.address;
+  const mint = options.mint ?? MINT;
+  const approval = await signApproval(
+    {
+      wallet: depositor,
+      mint,
+      expiresAt: NOW + 600n,
+      ...options.terms,
+    },
+    options.key ?? approvalKey
+  );
+  const [global] = await findGlobalPda();
+  const [tokenState] = await findTokenStatePda({
+    owner: mint === MINT ? OWNER : OWNER2,
+  });
+  const [saleVault] = await findSaleVaultPda({ mint });
+  return [
+    approvalInstruction(approval),
+    getPresaleDepositInstruction({
+      depositor: createNoopSigner(depositor),
+      benchPayer: createNoopSigner(payer.address),
+      global,
+      tokenState,
+      saleVault,
+      ticket: await findTicketAddress(mint, depositor),
+      amount: options.amount ?? MIN_DEPOSIT_LAMPORTS,
+    }),
+  ];
+}
+
+async function refused(
+  promise: Promise<unknown>,
+  code: string
+): Promise<TrustedSaleError> {
+  let error: unknown;
+  try {
+    await promise;
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toBeInstanceOf(TrustedSaleError);
+  expect((error as TrustedSaleError).code).toBe(code as never);
+  return error as TrustedSaleError;
+}
+
+const buyerMember = () => memberOf(BUYER_ID);
+
+// ---------------------------------------------------------------- prepare
+
+describe("prepare", () => {
+  test("a deposit: the approval check and presale_deposit, paid by Bench's payer, the member's wallet the other signer, nothing signed", async () => {
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "deposit", mint: MINT, lamports: 2_000_000n },
+      deps()
+    );
+    const { compiled, message } = messageOf(transaction);
+    expect(compiled.version).toBe(1);
+    expect(compiled.staticAccounts[0]).toBe(payer.address);
+    expect(Object.entries(decode(transaction).signatures).sort()).toEqual(
+      [
+        [payer.address, null],
+        [buyer.address, null],
+      ].sort() as never
+    );
+    expect(message.config).toMatchObject({
+      computeUnitLimit: DEPOSIT_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    });
+
+    const [check, deposit] = message.instructions;
+    expect(message.instructions).toHaveLength(2);
+    expect(check.programAddress).toBe(ED25519_PROGRAM_ADDRESS);
+    const approval = readApprovalInstruction(check.data!)!;
+    expect(approval.signer).toBe(approvalKey.address);
+    expect(readApprovalMessage(approval.message)).toEqual({
+      programId: BENCH_PROGRAM_ADDRESS,
+      wallet: buyer.address,
+      mint: MINT,
+      expiresAt: NOW + 600n,
+    });
+    expect(approvalKey.signed).toHaveLength(1);
+
+    expect(deposit.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
+    const [global] = await findGlobalPda();
+    const [tokenState] = await findTokenStatePda({ owner: OWNER });
+    const [saleVault] = await findSaleVaultPda({ mint: MINT });
+    expect(deposit.accounts!.map((meta) => meta.address)).toEqual([
+      buyer.address,
+      payer.address,
+      global,
+      tokenState,
+      saleVault,
+      await findTicketAddress(MINT, buyer.address),
+      INSTRUCTIONS_SYSVAR_ADDRESS,
+      SYSTEM,
+    ]);
+    expect(
+      getPresaleDepositInstructionDataDecoder().decode(deposit.data!).amount
+    ).toBe(2_000_000n);
+  });
+
+  test("the approval's expiry is always later than the ticket's last one, so a deposit right after a withdrawal never waits", async () => {
+    // The last deposit's approval expires exactly when a new one would.
+    await writeTicket(buyer.address, 0n, NOW + 600n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "deposit", mint: MINT, lamports: MIN_DEPOSIT_LAMPORTS },
+      deps()
+    );
+    const approval = readApprovalInstruction(
+      messageOf(transaction).message.instructions[0].data!
+    )!;
+    expect(readApprovalMessage(approval.message)!.expiresAt).toBe(NOW + 601n);
+  });
+
+  test("the approval checks refuse before anything is signed", async () => {
+    const cases: Array<[DepositRequester | null, Address, bigint, string]> = [
+      [null, MINT, MIN_DEPOSIT_LAMPORTS, "signed_out"],
+      [memberOf(STRANGER_ID), MINT, MIN_DEPOSIT_LAMPORTS, "not_connected"],
+      [memberOf(OWNER_ID), MINT, MIN_DEPOSIT_LAMPORTS, "own_token"],
+      [buyerMember(), MINT, MIN_DEPOSIT_LAMPORTS - 1n, "below_minimum"],
+      [buyerMember(), addressOf(77), MIN_DEPOSIT_LAMPORTS, "not_a_bench_token"],
+    ];
+    for (const [member, mint, lamports, code] of cases) {
+      await refused(
+        prepareTrustedSaleTransaction(
+          member,
+          { action: "deposit", mint, lamports },
+          deps()
+        ),
+        code
+      );
+    }
+    await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        { action: "deposit", mint: MINT, lamports: MIN_DEPOSIT_LAMPORTS },
+        deps({ allow: () => false })
+      ),
+      "rate_limited"
+    );
+    expect(approvalKey.signed).toHaveLength(0);
+  });
+
+  test("a withdrawal: only presale_withdraw; Bench's payer pays the fee but isn't a signer the program needs", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    const { compiled, message } = messageOf(transaction);
+    expect(compiled.staticAccounts[0]).toBe(payer.address);
+    expect(message.config?.computeUnitLimit).toBe(WITHDRAW_COMPUTE_UNIT_LIMIT);
+    expect(message.instructions).toHaveLength(1);
+    const [withdraw] = message.instructions;
+    const roles = new Map(
+      withdraw.accounts!.map((meta) => [meta.address, meta.role])
+    );
+    expect(roles.get(buyer.address)).toBe(AccountRole.WRITABLE_SIGNER);
+    const expected = getPresaleWithdrawInstruction({
+      depositor: createNoopSigner(buyer.address),
+      benchPayer: payer.address,
+      global: (await findGlobalPda())[0],
+      tokenState: (await findTokenStatePda({ owner: OWNER }))[0],
+      saleVault: (await findSaleVaultPda({ mint: MINT }))[0],
+      ticket: await findTicketAddress(MINT, buyer.address),
+    });
+    expect(withdraw.accounts!.map((meta) => meta.address)).toEqual(
+      expected.accounts.map((meta) => meta.address)
+    );
+    // presale_withdraw itself names Bench's payer only as where the ticket's
+    // rent goes (not a signer); in the transaction it signs as the fee payer,
+    // which is why its decompiled role reads as a signer.
+    expect(
+      expected.accounts.find((meta) => meta.address === payer.address)!.role
+    ).toBe(AccountRole.WRITABLE);
+    expect(Object.keys(decode(transaction).signatures).sort()).toEqual(
+      [payer.address, buyer.address].sort()
+    );
+    expect(approvalKey.signed).toHaveLength(0);
+  });
+
+  test("a withdrawal needs the member's own ticket, holding SOL, in a Bench token's open sale", async () => {
+    const withdraw = (member: DepositRequester | null, mint: Address = MINT) =>
+      prepareTrustedSaleTransaction(
+        member,
+        { action: "withdraw", mint },
+        deps()
+      );
+    await refused(withdraw(null), "signed_out");
+    await refused(withdraw(buyerMember()), "no_ticket");
+    await writeTicket(buyer.address, 0n, NOW + 100n);
+    await refused(withdraw(buyerMember()), "no_ticket");
+    await refused(withdraw(buyerMember(), addressOf(77)), "not_a_bench_token");
+    // Another member's ticket isn't theirs to take back.
+    await writeTicket(other.address, 3_000_000n, NOW + 100n);
+    await refused(withdraw(buyerMember()), "no_ticket");
+  });
+});
+
+// ---------------------------------------------------------------- the relay
+
+async function preparedDeposit(lamports = MIN_DEPOSIT_LAMPORTS) {
+  const { transaction } = await prepareTrustedSaleTransaction(
+    buyerMember(),
+    { action: "deposit", mint: MINT, lamports },
+    deps()
+  );
+  return transaction;
+}
+
+async function expectSentWithBothSignatures(wire: string) {
+  const sent = decode(wire);
+  for (const signer of [payer.address, buyer.address]) {
+    const signature = sent.signatures[signer];
+    expect(signature).not.toBeNull();
+    expect(
+      await verifySignature(
+        await getPublicKeyFromAddress(signer),
+        signature as SignatureBytes,
+        sent.messageBytes
+      )
+    ).toBe(true);
+  }
+}
+
+describe("relay", () => {
+  test("a deposit the member signed: Bench's payer signs last, then it is simulated, sent and confirmed", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    const result = await relayTrustedSaleTransaction(
+      buyerMember(),
+      signed,
+      deps()
+    );
+    expect(result.action).toBe("deposit");
+    expect(rpc.simulations).toHaveLength(1);
+    expect(rpc.sends).toEqual(rpc.simulations);
+    expect(rpc.confirmed).toEqual([result.signature]);
+    await expectSentWithBothSignatures(rpc.sends[0]);
+  });
+
+  test("a withdrawal the member signed", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    const result = await relayTrustedSaleTransaction(
+      buyerMember(),
+      await signAs(transaction, buyer),
+      deps()
+    );
+    expect(result.action).toBe("withdraw");
+    await expectSentWithBothSignatures(rpc.sends[0]);
+  });
+
+  test("refuses who isn't signed in, a flood, and what isn't a transaction", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    await refused(
+      relayTrustedSaleTransaction(null, signed, deps()),
+      "signed_out"
+    );
+    await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        signed,
+        deps({ allow: () => false })
+      ),
+      "rate_limited"
+    );
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), "not base64!", deps()),
+      "bad_transaction"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("refuses a missing or forged member signature, and a filled-in Bench slot", async () => {
+    const prepared = await preparedDeposit();
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), prepared, deps()),
+      "bad_transaction"
+    );
+    // Another key's signature in the member's slot.
+    const transaction = decode(prepared);
+    const forged = getBase64EncodedWireTransaction({
+      ...transaction,
+      signatures: {
+        ...transaction.signatures,
+        [buyer.address]: await other.sign(
+          new Uint8Array(transaction.messageBytes)
+        ),
+      },
+    });
+    const error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), forged, deps()),
+      "bad_transaction"
+    );
+    expect(error.message).toContain("signature");
+    const prefilled = await signAs(await signAs(prepared, buyer), payer);
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), prefilled, deps()),
+      "bad_transaction"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("refuses another member relaying the buyer's deposit", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    await refused(
+      relayTrustedSaleTransaction(memberOf(OTHER_ID), signed, deps()),
+      "not_own_wallet"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("refuses an approval that isn't Bench's, or is for another program, wallet or token", async () => {
+    const relay = async (instructions: Instruction[]) =>
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(compile(instructions), buyer),
+        deps()
+      );
+    // Signed with another key.
+    await refused(
+      relay(await depositInstructions({ key: await testPayer() })),
+      "bad_transaction"
+    );
+    // For another program.
+    await refused(
+      relay(await depositInstructions({ terms: { programId: addressOf(99) } })),
+      "bad_transaction"
+    );
+    // For another wallet (another connection's approval in the buyer's deposit).
+    await refused(
+      relay(await depositInstructions({ terms: { wallet: other.address } })),
+      "not_own_wallet"
+    );
+    // For another token than the deposit's accounts.
+    await refused(
+      relay(await depositInstructions({ terms: { mint: MINT2 } })),
+      "bad_transaction"
+    );
+    // The built deposit itself is accepted.
+    await relay(await depositInstructions());
+    expect(rpc.sends).toHaveLength(1);
+  });
+
+  test("refuses an expired or too long-lived approval, and less than the minimum", async () => {
+    const relay = async (instructions: Instruction[]) =>
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(compile(instructions), buyer),
+        deps()
+      );
+    await refused(
+      relay(await depositInstructions({ terms: { expiresAt: NOW - 1n } })),
+      "bad_transaction"
+    );
+    await refused(
+      relay(await depositInstructions({ terms: { expiresAt: NOW + 901n } })),
+      "bad_transaction"
+    );
+    await refused(
+      relay(await depositInstructions({ amount: MIN_DEPOSIT_LAMPORTS - 1n })),
+      "below_minimum"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("runs the approval checks again: a deposit from someone no longer connected is refused", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    connected.delete(pair(BUYER_ID, OWNER_ID));
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "not_connected"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("refuses anything riding along, another fee payer, or a larger budget", async () => {
+    const relay = async (wire: string) =>
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(wire, buyer),
+        deps()
+      );
+    const instructions = await depositInstructions();
+    // A transfer from Bench's payer riding along.
+    const ride: Instruction = {
+      programAddress: SYSTEM,
+      accounts: [
+        { address: payer.address, role: AccountRole.WRITABLE_SIGNER },
+        { address: buyer.address, role: AccountRole.WRITABLE },
+      ],
+      data: new Uint8Array([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
+    };
+    await refused(relay(compile([ride, ...instructions])), "bad_transaction");
+    await refused(relay(compile([...instructions, ride])), "bad_transaction");
+    await refused(
+      relay(compile(instructions, { feePayer: buyer.address })),
+      "bad_transaction"
+    );
+    await refused(
+      relay(
+        compile(instructions, {
+          config: {
+            computeUnitLimit: DEPOSIT_COMPUTE_UNIT_LIMIT + 1,
+            loadedAccountsDataSizeLimit:
+              TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          },
+        })
+      ),
+      "bad_transaction"
+    );
+    await refused(
+      relay(
+        compile(instructions, {
+          config: { computeUnitLimit: DEPOSIT_COMPUTE_UNIT_LIMIT },
+        })
+      ),
+      "bad_transaction"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("refuses a withdrawal from another member's ticket", async () => {
+    await writeTicket(other.address, 3_000_000n, NOW + 100n);
+    const [global] = await findGlobalPda();
+    const [tokenState] = await findTokenStatePda({ owner: OWNER });
+    const [saleVault] = await findSaleVaultPda({ mint: MINT });
+    const withdraw = getPresaleWithdrawInstruction({
+      depositor: createNoopSigner(other.address),
+      benchPayer: payer.address,
+      global,
+      tokenState,
+      saleVault,
+      ticket: await findTicketAddress(MINT, other.address),
+    });
+    const wire = compile([withdraw], {
+      config: {
+        computeUnitLimit: WITHDRAW_COMPUTE_UNIT_LIMIT,
+        loadedAccountsDataSizeLimit:
+          TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      },
+    });
+    await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(wire, other),
+        deps()
+      ),
+      "not_own_wallet"
+    );
+    expect(rpc.sends).toHaveLength(0);
+  });
+
+  test("a failed simulation sends nothing; a failed send or landing is reported", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    rpc.simulationError = { InstructionError: [1, { Custom: 6036 }] };
+    const error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "simulation_failed"
+    );
+    expect(error.logs).toEqual(["Program log: refused"]);
+    expect(rpc.sends).toHaveLength(0);
+
+    rpc.simulationError = undefined;
+    rpc.sendFails = true;
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "send_failed"
+    );
+    rpc.sendFails = false;
+    rpc.confirmError = { InstructionError: [1, { Custom: 6036 }] };
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "send_failed"
+    );
+  });
+});
