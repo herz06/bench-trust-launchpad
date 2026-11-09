@@ -126,4 +126,22 @@ pub enum BenchError {
     PresaleNotFullyUsed,
     #[msg("The presale swap bought no tokens")]
     NothingBought,
+    // Settings and the close.
+    #[msg("Not a DAMM v2 config whose pool creator authority is this program's PDA")]
+    InvalidDammConfig,
+    #[msg("The starting price or the fee step doesn't follow from the starting market cap")]
+    InvalidTemplate,
+    #[msg("The template is frozen")]
+    TemplateIsFrozen,
+    #[msg("Launches are already open")]
+    LaunchesAlreadyOpen,
+    #[msg("Launches aren't open yet")]
+    LaunchesNotOpen,
+    // The payout.
+    #[msg("Payout accounts come in pairs: a ticket and a token account")]
+    OddPayoutAccounts,
+    #[msg("Not a ticket of this token's trusted sale")]
+    WrongPayoutTicket,
+    #[msg("The token account isn't the depositor's, or holds another token")]
+    WrongPayoutDestination,
 }

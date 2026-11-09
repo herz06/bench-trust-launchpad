@@ -1,7 +1,7 @@
 use anchor_lang::prelude::*;
 
 use crate::error::BenchError;
-use crate::{MAX_ORIGIN_LEN, MAX_PULL_KEYS, PASSKEY_LEN, RECOVERY_DELAY};
+use crate::{CLOSE_LAPSE, MAX_ORIGIN_LEN, MAX_PULL_KEYS, PASSKEY_LEN, RECOVERY_DELAY};
 
 /// Bench's settings, one account per program (`["global"]`).
 #[account]
@@ -169,6 +169,25 @@ impl TokenState {
     pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 8 + 4 + 8 + 44;
     /// Offset of `mint`, for memcmp filters (mint → token state).
     pub const MINT_OFFSET: usize = 40;
+
+    /// Whether the owner's close has lapsed by `now`: the sale is `Closed` and
+    /// the token hasn't launched `CLOSE_LAPSE` (7 days) after `closed_at`.
+    pub fn close_lapsed(&self, now: i64) -> bool {
+        self.phase == SalePhase::Closed && now >= self.closed_at.saturating_add(CLOSE_LAPSE)
+    }
+
+    /// Reopens a sale whose close has lapsed: depositors can withdraw again,
+    /// connections can deposit, and the owner can close again later. Every
+    /// instruction that needs an open sale calls this first, so nobody has to
+    /// send a transaction to reopen it. Returns whether it reopened.
+    pub fn settle_lapse(&mut self, now: i64) -> bool {
+        if !self.close_lapsed(now) {
+            return false;
+        }
+        self.phase = SalePhase::Open;
+        self.closed_at = 0;
+        true
+    }
 }
 
 /// One token per number (`["token_number", number as u32 LE]`): which mint

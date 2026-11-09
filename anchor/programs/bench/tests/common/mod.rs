@@ -7,6 +7,8 @@
 
 #![allow(dead_code)]
 
+pub mod launchpad;
+
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use bench::{ClientData, PasskeyApproval, PullKeys, TokenNumber, TokenState};
 use litesvm::types::{FailedTransactionMetadata, TransactionMetadata};

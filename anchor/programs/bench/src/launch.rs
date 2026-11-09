@@ -42,9 +42,9 @@ use crate::error::BenchError;
 use crate::events::Launched;
 use crate::state::{Global, LaunchRecord, SalePhase, TokenState};
 use crate::{
-    CLOSE_LAPSE, DAMM_POOL_CREATOR_SEED, GLOBAL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED,
-    LAUNCH_WSOL_SEED, PAYOUT_VAULT_SEED, POSITION_NFT_MINT_SEED, PRESALE_DUST_LAMPORTS,
-    SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, TOTAL_SUPPLY, WSOL_MINT,
+    DAMM_POOL_CREATOR_SEED, GLOBAL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED, LAUNCH_WSOL_SEED,
+    PAYOUT_VAULT_SEED, POSITION_NFT_MINT_SEED, PRESALE_DUST_LAMPORTS, SALE_VAULT_SEED,
+    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, TOTAL_SUPPLY, WSOL_MINT,
 };
 
 /// DAMM v2's global maximum sqrt price (Q64.64): the top of every Bench pool's range.
@@ -86,7 +86,7 @@ pub fn base_fee_bytes(sqrt_price_step_bps: u32) -> [u8; 27] {
     data
 }
 
-pub fn run(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> {
+pub fn handle_launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> {
     let payer_bump = [ctx.bumps.launch_payer];
     let creator_bump = [ctx.bumps.pool_creator];
     let nft_bump = [ctx.bumps.position_nft_mint];
@@ -97,10 +97,7 @@ pub fn run(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> {
 
     // A closed sale whose close hasn't lapsed, with the settings in place.
     require!(a.token_state.phase == SalePhase::Closed, BenchError::SaleNotClosed);
-    require!(
-        now < a.token_state.closed_at.saturating_add(CLOSE_LAPSE),
-        BenchError::CloseLapsed
-    );
+    require!(!a.token_state.close_lapsed(now), BenchError::CloseLapsed);
     require!(
         a.global.has_damm_config() && a.global.has_template(),
         BenchError::LaunchSettingsNotSet

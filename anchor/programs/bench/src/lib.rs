@@ -57,18 +57,25 @@ use anchor_spl::token::{
 };
 
 pub mod approval;
+pub mod close;
 mod error;
 mod events;
 pub mod launch;
+pub mod math;
 pub mod passkey;
+pub mod payout;
+pub mod settings;
 mod state;
 pub mod token_rules;
 
 pub use approval::ED25519_PROGRAM_ID;
+pub use close::*;
 pub use error::BenchError;
 pub use events::*;
 pub use launch::*;
 pub use passkey::{ClientData, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID, SECP256R1_PROGRAM_ID};
+pub use payout::*;
+pub use settings::*;
 pub use state::{Global, LaunchRecord, PullKeys, SalePhase, Ticket, TokenNumber, TokenState};
 pub use token_rules::WSOL_MINT;
 
@@ -414,8 +421,12 @@ pub mod bench {
             expires_at > ticket.last_approval_expires_at,
             BenchError::ApprovalAlreadyUsed
         );
-        // An open sale, not the owner's own, and at least the technical minimum.
+        // An open sale (a lapsed close counts as open again), not the owner's
+        // own, and at least the technical minimum.
         let state = &mut ctx.accounts.token_state;
+        if state.settle_lapse(now) {
+            emit!(SaleReopened { mint });
+        }
         require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
         require!(depositor != state.owner, BenchError::OwnerCantDeposit);
         require!(amount >= MIN_DEPOSIT_LAMPORTS, BenchError::DepositTooSmall);
@@ -458,9 +469,14 @@ pub mod bench {
     pub fn presale_withdraw(ctx: Context<PresaleWithdraw>) -> Result<()> {
         let amount = ctx.accounts.ticket.amount;
         require!(amount > 0, BenchError::EmptyTicket);
+        let now = Clock::get()?.unix_timestamp;
         let state = &mut ctx.accounts.token_state;
-        require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
         let mint = state.mint;
+        // A lapsed close counts as open again.
+        if state.settle_lapse(now) {
+            emit!(SaleReopened { mint });
+        }
+        require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
         let vault_bump = [state.sale_vault_bump];
         let vault_seeds: &[&[u8]] = &[SALE_VAULT_SEED, mint.as_ref(), &vault_bump];
 
@@ -486,7 +502,7 @@ pub mod bench {
         let depositor = ctx.accounts.depositor.key();
         let ticket = &mut ctx.accounts.ticket;
         ticket.amount = 0;
-        let ticket_closed = Clock::get()?.unix_timestamp > ticket.last_approval_expires_at;
+        let ticket_closed = now > ticket.last_approval_expires_at;
         if ticket_closed {
             ctx.accounts
                 .ticket
@@ -518,6 +534,56 @@ pub mod bench {
         Ok(())
     }
 
+    /// Sets Bench's dedicated DAMM v2 config: an account of DAMM v2 whose pool
+    /// creator authority is this program's PDA `["damm_pool_creator"]`.
+    pub fn set_damm_config(ctx: Context<SetDammConfig>) -> Result<()> {
+        settings::handle_set_damm_config(ctx)
+    }
+
+    /// Sets the template: the starting market cap M0 (lamports) and the two
+    /// numbers that follow from it, which the program checks: the starting
+    /// price `sqrt_min_price` and the fee scheduler's step. It computes the
+    /// launch liquidity itself. Refused once the template is frozen.
+    pub fn set_template(
+        ctx: Context<ChangeLaunchSettings>,
+        starting_market_cap: u64,
+        sqrt_min_price: u128,
+        fee_sqrt_price_step_bps: u32,
+    ) -> Result<()> {
+        settings::handle_set_template(
+            ctx,
+            starting_market_cap,
+            sqrt_min_price,
+            fee_sqrt_price_step_bps,
+        )
+    }
+
+    /// Freezes the template for good.
+    pub fn freeze_template(ctx: Context<ChangeLaunchSettings>) -> Result<()> {
+        settings::handle_freeze_template(ctx)
+    }
+
+    /// Opens launches for every token, once and for good: from then on owners
+    /// can close their trusted sales. No instruction turns it off again.
+    pub fn open_launches(ctx: Context<ChangeLaunchSettings>) -> Result<()> {
+        settings::handle_open_launches(ctx)
+    }
+
+    /// The owner closes their trusted sale: the amount freezes, and `launch`
+    /// may run. Needs launches open, an open sale holding more than 0 SOL, and
+    /// a registered pull key. Only the owner signs.
+    pub fn close_sale(ctx: Context<CloseSale>) -> Result<()> {
+        close::handle_close_sale(ctx)
+    }
+
+    /// Pays depositors their tokens after the launch, for anyone who pays the
+    /// fee. Remaining accounts are pairs: a ticket and a token account of the
+    /// ticket's depositor. Each gets `floor(deposit * tokens_bought /
+    /// presale_total)`; the ticket closes, refunding its rent to Bench's payer.
+    pub fn payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
+        payout::handle_payout(ctx)
+    }
+
     /// Launches a closed trusted sale, for anyone who pays the fee: creates the
     /// token's DAMM v2 pool through Bench's config with the program-owned,
     /// token-only position holding the full supply, locks its anchor slice for
@@ -526,7 +592,7 @@ pub mod bench {
     /// `rent_budget` is what the payer lends for DAMM v2's new accounts; the
     /// unused part comes back at the end.
     pub fn launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> {
-        launch::run(ctx, rent_budget)
+        launch::handle_launch(ctx, rent_budget)
     }
 
     /// Registers the owner's first pull key. The secp256r1 instruction directly
