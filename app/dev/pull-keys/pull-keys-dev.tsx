@@ -43,13 +43,20 @@ import {
   createPasskey,
 } from "../../lib/pull-keys/webauthn";
 import {
+  signingSession,
+  signOut,
+  startXSignIn,
+} from "../../lib/turnkey/client";
+import { TurnkeySigningError } from "../../lib/turnkey/signer";
+import {
   fetchConfig,
   fetchDevMembers,
+  fetchSignedInMember,
   loadPasskeys,
   relay,
   RelayError,
   savePasskey,
-  type DevMember,
+  type PageMember,
   type PullKeysConfig,
 } from "./dev-api";
 
@@ -99,16 +106,29 @@ function explorerUrl(config: PullKeysConfig, signature: string) {
 const message = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
-/** The relay's config and the dev members, loaded once. */
+/**
+ * The relay's config, the member signed in with X (if any), the dev members,
+ * and whether sign-in with X is available here.
+ */
 async function loadSetup(): Promise<{
   config: PullKeysConfig;
-  members: DevMember[];
+  members: PageMember[];
+  signedIn: PageMember | null;
+  signInAvailable: boolean;
 }> {
-  const [config, members] = await Promise.all([
+  const [config, devMembers, signedIn, signInAvailable] = await Promise.all([
     fetchConfig(),
     fetchDevMembers(),
+    fetchSignedInMember().catch(() => null),
+    fetch("/api/auth/config", { cache: "no-store" })
+      .then((response) => response.ok)
+      .catch(() => false),
   ]);
-  return { config, members };
+  const members: PageMember[] = [
+    ...(signedIn ? [signedIn] : []),
+    ...devMembers.map((member) => ({ ...member, kind: "dev" as const })),
+  ];
+  return { config, members, signedIn, signInAvailable };
 }
 
 /** A member's pull-keys account: its address, and the account or null if it doesn't exist yet. */
@@ -127,7 +147,15 @@ export function PullKeysDev() {
   });
   const config = setup.data?.config ?? null;
   const members = setup.data?.members ?? [];
+  const signedIn = setup.data?.signedIn ?? null;
+  const signInAvailable = setup.data?.signInAvailable ?? false;
   const loadError = setup.error ? message(setup.error) : null;
+  const signing = useSWR(
+    signedIn ? ["turnkey-signing-session", signedIn.id] : null,
+    () => signingSession(),
+    { revalidateOnFocus: false }
+  );
+  const [authError, setAuthError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string>("");
   const [busy, setBusy] = useState<string | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
@@ -205,6 +233,9 @@ export function PullKeysDev() {
           code: "simulation_failed",
           logs: [...error.logs],
         });
+      // Turnkey didn't sign, or its answer didn't check out.
+      else if (error instanceof TurnkeySigningError)
+        addLog({ action, error: error.message, code: `turnkey_${error.code}` });
       else addLog({ action, error: message(error) });
     } finally {
       setBusy(null);
@@ -326,8 +357,9 @@ export function PullKeysDev() {
     run("Register first passkey", async () => {
       const { key, proof } = await newKeyWithProof();
       return relay(
-        member!.id,
-        await buildRegisterPullKeyTransaction(await context(), { key, proof })
+        member!,
+        await buildRegisterPullKeyTransaction(await context(), { key, proof }),
+        { ownerSigns: true }
       );
     });
 
@@ -366,12 +398,13 @@ export function PullKeysDev() {
         expiresAt,
       });
       return relay(
-        member.id,
+        member,
         await buildAddPullKeyTransaction(await context(), {
           newKey: created.publicKey,
           approval,
           proof,
-        })
+        }),
+        { ownerSigns: true }
       );
     });
 
@@ -382,8 +415,9 @@ export function PullKeysDev() {
         key
       );
       return relay(
-        member!.id,
-        await buildRemovePullKeyTransaction(await context(), { key, approval })
+        member!,
+        await buildRemovePullKeyTransaction(await context(), { key, approval }),
+        { ownerSigns: true }
       );
     });
 
@@ -391,11 +425,12 @@ export function PullKeysDev() {
     run("Start recovery", async () => {
       const { key, proof } = await newKeyWithProof();
       return relay(
-        member!.id,
+        member!,
         await buildStartPullKeyRecoveryTransaction(await context(), {
           newKey: key,
           proof,
-        })
+        }),
+        { ownerSigns: true }
       );
     });
 
@@ -406,11 +441,13 @@ export function PullKeysDev() {
         KeyChangeAction.CancelRecovery,
         state.recovery.key
       );
+      // Cancelling needs only a passkey: the wallet doesn't sign.
       return relay(
-        member!.id,
+        member!,
         await buildCancelPullKeyRecoveryTransaction(await context(), {
           approval,
-        })
+        }),
+        { ownerSigns: false }
       );
     });
 
@@ -426,12 +463,66 @@ export function PullKeysDev() {
         </p>
         <h1 className="text-2xl font-semibold">Pull keys</h1>
         <p className="text-sm text-muted">
-          Register and change a dev member&apos;s pull keys, the passkeys
-          Bench&apos;s program checks before a pull. The relay adds the
-          member&apos;s and <code>bench_payer</code>&apos;s signatures. This
-          page exists only in dev builds.
+          Register and change pull keys, the passkeys Bench&apos;s program
+          checks before a pull. Sign in with X to act as yourself: your browser
+          signs with your Turnkey wallet, then the relay adds{" "}
+          <code>bench_payer</code>&apos;s signature. Dev members are signed by
+          the dev signer instead. This page exists only in dev builds.
         </p>
       </header>
+
+      <section className="space-y-3 rounded-xl border border-border bg-card p-5">
+        <h2 className="text-lg font-semibold">Sign in with X</h2>
+        {signedIn ? (
+          <div className="space-y-2 text-sm">
+            <p>
+              Signed in as <span className="font-mono">@{signedIn.handle}</span>
+              .{" "}
+              {signing.data
+                ? `Your browser can sign until ${signing.data.expiresAt.toLocaleString()}.`
+                : signing.data === null
+                  ? "This browser has no signing session: sign in again to sign."
+                  : "Checking the signing session…"}
+            </p>
+            <button
+              className="rounded-lg border border-border px-3 py-1.5 disabled:opacity-50"
+              disabled={busy !== null}
+              onClick={async () => {
+                await signOut();
+                window.location.reload();
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        ) : signInAvailable ? (
+          <div className="space-y-2 text-sm">
+            <p className="text-muted">
+              Signed out. Signing in makes a new signing key in this browser and
+              binds it to your X login.
+            </p>
+            <button
+              className="rounded-lg bg-primary px-4 py-2 font-medium text-primary-foreground disabled:opacity-50"
+              disabled={busy !== null}
+              onClick={() => {
+                setAuthError(null);
+                startXSignIn("/dev/pull-keys").catch((error: unknown) =>
+                  setAuthError(message(error))
+                );
+              }}
+            >
+              Sign in with X
+            </button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted">
+            Sign-in with X isn&apos;t configured here: set{" "}
+            <code>TURNKEY_FAKE=1</code> for the fake Turnkey organization, or
+            the <code>TURNKEY_*</code> settings.
+          </p>
+        )}
+        {authError && <p className="text-sm text-destructive">{authError}</p>}
+      </section>
 
       {loadError && (
         <p className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">
@@ -449,7 +540,7 @@ export function PullKeysDev() {
 
       <section className="space-y-3 rounded-xl border border-border bg-card p-5">
         <label className="flex flex-col gap-1 text-sm">
-          <span className="text-muted">Dev member</span>
+          <span className="text-muted">Member</span>
           <select
             className="rounded-lg border border-input bg-background px-3 py-2"
             value={memberId}
@@ -458,12 +549,15 @@ export function PullKeysDev() {
           >
             {members.length === 0 && (
               <option value="">
-                No dev members (run scripts/dev-members.ts)
+                No members: sign in with X, or run scripts/dev-members.ts
               </option>
             )}
             {members.map((candidate) => (
               <option key={candidate.id} value={candidate.id}>
                 @{candidate.handle}
+                {candidate.kind === "session"
+                  ? " (you, signed by Turnkey)"
+                  : " (dev member, dev signer)"}
               </option>
             ))}
           </select>
