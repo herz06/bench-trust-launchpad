@@ -25,6 +25,15 @@ Anyone can add liquidity to a public DAMM v2 pool. Outside SOL liquidity below t
 The full rules are in `creator-withdrawal-model.md` (Pull and restart). On DAMM v2 they map to:
 
 1. **Launch:** create the pool through the dynamic config with our token-only position, permanently lock the anchor slice, then swap the presale SOL in.
+    - **Built 2026-11-10**, as three calls into DAMM v2 from one instruction of Bench's program (`launch`):
+        - `initialize_pool_with_dynamic_config`: range from the template's `sqrt_min_price` to the global maximum, price at the minimum, the template's liquidity (the whole supply, no SOL), the market-cap fee schedule, `OnlyB`, timestamp activation.
+        - `permanent_lock_position`: the anchor, 1e-4 of the liquidity.
+        - `swap2`, exact in: the whole presale.
+    - **How the pool creation is fed.** Its `payer` pays the rent of every new account and also signs the token transfers, its `creator` isn't checked and becomes the position NFT's owner, and the position NFT's mint must sign. So:
+        - the payer is a program address without data, which holds lamports only inside the launch and is the delegate of the token vault for the supply;
+        - the creator is the token state, which therefore owns the position;
+        - the NFT's mint is a program address too, signed for by seeds, where the SDK uses a fresh keypair. The position's address then follows from the token's mint.
+    - **The limit that matters is the instruction trace:** 64 instructions per transaction, calls into other programs included. The launch runs 38.
 2. **Pull (`withdraw_all`):** claim the position's fees, `remove_all_liquidity`, and send all SOL to the owner.
 3. **Price drop:** one `swap2` PartialFill from the program vault with the price limit at `P_min`, offering at most half of the vault's tokens. With only the anchor left, very few tokens are needed, and the swap lands exactly on `P_min`.
 4. **Restart:** on DAMM v2, token-only liquidity can only be added at `P_min`. If the price drop reached it, add the vault's remaining tokens to the position in the same transaction. Otherwise the permissionless `reseed` does it once holders' sells have brought the price close: a finishing PartialFill sell of at most 0.1% of the vault's tokens lands exactly on `P_min`, then the remaining tokens go in token-only.
@@ -35,13 +44,13 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 
 | Component | Status |
 |---|---|
-| Token creation: mint, unchangeable metadata, full supply into the vault, mint authority revoked, token state, one-token-per-number PDA | New |
-| Presale: approvals, tickets, deposit/withdraw | New |
-| Presale token payout (permissionless batches) | New |
-| `close_sale`: launch switch, registered pull key, freeze the amount, 7-day lapse | New, small |
-| Launch switch (`open_launches`, one-way) | New, small |
-| Pull keys: register, add/remove, 7-day replacement | New, small |
-| Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue |
+| Token creation: mint, unchangeable metadata, full supply into the vault, mint authority revoked, token state, one-token-per-number PDA | New. Built 2026-11-09 |
+| Presale: approvals, tickets, deposit/withdraw | New. Built 2026-11-09 |
+| Presale token payout (permissionless batches) | New. Built 2026-11-10 |
+| `close_sale`: launch switch, registered pull key, freeze the amount, 7-day lapse | New, small. Built 2026-11-10 |
+| Launch switch (`open_launches`, one-way), the template and its freeze, the config's address | New, small. Built 2026-11-10 |
+| Pull keys: register, add/remove, 7-day replacement | New, small. Built 2026-11-09 |
+| Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue. Built 2026-11-10 |
 | Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
 | `claim_fees` with the 50/50 split of the LP share | New, CPI glue |
 | `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue |
@@ -60,6 +69,10 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 7. [x] Outside liquidity: an outside wallet adds SOL liquidity, the swap-down stops early, and `reseed` succeeds once holders' sells bring the price to `P_min`. **Verified on devnet 2026-11-08** (`spike/scripts/09-outside-liquidity.ts`), with the rules decided that day: the drop sells at most half the vault, and `reseed` finishes with a sell of at most 0.1% of the vault. Without the cap, large outside liquidity empties the vault before `P_min`.
 8. [x] Measure the real cost per launch and per restart, and confirm `withdraw_all` with the fee claim fits in one transaction. **Verified on devnet 2026-11-08** (`spike/scripts/10-costs-and-pull-tx.ts`): launch ~0.018 SOL (mostly rent), restart ~0.000034 SOL (fees and tip, no new accounts). The whole `withdraw_all` (fee claim, removal, price drop, restart, unwrap, fee split) landed in one transaction of 987 bytes and 96k CU; Bench's one-instruction version is estimated at 783 bytes.
 9. [x] Once Meteora has created the dynamic configs: `initialize_pool_with_dynamic_config` accepts our range, fee scheduler and `OnlyB` mode, and only our PDA can create pools with it. **Devnet config received 2026-11-08:** `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu` (index 8901), authority `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR`: the PDA (seed `damm_pool_creator`) of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`. **Verified on devnet 2026-11-08** (`spike/scripts/11-dynamic-config.ts`, `spike/scripts/12-config-pool.ts`): a dynamic config with that authority, and other signers are refused. Through a test program deployed at the devnet program ID (`spike/program/`), the PDA created pools with our range, the market-cap scheduler (stored exactly, expiration u32::MAX), `OnlyB` and timestamp activation, at `["pool", config, max, min]`. Config pools pay Meteora the standard 20% (referral: 20% of that), although the config account stores 0%. Creation through the config takes no WSOL (customizable pools take a 1-lamport minimum, item 1). A pool creation through it is 1,257 bytes as a legacy transaction, so the launch needs the shared lookup table (1,138 bytes) or a v1 transaction. Mainnet config: later.
+10. [ ] Bench's own program launches a token through the config: pool, anchor lock and presale buy in one instruction, sent by anyone.
+    - **Verified in LiteSVM 2026-11-10** against mainnet's DAMM v2 build and a copy of Bench's devnet config (`anchor/programs/bench/tests/launch.rs`): the pool carries the template (range, liquidity, anchor, fee schedule stored exactly, `OnlyB`), the position belongs to the token state, and the tokens bought match the curve to the base unit from 0.001 SOL to 10,000 SOL. A config turned static is refused by DAMM v2 (`InvalidConfigType`), which is why the program accepts only a dynamic one.
+    - **Verified on a devnet fork 2026-11-10** (a local chain forking devnet, so devnet's DAMM v2 build and Bench's real config; `npm run close-and-launch:devnet`): three launches with their payouts (one depositor, two, and the 0.001 SOL minimum), each read back and checked against the template. 190,000–198,000 compute units, 991 bytes, 0.0196 SOL of rent.
+    - **On devnet 2026-11-10:** the program is upgraded, the config and the template (`M0` = 50 SOL) are set, and a close is refused while launches are closed. **[VERIFY]** the launches on devnet itself: they need `open_launches`, which can't be undone there either.
 
 ---
 

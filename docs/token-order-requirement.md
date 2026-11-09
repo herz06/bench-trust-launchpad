@@ -27,7 +27,7 @@ A wrong order would put positions on the wrong side, invert every price in the U
 
 - [x] Confirmed on devnet how DAMM v2 assigns A and B (sorted or as passed): as passed, for customizable pools and for dynamic configs (2026-11-08).
 - [x] Mint grinding at token creation; the program rejects mints that don't sort before WSOL (built 2026-11-09: the backend's `grindMint` compares raw bytes; `create_token` refuses with `MintNotBeforeWsol`, covered by the LiteSVM tests, and the read-back checks the order again).
-- [ ] The launch position is token-only, above the current price.
+- [x] The launch position is token-only, above the current price (built 2026-11-10: `launch` creates the pool at the template's starting price with the whole supply as token A and no SOL, and passes the mint as token A and WSOL as token B; the LiteSVM tests and the read-back of three launches on a devnet fork check both mints and the price).
 - [ ] The price-drop swap after a pull moves the price down toward the start.
 - [ ] The indexer reports every price as SOL per token.
 - [ ] UI, chart and market cap show the normal price for every token (USD via a SOL/USD feed where shown).

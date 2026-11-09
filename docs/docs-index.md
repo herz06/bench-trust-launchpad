@@ -88,6 +88,17 @@ Details and exact values live in the files above.
         - A test that `presale_deposit` refuses a CPI call (step 6, with the stack-height check).
         - The deposit UI (step 9).
 5. **Close and launch:** Bench's one-time launch switch; the owner's `close_sale` (small, signed once with a durable nonce, needs the switch and a registered pull key, freezes the amount), then the permissionless `launch`: pool via the dedicated config with the program-owned position, anchor lock and presale swap, atomic and constant-size, retried by the backend until it lands; a close lapses if the launch is stuck for 7 days. Then token distribution to depositors in batches.
+    - **Built 2026-11-10, the program:**
+        - The launch settings: `set_damm_config`, `set_template`, `freeze_template` and `open_launches` (`creator-withdrawal-model.md`, Template and Closing the trusted sale).
+        - `close_sale` with its lapse, `launch` and `payout` (`creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `damm-v2.md`, section 2).
+        - Tests in LiteSVM against the real DAMM v2 program (mainnet's build, kept as a fixture): 178 in all.
+        - Scripts: one per launch setting for the admin, and `npm run close-and-launch:devnet`, which closes, launches and pays out with generated members and reads everything back.
+    - **Rehearsed on a devnet fork 2026-11-10** (a local chain forking devnet): the upgrade, the settings, a close refused while launches are closed, then on the fork only the switch and three launches with their payouts (one depositor, two, and the 0.001 SOL minimum). Every read-back matched the template.
+    - **On devnet 2026-11-10:**
+        - The upgrade: extended by 196,608 bytes (signature `2qqoZFs5uuvrcqThZ3F7gZoVEjdhvXV7sU17UBf9aGaYDjvGapSgR8QpzpGNQTRx4q4naL5cjJpg5XLzp89Ar7yE`), then upgraded (signature `aCBJ1knciXucjm3SuhXeu6BxCoptsHyn1Vk4AWPace5MHt2iHuVuMVzVoMBf2AVA8iocygKrmoR8qSt5EDmMp4U`); the deployed bytes match the build.
+        - `set_damm_config` over the existing settings: signature `2coU9Po53pNr7fq9iGeZYM75gYcAzBr8zm4HHDVRSLajFPqPHiZLpa3y9d7v49j3kidjiDgVyhgytNRQAvY7UNs1`. `set_template` with `M0` = 50 SOL: signature `HeqkMxxVx1WbGTKkLnbrAmk5Tj6Nfi8CewCzqrNa4dghagKruxNs386WQaLN1R9u1FjnWCbZ8nHBs5kCborSyBe`. The template isn't frozen.
+        - A generated owner's pull key, registered with a software passkey (signature `2bvFETsm6UM3ypxGAZe3zXKrFfbz3YGNZj2b1Yt8a9xUDFaMjKkAprB3znCJMA9L7USYWaqQm9UYGjAA1fCAviYC`); their close is refused with `LaunchesNotOpen` while launches are closed (simulated).
+        - **[VERIFY]** the switch and the launches on devnet itself. `open_launches` can't be undone there either, so it waits for an explicit go.
 6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; the on-chain passkey check and private submission (`creator-withdrawal-model.md`, Pull without warning).
 7. **`claim_fees`** with the 50/50 split.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
