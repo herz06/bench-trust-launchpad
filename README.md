@@ -349,7 +349,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    bun scripts/surfnet-load-damm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
    ```
 
-4. **The settle job** finishes what a close's own follow-up left unfinished: it sends the pending closes again, launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also finishes the restarts that pulls left owed and forwards Bench's share of the fees (The pull, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL`, `BENCH_PAYER_KEYPAIR_PATH`, and `DATABASE_URL` for the pending closes) and prints counts only. Run it on Windows, where Node is:
+4. **The settle job** finishes what a close's own follow-up left unfinished: it sends the pending closes again, launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also finishes the restarts that pulls left owed and forwards Bench's share of the fees (The pull, below), and since step 7 it collects Bench's half of the trading fees first (Claiming fees, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL`, `BENCH_PAYER_KEYPAIR_PATH`, and `DATABASE_URL` for the pending closes) and prints counts only. Run it on Windows, where Node is:
 
    ```bash
    npm run settle-sales -- --dry-run            # lists what a run would do and simulates each launch; sends nothing
@@ -412,7 +412,7 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
 
 2. **The settle job** (`npm run settle-sales`, as in Close and launch) does two more things:
    - **Restarts.** A pull whose price drop met someone else's liquidity leaves the restart owed, and the owner can't pull again until it is done. The job simulates `reseed` for each such token and sends it once holders have sold the price back to the pool's minimum; until then it counts the restart as waiting.
-   - **Fees.** It forwards Bench's share to the treasury (`sweep_treasury`) once 0.05 SOL has collected.
+   - **Fees.** It forwards Bench's share to the treasury (`sweep_treasury`) once 0.05 SOL has collected. Before that it collects Bench's half from the live tokens' positions (Claiming fees, below).
 
 3. **The dev page.** `/dev/pull` pulls the signed-in member's own token with a real passkey, through the same code. It needs a live token and a registered pull key (`/dev/pull-keys`) for that member, and exists only in dev builds. Open it at the origin the program's settings name.
 
@@ -440,10 +440,11 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
 
 ### End-to-end test
 
-`tests/e2e/pull.e2e.test.ts` launches two owners' tokens on a surfnet against the real Meteora DAMM v2 program, then pulls the way an owner's browser does: the page's loader, a software passkey's approval, the member's fake-Turnkey wallet, and the relay's handler with the app's own wiring for a cluster without Jito.
+`tests/e2e/pull.e2e.test.ts` launches three owners' tokens on a surfnet against the real Meteora DAMM v2 program, then pulls the way an owner's browser does: the page's loader, a software passkey's approval, the member's fake-Turnkey wallet, and the relay's handler with the app's own wiring for a cluster without Jito.
 
 - The first owner pulls after a holder bought: the SOL arrives in their wallet, the price is exactly the pool's minimum and the position is restarted. The same signed pull sent again is refused, and a second pull after another buy lands.
 - The second owner's pool also holds an outsider's position: the price drop stops above the minimum, the restart stays owed and Bench refuses another pull. The settle job forwards the fees to the treasury, leaves the restart alone until holders have sold the price down, then finishes it. The owner's next pull pays out what the restart's own sell made.
+- The fees without a pull (Claiming fees, below). While the second owner's restart is owed, Bench collects its half of what the position's anchor earned and the owner claims theirs through prepare and the relay. The third owner never pulls: Bench refuses the claims that can't pay before anything is signed, a claim pays the owner exactly what their page showed, and the settle job collects Bench's half, forwards it to the treasury and leaves the owner's half waiting for their next claim.
 
 It skips unless `PULL_E2E_RPC` names a surfnet:
 
@@ -453,15 +454,51 @@ PULL_E2E_RPC=http://127.0.0.1:8899 PULL_E2E_PROGRAM_SO=anchor/target/deploy/benc
 
 The buys, the sells and the outsider's position are plain DAMM v2 instructions, built by hand in `scripts/lib/damm-trades.ts`. CI's "Program" job runs the test with the other end-to-end tests, on the same surfnet.
 
+## Claiming fees
+
+Every trade pays the pool's fee, and what isn't Meteora's collects in the token's position: half of it is the owner's, half is Bench's. Each takes their half without a pull and without the other (`docs/creator-withdrawal-model.md`, Requirement 5 and Fees). DAMM v2 pays out all of a position's fees at once, so whoever comes first takes the other's half out too, to where it waits for them:
+
+- **The owner's claim** (`claim_fees`) needs their wallet's signature and no passkey. It pays the owner their half and everything else of theirs that waits in the token's SOL vault, and Bench's half goes to the program's fee account.
+- **Bench's collection** (`collect_fees`) needs no signature but the fee payer's, so anyone can send it. Bench's half goes to the program's fee account, and the owner's half waits in the token's SOL vault for their next claim or pull.
+
+In the app, a claim is two endpoints and a browser helper, like a deposit:
+
+- `app/lib/claim-fees/chain.ts` (`loadClaimable`) is what an owner's page reads from the browser's RPC: the fees the position holds (`claimable.ts`, the formula of Meteora's SDK), what waits in the SOL vault, what a claim would pay, and the reason if Bench would refuse one.
+- `app/lib/claim-fees/client.ts` (`claimFees`) asks `POST /api/claim-fees/prepare` for the claim and what it would pay, has the wallet sign it in the browser's Turnkey session, and posts it to `POST /api/claim-fees/relay`.
+- The relay (`app/lib/server/claim-fees-relay.ts`) builds the claim again for the signed-in member's own wallet and token, takes only a message that is the same byte for byte, simulates it, and only then adds `bench_payer`'s signature and sends it. It logs refusal codes only and stores nothing.
+- Bench refuses a claim before the owner signs where the program would refuse it (nothing to pay, or a payout that would leave the wallet below its rent minimum) and where it would pay the owner less than 0.00001 SOL, the fee Bench pays for a claim. The last is Bench's rule only: the program takes any claim that pays the owner something, from any fee payer.
+- One claim per member is relayed at a time, and ten in ten minutes. A claim that was sent and not seen to land is answered as "not confirmed": it may still land, so the page should load what is left to claim before the owner claims again.
+
+1. **The settle job** (`npm run settle-sales`, as in Close and launch) collects for Bench. Before it forwards the fees, it reads every live token's position and sends `collect_fees` where Bench's half has reached 0.01 SOL. A dry run lists how many tokens that is and counts their fees towards what a run would forward. A token whose fees can't be read is counted and passed over; the forwarding doesn't depend on the collections.
+
+2. **The dev page.** `/dev/pull` also shows the signed-in member what a claim would pay ("Your fees") and claims it, through the same code. Dev builds only.
+
+3. **A run on a real cluster** (devnet), with the generated members in a local database, through the same code as the app:
+
+   ```bash
+   npm run pull:devnet                                  # the survey also lists each live token's fees: in the position, Bench's half, what waits for the owner
+   npm run pull:devnet -- --collect dn1                 # Bench collects its half of the fees of dn1's token now, whatever the amount
+   npm run pull:devnet -- --expect-collect-refusal dn1  # nothing for Bench in the position: Bench sends no collection, and the program refuses one in simulation
+   npm run pull:devnet -- --claim dn1                   # dn1 claims: the page's reader, prepare, the wallet, the relay; then the read-back, to the lamport
+   npm run pull:devnet -- --expect-claim-refusal dn1    # a claim Bench must refuse before anything is signed, with the reason the page gave
+   ```
+
+   - The owner signs with their fake-Turnkey wallet. Everything else is the app's: the page's reader and `claimFees`, the routes' handlers, the relay with the server's settings, and the settle job's own collection.
+   - A second opinion on the numbers: `spike/scripts/18-check-claim.ts <mint>` reads a position's unclaimed fees with Meteora's own SDK and compares them with the app's. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key.
+
+The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above).
+
 ## Regenerating the Client
 
-If you modify the program, regenerate the TypeScript client:
+If you modify a program, build it and regenerate its TypeScript client:
 
 ```bash
-npm run setup   # Or: npm run anchor-build && npm run codama:js
+npm run anchor-build   # builds both programs and their IDLs
+npm run codama:bench   # Bench's client, into app/generated/bench
+npm run codama:js      # the vault's client, into app/generated/vault
 ```
 
-This uses [Codama](https://github.com/codama-idl/codama) to generate a type-safe client from the Anchor IDL.
+`npm run setup` is the build and the vault's client only. Both use [Codama](https://github.com/codama-idl/codama) to generate a type-safe client from the Anchor IDL.
 
 ## Learn More
 
