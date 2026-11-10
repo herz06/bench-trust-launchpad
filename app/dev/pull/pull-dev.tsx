@@ -4,6 +4,12 @@ import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { address, createSolanaRpc, type Address } from "@solana/kit";
 import {
+  createFeeChainReader,
+  loadClaimable,
+} from "../../lib/claim-fees/chain";
+import { claimFees, ClaimFeesRequestError } from "../../lib/claim-fees/client";
+import { CLAIM_MIN_PAYOUT_LAMPORTS } from "../../lib/claim-fees/preview";
+import {
   createPullChainReader,
   loadPullInput,
   type PullReadiness,
@@ -32,6 +38,11 @@ import { fetchSignedInMember, type PageMember } from "../pull-keys/dev-api";
  * signature, made in this browser's Turnkey session, and no server signs for
  * anyone here. The real page (step 9) loads the same data for every visitor
  * of a token's page, so that an owner's visit looks like anyone's.
+ *
+ * The page also shows the token's trading fees and claims them
+ * (`claim_fees`): what a claim would pay is read from the browser's RPC, the
+ * same accounts Bench's backend reads before it pays for the claim. A claim
+ * needs no passkey: Bench prepares it, the wallet signs, Bench relays it.
  */
 
 /** `GET /api/pull/config`: public values only. */
@@ -152,6 +163,26 @@ const OUTCOMES: Record<string, string> = {
     "Bench couldn't read the chain in the end: reload to see whether it landed",
 };
 
+/**
+ * The owner's live token and its pool, whenever the page knows them. Fees can
+ * be claimed while a restart is owed and without a pull key, so this is wider
+ * than "a pull is ready".
+ */
+function liveToken(
+  readiness: PullReadiness | null,
+  owner: Address
+): { owner: Address; mint: Address; pool: Address } | null {
+  if (!readiness) return null;
+  if (readiness.status === "ready")
+    return { owner, mint: readiness.input.mint, pool: readiness.input.pool };
+  if (
+    readiness.status === "restart-pending" ||
+    readiness.status === "no-pull-keys"
+  )
+    return { owner, mint: readiness.mint, pool: readiness.pool };
+  return null;
+}
+
 const WHY_NOT: Record<Exclude<PullReadiness["status"], "ready">, string> = {
   "no-token": "This wallet has no token on Bench.",
   "not-live": "The token hasn't launched yet: there is no liquidity to pull.",
@@ -193,6 +224,29 @@ export function PullDev() {
 
   const readiness = state.data?.readiness ?? null;
   const stateError = state.error ? message(state.error) : null;
+  const token = signedIn ? liveToken(readiness, signedIn.wallet) : null;
+  // What a claim would pay, kept fresh like the rest.
+  const fees = useSWR(
+    config && token
+      ? ([
+          "pull-dev-fees",
+          config.rpcUrl,
+          config.programId,
+          token.owner,
+          token.mint,
+          token.pool,
+        ] as const)
+      : null,
+    ([, rpcUrl, programId, owner, mint, pool]) =>
+      loadClaimable(createFeeChainReader(rpcUrl), programId, {
+        owner,
+        mint,
+        pool,
+      }),
+    { refreshInterval: REFRESH_MS, revalidateOnFocus: true }
+  );
+  const claimable = fees.data ?? null;
+  const feesError = fees.error ? message(fees.error) : null;
   const stale = state.data ? now - state.data.loadedAt > STALE_MS : false;
   const originMismatch =
     config &&
@@ -229,6 +283,29 @@ export function PullDev() {
     } finally {
       setBusy(false);
       await state.mutate();
+    }
+  }
+
+  /** The claim: Bench prepares it, the wallet signs it, Bench relays it. No passkey. */
+  async function claim() {
+    if (!claimable?.payable) return;
+    setBusy(true);
+    try {
+      const outcome = await claimFees();
+      addLog({
+        outcome: `Claimed: ${sol(outcome.payout.owner)} to your wallet, ${sol(outcome.payout.bench)} to Bench`,
+        signature: outcome.signature,
+      });
+    } catch (error) {
+      if (error instanceof ClaimFeesRequestError)
+        addLog({ error: error.message, code: error.code, logs: error.logs });
+      // Turnkey didn't sign, or its answer didn't check out.
+      else if (error instanceof TurnkeySigningError)
+        addLog({ error: error.message, code: `turnkey_${error.code}` });
+      else addLog({ error: message(error) });
+    } finally {
+      setBusy(false);
+      await Promise.all([state.mutate(), fees.mutate()]);
     }
   }
 
@@ -407,8 +484,62 @@ export function PullDev() {
         </section>
       )}
 
+      {signedIn && config && token && (
+        <section className="space-y-4 rounded-xl border border-border bg-card p-5">
+          <h2 className="text-lg font-semibold">Your fees</h2>
+          <p className="text-sm text-muted">
+            Every trade pays a fee, and the position&apos;s share of it is split
+            in half between you and Bench. A claim pays you your half, and
+            whatever already waits for you in the token&apos;s SOL vault: your
+            half of fees Bench collected, and what a restart or an earlier pull
+            left there. Bench pays the transaction&apos;s fee.
+          </p>
+          {claimable ? (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              <dt className="text-muted">Unclaimed in the position</dt>
+              <dd className="font-mono">
+                {sol(claimable.fees)} ({sol(claimable.bench)} of it Bench&apos;s
+                half)
+              </dd>
+              <dt className="text-muted">Waiting for you</dt>
+              <dd className="font-mono">{sol(claimable.waiting)}</dd>
+              <dt className="text-muted">A claim pays you</dt>
+              <dd className="font-mono">{sol(claimable.owner)}</dd>
+            </dl>
+          ) : (
+            <p className="text-sm text-muted">
+              {feesError
+                ? `Couldn't read the fees: ${feesError}`
+                : fees.isLoading
+                  ? "Loading…"
+                  : "The token's pool can't be read."}
+            </p>
+          )}
+          {claimable && (
+            <div className="space-y-2">
+              <button
+                className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+                onClick={() => void claim()}
+                disabled={busy || !claimable.payable}
+              >
+                {busy ? "Working…" : "Claim fees"}
+              </button>
+              <p className="text-xs text-muted">
+                {claimable.refusal === null
+                  ? "No passkey is asked for: your wallet signs, Bench relays."
+                  : claimable.refusal === "nothing_to_claim"
+                    ? "There is nothing to claim yet."
+                    : claimable.refusal === "below_minimum"
+                      ? `Bench relays a claim from ${sol(CLAIM_MIN_PAYOUT_LAMPORTS)} on, the fee it pays for one: claim once that much has collected.`
+                      : `Your wallet holds ${sol(claimable.walletLamports)}, and Solana refuses a payment that leaves a wallet below ${sol(claimable.rentMinimum)}: claim once that much has collected.`}
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
       <section className="space-y-3 rounded-xl border border-border bg-card p-5">
-        <h2 className="text-lg font-semibold">Pulls</h2>
+        <h2 className="text-lg font-semibold">Sent</h2>
         {log.length === 0 && (
           <p className="text-sm text-muted">Nothing sent yet.</p>
         )}
