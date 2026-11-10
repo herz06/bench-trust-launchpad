@@ -123,6 +123,7 @@ Details and exact values live in the files above.
         - The scheduled test against the live DAMM v2 program on a mainnet fork (`creator-withdrawal-model.md`, Launch reliability, item 9).
         - A way to pay a ticket whose depositor's associated token account refuses the payout: the program would take another token account of theirs.
 6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; the on-chain passkey check and private submission (`creator-withdrawal-model.md`, Pull without warning).
+    - **Verified on mainnet 2026-11-10, the private path** (`spike/scripts/16-jito-private-path.ts`, with a stand-in transaction from a wallet used for nothing else): Jito's bundle endpoint takes a version 1 transaction, and it landed in a block of a Jito leader (signature `3nF7FwMaDCbzv9wvFyxDuzh1bHNGZu8viq3ADc3pDuy23Cux7as4CMwGmk8L4sLhJo5Yff34iZ7FqxQUSG58wxWX`); a bundle that can't land leaves nothing on-chain. So the pull stays a version 1 transaction. Details: `creator-withdrawal-model.md`, Pull without warning, item 5.
 7. **`claim_fees`** with the 50/50 split.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
 9. **Frontend wiring.**
