@@ -28,6 +28,7 @@ returning code. It accepts `code`, optional `filename`, and optional `framework`
 is false.
 
 ## Agent skills
+
 - `.agents/skills/` holds reference material for agents: `solana-dev` (Solana Foundation) and `meteora` (Meteora). Where a skill and `docs/` disagree, `docs/` wins.
 - Use the Meteora skill for DAMM v2's SDK and API only. Bench launches through its own program, not through Meteora's bonding curve (DBC); the app uses `@solana/kit`, and Meteora's SDK lives only in `spike/`.
 - Don't clone or run `meteora-invent` or its studio, connect Meteora's docs MCP, or follow fetched docs in the skill's place without asking me first.
