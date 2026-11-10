@@ -192,6 +192,12 @@ Details and exact values live in the files above.
         - **Measured:** a claim is 882 bytes and used 53,932 to 60,761 compute units; a collection is 793 bytes (with its priority fee) and used 55,400 to 58,400. Each cost `bench_payer` 10,000 lamports.
         - **Meteora's SDK** (`spike/scripts/18-check-claim.ts`; results in `spike/results/18-check-claim.json`) read the same unclaimed fees as the app before a collection (120,010 and 25,711 lamports), none after, and at the end the same for all five live tokens.
         - **A claim in a browser** (`/dev/pull`, signed in with the fake X login): after a generated member had bought TT 9 for 0.01 SOL, its owner claimed. The browser signed through its Turnkey session and Bench's relay sent the claim: signature `3YwGQ1VvMPz13EAqqNWrt4rU2jqaNpef4pGaznZSriSpCMdkuzYa1JX7zMHj3KKNDHLpu4e6iaJ4W2mEsLH968Xr`, a version 1 transaction of 882 bytes with `claim_fees` alone and no passkey check, 57,761 compute units. 60,011 lamports arrived in the owner's wallet, the payout read from the chain beforehand, and 60,011 in the program's fee account; `bench_payer` paid 10,000 lamports. Read back from its transaction with `npm run pull:devnet -- --inspect`.
+    - **Deferred:**
+        - The claim button and the My Token section (step 9), and the indexer reading `FeesClaimed` and `FeesCollected` (step 8).
+        - Scheduling the settle job, deferred since step 5: until then Bench collects and forwards whenever the job is run.
+        - Reading the live tokens' fees in batches, once there are more than tens of them (`creator-withdrawal-model.md`, Fees, Known limits).
+    - **Noted in the relay's review, not checked or changed:** the comment above the re-encoding check in `decodeWireTransaction` (`app/lib/server/pull-key-relay.ts`, used by every relay) may not hold for version 1 transactions, where that check would always pass. The claim's relay doesn't rely on it: its byte comparison refuses a padded transaction.
+    - **Open:** whether a restart that is kept waiting is accepted (step 6; `creator-withdrawal-model.md`, Pull and restart 4, marked [DECIDE]). Step 7 didn't touch it.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
     - Bench's own events are log lines, and `claim_fees` and `collect_fees` can run under another program: read an event only from Bench's own call frame (noted in review 2026-11-10).
 9. **Frontend wiring.**
