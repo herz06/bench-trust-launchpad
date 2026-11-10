@@ -27,6 +27,8 @@ import {
   keyChangeChallenge,
   keyChangeChallengePreimage,
   publicKeyFromAttestationObject,
+  pullChallenge,
+  pullChallengePreimage,
   pullKeyChallenge,
   pullKeyChallengePreimage,
   secp256r1InstructionData,
@@ -246,6 +248,29 @@ describe("challenges", () => {
     );
     expect(bytesToHex(challenge)).toBe(vector.challengeHex);
     expect(base64url(challenge)).toBe(vector.challengeBase64url);
+  });
+
+  test("a pull", () => {
+    const vector = vectors.pull;
+    const mint = address(vector.mint);
+    const counter = BigInt(vector.counter);
+    const expiresAt = BigInt(vector.expiresAt);
+    expect(
+      bytesToHex(pullChallengePreimage(programId, mint, counter, expiresAt))
+    ).toBe(vector.preimageHex);
+    const challenge = pullChallenge(programId, mint, counter, expiresAt);
+    expect(bytesToHex(challenge)).toBe(vector.challengeHex);
+    expect(base64url(challenge)).toBe(vector.challengeBase64url);
+    // Another token, the next counter or another expiry: another challenge.
+    expect(
+      bytesToHex(pullChallenge(programId, owner, counter, expiresAt))
+    ).not.toBe(vector.challengeHex);
+    expect(
+      bytesToHex(pullChallenge(programId, mint, counter + 1n, expiresAt))
+    ).not.toBe(vector.challengeHex);
+    expect(
+      bytesToHex(pullChallenge(programId, mint, counter, expiresAt + 1n))
+    ).not.toBe(vector.challengeHex);
   });
 
   test("base64url round-trips", () => {
