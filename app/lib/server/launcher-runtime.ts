@@ -5,6 +5,7 @@ import { createSenderRpc } from "./bench-sender";
 import { serverEnv } from "./env";
 import {
   listEmptyTickets,
+  listPendingRestarts,
   listSalesInPhase,
   listUnpaidLaunches,
   listUnpaidTickets,
@@ -62,6 +63,7 @@ export async function createSettleDependencies(
     listClosedSales: () => listSalesInPhase(rpcUrl, SalePhase.Closed),
     listUnpaidLaunches: () => listUnpaidLaunches(rpcUrl),
     listEmptyTickets: () => listEmptyTickets(rpcUrl),
+    listPendingRestarts: () => listPendingRestarts(rpcUrl),
     print: options.print,
   };
 }

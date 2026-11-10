@@ -350,6 +350,28 @@ export async function readLaunchSettings(
   };
 }
 
+/**
+ * The treasury in the settings, where `sweep_treasury` sends Bench's share
+ * of the fees: null while the admin hasn't set one, undefined if the global
+ * settings don't exist. Read at "confirmed".
+ */
+export async function readTreasury(
+  reader: AccountReader,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Address | null | undefined> {
+  const [address] = await findGlobalPda({ programAddress });
+  const data = await readProgramAccount(
+    reader,
+    address,
+    programAddress,
+    getGlobalSize(),
+    GLOBAL_DISCRIMINATOR
+  );
+  if (!data) return undefined;
+  const { treasury } = getGlobalDecoder().decode(data);
+  return treasury === UNSET_ADDRESS ? null : treasury;
+}
+
 // ---------------------------------------------------------------- what the catch-up job lists
 
 /** How many addresses one `getMultipleAccounts` call may name. */
@@ -527,6 +549,33 @@ export async function listUnpaidLaunches(
       mint: record.mint,
       unpaidTickets: record.unpaidTickets,
     }))
+    .sort((a, b) => (a.mint < b.mint ? -1 : 1));
+}
+
+/** A live token whose last pull left its restart to `reseed`. */
+export type PendingRestart = { mint: Address; pool: Address };
+
+/**
+ * The live tokens whose launch record says a restart is pending, in mint
+ * order (docs/creator-withdrawal-model.md, Pull and restart 4). Every launch
+ * record is found by its size and discriminator and read again, directly; the
+ * flag is taken from that (see `readAccountsOfKind`).
+ */
+export async function listPendingRestarts(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<PendingRestart[]> {
+  const records = await readAccountsOfKind(
+    rpcUrl,
+    programAddress,
+    getLaunchRecordSize(),
+    LAUNCH_RECORD_DISCRIMINATOR
+  );
+  const decoder = getLaunchRecordDecoder();
+  return records
+    .map(({ data }) => decoder.decode(data))
+    .filter((record) => record.restartPending)
+    .map((record) => ({ mint: record.mint, pool: record.pool }))
     .sort((a, b) => (a.mint < b.mint ? -1 : 1));
 }
 

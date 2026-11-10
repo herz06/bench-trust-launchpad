@@ -18,6 +18,7 @@ import {
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
+  getGlobalDecoder,
   getGlobalEncoder,
   getLaunchRecordEncoder,
   getTicketEncoder,
@@ -42,10 +43,12 @@ import {
   LAUNCH_RENT_BUDGET_LAMPORTS,
   listEmptyTickets,
   listSalesInPhase,
+  listPendingRestarts,
   listUnpaidLaunches,
   listUnpaidTickets,
   readLaunchRecord,
   readLaunchSettings,
+  readTreasury,
   readTokenState,
   TOKEN_STATE_PHASE_OFFSET,
 } from "./launch-chain";
@@ -261,6 +264,7 @@ function launchRecordData(fields: {
   pool?: Address;
   position?: Address;
   tokensBought?: bigint;
+  restartPending?: boolean;
 }): Uint8Array {
   return Uint8Array.from(
     getLaunchRecordEncoder().encode({
@@ -273,9 +277,9 @@ function launchRecordData(fields: {
       bump: 255,
       payoutVaultBump: 254,
       positionNftMintBump: 253,
-      restartPending: false,
-      pulls: 0,
-      lastPullAt: 0n,
+      restartPending: fields.restartPending ?? false,
+      pulls: fields.restartPending ? 1 : 0,
+      lastPullAt: fields.restartPending ? 1_800_001_000n : 0n,
       reserved: new Uint8Array(51),
     })
   );
@@ -394,6 +398,31 @@ describe("reading one token's accounts", () => {
       dammConfig: CONFIG,
       startingMarketCap: 50_000_000_000n,
     });
+  });
+
+  test("the treasury: undefined without global settings, null until the admin sets one", async () => {
+    const chain = createFakeChain();
+    expect(await readTreasury(chain.reader)).toBeUndefined();
+    await deployPrograms(chain, { benchPayer: PAYER });
+    expect(await readTreasury(chain.reader)).toBeNull();
+
+    const [global] = await findGlobalPda();
+    const settings = chain.accounts.get(global)!;
+    chain.set({
+      ...settings,
+      data: Uint8Array.from(
+        getGlobalEncoder().encode({
+          ...getGlobalDecoder().decode(settings.data),
+          treasury: addressOf(77),
+          benchFeesBump: 254,
+        })
+      ),
+    });
+    expect(await readTreasury(chain.reader)).toBe(addressOf(77));
+
+    // An account at that address that isn't the program's settings.
+    chain.set({ ...settings, owner: SYSTEM_PROGRAM });
+    expect(await readTreasury(chain.reader)).toBeUndefined();
   });
 });
 
@@ -793,6 +822,55 @@ describe("what the catch-up job lists", () => {
           },
         },
       ]);
+      const [read] = stub.callsOf("getMultipleAccounts");
+      expect([...read.params[0]].sort()).toEqual(
+        [1, 2, 3].map(addressOf).sort()
+      );
+      expect(read.params[1].commitment).toBe("confirmed");
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("the live tokens whose last pull left its restart to reseed, in mint order", async () => {
+    const stub = await rpcStub([
+      benchAccount(
+        1,
+        launchRecordData({
+          mint: addressOf(33),
+          unpaidTickets: 0,
+          pool: addressOf(133),
+          restartPending: true,
+        })
+      ),
+      benchAccount(
+        2,
+        launchRecordData({ mint: addressOf(31), unpaidTickets: 2 })
+      ),
+      benchAccount(
+        3,
+        launchRecordData({
+          mint: addressOf(32),
+          unpaidTickets: 1,
+          pool: addressOf(132),
+          restartPending: true,
+        })
+      ),
+      benchAccount(
+        4,
+        tokenStateData({ owner: OWNER, mint: MINT, phase: SalePhase.Live })
+      ),
+    ]);
+    try {
+      expect(await listPendingRestarts(stub.url)).toEqual([
+        { mint: addressOf(32), pool: addressOf(132) },
+        { mint: addressOf(33), pool: addressOf(133) },
+      ]);
+      // Found as launch records, by size and discriminator alone: the flag
+      // changes, so it is read from the accounts themselves.
+      const [search] = stub.callsOf("getProgramAccounts");
+      expect(search.params[1].filters).toHaveLength(2);
+      expect(search.params[1].filters[0]).toEqual({ dataSize: 191 });
       const [read] = stub.callsOf("getMultipleAccounts");
       expect([...read.params[0]].sort()).toEqual(
         [1, 2, 3].map(addressOf).sort()

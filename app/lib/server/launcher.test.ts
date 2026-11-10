@@ -38,10 +38,12 @@ import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   CLOSE_TICKET_DISCRIMINATOR,
+  findBenchFeesPda,
   findGlobalPda,
   findTokenStatePda,
   getGlobalDecoder,
   getGlobalEncoder,
+  getGlobalSize,
   getLaunchRecordDecoder,
   getLaunchRecordEncoder,
   getLaunchRecordSize,
@@ -51,10 +53,13 @@ import {
   getTokenStateDecoder,
   getTokenStateEncoder,
   getTokenStateSize,
+  GLOBAL_DISCRIMINATOR,
   LAUNCH_DISCRIMINATOR,
   LAUNCH_RECORD_DISCRIMINATOR,
   PAYOUT_DISCRIMINATOR,
+  RESEED_DISCRIMINATOR,
   SalePhase,
+  SWEEP_TREASURY_DISCRIMINATOR,
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
   TOTAL_SUPPLY,
@@ -93,6 +98,7 @@ import {
   LAUNCH_MIN_PAYER_LAMPORTS,
   LAUNCH_RENT_BUDGET_LAMPORTS,
   type EmptyTicket,
+  type PendingRestart,
   type SaleSummary,
   type UnpaidLaunch,
   type UnpaidTicket,
@@ -131,6 +137,16 @@ import {
   createLauncherDependencies,
   createSettleDependencies,
 } from "./launcher-runtime";
+import {
+  readCollectedFees,
+  RESEED_COMPUTE_UNIT_LIMIT,
+  RESEED_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  RESEED_PRIORITY_FEE,
+  reseedToken,
+  SWEEP_COMPUTE_UNIT_LIMIT,
+  SWEEP_MIN_LAMPORTS,
+  sweepTreasury,
+} from "./pull-upkeep";
 import { SECRET_RPC_URL } from "./test-env";
 import {
   createFakeChain,
@@ -347,7 +363,13 @@ function debit(ledger: Ledger, at: Address, lamports: bigint) {
 
 // ---------------------------------------------------------------- a transaction, decoded and checked
 
-type Kind = "create-token-account" | "launch" | "payout" | "close-ticket";
+type Kind =
+  | "create-token-account"
+  | "launch"
+  | "payout"
+  | "close-ticket"
+  | "reseed"
+  | "sweep-treasury";
 
 type SentInstruction = {
   kind: Kind;
@@ -404,6 +426,9 @@ async function decodeSent(wire: Base64EncodedWireTransaction): Promise<Sent> {
       else if (startsWith(data, PAYOUT_DISCRIMINATOR)) kind = "payout";
       else if (startsWith(data, CLOSE_TICKET_DISCRIMINATOR))
         kind = "close-ticket";
+      else if (startsWith(data, RESEED_DISCRIMINATOR)) kind = "reseed";
+      else if (startsWith(data, SWEEP_TREASURY_DISCRIMINATOR))
+        kind = "sweep-treasury";
       else throw new Error("A Bench instruction the launcher never sends");
       return {
         kind,
@@ -454,6 +479,8 @@ type Env = {
   tamperLaunch?: (ledger: Ledger, a: LaunchAddresses) => void;
   /** The program refuses every payout (as after a bad upgrade). */
   payoutsRefused: boolean;
+  /** The tokens whose price a finishing sell can bring to the pool's minimum: `reseed` runs for these. */
+  priceAtMinimum: Set<Address>;
 };
 
 /** The limits measured in the program's tests (tests/payout.rs). */
@@ -805,6 +832,60 @@ async function runCloseTicket(
   return { trace: 1, units: 6_119n };
 }
 
+/** An Anchor error as the program logs it: its name and number. */
+const anchorError = (code: number, name: string) =>
+  custom(
+    code,
+    `AnchorError occurred. Error Code: ${name}. Error Number: ${code}. Error Message: ${name}.`
+  );
+
+/** `reseed`: refused until the token's price is within a finishing sell of the minimum. */
+async function runReseed(
+  ledger: Ledger,
+  [, , recordAddress]: Address[],
+  env: Env
+): Promise<Ran> {
+  const record = readRecord(ledger, recordAddress);
+  if (!record) throw custom(3012, "AccountNotInitialized");
+  if (!record.restartPending) throw anchorError(6078, "NoRestartPending");
+  if (!env.priceAtMinimum.has(record.mint))
+    throw anchorError(6079, "PriceNotAtMinimum");
+  setData(
+    ledger,
+    recordAddress,
+    Uint8Array.from(
+      getLaunchRecordEncoder().encode({ ...record, restartPending: false })
+    )
+  );
+  // The wrapped-SOL account's rent is lent and returned within the instruction.
+  return { trace: 9, units: 86_806n };
+}
+
+/** `sweep_treasury`: everything in `["bench_fees"]` above its rent minimum, to the treasury in the settings. */
+async function runSweepTreasury(
+  ledger: Ledger,
+  [globalAddress, benchFees, treasury]: Address[]
+): Promise<Ran> {
+  const settings = ofProgram(
+    ledger,
+    globalAddress,
+    getGlobalSize(),
+    GLOBAL_DISCRIMINATOR
+  );
+  if (!settings) throw custom(3012, "AccountNotInitialized");
+  const global = getGlobalDecoder().decode(settings.data);
+  if (global.treasury === SYSTEM_PROGRAM)
+    throw anchorError(6070, "TreasuryNotSet");
+  if (treasury !== global.treasury) throw anchorError(6071, "WrongTreasury");
+  const lamports = (ledger.get(benchFees)?.lamports ?? 0n) - rentFor(0);
+  if (lamports <= 0n) throw anchorError(6072, "NothingToSweep");
+  if ((ledger.get(treasury)?.lamports ?? 0n) + lamports < rentFor(0))
+    throw anchorError(6073, "TreasuryBelowRent");
+  debit(ledger, benchFees, lamports);
+  credit(ledger, treasury, lamports);
+  return { trace: 2, units: 7_978n };
+}
+
 /**
  * Runs `sent` on a copy of `ledger`, as the cluster would: all of it or
  * nothing. The fee is the payer's either way.
@@ -847,7 +928,11 @@ async function runTransaction(
             ? await runLaunch(work, instruction.accounts, instruction.data, env)
             : instruction.kind === "payout"
               ? await runPayout(work, instruction.accounts, env)
-              : await runCloseTicket(work, instruction.accounts, env);
+              : instruction.kind === "reseed"
+                ? await runReseed(work, instruction.accounts, env)
+                : instruction.kind === "sweep-treasury"
+                  ? await runSweepTreasury(work, instruction.accounts)
+                  : await runCloseTicket(work, instruction.accounts, env);
       trace += ran.trace;
       units += ran.units;
     } catch (error) {
@@ -1039,7 +1124,12 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
   if (options.settings !== false) setSettings();
   credit(chain.accounts, payer.address, options.balance ?? 10n * SOL);
 
-  const env: Env = { now: NOW, boughtOffset: 0n, payoutsRefused: false };
+  const env: Env = {
+    now: NOW,
+    boughtOffset: 0n,
+    payoutsRefused: false,
+    priceAtMinimum: new Set(),
+  };
   const rpc = createFakeRpc(chain, env);
   let time = 0;
   const clock = {
@@ -2983,6 +3073,13 @@ function job(w: World, overrides: Partial<SettleDependencies> = {}) {
         }))
         .sort((a, b) => (a.address < b.address ? -1 : 1));
     },
+    listPendingRestarts: async (): Promise<PendingRestart[]> => {
+      note("list pending restarts");
+      return scan(w, readRecord)
+        .filter(({ value }) => value.restartPending)
+        .map(({ value }) => ({ mint: value.mint, pool: value.pool }))
+        .sort((a, b) => (a.mint < b.mint ? -1 : 1));
+    },
     print: (line) => lines.push(line),
     ...overrides,
   };
@@ -3082,6 +3179,7 @@ describe("settleSales: run", () => {
       "list closed sales (after 1 sends)",
       "list unpaid launches (after 3 sends)",
       "list empty tickets (after 6 sends)",
+      "list pending restarts (after 7 sends)",
     ]);
     const landed = b.landed();
     expect(kindsOf(landed)).toEqual([
@@ -3132,6 +3230,12 @@ describe("settleSales: run", () => {
       dueTickets: 1,
       ticketsClosed: 1,
       ticketCloseFailures: 0,
+      pendingRestarts: 0,
+      reseeded: 0,
+      restartsWaiting: 0,
+      reseedFailures: {},
+      feesCollectedLamports: 0n,
+      feesSweptLamports: 0n,
       balanceLamports: start,
       spentLamports: spent,
     });
@@ -3161,6 +3265,8 @@ describe("settleSales: run", () => {
       "[settle-sales] payouts: complete 3, incomplete 0, failed 0; tickets paid 7, stuck 0",
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] ticket closes: closed 1, failed 0",
+      "[settle-sales] pending restarts: 0",
+      "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
     ]);
     expectCountsOnly(j.lines);
@@ -3770,6 +3876,12 @@ describe("settleSales: dry run", () => {
       dueTickets: 1,
       ticketsClosed: 0,
       ticketCloseFailures: 0,
+      pendingRestarts: 0,
+      reseeded: 0,
+      restartsWaiting: 0,
+      reseedFailures: {},
+      feesCollectedLamports: 0n,
+      feesSweptLamports: 0n,
       balanceLamports: balance,
       estimatedLamports: cost,
     });
@@ -3781,6 +3893,8 @@ describe("settleSales: dry run", () => {
       "[settle-sales] launch simulations: ok 2, failed 0",
       "[settle-sales] tokens with unpaid tickets: 1 (2 tickets)",
       "[settle-sales] empty tickets: 2 (due 1)",
+      "[settle-sales] pending restarts: 0",
+      "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
     ]);
     expectCountsOnly(j.lines);
@@ -3848,8 +3962,478 @@ describe("settleSales: dry run", () => {
       "[settle-sales] closed sales: 0 (to launch 0, lapsed 0)",
       "[settle-sales] tokens with unpaid tickets: 0 (0 tickets)",
       "[settle-sales] empty tickets: 0 (due 0)",
+      "[settle-sales] pending restarts: 0",
+      "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       "[settle-sales] cost: at most about 0 SOL; bench_payer holds 10 SOL",
     ]);
+  });
+});
+
+// ---------------------------------------------------------------- after a pull
+
+/** The settings with a treasury, which holds `lamports` already (a multisig's vault does). */
+async function setTreasury(w: World, lamports: bigint = SOL): Promise<Address> {
+  const treasury = (await generateKeyPairSigner()).address;
+  const [global] = await findGlobalPda();
+  setData(
+    w.chain.accounts,
+    global,
+    Uint8Array.from(
+      getGlobalEncoder().encode({
+        ...getGlobalDecoder().decode(w.chain.accounts.get(global)!.data),
+        treasury,
+      })
+    )
+  );
+  if (lamports > 0n) credit(w.chain.accounts, treasury, lamports);
+  return treasury;
+}
+
+/** Bench's share of the fees as pulls leave it: `lamports` above the account's rent minimum. */
+async function collectFees(w: World, lamports: bigint): Promise<Address> {
+  const [benchFees] = await findBenchFeesPda();
+  const held = w.chain.accounts.get(benchFees)?.lamports ?? 0n;
+  credit(
+    w.chain.accounts,
+    benchFees,
+    (held === 0n ? rentFor(0) : 0n) + lamports
+  );
+  return benchFees;
+}
+
+const lamportsAt = (w: World, at: Address) =>
+  w.chain.accounts.get(at)?.lamports ?? 0n;
+
+describe("reseedToken: the restart a pull left behind", () => {
+  test("nothing owed: nothing is simulated or sent", async () => {
+    const { w, sale } = await launched();
+    const sends = w.rpc.sends.length;
+    const simulations = w.rpc.simulations.length;
+    expect(await reseedToken(sale.mint, w.deps)).toEqual({
+      status: "not-pending",
+    });
+    // A token that isn't live has no launch record at all.
+    const closed = await w.addSale([SOL]);
+    expect(await reseedToken(closed.mint, w.deps)).toEqual({
+      status: "not-pending",
+    });
+    expect(w.rpc.sends).toHaveLength(sends);
+    expect(w.rpc.simulations).toHaveLength(simulations);
+  });
+
+  test("while the price isn't back at the minimum the program refuses: not yet, at no cost", async () => {
+    const { w, sale } = await launched();
+    patchRecord(w, sale, { restartPending: true });
+    const balance = w.balance();
+    const sends = w.rpc.sends.length;
+    const simulations = w.rpc.simulations.length;
+
+    expect(await reseedToken(sale.mint, w.deps)).toEqual({ status: "not-yet" });
+    // Simulated once, never sent: the refusal costs nothing.
+    expect(w.rpc.simulations).toHaveLength(simulations + 1);
+    expect(w.rpc.sends).toHaveLength(sends);
+    expect(w.balance()).toBe(balance);
+    expect(w.record(sale)?.restartPending).toBe(true);
+  });
+
+  test("once the price is there: one transaction of bench_payer's, and the restart isn't owed anymore", async () => {
+    const { w, sale } = await launched();
+    patchRecord(w, sale, { restartPending: true });
+    w.env.priceAtMinimum.add(sale.mint);
+    const balance = w.balance();
+    const landedBefore = w.rpc.landed.length;
+
+    expect(await reseedToken(sale.mint, w.deps)).toEqual({
+      status: "reseeded",
+    });
+    expect(w.record(sale)?.restartPending).toBe(false);
+
+    const [sent] = w.rpc.landed.slice(landedBefore);
+    expect(sent.version).toBe(1);
+    expect(sent.feePayer).toBe(w.payer.address);
+    expect(sent.signers).toEqual([w.payer.address]);
+    expect(sent.config).toEqual({
+      computeUnitLimit: RESEED_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: RESEED_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      priorityFeeLamports: RESEED_PRIORITY_FEE.startLamports,
+    });
+    expect(sent.instructions).toHaveLength(1);
+    const [reseed] = sent.instructions;
+    expect(reseed.kind).toBe("reseed");
+    // The payer, the token's state and record, its mint; the pool and the position of the record.
+    expect(reseed.accounts.slice(0, 4)).toEqual([
+      w.payer.address,
+      sale.state,
+      sale.a.launchRecord,
+      sale.mint,
+    ]);
+    expect(reseed.accounts[9]).toBe(sale.a.pool);
+    expect(reseed.accounts[10]).toBe(sale.a.position);
+    // It cost the fee and its priority fee, nothing else.
+    expect(balance - w.balance()).toBe(
+      LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.startLamports
+    );
+
+    // Again: nothing is owed.
+    expect(await reseedToken(sale.mint, w.deps)).toEqual({
+      status: "not-pending",
+    });
+  });
+
+  test("a restart that lands late still counts, and the priority fee rises until it does", async () => {
+    const { w, sale } = await launched();
+    patchRecord(w, sale, { restartPending: true });
+    w.env.priceAtMinimum.add(sale.mint);
+    w.rpc.options.blockhashLifetime = 3;
+    w.rpc.forgetSends();
+    // The first blockhash's sends are all lost; under the second it lands.
+    w.rpc.options.landOnSend = 5;
+    const landedBefore = w.rpc.landed.length;
+    expect(await reseedToken(sale.mint, w.deps)).toEqual({
+      status: "reseeded",
+    });
+    const [sent] = w.rpc.landed.slice(landedBefore);
+    expect(sent.config.priorityFeeLamports).toBeGreaterThan(
+      RESEED_PRIORITY_FEE.startLamports
+    );
+    expect(sent.config.priorityFeeLamports).toBeLessThanOrEqual(
+      RESEED_PRIORITY_FEE.maxLamports
+    );
+  });
+
+  test("what goes wrong is a kind, and names nothing", async () => {
+    const { w, sale } = await launched();
+    patchRecord(w, sale, { restartPending: true });
+    w.env.priceAtMinimum.add(sale.mint);
+
+    // Another refusal than "not yet".
+    w.rpc.options.simulationError = () => ({
+      InstructionError: [0, { Custom: 3012 }],
+    });
+    const refused = await reseedToken(sale.mint, w.deps);
+    expect(refused).toEqual({ status: "failed", kind: "simulation-failed" });
+    w.rpc.options.simulationError = undefined;
+
+    // The RPC doesn't answer.
+    w.rpc.options.down = true;
+    const down = await reseedToken(sale.mint, w.deps);
+    expect(down).toEqual({ status: "failed", kind: "rpc-error" });
+    w.rpc.options.down = false;
+
+    // The chain can't be read.
+    w.chain.failReads = true;
+    const unread = await reseedToken(sale.mint, w.deps);
+    expect(unread).toEqual({ status: "failed", kind: "chain-error" });
+    w.chain.failReads = false;
+
+    // A record whose token can't be found.
+    w.chain.accounts.delete(sale.a.tokenVault);
+    const lost = await reseedToken(sale.mint, w.deps);
+    expect(lost).toEqual({ status: "failed", kind: "no-token" });
+
+    for (const outcome of [refused, down, unread, lost])
+      expectNothingNamed(outcome);
+    expect(w.record(sale)?.restartPending).toBe(true);
+  });
+});
+
+describe("sweepTreasury: Bench's share of the fees", () => {
+  test("without a treasury nothing is forwarded", async () => {
+    const w = await world();
+    await collectFees(w, SOL);
+    expect(await readCollectedFees(w.deps)).toEqual({
+      treasury: null,
+      lamports: SOL,
+    });
+    expect(await sweepTreasury(w.deps)).toEqual({ status: "no-treasury" });
+    expect(w.rpc.sends).toHaveLength(0);
+  });
+
+  test("below the threshold the fees wait: a sweep costs a fee", async () => {
+    const w = await world();
+    await setTreasury(w);
+    expect(await sweepTreasury(w.deps)).toEqual({
+      status: "below-threshold",
+      lamports: 0n,
+    });
+    const benchFees = await collectFees(w, SWEEP_MIN_LAMPORTS - 1n);
+    expect(await sweepTreasury(w.deps)).toEqual({
+      status: "below-threshold",
+      lamports: SWEEP_MIN_LAMPORTS - 1n,
+    });
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(lamportsAt(w, benchFees)).toBe(rentFor(0) + SWEEP_MIN_LAMPORTS - 1n);
+  });
+
+  test("from the threshold on: everything above the rent minimum goes to the treasury in the settings", async () => {
+    const w = await world();
+    const treasury = await setTreasury(w);
+    const benchFees = await collectFees(w, SWEEP_MIN_LAMPORTS + 123n);
+    const balance = w.balance();
+
+    expect(await sweepTreasury(w.deps)).toEqual({
+      status: "swept",
+      lamports: SWEEP_MIN_LAMPORTS + 123n,
+    });
+    expect(lamportsAt(w, treasury)).toBe(SOL + SWEEP_MIN_LAMPORTS + 123n);
+    expect(lamportsAt(w, benchFees)).toBe(rentFor(0));
+    // bench_payer paid the fee, and nothing of the fees passed through it.
+    expect(balance - w.balance()).toBe(LAMPORTS_PER_SIGNATURE);
+
+    const sent = w.rpc.landed.at(-1)!;
+    expect(sent.signers).toEqual([w.payer.address]);
+    expect(sent.config).toEqual({
+      computeUnitLimit: SWEEP_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+    });
+    expect(sent.instructions.map((instruction) => instruction.kind)).toEqual([
+      "sweep-treasury",
+    ]);
+    expect(sent.instructions[0].accounts[2]).toBe(treasury);
+
+    // Nothing is left to forward.
+    expect(await sweepTreasury(w.deps)).toEqual({
+      status: "below-threshold",
+      lamports: 0n,
+    });
+  });
+
+  test("the threshold can be set", async () => {
+    const w = await world();
+    const treasury = await setTreasury(w);
+    await collectFees(w, 10_000n);
+    expect(await sweepTreasury(w.deps, { minLamports: 10_001n })).toEqual({
+      status: "below-threshold",
+      lamports: 10_000n,
+    });
+    expect(await sweepTreasury(w.deps, { minLamports: 10_000n })).toEqual({
+      status: "swept",
+      lamports: 10_000n,
+    });
+    expect(lamportsAt(w, treasury)).toBe(SOL + 10_000n);
+  });
+
+  test("an empty treasury isn't sent less than its rent minimum: the program would refuse", async () => {
+    const w = await world();
+    const treasury = await setTreasury(w, 0n);
+    await collectFees(w, rentFor(0) - 1n);
+    expect(await sweepTreasury(w.deps, { minLamports: 1n })).toEqual({
+      status: "failed",
+      kind: "treasury-below-rent",
+    });
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(w.rpc.simulations).toHaveLength(0);
+
+    // One lamport more, and it goes.
+    await collectFees(w, 1n);
+    expect(await sweepTreasury(w.deps, { minLamports: 1n })).toEqual({
+      status: "swept",
+      lamports: rentFor(0),
+    });
+    expect(lamportsAt(w, treasury)).toBe(rentFor(0));
+  });
+
+  test("an RPC that doesn't answer, a chain that can't be read: a kind, nothing else", async () => {
+    const w = await world();
+    await setTreasury(w);
+    await collectFees(w, SOL);
+    w.rpc.options.down = true;
+    const down = await sweepTreasury(w.deps);
+    expect(down).toEqual({ status: "failed", kind: "rpc-error" });
+    w.rpc.options.down = false;
+    w.chain.failReads = true;
+    const unread = await sweepTreasury(w.deps);
+    expect(unread).toEqual({ status: "failed", kind: "chain-error" });
+    for (const outcome of [down, unread]) expectNothingNamed(outcome);
+  });
+});
+
+describe("settleSales: restarts and fees", () => {
+  /** Two live tokens whose pulls left a restart: one whose price is back at the minimum, one not; and fees to forward. */
+  async function afterPulls() {
+    const w = await world();
+    const ready = await w.addSale([SOL]);
+    const waiting = await w.addSale([SOL]);
+    const fine = await w.addSale([SOL]);
+    for (const sale of [ready, waiting, fine]) {
+      expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+      expect((await payOutToken(sale, w.deps)).status).toBe("complete");
+    }
+    patchRecord(w, ready, { restartPending: true });
+    patchRecord(w, waiting, { restartPending: true });
+    w.env.priceAtMinimum.add(ready.mint);
+    const treasury = await setTreasury(w);
+    const benchFees = await collectFees(w, 2n * SOL);
+    const sentBefore = w.rpc.landed.length;
+    return {
+      w,
+      ready,
+      waiting,
+      fine,
+      treasury,
+      benchFees,
+      landed: () => w.rpc.landed.slice(sentBefore),
+    };
+  }
+
+  test("a run restarts what the program allows and forwards the fees, after everything else", async () => {
+    const a = await afterPulls();
+    const { w } = a;
+    const start = w.balance();
+    const j = job(w);
+    const report = await j.run(RUN);
+
+    expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
+      "resend closes",
+      "list closed sales",
+      "list unpaid launches",
+      "list empty tickets",
+      "list pending restarts",
+    ]);
+    expect(kindsOf(a.landed())).toEqual(["reseed", "sweep-treasury"]);
+    expect(w.record(a.ready)?.restartPending).toBe(false);
+    // The program said "not yet" for the other; the next run asks again.
+    expect(w.record(a.waiting)?.restartPending).toBe(true);
+    expect(lamportsAt(w, a.treasury)).toBe(3n * SOL);
+    expect(lamportsAt(w, a.benchFees)).toBe(rentFor(0));
+
+    const spent = start - w.balance();
+    expect(spent).toBe(
+      LAMPORTS_PER_SIGNATURE +
+        RESEED_PRIORITY_FEE.startLamports +
+        LAMPORTS_PER_SIGNATURE
+    );
+    expect(report).toMatchObject({
+      mode: "run",
+      ok: true,
+      pendingRestarts: 2,
+      reseeded: 1,
+      restartsWaiting: 1,
+      reseedFailures: {},
+      feesCollectedLamports: 2n * SOL,
+      feesSweptLamports: 2n * SOL,
+      spentLamports: spent,
+    });
+    expect(report.sweepFailure).toBeUndefined();
+    expect(j.lines.slice(-5)).toEqual([
+      "[settle-sales] pending restarts: 2",
+      "[settle-sales] restarts: done 1, waiting for the price 1, failed 0",
+      "[settle-sales] fees collected: 2 SOL (due to be forwarded)",
+      "[settle-sales] fees forwarded: 2 SOL",
+      `[settle-sales] spent ${formatSol(spent)} SOL`,
+    ]);
+    expectCountsOnly(j.lines);
+
+    // The next run: one restart still waits, and there is nothing to forward.
+    const again = job(w);
+    const second = await again.run(RUN);
+    expect(second).toMatchObject({
+      ok: true,
+      pendingRestarts: 1,
+      reseeded: 0,
+      restartsWaiting: 1,
+      feesCollectedLamports: 0n,
+      feesSweptLamports: 0n,
+    });
+    expect(again.lines).toContain(
+      "[settle-sales] fees collected: 0 SOL (forwarded from 0.05 SOL)"
+    );
+  });
+
+  test("a dry run counts them, adds their cost, and sends nothing", async () => {
+    const a = await afterPulls();
+    const { w } = a;
+    const balance = w.balance();
+    const j = job(w, {
+      pendingCloses: {
+        resendAll: async () => ({ landed: 0, pending: 0, dropped: 0 }),
+      },
+    });
+    const report = await j.run({ mode: "dry-run" });
+
+    const cost =
+      2n * (LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports) +
+      LAMPORTS_PER_SIGNATURE;
+    expect(report).toMatchObject({
+      mode: "dry-run",
+      ok: true,
+      pendingRestarts: 2,
+      reseeded: 0,
+      restartsWaiting: 0,
+      feesCollectedLamports: 2n * SOL,
+      feesSweptLamports: 0n,
+      estimatedLamports: cost,
+    });
+    expect(j.lines.slice(-3)).toEqual([
+      "[settle-sales] pending restarts: 2",
+      "[settle-sales] fees collected: 2 SOL (due to be forwarded)",
+      `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
+    ]);
+    expect(a.landed()).toHaveLength(0);
+    expect(w.balance()).toBe(balance);
+    expect(w.record(a.ready)?.restartPending).toBe(true);
+    expect(lamportsAt(w, a.treasury)).toBe(SOL);
+  });
+
+  test("fees with no treasury to send them to: said, and the job isn't ok", async () => {
+    const w = await world();
+    await collectFees(w, SOL);
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report.ok).toBe(false);
+    expect(report.sweepFailure).toBe("no-treasury");
+    expect(report.feesCollectedLamports).toBe(SOL);
+    expect(report.feesSweptLamports).toBe(0n);
+    expect(j.lines).toContain(
+      "[settle-sales] fees collected: 1 SOL (no treasury is set)"
+    );
+    expect(w.rpc.sends).toHaveLength(0);
+  });
+
+  test("one token's failed restart doesn't hold up the next, nor the fees", async () => {
+    const a = await afterPulls();
+    const { w } = a;
+    w.env.priceAtMinimum.add(a.waiting.mint);
+    // The first restart listed (by mint) is refused for a reason of its own.
+    const [first] = [a.ready, a.waiting].sort((x, y) =>
+      x.mint < y.mint ? -1 : 1
+    );
+    w.rpc.options.simulationError = (sent) =>
+      sent.instructions[0].kind === "reseed" &&
+      sent.instructions[0].accounts[3] === first.mint
+        ? { InstructionError: [0, { Custom: 3012 }] }
+        : undefined;
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      pendingRestarts: 2,
+      reseeded: 1,
+      restartsWaiting: 0,
+      reseedFailures: { "simulation-failed": 1 },
+      feesSweptLamports: 2n * SOL,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines).toContain(
+      "[settle-sales] restart failed: simulation-failed 1"
+    );
+    expect(w.record(first)?.restartPending).toBe(true);
+    expectCountsOnly(j.lines);
+  });
+
+  test("--max-sol: no restart is sent that could take bench_payer past it", async () => {
+    const a = await afterPulls();
+    const { w } = a;
+    const j = job(w);
+    const report = await j.run({
+      mode: "run",
+      maxLamports:
+        LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports - 1n,
+    });
+    expect(report.stopped).toBe("--max-sol reached");
+    expect(report.reseeded).toBe(0);
+    expect(a.landed()).toHaveLength(0);
+    expect(w.record(a.ready)?.restartPending).toBe(true);
   });
 });
 
