@@ -53,6 +53,13 @@ export type DammPool = {
   poolStatus: number;
   /** 0 both tokens, 1 token B (SOL) only. */
   collectFeeMode: number;
+  /**
+   * The fees one unit of liquidity has earned since the pool began, in token A
+   * and token B (SOL): 256-bit counters, scaled by 2^128. A position is owed
+   * what they grew by since its checkpoint (claim-fees/claimable.ts).
+   */
+  feeAPerLiquidity: bigint;
+  feeBPerLiquidity: bigint;
   /** Liquidity locked for good across the pool's positions. */
   permanentLockLiquidity: bigint;
   creator: Address;
@@ -61,7 +68,13 @@ export type DammPool = {
 export type DammPosition = {
   pool: Address;
   nftMint: Address;
-  /** Unclaimed fees in token A and token B (SOL). */
+  /** The pool's two counters when the position's fees were last counted. */
+  feeAPerTokenCheckpoint: bigint;
+  feeBPerTokenCheckpoint: bigint;
+  /**
+   * The fees in token A and token B (SOL) counted then and not claimed. What
+   * the position has earned since isn't in here.
+   */
   feeAPending: bigint;
   feeBPending: bigint;
   unlockedLiquidity: bigint;
@@ -89,6 +102,8 @@ export function decodeDammPool(data: Uint8Array): DammPool {
   const u32 = (at: number) => getU32Decoder().decode(data, at);
   const u64 = (at: number) => getU64Decoder().decode(data, at);
   const u128 = (at: number) => getU128Decoder().decode(data, at);
+  // 32 bytes, little-endian: the low 128 bits, then the high 128.
+  const u256 = (at: number) => u128(at) | (u128(at + 16) << 128n);
   const key = (at: number) =>
     getAddressDecoder().decode(data.subarray(at, at + 32));
   // After the discriminator (8): pool_fees (160 bytes), whose base fee holds
@@ -117,6 +132,8 @@ export function decodeDammPool(data: Uint8Array): DammPool {
     activationType: data[480],
     poolStatus: data[481],
     collectFeeMode: data[484],
+    feeAPerLiquidity: u256(488),
+    feeBPerLiquidity: u256(520),
     permanentLockLiquidity: u128(552),
     creator: key(648),
   };
@@ -127,11 +144,15 @@ export function decodeDammPosition(data: Uint8Array): DammPosition {
   checked(data, DAMM_POSITION_SIZE, POSITION_DISCRIMINATOR, "position");
   const u64 = (at: number) => getU64Decoder().decode(data, at);
   const u128 = (at: number) => getU128Decoder().decode(data, at);
+  // 32 bytes, little-endian: the low 128 bits, then the high 128.
+  const u256 = (at: number) => u128(at) | (u128(at + 16) << 128n);
   const key = (at: number) =>
     getAddressDecoder().decode(data.subarray(at, at + 32));
   return {
     pool: key(8),
     nftMint: key(40),
+    feeAPerTokenCheckpoint: u256(72),
+    feeBPerTokenCheckpoint: u256(104),
     feeAPending: u64(136),
     feeBPending: u64(144),
     unlockedLiquidity: u128(152),

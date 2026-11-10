@@ -202,6 +202,11 @@ function encodePool(pool: DammPool): Uint8Array {
     data.set(getU64Encoder().encode(value), at);
   const u128 = (at: number, value: bigint) =>
     data.set(getU128Encoder().encode(value), at);
+  // A 256-bit number, little-endian: its low 128 bits, then its high 128.
+  const u256 = (at: number, value: bigint) => {
+    u128(at, BigInt.asUintN(128, value));
+    u128(at + 16, value >> 128n);
+  };
   u64(8, pool.fee.cliffFeeNumerator);
   data[16] = pool.fee.baseFeeMode;
   data.set(getU16Encoder().encode(pool.fee.numberOfPeriod), 22);
@@ -223,6 +228,8 @@ function encodePool(pool: DammPool): Uint8Array {
   data[480] = pool.activationType;
   data[481] = pool.poolStatus;
   data[484] = pool.collectFeeMode;
+  u256(488, pool.feeAPerLiquidity);
+  u256(520, pool.feeBPerLiquidity);
   u128(552, pool.permanentLockLiquidity);
   key(648, pool.creator);
   return data;
@@ -232,8 +239,15 @@ function encodePool(pool: DammPool): Uint8Array {
 function encodePosition(position: DammPosition): Uint8Array {
   const data = new Uint8Array(DAMM_POSITION_SIZE);
   data.set(POSITION_DISCRIMINATOR);
+  // A 256-bit number, little-endian: its low 128 bits, then its high 128.
+  const u256 = (at: number, value: bigint) => {
+    data.set(getU128Encoder().encode(BigInt.asUintN(128, value)), at);
+    data.set(getU128Encoder().encode(value >> 128n), at + 16);
+  };
   data.set(getAddressEncoder().encode(position.pool), 8);
   data.set(getAddressEncoder().encode(position.nftMint), 40);
+  u256(72, position.feeAPerTokenCheckpoint);
+  u256(104, position.feeBPerTokenCheckpoint);
   data.set(getU64Encoder().encode(position.feeAPending), 136);
   data.set(getU64Encoder().encode(position.feeBPending), 144);
   data.set(getU128Encoder().encode(position.unlockedLiquidity), 152);
@@ -673,6 +687,8 @@ async function runLaunch(
       activationType: 1,
       poolStatus: 0,
       collectFeeMode: 1,
+      feeAPerLiquidity: 0n,
+      feeBPerLiquidity: 0n,
       permanentLockLiquidity: template.anchorLiquidity,
       creator: stateAddress,
     })
@@ -684,6 +700,8 @@ async function runLaunch(
     encodePosition({
       pool: a.pool,
       nftMint: a.positionNftMint,
+      feeAPerTokenCheckpoint: 0n,
+      feeBPerTokenCheckpoint: 0n,
       feeAPending: 0n,
       feeBPending: 0n,
       unlockedLiquidity: template.launchLiquidity - template.anchorLiquidity,
@@ -1301,6 +1319,8 @@ describe("the test's own stand-ins", () => {
       activationType: 1,
       poolStatus: 0,
       collectFeeMode: 1,
+      feeAPerLiquidity: (4n << 128n) + 5n,
+      feeBPerLiquidity: (6n << 128n) + 7n,
       permanentLockLiquidity: TEMPLATE.anchorLiquidity,
       creator: DAMM_V2_PROGRAM_ADDRESS,
     };
@@ -1308,6 +1328,8 @@ describe("the test's own stand-ins", () => {
     const position: DammPosition = {
       pool: CONFIG,
       nftMint: WSOL_MINT_ADDRESS,
+      feeAPerTokenCheckpoint: (8n << 128n) + 9n,
+      feeBPerTokenCheckpoint: (10n << 128n) + 11n,
       feeAPending: 1n,
       feeBPending: 2n,
       unlockedLiquidity: TEMPLATE.launchLiquidity - TEMPLATE.anchorLiquidity,
