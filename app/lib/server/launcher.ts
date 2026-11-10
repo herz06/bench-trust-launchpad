@@ -61,11 +61,16 @@ import {
   type UnpaidTicket,
 } from "./launch-chain";
 import {
+  COLLECT_MIN_LAMPORTS,
+  COLLECT_PRIORITY_FEE,
+  collectFees,
+  readCollectableFees,
   readCollectedFees,
   reseedToken,
   RESEED_PRIORITY_FEE,
   SWEEP_MIN_LAMPORTS,
   sweepTreasury,
+  type CollectOutcome,
   type ReseedOutcome,
   type SweepOutcome,
 } from "./pull-upkeep";
@@ -1007,6 +1012,8 @@ export type SettleDependencies = LauncherDependencies & {
   listEmptyTickets(): Promise<EmptyTicket[]>;
   /** The live tokens whose last pull left its restart to `reseed` (launch-chain.ts: listPendingRestarts). */
   listPendingRestarts(): Promise<PendingRestart[]>;
+  /** Every token whose sale is stored as live (launch-chain.ts: listSalesInPhase). */
+  listLiveTokens(): Promise<TokenRef[]>;
   /** One line of output. */
   print(line: string): void;
 };
@@ -1060,7 +1067,19 @@ export type SettleReport = {
   /** Restarts the program refused for now: the price isn't back at the pool's minimum. */
   restartsWaiting: number;
   reseedFailures: Counts<ReseedFailureKind | "unexpected-error">;
-  /** Bench's share of the fees waiting in the program's account. */
+  /**
+   * Live tokens whose position holds enough fees for Bench to collect
+   * (pull-upkeep.ts: COLLECT_MIN_LAMPORTS), and Bench's half of those fees.
+   */
+  collectableTokens: number;
+  collectableLamports: bigint;
+  /** Live tokens whose fees couldn't be read: nothing is collected from them in this run. */
+  feeReadFailures: number;
+  /** Run: the collections that went through, and what they brought into the program's account. */
+  collections: number;
+  collectionLamports: bigint;
+  collectionFailures: Counts<CollectFailureKind | "unexpected-error">;
+  /** Bench's share of the fees waiting in the program's account, read after the collections and before the sweep. */
   feesCollectedLamports?: bigint;
   /** Run: what went to the treasury. */
   feesSweptLamports: bigint;
@@ -1074,6 +1093,7 @@ export type SettleReport = {
 };
 
 type ReseedFailureKind = Extract<ReseedOutcome, { status: "failed" }>["kind"];
+type CollectFailureKind = Extract<CollectOutcome, { status: "failed" }>["kind"];
 type SweepFailureKind =
   Extract<SweepOutcome, { status: "failed" }>["kind"] | "no-treasury";
 
@@ -1101,6 +1121,7 @@ const STOP_REASONS: Partial<
     | LaunchFailureKind
     | PayoutFailureKind
     | ReseedFailureKind
+    | CollectFailureKind
     | SweepFailureKind,
     string
   >
@@ -1118,6 +1139,12 @@ const STOP_REASONS: Partial<
 export const TICKET_DUE_MARGIN_SECONDS = 60n;
 /** One ticket's close failing is its own matter; this many in a row are the cluster's, and the job stops. */
 export const TICKET_CLOSE_FAILURE_LIMIT = 3;
+/**
+ * One token's fees that can't be read are its own matter; this many in a row
+ * are the cluster's, and that run collects nothing. It still forwards what
+ * has collected.
+ */
+export const FEE_READ_FAILURE_LIMIT = 3;
 
 function count<Kind extends string>(counts: Counts<Kind>, kind: Kind) {
   counts[kind] = (counts[kind] ?? 0) + 1;
@@ -1161,8 +1188,13 @@ export async function checkSettlePreflight(
  *   e. Restarts the position of every live token whose last pull left that
  *      to `reseed`, where the program allows it: where the price isn't back
  *      at the pool's minimum yet, it refuses, and the next run tries again.
- *   f. Forwards Bench's share of the fees to the treasury, once at least
- *      0.05 SOL has collected.
+ *   f. Collects Bench's half of the trading fees of every live token where
+ *      that half has reached 0.01 SOL (`collect_fees`). The owner's half
+ *      then waits in the token's SOL vault for their next claim or pull. A
+ *      token whose fees can't be read is counted and passed over; g. doesn't
+ *      depend on any of them.
+ *   g. Forwards Bench's share of the fees to the treasury, once at least
+ *      0.05 SOL has collected: what f. just brought in included.
  *
  * - **Dry run:** sends nothing. It lists what a run would do, simulates each
  *   launch, and compares the most a run could cost with bench_payer's balance.
@@ -1209,6 +1241,12 @@ export async function settleSales(
     reseeded: 0,
     restartsWaiting: 0,
     reseedFailures: {},
+    collectableTokens: 0,
+    collectableLamports: 0n,
+    feeReadFailures: 0,
+    collections: 0,
+    collectionLamports: 0n,
+    collectionFailures: {},
     feesSweptLamports: 0n,
   };
   const say = (line: string) => deps.print(`[settle-sales] ${line}`);
@@ -1279,6 +1317,8 @@ export async function settleSales(
   let unpaidPerToken: number[] = [];
   let dueTickets: EmptyTicket[] = [];
   let pendingRestarts: PendingRestart[] = [];
+  /** The live tokens to collect Bench's half of the fees from. */
+  let collectable: Address[] = [];
   /** Whether the fees are due to be forwarded. */
   let sweepDue = false;
   const upkeep = () => ({
@@ -1289,6 +1329,9 @@ export async function settleSales(
   });
   /** What one restart can cost: its fee, at the most its priority fee rises to. */
   const RESEED_COST = LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports;
+  /** What one collection can cost: the same, with its own priority fee. */
+  const COLLECT_COST =
+    LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.maxLamports;
 
   // a. The owners' closes that haven't landed.
   async function closes() {
@@ -1573,28 +1616,111 @@ export async function settleSales(
       say(`restart failed: ${listed(report.reseedFailures)}`);
   }
 
-  // f. Bench's share of the fees, to the treasury.
+  // f. Bench's half of the fees of every live token, where it is worth a collection.
+  async function collections() {
+    // Forwarding what has collected (g.) needs none of these reads. So what
+    // can't be listed or read here is this step's own problem, counted, and
+    // the job goes on. No error's text is printed: it could name the RPC.
+    let live: TokenRef[];
+    try {
+      live = await deps.listLiveTokens();
+    } catch {
+      problems++;
+      say("live tokens: listing them failed, so nothing is collected");
+      return;
+    }
+    const mints: Address[] = [];
+    let sum = 0n;
+    let unreadInARow = 0;
+    for (const token of live) {
+      let lamports: bigint;
+      try {
+        lamports = await readCollectableFees(token, upkeep());
+      } catch {
+        // One token's fees that can't be read are its own matter, and the
+        // others are still collected. Several in a row are the cluster's.
+        problems++;
+        report.feeReadFailures++;
+        if (++unreadInARow >= FEE_READ_FAILURE_LIMIT) break;
+        continue;
+      }
+      unreadInARow = 0;
+      if (lamports < COLLECT_MIN_LAMPORTS) continue;
+      mints.push(token.mint);
+      sum += lamports;
+    }
+    if (unreadInARow >= FEE_READ_FAILURE_LIMIT) {
+      say(
+        `tokens whose fees couldn't be read: ${report.feeReadFailures}; reading them keeps failing, so nothing is collected`
+      );
+      return;
+    }
+    collectable = mints;
+    report.collectableTokens = mints.length;
+    report.collectableLamports = sum;
+    say(
+      `tokens with ${formatSol(COLLECT_MIN_LAMPORTS)} SOL or more of fees for Bench: ${mints.length} (${formatSol(sum)} SOL)`
+    );
+    if (report.feeReadFailures > 0)
+      say(`tokens whose fees couldn't be read: ${report.feeReadFailures}`);
+    if (dryRun || mints.length === 0) return;
+
+    for (const mint of mints) {
+      if (!(await affords(COLLECT_COST))) break;
+      let outcome: CollectOutcome;
+      try {
+        outcome = await collectFees(mint, upkeep());
+      } catch {
+        problems++;
+        count(report.collectionFailures, "unexpected-error");
+        halt("a collection failed unexpectedly");
+        break;
+      }
+      if (outcome.status === "collected") {
+        report.collections++;
+        report.collectionLamports += outcome.lamports;
+      } else if (outcome.status === "failed") {
+        problems++;
+        count(report.collectionFailures, outcome.kind);
+        const reason = STOP_REASONS[outcome.kind];
+        if (reason) {
+          halt(reason);
+          break;
+        }
+      }
+      // "below-threshold" or "nothing": someone else collected since it was listed; nothing to do.
+    }
+    say(
+      `collections: done ${report.collections} (${formatSol(report.collectionLamports)} SOL), failed ${total(report.collectionFailures)}`
+    );
+    if (total(report.collectionFailures) > 0)
+      say(`collection failed: ${listed(report.collectionFailures)}`);
+  }
+
+  // g. Bench's share of the fees, to the treasury.
   async function fees() {
     const collected = await step("reading the collected fees", () =>
       readCollectedFees(upkeep())
     );
     if (!collected) return;
     report.feesCollectedLamports = collected.lamports;
-    sweepDue =
-      collected.treasury !== null && collected.lamports >= SWEEP_MIN_LAMPORTS;
+    // A dry run has collected nothing: what a run would collect first counts
+    // towards the sweep, which that run would then send.
+    const toForward =
+      collected.lamports + (dryRun ? report.collectableLamports : 0n);
+    sweepDue = collected.treasury !== null && toForward >= SWEEP_MIN_LAMPORTS;
     say(
       `fees collected: ${formatSol(collected.lamports)} SOL (${
         collected.treasury === null
           ? "no treasury is set"
-          : sweepDue
-            ? "due to be forwarded"
-            : `forwarded from ${formatSol(SWEEP_MIN_LAMPORTS)} SOL`
+          : !sweepDue
+            ? `forwarded from ${formatSol(SWEEP_MIN_LAMPORTS)} SOL`
+            : collected.lamports >= SWEEP_MIN_LAMPORTS
+              ? "due to be forwarded"
+              : "due to be forwarded with what a run collects"
       })`
     );
-    if (
-      collected.treasury === null &&
-      collected.lamports >= SWEEP_MIN_LAMPORTS
-    ) {
+    if (collected.treasury === null && toForward >= SWEEP_MIN_LAMPORTS) {
       // Nothing is lost: the fees wait in the program's account.
       problems++;
       report.sweepFailure = "no-treasury";
@@ -1639,6 +1765,7 @@ export async function settleSales(
       BigInt(due.length) * LAUNCH_RESERVE_LAMPORTS +
       BigInt(dueTickets.length) * LAMPORTS_PER_SIGNATURE +
       BigInt(pendingRestarts.length) * RESEED_COST +
+      BigInt(collectable.length) * COLLECT_COST +
       (sweepDue ? LAMPORTS_PER_SIGNATURE : 0n);
     for (const depositors of ticketsPerToken) {
       for (let left = depositors; left > 0; left -= PAYOUT_BATCH_SIZE)
@@ -1665,6 +1792,7 @@ export async function settleSales(
   if (!halted()) await payouts();
   if (!halted()) await tickets();
   if (!halted()) await restarts();
+  if (!halted()) await collections();
   if (!halted()) await fees();
   if (dryRun) {
     if (!halted()) await estimate();
@@ -1692,8 +1820,10 @@ export async function settleSales(
 export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: resends the owners' closes that haven't
 landed, launches every closed sale, pays out the depositors of every live token,
 and closes the empty tickets whose approval has expired. Then what pulls leave:
-it restarts the positions the program lets it restart (reseed), and forwards
-Bench's share of the fees to the treasury once 0.05 SOL has collected.
+it restarts the positions the program lets it restart (reseed). Then the fees:
+it collects Bench's half from every live token where that half has reached
+0.01 SOL (collect_fees), and forwards Bench's share to the treasury once
+0.05 SOL has collected.
 
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>
