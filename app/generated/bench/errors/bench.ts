@@ -177,6 +177,12 @@ export const BENCH_ERROR__NO_RESTART_PENDING = 0x17be; // 6078
 export const BENCH_ERROR__PRICE_NOT_AT_MINIMUM = 0x17bf; // 6079
 /** InvalidPool: Not a DAMM v2 pool */
 export const BENCH_ERROR__INVALID_POOL = 0x17c0; // 6080
+/** NothingToClaim: Nothing to claim: no fees, and nothing waiting for the owner */
+export const BENCH_ERROR__NOTHING_TO_CLAIM = 0x17c1; // 6081
+/** OwnerBelowRent: The owner's wallet would hold less than its rent minimum: claim again once more has collected */
+export const BENCH_ERROR__OWNER_BELOW_RENT = 0x17c2; // 6082
+/** NothingToCollect: Nothing to collect for Bench */
+export const BENCH_ERROR__NOTHING_TO_COLLECT = 0x17c3; // 6083
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -217,12 +223,15 @@ export type BenchError =
   | typeof BENCH_ERROR__NOT_ADMIN
   | typeof BENCH_ERROR__NOT_BENCH_PAYER
   | typeof BENCH_ERROR__NOTHING_BOUGHT
+  | typeof BENCH_ERROR__NOTHING_TO_CLAIM
+  | typeof BENCH_ERROR__NOTHING_TO_COLLECT
   | typeof BENCH_ERROR__NOTHING_TO_SWEEP
   | typeof BENCH_ERROR__NOT_LIVE
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof BENCH_ERROR__ODD_PAYOUT_ACCOUNTS
   | typeof BENCH_ERROR__OVERFLOW
+  | typeof BENCH_ERROR__OWNER_BELOW_RENT
   | typeof BENCH_ERROR__OWNER_CANT_DEPOSIT
   | typeof BENCH_ERROR__OWNER_HAS_DATA
   | typeof BENCH_ERROR__OWNER_IS_BENCH_PAYER
@@ -302,12 +311,15 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
     [BENCH_ERROR__NOT_BENCH_PAYER]: `Only Bench's payer can create tokens`,
     [BENCH_ERROR__NOTHING_BOUGHT]: `The presale swap bought no tokens`,
+    [BENCH_ERROR__NOTHING_TO_CLAIM]: `Nothing to claim: no fees, and nothing waiting for the owner`,
+    [BENCH_ERROR__NOTHING_TO_COLLECT]: `Nothing to collect for Bench`,
     [BENCH_ERROR__NOTHING_TO_SWEEP]: `Nothing to forward to the treasury`,
     [BENCH_ERROR__NOT_LIVE]: `The token isn't live`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
     [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in pairs: a ticket and a token account`,
     [BENCH_ERROR__OVERFLOW]: `Arithmetic overflow`,
+    [BENCH_ERROR__OWNER_BELOW_RENT]: `The owner's wallet would hold less than its rent minimum: claim again once more has collected`,
     [BENCH_ERROR__OWNER_CANT_DEPOSIT]: `The owner can't deposit into their own trusted sale`,
     [BENCH_ERROR__OWNER_HAS_DATA]: `The owner must be a wallet: an account without data`,
     [BENCH_ERROR__OWNER_IS_BENCH_PAYER]: `Bench's payer can't own a token`,

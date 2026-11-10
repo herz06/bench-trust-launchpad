@@ -8,8 +8,10 @@
 
 export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
+export * from "./claimFees";
 export * from "./closeSale";
 export * from "./closeTicket";
+export * from "./collectFees";
 export * from "./createToken";
 export * from "./freezeTemplate";
 export * from "./initializeGlobal";

@@ -58,8 +58,10 @@ import {
 import {
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
+  getClaimFeesInstructionAsync,
   getCloseSaleInstructionAsync,
   getCloseTicketInstructionAsync,
+  getCollectFeesInstructionAsync,
   getCreateTokenInstructionAsync,
   getFreezeTemplateInstructionAsync,
   getInitializeGlobalInstructionAsync,
@@ -82,8 +84,10 @@ import {
   getWithdrawAllInstructionAsync,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
+  parseClaimFeesInstruction,
   parseCloseSaleInstruction,
   parseCloseTicketInstruction,
+  parseCollectFeesInstruction,
   parseCreateTokenInstruction,
   parseFreezeTemplateInstruction,
   parseInitializeGlobalInstruction,
@@ -106,8 +110,10 @@ import {
   parseWithdrawAllInstruction,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
+  type ClaimFeesAsyncInput,
   type CloseSaleAsyncInput,
   type CloseTicketAsyncInput,
+  type CollectFeesAsyncInput,
   type CreateTokenAsyncInput,
   type FreezeTemplateAsyncInput,
   type InitializeGlobalAsyncInput,
@@ -115,8 +121,10 @@ import {
   type OpenLaunchesAsyncInput,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
+  type ParsedClaimFeesInstruction,
   type ParsedCloseSaleInstruction,
   type ParsedCloseTicketInstruction,
+  type ParsedCollectFeesInstruction,
   type ParsedCreateTokenInstruction,
   type ParsedFreezeTemplateInstruction,
   type ParsedInitializeGlobalInstruction,
@@ -258,6 +266,8 @@ export enum BenchEvent {
   BenchPayerSet,
   DammConfigSet,
   Deposited,
+  FeesClaimed,
+  FeesCollected,
   Launched,
   LaunchesOpened,
   PaidOut,
@@ -329,6 +339,28 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.Deposited;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([22, 104, 110, 222, 38, 157, 14, 62])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.FeesClaimed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([233, 23, 117, 225, 107, 178, 254, 8])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.FeesCollected;
   }
   if (
     containsBytes(
@@ -580,8 +612,10 @@ export function identifyBenchEvent(
 export enum BenchInstruction {
   AddPullKey,
   CancelPullKeyRecovery,
+  ClaimFees,
   CloseSale,
   CloseTicket,
+  CollectFees,
   CreateToken,
   FreezeTemplate,
   InitializeGlobal,
@@ -634,6 +668,17 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([82, 251, 233, 156, 12, 52, 184, 202])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.ClaimFees;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([124, 201, 1, 146, 231, 103, 193, 152])
       ),
       0
@@ -651,6 +696,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.CloseTicket;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([164, 152, 207, 99, 30, 186, 19, 182])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.CollectFees;
   }
   if (
     containsBytes(
@@ -888,11 +944,17 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CancelPullKeyRecovery;
     } & ParsedCancelPullKeyRecoveryInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.ClaimFees;
+    } & ParsedClaimFeesInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.CloseSale;
     } & ParsedCloseSaleInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.CloseTicket;
     } & ParsedCloseTicketInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.CollectFees;
+    } & ParsedCollectFeesInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.CreateToken;
     } & ParsedCreateTokenInstruction<TProgram>)
@@ -973,6 +1035,13 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseCancelPullKeyRecoveryInstruction(instruction),
       };
     }
+    case BenchInstruction.ClaimFees: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.ClaimFees,
+        ...parseClaimFeesInstruction(instruction),
+      };
+    }
     case BenchInstruction.CloseSale: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -985,6 +1054,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.CloseTicket,
         ...parseCloseTicketInstruction(instruction),
+      };
+    }
+    case BenchInstruction.CollectFees: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.CollectFees,
+        ...parseCollectFeesInstruction(instruction),
       };
     }
     case BenchInstruction.CreateToken: {
@@ -1170,6 +1246,11 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCancelPullKeyRecoveryInstructionAsync> &
     SelfPlanAndSendFunctions;
+  claimFees: (
+    input: MakeOptional<ClaimFeesAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getClaimFeesInstructionAsync> &
+    SelfPlanAndSendFunctions;
   closeSale: (
     input: CloseSaleAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1179,6 +1260,11 @@ export type BenchPluginInstructions = {
     input: CloseTicketAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCloseTicketInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  collectFees: (
+    input: MakeOptional<CollectFeesAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getCollectFeesInstructionAsync> &
     SelfPlanAndSendFunctions;
   createToken: (
     input: CreateTokenAsyncInput,
@@ -1283,12 +1369,12 @@ export type BenchPluginPdas = {
   global: typeof findGlobalPda;
   pullKeys: typeof findPullKeysPda;
   tokenState: typeof findTokenStatePda;
+  benchFees: typeof findBenchFeesPda;
   tokenNumber: typeof findTokenNumberPda;
   tokenVault: typeof findTokenVaultPda;
   saleVault: typeof findSaleVaultPda;
   metadata: typeof findMetadataPda;
   poolCreator: typeof findPoolCreatorPda;
-  benchFees: typeof findBenchFeesPda;
 };
 
 export type BenchPluginRequirements = ClientWithRpc<
@@ -1331,6 +1417,17 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
+          claimFees: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getClaimFeesInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
+            ),
           closeSale: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1346,6 +1443,17 @@ export function benchProgram(
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
+            ),
+          collectFees: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getCollectFeesInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
             ),
           createToken: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1536,6 +1644,11 @@ export function benchProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
+          benchFees: (pdaConfig) =>
+            findBenchFeesPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
           tokenNumber: (seeds, pdaConfig) =>
             findTokenNumberPda(seeds, {
               programAddress:
@@ -1558,11 +1671,6 @@ export function benchProgram(
             }),
           poolCreator: (pdaConfig) =>
             findPoolCreatorPda({
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          benchFees: (pdaConfig) =>
-            findBenchFeesPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

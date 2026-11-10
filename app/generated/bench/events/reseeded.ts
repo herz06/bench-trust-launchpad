@@ -45,7 +45,7 @@ export type ReseededEvent = {
   mint: Address;
   /**
    * Vault tokens the finishing sell sold, and the lamports it brought,
-   * which wait in the token's SOL vault for the owner's next pull.
+   * which wait in the token's SOL vault for the owner's next claim or pull.
    */
   tokensSold: bigint;
   lamports: bigint;
@@ -56,7 +56,7 @@ export type ReseededEventArgs = {
   mint: Address | HasAddress;
   /**
    * Vault tokens the finishing sell sold, and the lamports it brought,
-   * which wait in the token's SOL vault for the owner's next pull.
+   * which wait in the token's SOL vault for the owner's next claim or pull.
    */
   tokensSold: number | bigint;
   lamports: number | bigint;

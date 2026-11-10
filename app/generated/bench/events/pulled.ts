@@ -54,7 +54,8 @@ export type PulledEvent = {
   paid: bigint;
   /**
    * Lamports that are the owner's but stayed in the token's SOL vault,
-   * because their wallet couldn't take them; they go out with the next pull.
+   * because their wallet couldn't take them; they go out with their next
+   * claim or pull.
    */
   kept: bigint;
   /** The position's fees this pull claimed, and Bench's half of them. */
@@ -76,7 +77,8 @@ export type PulledEventArgs = {
   paid: number | bigint;
   /**
    * Lamports that are the owner's but stayed in the token's SOL vault,
-   * because their wallet couldn't take them; they go out with the next pull.
+   * because their wallet couldn't take them; they go out with their next
+   * claim or pull.
    */
   kept: number | bigint;
   /** The position's fees this pull claimed, and Bench's half of them. */
