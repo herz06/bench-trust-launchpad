@@ -1,6 +1,6 @@
 # Bench Design Docs: Index
 
-> **Status: design decided.** Still open: devnet checks marked **[VERIFY]** and questions for Meteora marked **[ASK METEORA]**. No design decisions are open.
+> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, and one design decision marked **[DECIDE]**: whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
 >
 > **Source of truth:** `creator-withdrawal-model.md`. If code and docs disagree, the docs win; ask before deviating.
 
@@ -31,7 +31,7 @@ Details and exact values live in the files above.
 | Owner | Never holds tokens; earns only via `withdraw_all` (all SOL) and `claim_fees` |
 | Position | Owned by a program PDA; tiny permanently locked anchor slice |
 | Pull | One transaction: claim fees, remove all unlocked liquidity, pay all SOL to the owner, best-effort price drop, restart with unsold tokens (permissionless `reseed` if needed; no further pull until it has run). The only action that needs a second factor: the owner's passkey, checked on-chain by `withdraw_all` (secp256r1), so an X account alone can't pull and Bench can't block a pull. Nothing visible until it lands: built and signed in the browser, Bench sees it only when submitting, sent as a private Jito bundle timed to a trusted validator, no preparation |
-| Fees | 1.5% falling to 0.36% with market cap (native scheduler); 20% Meteora, 40% owner, 40% Bench; paid in SOL; applies to every trade. Bench's share is forwarded to its treasury (a multisig on mainnet) |
+| Fees | 1.5% falling to 0.36% with market cap (native scheduler); 20% Meteora, 40% owner, 40% Bench; paid in SOL; applies to every trade. The owner claims theirs with `claim_fees`. Bench collects its half at any time with `collect_fees`, without the owner, whose half then waits for their claim. Bench's share is forwarded to its treasury (a multisig on mainnet) |
 | Token creation | Automatic at the owner's first connection, with no signature from the owner; it opens the trusted sale; Bench pays. Phase-1 members with connections get theirs in one job at go-live (phase 1's database stays live until then). Closing the trusted sale needs > 0 SOL in it |
 | Trusted sale | Connections only, via backend-signed approvals; no time limit; closed manually by the owner with one signature once Bench has opened launches (a one-time, irreversible switch for every token), which freezes the amount; a permissionless launch follows automatically, with pool creation and the presale buy in one instruction; depositors can withdraw until the close (and again if a launch is stuck 7 days after the close), the owner can't; minimum deposit 0.001 SOL |
 | Connections | Mutual and permanent; give access to each other's trusted sales while they're open. Connections always see whose token it is and what the other invests in; they can be made any time, and after a close that's what they give (targeted buys on the market). Stored in phase 1's Postgres tables (invites to X account ids, one row per pair, wallets encrypted), with permanence enforced by the database. Approvals only for the member's own Bench wallet, signed with a key in a key-management service |
@@ -160,8 +160,17 @@ Details and exact values live in the files above.
         - Which sandwiching blocklists to use (`creator-withdrawal-model.md`, Pull without warning 5): none found that is published and current.
         - Watching each pull for front-running (step 8), and the pull button and its page (step 9).
     - **Open:** whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4, marked [DECIDE]).
-7. **`claim_fees`** with the 50/50 split.
-    - **Open before it is built:** whether Bench's share keeps collecting in one account for all tokens (`creator-withdrawal-model.md`, Fees, marked [DECIDE]).
+7. **`claim_fees`** with the 50/50 split, and **`collect_fees`**, with which Bench takes its half without the owner.
+    - **Decided 2026-11-10** (`creator-withdrawal-model.md`, Requirement 5, Fees, and Pull and restart 4):
+        - Bench's share keeps collecting in one account for all tokens.
+        - Bench collects its half at any time; the owner's half then waits in the token's SOL vault for their next claim or pull.
+        - A claim pays the owner everything of theirs that waits in that vault. A claim that can't pay the owner is refused.
+        - `open_launches` requires a treasury.
+    - **Built 2026-11-10, the program:**
+        - `claim_fees` and `collect_fees` (`creator-withdrawal-model.md`, Requirement 5; `damm-v2.md`, section 2).
+        - The split as one function, which the pull calls too; in the pull that is the only change.
+        - `open_launches` refuses until a treasury is set.
+        - Tests in LiteSVM against the real DAMM v2 program: 236 in all.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
 9. **Frontend wiring.**
 10. **Tests and fuzzing**, then an independent audit before mainnet.
