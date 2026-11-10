@@ -97,6 +97,7 @@ import {
   getSetBenchPayerInstruction,
   getSetDammConfigInstructionAsync,
   getSetTemplateInstructionAsync,
+  getSetTreasuryInstructionAsync,
   SalePhase,
 } from "@/app/generated/bench";
 import { decodeDammPool, decodeDammPosition } from "@/app/lib/damm-pool";
@@ -910,6 +911,18 @@ suite(
             )
           ).toBe(true);
           expect((await tokenState(ids.owner)).phase).toBe(SalePhase.Open);
+          // Launches open only once a treasury is set: that creates the
+          // account Bench's half of the fees collects in.
+          if (
+            (await fetchGlobal(rpc, global, atConfirmed)).data.treasury ===
+            "11111111111111111111111111111111"
+          )
+            await adminSends(
+              await getSetTreasuryInstructionAsync({
+                admin,
+                treasury: (await generateKeyPairSigner()).address,
+              })
+            );
           await adminSends(await getOpenLaunchesInstructionAsync({ admin }));
         }
 

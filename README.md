@@ -328,11 +328,13 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    ```bash
    bun scripts/set-damm-config.ts <rpc-url> <admin-keypair.json> <config address>   # Bench's dedicated DAMM v2 config
    bun scripts/set-template.ts    <rpc-url> <admin-keypair.json> 50                 # the starting market cap M0, in SOL
+   bun scripts/set-treasury.ts    <rpc-url> <admin-keypair.json> <treasury address> # where Bench's share of the fees is forwarded to
    bun scripts/open-launches.ts   <rpc-url> <admin-keypair.json> --irreversible     # from now on owners can close
    bun scripts/freeze-template.ts <rpc-url> <admin-keypair.json> --irreversible     # before the public mainnet launch
    ```
 
    - Opening launches and freezing the template can't be undone, on any cluster: both scripts refuse to run without `--irreversible`.
+   - Launches open only once the config, the template and the treasury are set. Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live.
    - Devnet's config is `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`. The program accepts only a dynamic DAMM v2 config whose pool creator authority is its own PDA.
 
 2. **Bench's close nonce accounts.** Each owner's close uses one until it lands, so `<count>` is how many closes can be on their way at once (at most 32). They are derived from `bench_payer`'s address, which pays their rent (about 0.001 SOL each). Run it once per cluster; it creates only the missing ones, so it is safe to run again or with a larger count:
@@ -406,7 +408,7 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
    bun scripts/set-treasury.ts <rpc-url> <admin-keypair.json> <treasury address>
    ```
 
-   Pulls work without a treasury; only the forwarding waits.
+   The treasury has to be set before launches are opened (see Close and launch). Where launches were opened before that rule, as on devnet, pulls work without a treasury and only the forwarding waits.
 
 2. **The settle job** (`npm run settle-sales`, as in Close and launch) does two more things:
    - **Restarts.** A pull whose price drop met someone else's liquidity leaves the restart owed, and the owner can't pull again until it is done. The job simulates `reseed` for each such token and sends it once holders have sold the price back to the pool's minimum; until then it counts the restart as waiting.
