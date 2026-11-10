@@ -132,7 +132,7 @@ fn a_fresh_global_has_no_launch_settings() {
     assert!(!global.has_damm_config());
     assert!(!global.has_template());
     assert_eq!(stored(&global), (0, 0, 0, 0));
-    assert_eq!(global.reserved, [0u8; 114]);
+    assert_eq!(global.reserved, [0u8; 81]);
 }
 
 /// A Global written before step 5: the same 362 bytes, with 192 reserved
@@ -187,7 +187,7 @@ fn a_global_from_before_step_5_reads_as_unset_unfrozen_and_closed() {
     assert_eq!(global.admin, admin.pubkey());
     assert_eq!(global.origin(), ORIGIN.as_bytes());
     assert_eq!(global.bench_payer, env.payer.pubkey());
-    assert_eq!(global.reserved, [0u8; 114]);
+    assert_eq!(global.reserved, [0u8; 81]);
 }
 
 // ------------------------------------------------------------------ the admin

@@ -283,7 +283,7 @@ fn the_admin_sets_and_rotates_the_bench_payer() {
     let global = env.global();
     assert_eq!(global.bench_payer, first);
     assert!(global.has_bench_payer());
-    assert_eq!(global.reserved, [0u8; 114]);
+    assert_eq!(global.reserved, [0u8; 81]);
     assert_eq!(global.origin(), ORIGIN.as_bytes());
 
     let second = Keypair::new().pubkey();
@@ -699,7 +699,7 @@ fn a_step_2_global_still_loads_with_the_payer_unset() {
     assert_eq!(global.origin(), origin);
     assert!(!global.has_bench_payer());
     assert!(!global.has_approval_signer());
-    assert_eq!(global.reserved, [0u8; 114]);
+    assert_eq!(global.reserved, [0u8; 81]);
 
     // Step 2's instructions still work on it, and tokens wait for the payer.
     ok(env.send(&[set_origin_ix(&admin.pubkey(), b"https://bench.markets")], &[&admin]));

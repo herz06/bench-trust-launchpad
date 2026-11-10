@@ -1,0 +1,60 @@
+//! Instructions that read the instruction before them (a passkey or an
+//! approval check) run only at the top level of a transaction, never when
+//! another program calls them (`passkey::require_top_level`;
+//! `docs/creator-withdrawal-model.md`, Connections 3 and Pull without warning
+//! 1). `programs/cpi_probe` is that other program here: it passes the
+//! instruction on unchanged, with the same signers.
+
+mod common;
+
+use bench::BenchError;
+use common::launchpad::*;
+use common::*;
+use solana_sdk::signature::Signer;
+
+fn with_probe(mut pad: Launchpad) -> Launchpad {
+    pad.env.svm.add_program(CPI_PROBE, &cpi_probe_bytes()).unwrap();
+    pad
+}
+
+#[test]
+fn a_deposit_through_another_program_is_refused() {
+    let mut pad = with_probe(Launchpad::new());
+    let wallet = solana_sdk::signature::Keypair::new();
+    pad.env.svm.airdrop(&wallet.pubkey(), 2 * LAMPORTS_PER_SOL).unwrap();
+    let expires_at = pad.env.now() + 600;
+    let approval = signed_ed25519_ix(
+        &pad.approver,
+        &approval_preimage(&PROGRAM_ID, &wallet.pubkey(), &pad.mint, expires_at),
+    );
+    let deposit = deposit_ix(&pad.env.payer.pubkey(), &wallet.pubkey(), &pad.owner.pubkey(), &pad.mint, LAMPORTS_PER_SOL);
+
+    fails_bench(
+        pad.env.send(&[approval.clone(), through_cpi(&deposit)], &[&wallet]),
+        1,
+        BenchError::NotTopLevel,
+    );
+    assert_eq!(pad.state().presale_total, 0);
+
+    ok(pad.env.send(&[approval, deposit], &[&wallet]));
+    assert_eq!(pad.state().presale_total, LAMPORTS_PER_SOL);
+}
+
+#[test]
+fn a_key_registration_through_another_program_is_refused() {
+    let mut pad = with_probe(Launchpad::new());
+    let owner = pad.owner.insecure_clone();
+    let passkey = SoftPasskey::from_seed("a member's passkey");
+    let (proof_ix, proof) = pad.env.proof(&passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
+    let register = register_ix(&pad.env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof);
+
+    fails_bench(
+        pad.env.send(&[proof_ix.clone(), through_cpi(&register)], &[&owner]),
+        1,
+        BenchError::NotTopLevel,
+    );
+    assert!(pad.env.pull_keys(&owner.pubkey()).is_none());
+
+    ok(pad.env.send(&[proof_ix, register], &[&owner]));
+    assert!(pad.env.pull_keys(&owner.pubkey()).is_some());
+}

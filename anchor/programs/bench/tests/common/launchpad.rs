@@ -138,6 +138,39 @@ pub fn set_damm_config_ix(admin: &Pubkey, damm_config: &Pubkey) -> Instruction {
     }
 }
 
+/// `["bench_fees"]`: where Bench's share of the fees collects.
+pub fn bench_fees_pda() -> Pubkey {
+    Pubkey::find_program_address(&[bench::BENCH_FEES_SEED], &PROGRAM_ID).0
+}
+
+pub fn set_treasury_ix(admin: &Pubkey, treasury: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::SetTreasury {
+            admin: *admin,
+            global: global_pda(),
+            bench_fees: bench_fees_pda(),
+            system_program: SYSTEM_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::SetTreasury { treasury: *treasury }.data(),
+    }
+}
+
+pub fn sweep_treasury_ix(treasury: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::SweepTreasury {
+            global: global_pda(),
+            bench_fees: bench_fees_pda(),
+            treasury: *treasury,
+            system_program: SYSTEM_PROGRAM_ID,
+        }
+        .to_account_metas(None),
+        data: bench::instruction::SweepTreasury {}.data(),
+    }
+}
+
 /// The accounts of `set_template`, `freeze_template` and `open_launches`.
 fn launch_settings_accounts(admin: &Pubkey) -> Vec<AccountMeta> {
     bench::accounts::ChangeLaunchSettings {

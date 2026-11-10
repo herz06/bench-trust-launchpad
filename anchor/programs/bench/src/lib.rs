@@ -195,6 +195,11 @@ const _: () = assert!(CLOSE_LAPSE == 7 * 24 * 60 * 60);
 #[constant]
 pub const PRESALE_DUST_LAMPORTS: u64 = 10;
 
+/// Seed of the account Bench's share of the fees collects in, until
+/// `sweep_treasury` forwards it. A System Program account without data.
+#[constant]
+pub const BENCH_FEES_SEED: &[u8] = b"bench_fees";
+
 #[program]
 pub mod bench {
     use super::*;
@@ -375,5 +380,21 @@ pub mod bench {
         approval: PasskeyApproval,
     ) -> Result<()> {
         instructions::handle_cancel_pull_key_recovery(ctx, approval)
+    }
+
+    /// Sets the treasury: where `sweep_treasury` sends Bench's share of the
+    /// fees (`docs/creator-withdrawal-model.md`, Fees). The admin can change
+    /// it. Also brings `["bench_fees"]`, the account that share collects in,
+    /// up to its rent minimum, paid by the admin, so a pull or a fee claim
+    /// never pays into an account that holds nothing.
+    pub fn set_treasury(ctx: Context<SetTreasury>, treasury: Pubkey) -> Result<()> {
+        instructions::handle_set_treasury(ctx, treasury)
+    }
+
+    /// Forwards Bench's share of the fees, everything in `["bench_fees"]`
+    /// above its rent minimum, to the treasury in the settings. Anyone can
+    /// send it; Bench's backend does.
+    pub fn sweep_treasury(ctx: Context<SweepTreasury>) -> Result<()> {
+        instructions::handle_sweep_treasury(ctx)
     }
 }

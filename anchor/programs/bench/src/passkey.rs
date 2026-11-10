@@ -10,6 +10,7 @@
 //! WebAuthn assertion over the expected challenge, made on Bench's site.
 
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::instruction::{get_stack_height, TRANSACTION_LEVEL_STACK_HEIGHT};
 use solana_instructions_sysvar as instructions_sysvar;
 use solana_sha256_hasher::hashv;
 
@@ -67,7 +68,16 @@ pub struct PasskeyApproval {
 
 /// The current instruction must be a top-level instruction of this program,
 /// so the instructions before it are the ones the passkey checks read.
+///
+/// Two checks. The stack height says the program wasn't called by another
+/// program, or by itself. The sysvar's current instruction is the transaction's
+/// top-level one, so it must be this program's: that also ties the sysvar
+/// account the later checks read to this instruction.
 pub fn require_top_level(instructions: &AccountInfo) -> Result<()> {
+    require!(
+        get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT,
+        BenchError::NotTopLevel
+    );
     let current = instructions_sysvar::load_current_index_checked(instructions)? as usize;
     let ix = instructions_sysvar::load_instruction_at_checked(current, instructions)?;
     require!(

@@ -14,6 +14,7 @@ mod launch;
 mod payout;
 mod pull_keys;
 mod settings;
+mod treasury;
 mod trusted_sale;
 
 pub use close_sale::*;
@@ -23,4 +24,5 @@ pub use launch::*;
 pub use payout::*;
 pub use pull_keys::*;
 pub use settings::*;
+pub use treasury::*;
 pub use trusted_sale::*;

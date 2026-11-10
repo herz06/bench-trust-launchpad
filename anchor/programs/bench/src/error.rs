@@ -144,4 +144,15 @@ pub enum BenchError {
     WrongPayoutTicket,
     #[msg("The token account isn't the depositor's, or holds another token")]
     WrongPayoutDestination,
+    // The treasury.
+    #[msg("The treasury can't be the zero address or the account the fees collect in")]
+    InvalidTreasury,
+    #[msg("The treasury isn't set")]
+    TreasuryNotSet,
+    #[msg("Not the treasury in the settings")]
+    WrongTreasury,
+    #[msg("Nothing to forward to the treasury")]
+    NothingToSweep,
+    #[msg("The treasury would hold less than its rent minimum")]
+    TreasuryBelowRent,
 }

@@ -174,3 +174,16 @@ pub struct Launched {
     pub liquidity: u128,
     pub anchor_liquidity: u128,
 }
+
+/// The admin set the treasury.
+#[event]
+pub struct TreasurySet {
+    pub treasury: Pubkey,
+}
+
+/// Bench's share of the fees went to the treasury.
+#[event]
+pub struct TreasurySwept {
+    pub treasury: Pubkey,
+    pub lamports: u64,
+}

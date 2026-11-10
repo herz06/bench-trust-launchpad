@@ -45,15 +45,21 @@ pub struct Global {
     /// The fee scheduler's `sqrt_price_step_bps`, derived from M0
     /// (`docs/fee-schedule.md`). Checked against M0 when it's set.
     pub fee_sqrt_price_step_bps: u32,
+    /// Where `sweep_treasury` sends Bench's share of the fees; a multisig on
+    /// mainnet. All zero (unset) until the admin sets it with `set_treasury`;
+    /// a Global from before this field existed reads as unset.
+    pub treasury: Pubkey,
+    /// Bump of `["bench_fees"]`, the account Bench's share collects in.
+    pub bench_fees_bump: u8,
     /// Room for later steps' settings, so they can be added without resizing
     /// the account. All zero for now.
-    pub reserved: [u8; 114],
+    pub reserved: [u8; 81],
 }
 
 impl Global {
     /// 362 bytes.
     pub const SPACE: usize =
-        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 114;
+        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 81;
 
     /// Whether the admin has set Bench's DAMM v2 config.
     pub fn has_damm_config(&self) -> bool {
@@ -63,6 +69,11 @@ impl Global {
     /// Whether the admin has set the template (M0 and what derives from it).
     pub fn has_template(&self) -> bool {
         self.starting_market_cap != 0 && self.sqrt_min_price != 0 && self.launch_liquidity != 0
+    }
+
+    /// Whether the admin has set the treasury.
+    pub fn has_treasury(&self) -> bool {
+        self.treasury != Pubkey::default()
     }
 
     /// Whether the admin has set Bench's payer.
