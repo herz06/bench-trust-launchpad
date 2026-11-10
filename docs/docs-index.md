@@ -159,7 +159,9 @@ Details and exact values live in the files above.
     - **Deferred:**
         - Which sandwiching blocklists to use (`creator-withdrawal-model.md`, Pull without warning 5): none found that is published and current.
         - Watching each pull for front-running (step 8), and the pull button and its page (step 9).
+    - **Open:** whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4, marked [DECIDE]).
 7. **`claim_fees`** with the 50/50 split.
+    - **Open before it is built:** whether Bench's share keeps collecting in one account for all tokens (`creator-withdrawal-model.md`, Fees, marked [DECIDE]).
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
 9. **Frontend wiring.**
 10. **Tests and fuzzing**, then an independent audit before mainnet.
