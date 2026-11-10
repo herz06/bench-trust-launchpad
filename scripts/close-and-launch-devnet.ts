@@ -13,28 +13,43 @@
  *       <from> deposits into <owner>'s trusted sale, through Bench's prepare
  *       and relay code (to shape a sale before closing it).
  *   npm run close-and-launch:devnet -- --expect-refusal <owner>
- *       while launches aren't open: a close must be refused. The close is
- *       only simulated; a pull key is registered first if the owner has none.
+ *       while launches aren't open: a close must be refused, by Bench's
+ *       prepare and by the program. The close is only simulated; a pull key
+ *       is registered first if the owner has none.
+ *   npm run close-and-launch:devnet -- --close <owner>
+ *       the owner's pull key (registered if they have none) and the close
+ *       through Bench's prepare and relay, and nothing after it: the launch
+ *       and the payouts are left to the settle job (`npm run settle-sales`),
+ *       as where a close's own follow-up didn't get through.
  *   npm run close-and-launch:devnet -- --launch <owner>
- *       the owner's pull key (registered if they have none), `close_sale`,
- *       `launch`, the payouts, and the read-back.
+ *       the owner's pull key (registered if they have none), the close
+ *       through Bench's prepare and relay, the launch and the payouts
+ *       through the launcher, and the script's own read-back. For a token
+ *       that is closed or live already (after `--close` and the settle job),
+ *       it goes on from there and reads everything back.
  *
  * Members are named by their handle (`dn3` for `fake_dn3`). The steps run in
  * the order given and may be repeated; a `--launch` picks up where an earlier
  * run stopped.
  *
  * What stands in for what:
- * - The owner signs `close_sale` with their fake-Turnkey wallet, where their
- *   browser would sign with its Turnkey session. It goes out with a recent
- *   blockhash; the durable nonce and Bench's relay for it come with the
- *   backend.
+ * - The owner signs their close with their fake-Turnkey wallet, where their
+ *   browser would sign with its Turnkey session. Everything else about the
+ *   close is the app's own: Bench prepares it on one of its durable nonce
+ *   accounts, the relay checks it again, adds bench_payer's signature, keeps
+ *   it in `pending_closes` and sends it until it lands
+ *   (app/lib/server/close-sale-relay.ts).
  * - The pull key is a software passkey derived from the owner's X id
  *   (software-passkey.dev.ts), so a later script can approve a pull with it.
  *   Anyone could: generated members only.
- * - `launch` and `payout` are sent by Bench's payer, as the backend will.
+ * - The launch, its read-back and the payouts are the launcher's
+ *   (app/lib/server/launcher.ts), sent by Bench's payer. The script then
+ *   reads everything back itself, with its own checks.
  *
  * It never opens launches: that is `scripts/open-launches.ts`, which can't be
- * undone.
+ * undone. A close needs Bench's close nonce accounts on the cluster
+ * (`scripts/create-close-nonces.ts`) and the `pending_closes` table in the
+ * database (migration 0008).
  *
  * Settings come from .env.local (SOLANA_RPC_URL, BENCH_PAYER_KEYPAIR_PATH,
  * DATABASE_URL, and for `--deposit` APPROVAL_SIGNER_KEYPAIR_PATH). A variable
@@ -44,15 +59,15 @@
  */
 import {
   findAssociatedTokenPda,
-  getCreateAssociatedTokenIdempotentInstruction,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
 import {
-  createNoopSigner,
   createSolanaRpc,
   estimateResourceLimitsFactory,
   getAddressDecoder,
   getBase64Encoder,
+  getSignatureFromTransaction,
+  getTransactionDecoder,
   getU64Decoder,
   type Address,
   type Signature,
@@ -97,22 +112,28 @@ import { buildRegisterPullKeyTransaction } from "../app/lib/pull-keys/transactio
 import { benchPayer } from "../app/lib/server/bench-payer";
 import {
   createSenderRpc,
-  sendBenchTransaction,
   simulateBenchTransaction,
-  type BenchTransaction,
 } from "../app/lib/server/bench-sender";
+import {
+  CloseSaleError,
+  prepareCloseSale,
+  relayCloseSale,
+} from "../app/lib/server/close-sale-relay";
+import { createCloseSaleDependencies } from "../app/lib/server/close-sale-runtime";
 import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import {
   buildCloseSaleInstruction,
-  buildLaunchInstruction,
-  buildPayoutInstruction,
   effectivePhase,
-  LAUNCH_COMPUTE_UNIT_LIMIT,
-  LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   listUnpaidTickets,
   type UnpaidTicket,
 } from "../app/lib/server/launch-chain";
+import {
+  launchToken,
+  payOutToken,
+  type LauncherDependencies,
+} from "../app/lib/server/launcher";
+import { createLauncherDependencies } from "../app/lib/server/launcher-runtime";
 import { relayPullKeyTransaction } from "../app/lib/server/pull-key-relay";
 import { createRelayRpc } from "../app/lib/server/relay-rpc";
 import {
@@ -133,24 +154,17 @@ import {
 const TAG = "close-and-launch:devnet";
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 const USAGE =
-  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--expect-refusal <owner>] [--launch <owner>] …";
+  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--expect-refusal <owner>] [--close <owner>] [--launch <owner>] …";
 
 /**
- * `close_sale` used 9,006 compute units in the program's tests; the program
- * itself is what the transaction loads (0.65 MB).
+ * For the simulated close of `--expect-refusal`: `close_sale` used 9,006
+ * compute units in the program's tests; the program itself is what the
+ * transaction loads (0.65 MB).
  */
 const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
 const CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
-/**
- * Depositors per payout transaction when each one's associated token account
- * is created in front of it. A creation takes 5 of the transaction's 64 trace
- * entries and the payout's transfer a sixth, so 10 would fit; 8 leaves room.
- */
-const PAYOUT_BATCH = 8;
-/** Measured in the program's tests: about 20,000 compute units per depositor with a creation. */
-const PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR = 30_000;
-const PAYOUT_COMPUTE_UNITS_BASE = 40_000;
-const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
+/** How often the script asks the relay again about a close that is still on its way (45 seconds each). */
+const CLOSE_ASKS = 4;
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -173,6 +187,7 @@ const formatSol = (lamports: bigint) => {
 type Step =
   | { kind: "deposit"; from: string; owner: string; lamports: bigint }
   | { kind: "expect-refusal"; owner: string }
+  | { kind: "close"; owner: string }
   | { kind: "launch"; owner: string };
 
 function parseSteps(args: readonly string[]): Step[] {
@@ -181,6 +196,7 @@ function parseSteps(args: readonly string[]): Step[] {
     const [flag, value] = [args[i], args[i + 1]];
     if (!value) refuse(`${flag} needs a value; ${USAGE}`);
     if (flag === "--launch") steps.push({ kind: "launch", owner: value });
+    else if (flag === "--close") steps.push({ kind: "close", owner: value });
     else if (flag === "--expect-refusal")
       steps.push({ kind: "expect-refusal", owner: value });
     else if (flag === "--deposit") {
@@ -268,29 +284,43 @@ async function measured(signature: Signature): Promise<string> {
   return "not measured: the node doesn't serve the transaction yet";
 }
 
-/** Sends one of Bench's transactions (simulated first, resent until it lands) and prints the outcome. */
-async function send(
-  label: string,
-  transaction: BenchTransaction
-): Promise<boolean> {
-  const outcome = await sendBenchTransaction(transaction, {
-    rpc: sender,
-    benchPayer: payer,
-  });
-  if (outcome.status === "confirmed") {
-    say(
-      `${label}: ${outcome.signature} (${await measured(outcome.signature)})`
-    );
-    return true;
+/** The signatures of everything the launcher sent, in order: the script measures what landed of it. */
+const sentByLauncher: Signature[] = [];
+
+/** The launcher as the app wires it (launcher-runtime.ts), its sends noted. */
+async function launcherDependencies(): Promise<LauncherDependencies> {
+  const deps = await createLauncherDependencies({ benchPayer: payer, rpcUrl });
+  return {
+    ...deps,
+    sender: {
+      ...deps.sender,
+      rpc: {
+        ...deps.sender.rpc,
+        send: async (transaction) => {
+          const signature = getSignatureFromTransaction(
+            getTransactionDecoder().decode(
+              getBase64Encoder().encode(transaction)
+            )
+          );
+          if (!sentByLauncher.includes(signature))
+            sentByLauncher.push(signature);
+          await deps.sender.rpc.send(transaction);
+        },
+      },
+    },
+  };
+}
+
+/** Prints what each transaction the launcher landed since `mark` used. */
+async function sayLanded(label: string, mark: number) {
+  for (const signature of sentByLauncher.slice(mark)) {
+    const {
+      value: [status],
+    } = await rpc.getSignatureStatuses([signature]).send();
+    // A transaction signed again under a later blockhash never lands itself.
+    if (!status || status.err) continue;
+    say(`${label}: ${signature} (${await measured(signature)})`);
   }
-  if (outcome.status === "landed") {
-    say(`${label}: landed (under an earlier signature)`);
-    return true;
-  }
-  say(`${label}: FAILED (${outcome.kind})`);
-  for (const line of (outcome.logs ?? []).slice(-12)) say(`    ${line}`);
-  failures.push(label);
-  return false;
 }
 
 async function readGlobal(): Promise<Global> {
@@ -382,7 +412,7 @@ async function survey() {
         PHASES[effectivePhase(state, now())]
       }, ${formatSol(state.presaleTotal)} SOL from ${state.depositors} depositor(s), pull keys ${
         pullKeys.exists ? pullKeys.data.keyCount : "none"
-      }, wallet ${formatSol(await balance(wallet))} SOL; connected to ${
+      }, wallet ${wallet} with ${formatSol(await balance(wallet))} SOL; connected to ${
         peerLines.join(", ") || "nobody generated"
       }`
     );
@@ -424,6 +454,7 @@ async function deposit(step: Extract<Step, { kind: "deposit" }>) {
 /** Why something failed, for the output: a relay's code, else the error without any URL. */
 function reasonOf(error: unknown): string {
   if (error instanceof TrustedSaleError) return error.code;
+  if (error instanceof CloseSaleError) return error.code;
   if (!(error instanceof Error)) return "error";
   // The RPC URL may carry an API key: a message that names a URL stays out.
   return /https?:\/\//i.test(error.message)
@@ -519,19 +550,110 @@ async function expectRefusal(owner: GeneratedMember) {
     return check("launches aren't open yet", false, "they are");
   // Without pull keys the close fails earlier, on its accounts.
   if (!(await ensurePullKey(owner, token.wallet, global))) return;
+  // Bench refuses before the owner signs anything.
+  const prepared = await prepareCloseSale(
+    owner,
+    await createCloseSaleDependencies(() => true)
+  ).then(
+    () => "prepared",
+    (error) => reasonOf(error)
+  );
+  check(
+    "Bench's prepare refuses with launches_not_open",
+    prepared === "launches_not_open",
+    prepared
+  );
+  // And so does the program, for a close that isn't Bench's.
   const simulation = await simulateBenchTransaction(
     await closeTransaction(owner, token.wallet),
     { rpc: sender, benchPayer: payer }
   );
   const logs = simulation.logs ?? [];
   check(
-    "the close is refused with LaunchesNotOpen",
+    "the program refuses the close with LaunchesNotOpen",
     !simulation.ok && logs.some((line) => line.includes("LaunchesNotOpen")),
     logs.find((line) => line.includes("Error")) ?? "no error in the logs"
   );
 }
 
 // ---------------------------------------------------------------- close, launch, pay out, read back
+
+/**
+ * The owner's close through Bench's own prepare and relay, as the routes wire
+ * them (no rate limit for this script): a durable nonce, the owner's one
+ * signature, bench_payer's after the relay's checks, and the row in
+ * `pending_closes` until it has landed. Nothing launches from this relay: the
+ * script launches through the launcher below, to tell the costs apart.
+ */
+async function closeThroughRelay(owner: GeneratedMember): Promise<boolean> {
+  try {
+    const deps = await createCloseSaleDependencies(() => true);
+    const { transaction } = await prepareCloseSale(owner, deps);
+    const signed = await signAsMember(owner, transaction);
+    let result = await relayCloseSale(owner, signed, deps);
+    // Still on its way: ask again with the same signed bytes, as the owner's page does.
+    for (
+      let asked = 1;
+      result.status === "pending" && asked < CLOSE_ASKS;
+      asked++
+    ) {
+      say(`close: still on its way (${result.signature}); asking again`);
+      result = await relayCloseSale(owner, signed, deps);
+    }
+    if (result.status === "pending") {
+      say(
+        `close: not landed yet (${result.signature}). Bench keeps the signed close and settle-sales sends it again; run this step again later`
+      );
+      failures.push("close");
+      return false;
+    }
+    say(
+      result.signature
+        ? `close: ${result.signature} (${await measured(result.signature)})`
+        : "close: the sale is closed (not known to be by this signature)"
+    );
+    return true;
+  } catch (error) {
+    say(`close: FAILED (${reasonOf(error)})`);
+    if (error instanceof CloseSaleError) {
+      for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
+      if (error.code === "no_free_nonce")
+        say(
+          "    Bench's close nonce accounts: bun scripts/create-close-nonces.ts <rpc-url> <bench-payer-keypair.json> <count>"
+        );
+    }
+    failures.push("close");
+    return false;
+  }
+}
+
+/** The pull key and the close, and nothing after it: the settle job launches and pays out. */
+async function closeSale(owner: GeneratedMember) {
+  say(`--- ${owner.handle} (member ${owner.id}): close only ---`);
+  const token = await tokenOf(owner);
+  if (!token) return check(`${owner.handle} has a token`, false);
+  const global = await readGlobal();
+  if (!global.launchesOpen || !templateOf(global))
+    return check(
+      "launches are open and the template is set",
+      false,
+      "run the admin scripts first (set-damm-config, set-template, open-launches)"
+    );
+  if (!(await ensurePullKey(owner, token.wallet, global))) return;
+  const presale = token.state.presaleTotal;
+  say(
+    `TT ${token.state.number} (mint ${token.state.mint}): ${PHASES[effectivePhase(token.state, now())]}, ${formatSol(presale)} SOL from ${token.state.depositors} depositor(s)`
+  );
+  if (effectivePhase(token.state, now()) !== SalePhase.Open)
+    return check("the trusted sale is open", false, "nothing to close");
+  if (presale === 0n)
+    return check("the trusted sale holds deposits", false, "it's empty");
+  if (!(await closeThroughRelay(owner))) return;
+  const state = await tokenStateAt(token.statePda);
+  check("the sale is closed", state?.phase === SalePhase.Closed);
+  check("the close froze the amount", state?.presaleTotal === presale);
+  say("left to the settle job: npm run settle-sales -- --run --max-sol <SOL>");
+}
 
 async function launchSale(owner: GeneratedMember) {
   say(`--- ${owner.handle} (member ${owner.id}): close, launch, pay out ---`);
@@ -555,7 +677,8 @@ async function launchSale(owner: GeneratedMember) {
   if (!(await ensurePullKey(owner, wallet, global))) return;
   const afterKey = await balance(payer.address);
 
-  // 2. The close, signed by the owner; Bench's payer pays the fee.
+  // 2. The close: prepared and relayed by Bench on a durable nonce, signed
+  //    once by the owner; Bench's payer pays the fee.
   let state = (await readState()) ?? token.state;
   const presale = state.presaleTotal;
   say(
@@ -564,37 +687,30 @@ async function launchSale(owner: GeneratedMember) {
   if (effectivePhase(state, now()) === SalePhase.Open) {
     if (presale === 0n)
       return check("the trusted sale holds deposits", false, "it's empty");
-    const closed = await send("close_sale", {
-      ...(await closeTransaction(owner, wallet)),
-      landed: async () => (await readState())?.phase !== SalePhase.Open,
-    });
-    if (!closed) return;
+    if (!(await closeThroughRelay(owner))) return;
     state = (await readState()) ?? state;
     check("the sale is closed", state.phase === SalePhase.Closed);
     check("the close froze the amount", state.presaleTotal === presale);
   }
   const afterClose = await balance(payer.address);
 
-  // 3. The launch: one instruction, sent by Bench's payer.
-  const recordExists = async () =>
-    (await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed)).exists;
-  if (!(await recordExists())) {
-    const launched = await send("launch", {
-      instructions: [
-        await buildLaunchInstruction({
-          payer: payer.address,
-          owner: wallet,
-          mint,
-          dammConfig: global.dammConfig,
-        }),
-      ],
-      signers: [],
-      computeUnitLimit: LAUNCH_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-      landed: recordExists,
-    });
-    if (!launched) return;
-  } else say("launch: already live");
+  // 3. The launch, by the launcher: one instruction sent by Bench's payer
+  //    alone, then the launcher's own read-back against the template.
+  const launcher = await launcherDependencies();
+  let mark = sentByLauncher.length;
+  const launch = await launchToken({ owner: wallet, mint }, launcher);
+  await sayLanded("launch", mark);
+  if (launch.status === "failed" && launch.kind !== "read-back-failed") {
+    say(`launch: FAILED (${launch.kind})`);
+    failures.push("launch");
+    return;
+  }
+  if (launch.status === "already-live") say("launch: already live");
+  check(
+    "the launcher's read-back holds",
+    launch.status !== "failed",
+    launch.status === "failed" ? (launch.checks ?? []).join(", ") : ""
+  );
   const afterLaunch = await balance(payer.address);
   const record = await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed);
   if (!record.exists) return check("the launch record exists", false);
@@ -603,8 +719,9 @@ async function launchSale(owner: GeneratedMember) {
   await readBackLaunch({ owner: statePda, mint, a, template, presale, bought });
   const vaultAfterLaunch = (await tokenAccount(a.tokenVault))?.amount ?? 0n;
 
-  // 4. The payouts, in batches, each depositor's token account created in
-  //    front. The launch record says how many tickets are left to pay.
+  // 4. The payouts, by the launcher: batches of 8, each depositor's token
+  //    account created in front. The launch record says how many tickets
+  //    are left to pay.
   const unpaid =
     record.data.unpaidTickets === 0
       ? []
@@ -613,47 +730,15 @@ async function launchSale(owner: GeneratedMember) {
   // Only a run that pays every depositor can tell the rounding dust apart.
   const paysEveryone =
     unpaid.length > 0 && unpaid.length === record.data.unpaidTickets;
-  for (let i = 0; i < unpaid.length; i += PAYOUT_BATCH) {
-    const batch = unpaid.slice(i, i + PAYOUT_BATCH);
-    const pairs = await Promise.all(
-      batch.map(async (ticket) => ({
-        ticket: ticket.address,
-        destination: await associatedAccount(ticket.depositor, mint),
-      }))
+  if (record.data.unpaidTickets > 0) {
+    mark = sentByLauncher.length;
+    const payout = await payOutToken({ owner: wallet, mint }, launcher);
+    await sayLanded("payout", mark);
+    say(
+      `payouts: ${payout.status}${payout.status === "failed" ? ` (${payout.kind})` : ""}, ${payout.paid} ticket(s) paid`
     );
-    const paid = await send(`payout of ${batch.length} depositor(s)`, {
-      instructions: [
-        ...batch.map((ticket, index) =>
-          getCreateAssociatedTokenIdempotentInstruction({
-            payer: createNoopSigner(payer.address),
-            ata: pairs[index].destination,
-            owner: ticket.depositor,
-            mint,
-          })
-        ),
-        await buildPayoutInstruction({
-          benchPayer: payer.address,
-          owner: wallet,
-          mint,
-          dammConfig: global.dammConfig,
-          pairs,
-        }),
-      ],
-      signers: [],
-      computeUnitLimit:
-        PAYOUT_COMPUTE_UNITS_BASE +
-        PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR * batch.length,
-      loadedAccountsDataSizeLimit: PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-      landed: async () => {
-        const left = new Set(
-          (await listUnpaidTickets(rpcUrl, mint)).map(
-            (ticket) => ticket.address
-          )
-        );
-        return batch.every((ticket) => !left.has(ticket.address));
-      },
-    });
-    if (!paid) return;
+    check("the launcher paid every depositor", payout.status === "complete");
+    if (payout.status !== "complete") return;
   }
   const afterPayouts = await balance(payer.address);
   await readBackPayouts({
@@ -861,6 +946,7 @@ try {
     if (step.kind === "deposit") await deposit(step);
     else if (step.kind === "expect-refusal")
       await expectRefusal(memberNamed(step.owner));
+    else if (step.kind === "close") await closeSale(memberNamed(step.owner));
     else await launchSale(memberNamed(step.owner));
   }
   if (steps.length > 0)
