@@ -119,7 +119,7 @@ run("the preflight against real databases", () => {
     expect(report.problems).toEqual([]);
     expect(report.ok).toBe(true);
     expect(report.applied).toHaveLength(PHASE_1_MIGRATION_COUNT);
-    expect(report.pending).toEqual(["0006_permanent_connections", "0007_app_role"]);
+    expect(report.pending).toEqual(["0006_permanent_connections", "0007_app_role", "0008_pending_closes"]);
     expect(report.counts).toEqual({ members: 0, membersWithoutWallet: 0, connections: 0, pendingInvites: 0 });
   });
 

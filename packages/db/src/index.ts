@@ -3,6 +3,7 @@ export {
   connectionRequestStatus,
   connectionRequests,
   connections,
+  pendingCloses,
   sessions,
   users,
   walletClaims,
