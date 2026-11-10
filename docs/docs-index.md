@@ -135,10 +135,10 @@ Details and exact values live in the files above.
         - The submission: a Jito bundle of the pull alone where Jito runs, with the leader check against Bench's list; Bench's RPC on localnet and devnet (`creator-withdrawal-model.md`, Pull without warning 5).
         - `reseed` and `sweep_treasury` in the settle job, `scripts/set-treasury.ts`, and a dev page for a pull with a real passkey (`/dev/pull`).
         - Tested in unit tests and end to end on Surfpool against the real DAMM v2 program (`tests/e2e/pull.e2e.test.ts`): 28 end-to-end tests in all.
+    - **Verified on mainnet 2026-11-10, the app's own Jito path** (`scripts/jito-stand-in.ts`): a stand-in through the submitter a pull goes through landed as a bundle in 1.7 seconds (signature `oUc3d3rqUpwzsyjzgWJf6X6nuKEjRMi1SutJi4w6f2ShgrPinKih2G4e1r2YG36vwNJGx3tQBH5JR6QSxuvraje`); the RPC was never asked to send. To run again before the first real pull on mainnet.
     - **To do:** the devnet upgrade (the program grew to 805,424 bytes, so the program account must be extended first), the treasury on devnet, and the pulls on devnet, one of them with a real passkey in a browser.
     - **Deferred:**
         - Which sandwiching blocklists to use (`creator-withdrawal-model.md`, Pull without warning 5): none found that is published and current.
-        - The Jito path with the app's own code against mainnet: when mainnet becomes a cluster, with a stand-in transaction, before the first real pull (`creator-withdrawal-model.md`, Pull without warning 5).
         - Watching each pull for front-running (step 8), and the pull button and its page (step 9).
 7. **`claim_fees`** with the 50/50 split.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.

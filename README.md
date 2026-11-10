@@ -414,6 +414,14 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
 
 3. **The dev page.** `/dev/pull` pulls the signed-in member's own token with a real passkey, through the same code. It needs a live token and a registered pull key (`/dev/pull-keys`) for that member, and exists only in dev builds. Open it at the origin the program's settings name.
 
+4. **The private path on mainnet.** Jito runs only on mainnet, so the code a pull is submitted with there is checked with a stand-in: one lamport from a test wallet to itself, with the tip and the marker a pull carries, through the app's own submitter. It costs that wallet the fee and the tip. Run it again before the first real pull:
+
+   ```bash
+   JITO_TEST_RPC_URL=<mainnet rpc> node --conditions=react-server --experimental-transform-types --import ./scripts/resolve-ts.mjs scripts/jito-stand-in.ts
+   ```
+
+   The RPC URL is read from the environment only and never printed; the wallet is one used for nothing else (`JITO_TEST_KEYPAIR`, by default `~/.config/bench/mainnet-jito-test-keypair.json`).
+
 ### End-to-end test
 
 `tests/e2e/pull.e2e.test.ts` launches two owners' tokens on a surfnet against the real Meteora DAMM v2 program, then pulls the way an owner's browser does: the page's loader, a software passkey's approval, the member's fake-Turnkey wallet, and the relay's handler with the app's own wiring for a cluster without Jito.
