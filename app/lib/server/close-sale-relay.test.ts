@@ -70,7 +70,7 @@ import {
   type CloseSaleRpc,
   type LaunchOutcome,
 } from "./close-sale-relay";
-import { effectivePhase, LAUNCH_RENT_BUDGET_LAMPORTS } from "./launch-chain";
+import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
 import {
   createMemoryPendingCloseStore,
   type PendingCloseStore,
@@ -724,9 +724,10 @@ describe("prepare", () => {
   });
 
   test("refuses while Bench's payer can't pay for the launch that follows", async () => {
-    // The launch lends its whole rent budget before any of it comes back.
-    expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBeGreaterThan(
-      LAUNCH_RENT_BUDGET_LAMPORTS
+    // What the launcher asks for before it sends a launch, and the close's
+    // own fee: a close that passes doesn't leave its launch waiting for SOL.
+    expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBe(
+      LAUNCH_MIN_PAYER_LAMPORTS + 10_000n
     );
     setBalance(payer.address, MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE - 1n);
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");

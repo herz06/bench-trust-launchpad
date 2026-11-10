@@ -2,14 +2,21 @@ import "server-only";
 import { createSolanaRpc } from "@solana/kit";
 import { benchPayer } from "./bench-payer";
 import { createAccountsReader } from "./close-nonces";
-import type {
-  CloseSaleAccounts,
-  CloseSaleDependencies,
-  CloseSaleRpc,
-  LaunchOutcome,
+import {
   resendPendingCloses,
+  type CloseSaleAccounts,
+  type CloseSaleDependencies,
+  type CloseSaleRpc,
+  type LaunchOutcome,
 } from "./close-sale-relay";
 import { serverEnv } from "./env";
+import {
+  followClose,
+  isLive,
+  type LauncherDependencies,
+  type PendingCloses,
+} from "./launcher";
+import { createLauncherDependencies } from "./launcher-runtime";
 import { createPendingCloseStore } from "./pending-closes";
 import { createRateLimiter } from "./rate-limit";
 import { createRelayRpc } from "./relay-rpc";
@@ -79,10 +86,60 @@ export function createCloseSaleRpc(rpcUrl: string): CloseSaleRpc {
 }
 
 /**
- * Until the launcher is wired in here, nothing launches from the relay: the
- * settle job launches every closed sale, and "pending" says exactly that.
+ * No launch from here: the settle job launches every closed sale, and
+ * "pending" says exactly that. The default, for the prepare route, which
+ * never launches.
  */
 const launchBySettleJob = async (): Promise<LaunchOutcome> => "pending";
+
+/**
+ * The relay's launch (CloseSaleDependencies.launch): the launcher's launch of
+ * the token whose sale just closed, with its depositors' payouts behind it
+ * (launcher.ts: followClose).
+ *
+ * - The answer is the launch's alone, so the owner doesn't wait for the
+ *   payouts. A token that is live counts as launched, also where its
+ *   read-back failed: that is Bench's to look into, not the owner's.
+ * - `keepAlive` gets the whole follow-up at once, while the request is still
+ *   open, so the server goes on with it after the answer (the route passes
+ *   next/server's `after`). Whatever it leaves unfinished, the settle job
+ *   finishes.
+ * - Logs kinds and check names only: never a wallet, a mint, a signature or
+ *   an error's text.
+ */
+export function createCloseFollowUp(
+  keepAlive: (work: Promise<unknown>) => void,
+  dependencies: () => Promise<LauncherDependencies> = () =>
+    createLauncherDependencies()
+): CloseSaleDependencies["launch"] {
+  return (token) => {
+    const followUp = dependencies().then((deps) => followClose(token, deps));
+    keepAlive(
+      followUp
+        .then(({ settled }) => settled)
+        .then(({ launch, payout }) => {
+          if (launch.status === "failed")
+            console.error(
+              launch.kind === "read-back-failed"
+                ? `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`
+                : `[close-sale] launch failed: ${launch.kind}`
+            );
+          if (payout && payout.status !== "complete")
+            console.error(
+              `[close-sale] payout ${payout.status}${payout.status === "failed" ? `: ${payout.kind}` : ""}`
+            );
+        })
+        .catch(() => {
+          console.error("[close-sale] follow-up failed");
+        })
+    );
+    return followUp
+      .then(({ launch }) => launch)
+      .then((launch): LaunchOutcome =>
+        isLive(launch) ? "launched" : "failed"
+      );
+  };
+}
 
 /** The dependencies of `prepareCloseSale` and `relayCloseSale`, with the route's rate limit. */
 export async function createCloseSaleDependencies(
@@ -110,5 +167,18 @@ export function createResendDependencies(): Parameters<
     accounts: createCloseSaleAccounts(rpcUrl),
     rpc: createCloseSaleRpc(rpcUrl),
     pending: createPendingCloseStore(),
+  };
+}
+
+/**
+ * The owners' pending closes as the settle job takes them (launcher.ts:
+ * PendingCloses): the `pending_closes` table, each row sent again until its
+ * close can't land anymore. They need the database; the job's other steps
+ * read the chain alone and go on without it.
+ */
+export function createPendingCloses(): PendingCloses {
+  return {
+    resendAll: () => resendPendingCloses(createResendDependencies()),
+    count: async () => (await createPendingCloseStore().list()).length,
   };
 }

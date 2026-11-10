@@ -55,7 +55,7 @@ import {
 import {
   buildCloseSaleInstruction,
   effectivePhase,
-  LAUNCH_RENT_BUDGET_LAMPORTS,
+  LAUNCH_MIN_PAYER_LAMPORTS,
 } from "./launch-chain";
 import type {
   PendingClose,
@@ -67,7 +67,11 @@ import {
   MAX_PRIORITY_FEE_LAMPORTS,
   SYSTEM_PROGRAM_ADDRESS,
 } from "./pull-key-relay";
-import type { AccountReader, ChainAccount } from "./token-chain";
+import {
+  LAMPORTS_PER_SIGNATURE,
+  type AccountReader,
+  type ChainAccount,
+} from "./token-chain";
 
 /**
  * The owner closes their trusted sale with one signature
@@ -111,16 +115,20 @@ import type { AccountReader, ChainAccount } from "./token-chain";
 export const CLOSE_SALE_COMPUTE_UNIT_LIMIT = 30_000;
 export const CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 
+/** The close's fee: two signatures, bench_payer's and the owner's. Prepare sets no priority fee. */
+export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
+
 /**
  * What bench_payer must hold before an owner may close: the launch follows
- * within seconds and can't wait for a top-up. The launch lends DAMM v2's new
- * accounts LAUNCH_RENT_BUDGET_LAMPORTS (0.05 SOL) and gets back what they
- * don't need, so it costs about 0.02 SOL in the end but needs the whole loan
- * up front. The 0.01 SOL on top covers the launch record's and the payout
- * vault's rent, which bench_payer pays directly, and both transactions' fees.
+ * within seconds and can't wait for a top-up. So it is what the launcher
+ * itself asks for before it sends a launch (LAUNCH_MIN_PAYER_LAMPORTS: the
+ * 0.05 SOL the launch lends DAMM v2's new accounts and gets back in part, and
+ * what it costs in the end), and the close's own fee on top. A close that
+ * passes here doesn't leave its launch waiting for SOL, unless other
+ * launches spend it in between.
  */
 export const MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE =
-  LAUNCH_RENT_BUDGET_LAMPORTS + 10_000_000n;
+  LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS;
 
 /** The relay sends the signed close again, and looks whether it landed, this often. */
 export const CLOSE_RESEND_INTERVAL_MS = 2_000;
