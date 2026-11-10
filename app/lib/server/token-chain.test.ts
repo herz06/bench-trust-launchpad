@@ -17,6 +17,7 @@ import {
   getTokenNumberEncoder,
   getTokenStateDecoder,
   getTokenStateEncoder,
+  SalePhase,
   TOTAL_SUPPLY,
 } from "../../generated/bench";
 import { grindMint } from "./mint-grinding";
@@ -376,6 +377,60 @@ describe("the read-back", () => {
           expect(result.reason).not.toContain(address);
       }
     }
+  });
+
+  test("a launched token reads back: its supply is in the pool, not in the vault", async () => {
+    const { chain, token, accounts } = await aToken();
+    const setPhase = (phase: SalePhase) => {
+      const state = chain.accounts.get(accounts.state)!;
+      patch(
+        chain,
+        accounts.state,
+        Uint8Array.from(
+          getTokenStateEncoder().encode({
+            ...getTokenStateDecoder().decode(state.data),
+            phase,
+          })
+        )
+      );
+    };
+    const setVault = (amount: bigint) =>
+      patch(
+        chain,
+        accounts.vault,
+        Uint8Array.from(
+          getTokenEncoder().encode({
+            mint: accounts.mint,
+            owner: accounts.state,
+            amount,
+            delegate: { __option: "None" },
+            state: AccountState.Initialized,
+            isNative: { __option: "None" },
+            delegatedAmount: 0n,
+            closeAuthority: { __option: "None" },
+          })
+        )
+      );
+    const readBack = () =>
+      verifyToken(chain.reader, { wallet: token.owner, number: token.number });
+
+    // As `launch` leaves it: the state live, the vault empty.
+    setPhase(SalePhase.Live);
+    setVault(0n);
+    expect(await readBack()).toEqual({ ok: true, mint: token.mint });
+    // What a pull's price drop didn't sell is back in the vault.
+    setVault(TOTAL_SUPPLY / 3n);
+    expect(await readBack()).toEqual({ ok: true, mint: token.mint });
+    // More than the supply can't be there.
+    setVault(TOTAL_SUPPLY + 1n);
+    expect(await readBack()).toMatchObject({ ok: false, item: "token-vault" });
+
+    // A sale that is closed but not launched still holds the full supply.
+    setPhase(SalePhase.Closed);
+    setVault(0n);
+    expect(await readBack()).toMatchObject({ ok: false, item: "token-vault" });
+    setVault(TOTAL_SUPPLY);
+    expect(await readBack()).toEqual({ ok: true, mint: token.mint });
   });
 
   test("a known URI must match exactly", async () => {

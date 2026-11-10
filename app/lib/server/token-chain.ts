@@ -35,6 +35,7 @@ import {
   getTokenStateDecoder,
   getTokenStateSize,
   GLOBAL_DISCRIMINATOR,
+  SalePhase,
   TOKEN_DECIMALS,
   TOKEN_NUMBER_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
@@ -385,8 +386,9 @@ export type VerifyResult =
  * data, rent-exempt). `uri` when known (right after creation) must match;
  * otherwise the URI must have the permanent form.
  *
- * Checks the token as created, before its launch: the vault holds the full
- * supply.
+ * Until its launch the vault holds the full supply. The launch moves the
+ * supply into the pool, so a live token's vault holds whatever isn't there
+ * or with holders: nothing, or what a pull's price drop didn't sell.
  */
 export async function verifyToken(
   reader: AccountReader,
@@ -487,7 +489,11 @@ export async function verifyToken(
     return fail("token-vault", "The vault holds another mint");
   if (vault.owner !== statePda)
     return fail("token-vault", "The vault has another owner");
-  if (vault.amount !== TOTAL_SUPPLY)
+  if (
+    state.phase === SalePhase.Live
+      ? vault.amount > TOTAL_SUPPLY
+      : vault.amount !== TOTAL_SUPPLY
+  )
     return fail("token-vault", "The vault doesn't hold the full supply");
   if (vault.state !== AccountState.Initialized)
     return fail("token-vault", "The vault isn't initialized, or is frozen");

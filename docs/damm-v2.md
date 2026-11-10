@@ -55,7 +55,7 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 | Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue. Built 2026-11-10 |
 | Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
 | `claim_fees` with the 50/50 split of the LP share | New, CPI glue |
-| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue. Built 2026-11-10 (the program and Bench's backend; devnet follows) |
+| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue. Built 2026-11-10, verified on devnet 2026-11-10 |
 | Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position. Built 2026-11-10 |
 | `set_treasury`, `sweep_treasury`: Bench's share of the fees collects in a program account and is forwarded | New, small. Built 2026-11-10 |
 | Minting after token creation | None: fixed supply, mint authority revoked at token creation |
@@ -77,10 +77,12 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
     - **Verified on a devnet fork 2026-11-10** (a local chain forking devnet, so devnet's DAMM v2 build and Bench's real config; `npm run close-and-launch:devnet`): three launches with their payouts (one depositor, two, and the 0.001 SOL minimum), each read back and checked against the template. 190,000–198,000 compute units, 991 bytes, 0.0196 SOL of rent.
     - **Verified on devnet 2026-11-10** (`npm run close-and-launch:devnet`, through Bench's backend; signatures in `docs-index.md`, step 5): the program is upgraded, the config and the template (`M0` = 50 SOL) are set, and a close was refused until `open_launches`. Then three launches with their payouts (one depositor, two, and the 0.001 SOL minimum, that one launched by the settle job), each read back and checked against the template. `bench_payer` sent them; `launch` takes any payer. 194,000–202,000 compute units, 999 bytes with the priority fee, 0.0196 SOL.
     - **Meteora's SDK reads the three pools and positions the same way** (`spike/scripts/15-check-launch.ts`, 39 checks): addresses, pair and order, range, liquidity, anchor, fee schedule, `OnlyB`, the position's owner, and the tokens the presale bought.
-11. [ ] Bench's own program pulls a launched token and restarts it: fee claim, removal, price drop, restart and payout in one instruction, and `reseed` after a pull into outside liquidity.
+11. [x] Bench's own program pulls a launched token and restarts it: fee claim, removal, price drop, restart and payout in one instruction, and `reseed` after a pull into outside liquidity.
     - **Verified in LiteSVM 2026-11-10** against mainnet's DAMM v2 build (`anchor/programs/bench/tests/withdraw_all.rs`, `reseed.rs`): pulls after launches from 0.001 SOL to 10,000 SOL land exactly on `P_min` and restart, and a pull into an outsider's position leaves the restart to `reseed`.
     - **Verified on Surfpool 2026-11-10** against the same build, through Bench's backend (`tests/e2e/pull.e2e.test.ts`): four pulls built as the owner's browser builds them and sent through the relay, a restart finished by the settle job once holders had sold the price down, and the fees forwarded to the treasury. The buys, the sells and the outsider's position were plain DAMM v2 instructions (`swap2`, `create_position`, `add_liquidity`).
-    - Devnet: to do, after the program's upgrade.
+    - **Verified on devnet 2026-11-10** (`npm run pull:devnet`, through Bench's backend; signatures in `docs-index.md`, step 6): after the upgrade, pulls of TT 10, TT 17 and TT 12 (launched before it) and a second pull of TT 10 after a buy. Each landed exactly on `P_min` and restarted the position with nothing left in the vault; 159,677–161,234 compute units, 1,208 bytes. `sweep_treasury` forwarded the fees.
+    - **Meteora's SDK reads the three pulled pools the same way** (`spike/scripts/17-check-pull.ts`, 33 checks): the price, the anchor, the restarted liquidity, the tokens the liquidity needs, and that every lamport left in each pool is a fee.
+    - **Rehearsed on a devnet fork 2026-11-10, not on devnet itself:** the pull into an outsider's position and its `reseed`. With `M0` = 50 SOL the outsider must buy for more than 35 SOL and add 25 SOL more before their liquidity can take half the vault.
 
 ---
 

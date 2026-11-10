@@ -1,0 +1,214 @@
+{
+  "script": "17-check-pull",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-10T15:43:51.846Z",
+  "finishedAt": "2026-11-10T15:43:55.309Z",
+  "counts": {
+    "PASS": 33
+  },
+  "entries": [
+    {
+      "item": "9wvkEK",
+      "check": "the launch record counts at least one pull",
+      "status": "PASS",
+      "detail": "2 pull(s), the last at 2026-11-10T15:40:20.000Z; restart done"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the position's anchor is untouched",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the launch liquidity)"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "restarted: the price is exactly the pool's minimum",
+      "status": "PASS",
+      "detail": "sqrt price 900108944359803676"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "restarted: the position holds unlocked liquidity again",
+      "status": "PASS",
+      "detail": "18895557526568502643951048039003 unlocked, of 18897447755351679706910728282987 in the pool"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the position's NFT still belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "Bench's vault keeps only rounding dust",
+      "status": "PASS",
+      "detail": "0 base units"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the pool's token vault holds what its liquidity needs at this price",
+      "status": "PASS",
+      "detail": "20994622788222 base units held, 20994622788220 needed by the SDK's math; 5377211778 are with holders"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "every lamport in the pool is liquidity or a fee",
+      "status": "PASS",
+      "detail": "39021 lamports held: 0 liquidity, 39004 Meteora's fees, 11 unclaimed by 1 position(s); 6 of rounding"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "at the minimum the pool's liquidity holds no SOL",
+      "status": "PASS",
+      "detail": "everything buyers put in went out with the pull"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier again",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413691848 base units out"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the launch record counts at least one pull",
+      "status": "PASS",
+      "detail": "1 pull(s), the last at 2026-11-10T15:39:25.000Z; restart done"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HfK74UGi8Ke928aNorEBwCKjcwc89FFHEK8uCuHAJFNv"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the position's anchor is untouched",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the launch liquidity)"
+    },
+    {
+      "item": "9XH54o",
+      "check": "restarted: the price is exactly the pool's minimum",
+      "status": "PASS",
+      "detail": "sqrt price 900108944359803676"
+    },
+    {
+      "item": "9XH54o",
+      "check": "restarted: the position holds unlocked liquidity again",
+      "status": "PASS",
+      "detail": "18892953034741548873955957030146 unlocked, of 18894843263524725936915637274130 in the pool"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the position's NFT still belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "9XH54o",
+      "check": "Bench's vault keeps only rounding dust",
+      "status": "PASS",
+      "detail": "0 base units"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the pool's token vault holds what its liquidity needs at this price",
+      "status": "PASS",
+      "detail": "20991729258674 base units held, 20991729258672 needed by the SDK's math; 8270741326 are with holders"
+    },
+    {
+      "item": "9XH54o",
+      "check": "every lamport in the pool is liquidity or a fee",
+      "status": "PASS",
+      "detail": "60033 lamports held: 0 liquidity, 60006 Meteora's fees, 23 unclaimed by 1 position(s); 4 of rounding"
+    },
+    {
+      "item": "9XH54o",
+      "check": "at the minimum the pool's liquidity holds no SOL",
+      "status": "PASS",
+      "detail": "everything buyers put in went out with the pull"
+    },
+    {
+      "item": "9XH54o",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier again",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413691847 base units out"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the launch record counts at least one pull",
+      "status": "PASS",
+      "detail": "1 pull(s), the last at 2026-11-10T15:39:33.000Z; restart done"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 6q6SrDLW4uAkFn1b9DHmzLLk4Wh9EBUvYB8P1CTcw8wg"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the position's anchor is untouched",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the launch liquidity)"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "restarted: the price is exactly the pool's minimum",
+      "status": "PASS",
+      "detail": "sqrt price 900108944359803676"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "restarted: the position holds unlocked liquidity again",
+      "status": "PASS",
+      "detail": "18900025235251254331166706873062 unlocked, of 18901915464034431394126387117046 in the pool"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the position's NFT still belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "Bench's vault keeps only rounding dust",
+      "status": "PASS",
+      "detail": "0 base units"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the pool's token vault holds what its liquidity needs at this price",
+      "status": "PASS",
+      "detail": "20999586308150 base units held, 20999586308148 needed by the SDK's math; 413691850 are with holders"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "every lamport in the pool is liquidity or a fee",
+      "status": "PASS",
+      "detail": "3004 lamports held: 0 liquidity, 3000 Meteora's fees, 1 unclaimed by 1 position(s); 3 of rounding"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "at the minimum the pool's liquidity holds no SOL",
+      "status": "PASS",
+      "detail": "everything buyers put in went out with the pull"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier again",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413691850 base units out"
+    }
+  ],
+  "mints": [
+    "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy",
+    "9XH54oF1ZvC9hBsi8DmiHPUTCJQmwS9TJ5423wj2USt",
+    "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck"
+  ]
+}
