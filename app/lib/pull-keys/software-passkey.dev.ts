@@ -19,12 +19,15 @@ import {
   freshBytes,
   fromBase64url,
   toSignedApproval,
+  type AssertionParts,
   type SignedPasskeyApproval,
 } from "./encoding";
 
 export type SoftwarePasskey = {
   /** The compressed P-256 public key: what the program stores as a pull key. */
   publicKey: Uint8Array;
+  /** Signs `challenge` as WebAuthn does; returns what a browser's `navigator.credentials.get` does. */
+  assert(challenge: Uint8Array): Promise<AssertionParts>;
   /** Signs `challenge` as WebAuthn does; returns what a transaction carries. */
   approve(
     challenge: Uint8Array,
@@ -77,43 +80,43 @@ async function passkeyFor(
   const rpIdHash = await sha256(
     new TextEncoder().encode(new URL(origin).hostname)
   );
+  async function assert(challenge: Uint8Array): Promise<AssertionParts> {
+    const authenticatorData = Uint8Array.from([
+      ...rpIdHash,
+      USER_PRESENT_AND_VERIFIED,
+      0,
+      0,
+      0,
+      0, // signature counter
+    ]);
+    const clientDataJSON = new TextEncoder().encode(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: base64url(challenge),
+        origin,
+        crossOrigin: false,
+      })
+    );
+    const signed = Uint8Array.from([
+      ...authenticatorData,
+      ...(await sha256(clientDataJSON)),
+    ]);
+    const raw = new Uint8Array(
+      await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" },
+        privateKey,
+        signed
+      )
+    );
+    return { authenticatorData, clientDataJSON, signatureDer: rawToDer(raw) };
+  }
   return {
     publicKey,
+    assert,
     async approve(challenge, expiresAt) {
-      const authenticatorData = Uint8Array.from([
-        ...rpIdHash,
-        USER_PRESENT_AND_VERIFIED,
-        0,
-        0,
-        0,
-        0, // signature counter
-      ]);
-      const clientDataJSON = new TextEncoder().encode(
-        JSON.stringify({
-          type: "webauthn.get",
-          challenge: base64url(challenge),
-          origin,
-          crossOrigin: false,
-        })
-      );
-      const signed = Uint8Array.from([
-        ...authenticatorData,
-        ...(await sha256(clientDataJSON)),
-      ]);
-      const raw = new Uint8Array(
-        await crypto.subtle.sign(
-          { name: "ECDSA", hash: "SHA-256" },
-          privateKey,
-          signed
-        )
-      );
       return toSignedApproval({
         publicKey,
-        assertion: {
-          authenticatorData,
-          clientDataJSON,
-          signatureDer: rawToDer(raw),
-        },
+        assertion: await assert(challenge),
         challenge,
         origin,
         expiresAt,

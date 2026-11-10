@@ -1,0 +1,213 @@
+import {
+  generateKeyPair,
+  getAddressFromPublicKey,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getTransactionDecoder,
+  signBytes,
+  type Address,
+  type Blockhash,
+  type Transaction,
+} from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/vectors.json";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  getLaunchRecordEncoder,
+  getTokenStateDecoder,
+  getTokenStateEncoder,
+  SalePhase,
+} from "../../generated/bench";
+import { findLaunchAddresses } from "../launch-addresses";
+import { hexToBytes, type SignedPasskeyApproval } from "../pull-keys/encoding";
+import { findPullAccounts } from "../pull/accounts";
+import { DEFAULT_TIP_LAMPORTS, JITO_TIP_ACCOUNTS } from "../pull/jito";
+import { buildPullTransaction } from "../pull/transactions";
+import { relayPull, type PullRelayDependencies } from "./pull-relay";
+import type { PullOutcome, PullSubmission } from "./pull-submitter";
+import { SECRET_RPC_URL } from "./test-env";
+import {
+  createFakeChain,
+  deployPrograms,
+  rentFor,
+  testBlockhash,
+  testPayer,
+  writeToken,
+  type FakeChain,
+} from "./test-token-chain";
+
+/**
+ * What the pull's server tests share (pull-relay.test.ts,
+ * pull-handler.test.ts): a member with a live token on a fake chain, their
+ * pull as their browser builds and signs it, and the relay's dependencies
+ * with a fake RPC and a fake submitter.
+ */
+
+/** Bench's devnet DAMM v2 config: the pool below is the one a launch through it makes. */
+export const CONFIG = "63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu" as Address;
+export const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
+export const MEMBER = "7b0e7a2c-5d3f-4c53-9d0f-0d3a4f6f6a11";
+export const URI = `https://arweave.net/${"B".repeat(43)}`;
+export const BLOCKHASH = testBlockhash(1) as Blockhash;
+export const LIFETIME = { blockhash: BLOCKHASH, lastValidBlockHeight: 1_000n };
+export const TIP = {
+  tipAccount: JITO_TIP_ACCOUNTS[2],
+  lamports: DEFAULT_TIP_LAMPORTS,
+};
+
+/** A passkey signature in transaction form (the fake RPC doesn't run the program, so the bytes needn't verify). */
+export const APPROVAL: SignedPasskeyApproval = {
+  signature: {
+    publicKey: hexToBytes(vectors.passkey.publicKeyHex),
+    signature: hexToBytes(vectors.assertion.signatureHex),
+    message: hexToBytes(vectors.assertion.messageHex),
+  },
+  approval: {
+    expiresAt: BigInt(vectors.pull.expiresAt),
+    clientData: { __kind: "Standard" },
+  },
+};
+
+export type Keys = { keyPair: CryptoKeyPair; address: Address };
+export async function newKeys(): Promise<Keys> {
+  const keyPair = await generateKeyPair();
+  return { keyPair, address: await getAddressFromPublicKey(keyPair.publicKey) };
+}
+
+export function decode(wire: string): Transaction {
+  return getTransactionDecoder().decode(getBase64Encoder().encode(wire));
+}
+
+/** Adds `signer`'s signature, as the member's browser does (if the transaction asks for it at all). */
+export async function signAs(signer: Keys, wire: string): Promise<string> {
+  const transaction = decode(wire);
+  if (!(signer.address in transaction.signatures)) return wire;
+  return getBase64EncodedWireTransaction({
+    ...transaction,
+    signatures: {
+      ...transaction.signatures,
+      [signer.address]: await signBytes(
+        signer.keyPair.privateKey,
+        new Uint8Array(transaction.messageBytes)
+      ),
+    },
+  });
+}
+
+/** A member with a live token on a fake chain, bench_payer, and the relay's dependencies. */
+export async function setup(options: { tip?: boolean } = {}) {
+  const chain = createFakeChain();
+  const payer = await testPayer();
+  await deployPrograms(chain, { benchPayer: payer.address });
+  const member = await newKeys();
+  const mint = (await newKeys()).address;
+  const { pool } = await findLaunchAddresses({ mint, dammConfig: CONFIG });
+  await liveToken(chain, member.address, mint, pool);
+
+  const simulated: string[] = [];
+  /** How many messages bench_payer had signed when each simulation ran. */
+  const signedAtSimulation: number[] = [];
+  const submissions: PullSubmission[] = [];
+  const state = {
+    simulation: { err: null as unknown, logs: ["Program log: ok"] as string[] },
+    simulateThrows: false,
+    outcome: { status: "landed" } as PullOutcome,
+    allowed: true,
+  };
+  const deps: PullRelayDependencies = {
+    accounts: chain.reader,
+    memberWallet: async (id) => (id === MEMBER ? member.address : null),
+    allow: () => state.allowed,
+    benchPayer: payer,
+    rpc: {
+      async simulate(transaction) {
+        simulated.push(transaction);
+        signedAtSimulation.push(payer.signed.length);
+        if (state.simulateThrows)
+          throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
+        return state.simulation;
+      },
+    },
+    submitter: {
+      async submit(submission) {
+        submissions.push(submission);
+        return state.outcome;
+      },
+    },
+    tip: options.tip ?? false,
+  };
+  const context = {
+    programId: BENCH_PROGRAM_ADDRESS,
+    benchPayer: payer.address,
+    owner: member.address,
+    mint,
+    pool,
+    lifetime: LIFETIME,
+    tip: options.tip ? TIP : null,
+  };
+  /** The member's pull as their browser sends it. */
+  const pull = async () =>
+    signAs(member, await buildPullTransaction(context, APPROVAL));
+  const relay = (transaction: string, memberId = MEMBER) =>
+    relayPull({ memberId, transaction }, deps);
+  return {
+    chain,
+    payer,
+    member,
+    mint,
+    pool,
+    deps,
+    state,
+    context,
+    simulated,
+    signedAtSimulation,
+    submissions,
+    pull,
+    relay,
+  };
+}
+
+/** The owner's token as `launch` leaves it: live, with its launch record. */
+export async function liveToken(
+  chain: FakeChain,
+  owner: Address,
+  mint: Address,
+  pool: Address,
+  record: { restartPending?: boolean; phase?: SalePhase } = {}
+) {
+  await writeToken(chain, { owner, mint, number: 31, uri: URI });
+  const a = await findPullAccounts({ owner, mint, pool });
+  const state = chain.accounts.get(a.tokenState)!;
+  chain.set({
+    ...state,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({
+        ...getTokenStateDecoder().decode(state.data),
+        phase: record.phase ?? SalePhase.Live,
+      })
+    ),
+  });
+  if ((record.phase ?? SalePhase.Live) !== SalePhase.Live) return;
+  chain.set({
+    address: a.launchRecord,
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: rentFor(191),
+    executable: false,
+    data: Uint8Array.from(
+      getLaunchRecordEncoder().encode({
+        mint,
+        pool,
+        position: a.position,
+        launchedAt: 1_800_000_600n,
+        tokensBought: 1_000_000n,
+        unpaidTickets: 0,
+        bump: 255,
+        payoutVaultBump: 255,
+        positionNftMintBump: 255,
+        restartPending: record.restartPending ?? false,
+        pulls: 0,
+        lastPullAt: 0n,
+        reserved: new Uint8Array(51),
+      })
+    ),
+  });
+}

@@ -1,0 +1,385 @@
+/**
+ * The pull in the owner's browser: the passkey's approval, the transaction,
+ * the wallet's signature and the one request to Bench, in that order. A
+ * software passkey stands in for the browser's, a key pair for the Turnkey
+ * session, and a stub for Bench's relay:
+ *   bun test app/lib/pull
+ */
+import { describe, expect, test } from "bun:test";
+import {
+  address,
+  decompileTransactionMessage,
+  generateKeyPair,
+  getAddressFromPublicKey,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
+  getPublicKeyFromAddress,
+  getTransactionDecoder,
+  signBytes,
+  verifySignature,
+  type Address,
+  type Blockhash,
+  type Instruction,
+  type SignatureBytes,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  parseWithdrawAllInstruction,
+} from "../../generated/bench";
+import {
+  APPROVAL_LIFETIME,
+  pullChallenge,
+  RECOVERY_DELAY,
+  SECP256R1_PROGRAM_ADDRESS,
+  verifyPasskeySignature,
+} from "../pull-keys/encoding";
+import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
+import {
+  pullLiquidity,
+  PullRequestError,
+  usablePullKeys,
+  type FetchLike,
+  type PullInput,
+  type PullKeysState,
+} from "./client";
+import { JITO_TIP_ACCOUNTS, parseTipInstruction } from "./jito";
+
+const ORIGIN = "http://localhost:3002";
+const benchPayer = address("hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t");
+/** TT 10 on devnet and its pool through Bench's devnet config. */
+const mint: Address = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
+const pool: Address = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
+/** 2026-11-10 12:00:00 UTC, in milliseconds. */
+const NOW_MS = 1_794_312_000_000;
+const NOW = BigInt(NOW_MS / 1000);
+const COUNTER = 7n;
+const NO_KEY = new Uint8Array(33);
+
+const passkey = await createSoftwarePasskeyFromSeed(ORIGIN, "the owner");
+const otherPasskey = await createSoftwarePasskeyFromSeed(ORIGIN, "a second");
+const stranger = await createSoftwarePasskeyFromSeed(ORIGIN, "a stranger");
+const ownerKeys = await generateKeyPair();
+const owner = await getAddressFromPublicKey(ownerKeys.publicKey);
+
+function decode(wire: string) {
+  const transaction = getTransactionDecoder().decode(
+    getBase64Encoder().encode(wire)
+  );
+  const compiled = getCompiledTransactionMessageDecoder().decode(
+    transaction.messageBytes
+  );
+  if (compiled.version !== 1)
+    throw new Error(`expected a version 1 message, got ${compiled.version}`);
+  return {
+    transaction,
+    compiled,
+    instructions: decompileTransactionMessage(compiled)
+      .instructions as readonly Instruction[],
+  };
+}
+
+/** The owner's browser: what was asked of whom, in order, and Bench's answer. */
+function browser(
+  options: {
+    pullKeys?: Partial<PullKeysState>;
+    tip?: { lamports: string } | null;
+    signer?: typeof passkey;
+    answer?: { status: number; body: unknown };
+  } = {}
+) {
+  const order: string[] = [];
+  const approvals: { rpId: string; challenge: Uint8Array }[] = [];
+  const posted: { path: string; transaction: string }[] = [];
+  const answer = options.answer ?? {
+    status: 200,
+    body: { status: "landed", signature: "5".repeat(88) },
+  };
+  const input: PullInput = {
+    config: {
+      programId: BENCH_PROGRAM_ADDRESS,
+      benchPayer,
+      rpId: "localhost",
+      origin: ORIGIN,
+      tip: options.tip ?? null,
+    },
+    owner,
+    mint,
+    pool,
+    pullKeys: {
+      keys: [passkey.publicKey, otherPasskey.publicKey],
+      counter: COUNTER,
+      recoveryKey: NO_KEY,
+      recoveryStartedAt: 0n,
+      ...options.pullKeys,
+    },
+    lifetime: {
+      blockhash: "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Blockhash,
+      lastValidBlockHeight: 1000n,
+    },
+  };
+  const fetchImpl: FetchLike = async (path, init) => {
+    order.push("bench");
+    posted.push({
+      path: String(path),
+      transaction: (JSON.parse(String(init?.body)) as { transaction: string })
+        .transaction,
+    });
+    return new Response(JSON.stringify(answer.body), {
+      status: answer.status,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  const deps = {
+    fetch: fetchImpl,
+    approve: async (request: { rpId: string; challenge: Uint8Array }) => {
+      order.push("passkey");
+      approvals.push(request);
+      return (options.signer ?? passkey).assert(request.challenge);
+    },
+    signTransaction: async (wire: string) => {
+      order.push("wallet");
+      const { transaction } = decode(wire);
+      return getBase64EncodedWireTransaction({
+        ...transaction,
+        signatures: {
+          ...transaction.signatures,
+          [owner]: await signBytes(
+            ownerKeys.privateKey,
+            new Uint8Array(transaction.messageBytes)
+          ),
+        },
+      });
+    },
+    now: () => NOW_MS,
+    random: () => 0.5,
+  };
+  return { input, deps, order, approvals, posted };
+}
+
+describe("pulling in the browser", () => {
+  test("the passkey, then the wallet, then Bench: nothing reaches Bench before both have signed", async () => {
+    const b = browser();
+    const outcome = await pullLiquidity(b.input, b.deps);
+    expect(outcome).toEqual({ status: "landed", signature: "5".repeat(88) });
+    expect(b.order).toEqual(["passkey", "wallet", "bench"]);
+    expect(b.posted).toHaveLength(1);
+    expect(b.posted[0].path).toBe("/api/pull/relay");
+  });
+
+  test("the passkey approves this pull: this token, the current counter, two minutes", async () => {
+    const b = browser();
+    await pullLiquidity(b.input, b.deps);
+    const expiresAt = NOW + BigInt(APPROVAL_LIFETIME);
+    expect(b.approvals).toHaveLength(1);
+    expect(b.approvals[0].rpId).toBe("localhost");
+    expect(b.approvals[0].challenge).toEqual(
+      pullChallenge(BENCH_PROGRAM_ADDRESS, mint, COUNTER, expiresAt)
+    );
+
+    // What Bench gets carries that approval: the key that signed, a signature
+    // the precompile will accept, and the expiry the challenge names.
+    const { instructions } = decode(b.posted[0].transaction);
+    expect(instructions).toHaveLength(2);
+    const [check, pull] = instructions;
+    expect(check.programAddress).toBe(SECP256R1_PROGRAM_ADDRESS);
+    const data = new Uint8Array(check.data!);
+    const signature = data.slice(16, 80);
+    const key = data.slice(80, 113);
+    const message = data.slice(113);
+    expect(Array.from(key)).toEqual(Array.from(passkey.publicKey));
+    expect(await verifyPasskeySignature(key, signature, message)).toBe(true);
+    const parsed = parseWithdrawAllInstruction(
+      pull as Parameters<typeof parseWithdrawAllInstruction>[0]
+    );
+    expect(parsed.data.approval).toEqual({
+      expiresAt,
+      clientData: { __kind: "Standard" },
+    });
+    expect(parsed.accounts.owner.address).toBe(owner);
+    expect(parsed.accounts.mint.address).toBe(mint);
+    expect(parsed.accounts.pool.address).toBe(pool);
+  });
+
+  test("Bench gets it signed by the owner's wallet, with bench_payer's slot empty", async () => {
+    const b = browser();
+    await pullLiquidity(b.input, b.deps);
+    const { transaction, compiled } = decode(b.posted[0].transaction);
+    expect(compiled.staticAccounts[0]).toBe(benchPayer);
+    expect(Object.keys(transaction.signatures)).toEqual([benchPayer, owner]);
+    expect(transaction.signatures[benchPayer]).toBeNull();
+    expect(
+      await verifySignature(
+        await getPublicKeyFromAddress(owner),
+        transaction.signatures[owner] as SignatureBytes,
+        transaction.messageBytes
+      )
+    ).toBe(true);
+  });
+
+  test("any of the owner's keys may approve; the transaction names the one that did", async () => {
+    const b = browser({ signer: otherPasskey });
+    await pullLiquidity(b.input, b.deps);
+    const { instructions } = decode(b.posted[0].transaction);
+    expect(
+      Array.from(new Uint8Array(instructions[0].data!).slice(80, 113))
+    ).toEqual(Array.from(otherPasskey.publicKey));
+  });
+
+  test("where pulls go through Jito: the page's tip, to one of Jito's accounts", async () => {
+    const b = browser({ tip: { lamports: "250000" } });
+    await pullLiquidity(b.input, b.deps);
+    const { instructions } = decode(b.posted[0].transaction);
+    expect(instructions).toHaveLength(3);
+    expect(parseTipInstruction(instructions[2])).toEqual({
+      payer: benchPayer,
+      // random() is 0.5 here.
+      tipAccount: JITO_TIP_ACCOUNTS[4],
+      lamports: 250_000n,
+    });
+  });
+
+  test("a passkey that isn't one of the owner's: nothing is signed or sent", async () => {
+    const b = browser({ signer: stranger });
+    let error: unknown;
+    try {
+      await pullLiquidity(b.input, b.deps);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(PullRequestError);
+    expect((error as PullRequestError).code).toBe("unknown_passkey");
+    expect(b.order).toEqual(["passkey"]);
+  });
+
+  test("an approval the owner cancels, or a wallet that doesn't sign: nothing is sent", async () => {
+    const cancelled = browser();
+    cancelled.deps.approve = async () => {
+      cancelled.order.push("passkey");
+      throw new Error("The request was cancelled");
+    };
+    expect(pullLiquidity(cancelled.input, cancelled.deps)).rejects.toThrow(
+      "cancelled"
+    );
+    expect(cancelled.posted).toHaveLength(0);
+
+    const unsigned = browser();
+    unsigned.deps.signTransaction = async () => {
+      unsigned.order.push("wallet");
+      throw new Error("no_session");
+    };
+    expect(pullLiquidity(unsigned.input, unsigned.deps)).rejects.toThrow(
+      "no_session"
+    );
+    expect(unsigned.order).not.toContain("bench");
+  });
+});
+
+describe("what Bench answers", () => {
+  test("expired, failed, unknown: passed on as they are", async () => {
+    const signature = "4".repeat(88);
+    for (const body of [
+      { status: "expired" },
+      { status: "failed", signature },
+      { status: "unknown", signature },
+    ]) {
+      const b = browser({ answer: { status: 200, body } });
+      expect(await pullLiquidity(b.input, b.deps)).toEqual(
+        body as Awaited<ReturnType<typeof pullLiquidity>>
+      );
+    }
+  });
+
+  test("a refusal: its code, message, status and the program's logs", async () => {
+    const b = browser({
+      answer: {
+        status: 422,
+        body: {
+          error: {
+            code: "simulation_failed",
+            message: "The pull failed in simulation",
+            logs: ["Program log: Error Code: WrongPasskeyChallenge."],
+          },
+        },
+      },
+    });
+    let error: unknown;
+    try {
+      await pullLiquidity(b.input, b.deps);
+    } catch (caught) {
+      error = caught;
+    }
+    expect(error).toBeInstanceOf(PullRequestError);
+    const refusal = error as PullRequestError;
+    expect(refusal.code).toBe("simulation_failed");
+    expect(refusal.status).toBe(422);
+    expect(refusal.message).toBe("The pull failed in simulation");
+    expect(refusal.logs).toEqual([
+      "Program log: Error Code: WrongPasskeyChallenge.",
+    ]);
+  });
+
+  test("an answer that can't be read is an error, not a landing", async () => {
+    for (const answer of [
+      { status: 200, body: { status: "landed" } },
+      { status: 200, body: { status: "closed", signature: "x" } },
+      { status: 200, body: null },
+      { status: 502, body: "<html>" },
+    ]) {
+      const b = browser({ answer });
+      let error: unknown;
+      try {
+        await pullLiquidity(b.input, b.deps);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(PullRequestError);
+      expect((error as PullRequestError).code).toBe("request_failed");
+    }
+  });
+});
+
+describe("the keys an approval may come from", () => {
+  const keys: PullKeysState = {
+    keys: [passkey.publicKey, otherPasskey.publicKey],
+    counter: COUNTER,
+    recoveryKey: stranger.publicKey,
+    recoveryStartedAt: NOW - BigInt(RECOVERY_DELAY) + 10n,
+  };
+
+  test("the registered keys, while no recovery has matured", () => {
+    expect(usablePullKeys({ ...keys, recoveryStartedAt: 0n }, NOW)).toEqual(
+      keys.keys
+    );
+    // Ten seconds short of its seven days.
+    expect(usablePullKeys(keys, NOW)).toEqual(keys.keys);
+    expect(usablePullKeys(keys, NOW + 9n)).toEqual(keys.keys);
+  });
+
+  test("the replacement alone, once a recovery's seven days have passed", () => {
+    expect(usablePullKeys(keys, NOW + 10n)).toEqual([stranger.publicKey]);
+    expect(usablePullKeys(keys, NOW + 1_000_000n)).toEqual([
+      stranger.publicKey,
+    ]);
+  });
+
+  test("a matured recovery in the browser: only the replacement approves a pull", async () => {
+    const pullKeys = {
+      ...keys,
+      recoveryStartedAt: NOW - BigInt(RECOVERY_DELAY),
+    };
+    const old = browser({ pullKeys });
+    let error: unknown;
+    try {
+      await pullLiquidity(old.input, old.deps);
+    } catch (caught) {
+      error = caught;
+    }
+    expect((error as PullRequestError).code).toBe("unknown_passkey");
+
+    const replaced = browser({ pullKeys, signer: stranger });
+    expect((await pullLiquidity(replaced.input, replaced.deps)).status).toBe(
+      "landed"
+    );
+  });
+});

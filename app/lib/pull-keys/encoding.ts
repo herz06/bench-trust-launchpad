@@ -36,6 +36,8 @@ export const PASSKEY_LEN = 33;
 export const PULL_KEY_DOMAIN = "bench-pullkey-v1";
 /** Domain of a registered key's approval of a key change (program: `KEY_CHANGE_DOMAIN`). */
 export const KEY_CHANGE_DOMAIN = "bench-keychange-v1";
+/** Domain of a registered key's approval of a pull (program: `PULL_DOMAIN`). */
+export const PULL_DOMAIN = "bench-pull-v1";
 /** Key-change actions, as signed in the approval's challenge (program: `KEY_CHANGE_*`). */
 export const KeyChangeAction = {
   Add: 1,
@@ -524,6 +526,38 @@ export function keyChangeChallenge(
       expiresAt
     )
   );
+}
+
+/**
+ * `"bench-pull-v1" ‖ program id ‖ mint ‖ counter ‖ expires_at`: a registered
+ * key's approval of one pull of the token `mint`, before hashing
+ * (docs/creator-withdrawal-model.md, Pull without warning 1). `counter` is the
+ * owner's pull-keys counter as the chain has it now: every pull and every key
+ * change increases it, so an approval works once.
+ */
+export function pullChallengePreimage(
+  programId: Address,
+  mint: Address,
+  counter: bigint,
+  expiresAt: bigint
+): Uint8Array {
+  return concatBytes(
+    utf8ToBytes(PULL_DOMAIN),
+    addressBytes(programId),
+    addressBytes(mint),
+    u64le(counter),
+    i64le(expiresAt)
+  );
+}
+
+/** The challenge a registered passkey signs to approve one pull. */
+export function pullChallenge(
+  programId: Address,
+  mint: Address,
+  counter: bigint,
+  expiresAt: bigint
+): Uint8Array {
+  return sha256(pullChallengePreimage(programId, mint, counter, expiresAt));
 }
 
 /** Unix seconds an approval made now should expire at. */

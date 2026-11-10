@@ -1,0 +1,714 @@
+import "./test-env";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  AccountRole,
+  appendTransactionMessageInstructions,
+  compileTransaction,
+  createNoopSigner,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  getPublicKeyFromAddress,
+  getSignatureFromTransaction,
+  pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signBytes,
+  verifySignature,
+  type Address,
+  type Instruction,
+  type SignatureBytes,
+} from "@solana/kit";
+import {
+  getTokenStateDecoder,
+  getTokenStateEncoder,
+  SalePhase,
+} from "../../generated/bench";
+import { findLaunchAddresses } from "../launch-addresses";
+import { getSecp256r1Instruction } from "../pull-keys/encoding";
+import { findPullAccounts } from "../pull/accounts";
+import { getTipInstruction, MAX_TIP_LAMPORTS } from "../pull/jito";
+import {
+  buildPullTransaction,
+  buildWithdrawAllInstruction,
+  PULL_COMPUTE_UNIT_LIMIT,
+  PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../pull/transactions";
+import {
+  checkPullTransaction,
+  MAX_PULL_COMPUTE_UNIT_LIMIT,
+  PullError,
+  type PullErrorCode,
+} from "./pull-relay";
+import {
+  APPROVAL,
+  BLOCKHASH,
+  CONFIG,
+  decode,
+  LIFETIME,
+  liveToken,
+  newKeys,
+  setup,
+  signAs,
+  SYSTEM_PROGRAM,
+  TIP,
+} from "./test-pull";
+
+/** A version 1 message's budget, or none. */
+type Config = Parameters<typeof setTransactionMessageConfig>[0] | null;
+
+/** A transaction of these instructions, built by hand: for what a browser of Bench's never sends. */
+function handBuilt(
+  feePayer: Address,
+  instructions: readonly Instruction[],
+  options: {
+    version?: 0 | 1;
+    config?: Config;
+  } = {}
+): string {
+  const base = pipe(
+    createTransactionMessage({ version: options.version ?? 1 }),
+    (m) => setTransactionMessageFeePayerSigner(createNoopSigner(feePayer), m),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(LIFETIME, m),
+    (m) => appendTransactionMessageInstructions(instructions, m)
+  );
+  const config =
+    options.config === undefined
+      ? {
+          computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        }
+      : options.config;
+  const message =
+    (options.version ?? 1) === 1 && config
+      ? setTransactionMessageConfig(
+          config,
+          base as Parameters<typeof setTransactionMessageConfig>[1]
+        )
+      : base;
+  return getBase64EncodedWireTransaction(
+    compileTransaction(message as Parameters<typeof compileTransaction>[0])
+  );
+}
+
+async function refused(
+  attempt: Promise<unknown>,
+  code: PullErrorCode,
+  message?: string
+): Promise<PullError> {
+  let error: unknown;
+  try {
+    await attempt;
+  } catch (caught) {
+    error = caught;
+  }
+  expect(error).toBeInstanceOf(PullError);
+  const pullError = error as PullError;
+  expect(pullError.code).toBe(code);
+  if (message) expect(pullError.message).toContain(message);
+  return pullError;
+}
+
+// Nothing about a pull is logged, whatever becomes of it.
+let logged: ReturnType<typeof spyOn>[] = [];
+beforeEach(() => {
+  logged = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+    spyOn(console, level).mockImplementation(() => {})
+  );
+});
+afterEach(() => {
+  for (const spy of logged) {
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  }
+});
+
+describe("relaying a pull", () => {
+  test("checked, simulated as the member sent it, then signed by bench_payer and submitted", async () => {
+    const s = await setup();
+    const wire = await s.pull();
+    const result = await s.relay(wire);
+
+    // Simulated once, exactly as sent: bench_payer hadn't signed anything yet.
+    expect(s.simulated).toEqual([wire]);
+    expect(s.signedAtSimulation).toEqual([0]);
+    expect(decode(s.simulated[0]).signatures[s.payer.address]).toBeNull();
+
+    // Then bench_payer signed that one message, and the pull was handed over.
+    expect(s.payer.signed).toHaveLength(1);
+    expect(s.submissions).toHaveLength(1);
+    const submitted = decode(s.submissions[0].wire);
+    expect(new Uint8Array(submitted.messageBytes)).toEqual(
+      new Uint8Array(decode(wire).messageBytes)
+    );
+    expect(s.payer.signed[0]).toEqual(new Uint8Array(submitted.messageBytes));
+    for (const signer of [s.payer.address, s.member.address]) {
+      expect(
+        await verifySignature(
+          await getPublicKeyFromAddress(signer),
+          submitted.signatures[signer] as SignatureBytes,
+          submitted.messageBytes
+        )
+      ).toBe(true);
+    }
+    expect(s.submissions[0].signature).toBe(
+      getSignatureFromTransaction(submitted)
+    );
+    expect(s.submissions[0].blockhash).toBe(BLOCKHASH);
+    expect(result).toEqual({
+      status: "landed",
+      signature: s.submissions[0].signature,
+    });
+  });
+
+  test("what became of it is passed on", async () => {
+    const s = await setup();
+    s.state.outcome = { status: "landed-with-error" };
+    const failed = await s.relay(await s.pull());
+    expect(failed).toEqual({
+      status: "failed",
+      signature: s.submissions[0].signature,
+    });
+
+    s.state.outcome = { status: "expired" };
+    expect(await s.relay(await s.pull())).toEqual({ status: "expired" });
+
+    s.state.outcome = { status: "unknown" };
+    expect(await s.relay(await s.pull())).toEqual({
+      status: "unknown",
+      signature: s.submissions[2].signature,
+    });
+  });
+
+  test("a pull that was never handed over is an error, and says nothing happened", async () => {
+    const s = await setup();
+    for (const [reason, message] of [
+      ["no-trusted-leader", "No validator Bench trusts"],
+      ["refused", "wasn't accepted"],
+      ["unreachable", "couldn't be submitted"],
+    ] as const) {
+      s.state.outcome = { status: "not-sent", reason };
+      const error = await refused(s.relay(await s.pull()), "not_sent", message);
+      expect(error.status).toBe(503);
+    }
+  });
+
+  test("where pulls go through Jito, the pull carries the tip", async () => {
+    const s = await setup({ tip: true });
+    const result = await s.relay(await s.pull());
+    expect(result.status).toBe("landed");
+    expect(s.submissions).toHaveLength(1);
+  });
+});
+
+describe("what the relay refuses before anything is signed", () => {
+  /** After a refusal: bench_payer signed nothing and nothing was handed over. */
+  const untouched = (s: Awaited<ReturnType<typeof setup>>) => {
+    expect(s.payer.signed).toHaveLength(0);
+    expect(s.submissions).toHaveLength(0);
+  };
+
+  test("too many requests, before anything is read", async () => {
+    const s = await setup();
+    s.state.allowed = false;
+    await refused(s.relay(await s.pull()), "rate_limited");
+    expect(s.chain.reads).toHaveLength(0);
+    untouched(s);
+  });
+
+  test("a member without a wallet", async () => {
+    const s = await setup();
+    await refused(
+      s.relay(await s.pull(), "00000000-0000-4000-8000-000000000000"),
+      "no_wallet"
+    );
+    untouched(s);
+  });
+
+  test("something that isn't a transaction", async () => {
+    const s = await setup();
+    await refused(s.relay("not base64 !!"), "bad_transaction");
+    await refused(s.relay("AAAA"), "bad_transaction");
+    untouched(s);
+  });
+
+  test("a wallet without a token, with one that hasn't launched, or with a restart pending", async () => {
+    const s = await setup();
+    const wire = await s.pull();
+    const a = await findPullAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+    });
+
+    const record = s.chain.accounts.get(a.launchRecord)!;
+    const state = s.chain.accounts.get(a.tokenState)!;
+    s.chain.accounts.delete(a.tokenState);
+    await refused(s.relay(wire), "no_token");
+
+    for (const phase of [SalePhase.Open, SalePhase.Closed]) {
+      s.chain.set({
+        ...state,
+        data: Uint8Array.from(
+          getTokenStateEncoder().encode({
+            ...getTokenStateDecoder().decode(state.data),
+            phase,
+          })
+        ),
+      });
+      await refused(s.relay(wire), "not_live");
+    }
+
+    // Live, but its record is missing: not something a launch leaves.
+    s.chain.set(state);
+    s.chain.accounts.delete(a.launchRecord);
+    await refused(s.relay(wire), "not_live");
+
+    s.chain.set(record);
+    await liveToken(s.chain, s.member.address, s.mint, s.pool, {
+      restartPending: true,
+    });
+    await refused(s.relay(wire), "restart_pending");
+    expect(s.simulated).toHaveLength(0);
+    untouched(s);
+  });
+
+  test("a chain that can't be read", async () => {
+    const s = await setup();
+    const wire = await s.pull();
+    s.chain.failReads = true;
+    const error = await refused(s.relay(wire), "send_failed");
+    expect(error.message).not.toContain("RPC is down");
+    untouched(s);
+  });
+
+  test("a pull for another wallet's token, even signed by that wallet", async () => {
+    const s = await setup();
+    const other = await newKeys();
+    const otherMint = (await newKeys()).address;
+    const { pool } = await findLaunchAddresses({
+      mint: otherMint,
+      dammConfig: CONFIG,
+    });
+    await liveToken(s.chain, other.address, otherMint, pool);
+    const theirs = await signAs(
+      other,
+      await buildPullTransaction(
+        { ...s.context, owner: other.address, mint: otherMint, pool },
+        APPROVAL
+      )
+    );
+    await refused(s.relay(theirs), "not_own_wallet");
+    untouched(s);
+  });
+
+  test("the member's wallet with another token's accounts, or another pool", async () => {
+    const s = await setup();
+    const otherMint = (await newKeys()).address;
+    const other = await findLaunchAddresses({
+      mint: otherMint,
+      dammConfig: CONFIG,
+    });
+    for (const change of [
+      { mint: otherMint, pool: other.pool },
+      { pool: other.pool },
+    ]) {
+      const wire = await signAs(
+        s.member,
+        await buildPullTransaction({ ...s.context, ...change }, APPROVAL)
+      );
+      await refused(s.relay(wire), "bad_transaction", "member's token");
+    }
+    untouched(s);
+  });
+
+  test("a legacy or version 0 transaction", async () => {
+    const s = await setup();
+    const instructions = [
+      getSecp256r1Instruction(APPROVAL.signature),
+      await buildWithdrawAllInstruction({
+        payer: s.payer.address,
+        owner: s.member.address,
+        mint: s.mint,
+        pool: s.pool,
+        approval: APPROVAL.approval,
+      }),
+    ];
+    const v0 = await signAs(
+      s.member,
+      handBuilt(s.payer.address, instructions, { version: 0 })
+    );
+    await refused(s.relay(v0), "bad_transaction", "version 1");
+    untouched(s);
+  });
+
+  test("another fee payer than bench_payer", async () => {
+    const s = await setup();
+    const instructions = [
+      getSecp256r1Instruction(APPROVAL.signature),
+      await buildWithdrawAllInstruction({
+        payer: s.payer.address,
+        owner: s.member.address,
+        mint: s.mint,
+        pool: s.pool,
+        approval: APPROVAL.approval,
+      }),
+    ];
+    const wire = await signAs(
+      s.member,
+      handBuilt(s.member.address, instructions)
+    );
+    await refused(s.relay(wire), "bad_transaction", "fee payer");
+    untouched(s);
+  });
+
+  test("a budget that is missing, over the caps, with a larger heap or too high a priority fee", async () => {
+    const s = await setup();
+    const instructions = [
+      getSecp256r1Instruction(APPROVAL.signature),
+      await buildWithdrawAllInstruction({
+        payer: s.payer.address,
+        owner: s.member.address,
+        mint: s.mint,
+        pool: s.pool,
+        approval: APPROVAL.approval,
+      }),
+    ];
+    const good = {
+      computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    };
+    for (const [config, message] of [
+      [null, "compute unit limit"],
+      [
+        { ...good, computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT + 1 },
+        "compute unit limit",
+      ],
+      [
+        {
+          ...good,
+          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + 1,
+        },
+        "loaded accounts data size",
+      ],
+      [{ computeUnitLimit: 300_000 }, "loaded accounts data size"],
+      [{ ...good, heapSize: 64 * 1024 }, "heap"],
+      [{ ...good, priorityFeeLamports: 20_001n }, "priority fee"],
+    ] as const) {
+      const wire = await signAs(
+        s.member,
+        handBuilt(s.payer.address, instructions, { config: config as Config })
+      );
+      await refused(s.relay(wire), "bad_transaction", message);
+    }
+
+    // The largest budget and priority fee the relay takes.
+    const most = await signAs(
+      s.member,
+      handBuilt(s.payer.address, instructions, {
+        config: {
+          computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          priorityFeeLamports: 20_000n,
+        },
+      })
+    );
+    expect((await s.relay(most)).status).toBe("landed");
+    expect(s.submissions).toHaveLength(1);
+  });
+
+  test("anything riding along: a further instruction, before, between or after", async () => {
+    const s = await setup();
+    const check = getSecp256r1Instruction(APPROVAL.signature);
+    const pull = await buildWithdrawAllInstruction({
+      payer: s.payer.address,
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+      approval: APPROVAL.approval,
+    });
+    // bench_payer's SOL to the member: what a relay must never sign.
+    const drain: Instruction = {
+      programAddress: SYSTEM_PROGRAM,
+      accounts: [
+        { address: s.payer.address, role: AccountRole.WRITABLE_SIGNER },
+        { address: s.member.address, role: AccountRole.WRITABLE },
+      ],
+      data: new Uint8Array([2, 0, 0, 0, 0, 202, 154, 59, 0, 0, 0, 0]),
+    };
+    for (const instructions of [
+      [check, pull, drain],
+      [drain, check, pull],
+      [check, drain, pull],
+      [check, pull, pull],
+      [check],
+      [pull],
+      [pull, check],
+      [check, check, pull],
+    ]) {
+      const wire = await signAs(
+        s.member,
+        handBuilt(s.payer.address, instructions)
+      );
+      await refused(s.relay(wire), "bad_transaction");
+    }
+    untouched(s);
+  });
+
+  test("a passkey check with accounts, or with more than one signature", async () => {
+    const s = await setup();
+    const check = getSecp256r1Instruction(APPROVAL.signature);
+    const pull = await buildWithdrawAllInstruction({
+      payer: s.payer.address,
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+      approval: APPROVAL.approval,
+    });
+    const withAccount: Instruction = {
+      ...check,
+      accounts: [{ address: s.member.address, role: AccountRole.READONLY }],
+    };
+    // Each signature in the check costs bench_payer a fee.
+    const twoSignatures: Instruction = {
+      ...check,
+      data: Uint8Array.from([2, ...check.data!.slice(1)]),
+    };
+    const empty: Instruction = { ...check, data: new Uint8Array() };
+    for (const bad of [withAccount, twoSignatures, empty]) {
+      const wire = await signAs(
+        s.member,
+        handBuilt(s.payer.address, [bad, pull])
+      );
+      await refused(s.relay(wire), "bad_transaction", "passkey check");
+    }
+    untouched(s);
+  });
+
+  test("withdraw_all with an account more, another role, or a byte more", async () => {
+    const s = await setup();
+    const check = getSecp256r1Instruction(APPROVAL.signature);
+    const pull = await buildWithdrawAllInstruction({
+      payer: s.payer.address,
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+      approval: APPROVAL.approval,
+    });
+    const extraAccount: Instruction = {
+      ...pull,
+      accounts: [
+        ...pull.accounts!,
+        { address: (await newKeys()).address, role: AccountRole.WRITABLE },
+      ],
+    };
+    // The settings, which a pull only reads, named writable.
+    const writableGlobal: Instruction = {
+      ...pull,
+      accounts: pull.accounts!.map((account, i) =>
+        i === 2 ? { ...account, role: AccountRole.WRITABLE } : account
+      ),
+    };
+    const trailingByte: Instruction = {
+      ...pull,
+      data: Uint8Array.from([...pull.data!, 0]),
+    };
+    const otherInstruction: Instruction = {
+      ...pull,
+      data: Uint8Array.from([
+        ...pull.data!.slice(0, 7),
+        0,
+        ...pull.data!.slice(8),
+      ]),
+    };
+    for (const bad of [
+      extraAccount,
+      writableGlobal,
+      trailingByte,
+      otherInstruction,
+    ]) {
+      const wire = await signAs(
+        s.member,
+        handBuilt(s.payer.address, [check, bad])
+      );
+      await refused(s.relay(wire), "bad_transaction");
+    }
+    untouched(s);
+  });
+
+  test("a tip where pulls don't go through Jito, and none where they do", async () => {
+    const plain = await setup();
+    const withTip = await signAs(
+      plain.member,
+      await buildPullTransaction({ ...plain.context, tip: TIP }, APPROVAL)
+    );
+    await refused(plain.relay(withTip), "bad_transaction", "exactly");
+    untouched(plain);
+
+    const jito = await setup({ tip: true });
+    const withoutTip = await signAs(
+      jito.member,
+      await buildPullTransaction({ ...jito.context, tip: null }, APPROVAL)
+    );
+    await refused(jito.relay(withoutTip), "bad_transaction", "and the tip");
+    untouched(jito);
+  });
+
+  test("a tip that isn't bench_payer's to Jito, within the limits", async () => {
+    const s = await setup({ tip: true });
+    const check = getSecp256r1Instruction(APPROVAL.signature);
+    const pull = await buildWithdrawAllInstruction({
+      payer: s.payer.address,
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+      approval: APPROVAL.approval,
+    });
+    const tip = getTipInstruction({ payer: s.payer.address, ...TIP });
+    const transfer = (lamports: bigint) => {
+      const data = new Uint8Array(12);
+      const view = new DataView(data.buffer);
+      view.setUint32(0, 2, true);
+      view.setBigUint64(4, lamports, true);
+      return data;
+    };
+    const tooMuch: Instruction = {
+      ...tip,
+      data: transfer(MAX_TIP_LAMPORTS + 1n),
+    };
+    const toTheMember: Instruction = {
+      ...tip,
+      accounts: [
+        tip.accounts![0],
+        { address: s.member.address, role: AccountRole.WRITABLE },
+        tip.accounts![2],
+      ],
+    };
+    const withoutMarker: Instruction = {
+      ...tip,
+      accounts: tip.accounts!.slice(0, 2),
+    };
+    // The member tips Jito themselves: not what Bench's page builds.
+    const fromTheMember = getTipInstruction({
+      payer: s.member.address,
+      ...TIP,
+    });
+    for (const bad of [tooMuch, toTheMember, withoutMarker, fromTheMember]) {
+      const wire = await signAs(
+        s.member,
+        handBuilt(s.payer.address, [check, pull, bad])
+      );
+      await refused(s.relay(wire), "bad_transaction", "tip");
+    }
+    untouched(s);
+  });
+
+  test("a missing or invalid member signature, another signer's, or a filled bench_payer slot", async () => {
+    const s = await setup();
+    const unsigned = await buildPullTransaction(s.context, APPROVAL);
+    await refused(s.relay(unsigned), "bad_transaction", "signature");
+
+    const stranger = await newKeys();
+    const transaction = decode(unsigned);
+    const forged = getBase64EncodedWireTransaction({
+      ...transaction,
+      signatures: {
+        ...transaction.signatures,
+        [s.member.address]: await signBytes(
+          stranger.keyPair.privateKey,
+          new Uint8Array(transaction.messageBytes)
+        ),
+      },
+    });
+    await refused(s.relay(forged), "bad_transaction", "signature");
+
+    const signed = decode(await s.pull());
+    const filled = getBase64EncodedWireTransaction({
+      ...signed,
+      signatures: {
+        ...signed.signatures,
+        [s.payer.address]: signed.signatures[s.member.address],
+      },
+    });
+    await refused(s.relay(filled), "bad_transaction", "slot must be empty");
+    expect(s.simulated).toHaveLength(0);
+    untouched(s);
+  });
+
+  test("a pull that fails in simulation: the program's logs go back, and bench_payer never signs", async () => {
+    const s = await setup();
+    s.state.simulation = {
+      err: { InstructionError: [1, { Custom: 6009 }] },
+      logs: [
+        "Program log: AnchorError occurred. Error Code: WrongPasskeyChallenge.",
+      ],
+    };
+    const error = await refused(s.relay(await s.pull()), "simulation_failed");
+    expect(error.status).toBe(422);
+    expect(error.logs).toEqual(s.state.simulation.logs);
+    expect(s.simulated).toHaveLength(1);
+    untouched(s);
+  });
+
+  test("an RPC that doesn't answer the simulation: nothing of its error leaves", async () => {
+    const s = await setup();
+    s.state.simulateThrows = true;
+    const error = await refused(s.relay(await s.pull()), "send_failed");
+    expect(error.message).not.toContain("secret-test-key");
+    expect(error.message).not.toContain("rpc.example.com");
+    untouched(s);
+  });
+});
+
+describe("checkPullTransaction", () => {
+  test("returns the pull's blockhash", async () => {
+    const s = await setup({ tip: true });
+    const { blockhash } = await checkPullTransaction(decode(await s.pull()), {
+      benchPayer: s.payer.address,
+      wallet: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+      tip: true,
+    });
+    expect(blockhash).toBe(BLOCKHASH);
+  });
+
+  test("takes every client-data format the program takes", async () => {
+    const s = await setup();
+    for (const clientData of [
+      { __kind: "Standard" },
+      { __kind: "ChromeExtra" },
+      { __kind: "Raw", fields: [new Uint8Array(90).fill(0x61)] },
+    ] as const) {
+      const wire = await signAs(
+        s.member,
+        await buildPullTransaction(s.context, {
+          ...APPROVAL,
+          approval: { ...APPROVAL.approval, clientData },
+        })
+      );
+      expect((await s.relay(wire)).status).toBe("landed");
+    }
+    expect(s.submissions).toHaveLength(3);
+  });
+
+  test("for another program address, Bench's accounts move with it", async () => {
+    const s = await setup();
+    const transaction = decode(await s.pull());
+    const expected = {
+      benchPayer: s.payer.address,
+      wallet: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+      tip: false,
+    };
+    await checkPullTransaction(transaction, expected);
+    expect(
+      checkPullTransaction(
+        transaction,
+        expected,
+        "FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2" as Address
+      )
+    ).rejects.toBeInstanceOf(PullError);
+  });
+});

@@ -347,7 +347,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    bun scripts/surfnet-load-damm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
    ```
 
-4. **The settle job** finishes what a close's own follow-up left unfinished: it sends the pending closes again, launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL`, `BENCH_PAYER_KEYPAIR_PATH`, and `DATABASE_URL` for the pending closes) and prints counts only. Run it on Windows, where Node is:
+4. **The settle job** finishes what a close's own follow-up left unfinished: it sends the pending closes again, launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also finishes the restarts that pulls left owed and forwards Bench's share of the fees (The pull, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL`, `BENCH_PAYER_KEYPAIR_PATH`, and `DATABASE_URL` for the pending closes) and prints counts only. Run it on Windows, where Node is:
 
    ```bash
    npm run settle-sales -- --dry-run            # lists what a run would do and simulates each launch; sends nothing
@@ -389,6 +389,53 @@ CLOSE_LAUNCH_E2E_RPC=http://127.0.0.1:8899 CLOSE_LAUNCH_E2E_PROGRAM_SO=anchor/ta
 ```
 
 Opening launches can't be undone, so on a surfnet where an earlier run opened them the refusal before the switch is skipped. CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
+
+## The pull
+
+A token's owner can pull its liquidity: every SOL buyers put in goes to the owner's wallet, the price drops to the pool's minimum and the position restarts with the unsold tokens, all in one instruction (`withdraw_all`). It needs the owner's passkey, checked on-chain, and nothing may show that a pull is coming before it has landed (`docs/creator-withdrawal-model.md`, Pull and restart and Pull without warning).
+
+In the app, the pull is built in the owner's browser and sent to Bench in one request:
+
+- `app/lib/pull/chain.ts` is what a page keeps loaded: the owner's token, its pool, the pull keys' counter and a recent blockhash, from the browser's RPC. `GET /api/pull/config` has the public values a page needs besides.
+- `app/lib/pull/client.ts` (`pullLiquidity`) asks the passkey to approve, builds the version 1 transaction, has the wallet sign it in the browser's Turnkey session, and only then posts it to `POST /api/pull/relay`.
+- The relay (`app/lib/server/pull-relay.ts`) accepts only the signed-in member's own pull, simulates it, adds `bench_payer`'s signature and submits it: as a Jito bundle where Jito runs, through the server's RPC on localnet and devnet (`app/lib/server/pull-submitter.ts`). It logs and stores nothing.
+
+1. **The treasury.** Bench's half of the claimed fees collects in an account of the program. The admin names the address it is forwarded to, once per cluster; the script also brings that account up to its rent minimum:
+
+   ```bash
+   bun scripts/set-treasury.ts <rpc-url> <admin-keypair.json> <treasury address>
+   ```
+
+   Pulls work without a treasury; only the forwarding waits.
+
+2. **The settle job** (`npm run settle-sales`, as in Close and launch) does two more things:
+   - **Restarts.** A pull whose price drop met someone else's liquidity leaves the restart owed, and the owner can't pull again until it is done. The job simulates `reseed` for each such token and sends it once holders have sold the price back to the pool's minimum; until then it counts the restart as waiting.
+   - **Fees.** It forwards Bench's share to the treasury (`sweep_treasury`) once 0.05 SOL has collected.
+
+3. **The dev page.** `/dev/pull` pulls the signed-in member's own token with a real passkey, through the same code. It needs a live token and a registered pull key (`/dev/pull-keys`) for that member, and exists only in dev builds. Open it at the origin the program's settings name.
+
+4. **The private path on mainnet.** Jito runs only on mainnet, so the code a pull is submitted with there is checked with a stand-in: one lamport from a test wallet to itself, with the tip and the marker a pull carries, through the app's own submitter. It costs that wallet the fee and the tip. Run it again before the first real pull:
+
+   ```bash
+   JITO_TEST_RPC_URL=<mainnet rpc> node --conditions=react-server --experimental-transform-types --import ./scripts/resolve-ts.mjs scripts/jito-stand-in.ts
+   ```
+
+   The RPC URL is read from the environment only and never printed; the wallet is one used for nothing else (`JITO_TEST_KEYPAIR`, by default `~/.config/bench/mainnet-jito-test-keypair.json`).
+
+### End-to-end test
+
+`tests/e2e/pull.e2e.test.ts` launches two owners' tokens on a surfnet against the real Meteora DAMM v2 program, then pulls the way an owner's browser does: the page's loader, a software passkey's approval, the member's fake-Turnkey wallet, and the relay's handler with the app's own wiring for a cluster without Jito.
+
+- The first owner pulls after a holder bought: the SOL arrives in their wallet, the price is exactly the pool's minimum and the position is restarted. The same signed pull sent again is refused, and a second pull after another buy lands.
+- The second owner's pool also holds an outsider's position: the price drop stops above the minimum, the restart stays owed and Bench refuses another pull. The settle job forwards the fees to the treasury, leaves the restart alone until holders have sold the price down, then finishes it. The owner's next pull pays out what the restart's own sell made.
+
+It skips unless `PULL_E2E_RPC` names a surfnet:
+
+```bash
+PULL_E2E_RPC=http://127.0.0.1:8899 PULL_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+```
+
+The buys, the sells and the outsider's position are plain DAMM v2 instructions, built by hand in `scripts/lib/damm-trades.ts`. CI's "Program" job runs the test with the other end-to-end tests, on the same surfnet.
 
 ## Regenerating the Client
 

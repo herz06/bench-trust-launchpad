@@ -129,9 +129,17 @@ Details and exact values live in the files above.
         - `set_treasury` and `sweep_treasury` (`creator-withdrawal-model.md`, Fees).
         - The stack-height check deferred from steps 2 and 4, for the pull, the key changes and `presale_deposit`, with a test that each refuses a call through CPI.
         - Tests in LiteSVM against the real DAMM v2 program: 205 in all.
-    - **To do:** the browser's builder, the relay and the Jito submission; `reseed` and `sweep_treasury` in the settle job; the devnet upgrade (the program grew to 805,424 bytes, so the program account must be extended first) and the pulls on devnet.
+    - **Built 2026-11-10, the backend:**
+        - The pull in the browser: what a page keeps loaded, the transaction's builder and `pullLiquidity` (`app/lib/pull/`); nothing is asked of anyone before the passkey has approved.
+        - Bench's relay for the pull (`POST /api/pull/relay`), which accepts only the member's own pull, simulates it, signs for `bench_payer` and submits it, and logs and stores nothing (`creator-withdrawal-model.md`, Pull without warning 3).
+        - The submission: a Jito bundle of the pull alone where Jito runs, with the leader check against Bench's list; Bench's RPC on localnet and devnet (`creator-withdrawal-model.md`, Pull without warning 5).
+        - `reseed` and `sweep_treasury` in the settle job, `scripts/set-treasury.ts`, and a dev page for a pull with a real passkey (`/dev/pull`).
+        - Tested in unit tests and end to end on Surfpool against the real DAMM v2 program (`tests/e2e/pull.e2e.test.ts`): 28 end-to-end tests in all.
+    - **Verified on mainnet 2026-11-10, the app's own Jito path** (`scripts/jito-stand-in.ts`): a stand-in through the submitter a pull goes through landed as a bundle in 1.7 seconds (signature `oUc3d3rqUpwzsyjzgWJf6X6nuKEjRMi1SutJi4w6f2ShgrPinKih2G4e1r2YG36vwNJGx3tQBH5JR6QSxuvraje`); the RPC was never asked to send. To run again before the first real pull on mainnet.
+    - **To do:** the devnet upgrade (the program grew to 805,424 bytes, so the program account must be extended first), the treasury on devnet, and the pulls on devnet, one of them with a real passkey in a browser.
     - **Deferred:**
         - Which sandwiching blocklists to use (`creator-withdrawal-model.md`, Pull without warning 5): none found that is published and current.
+        - Watching each pull for front-running (step 8), and the pull button and its page (step 9).
 7. **`claim_fees`** with the 50/50 split.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
 9. **Frontend wiring.**

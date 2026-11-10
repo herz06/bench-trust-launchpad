@@ -1,0 +1,520 @@
+import { SECRET_RPC_URL } from "./test-env";
+import { describe, expect, test } from "bun:test";
+import type {
+  Base64EncodedWireTransaction,
+  Blockhash,
+  Signature,
+} from "@solana/kit";
+import type { LeaderFilter } from "./leader-filter";
+import {
+  BUSY_RETRY_MS,
+  CONFIRMATION_WAIT_MS,
+  createBlockEngine,
+  createJitoPullSubmitter,
+  createRpcPullSubmitter,
+  EXPIRY_GRACE_MS,
+  JITO_MAINNET_BLOCK_ENGINE_URL,
+  type BlockEngine,
+  type PullRpc,
+  type PullSubmission,
+} from "./pull-submitter";
+
+const SUBMISSION: PullSubmission = {
+  wire: "AQID" as Base64EncodedWireTransaction,
+  signature: "5".repeat(88) as Signature,
+  blockhash: "4".repeat(44) as Blockhash,
+};
+
+/** A blockhash lasts about a minute. */
+const BLOCKHASH_LIFETIME_MS = 60_000;
+
+/** A clock that only moves when the submitter sleeps. */
+function fakeClock() {
+  let time = 0;
+  return {
+    now: () => time,
+    sleep: async (ms: number) => {
+      time += ms;
+    },
+  };
+}
+
+/**
+ * A cluster as the submitter's RPC shows it. A test decides when the pull
+ * lands (`landsAt`), when the cluster first sees it (`seenAt`), and what
+ * fails; times are the fake clock's.
+ */
+function world() {
+  const clock = fakeClock();
+  const state = {
+    /** The RPC's own `send` calls: the plain path's offers. */
+    sends: [] as number[],
+    seenAt: undefined as number | undefined,
+    landsAt: undefined as number | undefined,
+    err: null as unknown,
+    expiresAt: BLOCKHASH_LIFETIME_MS,
+    /** Each returns true for a call that should fail. */
+    statusFails: () => false,
+    validFails: () => false,
+    sendFails: () => false,
+    onSend: () => {},
+  };
+  const failure = () => new Error(`fetch failed: ${SECRET_RPC_URL}`);
+  const rpc: PullRpc = {
+    async signatureStatus() {
+      if (state.statusFails()) throw failure();
+      if (state.landsAt !== undefined && clock.now() >= state.landsAt)
+        return { confirmed: true, err: state.err };
+      if (state.seenAt !== undefined && clock.now() >= state.seenAt)
+        return { confirmed: false, err: null };
+      return null;
+    },
+    async blockhashValid() {
+      if (state.validFails()) throw failure();
+      return clock.now() < state.expiresAt;
+    },
+    async send() {
+      if (state.sendFails()) throw failure();
+      state.sends.push(clock.now());
+      state.onSend();
+    },
+  };
+  return { clock, state, rpc, options: clock };
+}
+
+/** Jito's block engine: answers from a script, then "accepted". */
+function blockEngine(
+  clock: { now(): number },
+  script: ("accepted" | "busy" | "refused")[] = [],
+  onAccepted: () => void = () => {}
+) {
+  const calls: number[] = [];
+  const engine: BlockEngine = {
+    async sendBundle(transaction) {
+      expect(transaction).toBe(SUBMISSION.wire);
+      calls.push(clock.now());
+      const answer = script.shift() ?? "accepted";
+      if (answer === "accepted") onAccepted();
+      return answer;
+    },
+  };
+  return { engine, calls };
+}
+
+const alwaysClear: LeaderFilter = { clear: async () => true };
+
+describe("the plain path", () => {
+  test("sends through the RPC and reads the landing from the chain", async () => {
+    const w = world();
+    w.state.onSend = () => {
+      w.state.landsAt ??= w.clock.now() + 800;
+    };
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    // Sent at once, and not again: it landed before the next resend.
+    expect(w.state.sends).toEqual([0]);
+    expect(w.clock.now()).toBe(1_000);
+  });
+
+  test("offers the same bytes again every two seconds until one lands", async () => {
+    const w = world();
+    w.state.onSend = () => {
+      if (w.state.sends.length === 3) w.state.landsAt = w.clock.now() + 500;
+    };
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    expect(w.state.sends).toEqual([0, 2_000, 4_000]);
+  });
+
+  test("a pull that landed with an error is said to have", async () => {
+    const w = world();
+    w.state.err = { InstructionError: [1, { Custom: 6062 }] };
+    w.state.onSend = () => {
+      w.state.landsAt ??= w.clock.now() + 500;
+    };
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed-with-error" });
+  });
+
+  test("once the blockhash has run out, the chain is read one last time: expired", async () => {
+    const w = world();
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "expired" });
+    // Offered every two seconds for the blockhash's minute, never after.
+    expect(w.state.sends).toHaveLength(BLOCKHASH_LIFETIME_MS / 2_000);
+    expect(Math.max(...w.state.sends)).toBeLessThan(BLOCKHASH_LIFETIME_MS);
+    expect(w.clock.now()).toBe(BLOCKHASH_LIFETIME_MS + EXPIRY_GRACE_MS);
+  });
+
+  test("a block that took it just before the blockhash ran out still counts", async () => {
+    const w = world();
+    w.state.landsAt = BLOCKHASH_LIFETIME_MS + 1_000;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+  });
+
+  test("seen but not confirmed when the blockhash runs out: its confirmation is waited for", async () => {
+    const w = world();
+    w.state.seenAt = BLOCKHASH_LIFETIME_MS - 100;
+    w.state.landsAt = BLOCKHASH_LIFETIME_MS + EXPIRY_GRACE_MS + 4_000;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+
+    // Never confirmed in that time: Bench can't say, and doesn't guess.
+    const stuck = world();
+    stuck.state.seenAt = BLOCKHASH_LIFETIME_MS - 100;
+    const unknown = await createRpcPullSubmitter(
+      { rpc: stuck.rpc },
+      stuck.options
+    ).submit(SUBMISSION);
+    expect(unknown).toEqual({ status: "unknown" });
+    expect(stuck.clock.now()).toBe(
+      BLOCKHASH_LIFETIME_MS + EXPIRY_GRACE_MS + CONFIRMATION_WAIT_MS
+    );
+  });
+
+  test("an RPC that never takes the pull: not sent, and nothing happened", async () => {
+    const w = world();
+    w.state.sendFails = () => true;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+    expect(w.state.sends).toHaveLength(0);
+  });
+
+  test("an RPC that doesn't answer at all ends it after a few tries", async () => {
+    const w = world();
+    w.state.statusFails = () => true;
+    w.state.validFails = () => true;
+    w.state.sendFails = () => true;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+    expect(w.clock.now()).toBeLessThan(5_000);
+  });
+
+  test("an RPC that stops answering after the pull was sent: unknown, not expired", async () => {
+    const w = world();
+    let down = false;
+    w.state.onSend = () => {
+      down = true;
+    };
+    w.state.statusFails = () => down;
+    w.state.validFails = () => down;
+    w.state.sendFails = () => down;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "unknown" });
+    expect(w.state.sends).toEqual([0]);
+  });
+
+  test("a few failed calls in between don't end it", async () => {
+    const w = world();
+    let calls = 0;
+    // Every other status call fails.
+    w.state.statusFails = () => calls++ % 2 === 1;
+    w.state.landsAt = 9_000;
+    const outcome = await createRpcPullSubmitter(
+      { rpc: w.rpc },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+  });
+
+  test("no outcome carries an error's text", async () => {
+    for (const fail of ["send", "all"] as const) {
+      const w = world();
+      w.state.sendFails = () => true;
+      if (fail === "all") {
+        w.state.statusFails = () => true;
+        w.state.validFails = () => true;
+      }
+      const outcome = await createRpcPullSubmitter(
+        { rpc: w.rpc },
+        w.options
+      ).submit(SUBMISSION);
+      expect(JSON.stringify(outcome)).not.toContain("secret-test-key");
+      expect(JSON.stringify(outcome)).not.toContain("rpc.example.com");
+    }
+  });
+});
+
+describe("the Jito path", () => {
+  test("a bundle of the pull alone, and never the RPC's sendTransaction", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock, [], () => {
+      w.state.landsAt ??= w.clock.now() + 1_200;
+    });
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    expect(jito.calls).toEqual([0]);
+    expect(w.state.sends).toHaveLength(0);
+  });
+
+  test("offered again every three seconds: a bundle that loses an auction is dropped", async () => {
+    const w = world();
+    let accepted = 0;
+    const jito = blockEngine(w.clock, [], () => {
+      accepted += 1;
+      if (accepted === 3) w.state.landsAt = w.clock.now() + 500;
+    });
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    expect(jito.calls).toEqual([0, 3_000, 6_000]);
+    expect(w.state.sends).toHaveLength(0);
+  });
+
+  test("waits while a listed validator leads, and sends when none does", async () => {
+    const w = world();
+    const asked: number[] = [];
+    const leaders: LeaderFilter = {
+      clear: async () => {
+        asked.push(w.clock.now());
+        return w.clock.now() >= 2_000;
+      },
+    };
+    const jito = blockEngine(w.clock, [], () => {
+      w.state.landsAt ??= w.clock.now() + 600;
+    });
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    // Asked every half second until the slots were clear; sent only then.
+    expect(asked.slice(0, 5)).toEqual([0, 500, 1_000, 1_500, 2_000]);
+    expect(jito.calls).toEqual([2_000]);
+  });
+
+  test("every offer asks about the leaders again", async () => {
+    const w = world();
+    let clear = true;
+    const leaders: LeaderFilter = { clear: async () => clear };
+    const jito = blockEngine(w.clock, [], () => {
+      // After the first bundle, a listed validator takes the lead for good.
+      clear = false;
+    });
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "expired" });
+    expect(jito.calls).toEqual([0]);
+  });
+
+  test("a listed validator leading until the blockhash runs out: never sent", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock);
+    const outcome = await createJitoPullSubmitter(
+      {
+        rpc: w.rpc,
+        blockEngine: jito.engine,
+        leaders: { clear: async () => false },
+      },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({
+      status: "not-sent",
+      reason: "no-trusted-leader",
+    });
+    expect(jito.calls).toHaveLength(0);
+    expect(w.state.sends).toHaveLength(0);
+  });
+
+  test("a leader schedule that can't be read sends nothing", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock);
+    const outcome = await createJitoPullSubmitter(
+      {
+        rpc: w.rpc,
+        blockEngine: jito.engine,
+        leaders: {
+          clear: async () => {
+            throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
+          },
+        },
+      },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+    expect(jito.calls).toHaveLength(0);
+    expect(JSON.stringify(outcome)).not.toContain("secret-test-key");
+  });
+
+  test("Jito's rate limit: tried again a little over a second later", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock, ["busy", "busy"], () => {
+      w.state.landsAt ??= w.clock.now() + 400;
+    });
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+    expect(jito.calls).toHaveLength(3);
+    expect(jito.calls[1] - jito.calls[0]).toBeGreaterThanOrEqual(BUSY_RETRY_MS);
+    expect(jito.calls[2] - jito.calls[1]).toBeGreaterThanOrEqual(BUSY_RETRY_MS);
+    expect(jito.calls[2]).toBeLessThan(4_000);
+  });
+
+  test("Jito busy until the blockhash runs out: never sent", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock, Array(200).fill("busy"));
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "not-sent", reason: "unreachable" });
+  });
+
+  test("a bundle Jito refuses twice isn't sent", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock, ["refused", "refused"]);
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "not-sent", reason: "refused" });
+    expect(jito.calls).toEqual([0, 3_000]);
+  });
+
+  test("a refusal after Jito took it says nothing: the chain decides", async () => {
+    const w = world();
+    // Taken, then refused from then on (as Jito does for a transaction that
+    // has been processed already).
+    const jito = blockEngine(w.clock, [
+      "accepted",
+      ...Array(100).fill("refused"),
+    ]);
+    w.state.landsAt = 7_000;
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "landed" });
+  });
+
+  test("taken by Jito and never landed: expired", async () => {
+    const w = world();
+    const jito = blockEngine(w.clock);
+    const outcome = await createJitoPullSubmitter(
+      { rpc: w.rpc, blockEngine: jito.engine, leaders: alwaysClear },
+      w.options
+    ).submit(SUBMISSION);
+    expect(outcome).toEqual({ status: "expired" });
+    expect(jito.calls).toHaveLength(BLOCKHASH_LIFETIME_MS / 3_000);
+    expect(w.state.sends).toHaveLength(0);
+  });
+});
+
+describe("Jito's block engine", () => {
+  type Call = { url: string; init: RequestInit };
+  function fetcher(answer: () => Response | Promise<Response>) {
+    const calls: Call[] = [];
+    const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+      calls.push({ url: String(url), init: init ?? {} });
+      return answer();
+    }) as typeof fetch;
+    return { impl, calls };
+  }
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  test("sendBundle: one transaction, base64, to the bundles endpoint", async () => {
+    const f = fetcher(() =>
+      json({ jsonrpc: "2.0", id: 1, result: "d4ec691f98f18c37" })
+    );
+    const engine = createBlockEngine(JITO_MAINNET_BLOCK_ENGINE_URL, f.impl);
+    expect(await engine.sendBundle(SUBMISSION.wire)).toBe("accepted");
+    expect(f.calls).toHaveLength(1);
+    expect(f.calls[0].url).toBe(
+      "https://mainnet.block-engine.jito.wtf/api/v1/bundles"
+    );
+    expect(f.calls[0].init.method).toBe("POST");
+    expect(JSON.parse(String(f.calls[0].init.body))).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "sendBundle",
+      params: [[SUBMISSION.wire], { encoding: "base64" }],
+    });
+  });
+
+  test("a trailing slash on the URL changes nothing", async () => {
+    const f = fetcher(() => json({ result: "id" }));
+    await createBlockEngine("https://ny.example/", f.impl).sendBundle(
+      SUBMISSION.wire
+    );
+    expect(f.calls[0].url).toBe("https://ny.example/api/v1/bundles");
+  });
+
+  test("the rate limit, a server error or no connection: busy", async () => {
+    for (const status of [429, 500, 503]) {
+      const f = fetcher(() => json({ error: { message: "later" } }, status));
+      expect(
+        await createBlockEngine(undefined, f.impl).sendBundle(SUBMISSION.wire)
+      ).toBe("busy");
+    }
+    const down = fetcher(() => {
+      throw new Error("connect ECONNREFUSED");
+    });
+    expect(
+      await createBlockEngine(undefined, down.impl).sendBundle(SUBMISSION.wire)
+    ).toBe("busy");
+  });
+
+  test("an error answer, or one without a bundle id: refused", async () => {
+    const refused = fetcher(() =>
+      json({ error: { code: -32602, message: "bundle is invalid" } }, 400)
+    );
+    expect(
+      await createBlockEngine(undefined, refused.impl).sendBundle(
+        SUBMISSION.wire
+      )
+    ).toBe("refused");
+    const empty = fetcher(() =>
+      json({ jsonrpc: "2.0", id: 1, error: { message: "no" } })
+    );
+    expect(
+      await createBlockEngine(undefined, empty.impl).sendBundle(SUBMISSION.wire)
+    ).toBe("refused");
+    const notJson = fetcher(() => new Response("<html>", { status: 200 }));
+    expect(
+      await createBlockEngine(undefined, notJson.impl).sendBundle(
+        SUBMISSION.wire
+      )
+    ).toBe("refused");
+  });
+});

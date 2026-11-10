@@ -57,8 +57,18 @@ import {
   type LaunchSettings,
   type SaleSummary,
   type UnpaidLaunch,
+  type PendingRestart,
   type UnpaidTicket,
 } from "./launch-chain";
+import {
+  readCollectedFees,
+  reseedToken,
+  RESEED_PRIORITY_FEE,
+  SWEEP_MIN_LAMPORTS,
+  sweepTreasury,
+  type ReseedOutcome,
+  type SweepOutcome,
+} from "./pull-upkeep";
 import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
 import { findBenchToken } from "./trusted-sale-access";
 import { readTicket } from "./trusted-sale-relay";
@@ -995,6 +1005,8 @@ export type SettleDependencies = LauncherDependencies & {
   listUnpaidLaunches(): Promise<UnpaidLaunch[]>;
   /** Every empty ticket (launch-chain.ts: listEmptyTickets). */
   listEmptyTickets(): Promise<EmptyTicket[]>;
+  /** The live tokens whose last pull left its restart to `reseed` (launch-chain.ts: listPendingRestarts). */
+  listPendingRestarts(): Promise<PendingRestart[]>;
   /** One line of output. */
   print(line: string): void;
 };
@@ -1042,12 +1054,28 @@ export type SettleReport = {
   dueTickets: number;
   ticketsClosed: number;
   ticketCloseFailures: number;
+  /** Live tokens whose last pull left its restart to `reseed`. */
+  pendingRestarts: number;
+  reseeded: number;
+  /** Restarts the program refused for now: the price isn't back at the pool's minimum. */
+  restartsWaiting: number;
+  reseedFailures: Counts<ReseedFailureKind | "unexpected-error">;
+  /** Bench's share of the fees waiting in the program's account. */
+  feesCollectedLamports?: bigint;
+  /** Run: what went to the treasury. */
+  feesSweptLamports: bigint;
+  /** Why the fees weren't forwarded, if they were due and weren't. */
+  sweepFailure?: SweepFailureKind | "unexpected-error";
   balanceLamports?: bigint;
   /** Dry run: the most a run could take from bench_payer. */
   estimatedLamports?: bigint;
   /** Run: what bench_payer's balance went down by (negative: more rent came back than was spent). */
   spentLamports?: bigint;
 };
+
+type ReseedFailureKind = Extract<ReseedOutcome, { status: "failed" }>["kind"];
+type SweepFailureKind =
+  Extract<SweepOutcome, { status: "failed" }>["kind"] | "no-treasury";
 
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 
@@ -1069,7 +1097,13 @@ export function formatSol(lamports: bigint): string {
  * token that can't be settled never holds up the others.
  */
 const STOP_REASONS: Partial<
-  Record<LaunchFailureKind | PayoutFailureKind, string>
+  Record<
+    | LaunchFailureKind
+    | PayoutFailureKind
+    | ReseedFailureKind
+    | SweepFailureKind,
+    string
+  >
 > = {
   "payer-short": "bench_payer's balance is too low",
   timeout: "a transaction didn't land in time",
@@ -1124,6 +1158,11 @@ export async function checkSettlePreflight(
  *      tickets (those launched in b. included).
  *   d. Closes the empty tickets whose last approval expired at least a minute
  *      ago; their rent goes back to bench_payer.
+ *   e. Restarts the position of every live token whose last pull left that
+ *      to `reseed`, where the program allows it: where the price isn't back
+ *      at the pool's minimum yet, it refuses, and the next run tries again.
+ *   f. Forwards Bench's share of the fees to the treasury, once at least
+ *      0.05 SOL has collected.
  *
  * - **Dry run:** sends nothing. It lists what a run would do, simulates each
  *   launch, and compares the most a run could cost with bench_payer's balance.
@@ -1166,6 +1205,11 @@ export async function settleSales(
     dueTickets: 0,
     ticketsClosed: 0,
     ticketCloseFailures: 0,
+    pendingRestarts: 0,
+    reseeded: 0,
+    restartsWaiting: 0,
+    reseedFailures: {},
+    feesSweptLamports: 0n,
   };
   const say = (line: string) => deps.print(`[settle-sales] ${line}`);
   /** Whatever keeps the job from being ok without stopping it. */
@@ -1234,6 +1278,17 @@ export async function settleSales(
   /** The unpaid tickets of each token to pay out. */
   let unpaidPerToken: number[] = [];
   let dueTickets: EmptyTicket[] = [];
+  let pendingRestarts: PendingRestart[] = [];
+  /** Whether the fees are due to be forwarded. */
+  let sweepDue = false;
+  const upkeep = () => ({
+    accounts: deps.accounts,
+    sender: deps.sender,
+    programAddress: deps.programAddress,
+    send: deps.send,
+  });
+  /** What one restart can cost: its fee, at the most its priority fee rises to. */
+  const RESEED_COST = LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports;
 
   // a. The owners' closes that haven't landed.
   async function closes() {
@@ -1475,6 +1530,100 @@ export async function settleSales(
     );
   }
 
+  // e. The live tokens whose last pull left its restart to `reseed`.
+  async function restarts() {
+    const pending = await step("listing the pending restarts", () =>
+      deps.listPendingRestarts()
+    );
+    if (!pending) return;
+    pendingRestarts = pending;
+    report.pendingRestarts = pending.length;
+    say(`pending restarts: ${pending.length}`);
+    if (dryRun || pending.length === 0) return;
+
+    for (const restart of pending) {
+      if (!(await affords(RESEED_COST))) break;
+      let outcome: ReseedOutcome;
+      try {
+        outcome = await reseedToken(restart.mint, upkeep());
+      } catch {
+        problems++;
+        count(report.reseedFailures, "unexpected-error");
+        halt("a restart failed unexpectedly");
+        break;
+      }
+      if (outcome.status === "reseeded") report.reseeded++;
+      // The program's own answer while holders haven't sold the price down.
+      else if (outcome.status === "not-yet") report.restartsWaiting++;
+      else if (outcome.status === "failed") {
+        problems++;
+        count(report.reseedFailures, outcome.kind);
+        const reason = STOP_REASONS[outcome.kind];
+        if (reason) {
+          halt(reason);
+          break;
+        }
+      }
+      // "not-pending": restarted since it was listed; nothing to do.
+    }
+    say(
+      `restarts: done ${report.reseeded}, waiting for the price ${report.restartsWaiting}, failed ${total(report.reseedFailures)}`
+    );
+    if (total(report.reseedFailures) > 0)
+      say(`restart failed: ${listed(report.reseedFailures)}`);
+  }
+
+  // f. Bench's share of the fees, to the treasury.
+  async function fees() {
+    const collected = await step("reading the collected fees", () =>
+      readCollectedFees(upkeep())
+    );
+    if (!collected) return;
+    report.feesCollectedLamports = collected.lamports;
+    sweepDue =
+      collected.treasury !== null && collected.lamports >= SWEEP_MIN_LAMPORTS;
+    say(
+      `fees collected: ${formatSol(collected.lamports)} SOL (${
+        collected.treasury === null
+          ? "no treasury is set"
+          : sweepDue
+            ? "due to be forwarded"
+            : `forwarded from ${formatSol(SWEEP_MIN_LAMPORTS)} SOL`
+      })`
+    );
+    if (
+      collected.treasury === null &&
+      collected.lamports >= SWEEP_MIN_LAMPORTS
+    ) {
+      // Nothing is lost: the fees wait in the program's account.
+      problems++;
+      report.sweepFailure = "no-treasury";
+    }
+    if (dryRun || !sweepDue) return;
+    if (!(await affords(LAMPORTS_PER_SIGNATURE))) return;
+    let outcome: SweepOutcome;
+    try {
+      outcome = await sweepTreasury(upkeep());
+    } catch {
+      problems++;
+      report.sweepFailure = "unexpected-error";
+      halt("forwarding the fees failed unexpectedly");
+      return;
+    }
+    if (outcome.status === "swept") {
+      report.feesSweptLamports = outcome.lamports;
+      say(`fees forwarded: ${formatSol(outcome.lamports)} SOL`);
+      return;
+    }
+    // "below-threshold" or "no-treasury": changed since it was read; nothing to do.
+    if (outcome.status !== "failed") return;
+    problems++;
+    report.sweepFailure = outcome.kind;
+    say(`forwarding the fees failed: ${outcome.kind}`);
+    const reason = STOP_REASONS[outcome.kind];
+    if (reason) halt(reason);
+  }
+
   /** The dry run's last line: the most a run could cost, against the balance. */
   async function estimate() {
     const rent = await step("reading the rent", () =>
@@ -1488,7 +1637,9 @@ export async function settleSales(
     ];
     let cost =
       BigInt(due.length) * LAUNCH_RESERVE_LAMPORTS +
-      BigInt(dueTickets.length) * LAMPORTS_PER_SIGNATURE;
+      BigInt(dueTickets.length) * LAMPORTS_PER_SIGNATURE +
+      BigInt(pendingRestarts.length) * RESEED_COST +
+      (sweepDue ? LAMPORTS_PER_SIGNATURE : 0n);
     for (const depositors of ticketsPerToken) {
       for (let left = depositors; left > 0; left -= PAYOUT_BATCH_SIZE)
         cost += payoutBatchCostLamports(
@@ -1513,6 +1664,8 @@ export async function settleSales(
   if (!halted()) await launches();
   if (!halted()) await payouts();
   if (!halted()) await tickets();
+  if (!halted()) await restarts();
+  if (!halted()) await fees();
   if (dryRun) {
     if (!halted()) await estimate();
   } else {
@@ -1538,7 +1691,9 @@ export async function settleSales(
 
 export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: resends the owners' closes that haven't
 landed, launches every closed sale, pays out the depositors of every live token,
-and closes the empty tickets whose approval has expired.
+and closes the empty tickets whose approval has expired. Then what pulls leave:
+it restarts the positions the program lets it restart (reseed), and forwards
+Bench's share of the fees to the treasury once 0.05 SOL has collected.
 
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>
