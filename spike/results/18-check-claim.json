@@ -1,0 +1,181 @@
+{
+  "script": "18-check-claim",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-10T21:46:20.748Z",
+  "finishedAt": "2026-11-10T21:46:22.300Z",
+  "counts": {
+    "PASS": 10,
+    "MEASURED": 6
+  },
+  "entries": [
+    {
+      "item": "McVWnm",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HHTnEwhRoe7PLP8L7ogFfG1AvgpVhdLWz6CrrYkKpu5x, Bench's position 13H7BpBFBPDojfhMKhG7iPwmvmJ5msYSWyarkcFx1f13"
+    },
+    {
+      "item": "McVWnm",
+      "check": "Bench's position 13H7BpBFBPDojfhMKhG7iPwmvmJ5msYSWyarkcFx1f13: unclaimed fees",
+      "status": "MEASURED",
+      "detail": "120022 lamports (0.000120022 SOL) and 0 base units of the token; of the lamports, 23 pending and 119999 earned since the checkpoint",
+      "data": {
+        "position": "13H7BpBFBPDojfhMKhG7iPwmvmJ5msYSWyarkcFx1f13",
+        "bench": true,
+        "unclaimedLamports": "120022",
+        "unclaimedTokens": "0",
+        "pendingLamports": "23",
+        "pendingTokens": "0",
+        "unlockedLiquidity": "18892953034740648765011587000165",
+        "vestedLiquidity": "0",
+        "permanentLockedLiquidity": "1890228783177062959680243984"
+      }
+    },
+    {
+      "item": "McVWnm",
+      "check": "Bench's position is one of the pool's",
+      "status": "PASS",
+      "detail": "1 position(s) in the pool"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC, Bench's position DAj3pw2BfFS4NbK3zV6mQUA44FjzuihgiWV9Wa4aoeRP"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "Bench's position DAj3pw2BfFS4NbK3zV6mQUA44FjzuihgiWV9Wa4aoeRP: unclaimed fees",
+      "status": "MEASURED",
+      "detail": "0 lamports (0.000000000 SOL) and 0 base units of the token; of the lamports, 0 pending and 0 earned since the checkpoint",
+      "data": {
+        "position": "DAj3pw2BfFS4NbK3zV6mQUA44FjzuihgiWV9Wa4aoeRP",
+        "bench": true,
+        "unclaimedLamports": "0",
+        "unclaimedTokens": "0",
+        "pendingLamports": "0",
+        "pendingTokens": "0",
+        "unlockedLiquidity": "17416256182701169141402914481769",
+        "vestedLiquidity": "0",
+        "permanentLockedLiquidity": "1890228783177062959680243984"
+      }
+    },
+    {
+      "item": "9wvkEK",
+      "check": "Bench's position is one of the pool's",
+      "status": "PASS",
+      "detail": "1 position(s) in the pool"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 6q6SrDLW4uAkFn1b9DHmzLLk4Wh9EBUvYB8P1CTcw8wg, Bench's position HCdXwNYt7hHHbQMfsyEAsoiCo2mGY2PkdLAsEFpLe5FK"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "Bench's position HCdXwNYt7hHHbQMfsyEAsoiCo2mGY2PkdLAsEFpLe5FK: unclaimed fees",
+      "status": "MEASURED",
+      "detail": "0 lamports (0.000000000 SOL) and 0 base units of the token; of the lamports, 0 pending and 0 earned since the checkpoint",
+      "data": {
+        "position": "HCdXwNYt7hHHbQMfsyEAsoiCo2mGY2PkdLAsEFpLe5FK",
+        "bench": true,
+        "unclaimedLamports": "0",
+        "unclaimedTokens": "0",
+        "pendingLamports": "0",
+        "pendingTokens": "0",
+        "unlockedLiquidity": "18900025235251254331166706873062",
+        "vestedLiquidity": "0",
+        "permanentLockedLiquidity": "1890228783177062959680243984"
+      }
+    },
+    {
+      "item": "NtkBEN",
+      "check": "Bench's position is one of the pool's",
+      "status": "PASS",
+      "detail": "1 position(s) in the pool"
+    },
+    {
+      "item": "KQZ5a3",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool CcSrTcAgAMeG7KkHnxkMcZvtz23nJJRxc5Q1G5B1gtQ, Bench's position 81AUXh7wuiC8j1TPuGCzJ9gGWjYfN3BcW1LbL45cubku"
+    },
+    {
+      "item": "KQZ5a3",
+      "check": "Bench's position 81AUXh7wuiC8j1TPuGCzJ9gGWjYfN3BcW1LbL45cubku: unclaimed fees",
+      "status": "MEASURED",
+      "detail": "0 lamports (0.000000000 SOL) and 0 base units of the token; of the lamports, 0 pending and 0 earned since the checkpoint",
+      "data": {
+        "position": "81AUXh7wuiC8j1TPuGCzJ9gGWjYfN3BcW1LbL45cubku",
+        "bench": true,
+        "unclaimedLamports": "0",
+        "unclaimedTokens": "0",
+        "pendingLamports": "0",
+        "pendingTokens": "0",
+        "unlockedLiquidity": "279795221603922813456195374706",
+        "vestedLiquidity": "0",
+        "permanentLockedLiquidity": "189022878315773523100800243"
+      }
+    },
+    {
+      "item": "KQZ5a3",
+      "check": "an outside position CtbrAH2JNzz4Pe2uQSKqEGnxuyfwPiWpWfU4pUiuBLj3: unclaimed fees",
+      "status": "MEASURED",
+      "detail": "6766220 lamports (0.006766220 SOL) and 0 base units of the token; of the lamports, 0 pending and 6766220 earned since the checkpoint",
+      "data": {
+        "position": "CtbrAH2JNzz4Pe2uQSKqEGnxuyfwPiWpWfU4pUiuBLj3",
+        "bench": false,
+        "unclaimedLamports": "6766220",
+        "unclaimedTokens": "0",
+        "pendingLamports": "0",
+        "pendingTokens": "0",
+        "unlockedLiquidity": "1027553933471858425169127709965",
+        "vestedLiquidity": "0",
+        "permanentLockedLiquidity": "0"
+      }
+    },
+    {
+      "item": "KQZ5a3",
+      "check": "Bench's position is one of the pool's",
+      "status": "PASS",
+      "detail": "2 position(s) in the pool"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HfK74UGi8Ke928aNorEBwCKjcwc89FFHEK8uCuHAJFNv, Bench's position FT9pGJTMV7LndBGEP8mZD1aJL7pvQELhxgrkkoRkokVz"
+    },
+    {
+      "item": "9XH54o",
+      "check": "Bench's position FT9pGJTMV7LndBGEP8mZD1aJL7pvQELhxgrkkoRkokVz: unclaimed fees",
+      "status": "MEASURED",
+      "detail": "4966 lamports (0.000004966 SOL) and 0 base units of the token; of the lamports, 4966 pending and 0 earned since the checkpoint",
+      "data": {
+        "position": "FT9pGJTMV7LndBGEP8mZD1aJL7pvQELhxgrkkoRkokVz",
+        "bench": true,
+        "unclaimedLamports": "4966",
+        "unclaimedTokens": "0",
+        "pendingLamports": "4966",
+        "pendingTokens": "0",
+        "unlockedLiquidity": "17448535900581588542838461885446",
+        "vestedLiquidity": "0",
+        "permanentLockedLiquidity": "1890228783177062959680243984"
+      }
+    },
+    {
+      "item": "9XH54o",
+      "check": "Bench's position is one of the pool's",
+      "status": "PASS",
+      "detail": "1 position(s) in the pool"
+    }
+  ],
+  "mints": [
+    "McVWnmamC2GbXyFM2m6nayyjWy6a9K14NXTx9MEcYMr",
+    "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy",
+    "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck",
+    "KQZ5a3Uqi1YGv5TQuc3iP4FPnX1qTUZUvPosQuesVPv",
+    "9XH54oF1ZvC9hBsi8DmiHPUTCJQmwS9TJ5423wj2USt"
+  ]
+}

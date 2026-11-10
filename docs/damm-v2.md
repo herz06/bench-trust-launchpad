@@ -41,6 +41,8 @@ The full rules are in `creator-withdrawal-model.md` (Pull and restart). On DAMM 
     - The price drop pays the pool's fee like any trade: 1.5% of the SOL the anchor holds. That fee accrues to the position and is collected by the next claim or pull.
 5. **Fee claims (`claim_fees`, `collect_fees`):** `claim_position_fee` alone, signed by the token state, as in the pull. It pays all of the position's fees at once, SOL into a wrapped-SOL account and tokens (none, with `OnlyB`) into the program's token vault, and it doesn't write the pool. The split and what happens to each half are Bench's (`creator-withdrawal-model.md`, Requirement 5).
     - **Built 2026-11-10**, with the pool passed read-only. Verified in LiteSVM against mainnet's DAMM v2 build (`anchor/programs/bench/tests/claim_fees.rs`, `collect_fees.rs`): what DAMM v2 pays out of the pool's SOL vault is exactly what the two halves receive, and liquidity, price and token balances don't move.
+    - **Verified on devnet 2026-11-10** (`npm run pull:devnet`; signatures in `docs-index.md`, step 7): six claims and four collections on four tokens, one of them with an outsider's position in its pool. Each time the pool paid out exactly the unclaimed fees of the program's position, and the price, the pool's liquidity, the position's and the token vault didn't move. The outsider's position kept its own 6,766,220 lamports of fees.
+    - **Meteora's SDK computes the same unclaimed fees** (`spike/scripts/18-check-claim.ts`, `getUnClaimLpFee`): before a collection, none after it, and for all five live tokens at the end.
 
 ## 3. Custom logic we write
 
@@ -56,7 +58,7 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 | Pull keys: register, add/remove, 7-day replacement | New, small. Built 2026-11-09 |
 | Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue. Built 2026-11-10 |
 | Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
-| `claim_fees` (the owner) and `collect_fees` (Bench, without the owner): the 50/50 split of the LP share | New, CPI glue. Built 2026-11-10 |
+| `claim_fees` (the owner) and `collect_fees` (Bench, without the owner): the 50/50 split of the LP share | New, CPI glue. Built 2026-11-10, verified on devnet 2026-11-10 |
 | `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue. Built 2026-11-10, verified on devnet 2026-11-10 |
 | Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position. Built 2026-11-10 |
 | `set_treasury`, `sweep_treasury`: Bench's share of the fees collects in a program account and is forwarded | New, small. Built 2026-11-10 |
