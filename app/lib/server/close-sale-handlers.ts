@@ -1,0 +1,152 @@
+import "server-only";
+import { z } from "zod";
+import {
+  CloseSaleError,
+  prepareCloseSale,
+  relayCloseSale,
+  type CloseSaleDependencies,
+  type CloseSaleMember,
+} from "./close-sale-relay";
+
+/**
+ * POST /api/close-sale/prepare and POST /api/close-sale/relay (the route
+ * files pass the real dependencies; tests pass their own).
+ *
+ * - The member is the signed-in one (Bench's session) and must be a network
+ *   member: Bench pays these transactions, and only network members have a
+ *   token to close. Same-origin requests only.
+ * - prepare: `{}`. The sale is the member's own, so the request names
+ *   nothing. Answers `{ transaction }`, the unsigned v1 transaction for the
+ *   member to sign with their Turnkey wallet.
+ * - relay: `{ transaction }`, signed by the member. Answers 200
+ *   `{ status: "closed", signature?, launch }` once the sale is closed
+ *   (`launch` says what the launch that follows came to), or 202
+ *   `{ status: "pending", signature }` while the close is still on its way:
+ *   Bench keeps sending it, and the same request asks again.
+ *
+ * Errors answer `{ error: { code, message, logs? } }`. Logs carry codes only,
+ * never a member, a wallet or a token.
+ */
+
+export type CloseSaleHandlerDependencies = {
+  sameOrigin(request: Request): boolean;
+  sessionUser(): Promise<{ id: string; xUserId: string } | null>;
+  isNetworkMember(member: { xUserId: string }): Promise<boolean>;
+  /** prepare's or relay's dependencies (their rate limit included). */
+  dependencies(): Promise<CloseSaleDependencies>;
+};
+
+/** Nothing: a member can only close their own sale. */
+const prepareSchema = z.strictObject({});
+
+const relaySchema = z.object({
+  transaction: z.string().min(1).max(4096),
+});
+
+function errorResponse(
+  status: number,
+  code: string,
+  message: string,
+  logs?: readonly string[]
+) {
+  return Response.json(
+    { error: { code, message, ...(logs ? { logs } : {}) } },
+    { status }
+  );
+}
+
+async function handle(
+  request: Request,
+  deps: CloseSaleHandlerDependencies,
+  what: "prepare" | "relay",
+  run: (
+    member: CloseSaleMember,
+    body: unknown,
+    dependencies: CloseSaleDependencies
+  ) => Promise<Response>
+): Promise<Response> {
+  if (!deps.sameOrigin(request))
+    return errorResponse(
+      403,
+      "forbidden",
+      "Send close requests from Bench's own page"
+    );
+  const body = await request.json().catch(() => null);
+  try {
+    const member = await deps.sessionUser();
+    if (!member) return errorResponse(401, "signed_out", "Sign in first");
+    if (!(await deps.isNetworkMember(member)))
+      return errorResponse(
+        403,
+        "not_in_network",
+        "Only network members have a token: you need an invitation first"
+      );
+    let dependencies: CloseSaleDependencies;
+    try {
+      dependencies = await deps.dependencies();
+    } catch {
+      console.error(`[close-sale] ${what} unavailable`);
+      return errorResponse(
+        503,
+        "unavailable",
+        "Closing a trusted sale isn't available right now"
+      );
+    }
+    return await run({ id: member.id }, body, dependencies);
+  } catch (error) {
+    if (error instanceof CloseSaleError) {
+      console.error(`[close-sale] ${what} refused: ${error.code}`);
+      return errorResponse(error.status, error.code, error.message, error.logs);
+    }
+    console.error(`[close-sale] ${what} failed`);
+    return errorResponse(502, "send_failed", `The ${what} failed`);
+  }
+}
+
+/** POST /api/close-sale/prepare (see above). */
+export function handleCloseSalePrepare(
+  request: Request,
+  deps: CloseSaleHandlerDependencies
+): Promise<Response> {
+  return handle(
+    request,
+    deps,
+    "prepare",
+    async (member, body, dependencies) => {
+      if (!prepareSchema.safeParse(body).success)
+        return errorResponse(400, "bad_request", "Expected {}");
+      const result = await prepareCloseSale(member, dependencies);
+      return Response.json({ transaction: result.transaction });
+    }
+  );
+}
+
+/** POST /api/close-sale/relay (see above). */
+export function handleCloseSaleRelay(
+  request: Request,
+  deps: CloseSaleHandlerDependencies
+): Promise<Response> {
+  return handle(request, deps, "relay", async (member, body, dependencies) => {
+    const parsed = relaySchema.safeParse(body);
+    if (!parsed.success)
+      return errorResponse(400, "bad_request", "Expected { transaction }");
+    const result = await relayCloseSale(
+      member,
+      parsed.data.transaction,
+      dependencies
+    );
+    if (result.status === "pending")
+      return Response.json(
+        { status: "pending", signature: result.signature },
+        { status: 202 }
+      );
+    // The close stands either way; the settle job launches what is still closed.
+    if (result.launch === "failed")
+      console.error("[close-sale] relay closed, launch failed");
+    return Response.json({
+      status: "closed",
+      ...(result.signature ? { signature: result.signature } : {}),
+      launch: result.launch,
+    });
+  });
+}
