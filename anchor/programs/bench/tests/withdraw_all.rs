@@ -396,11 +396,13 @@ fn a_payout_an_empty_wallet_can_t_take_waits_for_the_next_pull() {
 
 /// Without a treasury ever set, the account Bench's share collects in doesn't
 /// exist. A share too small to create it goes to the owner instead of failing
-/// the pull; a larger one creates it.
+/// the pull; a larger one creates it. Since step 7 launches open only with a
+/// treasury set, so this is the state of a deployment that opened them
+/// earlier, as devnet did.
 #[test]
 fn a_pull_never_depends_on_bench_s_fee_account() {
     // The smallest launch: Bench's half of the fees is 6,000 lamports.
-    let (mut pad, _) = Launchpad::live(&[MIN_DEPOSIT]);
+    let (mut pad, _) = Launchpad::live_without_treasury(&[MIN_DEPOSIT]);
     assert_eq!(pad.env.balance(&bench_fees_pda()), 0);
     let pulled = pad.pull();
     let event = pulled_event(&pulled.meta.logs);
@@ -411,7 +413,7 @@ fn a_pull_never_depends_on_bench_s_fee_account() {
     assert!(pulled.owner_gained > MIN_DEPOSIT * 98 / 100);
 
     // A launch whose fees are worth an account: it comes to exist.
-    let (mut pad, _) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let (mut pad, _) = Launchpad::live_without_treasury(&[LAMPORTS_PER_SOL]);
     let pulled = pad.pull();
     let event = pulled_event(&pulled.meta.logs);
     assert_eq!(event.bench_fees, event.fees_claimed / 2);
@@ -468,4 +470,36 @@ fn another_token_s_pool_is_refused() {
     ix.accounts[position].pubkey = other.position;
     fails_bench(pad.env.send(&[check, ix], &[&owner]), 1, BenchError::WrongPosition);
     assert_eq!(pad.record().unwrap().pulls, 0);
+}
+
+/// Bench pays the fee by policy, but the program doesn't ask who does: an
+/// owner can pay for their own pull, with their wallet as both accounts.
+#[test]
+fn the_owner_can_pay_for_their_own_pull() {
+    let mut pad = live(&[LAMPORTS_PER_SOL]);
+    let owner = pad.owner.insecure_clone();
+    pad.env.svm.airdrop(&owner.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    let before = pad.env.balance(&owner.pubkey());
+    let bench_payer_before = pad.env.balance(&pad.env.payer.pubkey());
+
+    let (check, approval) = pad.pull_approval(&Opts::default());
+    let ix = pad.withdraw_all_ix(&owner.pubkey(), approval);
+    let tx = solana_sdk::transaction::Transaction::new_signed_with_payer(
+        &[check, ix],
+        Some(&owner.pubkey()),
+        &[&owner],
+        pad.env.svm.latest_blockhash(),
+    );
+    let result = pad.env.svm.send_transaction(tx);
+    pad.env.svm.expire_blockhash();
+    let meta = ok(result);
+
+    // One signature and the passkey check: 10,000 lamports, out of what the
+    // pull paid them.
+    let event = pulled_event(&meta.logs);
+    assert_eq!(event.kept, 0);
+    assert_eq!(pad.env.balance(&owner.pubkey()), before + event.paid - 10_000);
+    assert_eq!(pad.env.balance(&pad.env.payer.pubkey()), bench_payer_before);
+    assert_eq!(pad.record().unwrap().pulls, 1);
+    assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
 }

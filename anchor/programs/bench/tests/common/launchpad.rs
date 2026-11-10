@@ -5,7 +5,7 @@
 use super::*;
 use anchor_lang::{AccountDeserialize, AccountSerialize};
 use bench::math::mul_div_floor;
-use bench::{cp_amm, LaunchRecord, SalePhase, Ticket, TokenState};
+use bench::{cp_amm, Global, LaunchRecord, SalePhase, Ticket, TokenState};
 use solana_sdk::{account::Account, hash::Hash, message::v1};
 
 /// Meteora DAMM v2.
@@ -247,7 +247,7 @@ pub struct Launchpad {
 
 impl Launchpad {
     /// A token (TT 31) whose owner can close: the admin has set Bench's
-    /// config and the template (M0 = 50 SOL) and opened launches.
+    /// config, the template (M0 = 50 SOL) and a treasury, and opened launches.
     pub fn new() -> Self {
         let mut pad = Self::before_launches(31);
         pad.open_launches();
@@ -268,13 +268,14 @@ impl Launchpad {
         Self { env, approver, owner, mint: mint.pubkey() }
     }
 
-    /// The admin sets Bench's config and the template (M0 = 50 SOL), then
-    /// opens launches.
+    /// The admin sets Bench's config, the template (M0 = 50 SOL) and a
+    /// treasury, then opens launches.
     pub fn open_launches(&mut self) {
         let admin = self.env.admin.insecure_clone();
         let a = admin.pubkey();
         ok(self.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
         ok(self.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
+        self.set_treasury();
         ok(self.env.send(&[open_launches_ix(&a)], &[&admin]));
         // The program computed the launch liquidity itself: the SDK's number.
         assert_eq!(self.env.global().launch_liquidity, LAUNCH_LIQUIDITY);
@@ -283,12 +284,31 @@ impl Launchpad {
     /// A launched token: one deposit per amount, closed by its owner and
     /// launched by Bench's payer. Returns the depositors' wallets, in order.
     pub fn live(deposits: &[u64]) -> (Self, Vec<Keypair>) {
-        let mut pad = Self::new();
-        let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
-        pad.close();
-        let payer = pad.env.payer.insecure_clone();
-        send_launch(&mut pad, &payer);
-        (pad, wallets)
+        Self::new().go_live(deposits)
+    }
+
+    /// A launched token on a deployment whose launches were opened before
+    /// `open_launches` required a treasury, as devnet's were: none was ever
+    /// set, so `["bench_fees"]` doesn't exist. No instruction leads here any
+    /// more, so the switch is written into the settings directly.
+    pub fn live_without_treasury(deposits: &[u64]) -> (Self, Vec<Keypair>) {
+        let mut pad = Self::before_launches(31);
+        let admin = pad.env.admin.insecure_clone();
+        let a = admin.pubkey();
+        ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
+        ok(pad.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
+        pad.rewrite::<Global>(global_pda(), |global| global.launches_open = true);
+        assert!(!pad.env.global().has_treasury());
+        pad.go_live(deposits)
+    }
+
+    /// One deposit per amount, the owner's close and the launch.
+    fn go_live(mut self, deposits: &[u64]) -> (Self, Vec<Keypair>) {
+        let wallets = deposits.iter().map(|amount| self.deposit(*amount)).collect();
+        self.close();
+        let payer = self.env.payer.insecure_clone();
+        send_launch(&mut self, &payer);
+        (self, wallets)
     }
 
     /// Rewrites one of the program's accounts in place, for states no

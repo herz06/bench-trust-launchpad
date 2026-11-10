@@ -7,8 +7,14 @@
 //! trusted sale's deposits and withdrawals (Connections; Presale and launch).
 //! Build step 5: the close, the launch and the payout (Closing the trusted
 //! sale). Build step 6: the pull, `reseed` and Bench's share of the fees (Pull
-//! and restart; Pull without warning; Fees). Step 7 adds `claim_fees`.
+//! and restart; Pull without warning; Fees). Build step 7: the fee claims
+//! outside a pull (Requirement 5; Fees).
 //!
+//! - `claim_fees` (the owner): the position's fees, without touching the
+//!   liquidity. Bench's half goes to Bench; the owner gets theirs, and
+//!   everything else of theirs that waits in the token's SOL vault.
+//! - `collect_fees` (anyone): Bench's half of the position's fees, without
+//!   the owner. The owner's half waits in the token's SOL vault.
 //! - `withdraw_all` (the owner, with their passkey): the pull. Fees, removal,
 //!   price drop, restart and payout in one instruction.
 //! - `reseed` (anyone): the restart of a pull whose price drop stopped above
@@ -205,8 +211,9 @@ pub const PRESALE_DUST_LAMPORTS: u64 = 10;
 /// Domain of a registered key's approval of a pull (see `passkey::pull_challenge`).
 #[constant]
 pub const PULL_DOMAIN: &[u8] = b"bench-pull-v1";
-/// Seed of the wrapped-SOL account a pull's or a reseed's SOL passes through,
-/// followed by the mint. It exists only inside those instructions.
+/// Seed of the wrapped-SOL account the SOL of a pull, a reseed or a fee claim
+/// passes through, followed by the mint. It exists only inside those
+/// instructions.
 #[constant]
 pub const PULL_WSOL_SEED: &[u8] = b"pull_wsol";
 /// The price drop of a pull offers at most the vault's tokens divided by this:
@@ -317,7 +324,8 @@ pub mod bench {
     }
 
     /// Opens launches for every token, once and for good: from then on owners
-    /// can close their trusted sales. No instruction turns it off again.
+    /// can close their trusted sales. No instruction turns it off again. Needs
+    /// the DAMM v2 config, the template and the treasury to be set.
     pub fn open_launches(ctx: Context<ChangeLaunchSettings>) -> Result<()> {
         instructions::handle_open_launches(ctx)
     }
@@ -425,7 +433,7 @@ pub mod bench {
     /// on the pool's minimum price, and fails unless that is enough; then it
     /// adds the vault's remaining tokens to the owner's position. The SOL from
     /// that sell is the owner's and waits in the token's SOL vault for their
-    /// next pull.
+    /// next claim or pull.
     pub fn reseed(ctx: Context<Reseed>) -> Result<()> {
         instructions::handle_reseed(ctx)
     }
@@ -444,5 +452,27 @@ pub mod bench {
     /// send it; Bench's backend does.
     pub fn sweep_treasury(ctx: Context<SweepTreasury>) -> Result<()> {
         instructions::handle_sweep_treasury(ctx)
+    }
+
+    /// The owner claims their token's trading fees
+    /// (`docs/creator-withdrawal-model.md`, Requirement 5). Signed by the
+    /// owner's wallet, with no passkey; `payer` is whoever pays the fee.
+    /// Claims the position's fees without touching its liquidity and splits
+    /// them 50/50 with Bench, as the pull does. The owner gets their half and
+    /// everything else of theirs that waits in the token's SOL vault: their
+    /// half of fees Bench collected, what a `reseed` sold, a pull's payout
+    /// that waited. Refused, with nothing moved, if there is nothing to pay
+    /// the owner or their wallet would end up below its rent minimum.
+    pub fn claim_fees(ctx: Context<ClaimFees>) -> Result<()> {
+        instructions::handle_claim_fees(ctx)
+    }
+
+    /// Bench's half of a token's trading fees, without the owner (Requirement
+    /// 5; Fees). Anyone can send it; Bench's backend does. Claims the
+    /// position's fees without touching its liquidity: Bench's half goes to
+    /// `["bench_fees"]`, and the owner's half stays in the token's SOL vault
+    /// for their next claim or pull. Refused if it would bring Bench nothing.
+    pub fn collect_fees(ctx: Context<CollectFees>) -> Result<()> {
+        instructions::handle_collect_fees(ctx)
     }
 }

@@ -10,7 +10,7 @@
 //!
 //! The SOL from the finishing sell is the owner's. It isn't paid into their
 //! wallet, which may be empty and then couldn't take a small payment: it stays
-//! in the token's SOL vault and goes out with their next pull.
+//! in the token's SOL vault and goes out with their next claim or pull.
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
@@ -102,7 +102,7 @@ pub fn handle_reseed(ctx: Context<Reseed>) -> Result<()> {
     }
 
     // Unwrap into the token's SOL vault, where the sell's SOL waits for the
-    // owner's next pull; the rent goes back to whoever lent it.
+    // owner's next claim or pull; the rent goes back to whoever lent it.
     token::close_account(CpiContext::new_with_signer(
         a.token_program.key(),
         CloseAccount {

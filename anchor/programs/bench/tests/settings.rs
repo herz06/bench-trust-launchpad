@@ -100,6 +100,12 @@ fn open(env: &mut Env) -> TxResult {
     env.send(&[open_launches_ix(&admin.pubkey())], &[&admin])
 }
 
+/// The admin sets a treasury, which `open_launches` needs since step 7.
+fn set_treasury(env: &mut Env) -> TxResult {
+    let admin = admin(env);
+    env.send(&[set_treasury_ix(&admin.pubkey(), &Pubkey::new_unique())], &[&admin])
+}
+
 /// What `Global` holds of `template`.
 fn stored(global: &Global) -> Template {
     (
@@ -178,6 +184,7 @@ fn a_global_from_before_step_5_reads_as_unset_unfrozen_and_closed() {
     fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
     ok(set_config(&mut env));
     ok(set_template(&mut env, SOL_50));
+    ok(set_treasury(&mut env));
     ok(open(&mut env));
     let global = env.global();
     assert!(global.launches_open);
@@ -513,7 +520,7 @@ fn freezing_needs_a_template() {
 // ------------------------------------------------------------------ the launch switch
 
 #[test]
-fn launches_open_once_the_config_and_the_template_are_set() {
+fn launches_open_once_the_config_the_template_and_the_treasury_are_set() {
     // Nothing set.
     let mut env = unset();
     fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
@@ -528,8 +535,22 @@ fn launches_open_once_the_config_and_the_template_are_set() {
     fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
     assert!(!env.global().launches_open);
 
-    // Both: open, whether or not the template is frozen yet.
+    // The treasury alone.
+    let mut alone = unset();
+    ok(set_treasury(&mut alone));
+    fails_bench(open(&mut alone), 0, BenchError::LaunchSettingsNotSet);
+    assert!(!alone.global().launches_open);
+
+    // The config and the template, but no treasury: the account Bench's half
+    // of the fees collects in wouldn't exist when the first token goes live.
     ok(set_config(&mut env));
+    fails_bench(open(&mut env), 0, BenchError::TreasuryNotSet);
+    assert!(!env.global().launches_open);
+    assert_eq!(env.balance(&bench_fees_pda()), 0);
+
+    // All three: open, whether or not the template is frozen yet.
+    ok(set_treasury(&mut env));
+    assert_eq!(env.balance(&bench_fees_pda()), env.rent_exempt(0));
     let meta = ok(open(&mut env));
     logged(&meta.logs, &LaunchesOpened {});
     println!("open_launches: {} compute units", meta.compute_units_consumed);
@@ -545,6 +566,7 @@ fn launches_can_t_be_closed_again() {
     let mut env = unset();
     ok(set_config(&mut env));
     ok(set_template(&mut env, SOL_50));
+    ok(set_treasury(&mut env));
     ok(open(&mut env));
     assert!(env.global().launches_open);
 

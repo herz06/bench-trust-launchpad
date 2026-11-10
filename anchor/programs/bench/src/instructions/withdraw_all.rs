@@ -22,7 +22,7 @@
 //! Two payments can't always be made, because Solana refuses one that leaves
 //! an account below its rent minimum, and neither may fail a pull:
 //! - the owner's, if their wallet holds no SOL and the pull brings less than
-//!   the minimum: it stays in the SOL vault for their next pull;
+//!   the minimum: it stays in the SOL vault for their next claim or pull;
 //! - Bench's, if `bench_fees` doesn't exist yet (no treasury was ever set) and
 //!   its half is below the minimum: the owner gets it.
 
@@ -32,6 +32,7 @@ use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount};
 
 use super::damm::{Damm, PoolPrices};
 use super::pull_keys::{settle, verify_registered_approval};
+use super::treasury::bench_share;
 use crate::cp_amm;
 use crate::error::BenchError;
 use crate::events::Pulled;
@@ -194,13 +195,12 @@ pub fn handle_withdraw_all<'c, 'info>(
         .ok_or(BenchError::Overflow)?;
     pay(a.payer.to_account_info(), lent)?;
 
-    // Bench's half of the fees; the odd lamport is the owner's.
-    let mut bench_fees = fees_claimed / 2;
-    if bench_fees > 0 && a.bench_fees.lamports().saturating_add(bench_fees) >= wallet_minimum {
+    // Bench's half of the fees, by the rule `claim_fees` and `collect_fees`
+    // share; the odd lamport is the owner's.
+    let bench_fees = bench_share(fees_claimed, a.bench_fees.lamports(), wallet_minimum);
+    if bench_fees > 0 {
         pay(a.bench_fees.to_account_info(), bench_fees)?;
         owed = owed.checked_sub(bench_fees).ok_or(BenchError::Overflow)?;
-    } else {
-        bench_fees = 0;
     }
 
     // The rest is the owner's, if their wallet can take it: it must end up
