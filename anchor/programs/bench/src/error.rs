@@ -170,4 +170,11 @@ pub enum BenchError {
     PriceNotAtMinimum,
     #[msg("Not a DAMM v2 pool")]
     InvalidPool,
+    // Fee claims (step 7). New codes only at the end.
+    #[msg("Nothing to claim: no fees, and nothing waiting for the owner")]
+    NothingToClaim,
+    #[msg("The owner's wallet would hold less than its rent minimum: claim again once more has collected")]
+    OwnerBelowRent,
+    #[msg("Nothing to collect for Bench")]
+    NothingToCollect,
 }

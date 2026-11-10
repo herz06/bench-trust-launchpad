@@ -514,6 +514,9 @@ fn the_settings_the_close_and_the_launch_work_together() {
     ok(pad.withdraw(&wallet));
     let wallet = pad.deposit(SOL);
 
+    // Launches also need a treasury.
+    fails_bench(pad.env.send(&[open_launches_ix(&a)], &[&admin]), 0, BenchError::TreasuryNotSet);
+    pad.set_treasury();
     ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
     let global = pad.env.global();
     assert!(global.launches_open);
@@ -554,6 +557,7 @@ fn a_token_launches_on_whatever_template_the_program_accepted() {
         let a = admin.pubkey();
         ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
         ok(pad.env.send(&[set_template_ix(&a, m0, sqrt_min_price, step)], &[&admin]));
+        pad.set_treasury();
         ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
         let presale = 2 * SOL;
         pad.deposit(presale);

@@ -77,7 +77,7 @@ The native scheduler places tier boundaries at `M0 × (1 + k × s)²`, with `s` 
 
 DAMM v2 splits every trading fee:
 - **Meteora protocol fee: 20% of the trading fee** by default. If a referral account is present, 20% of that protocol fee goes to the referrer.
-- **LP fee (the rest):** accrues to the program-owned position and is paid out by `claim_fees`, **50% to the owner and 50% to Bench**.
+- **LP fee (the rest):** accrues to the program-owned position and is paid out by `claim_fees` and `collect_fees`, **50% to the owner and 50% to Bench**.
 
 ## 4. Rules
 

@@ -12,6 +12,7 @@ mod create_token;
 mod global;
 mod launch;
 mod damm;
+mod fees;
 mod payout;
 mod pull_keys;
 mod reseed;
@@ -22,6 +23,7 @@ mod withdraw_all;
 
 pub use close_sale::*;
 pub use create_token::*;
+pub use fees::*;
 pub use global::*;
 pub use launch::*;
 pub use payout::*;

@@ -14,6 +14,24 @@ use crate::events::{TreasurySet, TreasurySwept};
 use crate::state::Global;
 use crate::{BENCH_FEES_SEED, GLOBAL_SEED};
 
+/// Bench's half of `fees_claimed` lamports of a position's fees, as the pull,
+/// `claim_fees` and `collect_fees` all split them: half, rounded down, so the
+/// odd lamport is the owner's.
+///
+/// 0 if `bench_fees`, which holds `bench_fees_lamports`, couldn't take it:
+/// Solana refuses a payment that leaves an account below `rent_minimum`. That
+/// happens only while no treasury was ever set, when the account doesn't
+/// exist yet and its half is small; what the caller then does with the
+/// lamports is its own rule.
+pub fn bench_share(fees_claimed: u64, bench_fees_lamports: u64, rent_minimum: u64) -> u64 {
+    let half = fees_claimed / 2;
+    if half > 0 && bench_fees_lamports.saturating_add(half) >= rent_minimum {
+        half
+    } else {
+        0
+    }
+}
+
 /// Sets `global.treasury` and brings `bench_fees` up to its rent minimum from
 /// the admin's wallet. Refuses the zero address and `bench_fees` itself
 /// (`InvalidTreasury`). Emits `TreasurySet`.
@@ -117,4 +135,39 @@ pub struct SweepTreasury<'info> {
     #[account(mut, address = global.treasury @ BenchError::WrongTreasury)]
     pub treasury: UncheckedAccount<'info>,
     pub system_program: Program<'info, System>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bench_share;
+
+    /// The rent minimum of an account without data, as on devnet and mainnet
+    /// on 2026-11-10.
+    const RENT: u64 = 650_240;
+
+    #[test]
+    fn bench_gets_half_and_the_odd_lamport_is_the_owner_s() {
+        // With the fee account in place, any half can be paid.
+        assert_eq!(bench_share(0, RENT, RENT), 0);
+        assert_eq!(bench_share(1, RENT, RENT), 0);
+        assert_eq!(bench_share(2, RENT, RENT), 1);
+        assert_eq!(bench_share(3, RENT, RENT), 1);
+        assert_eq!(bench_share(1_000_001, RENT, RENT), 500_000);
+        assert_eq!(bench_share(u64::MAX, RENT, RENT), u64::MAX / 2);
+        // An account that holds more than its minimum takes it all the same.
+        assert_eq!(bench_share(10, RENT + 5, RENT), 5);
+        assert_eq!(bench_share(u64::MAX, u64::MAX, RENT), u64::MAX / 2);
+    }
+
+    #[test]
+    fn a_half_the_fee_account_can_t_take_is_nobody_s_yet() {
+        // No account yet: its half must reach the rent minimum by itself.
+        assert_eq!(bench_share(2 * RENT - 2, 0, RENT), 0);
+        assert_eq!(bench_share(2 * RENT - 1, 0, RENT), 0);
+        assert_eq!(bench_share(2 * RENT, 0, RENT), RENT);
+        assert_eq!(bench_share(2 * RENT + 1, 0, RENT), RENT);
+        // Lamports someone sent there beforehand count towards the minimum.
+        assert_eq!(bench_share(2 * 100, RENT - 100, RENT), 100);
+        assert_eq!(bench_share(2 * 100, RENT - 101, RENT), 0);
+    }
 }

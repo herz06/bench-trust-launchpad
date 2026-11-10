@@ -10,6 +10,8 @@ export * from "./approvalSignerSet";
 export * from "./benchPayerSet";
 export * from "./dammConfigSet";
 export * from "./deposited";
+export * from "./feesClaimed";
+export * from "./feesCollected";
 export * from "./launched";
 export * from "./launchesOpened";
 export * from "./paidOut";

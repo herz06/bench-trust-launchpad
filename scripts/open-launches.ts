@@ -5,7 +5,10 @@
  *
  * THIS CAN'T BE UNDONE. No instruction turns the switch off again, on any
  * cluster, so the script refuses to run without `--irreversible`. It needs
- * the DAMM v2 config (set-damm-config.ts) and the template (set-template.ts).
+ * the DAMM v2 config (set-damm-config.ts), the template (set-template.ts) and
+ * the treasury (set-treasury.ts): setting the treasury creates the account
+ * Bench's half of the fees collects in, which must exist before a token can
+ * go live.
  *
  *   bun scripts/open-launches.ts <rpc-url> <admin-keypair.json> --irreversible
  *
@@ -42,6 +45,8 @@ if (before.data.dammConfig === ZERO_ADDRESS)
   );
 if (before.data.startingMarketCap === 0n)
   throw new Error("the template isn't set: run scripts/set-template.ts first");
+if (before.data.treasury === ZERO_ADDRESS)
+  throw new Error("the treasury isn't set: run scripts/set-treasury.ts first");
 
 const signature = await sendAdminInstruction(
   rpc,

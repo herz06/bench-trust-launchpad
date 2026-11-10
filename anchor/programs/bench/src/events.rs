@@ -198,7 +198,8 @@ pub struct Pulled {
     /// Lamports paid into the owner's wallet.
     pub paid: u64,
     /// Lamports that are the owner's but stayed in the token's SOL vault,
-    /// because their wallet couldn't take them; they go out with the next pull.
+    /// because their wallet couldn't take them; they go out with their next
+    /// claim or pull.
     pub kept: u64,
     /// The position's fees this pull claimed, and Bench's half of them.
     pub fees_claimed: u64,
@@ -215,8 +216,33 @@ pub struct Pulled {
 pub struct Reseeded {
     pub mint: Pubkey,
     /// Vault tokens the finishing sell sold, and the lamports it brought,
-    /// which wait in the token's SOL vault for the owner's next pull.
+    /// which wait in the token's SOL vault for the owner's next claim or pull.
     pub tokens_sold: u64,
     pub lamports: u64,
     pub restart_liquidity: u128,
+}
+
+/// The owner claimed their fees.
+#[event]
+pub struct FeesClaimed {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    /// The position's fees this claim took out, and Bench's half of them.
+    pub fees_claimed: u64,
+    pub bench_fees: u64,
+    /// Lamports paid into the owner's wallet: their half of these fees, and
+    /// everything of theirs that waited in the token's SOL vault.
+    pub paid: u64,
+}
+
+/// Bench's half of a position's fees was collected, without the owner.
+#[event]
+pub struct FeesCollected {
+    pub mint: Pubkey,
+    /// The position's fees this collection took out, and Bench's half of them.
+    pub fees_claimed: u64,
+    pub bench_fees: u64,
+    /// The owner's half, left in the token's SOL vault for their next claim
+    /// or pull.
+    pub kept: u64,
 }

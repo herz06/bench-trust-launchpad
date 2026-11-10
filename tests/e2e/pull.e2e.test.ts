@@ -905,8 +905,20 @@ suite(
             feeSqrtPriceStepBps: TEMPLATE.feeSqrtPriceStepBps,
           })
         );
-      if (!settings.launchesOpen)
+      if (!settings.launchesOpen) {
+        // Launches open only once a treasury is set: that creates the
+        // account Bench's half of the fees collects in. The first test sets
+        // the one this suite forwards to.
+        if (settings.treasury === "11111111111111111111111111111111")
+          await send(
+            admin,
+            await getSetTreasuryInstructionAsync({
+              admin,
+              treasury: (await generateKeyPairSigner()).address,
+            })
+          );
         await send(admin, await getOpenLaunchesInstructionAsync({ admin }));
+      }
       settings = (await fetchGlobal(rpc, global, atConfirmed)).data;
       origin = new TextDecoder().decode(
         Uint8Array.from(settings.passkeyOrigin).subarray(
