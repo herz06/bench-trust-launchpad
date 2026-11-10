@@ -94,11 +94,23 @@ Details and exact values live in the files above.
         - Tests in LiteSVM against the real DAMM v2 program (mainnet's build, kept as a fixture): 178 in all.
         - Scripts: one per launch setting for the admin, and `npm run close-and-launch:devnet`, which closes, launches and pays out with generated members and reads everything back.
     - **Rehearsed on a devnet fork 2026-11-10** (a local chain forking devnet): the upgrade, the settings, a close refused while launches are closed, then on the fork only the switch and three launches with their payouts (one depositor, two, and the 0.001 SOL minimum). Every read-back matched the template.
+    - **Built 2026-11-10, the backend:**
+        - The owner's close: Bench's durable nonce accounts, the `pending_closes` table (migration `0008`), and the prepare and relay endpoints with the browser helper (`creator-withdrawal-model.md`, Closing the trusted sale and Launch reliability; `connections-and-approvals.md`, Storage).
+        - The launcher: the launch with its read-back against the template, and the payouts, sent by `bench_payer` with a priority fee that rises until they land.
+        - The settle job (`npm run settle-sales`), which finishes whatever a close's own follow-up left.
+        - Tests: unit and database tests, and end to end on Surfpool through the relay, the launcher and the settle job, against the real DAMM v2 program.
+    - **Rehearsed on a devnet fork 2026-11-10, through the backend:** the nonce accounts; a close through prepare and relay, then the launch and the payout through the launcher, every read-back matching; two more sales closed only, then launched and paid out by the settle job.
     - **On devnet 2026-11-10:**
         - The upgrade: extended by 196,608 bytes (signature `2qqoZFs5uuvrcqThZ3F7gZoVEjdhvXV7sU17UBf9aGaYDjvGapSgR8QpzpGNQTRx4q4naL5cjJpg5XLzp89Ar7yE`), then upgraded (signature `aCBJ1knciXucjm3SuhXeu6BxCoptsHyn1Vk4AWPace5MHt2iHuVuMVzVoMBf2AVA8iocygKrmoR8qSt5EDmMp4U`); the deployed bytes match the build.
         - `set_damm_config` over the existing settings: signature `2coU9Po53pNr7fq9iGeZYM75gYcAzBr8zm4HHDVRSLajFPqPHiZLpa3y9d7v49j3kidjiDgVyhgytNRQAvY7UNs1`. `set_template` with `M0` = 50 SOL: signature `HeqkMxxVx1WbGTKkLnbrAmk5Tj6Nfi8CewCzqrNa4dghagKruxNs386WQaLN1R9u1FjnWCbZ8nHBs5kCborSyBe`. The template isn't frozen.
         - A generated owner's pull key, registered with a software passkey (signature `2bvFETsm6UM3ypxGAZe3zXKrFfbz3YGNZj2b1Yt8a9xUDFaMjKkAprB3znCJMA9L7USYWaqQm9UYGjAA1fCAviYC`); their close is refused with `LaunchesNotOpen` while launches are closed (simulated).
-        - **[VERIFY]** the switch and the launches on devnet itself. `open_launches` can't be undone there either, so it waits for an explicit go.
+        - Bench's four close nonce accounts (`scripts/create-close-nonces.ts`, 0.0042 SOL): the first is `2Bk3EXWTH6fupaimW9QKd2aqcH8A7kwnqJn87UqPstYG`, created with signature `EBJJPFS5KEtxp8Bk8H5kzk4AfQf3AvHJpvgwQmfb7vzMnmuQqptB9iVqoDZy8vMtWXvDo3yyEQ3knS1eXrSXP5g`. Bench's prepare refuses a close with `launches_not_open`, and the settle job's dry run finds nothing to do.
+        - **[VERIFY]** the switch and the launches on devnet itself, through the backend (`npm run close-and-launch:devnet -- --launch`, and `-- --close` with the settle job). `open_launches` can't be undone there either, so it waits for an explicit go.
+    - **Deferred:**
+        - Scheduling the settle job, and monitoring and topping up `bench_payer` (with step 3's catch-up run).
+        - The close button and its page (step 9); until then the close isn't signed in a browser.
+        - The scheduled test against the live DAMM v2 program on a mainnet fork (`creator-withdrawal-model.md`, Launch reliability, item 9).
+        - A way to pay a ticket whose depositor's associated token account refuses the payout: the program would take another token account of theirs.
 6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; the on-chain passkey check and private submission (`creator-withdrawal-model.md`, Pull without warning).
 7. **`claim_fees`** with the 50/50 split.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
