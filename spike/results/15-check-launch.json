@@ -1,0 +1,250 @@
+{
+  "script": "15-check-launch",
+  "rpc": "https://api.devnet.solana.com",
+  "startedAt": "2026-11-10T07:57:21.036Z",
+  "finishedAt": "2026-11-10T07:57:24.150Z",
+  "counts": {
+    "PASS": 39
+  },
+  "entries": [
+    {
+      "item": "9wvkEK",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "token A is the mint, token B is wrapped SOL",
+      "status": "PASS",
+      "detail": "as passed, not sorted"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the pool's vaults are the SDK's",
+      "status": "PASS",
+      "detail": "token vault and SOL vault"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the range is the template's",
+      "status": "PASS",
+      "detail": "sqrt_min_price 900108944359803676, up to DAMM v2's maximum"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the liquidity is the SDK's for the full supply",
+      "status": "PASS",
+      "detail": "18902287831770629596802439841552"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the anchor is locked for good",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the liquidity)"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the fee schedule is the docs'",
+      "status": "PASS",
+      "detail": "1.5% falling in 19 steps of 22803 bps of sqrt price, never expiring; Meteora 20%, referral 20% of that"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "fees in SOL only, trading open",
+      "status": "PASS",
+      "detail": "OnlyB, timestamp activation, enabled"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "Bench's token state created the pool",
+      "status": "PASS",
+      "detail": "a program address"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the position holds all the liquidity, its anchor locked",
+      "status": "PASS",
+      "detail": "18900397602987452533842759597568 unlocked"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the position's NFT belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "the tokens between the start and the current price are the presale's",
+      "status": "PASS",
+      "detail": "1241026655 bought with 3000000 lamports; the SDK's math gives 1241026655 (if someone has traded since, this differs)"
+    },
+    {
+      "item": "9wvkEK",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413642956 base units out"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HfK74UGi8Ke928aNorEBwCKjcwc89FFHEK8uCuHAJFNv"
+    },
+    {
+      "item": "9XH54o",
+      "check": "token A is the mint, token B is wrapped SOL",
+      "status": "PASS",
+      "detail": "as passed, not sorted"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the pool's vaults are the SDK's",
+      "status": "PASS",
+      "detail": "token vault and SOL vault"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the range is the template's",
+      "status": "PASS",
+      "detail": "sqrt_min_price 900108944359803676, up to DAMM v2's maximum"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the liquidity is the SDK's for the full supply",
+      "status": "PASS",
+      "detail": "18902287831770629596802439841552"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the anchor is locked for good",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the liquidity)"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the fee schedule is the docs'",
+      "status": "PASS",
+      "detail": "1.5% falling in 19 steps of 22803 bps of sqrt price, never expiring; Meteora 20%, referral 20% of that"
+    },
+    {
+      "item": "9XH54o",
+      "check": "fees in SOL only, trading open",
+      "status": "PASS",
+      "detail": "OnlyB, timestamp activation, enabled"
+    },
+    {
+      "item": "9XH54o",
+      "check": "Bench's token state created the pool",
+      "status": "PASS",
+      "detail": "a program address"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the position holds all the liquidity, its anchor locked",
+      "status": "PASS",
+      "detail": "18900397602987452533842759597568 unlocked"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the position's NFT belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "9XH54o",
+      "check": "the tokens between the start and the current price are the presale's",
+      "status": "PASS",
+      "detail": "8270741327 bought with 20000000 lamports; the SDK's math gives 8270741327 (if someone has traded since, this differs)"
+    },
+    {
+      "item": "9XH54o",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413366056 base units out"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 6q6SrDLW4uAkFn1b9DHmzLLk4Wh9EBUvYB8P1CTcw8wg"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "token A is the mint, token B is wrapped SOL",
+      "status": "PASS",
+      "detail": "as passed, not sorted"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the pool's vaults are the SDK's",
+      "status": "PASS",
+      "detail": "token vault and SOL vault"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the range is the template's",
+      "status": "PASS",
+      "detail": "sqrt_min_price 900108944359803676, up to DAMM v2's maximum"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the liquidity is the SDK's for the full supply",
+      "status": "PASS",
+      "detail": "18902287831770629596802439841552"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the anchor is locked for good",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the liquidity)"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the fee schedule is the docs'",
+      "status": "PASS",
+      "detail": "1.5% falling in 19 steps of 22803 bps of sqrt price, never expiring; Meteora 20%, referral 20% of that"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "fees in SOL only, trading open",
+      "status": "PASS",
+      "detail": "OnlyB, timestamp activation, enabled"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "Bench's token state created the pool",
+      "status": "PASS",
+      "detail": "a program address"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the position holds all the liquidity, its anchor locked",
+      "status": "PASS",
+      "detail": "18900397602987452533842759597568 unlocked"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the position's NFT belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "the tokens between the start and the current price are the presale's",
+      "status": "PASS",
+      "detail": "413691850 bought with 1000000 lamports; the SDK's math gives 413691850 (if someone has traded since, this differs)"
+    },
+    {
+      "item": "NtkBEN",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413675551 base units out"
+    }
+  ],
+  "mints": [
+    "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy",
+    "9XH54oF1ZvC9hBsi8DmiHPUTCJQmwS9TJ5423wj2USt",
+    "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck"
+  ]
+}
