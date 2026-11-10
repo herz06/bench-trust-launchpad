@@ -67,7 +67,11 @@ export const MAX_TRANSACTION_SIZE = V1_TRANSACTION_SIZE_LIMIT;
  * v1). Both limits are required: on v1 an unset limit means zero, not a default.
  */
 export const MAX_COMPUTE_UNIT_LIMIT = 200_000;
-/** Loaded account data: Bench's program (about 266 KB) and a few small accounts. */
+/**
+ * Loaded account data: Bench's program (about 805 KB since step 6) and a few
+ * small accounts. The program has about 240 KB left to grow before this cap,
+ * and the 1 MiB limits of deposits and ticket closes, must be raised.
+ */
 export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 1024 * 1024;
 /**
  * The total priority fee bench_payer may pay, in lamports (v1 states a total,
