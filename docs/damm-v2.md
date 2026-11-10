@@ -55,7 +55,7 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 | Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue. Built 2026-11-10 |
 | Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
 | `claim_fees` with the 50/50 split of the LP share | New, CPI glue |
-| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue. Built 2026-11-10 (the program; the private submission and devnet follow) |
+| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue. Built 2026-11-10 (the program and Bench's backend; devnet follows) |
 | Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position. Built 2026-11-10 |
 | `set_treasury`, `sweep_treasury`: Bench's share of the fees collects in a program account and is forwarded | New, small. Built 2026-11-10 |
 | Minting after token creation | None: fixed supply, mint authority revoked at token creation |
@@ -77,6 +77,10 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
     - **Verified on a devnet fork 2026-11-10** (a local chain forking devnet, so devnet's DAMM v2 build and Bench's real config; `npm run close-and-launch:devnet`): three launches with their payouts (one depositor, two, and the 0.001 SOL minimum), each read back and checked against the template. 190,000–198,000 compute units, 991 bytes, 0.0196 SOL of rent.
     - **Verified on devnet 2026-11-10** (`npm run close-and-launch:devnet`, through Bench's backend; signatures in `docs-index.md`, step 5): the program is upgraded, the config and the template (`M0` = 50 SOL) are set, and a close was refused until `open_launches`. Then three launches with their payouts (one depositor, two, and the 0.001 SOL minimum, that one launched by the settle job), each read back and checked against the template. `bench_payer` sent them; `launch` takes any payer. 194,000–202,000 compute units, 999 bytes with the priority fee, 0.0196 SOL.
     - **Meteora's SDK reads the three pools and positions the same way** (`spike/scripts/15-check-launch.ts`, 39 checks): addresses, pair and order, range, liquidity, anchor, fee schedule, `OnlyB`, the position's owner, and the tokens the presale bought.
+11. [ ] Bench's own program pulls a launched token and restarts it: fee claim, removal, price drop, restart and payout in one instruction, and `reseed` after a pull into outside liquidity.
+    - **Verified in LiteSVM 2026-11-10** against mainnet's DAMM v2 build (`anchor/programs/bench/tests/withdraw_all.rs`, `reseed.rs`): pulls after launches from 0.001 SOL to 10,000 SOL land exactly on `P_min` and restart, and a pull into an outsider's position leaves the restart to `reseed`.
+    - **Verified on Surfpool 2026-11-10** against the same build, through Bench's backend (`tests/e2e/pull.e2e.test.ts`): four pulls built as the owner's browser builds them and sent through the relay, a restart finished by the settle job once holders had sold the price down, and the fees forwarded to the treasury. The buys, the sells and the outsider's position were plain DAMM v2 instructions (`swap2`, `create_position`, `add_liquidity`).
+    - Devnet: to do, after the program's upgrade.
 
 ---
 

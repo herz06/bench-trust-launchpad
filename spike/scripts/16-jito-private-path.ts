@@ -73,7 +73,11 @@ const DOCUMENTED_TIP_ACCOUNTS = [
 /** Jito's minimum is 1,000 lamports; the cap keeps a wrong floor reading cheap. */
 const MIN_TIP = 1_000n;
 const MAX_TIP = 20_000n;
-/** A wallet without data must keep this much, or hold nothing at all. */
+/**
+ * A wallet without data must keep its rent minimum or hold nothing at all.
+ * Mainnet's is 650,240 lamports (2026-11-10); the check ran with this higher
+ * floor, which only asks for a little more in the test wallet.
+ */
 const RENT_MINIMUM = 890_880n;
 const BASE_FEE = 5_000n;
 /** Jito's default limit is one request a second per IP and region. */
@@ -83,8 +87,10 @@ const RPC_URL = process.env.JITO_TEST_RPC_URL;
 const KEYPAIR_PATH =
   process.env.JITO_TEST_KEYPAIR ??
   path.join(os.homedir(), ".config/bench/mainnet-jito-test-keypair.json");
+// Next to this script, however it is run (the spike's own type check is
+// CommonJS, which has no import.meta).
 const RESULTS_FILE = path.resolve(
-  import.meta.dirname,
+  path.dirname(process.argv[1]),
   "../results/16-jito-private-path.json"
 );
 
