@@ -8,8 +8,9 @@
  *   npm run pull:devnet
  *       the survey: the treasury and the fees collected, and every generated
  *       member's live token: its price against the pool's minimum, the SOL
- *       in the owner's position, the pulls so far and the pull keys. Sends
- *       nothing.
+ *       in the owner's position, the pulls so far, the pull keys, and its
+ *       fees: what is unclaimed in the position, what waits for the owner,
+ *       and what a claim would pay them. Sends nothing.
  *   npm run pull:devnet -- --buy <trader>:<owner>:<SOL>
  *       <trader> buys <owner>'s token on its pool for <SOL>, from their own
  *       wallet (which pays its own fee, as every trade does).
@@ -27,6 +28,23 @@
  *   npm run pull:devnet -- --expect-refusal <owner>
  *       while a restart is owed: the owner's page offers no pull, and one
  *       sent anyway is refused by Bench before anything is signed.
+ *   npm run pull:devnet -- --collect <owner>
+ *       Bench collects its half of the fees of <owner>'s token now, whatever
+ *       it is, with the settle job's own code (which waits for 0.01 SOL):
+ *       `collect_fees`, sent by Bench's payer alone. The owner's half stays
+ *       in the token's SOL vault.
+ *   npm run pull:devnet -- --expect-collect-refusal <owner>
+ *       a collection that would bring Bench nothing: Bench's code sends
+ *       none, and the program refuses one built anyway. That one is only
+ *       simulated: nothing is sent.
+ *   npm run pull:devnet -- --claim <owner>
+ *       the owner claims their fees: what their page shows, then Bench's
+ *       prepare, the wallet's signature and Bench's relay as the routes wire
+ *       them; and the script's own read-back.
+ *   npm run pull:devnet -- --expect-claim-refusal <owner>
+ *       a claim Bench must refuse before the owner signs anything: nothing
+ *       to pay, a wallet that can't take the payout, or less than the fee
+ *       Bench pays for a claim. The owner's page gives the same reason.
  *   npm run pull:devnet -- --sweep
  *       forwards Bench's share of the fees to the treasury now, whatever has
  *       collected, with the settle job's own code (which waits for 0.05 SOL).
@@ -87,18 +105,24 @@ import {
   type Address,
   type Instruction,
   type KeyPairSigner,
+  type ReadonlyUint8Array,
   type Signature,
 } from "@solana/kit";
 import {
+  BENCH_ERROR__NOTHING_TO_COLLECT,
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
   fetchMaybeLaunchRecord,
   fetchMaybePullKeys,
   fetchMaybeTokenState,
+  FEES_CLAIMED_EVENT_DISCRIMINATOR,
+  FEES_COLLECTED_EVENT_DISCRIMINATOR,
   findBenchFeesPda,
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
+  getFeesClaimedEventDecoder,
+  getFeesCollectedEventDecoder,
   getPulledEventDecoder,
   getWithdrawAllInstructionDataDecoder,
   PULLED_EVENT_DISCRIMINATOR,
@@ -106,6 +130,15 @@ import {
   type Global,
   type PulledEvent,
 } from "../app/generated/bench";
+import {
+  createFeeChainReader,
+  loadClaimable,
+} from "../app/lib/claim-fees/chain";
+import {
+  claimFees,
+  ClaimFeesRequestError,
+  type ClaimFeesOutcome,
+} from "../app/lib/claim-fees/client";
 import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
 import { solToLamports } from "../app/lib/launch-template";
 import {
@@ -128,9 +161,22 @@ import {
   type PullPageConfig,
 } from "../app/lib/pull/client";
 import { benchPayer } from "../app/lib/server/bench-payer";
-import { createSenderRpc } from "../app/lib/server/bench-sender";
+import {
+  createSenderRpc,
+  sendBenchTransaction,
+} from "../app/lib/server/bench-sender";
+import {
+  handleClaimFeesPrepare,
+  handleClaimFeesRelay,
+} from "../app/lib/server/claim-fees-handlers";
+import {
+  allowClaimFeesPrepare,
+  allowClaimFeesRelay,
+  createClaimFeesDependencies,
+} from "../app/lib/server/claim-fees-runtime";
 import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
+import { readFeeState } from "../app/lib/server/fee-chain";
 import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
 import { handlePullRelay } from "../app/lib/server/pull-handler";
 import {
@@ -138,6 +184,10 @@ import {
   readPullConfig,
 } from "../app/lib/server/pull-runtime";
 import {
+  buildCollectFeesInstruction,
+  COLLECT_COMPUTE_UNIT_LIMIT,
+  COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  collectFees,
   readCollectedFees,
   sweepTreasury,
   type UpkeepDependencies,
@@ -167,7 +217,7 @@ const BASE_UNITS_PER_TOKEN = 1_000_000n;
 /** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const USAGE =
-  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] [--sweep] [--inspect <signature>] …";
+  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] [--collect <owner>] [--expect-collect-refusal <owner>] [--claim <owner>] [--expect-claim-refusal <owner>] [--sweep] [--inspect <signature>] …";
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -205,6 +255,10 @@ type Step =
   | { kind: "outside"; trader: string; owner: string; lamports: bigint }
   | { kind: "pull"; owner: string }
   | { kind: "expect-refusal"; owner: string }
+  | { kind: "collect"; owner: string }
+  | { kind: "expect-collect-refusal"; owner: string }
+  | { kind: "claim"; owner: string }
+  | { kind: "expect-claim-refusal"; owner: string }
   | { kind: "sweep" }
   | { kind: "inspect"; signature: string };
 
@@ -231,6 +285,13 @@ function parseSteps(args: readonly string[]): Step[] {
       steps.push({ kind: "inspect", signature: value });
     else if (flag === "--expect-refusal")
       steps.push({ kind: "expect-refusal", owner: value });
+    else if (flag === "--collect")
+      steps.push({ kind: "collect", owner: value });
+    else if (flag === "--expect-collect-refusal")
+      steps.push({ kind: "expect-collect-refusal", owner: value });
+    else if (flag === "--claim") steps.push({ kind: "claim", owner: value });
+    else if (flag === "--expect-claim-refusal")
+      steps.push({ kind: "expect-claim-refusal", owner: value });
     else if (flag === "--buy" || flag === "--sell" || flag === "--outside") {
       const [trader, owner, amount, ...rest] = value.split(":");
       if (!trader || !owner || !amount || rest.length > 0)
@@ -356,6 +417,24 @@ async function pulledEvent(signature: Signature): Promise<PulledEvent | null> {
   return null;
 }
 
+/** One of the program's events from a landed transaction's logs; null if it logged none of this kind. */
+async function eventOf<Event>(
+  signature: Signature,
+  discriminator: ReadonlyUint8Array,
+  decoder: { decode(bytes: Uint8Array): Event }
+): Promise<Event | null> {
+  const found = await landed(signature);
+  for (const line of found?.meta?.logMessages ?? []) {
+    if (!line.startsWith("Program data: ")) continue;
+    const bytes = new Uint8Array(
+      getBase64Encoder().encode(line.slice("Program data: ".length))
+    );
+    if (discriminator.every((byte, i) => bytes[i] === byte))
+      return decoder.decode(bytes);
+  }
+  return null;
+}
+
 async function readGlobal(): Promise<Global> {
   const [address] = await findGlobalPda();
   return (await fetchGlobal(rpc, address, confirmed)).data;
@@ -364,6 +443,7 @@ async function readGlobal(): Promise<Global> {
 /** Why something failed, for the output: a relay's code, else the error without any URL. */
 function reasonOf(error: unknown): string {
   if (error instanceof PullRequestError) return error.code;
+  if (error instanceof ClaimFeesRequestError) return error.code;
   if (!(error instanceof Error)) return "error";
   // The RPC URL may carry an API key: a message that names a URL stays out.
   return /https?:\/\//i.test(error.message)
@@ -535,6 +615,17 @@ async function survey() {
           ? `${pullKeys.data.keyCount} (counter ${pullKeys.data.counter}${seeded ? ", this script's software passkey among them" : ", NOT this script's software passkey"})`
           : "none"
       }, wallet ${token.wallet} with ${formatSol(await balance(token.wallet))} SOL`
+    );
+    // What a collection would bring Bench, and a claim the owner.
+    const fees = await readFeeState(createAccountReader(rpcUrl), {
+      owner: token.wallet,
+      mint: token.mint,
+      pool: token.ref.pool,
+    });
+    say(
+      `    fees: ${formatSol(fees.fees)} SOL unclaimed in the position (${formatSol(fees.bench)} SOL of it Bench's half), ${formatSol(
+        fees.waiting
+      )} SOL waiting for the owner in the token's SOL vault; a claim would pay the owner ${formatSol(fees.owner)} SOL`
     );
   }
 }
@@ -1037,22 +1128,19 @@ async function inspect(signature: Signature) {
   );
 }
 
-// ---------------------------------------------------------------- Bench's fees
+// ---------------------------------------------------------------- the fees: Bench's collection and the owner's claim
 
-/** Forwards what has collected to the treasury now, with the settle job's own code and no threshold. */
-async function sweep() {
-  say("--- Bench's share of the fees, to the treasury ---");
+/** The upkeep's dependencies as the settle job has them, noting every signature it sends. */
+function upkeepWith(sent: Signature[]): UpkeepDependencies {
   const base = createSenderRpc(rpcUrl);
-  /** What the sender sent, to find the sweep's own transaction. */
-  const sentNow: Signature[] = [];
-  const deps: UpkeepDependencies = {
+  return {
     accounts: createAccountReader(rpcUrl),
     sender: {
       benchPayer: payer,
       rpc: {
         ...base,
         send: async (transaction) => {
-          sentNow.push(
+          sent.push(
             getSignatureFromTransaction(
               getTransactionDecoder().decode(
                 getBase64Encoder().encode(transaction)
@@ -1064,6 +1152,389 @@ async function sweep() {
       },
     },
   };
+}
+
+/** Of the signatures a sender tried, the one that landed without an error. */
+async function landedOf(sent: readonly Signature[]): Promise<Signature | null> {
+  for (const signature of sent) {
+    const {
+      value: [status],
+    } = await rpc.getSignatureStatuses([signature]).send();
+    // A transaction signed again under a later blockhash never lands itself.
+    if (status && !status.err) return signature;
+  }
+  return null;
+}
+
+/** What a claim or a collection can change, read before and after. */
+async function feeSnapshot(token: LiveToken) {
+  const [benchFees] = await findBenchFeesPda();
+  return {
+    fees: await readFeeState(createAccountReader(rpcUrl), {
+      owner: token.wallet,
+      mint: token.mint,
+      pool: token.ref.pool,
+    }),
+    market: await market(token),
+    owner: await balance(token.wallet),
+    payer: await balance(payer.address),
+    benchFees: await balance(benchFees),
+  };
+}
+type FeeSnapshot = Awaited<ReturnType<typeof feeSnapshot>>;
+
+/** Neither a claim nor a collection may move the price, the liquidity or a token. */
+function checkUntouched(before: FeeSnapshot, after: FeeSnapshot) {
+  check(
+    "the price, the pool's liquidity and the position's didn't move",
+    after.market.pool.sqrtPrice === before.market.pool.sqrtPrice &&
+      after.market.pool.liquidity === before.market.pool.liquidity &&
+      after.market.position.unlockedLiquidity ===
+        before.market.position.unlockedLiquidity &&
+      after.market.position.permanentLockedLiquidity ===
+        before.market.position.permanentLockedLiquidity
+  );
+  check(
+    "no token moved in or out of the program's vault",
+    after.market.vault === before.market.vault
+  );
+  check(
+    "the pool paid out exactly the position's fees",
+    before.market.poolSol - after.market.poolSol === before.fees.fees,
+    `${before.market.poolSol - after.market.poolSol} lamports`
+  );
+  check(
+    "nothing is left unclaimed in the position",
+    after.fees.fees === 0n,
+    `${after.fees.fees} lamports`
+  );
+}
+
+/** Bench's collection for one token now, with the settle job's own code and no threshold. */
+async function collect(owner: GeneratedMember) {
+  say(`--- ${owner.handle} (member ${owner.id}): Bench collects its half ---`);
+  const token = await liveTokenOf(owner);
+  if (!token) return check(`${owner.handle} has a live token`, false);
+  const before = await feeSnapshot(token);
+  say(
+    `before: ${formatSol(before.fees.fees)} SOL unclaimed in the position, ${formatSol(before.fees.bench)} SOL of it Bench's half; ${formatSol(before.fees.waiting)} SOL waiting for the owner`
+  );
+
+  const sent: Signature[] = [];
+  const outcome = await collectFees(token.mint, upkeepWith(sent), {
+    minLamports: 1n,
+  });
+  if (outcome.status !== "collected") {
+    say(
+      `collect: ${outcome.status}${"kind" in outcome ? ` (${outcome.kind})` : ""}`
+    );
+    failures.push("the collection");
+    return;
+  }
+  const signature = await landedOf(sent);
+  if (!signature) return check("the collection's transaction is found", false);
+  say(`collect: ${signature} (${await measured(signature)})`);
+
+  const after = await feeSnapshot(token);
+  const event = await eventOf(
+    signature,
+    FEES_COLLECTED_EVENT_DISCRIMINATOR,
+    getFeesCollectedEventDecoder()
+  );
+  check(
+    "the program's event says what was collected",
+    event !== null &&
+      event.mint === token.mint &&
+      event.feesClaimed === before.fees.fees &&
+      event.benchFees === before.fees.bench &&
+      event.kept === before.fees.fees - before.fees.bench,
+    event
+      ? `fees ${event.feesClaimed}, Bench ${event.benchFees}, kept ${event.kept}`
+      : "no event"
+  );
+  check(
+    "Bench's fee account gained Bench's half of the position's fees",
+    after.benchFees - before.benchFees === before.fees.bench &&
+      before.fees.bench === before.fees.fees / 2n,
+    `${after.benchFees - before.benchFees} lamports`
+  );
+  check(
+    "the owner's half waits in the token's SOL vault",
+    after.fees.waiting - before.fees.waiting ===
+      before.fees.fees - before.fees.bench,
+    `${after.fees.waiting - before.fees.waiting} lamports more`
+  );
+  check("the owner's wallet didn't move", after.owner === before.owner);
+  checkUntouched(before, after);
+  check(
+    "a claim would now pay the owner what waits",
+    after.fees.owner === after.fees.waiting,
+    `${after.fees.owner} lamports`
+  );
+  // One signature, and the priority fee the job starts with.
+  check(
+    "Bench's payer paid the fee, nothing else",
+    before.payer - after.payer <= 5_000n + 200_000n &&
+      before.payer - after.payer >= 5_000n,
+    `${before.payer - after.payer} lamports`
+  );
+}
+
+/**
+ * A collection that would bring Bench nothing. Bench's code sends none; the
+ * program's own refusal is read from a simulation of one built anyway, and
+ * nothing is sent.
+ */
+async function expectCollectRefusal(owner: GeneratedMember) {
+  say(
+    `--- ${owner.handle} (member ${owner.id}): a collection with nothing in it ---`
+  );
+  const token = await liveTokenOf(owner);
+  if (!token) return check(`${owner.handle} has a live token`, false);
+  const before = await feeSnapshot(token);
+  check(
+    "the position holds nothing for Bench",
+    before.fees.bench === 0n,
+    `${before.fees.fees} lamports of fees in the position`
+  );
+
+  const sent: Signature[] = [];
+  const outcome = await collectFees(token.mint, upkeepWith(sent), {
+    minLamports: 1n,
+  });
+  check(
+    "Bench's code sends no collection",
+    outcome.status === "below-threshold" && sent.length === 0,
+    outcome.status
+  );
+
+  const simulated = await sendBenchTransaction(
+    {
+      instructions: [
+        await buildCollectFeesInstruction({
+          payer: payer.address,
+          owner: token.wallet,
+          mint: token.mint,
+          pool: token.ref.pool,
+        }),
+      ],
+      signers: [],
+      computeUnitLimit: COLLECT_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      landed: async () => false,
+    },
+    {
+      benchPayer: payer,
+      rpc: {
+        ...createSenderRpc(rpcUrl),
+        // The simulation comes first and must fail: nothing may be sent.
+        send: async () => {
+          throw new Error(
+            "a collection with nothing in it was about to be sent"
+          );
+        },
+      },
+    }
+  );
+  check(
+    "the program refuses one built anyway (NothingToCollect), in simulation",
+    simulated.status === "failed" &&
+      simulated.kind === "simulation-failed" &&
+      (simulated.logs ?? []).some((line) =>
+        line.includes(`Error Number: ${BENCH_ERROR__NOTHING_TO_COLLECT}.`)
+      ),
+    simulated.status === "failed" ? simulated.kind : simulated.status
+  );
+  const after = await feeSnapshot(token);
+  check(
+    "nothing moved",
+    after.owner === before.owner &&
+      after.payer === before.payer &&
+      after.benchFees === before.benchFees &&
+      after.fees.waiting === before.fees.waiting
+  );
+}
+
+/** The owner's claim as their browser makes it, answered by the routes' own handlers with the server's own wiring. */
+async function claimAs(owner: GeneratedMember): Promise<ClaimFeesOutcome> {
+  const origin = (await pageConfig()).origin;
+  const handlerDeps = (allow: (memberId: string) => boolean) => ({
+    sameOrigin: () => true,
+    sessionUser: async () => ({ id: owner.id, xUserId: owner.xUserId }),
+    // Generated members stand in for network members.
+    isNetworkMember: async () => true,
+    dependencies: () => createClaimFeesDependencies(allow),
+  });
+  return claimFees({
+    signTransaction: (wire) => signAsMember(owner, wire),
+    fetch: (path, init) => {
+      const request = new Request(new URL(String(path), origin), init);
+      return String(path).endsWith("/prepare")
+        ? handleClaimFeesPrepare(request, handlerDeps(allowClaimFeesPrepare))
+        : handleClaimFeesRelay(request, handlerDeps(allowClaimFeesRelay));
+    },
+  });
+}
+
+/** What the owner's page shows before they claim, read from the browser's RPC. */
+async function shownTo(token: LiveToken) {
+  return loadClaimable(
+    createFeeChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL),
+    BENCH_PROGRAM_ADDRESS,
+    { owner: token.wallet, mint: token.mint, pool: token.ref.pool }
+  );
+}
+
+async function claim(owner: GeneratedMember) {
+  say(`--- ${owner.handle} (member ${owner.id}): the claim ---`);
+  const token = await liveTokenOf(owner);
+  if (!token) return check(`${owner.handle} has a live token`, false);
+  const before = await feeSnapshot(token);
+  const shown = await shownTo(token);
+  say(
+    `before: ${formatSol(before.fees.fees)} SOL unclaimed in the position (${formatSol(before.fees.bench)} SOL Bench's half), ${formatSol(
+      before.fees.waiting
+    )} SOL waiting; the wallet holds ${formatSol(before.owner)} SOL`
+  );
+  check(
+    "the owner's page shows what Bench's server reads",
+    shown !== null &&
+      shown.owner === before.fees.owner &&
+      shown.bench === before.fees.bench &&
+      shown.waiting === before.fees.waiting,
+    shown ? `a claim pays ${shown.owner} lamports` : "nothing to show"
+  );
+  check("the page offers the claim", shown?.payable === true);
+
+  let outcome: ClaimFeesOutcome;
+  try {
+    outcome = await claimAs(owner);
+  } catch (error) {
+    say(`claim: FAILED (${reasonOf(error)})`);
+    if (error instanceof ClaimFeesRequestError)
+      for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
+    failures.push("the claim");
+    return;
+  }
+  const signature = outcome.signature as Signature;
+  say(`claim: ${signature} (${await measured(signature)})`);
+
+  const after = await feeSnapshot(token);
+  const event = await eventOf(
+    signature,
+    FEES_CLAIMED_EVENT_DISCRIMINATOR,
+    getFeesClaimedEventDecoder()
+  );
+  check(
+    "Bench told the owner what the claim would pay",
+    outcome.payout.owner === before.fees.owner &&
+      outcome.payout.bench === before.fees.bench,
+    `${outcome.payout.owner} lamports to the owner, ${outcome.payout.bench} to Bench`
+  );
+  check(
+    "the program's event says the same",
+    event !== null &&
+      event.mint === token.mint &&
+      event.owner === token.wallet &&
+      event.feesClaimed === before.fees.fees &&
+      event.benchFees === before.fees.bench &&
+      event.paid === before.fees.owner,
+    event
+      ? `fees ${event.feesClaimed}, Bench ${event.benchFees}, paid ${event.paid}`
+      : "no event"
+  );
+  check(
+    "the owner's wallet gained exactly what their page showed",
+    after.owner - before.owner === before.fees.owner,
+    `${after.owner - before.owner} lamports`
+  );
+  check(
+    "Bench's fee account gained Bench's half of the position's fees",
+    after.benchFees - before.benchFees === before.fees.bench,
+    `${after.benchFees - before.benchFees} lamports`
+  );
+  check(
+    "nothing waits in the token's SOL vault any more",
+    after.fees.waiting === 0n,
+    `${after.fees.waiting} lamports`
+  );
+  checkUntouched(before, after);
+  check(
+    "Bench's payer paid the fee for two signatures, nothing else",
+    before.payer - after.payer === 10_000n,
+    `${before.payer - after.payer} lamports`
+  );
+}
+
+/** A claim Bench must refuse before the owner signs: nothing is prepared, signed or sent. */
+async function expectClaimRefusal(owner: GeneratedMember) {
+  say(
+    `--- ${owner.handle} (member ${owner.id}): a claim Bench must refuse ---`
+  );
+  const token = await liveTokenOf(owner);
+  if (!token) return check(`${owner.handle} has a live token`, false);
+  const before = await feeSnapshot(token);
+  const shown = await shownTo(token);
+  say(
+    `a claim would pay ${formatSol(before.fees.owner)} SOL into a wallet that holds ${formatSol(before.owner)} SOL (rent minimum ${formatSol(before.fees.rentMinimum)} SOL)`
+  );
+  check(
+    "the owner's page offers no claim",
+    shown?.payable === false,
+    shown?.refusal ?? "nothing to show"
+  );
+
+  let signed = 0;
+  let code = "accepted";
+  try {
+    await claimFees({
+      signTransaction: (wire) => {
+        signed += 1;
+        return signAsMember(owner, wire);
+      },
+      fetch: (path, init) =>
+        handleClaimFeesPrepare(
+          new Request(new URL(String(path), "http://localhost"), init),
+          {
+            sameOrigin: () => true,
+            sessionUser: async () => ({
+              id: owner.id,
+              xUserId: owner.xUserId,
+            }),
+            isNetworkMember: async () => true,
+            dependencies: () =>
+              createClaimFeesDependencies(allowClaimFeesPrepare),
+          }
+        ),
+    });
+  } catch (error) {
+    code = reasonOf(error);
+  }
+  check(
+    "Bench refuses to prepare it, with the reason the page gave",
+    shown?.refusal != null && code === shown.refusal,
+    code
+  );
+  check("nothing was signed", signed === 0);
+  const after = await feeSnapshot(token);
+  check(
+    "nothing moved",
+    after.owner === before.owner &&
+      after.payer === before.payer &&
+      after.benchFees === before.benchFees &&
+      after.fees.fees >= before.fees.fees &&
+      after.fees.waiting === before.fees.waiting
+  );
+}
+
+// ---------------------------------------------------------------- Bench's fees
+
+/** Forwards what has collected to the treasury now, with the settle job's own code and no threshold. */
+async function sweep() {
+  say("--- Bench's share of the fees, to the treasury ---");
+  /** What the sender sent, to find the sweep's own transaction. */
+  const sentNow: Signature[] = [];
+  const deps = upkeepWith(sentNow);
   const collected = await readCollectedFees(deps);
   if (!collected.treasury)
     return check("a treasury is set", false, "scripts/set-treasury.ts");
@@ -1114,6 +1585,12 @@ try {
     else if (step.kind === "sell") await sell(step);
     else if (step.kind === "outside") await outside(step);
     else if (step.kind === "pull") await pull(memberNamed(step.owner));
+    else if (step.kind === "collect") await collect(memberNamed(step.owner));
+    else if (step.kind === "expect-collect-refusal")
+      await expectCollectRefusal(memberNamed(step.owner));
+    else if (step.kind === "claim") await claim(memberNamed(step.owner));
+    else if (step.kind === "expect-claim-refusal")
+      await expectClaimRefusal(memberNamed(step.owner));
     else if (step.kind === "sweep") await sweep();
     else if (step.kind === "inspect")
       await inspect(step.signature as Signature);

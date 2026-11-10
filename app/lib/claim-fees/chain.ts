@@ -1,0 +1,132 @@
+/**
+ * What an owner's page reads from the chain to show what a fee claim would
+ * pay them (docs/creator-withdrawal-model.md, Requirement 5): the token's
+ * pool, the program's position in it, the token's SOL vault, the program's
+ * fee account and the owner's wallet.
+ *
+ *   loadClaimable(reader, programId, { owner, mint, pool }) → Claimable | null
+ *
+ * It asks the browser's RPC only, never Bench. Bench's backend reads the same
+ * accounts itself before it pays for a claim (app/lib/server/fee-chain.ts),
+ * so what the page shows is what prepare will check.
+ *
+ * The reader is a parameter, so tests pass their own. No server-only code.
+ */
+import { createSolanaRpc, getBase64Encoder, type Address } from "@solana/kit";
+import { decodeDammPool, decodeDammPosition } from "../damm-pool";
+import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
+import { findPullAccounts } from "../pull/accounts";
+import {
+  claimRefusal,
+  previewFees,
+  type ClaimRefusal,
+  type FeePreview,
+} from "./preview";
+
+/** What the loader asks the browser's RPC; tests replace it. */
+export type FeeChainReader = {
+  /**
+   * Each account's owner, lamports and data at "confirmed", in the order
+   * asked; null where nothing lives.
+   */
+  accounts(
+    addresses: readonly Address[]
+  ): Promise<({ owner: Address; lamports: bigint; data: Uint8Array } | null)[]>;
+  /** The rent minimum of an account without data, on this cluster. */
+  rentMinimum(): Promise<bigint>;
+};
+
+/** The reader for the browser's RPC URL (the public one of the page's config). */
+export function createFeeChainReader(rpcUrl: string): FeeChainReader {
+  const rpc = createSolanaRpc(rpcUrl);
+  return {
+    async accounts(addresses) {
+      const { value } = await rpc
+        .getMultipleAccounts([...addresses], {
+          encoding: "base64",
+          commitment: "confirmed",
+        })
+        .send();
+      return value.map((account) =>
+        account
+          ? {
+              owner: account.owner,
+              lamports: BigInt(account.lamports),
+              data: new Uint8Array(getBase64Encoder().encode(account.data[0])),
+            }
+          : null
+      );
+    },
+    async rentMinimum() {
+      return BigInt(
+        await rpc
+          .getMinimumBalanceForRentExemption(0n, { commitment: "confirmed" })
+          .send()
+      );
+    },
+  };
+}
+
+/** What a claim would pay the owner now, and whether Bench would relay it. */
+export type Claimable = FeePreview & {
+  /** Lamports the owner's wallet holds. */
+  walletLamports: bigint;
+  /** The rent minimum of an account without data, which the numbers use. */
+  rentMinimum: bigint;
+  /**
+   * Why Bench would refuse a claim right now, with the code its prepare
+   * route answers (preview.ts: claimRefusal); null if it would go through.
+   */
+  refusal: ClaimRefusal | null;
+  /** Whether a claim would go through: `refusal` is null. */
+  payable: boolean;
+};
+
+/**
+ * What `claim_fees` would pay `token.owner` right now. `pool` is the one in
+ * the token's launch record. null if the pool or the position isn't DAMM
+ * v2's, which a live token's always are.
+ */
+export async function loadClaimable(
+  reader: FeeChainReader,
+  programId: Address,
+  token: { owner: Address; mint: Address; pool: Address }
+): Promise<Claimable | null> {
+  const accounts = await findPullAccounts(token, { programAddress: programId });
+  const [[pool, position, saleVault, benchFees, wallet], rentMinimum] =
+    await Promise.all([
+      reader.accounts([
+        token.pool,
+        accounts.position,
+        accounts.saleVault,
+        accounts.benchFees,
+        token.owner,
+      ]),
+      reader.rentMinimum(),
+    ]);
+  if (
+    !pool ||
+    !position ||
+    pool.owner !== DAMM_V2_PROGRAM_ADDRESS ||
+    position.owner !== DAMM_V2_PROGRAM_ADDRESS
+  )
+    return null;
+  const decoded = decodeDammPosition(position.data);
+  if (decoded.pool !== token.pool) return null;
+  const preview = previewFees({
+    pool: decodeDammPool(pool.data),
+    position: decoded,
+    saleVaultLamports: saleVault?.lamports ?? 0n,
+    benchFeesLamports: benchFees?.lamports ?? 0n,
+    rentMinimum,
+  });
+  const walletLamports = wallet?.lamports ?? 0n;
+  const refusal = claimRefusal(preview.owner, walletLamports, rentMinimum);
+  return {
+    ...preview,
+    walletLamports,
+    rentMinimum,
+    refusal,
+    payable: refusal === null,
+  };
+}

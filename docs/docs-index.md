@@ -172,6 +172,14 @@ Details and exact values live in the files above.
         - `open_launches` refuses until a treasury is set.
         - Tests in LiteSVM against the real DAMM v2 program: 243 in all.
         - An independent read-only review of the program found nothing serious; its notes are in `creator-withdrawal-model.md` (Pull and restart 4, "Noted in review"), and the tests it missed are added.
+    - **Built 2026-11-10, the backend:**
+        - The owner's claim: `POST /api/claim-fees/prepare` and `/relay`, the browser helper, and the reader an owner's page shows the claimable amount with (`creator-withdrawal-model.md`, Requirement 5).
+        - Bench's collection: a step of the settle job before the sweep, for every live token where Bench's half has reached 0.01 SOL (`creator-withdrawal-model.md`, Fees).
+        - A "Your fees" panel on the dev page `/dev/pull`; `npm run pull:devnet` with `--collect`, `--claim` and a refusal check for each; `spike/scripts/18-check-claim.ts`, which compares with Meteora's SDK.
+        - Tests: 996 in the app (41 of them need a database), and 32 end to end on Surfpool against the real DAMM v2 program, 4 of them new.
+        - An independent read-only review of the relay and the collection step found no way to make `bench_payer` sign or pay for anything but a member's own claim. Its four low findings are fixed (`creator-withdrawal-model.md`, Requirement 5, "Reviewed").
+        - Rehearsed on a local fork of devnet's state with throwaway keys: the upgrade with the commands planned for devnet (the program on the fork came out byte for byte the build), then collections, claims and the settle job on the live tokens there.
+    - **Not yet:** devnet still runs step 6's program. The upgrade and the runs there are the last part of this step.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
     - Bench's own events are log lines, and `claim_fees` and `collect_fees` can run under another program: read an event only from Bench's own call frame (noted in review 2026-11-10).
 9. **Frontend wiring.**

@@ -64,6 +64,7 @@ export async function createSettleDependencies(
     listUnpaidLaunches: () => listUnpaidLaunches(rpcUrl),
     listEmptyTickets: () => listEmptyTickets(rpcUrl),
     listPendingRestarts: () => listPendingRestarts(rpcUrl),
+    listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
     print: options.print,
   };
 }

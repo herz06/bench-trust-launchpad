@@ -2,9 +2,11 @@ import "server-only";
 import { createNoopSigner, type Address, type Instruction } from "@solana/kit";
 import {
   BENCH_ERROR__NO_RESTART_PENDING,
+  BENCH_ERROR__NOTHING_TO_COLLECT,
   BENCH_ERROR__PRICE_NOT_AT_MINIMUM,
   BENCH_PROGRAM_ADDRESS,
   findBenchFeesPda,
+  getCollectFeesInstruction,
   getReseedInstruction,
   getSweepTreasuryInstructionAsync,
 } from "../../generated/bench";
@@ -15,26 +17,31 @@ import {
   type SendDependencies,
   type SendOptions,
 } from "./bench-sender";
+import { readFeeState } from "./fee-chain";
 import { readLaunchRecord, readTreasury } from "./launch-chain";
 import type { AccountReader } from "./token-chain";
 import { findBenchToken } from "./trusted-sale-access";
 
 /**
- * What Bench's backend sends after pulls, with nobody there to sign
- * (docs/creator-withdrawal-model.md, Pull and restart 4; Fees):
+ * What Bench's backend sends for live tokens, with nobody there to sign
+ * (docs/creator-withdrawal-model.md, Pull and restart 4; Requirement 5;
+ * Fees):
  *
  * - `reseed`: the restart a pull couldn't do, because outside liquidity took
  *   the half of the vault its price drop may sell. The program refuses it
  *   until holders' selling has brought the price to within a finishing sell
  *   of the pool's minimum, so Bench simply tries: "not yet" is the normal
  *   answer for a while.
+ * - `collect_fees`: Bench's half of a token's trading fees, from the
+ *   program's position to the program's account, without the owner. The
+ *   owner's half waits in the token's SOL vault for their next claim or pull.
  * - `sweep_treasury`: Bench's share of the fees, from the program's account
  *   to the treasury in the settings.
  *
- * Both are permissionless Bench-only transactions (bench-sender.ts):
+ * All three are permissionless Bench-only transactions (bench-sender.ts):
  * bench_payer pays and signs, nobody else signs. If Bench is down, anyone
- * can send either. The chain's state decides what is due; nothing here logs,
- * and outcomes are kinds and amounts, never a mint, a wallet or an RPC
+ * can send any of them. The chain's state decides what is due; nothing here
+ * logs, and outcomes are kinds and amounts, never a mint, a wallet or an RPC
  * error's text.
  */
 
@@ -55,6 +62,32 @@ export const RESEED_PRIORITY_FEE: PriorityFee = {
   startLamports: 5_000n,
   maxLamports: 200_000n,
 };
+
+/**
+ * `collect_fees`'s v1 budget. Measured in LiteSVM on 2026-11-10 against
+ * mainnet's DAMM v2 build: 55,400–56,900 compute units, 9 of the 64 entries
+ * of the instruction trace, and 785 bytes as a version 1 transaction. It
+ * loads DAMM v2, Bench's program and the SPL Token program, like `reseed`.
+ */
+export const COLLECT_COMPUTE_UNIT_LIMIT = 120_000;
+export const COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
+/**
+ * A total per transaction, rising with each new blockhash, like a restart's:
+ * a collection isn't urgent (the fees wait in the position), but it competes
+ * with whoever trades the token at that moment.
+ */
+export const COLLECT_PRIORITY_FEE: PriorityFee = {
+  startLamports: 5_000n,
+  maxLamports: 200_000n,
+};
+/**
+ * The job collects from a token once Bench's half of its fees has reached
+ * this (0.01 SOL). A collection costs its fee: 5,000 lamports and the
+ * priority fee, up to 205,000 in all. And it moves the owner's half out of
+ * the position with Bench's, into the token's SOL vault, where it waits for
+ * the owner's next claim or pull: it isn't moved for less.
+ */
+export const COLLECT_MIN_LAMPORTS = 10_000_000n;
 
 /**
  * `sweep_treasury`'s v1 budget. Measured in LiteSVM on 2026-11-10: 7,978
@@ -106,6 +139,38 @@ export async function buildReseedInstruction(
   );
 }
 
+/**
+ * `collect_fees` for `owner`'s token `mint` and its `pool`, paid by `payer`
+ * (any fee payer: it is permissionless). The owner's wallet only finds the
+ * token's state: it isn't among the instruction's accounts.
+ */
+export async function buildCollectFeesInstruction(
+  input: { payer: Address; owner: Address; mint: Address; pool: Address },
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Instruction> {
+  const a = await findPullAccounts(input, { programAddress });
+  return getCollectFeesInstruction(
+    {
+      payer: createNoopSigner(input.payer),
+      tokenState: a.tokenState,
+      launchRecord: a.launchRecord,
+      mint: input.mint,
+      tokenVault: a.tokenVault,
+      saleVault: a.saleVault,
+      pullWsol: a.pullWsol,
+      benchFees: a.benchFees,
+      poolAuthority: a.poolAuthority,
+      pool: input.pool,
+      position: a.position,
+      positionNftAccount: a.positionNftAccount,
+      dammTokenAVault: a.dammTokenAVault,
+      dammTokenBVault: a.dammTokenBVault,
+      dammEventAuthority: a.dammEventAuthority,
+    },
+    { programAddress }
+  );
+}
+
 /** `sweep_treasury` to `treasury`, which must be the one in the settings. */
 export async function buildSweepTreasuryInstruction(
   input: { treasury: Address },
@@ -134,9 +199,20 @@ export type ReseedOutcome =
   | { status: "not-yet" }
   | { status: "failed"; kind: FailureKind | "no-token" };
 
-/** Whether a simulation's logs carry this error of Bench's program (Anchor logs its number). */
-const refusedWith = (logs: readonly string[] | undefined, code: number) =>
-  (logs ?? []).some((line) => line.includes(`Error Number: ${code}.`));
+/**
+ * Whether a simulation's logs carry this error of Bench's program, by its
+ * name and its number as Anchor logs them. The number alone could one day be
+ * another program's: these instructions call DAMM v2, whose own errors are
+ * numbered in the same range (they end at 6072 in cp_amm 0.2.5).
+ */
+const refusedWith = (
+  logs: readonly string[] | undefined,
+  name: string,
+  code: number
+) =>
+  (logs ?? []).some((line) =>
+    line.includes(`Error Code: ${name}. Error Number: ${code}.`)
+  );
 
 /**
  * Sends `reseed` for `mint` if its launch record says a restart is pending.
@@ -184,11 +260,137 @@ export async function reseedToken(
   );
   if (outcome.status !== "failed") return { status: "reseeded" };
   if (outcome.kind === "simulation-failed") {
-    if (refusedWith(outcome.logs, BENCH_ERROR__PRICE_NOT_AT_MINIMUM))
+    if (
+      refusedWith(
+        outcome.logs,
+        "PriceNotAtMinimum",
+        BENCH_ERROR__PRICE_NOT_AT_MINIMUM
+      )
+    )
       return { status: "not-yet" };
-    if (refusedWith(outcome.logs, BENCH_ERROR__NO_RESTART_PENDING))
+    if (
+      refusedWith(
+        outcome.logs,
+        "NoRestartPending",
+        BENCH_ERROR__NO_RESTART_PENDING
+      )
+    )
       return { status: "not-pending" };
   }
+  return { status: "failed", kind: outcome.kind };
+}
+
+export type CollectOutcome =
+  /**
+   * Bench's half is in the program's fee account: `lamports`, as read just
+   * before the send. Fees that came in since were collected with it.
+   */
+  | { status: "collected"; lamports: bigint }
+  /** Bench's half of the position's fees is under the minimum: `lamports` stay in the position. */
+  | { status: "below-threshold"; lamports: bigint }
+  /** The program found nothing to collect: someone else collected in between. */
+  | { status: "nothing" }
+  | {
+      status: "failed";
+      /** "not-live": the mint has no launch record. "no-token": the record's token can't be found. */
+      kind: FailureKind | "not-live" | "no-token";
+    };
+
+/** A live token as a collection names it: its owner's wallet finds its state, its launch record names its pool. */
+type LiveToken = { owner: Address; mint: Address; pool: Address };
+
+/**
+ * Bench's half of the fees `token`'s position holds right now (fee-chain.ts):
+ * already 0 if the program's fee account couldn't take it.
+ */
+async function readBenchHalf(
+  token: LiveToken,
+  deps: Pick<UpkeepDependencies, "accounts" | "programAddress">
+): Promise<bigint> {
+  const state = await readFeeState(
+    deps.accounts,
+    token,
+    deps.programAddress ?? BENCH_PROGRAM_ADDRESS
+  );
+  return state.bench;
+}
+
+/**
+ * What a collection would bring Bench from `token` right now: Bench's half
+ * of the fees its position holds. 0 for a token without a launch record: it
+ * isn't live, so it has no position. Throws if the chain can't be read, or
+ * the record's pool and the position aren't DAMM v2's.
+ */
+export async function readCollectableFees(
+  token: { owner: Address; mint: Address },
+  deps: Pick<UpkeepDependencies, "accounts" | "programAddress">
+): Promise<bigint> {
+  const record = await readLaunchRecord(
+    deps.accounts,
+    token.mint,
+    deps.programAddress ?? BENCH_PROGRAM_ADDRESS
+  );
+  return record
+    ? await readBenchHalf({ ...token, pool: record.pool }, deps)
+    : 0n;
+}
+
+/**
+ * Sends `collect_fees` for `mint` once Bench's half of its position's fees
+ * has reached `minLamports` (default: COLLECT_MIN_LAMPORTS). Below that, and
+ * while there is nothing for Bench at all, nothing is simulated or sent.
+ */
+export async function collectFees(
+  mint: Address,
+  deps: UpkeepDependencies,
+  options: { minLamports?: bigint } = {}
+): Promise<CollectOutcome> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const minLamports = options.minLamports ?? COLLECT_MIN_LAMPORTS;
+  /** Whether a collection is worth sending; the program refuses one that brings Bench nothing. */
+  const due = (lamports: bigint) => lamports > 0n && lamports >= minLamports;
+  let token: LiveToken;
+  let lamports: bigint;
+  try {
+    const record = await readLaunchRecord(deps.accounts, mint, programAddress);
+    if (!record) return { status: "failed", kind: "not-live" };
+    const found = await findBenchToken(deps.accounts, mint, programAddress);
+    if (!found) return { status: "failed", kind: "no-token" };
+    token = { owner: found.owner, mint, pool: record.pool };
+    lamports = await readBenchHalf(token, deps);
+  } catch {
+    return { status: "failed", kind: "chain-error" };
+  }
+  if (!due(lamports)) return { status: "below-threshold", lamports };
+
+  const instruction = await buildCollectFeesInstruction(
+    { payer: deps.sender.benchPayer.address, ...token },
+    programAddress
+  );
+  const outcome = await sendBenchTransaction(
+    {
+      instructions: [instruction],
+      signers: [],
+      computeUnitLimit: COLLECT_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      priorityFee: COLLECT_PRIORITY_FEE,
+      // Collected anyway (another sender, or a late landing): Bench's half
+      // of the position's fees is under the minimum again.
+      landed: async () => !due(await readBenchHalf(token, deps)),
+    },
+    deps.sender,
+    deps.send
+  );
+  if (outcome.status !== "failed") return { status: "collected", lamports };
+  if (
+    outcome.kind === "simulation-failed" &&
+    refusedWith(
+      outcome.logs,
+      "NothingToCollect",
+      BENCH_ERROR__NOTHING_TO_COLLECT
+    )
+  )
+    return { status: "nothing" };
   return { status: "failed", kind: outcome.kind };
 }
 

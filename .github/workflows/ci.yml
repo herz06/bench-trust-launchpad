@@ -134,7 +134,7 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      - name: Pull keys, token creation, the trusted sale, the close, launch and payout, and the pull end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, a restart and a fee sweep through the settle job; Metaplex, DAMM v2 and Bench's config from the test fixtures)
+      - name: Pull keys, token creation, the trusted sale, the close, launch and payout, the pull and the fee claims end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, fee claims, and a restart, a fee collection and a fee sweep through the settle job; Metaplex, DAMM v2 and Bench's config from the test fixtures)
         env:
           PULL_KEYS_E2E_RPC: http://127.0.0.1:8899
           PULL_KEYS_E2E_PROGRAM_SO: anchor/target/deploy/bench.so

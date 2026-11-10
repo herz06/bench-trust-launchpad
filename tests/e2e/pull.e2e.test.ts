@@ -1,12 +1,13 @@
 /**
- * The pull end to end on a surfnet (build step 6), through Bench's own code
- * and against the real Meteora DAMM v2 program: two owners' tokens are
- * opened, deposited into, closed and launched; then each owner pulls the way
- * their browser does (the page's loader, a passkey's approval, their
- * wallet's signature, `POST /api/pull/relay`), and Bench's relay checks the
- * pull, simulates it, adds its payer's signature and submits it. The members
- * sign as their fake-Turnkey wallets, a software passkey stands in for the
- * browser's. No database: members and connections are injected.
+ * The pull and the fee claims end to end on a surfnet (build steps 6 and 7),
+ * through Bench's own code and against the real Meteora DAMM v2 program:
+ * three owners' tokens are opened, deposited into, closed and launched; then
+ * two of the owners pull the way their browser does (the page's loader, a
+ * passkey's approval, their wallet's signature, `POST /api/pull/relay`), and
+ * Bench's relay checks the pull, simulates it, adds its payer's signature
+ * and submits it. The members sign as their fake-Turnkey wallets, a software
+ * passkey stands in for the browser's. No database: members and connections
+ * are injected.
  *
  * - The first owner pulls after a holder bought: every SOL goes to their
  *   wallet, the price is the pool's minimum, the position is restarted, and
@@ -18,6 +19,14 @@
  *   holders have sold the price down, then finishes it (`reseed`), and it
  *   forwards Bench's share of the fees to the treasury (`sweep_treasury`).
  *   The owner's next pull pays out what the restart's finishing sell made.
+ * - Fees leave a position without a pull too (build step 7). While the second
+ *   owner's restart is owed, Bench collects its half of what the position's
+ *   anchor earned (`collect_fees`) and the owner claims theirs from their
+ *   browser (`claim_fees`: prepare, their wallet's signature, relay, with no
+ *   passkey). A third owner never pulls: Bench refuses the claims that can't
+ *   pay before anything is signed, a claim pays the owner exactly what their
+ *   page showed, and the settle job collects Bench's half, forwards it to the
+ *   treasury and leaves the owner's half waiting for their next claim.
  *
  * Pulls go the plain way here: a surfnet has no Jito. The Jito path has its
  * own tests (app/lib/server/pull-submitter.test.ts) and was checked on
@@ -75,12 +84,16 @@ import {
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  FEES_CLAIMED_EVENT_DISCRIMINATOR,
+  FEES_COLLECTED_EVENT_DISCRIMINATOR,
   fetchGlobal,
   fetchMaybeLaunchRecord,
   fetchMaybeTokenState,
   findBenchFeesPda,
   findGlobalPda,
   findTokenStatePda,
+  getFeesClaimedEventDecoder,
+  getFeesCollectedEventDecoder,
   getInitializeGlobalInstructionAsync,
   getOpenLaunchesInstructionAsync,
   getPulledEventDecoder,
@@ -93,9 +106,21 @@ import {
   PULLED_EVENT_DISCRIMINATOR,
   RESEEDED_EVENT_DISCRIMINATOR,
   SalePhase,
+  type FeesClaimedEvent,
+  type FeesCollectedEvent,
   type PulledEvent,
   type ReseededEvent,
 } from "@/app/generated/bench";
+import {
+  createFeeChainReader,
+  loadClaimable,
+  type Claimable,
+} from "@/app/lib/claim-fees/chain";
+import {
+  claimFees,
+  ClaimFeesRequestError,
+  type ClaimFeesOutcome,
+} from "@/app/lib/claim-fees/client";
 import { decodeDammPool, decodeDammPosition } from "@/app/lib/damm-pool";
 import { findLaunchAddresses } from "@/app/lib/launch-addresses";
 import { launchTemplate } from "@/app/lib/launch-template";
@@ -130,6 +155,12 @@ import {
   fakeXUserId,
   registerFakeTurnkeyAccounts,
 } from "@/app/lib/server/fake-turnkey.dev";
+import {
+  handleClaimFeesPrepare,
+  handleClaimFeesRelay,
+  type ClaimFeesHandlerDependencies,
+} from "@/app/lib/server/claim-fees-handlers";
+import { createClaimFeesRpc } from "@/app/lib/server/claim-fees-runtime";
 import { buildCloseSaleInstruction } from "@/app/lib/server/launch-chain";
 import {
   launchToken,
@@ -149,6 +180,7 @@ import {
   createPullRpc,
   createPullSubmitter,
 } from "@/app/lib/server/pull-runtime";
+import { collectFees } from "@/app/lib/server/pull-upkeep";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
 import {
   createAccountReader,
@@ -209,6 +241,20 @@ const BUY_AGAIN = SOL;
 const BUY_HOLDER = 150n * SOL;
 const BUY_OUTSIDER = 40n * SOL;
 const OUTSIDER_SOL_SIDE = 100n * SOL;
+/**
+ * The third owner's token, whose fees leave the position without a pull. Its
+ * deposit is small: the presale buy's fee alone is less than an empty wallet
+ * can be paid. Then a holder buys three times: before the owner's first
+ * claim; for the settle job, enough that Bench's half of the fee (0.6% of the
+ * buy) is more than the 0.05 SOL the job forwards from; and once more, before
+ * the owner's claim of what waited.
+ */
+const DEPOSIT_THIRD = 10_000_000n;
+const BUY_THIRD = 3n * SOL;
+const BUY_FOR_BENCH = 10n * SOL;
+const BUY_SINCE = SOL;
+/** A claim's fee: Bench's payer's signature and the owner's, with no priority fee. */
+const CLAIM_FEE = 10_000n;
 /** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
@@ -218,7 +264,7 @@ const SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 const suite = RPC ? describe : describe.skip;
 
 suite(
-  "the pull end to end: through the browser's code and Bench's relay, then the restart and the fees through the settle job (version 1, real DAMM v2)",
+  "the pull and the fee claims end to end: through the browser's code and Bench's relays, then the restart, the collection and the forwarding through the settle job (version 1, real DAMM v2)",
   () => {
     const rpc = createSolanaRpc(RPC ?? "http://127.0.0.1:8899");
     const atConfirmed = { commitment: "confirmed" } as const;
@@ -244,8 +290,8 @@ suite(
     const passkeys = new Map<string, SoftwarePasskey>();
     const pairs = new Set<string>();
     const pairKey = (a: string, b: string) => [a, b].sort().join(":");
-    /** Two owners and one depositor, connected to both. */
-    const ids = { first: "", second: "", depositor: "" };
+    /** Three owners and one depositor, connected to each of them. */
+    const ids = { first: "", second: "", third: "", depositor: "" };
     const mints = new Map<string, Address>();
     /** Not members: wallets that trade on the pools, as anyone can. */
     let holder: KeyPairSigner;
@@ -254,6 +300,8 @@ suite(
     let firstPullWire = "";
     /** What the second owner's restart made, which waits for their next pull. */
     let waiting = 0n;
+    /** The third owner's first claim as Bench prepared it and as they signed it, to send it again. */
+    let firstClaimWire = "";
 
     async function confirmed(signature: Signature) {
       for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -769,13 +817,69 @@ suite(
         getReseededEventDecoder()
       );
 
+    const feesCollectedEvent = (
+      signature: Signature
+    ): Promise<FeesCollectedEvent> =>
+      eventOf(
+        signature,
+        FEES_COLLECTED_EVENT_DISCRIMINATOR,
+        getFeesCollectedEventDecoder()
+      );
+    const feesClaimedEvent = (
+      signature: Signature
+    ): Promise<FeesClaimedEvent> =>
+      eventOf(
+        signature,
+        FEES_CLAIMED_EVENT_DISCRIMINATOR,
+        getFeesClaimedEventDecoder()
+      );
+
+    /** Bench's sender as its jobs use it, noting what it hands to the cluster: the way to a job's own transactions. */
+    function notingSender() {
+      const noted: Signature[] = [];
+      const base = sender();
+      return {
+        noted,
+        sender: {
+          ...base,
+          rpc: {
+            ...base.rpc,
+            send: async (
+              transaction: Parameters<typeof base.rpc.send>[0]
+            ): Promise<void> => {
+              noted.push(
+                getSignatureFromTransaction(
+                  getTransactionDecoder().decode(
+                    getBase64Encoder().encode(transaction)
+                  )
+                )
+              );
+              await base.rpc.send(transaction);
+            },
+          },
+        },
+      };
+    }
+
+    /** Among what a job sent, the transaction that carries this event for `mint`; undefined if none does. */
+    async function sentWith<T extends { mint: Address }>(
+      signatures: readonly Signature[],
+      read: (signature: Signature) => Promise<T>,
+      mint: Address
+    ): Promise<{ signature: Signature; event: T } | undefined> {
+      for (const signature of new Set(signatures)) {
+        const event = await read(signature).catch(() => undefined);
+        if (event?.mint === mint) return { signature, event };
+      }
+      return undefined;
+    }
+
     /** The settle job, as `npm run settle-sales -- --run` runs it. */
     async function settle(mode: "run" | "dry-run") {
       const lines: string[] = [];
-      /** What the job's sender sent, to find a restart's transaction. */
-      const jobSent: Signature[] = [];
+      /** What the job's sender sent, to find a restart's or a collection's transaction. */
+      const { noted: jobSent, sender: noting } = notingSender();
       clock = await chainNow();
-      const base = sender();
       const report = await settleSales(
         {
           ...(await createSettleDependencies({
@@ -787,28 +891,129 @@ suite(
             },
             print: (line) => lines.push(line),
           })),
-          sender: {
-            ...base,
-            rpc: {
-              ...base.rpc,
-              send: async (transaction) => {
-                jobSent.push(
-                  getSignatureFromTransaction(
-                    getTransactionDecoder().decode(
-                      getBase64Encoder().encode(transaction)
-                    )
-                  )
-                );
-                await base.rpc.send(transaction);
-              },
-            },
-          },
+          sender: noting,
           now: () => clock,
         },
         mode === "run" ? { mode, maxLamports: SOL } : { mode }
       );
       console.log(lines.map((line) => `[e2e] ${line}`).join("\n"));
       return { report, jobSent };
+    }
+
+    // ------------------------------------------------------------ the fees
+
+    /** What the owner's page shows before a claim: read by the browser's own reader, never through Bench. */
+    async function claimable(ownerId: string): Promise<Claimable> {
+      const found = await loadClaimable(
+        createFeeChainReader(RPC!),
+        BENCH_PROGRAM_ADDRESS,
+        {
+          owner: walletOf(ownerId),
+          mint: mints.get(ownerId)!,
+          pool: (await addresses(ownerId)).pool,
+        }
+      );
+      if (!found) throw new Error("the page can't read the token's fees");
+      return found;
+    }
+
+    /** How many claims this run's relay handed to the cluster. */
+    let claimsSubmitted = 0;
+
+    /**
+     * Bench, as a member's browser reaches it for a claim: `POST
+     * /api/claim-fees/prepare` and `/relay` for the member signed in, with
+     * the routes' dependencies as the app wires them (claim-fees-runtime.ts),
+     * on this surfnet.
+     */
+    const benchClaims =
+      (memberId: string): FetchLike =>
+      async (path, init) => {
+        const claimRpc = createClaimFeesRpc(RPC!);
+        const deps: ClaimFeesHandlerDependencies = {
+          sameOrigin: () => true,
+          sessionUser: async () => ({
+            id: memberId,
+            xUserId: members.get(memberId)!.xUserId,
+          }),
+          isNetworkMember: async () => true,
+          dependencies: async () => ({
+            accounts: createAccountReader(RPC!),
+            memberWallet: async (id) => walletOf(id),
+            allow: () => true,
+            benchPayer: payer,
+            rpc: {
+              ...claimRpc,
+              send: async (transaction) => {
+                claimsSubmitted += 1;
+                await claimRpc.send(transaction);
+              },
+            },
+          }),
+        };
+        const request = new Request(new URL(path, origin), init);
+        if (path === "/api/claim-fees/prepare")
+          return handleClaimFeesPrepare(request, deps);
+        if (path === "/api/claim-fees/relay")
+          return handleClaimFeesRelay(request, deps);
+        throw new Error(`Bench has no such route: ${path}`);
+      };
+
+    /**
+     * The member claims as their browser does: Bench prepares the claim,
+     * their wallet signs it, Bench relays it. `signed` collects what they
+     * signed.
+     */
+    const claimFrom = (memberId: string, signed: string[] = []) =>
+      claimFees({
+        fetch: benchClaims(memberId),
+        signTransaction: async (wire) => {
+          const wireSigned = await signAsMember(memberId, wire);
+          signed.push(wireSigned);
+          return wireSigned;
+        },
+      });
+
+    /** The owner's claim, which must land. */
+    async function claim(
+      ownerId: string,
+      signed?: string[]
+    ): Promise<ClaimFeesOutcome & { signature: Signature }> {
+      const outcome = await claimFrom(ownerId, signed);
+      const signature = outcome.signature as Signature;
+      sent.push(signature);
+      return { ...outcome, signature };
+    }
+
+    /**
+     * The code Bench refuses the member's claim with. A refused claim leaves
+     * nothing signed by the member, nothing handed to the cluster and
+     * nothing paid by Bench's payer.
+     */
+    async function claimRefusal(memberId: string): Promise<string> {
+      const submittedBefore = claimsSubmitted;
+      const payerBefore = await balance(payer.address);
+      const signed: string[] = [];
+      const refused = await claimFrom(memberId, signed).catch(
+        (error: unknown) => error
+      );
+      expect(refused).toBeInstanceOf(ClaimFeesRequestError);
+      expect(signed).toEqual([]);
+      expect(claimsSubmitted).toBe(submittedBefore);
+      expect(await balance(payer.address)).toBe(payerBefore);
+      return (refused as ClaimFeesRequestError).code;
+    }
+
+    /** A signed claim posted to Bench's relay as it is, for the member signed in: the code Bench refuses it with. */
+    async function relayRefusal(memberId: string, wire: string) {
+      const response = await benchClaims(memberId)("/api/claim-fees/relay", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ transaction: wire }),
+      });
+      expect(response.ok).toBe(false);
+      const answer = (await response.json()) as { error?: { code?: string } };
+      return answer.error?.code;
     }
 
     beforeAll(async () => {
@@ -929,15 +1134,16 @@ suite(
       [benchFees] = await findBenchFeesPda();
       rentMinimum = await rpc.getMinimumBalanceForRentExemption(0n).send();
 
-      // The members: two owners and a depositor connected to both. The
+      // The members: three owners and a depositor connected to each. The
       // owners' tokens are opened by step 3's opener.
       ids.first = await addMember("first");
       ids.second = await addMember("second");
+      ids.third = await addMember("third");
       ids.depositor = await addMember("depositor");
-      pairs.add(pairKey(ids.first, ids.depositor));
-      pairs.add(pairKey(ids.second, ids.depositor));
+      const owners = [ids.first, ids.second, ids.third];
+      for (const owner of owners) pairs.add(pairKey(owner, ids.depositor));
       await airdrop(walletOf(ids.depositor));
-      for (const owner of [ids.first, ids.second]) {
+      for (const owner of owners) {
         const outcome = await openToken(owner, opening());
         if (outcome.status !== "opened")
           throw new Error(`the owner's token didn't open: ${outcome.status}`);
@@ -945,6 +1151,7 @@ suite(
       }
       await goLive(ids.first, DEPOSIT_FIRST);
       await goLive(ids.second, DEPOSIT_SECOND);
+      await goLive(ids.third, DEPOSIT_THIRD);
 
       holder = await trader(400n);
       outsider = await trader(400n);
@@ -1233,17 +1440,129 @@ suite(
         expect(report.reseedFailures).toEqual({});
         expect((await launchRecord(ids.second)).restartPending).toBe(true);
         expect((await market(ids.second)).vault).toBe(vaultBefore);
-        // The fees: everything above the account's rent minimum.
-        expect(report.feesSweptLamports).toBe(collected);
+        // The fees: everything above the account's rent minimum. The run
+        // collects first, where Bench's half of a position's fees has
+        // reached 0.01 SOL: none of this test's tokens holds that much yet,
+        // and whatever another token on this surfnet brought in is forwarded
+        // with the rest.
+        expect(report.collectionFailures).toEqual({});
+        const forwarded = collected + report.collectionLamports;
+        expect(report.feesSweptLamports).toBe(forwarded);
         expect(report.sweepFailure).toBeUndefined();
-        expect(await balance(treasury)).toBe(collected);
+        expect(await balance(treasury)).toBe(forwarded);
         expect(await balance(benchFees)).toBe(rentMinimum);
 
         // Nothing is left to forward: the next run sends no sweep.
         const again = await settle("run");
+        expect(again.report.collections).toBe(0);
         expect(again.report.feesSweptLamports).toBe(0n);
         expect(again.report.sweepFailure).toBeUndefined();
-        expect(await balance(treasury)).toBe(collected);
+        expect(await balance(treasury)).toBe(forwarded);
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "while the restart is owed, the fees still leave the position: Bench collects its half, and the owner claims theirs from their browser",
+      async () => {
+        const a = await addresses(ids.second);
+        const mint = mints.get(ids.second)!;
+        // The pull's price drop paid the pool's fee like any trade, and the
+        // anchor, all that is left in the position, earned its share of it.
+        // Far less than the settle job collects for: it left it alone above.
+        const shown = await claimable(ids.second);
+        expect(shown.fees > 0n).toBe(true);
+        expect(shown.bench).toBe(shown.fees / 2n);
+        expect(shown.waiting).toBe(0n);
+        expect(shown.owner).toBe(shown.fees - shown.bench);
+        const before = await market(ids.second);
+        const feesBefore = await balance(benchFees);
+        const ownerBefore = await balance(walletOf(ids.second));
+        const payerBefore = await balance(payer.address);
+
+        // Bench's collection, as the job sends one, here for any amount.
+        const { noted, sender: noting } = notingSender();
+        expect(
+          await collectFees(
+            mint,
+            { accounts: createAccountReader(RPC!), sender: noting },
+            { minLamports: 1n }
+          )
+        ).toEqual({ status: "collected", lamports: shown.bench });
+        const collection = await sentWith(noted, feesCollectedEvent, mint);
+        expect(collection).toBeDefined();
+        if (!collection) return;
+        sent.push(collection.signature);
+        expect(collection.event.feesClaimed).toBe(shown.fees);
+        expect(collection.event.benchFees).toBe(shown.bench);
+        expect(collection.event.kept).toBe(shown.fees - shown.bench);
+
+        // Bench's half is in the program's account, the owner's half waits
+        // in the token's SOL vault, and the owner's wallet didn't move.
+        // Bench's payer paid the fee and its priority fee, nothing else:
+        // what it lent for the wrapped SOL account came back.
+        expect((await balance(benchFees)) - feesBefore).toBe(shown.bench);
+        expect((await balance(a.saleVault)) - rentMinimum).toBe(
+          shown.fees - shown.bench
+        );
+        expect(await balance(walletOf(ids.second))).toBe(ownerBefore);
+        const spent = payerBefore - (await balance(payer.address));
+        expect(spent >= 5_000n && spent <= 205_000n).toBe(true);
+        // The market is as it was, and the restart is still owed.
+        const between = await market(ids.second);
+        expect(between.pool.sqrtPrice).toBe(before.pool.sqrtPrice);
+        expect(between.pool.liquidity).toBe(before.pool.liquidity);
+        expect(between.position.unlockedLiquidity).toBe(0n);
+        expect(between.position.permanentLockedLiquidity).toBe(
+          before.position.permanentLockedLiquidity
+        );
+        expect(between.vault).toBe(before.vault);
+        expect((await launchRecord(ids.second)).restartPending).toBe(true);
+        // A second collection has nothing to bring Bench: nothing is sent.
+        expect(
+          await collectFees(
+            mint,
+            { accounts: createAccountReader(RPC!), sender: noting },
+            { minLamports: 1n }
+          )
+        ).toEqual({ status: "below-threshold", lamports: 0n });
+
+        // The owner's page: no fees in the position any more, their half
+        // waiting. Their claim pays exactly that, with one signature and no
+        // passkey, and Bench's payer pays the fee only.
+        const waitingNow = await claimable(ids.second);
+        expect(waitingNow.fees).toBe(0n);
+        expect(waitingNow.bench).toBe(0n);
+        expect(waitingNow.waiting).toBe(shown.fees - shown.bench);
+        expect(waitingNow.owner).toBe(waitingNow.waiting);
+        expect(waitingNow.payable).toBe(true);
+        const feesBetween = await balance(benchFees);
+        const payerBetween = await balance(payer.address);
+        const outcome = await claim(ids.second);
+        expect(outcome.payout).toEqual({ owner: waitingNow.owner, bench: 0n });
+        const event = await feesClaimedEvent(outcome.signature);
+        expect(event.mint).toBe(mint);
+        expect(event.owner).toBe(walletOf(ids.second));
+        expect(event.feesClaimed).toBe(0n);
+        expect(event.benchFees).toBe(0n);
+        expect(event.paid).toBe(waitingNow.owner);
+        expect((await balance(walletOf(ids.second))) - ownerBefore).toBe(
+          waitingNow.owner
+        );
+        expect(await balance(benchFees)).toBe(feesBetween);
+        expect(await balance(a.saleVault)).toBe(rentMinimum);
+        expect(payerBetween - (await balance(payer.address))).toBe(CLAIM_FEE);
+        console.log(
+          `[e2e] while the restart was owed, the anchor's fees were ${shown.fees} lamports: Bench collected ${shown.bench}, the owner claimed ${waitingNow.owner}`
+        );
+
+        // Neither touched the restart: it is still owed, and no pull is offered.
+        const after = await market(ids.second);
+        expect(after.pool.sqrtPrice).toBe(before.pool.sqrtPrice);
+        expect(after.position.unlockedLiquidity).toBe(0n);
+        expect(after.vault).toBe(before.vault);
+        expect((await launchRecord(ids.second)).restartPending).toBe(true);
+        expect((await page(ids.second)).status).toBe("restart-pending");
       },
       TIMEOUT_MS
     );
@@ -1352,7 +1671,248 @@ suite(
     );
 
     test(
-      "every transaction was version 1, and a pull is the passkey check and the pull itself, signed by Bench's payer and the owner",
+      "Bench refuses a claim that can't pay before anything is signed: an empty wallet that would end below its rent minimum, less than a claim's fee, and a member without a token",
+      async () => {
+        // The third owner's token has only launched. Its position earned the
+        // presale buy's fee, and half of that is the owner's: more than a
+        // claim costs Bench, but their wallet has never held a lamport
+        // (Bench pays for everything they send), and Solana lets no payment
+        // leave a wallet below its rent minimum.
+        const shown = await claimable(ids.third);
+        expect(shown.fees > 0n).toBe(true);
+        expect(shown.owner > CLAIM_FEE).toBe(true);
+        expect(shown.owner < rentMinimum).toBe(true);
+        expect(shown.walletLamports).toBe(0n);
+        // The page knows it, with the reason Bench will give.
+        expect(shown.payable).toBe(false);
+        expect(shown.refusal).toBe("owner_below_rent");
+        expect(await claimRefusal(ids.third)).toBe("owner_below_rent");
+
+        // The first owner pulled everything twice. What their position
+        // holds is the fee of the last pull's price drop, on the little SOL
+        // the anchor held: less than the fee Bench would pay for a claim.
+        const little = await claimable(ids.first);
+        expect(little.owner > 0n).toBe(true);
+        expect(little.owner < CLAIM_FEE).toBe(true);
+        expect(little.refusal).toBe("below_minimum");
+        expect(await claimRefusal(ids.first)).toBe("below_minimum");
+
+        // The depositor is a member without a token of their own.
+        expect(await claimRefusal(ids.depositor)).toBe("no_token");
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "the owner claims their fees from their browser: one signature and no passkey, exactly what their page showed into their wallet, Bench's half into the program's account, the market untouched",
+      async () => {
+        const a = await addresses(ids.third);
+        const mint = mints.get(ids.third)!;
+        await buy(holder, ids.third, BUY_THIRD);
+
+        // What the position earned: 1.5% of the presale buy and of this
+        // one, less Meteora's fifth. Bench's half of it, and the owner's,
+        // which now is more than an empty wallet needs.
+        const shown = await claimable(ids.third);
+        const traded = DEPOSIT_THIRD + BUY_THIRD;
+        expect(shown.fees > (traded * 119n) / 10_000n).toBe(true);
+        expect(shown.fees < (traded * 121n) / 10_000n).toBe(true);
+        expect(shown.bench).toBe(shown.fees / 2n);
+        expect(shown.owner).toBe(shown.fees - shown.bench + shown.waiting);
+        expect(shown.owner >= rentMinimum).toBe(true);
+        expect(shown.refusal).toBeNull();
+
+        const before = await market(ids.third);
+        const feesBefore = await balance(benchFees);
+        const payerBefore = await balance(payer.address);
+        const submittedBefore = claimsSubmitted;
+        const signed: string[] = [];
+        const outcome = await claim(ids.third, signed);
+        // Bench prepared the claim for what the page showed; the owner
+        // signed one transaction, and it went to the cluster once.
+        expect(outcome.payout).toEqual({
+          owner: shown.owner,
+          bench: shown.bench,
+        });
+        expect(signed.length).toBe(1);
+        firstClaimWire = signed[0];
+        expect(claimsSubmitted).toBe(submittedBefore + 1);
+
+        // The program's own account of it.
+        const event = await feesClaimedEvent(outcome.signature);
+        expect(event.mint).toBe(mint);
+        expect(event.owner).toBe(walletOf(ids.third));
+        expect(event.feesClaimed).toBe(shown.fees);
+        expect(event.benchFees).toBe(shown.bench);
+        expect(event.paid).toBe(shown.owner);
+
+        // The owner's wallet holds exactly what the page showed, Bench's
+        // account gained its half, and Bench's payer paid the fee only: two
+        // signatures. What it lent for the wrapped SOL account came back.
+        expect(await balance(walletOf(ids.third))).toBe(shown.owner);
+        expect((await balance(benchFees)) - feesBefore).toBe(shown.bench);
+        expect(payerBefore - (await balance(payer.address))).toBe(CLAIM_FEE);
+        expect(await balance(a.saleVault)).toBe(rentMinimum);
+        console.log(
+          `[e2e] the claim paid the owner ${shown.owner} and Bench ${shown.bench} of ${shown.fees} lamports of fees`
+        );
+
+        // Only the fees left the pool: the price, the liquidity, the
+        // position and the token vault are as they were, and no pull counts.
+        const after = await market(ids.third);
+        expect(before.poolSol - after.poolSol).toBe(shown.fees);
+        expect(after.pool.sqrtPrice).toBe(before.pool.sqrtPrice);
+        expect(after.pool.liquidity).toBe(before.pool.liquidity);
+        expect(after.position.unlockedLiquidity).toBe(
+          before.position.unlockedLiquidity
+        );
+        expect(after.position.permanentLockedLiquidity).toBe(
+          before.position.permanentLockedLiquidity
+        );
+        expect(after.vault).toBe(before.vault);
+        const record = await launchRecord(ids.third);
+        expect(record.pulls).toBe(0);
+        expect(record.restartPending).toBe(false);
+
+        // Nothing is left: the page shows it, Bench refuses another claim
+        // before the owner signs, and the claim they signed doesn't work
+        // twice. Nor does it work for another member.
+        const left = await claimable(ids.third);
+        expect(left.fees).toBe(0n);
+        expect(left.owner).toBe(0n);
+        expect(left.refusal).toBe("nothing_to_claim");
+        expect(await claimRefusal(ids.third)).toBe("nothing_to_claim");
+        const payerAfter = await balance(payer.address);
+        expect(await relayRefusal(ids.third, firstClaimWire)).toBe(
+          "nothing_to_claim"
+        );
+        expect(await relayRefusal(ids.first, firstClaimWire)).toBe(
+          "not_own_wallet"
+        );
+        expect(claimsSubmitted).toBe(submittedBefore + 1);
+        expect(await balance(payer.address)).toBe(payerAfter);
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "the settle job collects Bench's half of a token's fees and forwards it to the treasury; the owner's half waits, and their next claim pays it with their half of what came in since",
+      async () => {
+        const a = await addresses(ids.third);
+        const mint = mints.get(ids.third)!;
+        await buy(holder, ids.third, BUY_FOR_BENCH);
+        const shown = await claimable(ids.third);
+        expect(shown.bench).toBe(shown.fees / 2n);
+        // More than the 0.01 SOL the job collects for, and than the 0.05 SOL
+        // it forwards from.
+        expect(shown.bench > SOL / 20n).toBe(true);
+        const before = await market(ids.third);
+        const ownerBefore = await balance(walletOf(ids.third));
+        const inAccount = (await balance(benchFees)) - rentMinimum;
+        const treasuryBefore = await balance(treasury);
+
+        // A dry run lists the collection, counts it towards what a run
+        // would forward, and sends nothing.
+        const dry = await settle("dry-run");
+        expect(dry.report.stopped).toBeUndefined();
+        expect(dry.report.collectableTokens).toBeGreaterThanOrEqual(1);
+        expect(dry.report.collectableLamports >= shown.bench).toBe(true);
+        expect(dry.report.collections).toBe(0);
+        expect(dry.report.feesCollectedLamports).toBe(inAccount);
+        expect(dry.report.feesSweptLamports).toBe(0n);
+        expect(dry.jobSent).toEqual([]);
+        expect((await claimable(ids.third)).fees).toBe(shown.fees);
+        expect(await balance(treasury)).toBe(treasuryBefore);
+
+        const payerBefore = await balance(payer.address);
+        const { report, jobSent } = await settle("run");
+        expect(report.stopped).toBeUndefined();
+        expect(report.collections).toBeGreaterThanOrEqual(1);
+        expect(report.collectionFailures).toEqual({});
+        expect(report.collectionLamports >= shown.bench).toBe(true);
+        // The collection's own transaction: all of the position's fees came
+        // out, Bench's half went to the program's account, the rest stayed.
+        const collection = await sentWith(jobSent, feesCollectedEvent, mint);
+        expect(collection).toBeDefined();
+        if (!collection) return;
+        sent.push(collection.signature);
+        expect(collection.event.feesClaimed).toBe(shown.fees);
+        expect(collection.event.benchFees).toBe(shown.bench);
+        expect(collection.event.kept).toBe(shown.fees - shown.bench);
+        // The same run forwarded it, with what the account already held.
+        expect(report.feesSweptLamports).toBe(
+          inAccount + report.collectionLamports
+        );
+        expect(report.sweepFailure).toBeUndefined();
+        expect((await balance(treasury)) - treasuryBefore).toBe(
+          report.feesSweptLamports
+        );
+        expect(await balance(benchFees)).toBe(rentMinimum);
+        // The owner's half waits in the token's SOL vault; their wallet
+        // didn't move, and the market is as it was.
+        expect(await balance(walletOf(ids.third))).toBe(ownerBefore);
+        expect((await balance(a.saleVault)) - rentMinimum).toBe(
+          shown.fees - shown.bench
+        );
+        const between = await market(ids.third);
+        expect(before.poolSol - between.poolSol).toBe(shown.fees);
+        expect(between.pool.sqrtPrice).toBe(before.pool.sqrtPrice);
+        expect(between.pool.liquidity).toBe(before.pool.liquidity);
+        expect(between.position.unlockedLiquidity).toBe(
+          before.position.unlockedLiquidity
+        );
+        expect(between.vault).toBe(before.vault);
+        // Bench's payer paid the two fees and the collection's priority fee.
+        const spent = payerBefore - (await balance(payer.address));
+        expect(spent >= 10_000n && spent < 500_000n).toBe(true);
+        console.log(
+          `[e2e] the settle job collected ${shown.bench} lamports for Bench, forwarded ${report.feesSweptLamports} to the treasury and spent ${spent}; ${shown.fees - shown.bench} wait for the owner`
+        );
+
+        // Nothing is left to collect: the next run sends no collection.
+        const again = await settle("run");
+        expect(again.report.collections).toBe(0);
+        expect(again.report.collectionFailures).toEqual({});
+        expect(
+          await sentWith(again.jobSent, feesCollectedEvent, mint)
+        ).toBeUndefined();
+
+        // The owner's page: no fees in the position, their half waiting.
+        // After another buy, their claim pays what waited and their half of
+        // the new fees, to the lamport.
+        const waitingNow = await claimable(ids.third);
+        expect(waitingNow.fees).toBe(0n);
+        expect(waitingNow.waiting).toBe(shown.fees - shown.bench);
+        expect(waitingNow.owner).toBe(waitingNow.waiting);
+        await buy(holder, ids.third, BUY_SINCE);
+        const shownNow = await claimable(ids.third);
+        expect(shownNow.waiting).toBe(waitingNow.waiting);
+        expect(shownNow.fees > 0n).toBe(true);
+        expect(shownNow.bench).toBe(shownNow.fees / 2n);
+        expect(shownNow.owner).toBe(
+          shownNow.waiting + shownNow.fees - shownNow.bench
+        );
+        const feesBefore = await balance(benchFees);
+        const outcome = await claim(ids.third);
+        expect(outcome.payout).toEqual({
+          owner: shownNow.owner,
+          bench: shownNow.bench,
+        });
+        const event = await feesClaimedEvent(outcome.signature);
+        expect(event.feesClaimed).toBe(shownNow.fees);
+        expect(event.benchFees).toBe(shownNow.bench);
+        expect(event.paid).toBe(shownNow.owner);
+        expect((await balance(walletOf(ids.third))) - ownerBefore).toBe(
+          shownNow.owner
+        );
+        expect((await balance(benchFees)) - feesBefore).toBe(shownNow.bench);
+        expect(await balance(a.saleVault)).toBe(rentMinimum);
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "every transaction was version 1; a pull is the passkey check and the pull itself, a claim is the claim alone, each signed by Bench's payer and the owner",
       async () => {
         const versionOf = async (signature: Signature) =>
           (
@@ -1389,6 +1949,26 @@ suite(
         );
         console.log(
           `[e2e] a pull is ${getBase64Encoder().encode(firstPullWire).length} bytes as a version 1 transaction`
+        );
+        // The claim as the third owner's browser signed it, before Bench's
+        // payer did: the same two signers, one instruction, no passkey.
+        const claimed = getTransactionDecoder().decode(
+          getBase64Encoder().encode(firstClaimWire)
+        );
+        expect(Object.keys(claimed.signatures)).toEqual([
+          payer.address,
+          walletOf(ids.third),
+        ]);
+        const claimMessage = getCompiledTransactionMessageDecoder().decode(
+          claimed.messageBytes
+        );
+        expect(claimMessage.version).toBe(1);
+        if (claimMessage.version !== 1) return;
+        expect(
+          decompileTransactionMessage(claimMessage).instructions.length
+        ).toBe(1);
+        console.log(
+          `[e2e] a claim is ${getBase64Encoder().encode(firstClaimWire).length} bytes as a version 1 transaction`
         );
       },
       TIMEOUT_MS

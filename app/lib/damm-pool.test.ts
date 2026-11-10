@@ -102,6 +102,14 @@ function key(seed: number) {
   return { bytes, address: getAddressDecoder().decode(bytes) };
 }
 
+/** A 256-bit number whose 32 bytes are distinct, the lowest being `seed`. */
+function wide(seed: number): bigint {
+  let value = 0n;
+  for (let i = 0; i < 32; i++)
+    value |= BigInt((seed + i) & 0xff) << BigInt(8 * i);
+  return value;
+}
+
 const template = launchTemplate(50_000_000_000n);
 
 describe("decodeDammPool", () => {
@@ -142,6 +150,8 @@ describe("decodeDammPool", () => {
     put(data, at("activation_type"), 1, 11n);
     put(data, at("pool_status"), 1, 12n);
     put(data, at("collect_fee_mode"), 1, 13n);
+    put(data, at("fee_a_per_liquidity"), 32, wide(14));
+    put(data, at("fee_b_per_liquidity"), 32, wide(77));
     put(data, at("permanent_lock_liquidity"), 16, template.anchorLiquidity);
     data.set(creator.bytes, at("creator"));
 
@@ -169,9 +179,28 @@ describe("decodeDammPool", () => {
       activationType: 11,
       poolStatus: 12,
       collectFeeMode: 13,
+      feeAPerLiquidity: wide(14),
+      feeBPerLiquidity: wide(77),
       permanentLockLiquidity: template.anchorLiquidity,
       creator: creator.address,
     });
+  });
+
+  test("the fee counters are 256-bit numbers, lowest byte first", () => {
+    const data = blank("Pool", DAMM_POOL_SIZE);
+    const a = offsetOf("Pool", "fee_a_per_liquidity");
+    const b = offsetOf("Pool", "fee_b_per_liquidity");
+    // The first byte is worth 1, the last byte's top bit 2^255.
+    data[a] = 1;
+    data[b + 31] = 0x80;
+    const { feeAPerLiquidity, feeBPerLiquidity } = decodeDammPool(data);
+    expect(feeAPerLiquidity).toBe(1n);
+    expect(feeBPerLiquidity).toBe(1n << 255n);
+    // Each counter's 32 bytes, and no byte of its neighbors.
+    data.fill(0xff, a, a + 32);
+    data.fill(0, b, b + 32);
+    expect(decodeDammPool(data).feeAPerLiquidity).toBe((1n << 256n) - 1n);
+    expect(decodeDammPool(data).feeBPerLiquidity).toBe(0n);
   });
 
   test("anything but a pool account is refused", () => {
@@ -204,6 +233,8 @@ describe("decodeDammPosition", () => {
 
     data.set(pool.bytes, at("pool"));
     data.set(nftMint.bytes, at("nft_mint"));
+    put(data, at("fee_a_per_token_checkpoint"), 32, wide(99));
+    put(data, at("fee_b_per_token_checkpoint"), 32, wide(133));
     put(data, at("fee_a_pending"), 8, 111n);
     put(data, at("fee_b_pending"), 8, 222n);
     put(data, at("unlocked_liquidity"), 16, unlocked);
@@ -213,12 +244,32 @@ describe("decodeDammPosition", () => {
     expect(decodeDammPosition(data)).toEqual({
       pool: pool.address,
       nftMint: nftMint.address,
+      feeAPerTokenCheckpoint: wide(99),
+      feeBPerTokenCheckpoint: wide(133),
       feeAPending: 111n,
       feeBPending: 222n,
       unlockedLiquidity: unlocked,
       vestedLiquidity: 333n,
       permanentLockedLiquidity: template.anchorLiquidity,
     });
+  });
+
+  test("the checkpoints are 256-bit numbers, lowest byte first", () => {
+    const data = blank("Position", DAMM_POSITION_SIZE);
+    const a = offsetOf("Position", "fee_a_per_token_checkpoint");
+    const b = offsetOf("Position", "fee_b_per_token_checkpoint");
+    data[a] = 1;
+    data[b + 31] = 0x80;
+    const position = decodeDammPosition(data);
+    expect(position.feeAPerTokenCheckpoint).toBe(1n);
+    expect(position.feeBPerTokenCheckpoint).toBe(1n << 255n);
+    // Each checkpoint's 32 bytes, and no byte of its neighbors.
+    data.fill(0xff, a, a + 32);
+    data.fill(0, b, b + 32);
+    expect(decodeDammPosition(data).feeAPerTokenCheckpoint).toBe(
+      (1n << 256n) - 1n
+    );
+    expect(decodeDammPosition(data).feeBPerTokenCheckpoint).toBe(0n);
   });
 
   test("anything but a position account is refused", () => {

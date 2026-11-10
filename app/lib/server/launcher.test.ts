@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
+  AccountRole,
   address,
   decompileTransactionMessage,
   generateKeyPairSigner,
@@ -10,6 +11,7 @@ import {
   getAddressEncoder,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
+  getProgramDerivedAddress,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   getTransactionDecoder,
@@ -18,6 +20,7 @@ import {
   getU32Encoder,
   getU64Decoder,
   getU64Encoder,
+  isSignerRole,
   none,
   verifySignature,
   type Address,
@@ -38,6 +41,7 @@ import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   CLOSE_TICKET_DISCRIMINATOR,
+  COLLECT_FEES_DISCRIMINATOR,
   findBenchFeesPda,
   findGlobalPda,
   findTokenStatePda,
@@ -57,6 +61,7 @@ import {
   LAUNCH_DISCRIMINATOR,
   LAUNCH_RECORD_DISCRIMINATOR,
   PAYOUT_DISCRIMINATOR,
+  PULL_WSOL_SEED,
   RESEED_DISCRIMINATOR,
   SalePhase,
   SWEEP_TREASURY_DISCRIMINATOR,
@@ -122,6 +127,7 @@ import {
   payOutToken,
   SEND_TIMEOUT_MS,
   SETTLE_SALES_USAGE,
+  FEE_READ_FAILURE_LIMIT,
   TICKET_CLOSE_FAILURE_LIMIT,
   TICKET_DUE_MARGIN_SECONDS,
   settleSales,
@@ -132,12 +138,20 @@ import {
   type PendingCloses,
   type SettleDependencies,
   type SettleOptions,
+  type TokenRef,
 } from "./launcher";
 import {
   createLauncherDependencies,
   createSettleDependencies,
 } from "./launcher-runtime";
 import {
+  buildCollectFeesInstruction,
+  COLLECT_COMPUTE_UNIT_LIMIT,
+  COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  COLLECT_MIN_LAMPORTS,
+  COLLECT_PRIORITY_FEE,
+  collectFees,
+  readCollectableFees,
   readCollectedFees,
   RESEED_COMPUTE_UNIT_LIMIT,
   RESEED_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
@@ -202,6 +216,11 @@ function encodePool(pool: DammPool): Uint8Array {
     data.set(getU64Encoder().encode(value), at);
   const u128 = (at: number, value: bigint) =>
     data.set(getU128Encoder().encode(value), at);
+  // A 256-bit number, little-endian: its low 128 bits, then its high 128.
+  const u256 = (at: number, value: bigint) => {
+    u128(at, BigInt.asUintN(128, value));
+    u128(at + 16, value >> 128n);
+  };
   u64(8, pool.fee.cliffFeeNumerator);
   data[16] = pool.fee.baseFeeMode;
   data.set(getU16Encoder().encode(pool.fee.numberOfPeriod), 22);
@@ -223,6 +242,8 @@ function encodePool(pool: DammPool): Uint8Array {
   data[480] = pool.activationType;
   data[481] = pool.poolStatus;
   data[484] = pool.collectFeeMode;
+  u256(488, pool.feeAPerLiquidity);
+  u256(520, pool.feeBPerLiquidity);
   u128(552, pool.permanentLockLiquidity);
   key(648, pool.creator);
   return data;
@@ -232,8 +253,15 @@ function encodePool(pool: DammPool): Uint8Array {
 function encodePosition(position: DammPosition): Uint8Array {
   const data = new Uint8Array(DAMM_POSITION_SIZE);
   data.set(POSITION_DISCRIMINATOR);
+  // A 256-bit number, little-endian: its low 128 bits, then its high 128.
+  const u256 = (at: number, value: bigint) => {
+    data.set(getU128Encoder().encode(BigInt.asUintN(128, value)), at);
+    data.set(getU128Encoder().encode(value >> 128n), at + 16);
+  };
   data.set(getAddressEncoder().encode(position.pool), 8);
   data.set(getAddressEncoder().encode(position.nftMint), 40);
+  u256(72, position.feeAPerTokenCheckpoint);
+  u256(104, position.feeBPerTokenCheckpoint);
   data.set(getU64Encoder().encode(position.feeAPending), 136);
   data.set(getU64Encoder().encode(position.feeBPending), 144);
   data.set(getU128Encoder().encode(position.unlockedLiquidity), 152);
@@ -369,6 +397,7 @@ type Kind =
   | "payout"
   | "close-ticket"
   | "reseed"
+  | "collect-fees"
   | "sweep-treasury";
 
 type SentInstruction = {
@@ -427,6 +456,8 @@ async function decodeSent(wire: Base64EncodedWireTransaction): Promise<Sent> {
       else if (startsWith(data, CLOSE_TICKET_DISCRIMINATOR))
         kind = "close-ticket";
       else if (startsWith(data, RESEED_DISCRIMINATOR)) kind = "reseed";
+      else if (startsWith(data, COLLECT_FEES_DISCRIMINATOR))
+        kind = "collect-fees";
       else if (startsWith(data, SWEEP_TREASURY_DISCRIMINATOR))
         kind = "sweep-treasury";
       else throw new Error("A Bench instruction the launcher never sends");
@@ -673,6 +704,8 @@ async function runLaunch(
       activationType: 1,
       poolStatus: 0,
       collectFeeMode: 1,
+      feeAPerLiquidity: 0n,
+      feeBPerLiquidity: 0n,
       permanentLockLiquidity: template.anchorLiquidity,
       creator: stateAddress,
     })
@@ -684,6 +717,8 @@ async function runLaunch(
     encodePosition({
       pool: a.pool,
       nftMint: a.positionNftMint,
+      feeAPerTokenCheckpoint: 0n,
+      feeBPerTokenCheckpoint: 0n,
       feeAPending: 0n,
       feeBPending: 0n,
       unlockedLiquidity: template.launchLiquidity - template.anchorLiquidity,
@@ -861,6 +896,107 @@ async function runReseed(
   return { trace: 9, units: 86_806n };
 }
 
+/**
+ * What a position is owed in SOL, as DAMM v2 counts it: what is pending, and
+ * what its liquidity has earned since its checkpoint (the pool's counter is
+ * scaled by 2^128).
+ */
+function feesOwed(pool: DammPool, position: DammPosition): bigint {
+  const liquidity =
+    position.unlockedLiquidity +
+    position.vestedLiquidity +
+    position.permanentLockedLiquidity;
+  const growth = BigInt.asUintN(
+    256,
+    pool.feeBPerLiquidity - position.feeBPerTokenCheckpoint
+  );
+  return position.feeBPending + ((liquidity * growth) >> 128n);
+}
+
+/**
+ * `collect_fees`, as fees.rs does it: DAMM v2 pays the position's fees out,
+ * Bench's half goes to `["bench_fees"]`, and the owner's half, with the odd
+ * lamport, stays in the token's SOL vault.
+ */
+async function runCollectFees(
+  ledger: Ledger,
+  accounts: Address[]
+): Promise<Ran> {
+  const [payer, stateAddress, recordAddress] = accounts;
+  const state = readState(ledger, stateAddress);
+  const record = readRecord(ledger, recordAddress);
+  if (!state || !record) throw custom(3012, "AccountNotInitialized");
+  const global = await settingsOf(ledger);
+  const a = await findLaunchAddresses({
+    mint: state.mint,
+    dammConfig: global.dammConfig,
+  });
+  const [tokenState] = await findTokenStatePda({ owner: state.owner });
+  const [pullWsol] = await getProgramDerivedAddress({
+    programAddress: BENCH_PROGRAM_ADDRESS,
+    seeds: [PULL_WSOL_SEED, getAddressEncoder().encode(state.mint)],
+  });
+  const [benchFees] = await findBenchFeesPda();
+  // The pool and the position are the record's; the owner's wallet isn't named.
+  const expected = [
+    payer,
+    tokenState,
+    a.launchRecord,
+    state.mint,
+    WSOL_MINT_ADDRESS,
+    a.tokenVault,
+    a.saleVault,
+    pullWsol,
+    benchFees,
+    a.poolAuthority,
+    record.pool,
+    record.position,
+    a.positionNftAccount,
+    a.dammTokenAVault,
+    a.dammTokenBVault,
+    TOKEN_PROGRAM_ADDRESS,
+    SYSTEM_PROGRAM,
+    a.dammEventAuthority,
+    DAMM_V2_PROGRAM_ADDRESS,
+  ];
+  if (
+    accounts.length !== expected.length ||
+    expected.some((account, i) => accounts[i] !== account)
+  )
+    throw custom(2006, "ConstraintSeeds");
+  if (state.phase !== SalePhase.Live) throw anchorError(6074, "NotLive");
+
+  // The payer lends the wrapped-SOL account's rent, and has it back before
+  // the instruction ends.
+  debit(ledger, payer, TOKEN_ACCOUNT_RENT);
+  credit(ledger, payer, TOKEN_ACCOUNT_RENT);
+
+  const pool = decodeDammPool(ledger.get(record.pool)!.data);
+  const position = decodeDammPosition(ledger.get(record.position)!.data);
+  const fees = feesOwed(pool, position);
+  const half = fees / 2n;
+  // Nothing for Bench: no fees, or its account doesn't exist yet and
+  // couldn't take a half this small.
+  if (
+    half === 0n ||
+    (ledger.get(benchFees)?.lamports ?? 0n) + half < rentFor(0)
+  )
+    throw anchorError(6083, "NothingToCollect");
+  // DAMM v2 pays everything the position is owed and moves its checkpoint.
+  setData(
+    ledger,
+    record.position,
+    encodePosition({
+      ...position,
+      feeBPerTokenCheckpoint: pool.feeBPerLiquidity,
+      feeBPending: 0n,
+    })
+  );
+  credit(ledger, benchFees, half);
+  credit(ledger, a.saleVault, fees - half);
+  return { trace: 9, units: 56_900n };
+}
+
 /** `sweep_treasury`: everything in `["bench_fees"]` above its rent minimum, to the treasury in the settings. */
 async function runSweepTreasury(
   ledger: Ledger,
@@ -930,9 +1066,11 @@ async function runTransaction(
               ? await runPayout(work, instruction.accounts, env)
               : instruction.kind === "reseed"
                 ? await runReseed(work, instruction.accounts, env)
-                : instruction.kind === "sweep-treasury"
-                  ? await runSweepTreasury(work, instruction.accounts)
-                  : await runCloseTicket(work, instruction.accounts, env);
+                : instruction.kind === "collect-fees"
+                  ? await runCollectFees(work, instruction.accounts)
+                  : instruction.kind === "sweep-treasury"
+                    ? await runSweepTreasury(work, instruction.accounts)
+                    : await runCloseTicket(work, instruction.accounts, env);
       trace += ran.trace;
       units += ran.units;
     } catch (error) {
@@ -972,6 +1110,8 @@ type RpcOptions = {
   hideStatus?: boolean;
   /** The RPC throws on these calls, naming its own URL. */
   down?: boolean;
+  /** Runs right before a transaction is simulated. */
+  beforeSimulation?: (sent: Sent) => void | Promise<void>;
   /** Runs right before a transaction that is about to land. */
   beforeLanding?: (sent: Sent) => void | Promise<void>;
 };
@@ -1018,6 +1158,7 @@ function createFakeRpc(chain: FakeChain, env: Env): FakeRpc {
       down();
       const sent = await decodeSent(wire);
       rpc.simulations.push(sent);
+      await rpc.options.beforeSimulation?.(sent);
       const forced = rpc.options.simulationError?.(sent);
       if (forced)
         return {
@@ -1301,6 +1442,8 @@ describe("the test's own stand-ins", () => {
       activationType: 1,
       poolStatus: 0,
       collectFeeMode: 1,
+      feeAPerLiquidity: (4n << 128n) + 5n,
+      feeBPerLiquidity: (6n << 128n) + 7n,
       permanentLockLiquidity: TEMPLATE.anchorLiquidity,
       creator: DAMM_V2_PROGRAM_ADDRESS,
     };
@@ -1308,6 +1451,8 @@ describe("the test's own stand-ins", () => {
     const position: DammPosition = {
       pool: CONFIG,
       nftMint: WSOL_MINT_ADDRESS,
+      feeAPerTokenCheckpoint: (8n << 128n) + 9n,
+      feeBPerTokenCheckpoint: (10n << 128n) + 11n,
       feeAPending: 1n,
       feeBPending: 2n,
       unlockedLiquidity: TEMPLATE.launchLiquidity - TEMPLATE.anchorLiquidity,
@@ -3080,6 +3225,13 @@ function job(w: World, overrides: Partial<SettleDependencies> = {}) {
         .map(({ value }) => ({ mint: value.mint, pool: value.pool }))
         .sort((a, b) => (a.mint < b.mint ? -1 : 1));
     },
+    listLiveTokens: async (): Promise<TokenRef[]> => {
+      note("list live tokens");
+      return scan(w, readState)
+        .filter(({ value }) => value.phase === SalePhase.Live)
+        .map(({ value }) => ({ owner: value.owner, mint: value.mint }))
+        .sort((a, b) => (a.mint < b.mint ? -1 : 1));
+    },
     print: (line) => lines.push(line),
     ...overrides,
   };
@@ -3180,6 +3332,7 @@ describe("settleSales: run", () => {
       "list unpaid launches (after 3 sends)",
       "list empty tickets (after 6 sends)",
       "list pending restarts (after 7 sends)",
+      "list live tokens (after 7 sends)",
     ]);
     const landed = b.landed();
     expect(kindsOf(landed)).toEqual([
@@ -3234,6 +3387,12 @@ describe("settleSales: run", () => {
       reseeded: 0,
       restartsWaiting: 0,
       reseedFailures: {},
+      collectableTokens: 0,
+      collectableLamports: 0n,
+      feeReadFailures: 0,
+      collections: 0,
+      collectionLamports: 0n,
+      collectionFailures: {},
       feesCollectedLamports: 0n,
       feesSweptLamports: 0n,
       balanceLamports: start,
@@ -3266,6 +3425,7 @@ describe("settleSales: run", () => {
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] ticket closes: closed 1, failed 0",
       "[settle-sales] pending restarts: 0",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
     ]);
@@ -3880,6 +4040,12 @@ describe("settleSales: dry run", () => {
       reseeded: 0,
       restartsWaiting: 0,
       reseedFailures: {},
+      collectableTokens: 0,
+      collectableLamports: 0n,
+      feeReadFailures: 0,
+      collections: 0,
+      collectionLamports: 0n,
+      collectionFailures: {},
       feesCollectedLamports: 0n,
       feesSweptLamports: 0n,
       balanceLamports: balance,
@@ -3894,6 +4060,7 @@ describe("settleSales: dry run", () => {
       "[settle-sales] tokens with unpaid tickets: 1 (2 tickets)",
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] pending restarts: 0",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
     ]);
@@ -3963,6 +4130,7 @@ describe("settleSales: dry run", () => {
       "[settle-sales] tokens with unpaid tickets: 0 (0 tickets)",
       "[settle-sales] empty tickets: 0 (due 0)",
       "[settle-sales] pending restarts: 0",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       "[settle-sales] cost: at most about 0 SOL; bench_payer holds 10 SOL",
     ]);
@@ -3990,7 +4158,7 @@ async function setTreasury(w: World, lamports: bigint = SOL): Promise<Address> {
 }
 
 /** Bench's share of the fees as pulls leave it: `lamports` above the account's rent minimum. */
-async function collectFees(w: World, lamports: bigint): Promise<Address> {
+async function fundBenchFees(w: World, lamports: bigint): Promise<Address> {
   const [benchFees] = await findBenchFeesPda();
   const held = w.chain.accounts.get(benchFees)?.lamports ?? 0n;
   credit(
@@ -4140,7 +4308,7 @@ describe("reseedToken: the restart a pull left behind", () => {
 describe("sweepTreasury: Bench's share of the fees", () => {
   test("without a treasury nothing is forwarded", async () => {
     const w = await world();
-    await collectFees(w, SOL);
+    await fundBenchFees(w, SOL);
     expect(await readCollectedFees(w.deps)).toEqual({
       treasury: null,
       lamports: SOL,
@@ -4156,7 +4324,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
       status: "below-threshold",
       lamports: 0n,
     });
-    const benchFees = await collectFees(w, SWEEP_MIN_LAMPORTS - 1n);
+    const benchFees = await fundBenchFees(w, SWEEP_MIN_LAMPORTS - 1n);
     expect(await sweepTreasury(w.deps)).toEqual({
       status: "below-threshold",
       lamports: SWEEP_MIN_LAMPORTS - 1n,
@@ -4168,7 +4336,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   test("from the threshold on: everything above the rent minimum goes to the treasury in the settings", async () => {
     const w = await world();
     const treasury = await setTreasury(w);
-    const benchFees = await collectFees(w, SWEEP_MIN_LAMPORTS + 123n);
+    const benchFees = await fundBenchFees(w, SWEEP_MIN_LAMPORTS + 123n);
     const balance = w.balance();
 
     expect(await sweepTreasury(w.deps)).toEqual({
@@ -4201,7 +4369,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   test("the threshold can be set", async () => {
     const w = await world();
     const treasury = await setTreasury(w);
-    await collectFees(w, 10_000n);
+    await fundBenchFees(w, 10_000n);
     expect(await sweepTreasury(w.deps, { minLamports: 10_001n })).toEqual({
       status: "below-threshold",
       lamports: 10_000n,
@@ -4216,7 +4384,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   test("an empty treasury isn't sent less than its rent minimum: the program would refuse", async () => {
     const w = await world();
     const treasury = await setTreasury(w, 0n);
-    await collectFees(w, rentFor(0) - 1n);
+    await fundBenchFees(w, rentFor(0) - 1n);
     expect(await sweepTreasury(w.deps, { minLamports: 1n })).toEqual({
       status: "failed",
       kind: "treasury-below-rent",
@@ -4225,7 +4393,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
     expect(w.rpc.simulations).toHaveLength(0);
 
     // One lamport more, and it goes.
-    await collectFees(w, 1n);
+    await fundBenchFees(w, 1n);
     expect(await sweepTreasury(w.deps, { minLamports: 1n })).toEqual({
       status: "swept",
       lamports: rentFor(0),
@@ -4236,7 +4404,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   test("an RPC that doesn't answer, a chain that can't be read: a kind, nothing else", async () => {
     const w = await world();
     await setTreasury(w);
-    await collectFees(w, SOL);
+    await fundBenchFees(w, SOL);
     w.rpc.options.down = true;
     const down = await sweepTreasury(w.deps);
     expect(down).toEqual({ status: "failed", kind: "rpc-error" });
@@ -4263,7 +4431,7 @@ describe("settleSales: restarts and fees", () => {
     patchRecord(w, waiting, { restartPending: true });
     w.env.priceAtMinimum.add(ready.mint);
     const treasury = await setTreasury(w);
-    const benchFees = await collectFees(w, 2n * SOL);
+    const benchFees = await fundBenchFees(w, 2n * SOL);
     const sentBefore = w.rpc.landed.length;
     return {
       w,
@@ -4289,6 +4457,7 @@ describe("settleSales: restarts and fees", () => {
       "list unpaid launches",
       "list empty tickets",
       "list pending restarts",
+      "list live tokens",
     ]);
     expect(kindsOf(a.landed())).toEqual(["reseed", "sweep-treasury"]);
     expect(w.record(a.ready)?.restartPending).toBe(false);
@@ -4315,9 +4484,10 @@ describe("settleSales: restarts and fees", () => {
       spentLamports: spent,
     });
     expect(report.sweepFailure).toBeUndefined();
-    expect(j.lines.slice(-5)).toEqual([
+    expect(j.lines.slice(-6)).toEqual([
       "[settle-sales] pending restarts: 2",
       "[settle-sales] restarts: done 1, waiting for the price 1, failed 0",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 2 SOL (due to be forwarded)",
       "[settle-sales] fees forwarded: 2 SOL",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
@@ -4364,8 +4534,9 @@ describe("settleSales: restarts and fees", () => {
       feesSweptLamports: 0n,
       estimatedLamports: cost,
     });
-    expect(j.lines.slice(-3)).toEqual([
+    expect(j.lines.slice(-4)).toEqual([
       "[settle-sales] pending restarts: 2",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 2 SOL (due to be forwarded)",
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
     ]);
@@ -4377,7 +4548,7 @@ describe("settleSales: restarts and fees", () => {
 
   test("fees with no treasury to send them to: said, and the job isn't ok", async () => {
     const w = await world();
-    await collectFees(w, SOL);
+    await fundBenchFees(w, SOL);
     const j = job(w);
     const report = await j.run(RUN);
     expect(report.ok).toBe(false);
@@ -4437,6 +4608,916 @@ describe("settleSales: restarts and fees", () => {
   });
 });
 
+// ---------------------------------------------------------------- Bench's half of the fees
+
+/** Trading since the position's fees were last claimed: `lamports` more are pending in it. */
+function addFees(w: World, sale: Sale, lamports: bigint) {
+  const position = decodeDammPosition(
+    w.chain.accounts.get(sale.a.position)!.data
+  );
+  patchPosition(w, sale, { feeBPending: position.feeBPending + lamports });
+}
+
+/** What `sale`'s position is owed right now, by the chain's own count. */
+const feesIn = (w: World, sale: Sale) =>
+  feesOwed(
+    decodeDammPool(w.chain.accounts.get(sale.a.pool)!.data),
+    decodeDammPosition(w.chain.accounts.get(sale.a.position)!.data)
+  );
+
+/**
+ * Someone else's claim of `sale`'s fees, as each of the program's three makes
+ * it: the position is owed nothing, Bench's half is in the program's fee
+ * account and the owner's in the token's SOL vault.
+ */
+async function claimedElsewhere(w: World, sale: Sale) {
+  const fees = feesIn(w, sale);
+  const [benchFees] = await findBenchFeesPda();
+  patchPosition(w, sale, {
+    feeBPerTokenCheckpoint: decodeDammPool(
+      w.chain.accounts.get(sale.a.pool)!.data
+    ).feeBPerLiquidity,
+    feeBPending: 0n,
+  });
+  credit(w.chain.accounts, benchFees, fees / 2n);
+  credit(w.chain.accounts, sale.a.saleVault, fees - fees / 2n);
+}
+
+/**
+ * `count` live tokens, in mint order (the order the job lists them in), with
+ * their depositors paid; a treasury; and the program's fee account at its
+ * rent minimum, as `set_treasury` leaves it.
+ */
+async function liveWorld(count = 1) {
+  const w = await world();
+  const tokens: Sale[] = [];
+  for (let i = 0; i < count; i++) {
+    const sale = await w.addSale([SOL]);
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect((await payOutToken(sale, w.deps)).status).toBe("complete");
+    tokens.push(sale);
+  }
+  tokens.sort((a, b) => (a.mint < b.mint ? -1 : 1));
+  const treasury = await setTreasury(w);
+  const benchFees = await fundBenchFees(w, 0n);
+  // What a test itself sends starts here.
+  const sentBefore = w.rpc.sends.length;
+  const landedBefore = w.rpc.landed.length;
+  const simulatedBefore = w.rpc.simulations.length;
+  return {
+    w,
+    tokens,
+    treasury,
+    benchFees,
+    sent: () => w.rpc.sends.slice(sentBefore),
+    landed: () => w.rpc.landed.slice(landedBefore),
+    simulated: () => w.rpc.simulations.slice(simulatedBefore),
+  };
+}
+
+/** The mint a `collect_fees` names. */
+const collectedMint = (sent: Sent) =>
+  sent.instructions[0].kind === "collect-fees"
+    ? sent.instructions[0].accounts[3]
+    : undefined;
+
+describe("collectFees: Bench's half of a token's fees", () => {
+  test("below the minimum the fees stay in the position: a collection costs a fee", async () => {
+    expect(COLLECT_MIN_LAMPORTS).toBe(10_000_000n);
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    // No fees at all.
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "below-threshold",
+      lamports: 0n,
+    });
+    // One lamport short of the minimum for Bench: the odd lamport is the owner's.
+    addFees(w, sale, 2n * COLLECT_MIN_LAMPORTS - 1n);
+    expect(await readCollectableFees(sale, w.deps)).toBe(
+      COLLECT_MIN_LAMPORTS - 1n
+    );
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "below-threshold",
+      lamports: COLLECT_MIN_LAMPORTS - 1n,
+    });
+    expect(f.simulated()).toHaveLength(0);
+    expect(f.sent()).toHaveLength(0);
+    expect(feesIn(w, sale)).toBe(2n * COLLECT_MIN_LAMPORTS - 1n);
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0));
+  });
+
+  test("from the minimum on: one transaction of bench_payer's; Bench's half goes to the program's fee account, the owner's waits in the token's SOL vault", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addFees(w, sale, 2n * COLLECT_MIN_LAMPORTS + 1n);
+    const balance = w.balance();
+    const vault = lamportsAt(w, sale.a.saleVault);
+    expect(vault).toBe(rentFor(0));
+
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "collected",
+      lamports: COLLECT_MIN_LAMPORTS,
+    });
+    // Half, rounded down, for Bench. The rest waits for the owner, whose
+    // wallet wasn't asked and got nothing.
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + COLLECT_MIN_LAMPORTS);
+    expect(lamportsAt(w, sale.a.saleVault)).toBe(
+      vault + COLLECT_MIN_LAMPORTS + 1n
+    );
+    expect(lamportsAt(w, sale.owner)).toBe(0n);
+    expect(feesIn(w, sale)).toBe(0n);
+
+    expect(f.landed()).toHaveLength(1);
+    const [sent] = f.landed();
+    expect(sent.version).toBe(1);
+    expect(sent.feePayer).toBe(w.payer.address);
+    expect(sent.signers).toEqual([w.payer.address]);
+    expect(sent.config).toEqual({
+      computeUnitLimit: COLLECT_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      priorityFeeLamports: COLLECT_PRIORITY_FEE.startLamports,
+    });
+    expect(sent.instructions.map((instruction) => instruction.kind)).toEqual([
+      "collect-fees",
+    ]);
+    expect(collectedMint(sent)).toBe(sale.mint);
+    // It cost the fee and its priority fee, nothing else: the rent it lent
+    // came back.
+    expect(balance - w.balance()).toBe(
+      LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.startLamports
+    );
+
+    // Again: nothing is left for Bench.
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "below-threshold",
+      lamports: 0n,
+    });
+    expect(f.landed()).toHaveLength(1);
+  });
+
+  test("the instruction names the token's accounts and the record's pool; only the payer signs, and the owner's wallet isn't named", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    const instruction = await buildCollectFeesInstruction({
+      payer: w.payer.address,
+      owner: sale.owner,
+      mint: sale.mint,
+      pool: sale.a.pool,
+    });
+    expect(instruction.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
+    expect([...(instruction.data ?? [])]).toEqual([
+      ...COLLECT_FEES_DISCRIMINATOR,
+    ]);
+    const accounts = instruction.accounts ?? [];
+    const addresses = accounts.map((meta) => meta.address);
+    expect(addresses).toHaveLength(19);
+    expect(addresses.slice(0, 4)).toEqual([
+      w.payer.address,
+      sale.state,
+      sale.a.launchRecord,
+      sale.mint,
+    ]);
+    expect(addresses.slice(5, 7)).toEqual([
+      sale.a.tokenVault,
+      sale.a.saleVault,
+    ]);
+    expect(addresses[8]).toBe(f.benchFees);
+    expect(addresses.slice(10, 15)).toEqual([
+      sale.a.pool,
+      sale.a.position,
+      sale.a.positionNftAccount,
+      sale.a.dammTokenAVault,
+      sale.a.dammTokenBVault,
+    ]);
+    // Anyone may send it: whoever pays is its one signer.
+    expect(
+      accounts
+        .filter((meta) => isSignerRole(meta.role))
+        .map((meta) => meta.address)
+    ).toEqual([w.payer.address]);
+    expect(addresses).not.toContain(sale.owner);
+    // A fee claim doesn't write the pool.
+    expect(accounts[10].role).toBe(AccountRole.READONLY);
+  });
+
+  test("fees that came in since the position was last touched are collected with the rest", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    // The pool's counter is ahead of the position's checkpoint by what brings
+    // its liquidity 0.5 SOL; 0.1 SOL and a lamport were pending already.
+    const liquidity = TEMPLATE.launchLiquidity;
+    patchPool(w, sale, {
+      feeBPerLiquidity: ((500_000_000n << 128n) + liquidity - 1n) / liquidity,
+    });
+    addFees(w, sale, 100_000_001n);
+    expect(feesIn(w, sale)).toBe(600_000_001n);
+
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "collected",
+      lamports: 300_000_000n,
+    });
+    // What the program paid is what was read.
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + 300_000_000n);
+    expect(lamportsAt(w, sale.a.saleVault)).toBe(rentFor(0) + 300_000_001n);
+    expect(feesIn(w, sale)).toBe(0n);
+  });
+
+  test("the minimum can be set; nothing at all is never collected", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addFees(w, sale, 20_001n);
+    expect(
+      await collectFees(sale.mint, w.deps, { minLamports: 10_001n })
+    ).toEqual({ status: "below-threshold", lamports: 10_000n });
+    expect(
+      await collectFees(sale.mint, w.deps, { minLamports: 10_000n })
+    ).toEqual({ status: "collected", lamports: 10_000n });
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + 10_000n);
+
+    // With nothing for Bench there is nothing to send, whatever the minimum:
+    // the program would refuse it. A single lamport of fees is the owner's.
+    const simulations = f.simulated().length;
+    for (const fees of [0n, 1n]) {
+      addFees(w, sale, fees);
+      expect(await collectFees(sale.mint, w.deps, { minLamports: 0n })).toEqual(
+        { status: "below-threshold", lamports: 0n }
+      );
+    }
+    expect(f.simulated()).toHaveLength(simulations);
+    expect(f.landed()).toHaveLength(1);
+  });
+
+  test("without the program's fee account a half below its rent minimum can't be collected, and isn't tried", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    // No treasury was ever set: nothing lives at the fee account's address.
+    w.chain.accounts.delete(f.benchFees);
+    addFees(w, sale, 2n * rentFor(0) - 1n);
+    expect(await collectFees(sale.mint, w.deps, { minLamports: 1n })).toEqual({
+      status: "below-threshold",
+      lamports: 0n,
+    });
+    expect(f.simulated()).toHaveLength(0);
+    expect(feesIn(w, sale)).toBe(2n * rentFor(0) - 1n);
+
+    // A half worth an account creates it.
+    addFees(w, sale, 1n);
+    expect(await collectFees(sale.mint, w.deps, { minLamports: 1n })).toEqual({
+      status: "collected",
+      lamports: rentFor(0),
+    });
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0));
+  });
+
+  test("someone else collected in between: the program finds nothing, and nothing is sent", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addFees(w, sale, SOL);
+    const balance = w.balance();
+    // Read as due; by the time it is simulated, another sender's collection
+    // has landed.
+    w.rpc.options.beforeSimulation = () => claimedElsewhere(w, sale);
+    expect(await collectFees(sale.mint, w.deps)).toEqual({ status: "nothing" });
+    expect(f.simulated()).toHaveLength(1);
+    expect(f.sent()).toHaveLength(0);
+    // The refusal cost nothing.
+    expect(w.balance()).toBe(balance);
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + SOL / 2n);
+  });
+
+  test("a collection that lands late still counts, and the priority fee rises until it does", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addFees(w, sale, SOL);
+    w.rpc.options.blockhashLifetime = 3;
+    w.rpc.forgetSends();
+    // The first blockhash's sends are all lost; under the second it lands.
+    w.rpc.options.landOnSend = 5;
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "collected",
+      lamports: SOL / 2n,
+    });
+    expect(f.landed()).toHaveLength(1);
+    const [sent] = f.landed();
+    expect(sent.config.priorityFeeLamports).toBeGreaterThan(
+      COLLECT_PRIORITY_FEE.startLamports
+    );
+    expect(sent.config.priorityFeeLamports).toBeLessThanOrEqual(
+      COLLECT_PRIORITY_FEE.maxLamports
+    );
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + SOL / 2n);
+  });
+
+  test("a collection whose confirmation never shows isn't sent again: the position's fees are gone", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addFees(w, sale, SOL);
+    // It lands at once, but the RPC never reports it.
+    w.rpc.options = { hideStatus: true, blockhashLifetime: 3 };
+    expect(await collectFees(sale.mint, w.deps)).toEqual({
+      status: "collected",
+      lamports: SOL / 2n,
+    });
+    // When its blockhash had expired the chain was asked: Bench's half was
+    // under the minimum again, so nothing was signed a second time.
+    expect(f.landed()).toHaveLength(1);
+    expect(new Set(f.sent().map((sent) => sent.blockhash)).size).toBe(1);
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + SOL / 2n);
+  });
+
+  test("what goes wrong is a kind, and names nothing", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addFees(w, sale, SOL);
+
+    // The program refuses, and not because there is nothing to collect.
+    w.rpc.options.simulationError = () => ({
+      InstructionError: [0, { Custom: 3012 }],
+    });
+    const refused = await collectFees(sale.mint, w.deps);
+    expect(refused).toEqual({ status: "failed", kind: "simulation-failed" });
+    w.rpc.options.simulationError = undefined;
+
+    // The RPC doesn't answer.
+    w.rpc.options.down = true;
+    const down = await collectFees(sale.mint, w.deps);
+    expect(down).toEqual({ status: "failed", kind: "rpc-error" });
+    w.rpc.options.down = false;
+
+    // The chain can't be read.
+    w.chain.failReads = true;
+    const unread = await collectFees(sale.mint, w.deps);
+    expect(unread).toEqual({ status: "failed", kind: "chain-error" });
+    w.chain.failReads = false;
+
+    // A token that isn't live has no launch record.
+    const closed = await w.addSale([SOL]);
+    const notLive = await collectFees(closed.mint, w.deps);
+    expect(notLive).toEqual({ status: "failed", kind: "not-live" });
+    expect(await readCollectableFees(closed, w.deps)).toBe(0n);
+
+    // A record whose token can't be found.
+    const tokenVault = w.chain.accounts.get(sale.a.tokenVault)!;
+    w.chain.accounts.delete(sale.a.tokenVault);
+    const lost = await collectFees(sale.mint, w.deps);
+    expect(lost).toEqual({ status: "failed", kind: "no-token" });
+    w.chain.set(tokenVault);
+
+    // Nothing of all that was sent, and the fees are where they were.
+    expect(f.sent()).toHaveLength(0);
+    expect(feesIn(w, sale)).toBe(SOL);
+
+    // Simulated as due, but another sender's collection lands first: this
+    // one then fails on the chain, at its fee's cost.
+    const balance = w.balance();
+    w.rpc.options.beforeLanding = () => claimedElsewhere(w, sale);
+    const beaten = await collectFees(sale.mint, w.deps);
+    expect(beaten).toEqual({ status: "failed", kind: "landed-with-error" });
+    expect(balance - w.balance()).toBe(
+      LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.startLamports
+    );
+    // Bench's half arrived all the same, once.
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + SOL / 2n);
+
+    for (const outcome of [refused, down, unread, notLive, lost, beaten])
+      expectNothingNamed(outcome);
+  });
+});
+
+describe("settleSales: collections", () => {
+  /** Bench's half of what the tests below put into a position that is worth collecting from. */
+  const HALF = 300_000_000n;
+  const COLLECT_COST =
+    LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.maxLamports;
+  /** What a collection that lands at once really costs. */
+  const COLLECT_SPENT =
+    LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.startLamports;
+
+  test("a run collects where Bench's half has reached the minimum, then forwards it; the owners' halves wait in their tokens' SOL vaults", async () => {
+    const f = await liveWorld(4);
+    const { w } = f;
+    const [rich, ready, small, none] = f.tokens;
+    addFees(w, rich, 2n * HALF + 1n);
+    // Exactly the minimum for Bench, and one lamport short of it.
+    addFees(w, ready, 2n * COLLECT_MIN_LAMPORTS);
+    addFees(w, small, 2n * COLLECT_MIN_LAMPORTS - 1n);
+    const start = w.balance();
+    const j = job(w);
+    const report = await j.run(RUN);
+
+    // After the restarts, before the fees are forwarded.
+    expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
+      "resend closes",
+      "list closed sales",
+      "list unpaid launches",
+      "list empty tickets",
+      "list pending restarts",
+      "list live tokens",
+    ]);
+    const landed = f.landed();
+    expect(kindsOf(landed)).toEqual([
+      "collect-fees",
+      "collect-fees",
+      "sweep-treasury",
+    ]);
+    expect(landed.slice(0, 2).map(collectedMint)).toEqual([
+      rich.mint,
+      ready.mint,
+    ]);
+
+    // Bench's halves went through the program's account to the treasury in
+    // the same run.
+    const collected = HALF + COLLECT_MIN_LAMPORTS;
+    expect(lamportsAt(w, f.treasury)).toBe(SOL + collected);
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0));
+    // Each owner's half, with the odd lamport, waits in their token's SOL vault.
+    expect(lamportsAt(w, rich.a.saleVault)).toBe(rentFor(0) + HALF + 1n);
+    expect(lamportsAt(w, ready.a.saleVault)).toBe(
+      rentFor(0) + COLLECT_MIN_LAMPORTS
+    );
+    expect(feesIn(w, rich)).toBe(0n);
+    expect(feesIn(w, ready)).toBe(0n);
+    // Below the minimum nothing moved.
+    expect(feesIn(w, small)).toBe(2n * COLLECT_MIN_LAMPORTS - 1n);
+    for (const sale of [small, none])
+      expect(lamportsAt(w, sale.a.saleVault)).toBe(rentFor(0));
+
+    const spent = start - w.balance();
+    expect(spent).toBe(2n * COLLECT_SPENT + LAMPORTS_PER_SIGNATURE);
+    expect(report).toMatchObject({
+      mode: "run",
+      ok: true,
+      collectableTokens: 2,
+      collectableLamports: collected,
+      collections: 2,
+      collectionLamports: collected,
+      feesCollectedLamports: collected,
+      feesSweptLamports: collected,
+      spentLamports: spent,
+    });
+    expect(report.collectionFailures).toEqual({});
+    expect(report.stopped).toBeUndefined();
+    expect(j.lines.slice(-6)).toEqual([
+      "[settle-sales] pending restarts: 0",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
+      "[settle-sales] collections: done 2 (0.31 SOL), failed 0",
+      "[settle-sales] fees collected: 0.31 SOL (due to be forwarded)",
+      "[settle-sales] fees forwarded: 0.31 SOL",
+      `[settle-sales] spent ${formatSol(spent)} SOL`,
+    ]);
+    expectCountsOnly(j.lines);
+
+    // The next run finds nothing to collect, and sends nothing.
+    const sends = w.rpc.sends.length;
+    const again = job(w);
+    expect(await again.run(RUN)).toMatchObject({
+      ok: true,
+      collectableTokens: 0,
+      collectableLamports: 0n,
+      collections: 0,
+      collectionLamports: 0n,
+      feesSweptLamports: 0n,
+    });
+    expect(w.rpc.sends).toHaveLength(sends);
+    expect(again.lines).toContain(
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)"
+    );
+    expect(again.lines.some((line) => line.includes("collections:"))).toBe(
+      false
+    );
+  });
+
+  test("a dry run lists them with their sum, adds their cost and the sweep's, and sends nothing", async () => {
+    const f = await liveWorld(3);
+    const { w } = f;
+    const [rich, ready, small] = f.tokens;
+    addFees(w, rich, 2n * HALF + 1n);
+    addFees(w, ready, 2n * COLLECT_MIN_LAMPORTS);
+    addFees(w, small, 2n * COLLECT_MIN_LAMPORTS - 1n);
+    const balance = w.balance();
+    const j = job(w);
+    const report = await j.run({ mode: "dry-run" });
+
+    const collected = HALF + COLLECT_MIN_LAMPORTS;
+    // Two collections, and the sweep that what they bring would make due.
+    const cost = 2n * COLLECT_COST + LAMPORTS_PER_SIGNATURE;
+    expect(report).toMatchObject({
+      mode: "dry-run",
+      ok: true,
+      collectableTokens: 2,
+      collectableLamports: collected,
+      collections: 0,
+      collectionLamports: 0n,
+      feesCollectedLamports: 0n,
+      feesSweptLamports: 0n,
+      estimatedLamports: cost,
+    });
+    expect(report.collectionFailures).toEqual({});
+    expect(j.lines.slice(-4)).toEqual([
+      "[settle-sales] pending restarts: 0",
+      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
+      "[settle-sales] fees collected: 0 SOL (due to be forwarded with what a run collects)",
+      `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
+    ]);
+    expectCountsOnly(j.lines);
+    expect(f.sent()).toHaveLength(0);
+    expect(f.simulated()).toHaveLength(0);
+    expect(w.balance()).toBe(balance);
+    expect(feesIn(w, rich)).toBe(2n * HALF + 1n);
+    expect(lamportsAt(w, f.treasury)).toBe(SOL);
+
+    // What a run would collect can stay under the sweep's own minimum: then
+    // no sweep is in the cost.
+    const g = await liveWorld();
+    addFees(g.w, g.tokens[0], 2n * COLLECT_MIN_LAMPORTS);
+    const k = job(g.w);
+    expect(await k.run({ mode: "dry-run" })).toMatchObject({
+      ok: true,
+      collectableTokens: 1,
+      collectableLamports: COLLECT_MIN_LAMPORTS,
+      estimatedLamports: COLLECT_COST,
+    });
+    expect(k.lines).toContain(
+      "[settle-sales] fees collected: 0 SOL (forwarded from 0.05 SOL)"
+    );
+  });
+
+  test("without a treasury what is collected waits in the program's account, and a dry run says so beforehand", async () => {
+    // Launches opened before a treasury was required: none is set, and
+    // nothing lives at the fee account's address yet.
+    const { w, sale } = await launched([SOL]);
+    expect((await payOutToken(sale, w.deps)).status).toBe("complete");
+    addFees(w, sale, 2n * HALF);
+    const [benchFees] = await findBenchFeesPda();
+
+    const dry = job(w);
+    expect(await dry.run({ mode: "dry-run" })).toMatchObject({
+      ok: false,
+      collectableTokens: 1,
+      collectableLamports: HALF,
+      feesCollectedLamports: 0n,
+      sweepFailure: "no-treasury",
+      estimatedLamports: COLLECT_COST,
+    });
+    expect(dry.lines).toContain(
+      "[settle-sales] fees collected: 0 SOL (no treasury is set)"
+    );
+
+    // The collection creates the account, whose rent minimum stays in it.
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      collections: 1,
+      collectionLamports: HALF,
+      feesCollectedLamports: HALF - rentFor(0),
+      feesSweptLamports: 0n,
+      sweepFailure: "no-treasury",
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(lamportsAt(w, benchFees)).toBe(HALF);
+    expect(j.lines).toContain(
+      `[settle-sales] fees collected: ${formatSol(HALF - rentFor(0))} SOL (no treasury is set)`
+    );
+    expectCountsOnly(j.lines);
+  });
+
+  test("--max-sol: no collection is sent that could take bench_payer past it", async () => {
+    const f = await liveWorld(2);
+    const { w } = f;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    const j = job(w);
+    const report = await j.run({ mode: "run", maxLamports: COLLECT_COST - 1n });
+    expect(report).toMatchObject({
+      ok: false,
+      stopped: "--max-sol reached",
+      collectableTokens: 2,
+      collections: 0,
+      collectionLamports: 0n,
+    });
+    expect(f.sent()).toHaveLength(0);
+    expect(feesIn(w, f.tokens[0])).toBe(2n * HALF);
+
+    // Room for one: once it has cost what it did, a second could go past.
+    const k = job(w);
+    const second = await k.run({
+      mode: "run",
+      maxLamports: COLLECT_COST + COLLECT_SPENT - 1n,
+    });
+    expect(second).toMatchObject({
+      ok: false,
+      stopped: "--max-sol reached",
+      collectableTokens: 2,
+      collections: 1,
+      collectionLamports: HALF,
+      feesSweptLamports: 0n,
+      spentLamports: COLLECT_SPENT,
+    });
+    expect(kindsOf(f.landed())).toEqual(["collect-fees"]);
+    expect(k.lines).toContain(
+      "[settle-sales] collections: done 1 (0.3 SOL), failed 0"
+    );
+    // What it brought waits in the program's account for the next run's sweep.
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + HALF);
+    expect(feesIn(w, f.tokens[1])).toBe(2n * HALF);
+  });
+
+  test("one token's failed collection doesn't hold up the next, nor the sweep", async () => {
+    const f = await liveWorld(2);
+    const { w } = f;
+    const [first, second] = f.tokens;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    // The first collection listed is refused for a reason of its own.
+    w.rpc.options.simulationError = (sent) =>
+      collectedMint(sent) === first.mint
+        ? { InstructionError: [0, { Custom: 3012 }] }
+        : undefined;
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      collectableTokens: 2,
+      collectableLamports: 2n * HALF,
+      collections: 1,
+      collectionLamports: HALF,
+      collectionFailures: { "simulation-failed": 1 },
+      feesCollectedLamports: HALF,
+      feesSweptLamports: HALF,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(kindsOf(f.landed())).toEqual(["collect-fees", "sweep-treasury"]);
+    expect(j.lines).toContain(
+      "[settle-sales] collections: done 1 (0.3 SOL), failed 1"
+    );
+    expect(j.lines).toContain(
+      "[settle-sales] collection failed: simulation-failed 1"
+    );
+    // The refused one's fees are still in its position, for the next run.
+    expect(feesIn(w, first)).toBe(2n * HALF);
+    expect(feesIn(w, second)).toBe(0n);
+    expectCountsOnly(j.lines);
+  });
+
+  test("a collection that doesn't land in time stops the job; the next run goes on", async () => {
+    const f = await liveWorld(2);
+    const { w } = f;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    w.rpc.options = { landOnSend: 0, blockhashLifetime: 5 };
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      stopped: "a transaction didn't land in time",
+      collectableTokens: 2,
+      collections: 0,
+      collectionFailures: { timeout: 1 },
+      feesSweptLamports: 0n,
+    });
+    // Only the first collection was tried, and nothing was forwarded.
+    expect(new Set(f.sent().map(identityOf)).size).toBe(1);
+    expect(report.feesCollectedLamports).toBeUndefined();
+    expect(j.lines.slice(-4)).toEqual([
+      "[settle-sales] collections: done 0 (0 SOL), failed 1",
+      "[settle-sales] collection failed: timeout 1",
+      "[settle-sales] spent 0 SOL",
+      "[settle-sales] stopped: a transaction didn't land in time",
+    ]);
+    expectCountsOnly(j.lines);
+
+    w.rpc.options = {};
+    w.rpc.forgetSends();
+    expect(await job(w).run(RUN)).toMatchObject({
+      ok: true,
+      collections: 2,
+      collectionLamports: 2n * HALF,
+      feesSweptLamports: 2n * HALF,
+    });
+  });
+
+  test("a token someone else collected from since it was listed is left alone, and nothing fails", async () => {
+    const f = await liveWorld(3);
+    const { w } = f;
+    const [first, second, third] = f.tokens;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    // While the first collection is on its way, someone else's lands for the
+    // second token: by its turn nothing is due there.
+    w.rpc.options.beforeLanding = async (sent) => {
+      if (collectedMint(sent) === first.mint) await claimedElsewhere(w, second);
+    };
+    // The third is still due when its turn comes. By its simulation it isn't,
+    // and the program says so.
+    w.rpc.options.beforeSimulation = async (sent) => {
+      if (collectedMint(sent) === third.mint) await claimedElsewhere(w, third);
+    };
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      collectableTokens: 3,
+      collectableLamports: 3n * HALF,
+      collections: 1,
+      collectionLamports: HALF,
+      feesCollectedLamports: 3n * HALF,
+      feesSweptLamports: 3n * HALF,
+    });
+    expect(report.collectionFailures).toEqual({});
+    expect(report.stopped).toBeUndefined();
+    // The second's was never simulated, the third's never sent.
+    expect(f.simulated().map(collectedMint)).toEqual([
+      first.mint,
+      third.mint,
+      undefined,
+    ]);
+    expect(kindsOf(f.landed())).toEqual(["collect-fees", "sweep-treasury"]);
+    expect(j.lines).toContain(
+      "[settle-sales] collections: done 1 (0.3 SOL), failed 0"
+    );
+    // Whoever collected them, Bench's halves are in the treasury.
+    expect(lamportsAt(w, f.treasury)).toBe(SOL + 3n * HALF);
+    expectCountsOnly(j.lines);
+  });
+
+  test("a token listed as live whose launch record the node doesn't show is passed over", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    addFees(w, f.tokens[0], 2n * HALF);
+    const j = job(w);
+    const listLiveTokens = j.deps.listLiveTokens;
+    j.deps.listLiveTokens = async () => [
+      { owner: STRANGER, mint: STRANGER },
+      ...(await listLiveTokens()),
+    ];
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: true,
+      collectableTokens: 1,
+      collections: 1,
+      collectionLamports: HALF,
+    });
+    expect(report.collectionFailures).toEqual({});
+  });
+
+  test("one token's fees that can't be read don't hold up the others' collections, nor the forwarding", async () => {
+    const f = await liveWorld(3);
+    const { w } = f;
+    const [first, second, third] = f.tokens;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    // The second token's position isn't DAMM v2's.
+    w.chain.set({
+      ...w.chain.accounts.get(second.a.position)!,
+      owner: SYSTEM_PROGRAM,
+    });
+
+    // A dry run counts it too, and lists the other two.
+    const dry = job(w);
+    expect(await dry.run({ mode: "dry-run" })).toMatchObject({
+      ok: false,
+      feeReadFailures: 1,
+      collectableTokens: 2,
+      collectableLamports: 2n * HALF,
+      collections: 0,
+    });
+    expect(f.sent()).toHaveLength(0);
+
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      feeReadFailures: 1,
+      collectableTokens: 2,
+      collectableLamports: 2n * HALF,
+      collections: 2,
+      collectionLamports: 2n * HALF,
+      feesSweptLamports: 2n * HALF,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(report.collectionFailures).toEqual({});
+    const landed = f.landed();
+    expect(kindsOf(landed)).toEqual([
+      "collect-fees",
+      "collect-fees",
+      "sweep-treasury",
+    ]);
+    expect(landed.slice(0, 2).map(collectedMint)).toEqual([
+      first.mint,
+      third.mint,
+    ]);
+    expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0));
+    expect(j.lines).toContain(
+      "[settle-sales] tokens whose fees couldn't be read: 1"
+    );
+    expectCountsOnly(j.lines);
+  });
+
+  test("when reading the fees keeps failing, that run collects nothing, and still forwards what had collected", async () => {
+    const f = await liveWorld(FEE_READ_FAILURE_LIMIT + 1);
+    const { w } = f;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    // As many in a row as the job takes for the cluster's problem; the one
+    // after them could be read.
+    for (const sale of f.tokens.slice(0, FEE_READ_FAILURE_LIMIT))
+      w.chain.set({
+        ...w.chain.accounts.get(sale.a.position)!,
+        owner: SYSTEM_PROGRAM,
+      });
+    await fundBenchFees(w, SWEEP_MIN_LAMPORTS);
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      feeReadFailures: FEE_READ_FAILURE_LIMIT,
+      collectableTokens: 0,
+      collectableLamports: 0n,
+      collections: 0,
+      feesSweptLamports: SWEEP_MIN_LAMPORTS,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(kindsOf(f.landed())).toEqual(["sweep-treasury"]);
+    expect(feesIn(w, f.tokens[FEE_READ_FAILURE_LIMIT])).toBe(2n * HALF);
+    expect(j.lines).toContain(
+      `[settle-sales] tokens whose fees couldn't be read: ${FEE_READ_FAILURE_LIMIT}; reading them keeps failing, so nothing is collected`
+    );
+    expectCountsOnly(j.lines);
+  });
+
+  test("failures that aren't in a row don't add up to the cluster's: every readable token is collected from", async () => {
+    const f = await liveWorld(FEE_READ_FAILURE_LIMIT + 2);
+    const { w } = f;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    // Every token but the second can't be read: the row is broken once.
+    const readable = f.tokens[1];
+    for (const sale of f.tokens)
+      if (sale !== readable)
+        w.chain.set({
+          ...w.chain.accounts.get(sale.a.position)!,
+          owner: SYSTEM_PROGRAM,
+        });
+    const j = job(w);
+    const report = await j.run(RUN);
+    // One, the readable one, then as many as the limit: the last isn't asked.
+    expect(report).toMatchObject({
+      ok: false,
+      feeReadFailures: 1 + FEE_READ_FAILURE_LIMIT,
+      collectableTokens: 0,
+      collections: 0,
+    });
+    expect(f.sent()).toHaveLength(0);
+
+    // With the last two readable again the row never reaches the limit.
+    for (const sale of f.tokens.slice(-2))
+      w.chain.set({
+        ...w.chain.accounts.get(sale.a.position)!,
+        owner: DAMM_V2_PROGRAM_ADDRESS,
+      });
+    const again = await job(w).run(RUN);
+    expect(again).toMatchObject({
+      ok: false,
+      feeReadFailures: FEE_READ_FAILURE_LIMIT - 1,
+      collectableTokens: 3,
+      collections: 3,
+      collectionLamports: 3n * HALF,
+    });
+    expect(again.stopped).toBeUndefined();
+  });
+
+  test("a listing of the live tokens that fails leaves the forwarding running, and its error's text is never printed", async () => {
+    const f = await liveWorld();
+    const { w } = f;
+    addFees(w, f.tokens[0], 2n * HALF);
+    await fundBenchFees(w, SWEEP_MIN_LAMPORTS);
+    const j = job(w, {
+      listLiveTokens: async () => {
+        throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
+      },
+    });
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      feeReadFailures: 0,
+      collectableTokens: 0,
+      collections: 0,
+      feesSweptLamports: SWEEP_MIN_LAMPORTS,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(kindsOf(f.landed())).toEqual(["sweep-treasury"]);
+    expect(feesIn(w, f.tokens[0])).toBe(2n * HALF);
+    expect(j.lines).toContain(
+      "[settle-sales] live tokens: listing them failed, so nothing is collected"
+    );
+    expectCountsOnly(j.lines);
+  });
+});
+
 describe("log hygiene", () => {
   test("nothing is logged, whatever happens: the job prints only through its own print", async () => {
     const logged: string[] = [];
@@ -4462,6 +5543,18 @@ describe("log hygiene", () => {
       await launchToken(sale, w.deps);
       await payOutToken(sale, w.deps);
       await job(w).run(RUN);
+      // Collections: listed, sent, refused, and with the RPC and the chain down.
+      const f = await liveWorld(2);
+      for (const token of f.tokens) addFees(f.w, token, SOL);
+      await job(f.w).run({ mode: "dry-run" });
+      f.w.rpc.options.simulationError = (sent) =>
+        collectedMint(sent) === f.tokens[0].mint ? "refused" : null;
+      await job(f.w).run(RUN);
+      f.w.rpc.options = { down: true };
+      await collectFees(f.tokens[0].mint, f.w.deps);
+      await job(f.w).run(RUN);
+      f.w.chain.failReads = true;
+      await collectFees(f.tokens[0].mint, f.w.deps);
     } finally {
       methods.forEach((method, i) => {
         console[method] = originals[i];
@@ -4488,6 +5581,14 @@ describe("the command line", () => {
     expect(parseSettleSalesArguments(["--help"])).toEqual({ help: true });
     expect(parseSettleSalesArguments(["--run", "-h"])).toEqual({ help: true });
     expect(SETTLE_SALES_USAGE).toContain("npm run settle-sales -- --dry-run");
+    // The fees: the collection and the sweep, each with the amount it starts from.
+    expect(SETTLE_SALES_USAGE).toContain("collect_fees");
+    expect(SETTLE_SALES_USAGE).toContain(
+      `${formatSol(COLLECT_MIN_LAMPORTS)} SOL`
+    );
+    expect(SETTLE_SALES_USAGE).toContain(
+      `${formatSol(SWEEP_MIN_LAMPORTS)} SOL`
+    );
   });
 
   test("refuses anything else", () => {
@@ -4539,7 +5640,7 @@ describe("the launcher's dependencies from the settings", () => {
     expect(deps.programAddress).toBeUndefined();
   });
 
-  test("the job's lists come from the chain: the sales stored as closed, the close flow's closes as given", async () => {
+  test("the job's lists come from the chain: the sales stored as closed and as live, the close flow's closes as given", async () => {
     // A node with two token states, found by their size and read directly.
     const state = async (phase: SalePhase) => ({
       address: (await generateKeyPairSigner()).address,
@@ -4627,6 +5728,13 @@ describe("the launcher's dependencies from the settings", () => {
           depositors: 3,
         },
       ]);
+      // The collections' list: every token stored as live, with its owner.
+      expect(
+        (await deps.listLiveTokens()).map(({ owner, mint }) => ({
+          owner,
+          mint,
+        }))
+      ).toEqual([{ owner: tokens[0].owner, mint: tokens[0].mint }]);
       expect(await deps.listUnpaidLaunches()).toEqual([]);
       expect(await deps.listEmptyTickets()).toEqual([]);
       expect(await deps.listUnpaidTickets(tokens[1].mint)).toEqual([]);

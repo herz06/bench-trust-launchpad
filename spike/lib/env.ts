@@ -12,6 +12,31 @@ export const KEYS_DIR = path.join(SPIKE_DIR, ".keys");
 export const RESULTS_DIR = path.join(SPIKE_DIR, "results");
 
 export const RPC_URL = process.env.RPC_URL ?? "https://api.devnet.solana.com";
+
+/**
+ * Whether an RPC URL may be written into a results file: Solana's own public
+ * endpoints and a local chain, and nothing else. A provider's URL can carry
+ * its key in the query string, in the path or in the host name, so no
+ * pattern tells a keyed one apart.
+ */
+export function isPublicRpcUrl(url: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash)
+    return false;
+  if (parsed.pathname !== "/" && parsed.pathname !== "") return false;
+  return [
+    "127.0.0.1",
+    "localhost",
+    "api.devnet.solana.com",
+    "api.testnet.solana.com",
+    "api.mainnet-beta.solana.com",
+  ].includes(parsed.hostname);
+}
 export const MAINNET_RPC_URL =
   process.env.MAINNET_RPC_URL ?? "https://api.mainnet-beta.solana.com";
 
