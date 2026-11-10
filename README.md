@@ -105,7 +105,7 @@ The included vault program is already deployed to devnet. To deploy your own:
 - [Solana CLI](https://solana.com/docs/intro/installation)
 - [Anchor](https://www.anchor-lang.com/docs/installation)
 
-The versions are pinned in `anchor/Anchor.toml` (`[toolchain]`): Anchor 1.2.2 (`avm install 1.2.2 && avm use 1.2.2`) and Solana CLI 4.1.2. `anchor build` then compiles SBPF v3 programs with platform-tools v1.57, which devnet and mainnet both run.
+The versions are pinned in `anchor/Anchor.toml` (`[toolchain]`): Anchor 1.2.2 (`avm install 1.2.2 && avm use 1.2.2`) and Solana CLI 4.1.2. `anchor build` then compiles SBPF v3 programs with platform-tools v1.57, which devnet and mainnet both run. Deploy with that CLI too (`solana --version`): an older one, such as 3.1.10, refuses the SBPF v3 binary. Running `anchor` outside the `anchor/` folder can switch the active Solana release.
 
 ### Steps
 
@@ -421,6 +421,19 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
    ```
 
    The RPC URL is read from the environment only and never printed; the wallet is one used for nothing else (`JITO_TEST_KEYPAIR`, by default `~/.config/bench/mainnet-jito-test-keypair.json`).
+
+5. **A run on a real cluster** (devnet), with the generated members in a local database, through the same code as the app:
+
+   ```bash
+   npm run pull:devnet                           # a survey: the treasury, the fees, every live token and its pull keys. Sends nothing
+   npm run pull:devnet -- --pull dn1             # dn1 pulls: the page's loader, the passkey, the wallet, Bench's relay; then the read-back
+   npm run pull:devnet -- --buy dn2:dn1:0.01     # dn2 buys dn1's token on its pool, from their own wallet
+   npm run pull:devnet -- --sweep                # forwards Bench's fees to the treasury now, whatever has collected
+   ```
+
+   - The owner approves with the software passkey that `close-and-launch:devnet` registered for them, and signs with their fake-Turnkey wallet. Everything else is the app's: the loader and `pullLiquidity`, the route's handler, the relay with the server's settings.
+   - `--sell` and `--outside` make the case of someone else's liquidity in the pool; `--expect-refusal` shows that no pull is taken while a restart is owed. With devnet's template (50 SOL) that case needs about 61 SOL, so it is rehearsed on a surfnet that forks devnet: the same commands with `SOLANA_RPC_URL` and `PUBLIC_SOLANA_RPC_URL` set to it.
+   - A second opinion on what it reads back: `spike/scripts/17-check-pull.ts <mint>` checks a pulled token with Meteora's own SDK. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key: its results file records the URL.
 
 ### End-to-end test
 

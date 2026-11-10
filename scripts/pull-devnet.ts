@@ -27,10 +27,14 @@
  *   npm run pull:devnet -- --expect-refusal <owner>
  *       while a restart is owed: the owner's page offers no pull, and one
  *       sent anyway is refused by Bench before anything is signed.
+ *   npm run pull:devnet -- --sweep
+ *       forwards Bench's share of the fees to the treasury now, whatever has
+ *       collected, with the settle job's own code (which waits for 0.05 SOL).
  *
  * Members are named by their handle (`dn3` for `fake_dn3`). The steps run in
  * the order given and may be repeated. A restart that a pull left owed, and
- * forwarding Bench's fees, are the settle job's: `npm run settle-sales`.
+ * forwarding Bench's fees once enough has collected, are the settle job's:
+ * `npm run settle-sales`.
  *
  * What stands in for what:
  * - The owner approves with the software passkey derived from their X id
@@ -68,6 +72,7 @@ import {
   getBase64EncodedWireTransaction,
   getBase64Encoder,
   getSignatureFromTransaction,
+  getTransactionDecoder,
   getU64Decoder,
   pipe,
   setTransactionMessageFeePayerSigner,
@@ -112,6 +117,7 @@ import {
   type PullPageConfig,
 } from "../app/lib/pull/client";
 import { benchPayer } from "../app/lib/server/bench-payer";
+import { createSenderRpc } from "../app/lib/server/bench-sender";
 import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
@@ -120,6 +126,12 @@ import {
   createPullRelayDependencies,
   readPullConfig,
 } from "../app/lib/server/pull-runtime";
+import {
+  readCollectedFees,
+  sweepTreasury,
+  type UpkeepDependencies,
+} from "../app/lib/server/pull-upkeep";
+import { createAccountReader } from "../app/lib/server/token-chain";
 import { memberWallet } from "../app/lib/server/wallets";
 import {
   findTraderAccounts,
@@ -144,7 +156,7 @@ const BASE_UNITS_PER_TOKEN = 1_000_000n;
 /** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const USAGE =
-  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] …";
+  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] [--sweep] …";
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -181,7 +193,8 @@ type Step =
     }
   | { kind: "outside"; trader: string; owner: string; lamports: bigint }
   | { kind: "pull"; owner: string }
-  | { kind: "expect-refusal"; owner: string };
+  | { kind: "expect-refusal"; owner: string }
+  | { kind: "sweep" };
 
 function parseSteps(args: readonly string[]): Step[] {
   const steps: Step[] = [];
@@ -194,6 +207,12 @@ function parseSteps(args: readonly string[]): Step[] {
   };
   for (let i = 0; i < args.length; i += 2) {
     const [flag, value] = [args[i], args[i + 1]];
+    if (flag === "--sweep") {
+      steps.push({ kind: "sweep" });
+      // The one step without a value.
+      i -= 1;
+      continue;
+    }
     if (!value) refuse(`${flag} needs a value; ${USAGE}`);
     if (flag === "--pull") steps.push({ kind: "pull", owner: value });
     else if (flag === "--expect-refusal")
@@ -894,6 +913,74 @@ async function expectRefusal(owner: GeneratedMember) {
   );
 }
 
+// ---------------------------------------------------------------- Bench's fees
+
+/** Forwards what has collected to the treasury now, with the settle job's own code and no threshold. */
+async function sweep() {
+  say("--- Bench's share of the fees, to the treasury ---");
+  const base = createSenderRpc(rpcUrl);
+  /** What the sender sent, to find the sweep's own transaction. */
+  const sentNow: Signature[] = [];
+  const deps: UpkeepDependencies = {
+    accounts: createAccountReader(rpcUrl),
+    sender: {
+      benchPayer: payer,
+      rpc: {
+        ...base,
+        send: async (transaction) => {
+          sentNow.push(
+            getSignatureFromTransaction(
+              getTransactionDecoder().decode(
+                getBase64Encoder().encode(transaction)
+              )
+            )
+          );
+          await base.send(transaction);
+        },
+      },
+    },
+  };
+  const collected = await readCollectedFees(deps);
+  if (!collected.treasury)
+    return check("a treasury is set", false, "scripts/set-treasury.ts");
+  const treasury = collected.treasury;
+  const treasuryBefore = await balance(treasury);
+  const payerBefore = await balance(payer.address);
+  say(
+    `collected: ${formatSol(collected.lamports)} SOL; the treasury ${treasury} holds ${formatSol(treasuryBefore)} SOL`
+  );
+  const outcome = await sweepTreasury(deps, { minLamports: 1n });
+  if (outcome.status !== "swept") {
+    say(
+      `sweep: ${outcome.status}${"kind" in outcome ? ` (${outcome.kind})` : ""}`
+    );
+    failures.push("the sweep");
+    return;
+  }
+  for (const signature of sentNow) {
+    const {
+      value: [status],
+    } = await rpc.getSignatureStatuses([signature]).send();
+    // A transaction signed again under a later blockhash never lands itself.
+    if (!status || status.err) continue;
+    say(`sweep: ${signature} (${await measured(signature)})`);
+  }
+  check(
+    "the treasury gained exactly what had collected",
+    (await balance(treasury)) - treasuryBefore === collected.lamports,
+    `${collected.lamports} lamports`
+  );
+  check(
+    "Bench's fee account is back at its rent minimum",
+    (await readCollectedFees(deps)).lamports === 0n
+  );
+  check(
+    "Bench's payer paid the fee, nothing else",
+    payerBefore - (await balance(payer.address)) === 5_000n,
+    `${payerBefore - (await balance(payer.address))} lamports`
+  );
+}
+
 // ---------------------------------------------------------------- the run
 
 try {
@@ -903,6 +990,7 @@ try {
     else if (step.kind === "sell") await sell(step);
     else if (step.kind === "outside") await outside(step);
     else if (step.kind === "pull") await pull(memberNamed(step.owner));
+    else if (step.kind === "sweep") await sweep();
     else await expectRefusal(memberNamed(step.owner));
   }
   if (steps.length > 0)
