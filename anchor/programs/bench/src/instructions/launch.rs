@@ -301,8 +301,8 @@ pub fn handle_launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> 
     require!(tokens_bought > 0, BenchError::NothingBought);
 
     // 9. Unwrap what's left. The presale's dust stays in the sale vault (it
-    //    goes to the owner with the first pull); the rest goes back to the
-    //    fee payer.
+    //    goes to the owner with their first claim or pull); the rest goes
+    //    back to the fee payer.
     token::close_account(CpiContext::new_with_signer(
         a.token_program.key(),
         CloseAccount {

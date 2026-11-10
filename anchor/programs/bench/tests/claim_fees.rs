@@ -538,3 +538,167 @@ fn fees_stay_claimable_and_collectable_while_a_restart_is_owed() {
     assert_eq!(claimed.owner_gained, from_reseed + claimed.pool_paid - claimed.pool_paid / 2);
     assert_eq!(pad.waiting(), 0);
 }
+
+// ------------------------------------------------------------------ accounts that can't be swapped
+
+/// Bench's half goes to `["bench_fees"]` and nowhere else: neither
+/// instruction takes another account in its place.
+#[test]
+fn another_account_in_place_of_bench_s_fee_account_is_refused() {
+    let mut pad = live(&[SOL]);
+    let owner = pad.owner.insecure_clone();
+    let payer = pad.env.payer.pubkey();
+    let stranger = Keypair::new();
+    pad.env.svm.airdrop(&stranger.pubkey(), SOL).unwrap();
+    let pool_sol = pad.token_amount(&pad.addresses().damm_token_b_vault);
+
+    for target in [stranger.pubkey(), owner.pubkey(), payer, sale_vault_pda(&pad.mint)] {
+        let mut ix = pad.claim_fees_ix(&payer);
+        let at = ix.accounts.iter().position(|meta| meta.pubkey == bench_fees_pda()).unwrap();
+        ix.accounts[at].pubkey = target;
+        fails_with(pad.env.send(&[ix], &[&owner]), 0, anchor_code(ErrorCode::ConstraintSeeds));
+
+        let mut ix = pad.collect_fees_ix(&payer);
+        let at = ix.accounts.iter().position(|meta| meta.pubkey == bench_fees_pda()).unwrap();
+        ix.accounts[at].pubkey = target;
+        fails_with(pad.env.send(&[ix], &[]), 0, anchor_code(ErrorCode::ConstraintSeeds));
+    }
+    assert_eq!(pad.token_amount(&pad.addresses().damm_token_b_vault), pool_sol);
+    assert_eq!(pad.env.balance(&stranger.pubkey()), SOL);
+}
+
+/// A token's fees are its owner's: another owner, signing with their own
+/// token state, can't name this token's record, pool, position and vaults.
+#[test]
+fn an_owner_can_t_claim_another_token_s_fees() {
+    let mut pad = live(&[SOL]);
+    let bench_payer = pad.env.payer.insecure_clone();
+    let payer = bench_payer.pubkey();
+    let first_owner = pad.owner.insecure_clone();
+    let first_claim = pad.claim_fees_ix(&payer);
+
+    // A second owner's token goes live on the same chain.
+    let second_owner = Keypair::new();
+    let (mint, result) = pad.env.create_token(&second_owner.pubkey(), 32);
+    ok(result);
+    pad.owner = second_owner.insecure_clone();
+    pad.mint = mint.pubkey();
+    pad.deposit(SOL);
+    pad.close();
+    send_launch(&mut pad, &bench_payer);
+    let second_claim = pad.claim_fees_ix(&payer);
+
+    // Their wallet and their token state, with everything else the first token's.
+    let mut ix = first_claim.clone();
+    ix.accounts[1] = second_claim.accounts[1].clone();
+    ix.accounts[2] = second_claim.accounts[2].clone();
+    fails_with(pad.env.send(&[ix], &[&second_owner]), 0, anchor_code(ErrorCode::ConstraintSeeds));
+    // Their wallet alone, with the first owner's token state.
+    let mut ix = first_claim.clone();
+    ix.accounts[1] = second_claim.accounts[1].clone();
+    fails_with(pad.env.send(&[ix], &[&second_owner]), 0, anchor_code(ErrorCode::ConstraintSeeds));
+    assert_eq!(pad.env.balance(&second_owner.pubkey()), 0);
+    assert_eq!(pad.env.balance(&first_owner.pubkey()), 0);
+
+    // Each owner's own claim pays that owner.
+    ok(pad.env.send(&[second_claim], &[&second_owner]));
+    assert!(pad.env.balance(&second_owner.pubkey()) > 0);
+    assert_eq!(pad.env.balance(&first_owner.pubkey()), 0);
+    ok(pad.env.send(&[first_claim], &[&first_owner]));
+    assert!(pad.env.balance(&first_owner.pubkey()) > 0);
+}
+
+/// A fee claim doesn't write the pool, the launch record or the token state,
+/// so it can't move the price, the liquidity or the pull's state.
+#[test]
+fn the_pool_the_record_and_the_token_state_are_read_only() {
+    let pad = live(&[SOL]);
+    let payer = pad.env.payer.pubkey();
+    let a = pad.addresses();
+    let read_only = [a.pool, a.launch_record, token_state_pda(&pad.owner.pubkey())];
+    for ix in [pad.claim_fees_ix(&payer), pad.collect_fees_ix(&payer)] {
+        for address in read_only {
+            let meta = ix.accounts.iter().find(|meta| meta.pubkey == address).unwrap();
+            assert!(!meta.is_writable, "{address} is writable");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ several in one transaction
+
+/// A collection and a claim in one transaction pay what one claim pays, and
+/// the second of two claims finds nothing: it fails, and takes the first
+/// with it.
+#[test]
+fn a_collection_and_a_claim_in_one_transaction_pay_what_one_claim_pays() {
+    let mut both = live(&[SOL]);
+    let mut alone = live(&[SOL]);
+    let owner = both.owner.insecure_clone();
+    let payer = both.env.payer.pubkey();
+
+    let ixs = [both.collect_fees_ix(&payer), both.claim_fees_ix(&payer)];
+    let together = both.fee_outcome(|pad| pad.env.send(&ixs, &[&owner]));
+    let single = alone.claim();
+    assert!(together.owner_gained > 0);
+    assert_eq!(together.owner_gained, single.owner_gained);
+    assert_eq!(together.bench_gained, single.bench_gained);
+    assert_eq!(both.waiting(), 0);
+    assert!(!both.exists(&pull_wsol_pda(&both.mint)));
+
+    let trader = both.trader();
+    both.buy(&trader, SOL);
+    let owner_before = both.env.balance(&owner.pubkey());
+    let ixs = [both.claim_fees_ix(&payer), both.claim_fees_ix(&payer)];
+    fails_bench(both.env.send(&ixs, &[&owner]), 1, BenchError::NothingToClaim);
+    assert_eq!(both.env.balance(&owner.pubkey()), owner_before);
+    // The fees are still in the position: one claim pays them.
+    let claimed = both.claim();
+    assert!(claimed.pool_paid > 0);
+    assert_eq!(claimed.owner_gained, claimed.pool_paid - claimed.pool_paid / 2);
+}
+
+/// A claim, the passkey check and the pull in one transaction pay what a
+/// pull alone pays.
+#[test]
+fn a_claim_and_a_pull_in_one_transaction_pay_what_a_pull_alone_pays() {
+    let mut both = live(&[SOL]);
+    let mut alone = live(&[SOL]);
+    let owner = both.owner.insecure_clone();
+    let payer = both.env.payer.pubkey();
+    let owner_before = both.env.balance(&owner.pubkey());
+    let bench_before = both.env.balance(&bench_fees_pda());
+
+    let (check, approval) = both.pull_approval(&Opts::default());
+    let ixs = [both.claim_fees_ix(&payer), check, both.withdraw_all_ix(&payer, approval)];
+    ok(both.env.send(&ixs, &[&owner]));
+    let only = alone.pull();
+
+    assert_eq!(both.env.balance(&owner.pubkey()) - owner_before, only.owner_gained);
+    assert_eq!(both.env.balance(&bench_fees_pda()) - bench_before, only.bench_gained);
+    assert_eq!(both.record().unwrap().pulls, 1);
+    assert_eq!(both.pool().sqrt_price, alone.pool().sqrt_price);
+}
+
+/// The rent boundary to the lamport: an empty wallet is paid exactly its
+/// rent minimum, and refused one lamport less.
+#[test]
+fn an_empty_wallet_is_paid_at_exactly_the_rent_minimum_and_not_a_lamport_below() {
+    let mut pad = live(&[SOL]);
+    pad.claim();
+    pad.set_owner_balance(0);
+    let rent = pad.env.rent_exempt(0);
+    let sale_vault = sale_vault_pda(&pad.mint);
+
+    // No fees are left. What is sent to the SOL vault is the owner's, which
+    // sets their payout to the lamport.
+    pad.env.send_lamports(&sale_vault, rent - 1);
+    fails_bench(pad.try_claim(), 0, BenchError::OwnerBelowRent);
+    assert_eq!(pad.waiting(), rent - 1);
+
+    pad.env.send_lamports(&sale_vault, 1);
+    let claimed = pad.claim();
+    assert_eq!(claimed.pool_paid, 0);
+    assert_eq!(claimed.owner_gained, rent);
+    assert_eq!(pad.env.balance(&pad.owner.pubkey()), rent);
+    assert_eq!(pad.waiting(), 0);
+}

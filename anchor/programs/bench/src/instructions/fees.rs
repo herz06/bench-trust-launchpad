@@ -41,10 +41,10 @@ use crate::{
 };
 
 /// Claims the position's fees and unwraps them into the token's SOL vault,
-/// then gives the wrapped-SOL account's rent back to whoever lent it. Returns
-/// the lamports claimed, measured as a difference, so lamports someone sent
-/// to the wrapped-SOL account's address beforehand don't count as fees.
-/// Token fees, if there ever are any, stay in the token vault.
+/// then pays the wrapped-SOL account's rent to whoever lent it. Returns the
+/// lamports claimed, as a difference: lamports sent to that account's address
+/// beforehand aren't fees (up to its rent they end with the fee payer, the
+/// rest in the SOL vault). Token fees, if any, stay in the token vault.
 fn claim_into_vault<'info>(
     damm: &Damm<'_, 'info>,
     pull_wsol: &mut Account<'info, TokenAccount>,

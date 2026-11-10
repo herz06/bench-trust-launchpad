@@ -60,6 +60,9 @@ This makes the model more trustworthy for buyers: the creator can't sell into th
             - While a restart is owed both work, and the restart, the vault and the pull's refusal are untouched.
             - With an outsider's position in the pool, a claim takes the program's position's fees only; the outsider's position passed in its place is refused.
             - Lamports sent beforehand to the three addresses can't block either and aren't split.
+            - Neither takes another account in place of `["bench_fees"]`, and an owner can't name another token's record, pool, position and vaults with their own token state.
+            - A collection and a claim in one transaction pay what one claim pays; a claim, the passkey check and the pull in one transaction pay what a pull alone pays.
+            - An empty wallet is paid at exactly its rent minimum and refused one lamport below.
 
 ## Pull and restart (must implement)
 
@@ -78,7 +81,8 @@ A pull means the owner betrays the trust placed in them: they take every SOL tha
         - **Bench's share can't fail a pull either.** If `bench_fees` doesn't exist (no treasury was ever set) and Bench's half is below the rent minimum, the owner gets it. The same holds for the owner's `claim_fees`. With claims an owner could repeat that and keep every half, so since step 7 `open_launches` requires a treasury (decided 2026-11-10): no token can go live before `bench_fees` exists. Devnet's launches were opened before that check, and its treasury is set.
         - **Noted in review 2026-11-10, not changed:**
             - The pull takes the SOL vault's rent minimum from the cluster's rent as it is now. If Solana ever raised that minimum above what a token's SOL vault holds, a pull would fail (`Overflow`) until someone sent the vault the difference. It can't happen with today's rent.
-            - The error `WrongOwner` reads "These pull keys belong to another owner", and is also what a token state that isn't the signer's raises.
+            - The same rise would leave `bench_fees` below the new minimum after a sweep. Until it is topped up (a larger half does it, or `set_treasury` again), a half too small to do so goes to the owner in a pull or a claim, and a collection of it is refused.
+            - Lamports someone sent to `["pull_wsol", mint]` beforehand go to whoever pays the fee, up to that account's rent, in a pull, a `reseed`, a claim and a collection alike: the fee payer lends only what the address lacks and is paid back the full rent. What was sent above that ends in the token's SOL vault, with the owner's. Nobody loses but the sender.
         - **`reseed`** takes no argument and needs no signer but the fee payer. It requires a pending restart, offers `floor(vault / 1000)` in a PartialFill sell, and fails (`PriceNotAtMinimum`) unless the price is then exactly the pool's minimum; so the cap needs no arithmetic of its own. Then it adds the vault's tokens and clears the flag.
         - **The launch record** (`["launch", mint]`) gained `restart_pending`, the number of pulls and the time of the last one, out of reserved bytes: records from before still load.
         - **Measured** (LiteSVM): a pull uses 158,000–161,000 compute units for launches from 0.001 SOL to 10,000 SOL, 23 of the 64 entries of the instruction trace, and is 1,208 bytes as a version 1 transaction with every account inline, before the Jito tip. A pull into outside liquidity uses 125,000 (no restart), `reseed` 87,000.
@@ -173,7 +177,7 @@ Every buy and sell pays the pool's trading fee, set by DAMM v2's native **Fee Ma
         - The limit is far away: Solana allows 12,000,000 compute units per written account per block. A pull asks for 300,000 and a claim or a collection for 120,000, so one block takes about 38 pulls or 95 claims.
         - An account per token would cost 650,240 lamports of rent per token for good, one more account in `launch` and a sweep per token.
         - It can still be done later. What has collected is owed to one treasury, so a switch needs one last sweep and a funded account per live token, not a migration. Worth revisiting if Bench relays through several payer keys, or owners pay their own fees at scale.
-    - **Bench collects at any time (decided 2026-11-10).** Bench's half of a token's fees doesn't wait for the owner: `collect_fees` (Requirement 5) brings it into `["bench_fees"]` whenever anyone sends it. Bench's backend sends it for every live token whose half for Bench has reached a threshold.
+    - **Bench collects at any time (decided 2026-11-10).** Bench's half of a token's fees doesn't wait for the owner: `collect_fees` (Requirement 5) brings it into `["bench_fees"]` whenever anyone sends it. Bench's backend will send it for every live token whose half for Bench has reached a threshold; that job is the next part of step 7.
 - **Fixed per pool:** the schedule is set at pool creation. Any change applies to new tokens only **[VERIFY whether fee parameters can be updated after creation]**.
 - **"Trusted with"** (display, leaderboard) is the SOL in the owner's position, computed from the position's liquidity and the pool price. It is not used for fees.
 - **Referral:** on trades made through Bench, pass Bench as the referral account; the referral share comes out of Meteora's protocol fee **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee (4% of each fee), paid in SOL into Bench's WSOL account]**.

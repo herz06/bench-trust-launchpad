@@ -503,3 +503,25 @@ fn the_owner_can_pay_for_their_own_pull() {
     assert_eq!(pad.record().unwrap().pulls, 1);
     assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
 }
+
+/// Bench's half goes to `["bench_fees"]` and nowhere else: the pull doesn't
+/// take another account in its place.
+#[test]
+fn another_account_in_place_of_bench_s_fee_account_is_refused() {
+    let mut pad = live(&[LAMPORTS_PER_SOL]);
+    let owner = pad.owner.insecure_clone();
+    let payer = pad.env.payer.pubkey();
+    let stranger = Keypair::new().pubkey();
+    for target in [stranger, owner.pubkey(), payer] {
+        let (check, approval) = pad.pull_approval(&Opts::default());
+        let mut ix = pad.withdraw_all_ix(&payer, approval);
+        let at = ix.accounts.iter().position(|meta| meta.pubkey == bench_fees_pda()).unwrap();
+        ix.accounts[at].pubkey = target;
+        fails_with(
+            pad.env.send(&[check, ix], &[&owner]),
+            1,
+            anchor_code(anchor_lang::error::ErrorCode::ConstraintSeeds),
+        );
+    }
+    assert_eq!(pad.record().unwrap().pulls, 0);
+}
