@@ -30,8 +30,8 @@ Details and exact values live in the files above.
 | Starting market cap | 50 SOL, same for every token |
 | Owner | Never holds tokens; earns only via `withdraw_all` (all SOL) and `claim_fees` |
 | Position | Owned by a program PDA; tiny permanently locked anchor slice |
-| Pull | One transaction: claim fees, remove all unlocked liquidity, pay all SOL to the owner, best-effort price drop, restart with unsold tokens (permissionless `reseed` if needed). The only action that needs a second factor: the owner's passkey, checked on-chain by `withdraw_all` (secp256r1), so an X account alone can't pull and Bench can't block a pull. Nothing visible until it lands: built and signed in the browser, Bench sees it only when submitting, sent as a private Jito bundle timed to a trusted validator, no preparation |
-| Fees | 1.5% falling to 0.36% with market cap (native scheduler); 20% Meteora, 40% owner, 40% Bench; paid in SOL; applies to every trade |
+| Pull | One transaction: claim fees, remove all unlocked liquidity, pay all SOL to the owner, best-effort price drop, restart with unsold tokens (permissionless `reseed` if needed; no further pull until it has run). The only action that needs a second factor: the owner's passkey, checked on-chain by `withdraw_all` (secp256r1), so an X account alone can't pull and Bench can't block a pull. Nothing visible until it lands: built and signed in the browser, Bench sees it only when submitting, sent as a private Jito bundle timed to a trusted validator, no preparation |
+| Fees | 1.5% falling to 0.36% with market cap (native scheduler); 20% Meteora, 40% owner, 40% Bench; paid in SOL; applies to every trade. Bench's share is forwarded to its treasury (a multisig on mainnet) |
 | Token creation | Automatic at the owner's first connection, with no signature from the owner; it opens the trusted sale; Bench pays. Phase-1 members with connections get theirs in one job at go-live (phase 1's database stays live until then). Closing the trusted sale needs > 0 SOL in it |
 | Trusted sale | Connections only, via backend-signed approvals; no time limit; closed manually by the owner with one signature once Bench has opened launches (a one-time, irreversible switch for every token), which freezes the amount; a permissionless launch follows automatically, with pool creation and the presale buy in one instruction; depositors can withdraw until the close (and again if a launch is stuck 7 days after the close), the owner can't; minimum deposit 0.001 SOL |
 | Connections | Mutual and permanent; give access to each other's trusted sales while they're open. Connections always see whose token it is and what the other invests in; they can be made any time, and after a close that's what they give (targeted buys on the market). Stored in phase 1's Postgres tables (invites to X account ids, one row per pair, wallets encrypted), with permanence enforced by the database. Approvals only for the member's own Bench wallet, signed with a key in a key-management service |
@@ -123,6 +123,15 @@ Details and exact values live in the files above.
         - The scheduled test against the live DAMM v2 program on a mainnet fork (`creator-withdrawal-model.md`, Launch reliability, item 9).
         - A way to pay a ticket whose depositor's associated token account refuses the payout: the program would take another token account of theirs.
 6. **`withdraw_all`:** fee claim, removal, payout, price drop, restart, and the `reseed` instruction; the on-chain passkey check and private submission (`creator-withdrawal-model.md`, Pull without warning).
+    - **Verified on mainnet 2026-11-10, the private path** (`spike/scripts/16-jito-private-path.ts`, with a stand-in transaction from a wallet used for nothing else): Jito's bundle endpoint takes a version 1 transaction, and it landed in a block of a Jito leader (signature `3nF7FwMaDCbzv9wvFyxDuzh1bHNGZu8viq3ADc3pDuy23Cux7as4CMwGmk8L4sLhJo5Yff34iZ7FqxQUSG58wxWX`); a bundle that can't land leaves nothing on-chain. So the pull stays a version 1 transaction. Details: `creator-withdrawal-model.md`, Pull without warning, item 5.
+    - **Built 2026-11-10, the program:**
+        - `withdraw_all` and `reseed` (`creator-withdrawal-model.md`, Pull and restart 4; `damm-v2.md`, section 2).
+        - `set_treasury` and `sweep_treasury` (`creator-withdrawal-model.md`, Fees).
+        - The stack-height check deferred from steps 2 and 4, for the pull, the key changes and `presale_deposit`, with a test that each refuses a call through CPI.
+        - Tests in LiteSVM against the real DAMM v2 program: 205 in all.
+    - **To do:** the browser's builder, the relay and the Jito submission; `reseed` and `sweep_treasury` in the settle job; the devnet upgrade (the program grew to 805,424 bytes, so the program account must be extended first) and the pulls on devnet.
+    - **Deferred:**
+        - Which sandwiching blocklists to use (`creator-withdrawal-model.md`, Pull without warning 5): none found that is published and current.
 7. **`claim_fees`** with the 50/50 split.
 8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
 9. **Frontend wiring.**

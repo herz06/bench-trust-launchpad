@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod launchpad;
+pub mod pulls;
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use bench::{ClientData, PasskeyApproval, PullKeys, TokenNumber, TokenState};
@@ -50,6 +51,30 @@ pub type TxResult = Result<TransactionMetadata, FailedTransactionMetadata>;
 
 pub fn program_bytes() -> &'static [u8] {
     include_bytes!("../../../../target/deploy/bench.so")
+}
+
+/// The test-only program that passes an instruction on through CPI
+/// (`programs/cpi_probe`), built with the workspace. Read when a test runs,
+/// not when it's compiled: `anchor build` compiles these tests for Bench's
+/// IDL before it has built the probe.
+pub fn cpi_probe_bytes() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy/cpi_probe.so"))
+        .expect("anchor/target/deploy/cpi_probe.so is missing: run `anchor build` first")
+}
+
+/// Its address in the tests.
+pub const CPI_PROBE: Pubkey = cpi_probe::ID;
+
+/// `ix`, sent through the probe instead of directly: the probe calls `ix`'s
+/// program with the same accounts and data.
+pub fn through_cpi(ix: &Instruction) -> Instruction {
+    let mut accounts = vec![AccountMeta::new_readonly(ix.program_id, false)];
+    accounts.extend(ix.accounts.iter().cloned());
+    Instruction {
+        program_id: CPI_PROBE,
+        accounts,
+        data: cpi_probe::instruction::Forward { data: ix.data.clone() }.data(),
+    }
 }
 
 /// Metaplex Token Metadata, dumped from mainnet (`tests/fixtures/README.md`).

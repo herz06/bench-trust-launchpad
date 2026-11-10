@@ -1,0 +1,163 @@
+{
+  "script": "16-jito-private-path",
+  "cluster": "mainnet-beta",
+  "ranAt": "2026-11-10T10:10:02.263Z",
+  "counts": {
+    "INFO": 8,
+    "PASS": 8,
+    "MEASURED": 5
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "test wallet",
+      "status": "INFO",
+      "detail": "2H5bDan6M1e3vha3LSNMw34M8ywQqQVZiWYxMGCKEjqb holds 2500000 lamports"
+    },
+    {
+      "item": "tip",
+      "check": "tip accounts",
+      "status": "PASS",
+      "detail": "8 from getTipAccounts, 8 of them the documented ones",
+      "data": [
+        "ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+        "DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+        "DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+        "ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+        "Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+        "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+        "3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+        "HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe"
+      ]
+    },
+    {
+      "item": "tip",
+      "check": "tip floor",
+      "status": "MEASURED",
+      "detail": "landed tips: 25th 4292, 50th 10000, 75th 10000, 95th 56907 lamports",
+      "data": {
+        "time": "2026-11-10T10:08:08+00:00",
+        "landed_tips_25th_percentile": 0.00000429175,
+        "landed_tips_50th_percentile": 0.00001,
+        "landed_tips_75th_percentile": 0.00001,
+        "landed_tips_95th_percentile": 0.000056907249999999966,
+        "landed_tips_99th_percentile": 0.00007711344999999998,
+        "ema_landed_tips_50th_percentile": 0.000008395430759168825
+      }
+    },
+    {
+      "item": "tip",
+      "check": "tip used",
+      "status": "INFO",
+      "detail": "20000 lamports per stand-in"
+    },
+    {
+      "item": "v1",
+      "check": "size",
+      "status": "MEASURED",
+      "detail": "279 bytes, signature 3nF7FwMaDCbzv9wvFyxDuzh1bHNGZu8viq3ADc3pDuy23Cux7as4CMwGmk8L4sLhJo5Yff34iZ7FqxQUSG58wxWX"
+    },
+    {
+      "item": "v1",
+      "check": "simulation on the RPC",
+      "status": "PASS",
+      "detail": "ok, 300 compute units"
+    },
+    {
+      "item": "v1",
+      "check": "sendBundle",
+      "status": "INFO",
+      "detail": "accepted, bundle d4ec691f98f18c377e11a21f14552217260cc77f0eb85956032dae691b17363c"
+    },
+    {
+      "item": "v1",
+      "check": "Jito takes this version",
+      "status": "PASS",
+      "detail": "sendBundle accepted it"
+    },
+    {
+      "item": "v1",
+      "check": "landing",
+      "status": "PASS",
+      "detail": "landed in slot 467681425, leader 8x5Tti54yDZ3PwqPTYHtDf8FWcuDWHApxsPk2bJ1to4; cost 25000 lamports (fee 5000, tip 20000)",
+      "data": {
+        "signature": "3nF7FwMaDCbzv9wvFyxDuzh1bHNGZu8viq3ADc3pDuy23Cux7as4CMwGmk8L4sLhJo5Yff34iZ7FqxQUSG58wxWX",
+        "slot": "467681425",
+        "leader": "8x5Tti54yDZ3PwqPTYHtDf8FWcuDWHApxsPk2bJ1to4",
+        "bundleId": "d4ec691f98f18c377e11a21f14552217260cc77f0eb85956032dae691b17363c"
+      }
+    },
+    {
+      "item": "v0",
+      "check": "size",
+      "status": "MEASURED",
+      "detail": "267 bytes, signature 5f53xnUMByRzccboCURKouqtEnXXvbVx2wZfiu4vX8JN28R4u9oL8sHjbqkAbFXdjKgfgHPRqGbkq54DkYoVkpz5"
+    },
+    {
+      "item": "v0",
+      "check": "simulation on the RPC",
+      "status": "PASS",
+      "detail": "ok, 300 compute units"
+    },
+    {
+      "item": "v0",
+      "check": "sendBundle",
+      "status": "INFO",
+      "detail": "accepted, bundle 24ed6744050b61363808fe753cea4c93ef8091407d47be8cdeccc08676fa78b3"
+    },
+    {
+      "item": "v0",
+      "check": "bundle status",
+      "status": "INFO",
+      "detail": "Invalid"
+    },
+    {
+      "item": "v0",
+      "check": "Jito takes this version",
+      "status": "PASS",
+      "detail": "sendBundle accepted it"
+    },
+    {
+      "item": "v0",
+      "check": "landing",
+      "status": "INFO",
+      "detail": "not landed before its blockhash expired (last bundle status: Invalid); the balance is unchanged"
+    },
+    {
+      "item": "unlandable",
+      "check": "sendBundle",
+      "status": "INFO",
+      "detail": "accepted, bundle 9164263a12baaa3b2a855f9beff033224d14d7c115e5b598484d791554eca0e9"
+    },
+    {
+      "item": "unlandable",
+      "check": "bundle status",
+      "status": "INFO",
+      "detail": "Invalid"
+    },
+    {
+      "item": "unlandable",
+      "check": "no trace on-chain",
+      "status": "PASS",
+      "detail": "accepted by sendBundle, last status Invalid; the signature is unknown to the chain, the balance unchanged"
+    },
+    {
+      "item": "leaders",
+      "check": "Jito's share of the coming slots",
+      "status": "MEASURED",
+      "detail": "388 of 400 slots from slot 467681754 have a leader running Jito (67 of 69 leaders); longest run without one: 4 slots; Jito lists 638 validators running it"
+    },
+    {
+      "item": "leaders",
+      "check": "the v1 stand-in's block",
+      "status": "PASS",
+      "detail": "leader 8x5Tti54yDZ3PwqPTYHtDf8FWcuDWHApxsPk2bJ1to4 runs Jito"
+    },
+    {
+      "item": "setup",
+      "check": "spent",
+      "status": "MEASURED",
+      "detail": "25000 lamports in this run; 2475000 left"
+    }
+  ]
+}

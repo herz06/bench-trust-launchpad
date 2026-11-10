@@ -28,7 +28,9 @@ pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: 
     global.sqrt_min_price = 0;
     global.launch_liquidity = 0;
     global.fee_sqrt_price_step_bps = 0;
-    global.reserved = [0u8; 114];
+    global.treasury = Pubkey::default();
+    global.bench_fees_bump = 0;
+    global.reserved = [0u8; 81];
     emit!(PasskeyOriginSet { origin: passkey_origin });
     Ok(())
 }

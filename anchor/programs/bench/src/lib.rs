@@ -6,8 +6,15 @@
 //! (`docs/creator-withdrawal-model.md`, Token creation). Build step 4: the
 //! trusted sale's deposits and withdrawals (Connections; Presale and launch).
 //! Build step 5: the close, the launch and the payout (Closing the trusted
-//! sale). Later steps add the pull and fees.
+//! sale). Build step 6: the pull, `reseed` and Bench's share of the fees (Pull
+//! and restart; Pull without warning; Fees). Step 7 adds `claim_fees`.
 //!
+//! - `withdraw_all` (the owner, with their passkey): the pull. Fees, removal,
+//!   price drop, restart and payout in one instruction.
+//! - `reseed` (anyone): the restart of a pull whose price drop stopped above
+//!   the pool's minimum price.
+//! - `set_treasury` (admin) and `sweep_treasury` (anyone): Bench's share of
+//!   the fees collects in a program account and is forwarded to the treasury.
 //! - `set_damm_config`, `set_template`, `freeze_template` and `open_launches`
 //!   (admin): the launch settings. Bench's dedicated DAMM v2 config; the
 //!   template, which follows from the starting market cap; and two one-way
@@ -195,6 +202,26 @@ const _: () = assert!(CLOSE_LAPSE == 7 * 24 * 60 * 60);
 #[constant]
 pub const PRESALE_DUST_LAMPORTS: u64 = 10;
 
+/// Domain of a registered key's approval of a pull (see `passkey::pull_challenge`).
+#[constant]
+pub const PULL_DOMAIN: &[u8] = b"bench-pull-v1";
+/// Seed of the wrapped-SOL account a pull's or a reseed's SOL passes through,
+/// followed by the mint. It exists only inside those instructions.
+#[constant]
+pub const PULL_WSOL_SEED: &[u8] = b"pull_wsol";
+/// The price drop of a pull offers at most the vault's tokens divided by this:
+/// half, so there is always something left to restart with.
+#[constant]
+pub const DROP_DIVISOR: u64 = 2;
+/// `reseed`'s finishing sell offers at most the vault's tokens divided by this:
+/// 0.1%, so nobody can call it early to sell vault tokens into outside liquidity.
+#[constant]
+pub const RESEED_DIVISOR: u64 = 1000;
+/// Seed of the account Bench's share of the fees collects in, until
+/// `sweep_treasury` forwards it. A System Program account without data.
+#[constant]
+pub const BENCH_FEES_SEED: &[u8] = b"bench_fees";
+
 #[program]
 pub mod bench {
     use super::*;
@@ -375,5 +402,47 @@ pub mod bench {
         approval: PasskeyApproval,
     ) -> Result<()> {
         instructions::handle_cancel_pull_key_recovery(ctx, approval)
+    }
+
+    /// The owner's pull (`docs/creator-withdrawal-model.md`, Requirements 2,
+    /// Pull and restart, Pull without warning). One instruction, top-level
+    /// only, signed by the owner's wallet; the secp256r1 instruction directly
+    /// before must be an approval of exactly this pull by one of the owner's
+    /// registered passkeys, made on Bench's site, current and unused. Then:
+    /// claims the position's fees and splits them 50/50 with Bench, removes
+    /// all unlocked liquidity, sells at most half the vault's tokens down to
+    /// the pool's minimum price, pays every lamport to the owner, and, if the
+    /// price reached the minimum, restarts the position with the vault's
+    /// remaining tokens. If it didn't, the restart stays owed to `reseed`, and
+    /// no further pull runs until then. No signature of Bench's is needed:
+    /// `payer` is whoever pays the fee.
+    pub fn withdraw_all(ctx: Context<WithdrawAll>, approval: PasskeyApproval) -> Result<()> {
+        instructions::handle_withdraw_all(ctx, approval)
+    }
+
+    /// Finishes the restart a pull couldn't (Pull and restart, item 4). Anyone
+    /// can send it. It sells at most 0.1% of the vault's tokens to land exactly
+    /// on the pool's minimum price, and fails unless that is enough; then it
+    /// adds the vault's remaining tokens to the owner's position. The SOL from
+    /// that sell is the owner's and waits in the token's SOL vault for their
+    /// next pull.
+    pub fn reseed(ctx: Context<Reseed>) -> Result<()> {
+        instructions::handle_reseed(ctx)
+    }
+
+    /// Sets the treasury: where `sweep_treasury` sends Bench's share of the
+    /// fees (`docs/creator-withdrawal-model.md`, Fees). The admin can change
+    /// it. Also brings `["bench_fees"]`, the account that share collects in,
+    /// up to its rent minimum, paid by the admin, so a pull or a fee claim
+    /// never pays into an account that holds nothing.
+    pub fn set_treasury(ctx: Context<SetTreasury>, treasury: Pubkey) -> Result<()> {
+        instructions::handle_set_treasury(ctx, treasury)
+    }
+
+    /// Forwards Bench's share of the fees, everything in `["bench_fees"]`
+    /// above its rent minimum, to the treasury in the settings. Anyone can
+    /// send it; Bench's backend does.
+    pub fn sweep_treasury(ctx: Context<SweepTreasury>) -> Result<()> {
+        instructions::handle_sweep_treasury(ctx)
     }
 }

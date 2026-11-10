@@ -24,6 +24,16 @@ npx ts-node scripts/13-pull-passkey.ts  # the pull's passkey: needs you for two 
 npx tsc --noEmit                     # type-check
 ```
 
+One script runs on mainnet, from the repository root, because Jito exists only there and on testnet (the pull's private submission, `docs/creator-withdrawal-model.md`, Pull without warning 5):
+
+```bash
+JITO_TEST_RPC_URL=<a mainnet RPC> node --experimental-transform-types spike/scripts/16-jito-private-path.ts
+```
+
+- It touches nothing of Bench's: a test wallet sends 1 lamport to itself, with a Jito tip, as a bundle of one. The wallet is a keypair kept outside the repository (`~/.config/bench/mainnet-jito-test-keypair.json`, or `JITO_TEST_KEYPAIR`), used for nothing else; about 0.001 SOL above the rent minimum covers many runs.
+- It uses the app's `@solana/kit`, which builds version 1 transactions; the spike's web3.js can't.
+- The RPC endpoint is read from the environment and never printed or saved.
+
 - Devnet only: every script checks the genesis hash and refuses any other cluster. Set `RPC_URL` to use another devnet endpoint.
 - Wallets live in `spike/.keys/<role>-keypair.json` (gitignored). Only `payer` needs SOL: the devnet RPC faucet is closed, so fund it at https://faucet.solana.com or from a CLI wallet (`solana transfer <payer> 6 --url devnet --allow-unfunded-recipient`). About 5 SOL covers the whole run.
 - Each script prints a PASS / FAIL / MEASURED / INFO table and writes `results/<script>.json`.
@@ -77,6 +87,7 @@ Pools through Bench's devnet DAMM v2 config need a signature from its pool creat
 | damm 9, damm 3, token order, fees (config pools)    | `12-config-pool.ts`        | Done (18 PASS), through the test program             | `results/12-config-pool.json`        |
 | The pull's passkey (Pull without warning 1)         | `13-pull-passkey.ts`       | Done (29 PASS), with a real passkey                  | `results/13-pull-passkey.json`       |
 | damm 10 (Bench's launch, read with Meteora's SDK)   | `15-check-launch.ts`       | Done (39 PASS), three launches on devnet             | `results/15-check-launch.json`       |
+| The pull's private path (Pull without warning 5)    | `16-jito-private-path.ts`  | Done (8 PASS), on mainnet with a stand-in            | `results/16-jito-private-path.json`  |
 
 ## Notes from setup
 
@@ -210,6 +221,17 @@ Rules decided 2026-11-08 and written into `docs/creator-withdrawal-model.md` (Pu
 - **Still invisible before it lands:** the approval happens on the device, nothing is sent before the pull, and the pull stays one transaction.
 - **Cost:** `pull_keys` is 182 bytes, 0.0016 SOL of rent, paid by Bench.
 
+## Notes from 16 (the pull's private path, on mainnet)
+
+Run 2026-11-10 with a stand-in: a 1-lamport transfer of a test wallet to itself, naming a `jitodontfront` account, with the Jito tip in the same transaction.
+
+- **Jito takes version 1 transactions:** `sendBundle` accepted the stand-in (279 bytes) as a bundle of one, and it landed in slot 467681425, whose leader runs Jito. The RPC simulated it too. So the pull stays a version 1 transaction, with every account inline.
+- **The same as version 0** (267 bytes) was accepted by `sendBundle` but didn't land before its blockhash expired, and left no trace. The run doesn't show why; the tip auction is the likely reason. It doesn't matter for Bench, which sends version 1.
+- **A bundle that can't land leaves nothing:** one moving more than the wallet held was accepted by `sendBundle`, reported `Invalid` afterwards, never appeared on-chain and cost nothing.
+- **Tips:** Jito's eight tip accounts are the documented ones. Landed tips that hour were 10,000 lamports at the median and 56,907 at the 95th percentile; the stand-in landed with 20,000 (the script's cap), plus the 5,000-lamport fee.
+- **Leaders:** 388 of the next 400 slots had a leader running Jito (67 of 69 leaders), the longest gap being 4 slots. The list of validators running Jito comes from Jito's own API (`kobe.mainnet.jito.network`), matched to the leader schedule through the vote accounts.
+- **Not shown by this run:** that a third party can't see a bundle before it lands (Jito says it doesn't leak them; nothing a sender can observe proves it), and which validators to avoid. No published, current sandwiching blocklist was found.
+
 ## Docs marked as verified
 
-Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1–9 (anchor 1e-4 chosen in item 2; items 3 and 9 through the test program); `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, nobody else can create the pool, pool and presale in one instruction, no blocking the launch, referral, measured token-creation cost, the pull's passkey check and size); `connections-and-approvals.md` (pull-key registration with a proof); `token-order-requirement.md` (A and B as passed, for customizable pools and dynamic configs); `docs-index.md` (Meteora questions 1 for devnet and 2, the referral part of question 4, and the passkey check in build step 1, answered on devnet).
+Items confirmed by these scripts are marked in `docs/` with the date and the script: `damm-v2.md` §4 items 1–9 (anchor 1e-4 chosen in item 2; items 3 and 9 through the test program); `fee-schedule.md` §5 items 1–6, the expiration parameter and the referral rule; `creator-withdrawal-model.md` (`sqrt_min_price`, precision at the bound, nobody else can create the pool, pool and presale in one instruction, no blocking the launch, referral, measured token-creation cost, the pull's passkey check and size); `connections-and-approvals.md` (pull-key registration with a proof); `token-order-requirement.md` (A and B as passed, for customizable pools and dynamic configs); `docs-index.md` (Meteora questions 1 for devnet and 2, the referral part of question 4, and the passkey check in build step 1, answered on devnet). Script 16, on mainnet: `creator-withdrawal-model.md` (Pull without warning 5: version 1 transactions through Jito, no trace of a bundle that doesn't land) and `docs-index.md` (build step 6).

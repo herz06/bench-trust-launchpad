@@ -273,7 +273,10 @@ function launchRecordData(fields: {
       bump: 255,
       payoutVaultBump: 254,
       positionNftMintBump: 253,
-      reserved: new Uint8Array(64),
+      restartPending: false,
+      pulls: 0,
+      lastPullAt: 0n,
+      reserved: new Uint8Array(51),
     })
   );
 }
@@ -378,7 +381,10 @@ describe("reading one token's accounts", () => {
           sqrtMinPrice: 900_108_944_359_803_676n,
           launchLiquidity: 18_902_287_831_770_629_596_802_439_841_552n,
           feeSqrtPriceStepBps: 22_803,
-          reserved: new Uint8Array(114),
+          // No treasury yet: unset reads as the zero address.
+          treasury: SYSTEM_PROGRAM,
+          benchFeesBump: 0,
+          reserved: new Uint8Array(81),
         })
       ),
     });

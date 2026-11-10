@@ -68,6 +68,24 @@ fn vectors() -> Value {
         );
     }
 
+    // A pull's approval.
+    let mint = Pubkey::new_from_array(sha256(b"bench-golden-vector-mint"));
+    let pull_preimage = common::pulls::pull_preimage(&mint, COUNTER, EXPIRES_AT);
+    let pull_challenge = sha256(&pull_preimage);
+    assert_eq!(
+        bench::passkey::pull_challenge(&PROGRAM_ID, &mint, COUNTER, EXPIRES_AT),
+        pull_challenge,
+        "program and vector disagree on the pull challenge"
+    );
+    let pull = json!({
+        "mint": mint.to_string(),
+        "counter": COUNTER,
+        "expiresAt": EXPIRES_AT,
+        "preimageHex": hex(&pull_preimage),
+        "challengeHex": hex(&pull_challenge),
+        "challengeBase64url": base64url(&pull_challenge),
+    });
+
     // One assertion over the proof challenge, in each clientDataJSON format.
     let standard = client_data_json(&proof_challenge, ORIGIN, "");
     let chrome = client_data_json(&proof_challenge, ORIGIN, CHROME_EXTRA_MEMBER);
@@ -133,6 +151,7 @@ fn vectors() -> Value {
             "challengeHex": hex(&proof_challenge),
             "challengeBase64url": base64url(&proof_challenge),
         },
+        "pull": pull,
         "keyChange": key_change,
         "assertion": {
             "of": "pullKeyProof",

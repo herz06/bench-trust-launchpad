@@ -10,12 +10,13 @@
 //! WebAuthn assertion over the expected challenge, made on Bench's site.
 
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::instruction::{get_stack_height, TRANSACTION_LEVEL_STACK_HEIGHT};
 use solana_instructions_sysvar as instructions_sysvar;
 use solana_sha256_hasher::hashv;
 
 use crate::error::BenchError;
 use crate::{
-    KEY_CHANGE_DOMAIN, MAX_APPROVAL_LIFETIME, PASSKEY_LEN, PULL_KEY_DOMAIN,
+    KEY_CHANGE_DOMAIN, MAX_APPROVAL_LIFETIME, PASSKEY_LEN, PULL_DOMAIN, PULL_KEY_DOMAIN,
 };
 
 /// Solana's secp256r1 (P-256) signature-verification precompile (SIMD-0075).
@@ -67,7 +68,16 @@ pub struct PasskeyApproval {
 
 /// The current instruction must be a top-level instruction of this program,
 /// so the instructions before it are the ones the passkey checks read.
+///
+/// Two checks. The stack height says the program wasn't called by another
+/// program, or by itself. The sysvar's current instruction is the transaction's
+/// top-level one, so it must be this program's: that also ties the sysvar
+/// account the later checks read to this instruction.
 pub fn require_top_level(instructions: &AccountInfo) -> Result<()> {
+    require!(
+        get_stack_height() == TRANSACTION_LEVEL_STACK_HEIGHT,
+        BenchError::NotTopLevel
+    );
     let current = instructions_sysvar::load_current_index_checked(instructions)? as usize;
     let ix = instructions_sysvar::load_instruction_at_checked(current, instructions)?;
     require!(
@@ -227,6 +237,22 @@ pub fn key_change_challenge(
         owner.as_ref(),
         &[action],
         key,
+        &counter.to_le_bytes(),
+        &expires_at.to_le_bytes(),
+    ])
+    .to_bytes()
+}
+
+/// A registered key's approval of one pull
+/// (`docs/creator-withdrawal-model.md`, Pull without warning, item 1):
+/// `SHA-256("bench-pull-v1" ‖ program id ‖ mint ‖ counter ‖ expires_at)`.
+/// `counter` is the owner's `pull_keys.counter`, which every pull and every
+/// key change increases, so an approval works once.
+pub fn pull_challenge(program_id: &Pubkey, mint: &Pubkey, counter: u64, expires_at: i64) -> [u8; 32] {
+    hashv(&[
+        PULL_DOMAIN,
+        program_id.as_ref(),
+        mint.as_ref(),
         &counter.to_le_bytes(),
         &expires_at.to_le_bytes(),
     ])

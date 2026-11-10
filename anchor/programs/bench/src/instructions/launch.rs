@@ -353,7 +353,10 @@ pub fn handle_launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> 
     record.bump = record_bump;
     record.payout_vault_bump = payout_vault_bump;
     record.position_nft_mint_bump = nft_bump[0];
-    record.reserved = [0u8; 64];
+    record.restart_pending = false;
+    record.pulls = 0;
+    record.last_pull_at = 0;
+    record.reserved = [0u8; 51];
     a.token_state.phase = SalePhase::Live;
 
     emit!(Launched {

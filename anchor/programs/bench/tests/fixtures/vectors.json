@@ -73,6 +73,14 @@
   },
   "passkeyApprovalBorshHex": "78d2496b0000000000",
   "programId": "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t",
+  "pull": {
+    "challengeBase64url": "HrloCVb69H1MpFMHnWioOWYPCzqyX18_0NmB2E5gLt4",
+    "challengeHex": "1eb9680956faf47d4ca453079d68a839660f0b3ab25f5f3fd0d981d84e602ede",
+    "counter": 7,
+    "expiresAt": 1800000120,
+    "mint": "Lb52xcLWN8Aqjuu5MvaUh5n9D1m1KdDcFPbYSHxFCv6",
+    "preimageHex": "62656e63682d70756c6c2d7631416a30db20c69bce95cb17ed4d27b0cb60637c2802c147660c6bcafc5485165f05048ed4b1425f91e554d18a02d3f4845cbf2b92374c125795074eed873e42f3070000000000000078d2496b00000000"
+  },
   "pullKeyProof": {
     "challengeBase64url": "80kv0bimNkPM3O36sZ78I76qlfGMoNI44rRVtksHOl0",
     "challengeHex": "f3492fd1b8a63643ccdcedfab19efc23beaa95f18ca0d238e2b455b64b073a5d",

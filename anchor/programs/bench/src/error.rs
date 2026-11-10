@@ -144,4 +144,30 @@ pub enum BenchError {
     WrongPayoutTicket,
     #[msg("The token account isn't the depositor's, or holds another token")]
     WrongPayoutDestination,
+    // The treasury.
+    #[msg("The treasury can't be the zero address or the account the fees collect in")]
+    InvalidTreasury,
+    #[msg("The treasury isn't set")]
+    TreasuryNotSet,
+    #[msg("Not the treasury in the settings")]
+    WrongTreasury,
+    #[msg("Nothing to forward to the treasury")]
+    NothingToSweep,
+    #[msg("The treasury would hold less than its rent minimum")]
+    TreasuryBelowRent,
+    // The pull and the restart.
+    #[msg("The token isn't live")]
+    NotLive,
+    #[msg("Not this token's pool")]
+    WrongPool,
+    #[msg("Not this token's position")]
+    WrongPosition,
+    #[msg("A restart is pending: reseed has to run before the next pull")]
+    RestartPending,
+    #[msg("No restart is pending")]
+    NoRestartPending,
+    #[msg("The price isn't at the pool's minimum: the finishing sell wasn't enough")]
+    PriceNotAtMinimum,
+    #[msg("Not a DAMM v2 pool")]
+    InvalidPool,
 }
