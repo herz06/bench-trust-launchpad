@@ -481,6 +481,9 @@ In the app, a claim is two endpoints and a browser helper, like a deposit:
    npm run pull:devnet -- --expect-collect-refusal dn1  # nothing for Bench in the position: Bench sends no collection, and the program refuses one in simulation
    npm run pull:devnet -- --claim dn1                   # dn1 claims: the page's reader, prepare, the wallet, the relay; then the read-back, to the lamport
    npm run pull:devnet -- --expect-claim-refusal dn1    # a claim Bench must refuse before anything is signed, with the reason the page gave
+   npm run pull:devnet -- --send dn3:dn4:all            # dn3 sends all their SOL to dn4: an empty wallet, for the claim it can't take
+   npm run pull:devnet -- --gift dn6:dn1:0.002          # dn6 sends SOL to the wrapped-SOL address of dn1's token: the next claim's read-back says where it went
+   npm run pull:devnet -- --inspect <signature>         # a claim made in a browser, read back from its transaction. Sends nothing
    ```
 
    - The owner signs with their fake-Turnkey wallet. Everything else is the app's: the page's reader and `claimFees`, the routes' handlers, the relay with the server's settings, and the settle job's own collection.
