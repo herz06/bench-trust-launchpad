@@ -66,6 +66,10 @@ import {
   pullKeyChallenge,
 } from "@/app/lib/pull-keys/encoding";
 import {
+  createSoftwarePasskey,
+  type SoftwarePasskey,
+} from "@/app/lib/pull-keys/software-passkey.dev";
+import {
   buildAddPullKeyTransaction,
   buildCancelPullKeyRecoveryTransaction,
   buildRegisterPullKeyTransaction,
@@ -82,10 +86,6 @@ import {
   type TurnkeySigningClient,
 } from "@/app/lib/turnkey/signer";
 import { writeProgram } from "../../scripts/lib/surfnet";
-import {
-  createSoftwarePasskey,
-  type SoftwarePasskey,
-} from "./software-passkey";
 
 const RPC = process.env.PULL_KEYS_E2E_RPC;
 const PROGRAM_SO = process.env.PULL_KEYS_E2E_PROGRAM_SO;

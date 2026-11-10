@@ -12,6 +12,15 @@ export const APPROVAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   98, 101, 110, 99, 104, 45, 97, 112, 112, 114, 111, 118, 97, 108, 45, 118, 49,
 ]);
 
+export const CLOSE_LAPSE: bigint = 604800n;
+
+export const DAMM_POOL_CREATOR_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 97, 109, 109, 95, 112, 111, 111, 108, 95, 99, 114, 101, 97, 116, 111,
+  114,
+]);
+
+export const FEE_FLOOR_MARKET_CAP: bigint = 98240000000000n;
+
 export const GLOBAL_SEED: ReadonlyUint8Array = new Uint8Array([
   103, 108, 111, 98, 97, 108,
 ]);
@@ -27,6 +36,18 @@ export const KEY_CHANGE_DOMAIN: ReadonlyUint8Array = new Uint8Array([
 
 export const KEY_CHANGE_REMOVE: number = 2;
 
+export const LAUNCH_PAYER_SEED: ReadonlyUint8Array = new Uint8Array([
+  108, 97, 117, 110, 99, 104, 95, 112, 97, 121, 101, 114,
+]);
+
+export const LAUNCH_SEED: ReadonlyUint8Array = new Uint8Array([
+  108, 97, 117, 110, 99, 104,
+]);
+
+export const LAUNCH_WSOL_SEED: ReadonlyUint8Array = new Uint8Array([
+  108, 97, 117, 110, 99, 104, 95, 119, 115, 111, 108,
+]);
+
 export const MAX_APPROVAL_LIFETIME: bigint = 300n;
 
 export const MAX_DEPOSIT_APPROVAL_LIFETIME: bigint = 900n;
@@ -39,6 +60,17 @@ export const METADATA_URI_PREFIX: ReadonlyUint8Array = new Uint8Array([
 ]);
 
 export const MIN_DEPOSIT_LAMPORTS: bigint = 1000000n;
+
+export const PAYOUT_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
+  112, 97, 121, 111, 117, 116, 95, 118, 97, 117, 108, 116,
+]);
+
+export const POSITION_NFT_MINT_SEED: ReadonlyUint8Array = new Uint8Array([
+  112, 111, 115, 105, 116, 105, 111, 110, 95, 110, 102, 116, 95, 109, 105, 110,
+  116,
+]);
+
+export const PRESALE_DUST_LAMPORTS: bigint = 10n;
 
 export const PULL_KEY_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   98, 101, 110, 99, 104, 45, 112, 117, 108, 108, 107, 101, 121, 45, 118, 49,

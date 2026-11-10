@@ -11,7 +11,9 @@ import {
   findTokenVaultPda,
   getTokenStateSize,
   TOKEN_STATE_DISCRIMINATOR,
+  type SalePhase,
 } from "../../generated/bench";
+import { effectivePhase } from "./launch-chain";
 import type { AccountReader } from "./token-chain";
 
 /**
@@ -22,7 +24,9 @@ import type { AccountReader } from "./token-chain";
  *
  *   1. The requester is signed in, has finished onboarding and has a wallet.
  *   2. The mint is a Bench token (its token state is our program's PDA), and
- *      its trusted sale is open.
+ *      its trusted sale is open. A close that lapsed (the token didn't launch
+ *      within 7 days) counts as open again, as the program treats it for
+ *      deposits and withdrawals.
  *   3. The owner is the member whose wallet_lookup_hash matches the owner
  *      wallet in the token state.
  *   4. The requester is not the owner.
@@ -62,6 +66,8 @@ export type DepositAccessDependencies = {
   /** Rate limit per member (rate-limit.ts: allowTrustedSaleApproval). */
   allow?(memberId: string): boolean;
   programAddress?: Address;
+  /** Unix seconds, for a close's 7-day lapse; tests inject. */
+  now?: () => bigint;
 };
 
 export type DepositRefusalCode =
@@ -104,9 +110,10 @@ export type DepositRefusal = {
 };
 
 /**
- * A Bench token's identity, read from its token state's leading fields. These
- * sit at fixed offsets (state.rs: owner at 8, mint at 40, number at 72, phase
- * at 76), so this reading holds as later steps add fields and sale phases.
+ * A Bench token's identity, read from its token state's fields. These sit at
+ * fixed offsets (token_state.rs: owner at 8, mint at 40, number at 72, phase
+ * at 76, the close's time at 100), so this reading holds as later steps add
+ * fields and sale phases.
  */
 export type BenchToken = {
   /** The token state's address (`["token_state", owner wallet]`). */
@@ -115,12 +122,19 @@ export type BenchToken = {
   owner: Address;
   mint: Address;
   number: number;
-  /** The sale phase's discriminant: 0 is `Open` (later steps add others). */
+  /**
+   * The sale phase's discriminant as the program treats it now: 0 is `Open`,
+   * and a close that lapsed reads as 0 again. Any other phase, one this
+   * client doesn't know included, stays what the token state stores.
+   */
   phase: number;
 };
 
 /** `SalePhase::Open`: the trusted sale takes deposits and withdrawals. */
 export const SALE_PHASE_OPEN = 0;
+
+/** Where the token state keeps the time of the owner's close (an i64; 0 while the sale is open). */
+const CLOSED_AT_OFFSET = 100;
 
 export type DepositAccess = {
   ok: true;
@@ -144,11 +158,16 @@ const refuse = (code: DepositRefusalCode, message: string): DepositRefusal => ({
  * the vault names it; the token state must then be our program's account,
  * at the PDA of the owner it names, for this mint. Null if the mint isn't a
  * Bench token.
+ *
+ * Its phase is the one in force at `now` (Unix seconds; this machine's clock
+ * by default): a sale whose close is 7 days old is open again, with no
+ * transaction of its own (`effectivePhase`).
  */
 export async function findBenchToken(
   accounts: AccountReader,
   mint: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
+  programAddress: Address = BENCH_PROGRAM_ADDRESS,
+  now: bigint = BigInt(Math.floor(Date.now() / 1000))
 ): Promise<BenchToken | null> {
   const [vaultAddress] = await findTokenVaultPda({ mint }, { programAddress });
   const vault = await accounts.getAccount(vaultAddress);
@@ -175,12 +194,20 @@ export async function findBenchToken(
   if (decoder.decode(data.subarray(40, 72)) !== mint) return null;
   const [expected] = await findTokenStatePda({ owner }, { programAddress });
   if (expected !== address) return null;
+  const view = new DataView(data.buffer);
   return {
     address,
     owner,
     mint,
-    number: new DataView(data.buffer).getUint32(72, true),
-    phase: data[76],
+    number: view.getUint32(72, true),
+    // The stored byte, except for a close that lapsed.
+    phase: effectivePhase(
+      {
+        phase: data[76] as SalePhase,
+        closedAt: view.getBigInt64(CLOSED_AT_OFFSET, true),
+      },
+      now
+    ),
   };
 }
 
@@ -215,8 +242,13 @@ export async function checkDepositAccess(
       "Too many deposit requests; try again in a few minutes"
     );
 
-  // 2. A Bench token, with its trusted sale open.
-  const token = await findBenchToken(deps.accounts, mint, deps.programAddress);
+  // 2. A Bench token, with its trusted sale open (a lapsed close is open again).
+  const token = await findBenchToken(
+    deps.accounts,
+    mint,
+    deps.programAddress,
+    deps.now?.()
+  );
   if (!token) return refuse("not_a_bench_token", "Not a Bench token");
   if (token.phase !== SALE_PHASE_OPEN)
     return refuse("sale_not_open", "This trusted sale isn't open");

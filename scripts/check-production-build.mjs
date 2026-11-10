@@ -1,6 +1,6 @@
 // Fails if the production build (`next build`) contains dev-only code: the
-// marker of the dev wallets, the fake Turnkey organization or the fake
-// permanent storage, or a dev page or route.
+// marker of the dev wallets, the fake Turnkey organization, the fake
+// permanent storage or the software passkey, or a dev page or route.
 // Dev login and mocks must never be part of a production build
 // (docs/connections-and-approvals.md, Approval flow, Environments). Run after
 // `next build`.
@@ -18,6 +18,8 @@ const MARKERS = {
   "bench-fake-turnkey-v1": "fake Turnkey code",
   // FAKE_STORAGE_KEY in app/lib/server/permanent-storage-fake.dev.ts
   "bench-fake-storage-v1": "fake permanent storage code",
+  // DEV_PULL_KEY_DOMAIN in app/lib/pull-keys/software-passkey.dev.ts
+  "bench-dev-pull-key-v1": "software passkey code",
 };
 /** `next dev` output and build caches aren't part of the production build. */
 const SKIP = new Set([join(BUILD, "dev"), join(BUILD, "cache")]);

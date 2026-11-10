@@ -175,3 +175,17 @@ export const accessRequests = pgTable("access_requests", {
     .defaultNow()
     .notNull(),
 });
+
+/**
+ * Phase 2: owners' signed `close_sale` transactions that Bench is still resending. Each one
+ * uses one of Bench's durable nonce accounts, and the primary key lets only one transaction
+ * hold a nonce account at a time. A row goes when its transaction has landed or can't land
+ * anymore. Deliberately no member id: the signed transaction is all the resend needs.
+ */
+export const pendingCloses = pgTable("pending_closes", {
+  /** The durable nonce account the transaction uses (a Solana address). */
+  nonceAccount: text("nonce_account").primaryKey(),
+  /** The fully signed transaction, as base64 wire bytes: resent exactly as stored. */
+  transaction: text().notNull(),
+  createdAt: createdAt(),
+});

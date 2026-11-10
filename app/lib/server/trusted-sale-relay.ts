@@ -321,7 +321,8 @@ export async function prepareTrustedSaleTransaction(
   const token = await findBenchToken(
     deps.accounts,
     request.mint,
-    programAddress
+    programAddress,
+    nowSeconds(deps)
   );
   if (!token)
     throw new TrustedSaleError("not_a_bench_token", "Not a Bench token");
@@ -433,7 +434,12 @@ async function tokenAt(
   const mint = getAddressDecoder().decode(
     Uint8Array.from(account.data).subarray(40, 72)
   );
-  const token = await findBenchToken(deps.accounts, mint, programAddress);
+  const token = await findBenchToken(
+    deps.accounts,
+    mint,
+    programAddress,
+    nowSeconds(deps)
+  );
   if (!token || token.address !== address)
     throw new TrustedSaleError("not_a_bench_token", "Not a Bench token");
   return token;

@@ -1,0 +1,931 @@
+import "./test-env";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { describe, expect, test } from "bun:test";
+import {
+  AccountRole,
+  address,
+  getAddressDecoder,
+  getBase58Decoder,
+  getBase58Encoder,
+  getU64Decoder,
+  type Address,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  CLOSE_LAPSE,
+  CLOSE_SALE_DISCRIMINATOR,
+  findGlobalPda,
+  findPullKeysPda,
+  findTokenStatePda,
+  getGlobalEncoder,
+  getLaunchRecordEncoder,
+  getTicketEncoder,
+  getTokenStateEncoder,
+  LAUNCH_DISCRIMINATOR,
+  PAYOUT_DISCRIMINATOR,
+  SalePhase,
+} from "../../generated/bench";
+import {
+  DAMM_V2_PROGRAM_ADDRESS,
+  findLaunchAddresses,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+  WSOL_MINT_ADDRESS,
+} from "../launch-addresses";
+import {
+  buildCloseSaleInstruction,
+  buildLaunchInstruction,
+  buildPayoutInstruction,
+  effectivePhase,
+  findLaunchRecordAddress,
+  LAUNCH_RENT_BUDGET_LAMPORTS,
+  listEmptyTickets,
+  listSalesInPhase,
+  listUnpaidLaunches,
+  listUnpaidTickets,
+  readLaunchRecord,
+  readLaunchSettings,
+  readTokenState,
+  TOKEN_STATE_PHASE_OFFSET,
+} from "./launch-chain";
+import {
+  createFakeChain,
+  deployPrograms,
+  rentFor,
+  writeToken,
+} from "./test-token-chain";
+
+const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
+/** Bench's devnet DAMM v2 config. */
+const CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
+/** TT 10 on devnet, and stand-ins for its owner and Bench's payer. */
+const MINT = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
+const OWNER = address("hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t");
+const PAYER = address("HnbaK9jQPW4SJ5iHxAZ5fkLQ6ZvdCxWo6iVd6eam6eHN");
+
+const startsWith = (data: ArrayLike<number>, prefix: ArrayLike<number>) =>
+  Array.from(prefix).every((byte, i) => data[i] === byte);
+
+describe("effectivePhase", () => {
+  test("a close counts as open again once it's 7 days old", () => {
+    const closedAt = 1_800_000_000n;
+    const closed = { phase: SalePhase.Closed, closedAt };
+    expect(effectivePhase(closed, closedAt)).toBe(SalePhase.Closed);
+    expect(effectivePhase(closed, closedAt + CLOSE_LAPSE - 1n)).toBe(
+      SalePhase.Closed
+    );
+    expect(effectivePhase(closed, closedAt + CLOSE_LAPSE)).toBe(SalePhase.Open);
+    expect(CLOSE_LAPSE).toBe(7n * 24n * 60n * 60n);
+  });
+
+  test("open and live sales stay what they are", () => {
+    const later = 2_000_000_000n;
+    expect(effectivePhase({ phase: SalePhase.Open, closedAt: 0n }, later)).toBe(
+      SalePhase.Open
+    );
+    expect(
+      effectivePhase({ phase: SalePhase.Live, closedAt: 1_800_000_000n }, later)
+    ).toBe(SalePhase.Live);
+  });
+});
+
+describe("the close, launch and payout instructions", () => {
+  test("close_sale: the owner signs for their own token and pull keys", async () => {
+    const instruction = await buildCloseSaleInstruction(OWNER);
+    expect(instruction.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
+    expect(startsWith(instruction.data ?? [], CLOSE_SALE_DISCRIMINATOR)).toBe(
+      true
+    );
+    expect(instruction.data?.length).toBe(8);
+    const [global] = await findGlobalPda();
+    const [tokenState] = await findTokenStatePda({ owner: OWNER });
+    const [pullKeys] = await findPullKeysPda({ owner: OWNER });
+    expect(
+      (instruction.accounts ?? []).map((meta) => [meta.address, meta.role])
+    ).toEqual([
+      [OWNER, AccountRole.READONLY_SIGNER],
+      [global, AccountRole.READONLY],
+      [tokenState, AccountRole.WRITABLE],
+      [pullKeys, AccountRole.READONLY],
+    ]);
+  });
+
+  test("launch: 25 accounts that all follow from the mint and the config", async () => {
+    const instruction = await buildLaunchInstruction({
+      payer: PAYER,
+      owner: OWNER,
+      mint: MINT,
+      dammConfig: CONFIG,
+    });
+    const a = await findLaunchAddresses({ mint: MINT, dammConfig: CONFIG });
+    const [global] = await findGlobalPda();
+    const [tokenState] = await findTokenStatePda({ owner: OWNER });
+    const W = AccountRole.WRITABLE;
+    const R = AccountRole.READONLY;
+    expect(
+      (instruction.accounts ?? []).map((meta) => [meta.address, meta.role])
+    ).toEqual([
+      [PAYER, AccountRole.WRITABLE_SIGNER],
+      [global, R],
+      [tokenState, W],
+      [a.launchRecord, W],
+      [MINT, R],
+      [WSOL_MINT_ADDRESS, R],
+      [a.tokenVault, W],
+      [a.saleVault, W],
+      [a.payoutVault, W],
+      [a.launchPayer, W],
+      [a.launchWsol, W],
+      [a.poolCreator, R],
+      [a.positionNftMint, W],
+      [a.positionNftAccount, W],
+      [CONFIG, R],
+      [a.poolAuthority, R],
+      [a.pool, W],
+      [a.position, W],
+      [a.dammTokenAVault, W],
+      [a.dammTokenBVault, W],
+      [TOKEN_PROGRAM_ADDRESS, R],
+      [TOKEN_2022_PROGRAM_ADDRESS, R],
+      [SYSTEM_PROGRAM, R],
+      [a.dammEventAuthority, R],
+      [DAMM_V2_PROGRAM_ADDRESS, R],
+    ]);
+    // The only argument is what the payer lends for DAMM v2's rent.
+    const data = instruction.data ?? new Uint8Array();
+    expect(startsWith(data, LAUNCH_DISCRIMINATOR)).toBe(true);
+    expect(data.length).toBe(16);
+    expect(getU64Decoder().decode(data, 8)).toBe(LAUNCH_RENT_BUDGET_LAMPORTS);
+  });
+
+  test("payout: the fixed accounts, then a writable ticket and destination per depositor", async () => {
+    const pairs = [
+      {
+        ticket: address("AXPd3qn2DegELmqkPdxYG39y9jdqXLzQt4mLiHMyZrzR"),
+        destination: address("3VSpPQdfwvN7327XVGqaS7BweLSMGrgYzvA4MBDEiKgP"),
+      },
+      {
+        ticket: address("35LxExJA4czEoewZfyq7pSuoP8m7rLjzvgFkWDJvd4kf"),
+        destination: address("2iN99soW5woN5qH1p11v2ZfwAkJKqiqCNXvS637nJ52j"),
+      },
+    ];
+    const instruction = await buildPayoutInstruction({
+      benchPayer: PAYER,
+      owner: OWNER,
+      mint: MINT,
+      dammConfig: CONFIG,
+      pairs,
+    });
+    const a = await findLaunchAddresses({ mint: MINT, dammConfig: CONFIG });
+    const [global] = await findGlobalPda();
+    const [tokenState] = await findTokenStatePda({ owner: OWNER });
+    const W = AccountRole.WRITABLE;
+    const R = AccountRole.READONLY;
+    expect(
+      (instruction.accounts ?? []).map((meta) => [meta.address, meta.role])
+    ).toEqual([
+      [global, R],
+      [PAYER, W],
+      [tokenState, R],
+      [a.launchRecord, W],
+      [a.payoutVault, W],
+      [a.tokenVault, W],
+      [TOKEN_PROGRAM_ADDRESS, R],
+      [pairs[0].ticket, W],
+      [pairs[0].destination, W],
+      [pairs[1].ticket, W],
+      [pairs[1].destination, W],
+    ]);
+    expect(startsWith(instruction.data ?? [], PAYOUT_DISCRIMINATOR)).toBe(true);
+    expect(instruction.data?.length).toBe(8);
+  });
+});
+
+// ---------------------------------------------------------------- accounts as the program writes them
+
+const URI = `https://arweave.net/${"D".repeat(43)}`;
+const OTHER_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+
+/** A distinct, valid address from a seed byte. */
+const addressOf = (seed: number): Address =>
+  getAddressDecoder().decode(new Uint8Array(32).fill(seed));
+
+function tokenStateData(fields: {
+  owner: Address;
+  mint: Address;
+  phase: SalePhase;
+  closedAt?: bigint;
+  presaleTotal?: bigint;
+  depositors?: number;
+}): Uint8Array {
+  return Uint8Array.from(
+    getTokenStateEncoder().encode({
+      owner: fields.owner,
+      mint: fields.mint,
+      number: 31,
+      phase: fields.phase,
+      createdAt: 1_800_000_000n,
+      bump: 255,
+      tokenVaultBump: 254,
+      saleVaultBump: 253,
+      presaleTotal: fields.presaleTotal ?? 0n,
+      depositors: fields.depositors ?? 0,
+      closedAt: fields.closedAt ?? 0n,
+      reserved: new Uint8Array(44),
+    })
+  );
+}
+
+function ticketData(fields: {
+  depositor: Address;
+  mint: Address;
+  amount: bigint;
+  lastApprovalExpiresAt?: bigint;
+}): Uint8Array {
+  return Uint8Array.from(
+    getTicketEncoder().encode({
+      depositor: fields.depositor,
+      mint: fields.mint,
+      amount: fields.amount,
+      lastApprovalExpiresAt: fields.lastApprovalExpiresAt ?? 1_800_000_000n,
+      bump: 255,
+      reserved: new Uint8Array(32),
+    })
+  );
+}
+
+function launchRecordData(fields: {
+  mint: Address;
+  unpaidTickets: number;
+  pool?: Address;
+  position?: Address;
+  tokensBought?: bigint;
+}): Uint8Array {
+  return Uint8Array.from(
+    getLaunchRecordEncoder().encode({
+      mint: fields.mint,
+      pool: fields.pool ?? addressOf(201),
+      position: fields.position ?? addressOf(202),
+      launchedAt: 1_800_000_600n,
+      tokensBought: fields.tokensBought ?? 796_036_174_716n,
+      unpaidTickets: fields.unpaidTickets,
+      bump: 255,
+      payoutVaultBump: 254,
+      positionNftMintBump: 253,
+      reserved: new Uint8Array(64),
+    })
+  );
+}
+
+describe("reading one token's accounts", () => {
+  test("the token state: null without a token, and for an account that isn't the program's token state", async () => {
+    const chain = createFakeChain();
+    expect(await readTokenState(chain.reader, OWNER)).toBeNull();
+    await writeToken(chain, { owner: OWNER, mint: MINT, number: 31, uri: URI });
+    expect(await readTokenState(chain.reader, OWNER)).toMatchObject({
+      owner: OWNER,
+      mint: MINT,
+      number: 31,
+      phase: SalePhase.Open,
+      presaleTotal: 0n,
+      depositors: 0,
+      closedAt: 0n,
+    });
+    // Read at the owner's own address, and nowhere else.
+    const [stateAddress] = await findTokenStatePda({ owner: OWNER });
+    expect(chain.reads).toEqual([stateAddress, stateAddress]);
+
+    const account = chain.accounts.get(stateAddress)!;
+    const breaks: Array<Partial<typeof account>> = [
+      { owner: OTHER_PROGRAM },
+      { data: account.data.subarray(0, account.data.length - 1) },
+      { data: Uint8Array.from(account.data, (byte, i) => (i ? byte : ~byte)) },
+    ];
+    for (const broken of breaks) {
+      chain.set({ ...account, ...broken });
+      expect(await readTokenState(chain.reader, OWNER)).toBeNull();
+    }
+  });
+
+  test('the launch record: at ["launch", mint] whatever the config; null until the token is live', async () => {
+    const chain = createFakeChain();
+    const record = await findLaunchRecordAddress(MINT);
+    for (const dammConfig of [CONFIG, addressOf(9)])
+      expect(
+        (await findLaunchAddresses({ mint: MINT, dammConfig })).launchRecord
+      ).toBe(record);
+    expect(await findLaunchRecordAddress(MINT, OTHER_PROGRAM)).not.toBe(record);
+
+    expect(await readLaunchRecord(chain.reader, MINT)).toBeNull();
+    // Lamports someone sent to the address aren't a record.
+    chain.set({
+      address: record,
+      owner: address("11111111111111111111111111111111"),
+      lamports: 5_000n,
+      executable: false,
+      data: new Uint8Array(0),
+    });
+    expect(await readLaunchRecord(chain.reader, MINT)).toBeNull();
+
+    chain.set({
+      address: record,
+      owner: BENCH_PROGRAM_ADDRESS,
+      lamports: rentFor(191),
+      executable: false,
+      data: launchRecordData({
+        mint: MINT,
+        unpaidTickets: 3,
+        pool: addressOf(7),
+        position: addressOf(8),
+      }),
+    });
+    expect(await readLaunchRecord(chain.reader, MINT)).toMatchObject({
+      mint: MINT,
+      pool: addressOf(7),
+      position: addressOf(8),
+      tokensBought: 796_036_174_716n,
+      unpaidTickets: 3,
+    });
+  });
+
+  test("the launch settings: null without global settings; a config that isn't set reads as none", async () => {
+    const chain = createFakeChain();
+    expect(await readLaunchSettings(chain.reader)).toBeNull();
+    await deployPrograms(chain, { benchPayer: PAYER });
+    expect(await readLaunchSettings(chain.reader)).toEqual({
+      benchPayer: PAYER,
+      launchesOpen: false,
+      dammConfig: null,
+      startingMarketCap: 0n,
+    });
+
+    const [global, bump] = await findGlobalPda();
+    chain.set({
+      ...chain.accounts.get(global)!,
+      data: Uint8Array.from(
+        getGlobalEncoder().encode({
+          admin: addressOf(1),
+          passkeyOriginLen: 0,
+          passkeyOrigin: new Uint8Array(64),
+          bump,
+          benchPayer: PAYER,
+          approvalSigner: addressOf(2),
+          launchesOpen: true,
+          templateFrozen: false,
+          dammConfig: CONFIG,
+          startingMarketCap: 50_000_000_000n,
+          sqrtMinPrice: 900_108_944_359_803_676n,
+          launchLiquidity: 18_902_287_831_770_629_596_802_439_841_552n,
+          feeSqrtPriceStepBps: 22_803,
+          reserved: new Uint8Array(114),
+        })
+      ),
+    });
+    expect(await readLaunchSettings(chain.reader)).toEqual({
+      benchPayer: PAYER,
+      launchesOpen: true,
+      dammConfig: CONFIG,
+      startingMarketCap: 50_000_000_000n,
+    });
+  });
+});
+
+// ---------------------------------------------------------------- a node, as far as the listings ask it
+
+type StubAccount = { address: Address; owner: Address; data: Uint8Array };
+type StubFilter =
+  | { dataSize: number }
+  | { memcmp: { offset: number; bytes: string; encoding: string } };
+type StubCall =
+  | {
+      id: unknown;
+      method: "getProgramAccounts";
+      params: [
+        Address,
+        {
+          encoding: string;
+          commitment: string;
+          dataSlice?: { offset: number; length: number };
+          filters: StubFilter[];
+        },
+      ];
+    }
+  | {
+      id: unknown;
+      method: "getMultipleAccounts";
+      params: [Address[], { encoding: string; commitment: string }];
+    };
+type StubMethod = StubCall["method"];
+
+/**
+ * A JSON-RPC endpoint on this machine, standing in for a node:
+ * - `getProgramAccounts` answers from `index`, the node's program-account
+ *   index, applying the request's filters and data slice the way a node does;
+ * - `getMultipleAccounts` answers from `accounts`, what the accounts
+ *   themselves hold now (the same as the index unless given), with null for
+ *   an address that has none.
+ * So an index that trails its accounts can be set up, and a wrong filter
+ * shows as a wrong list. `fail` makes one method answer an error.
+ */
+async function rpcStub(
+  index: StubAccount[],
+  options: { accounts?: StubAccount[]; fail?: StubMethod } = {}
+) {
+  const calls: StubCall[] = [];
+  const accounts = new Map(
+    (options.accounts ?? index).map((account) => [account.address, account])
+  );
+  const matches = (filter: StubFilter, data: Uint8Array) => {
+    if ("dataSize" in filter) return data.length === filter.dataSize;
+    const { offset, bytes } = filter.memcmp;
+    return getBase58Encoder()
+      .encode(bytes)
+      .every((byte, i) => data[offset + i] === byte);
+  };
+  const json = (account: StubAccount, data: Uint8Array = account.data) => ({
+    data: [Buffer.from(data).toString("base64"), "base64"],
+    executable: false,
+    lamports: 1_000_000,
+    owner: account.owner,
+    rentEpoch: 0,
+    space: account.data.length,
+  });
+  const answer = (call: StubCall) => {
+    if (call.method === "getProgramAccounts") {
+      const [program, config] = call.params;
+      const slice = config.dataSlice;
+      return index
+        .filter(
+          (account) =>
+            account.owner === program &&
+            config.filters.every((filter) => matches(filter, account.data))
+        )
+        .map((account) => ({
+          pubkey: account.address,
+          account: json(
+            account,
+            slice
+              ? account.data.subarray(slice.offset, slice.offset + slice.length)
+              : account.data
+          ),
+        }));
+    }
+    const [addresses] = call.params;
+    return {
+      context: { slot: 1 },
+      value: addresses.map((wanted) => {
+        const account = accounts.get(wanted);
+        return account ? json(account) : null;
+      }),
+    };
+  };
+  const server = createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk: Buffer) => (body += chunk.toString("utf8")));
+    request.on("end", () => {
+      const call = JSON.parse(body) as StubCall;
+      calls.push(call);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(
+        JSON.stringify(
+          call.method === options.fail
+            ? {
+                jsonrpc: "2.0",
+                id: call.id,
+                error: { code: -32010, message: "the node refuses this call" },
+              }
+            : { jsonrpc: "2.0", id: call.id, result: answer(call) }
+        )
+      );
+    });
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}`,
+    calls,
+    /** The calls of one method, in order. */
+    callsOf: <M extends StubMethod>(method: M) =>
+      calls.filter(
+        (call): call is Extract<StubCall, { method: M }> =>
+          call.method === method
+      ),
+    close: () => server.close(),
+  };
+}
+
+const benchAccount = (seed: number, data: Uint8Array): StubAccount => ({
+  address: addressOf(seed),
+  owner: BENCH_PROGRAM_ADDRESS,
+  data,
+});
+const base58Of = (bytes: Uint8Array) => getBase58Decoder().decode(bytes);
+
+describe("what the catch-up job lists", () => {
+  test("the phase byte sits where the listing looks for it", () => {
+    for (const phase of [SalePhase.Open, SalePhase.Closed, SalePhase.Live])
+      expect(
+        tokenStateData({ owner: OWNER, mint: MINT, phase })[
+          TOKEN_STATE_PHASE_OFFSET
+        ]
+      ).toBe(phase);
+  });
+
+  test("the sales in a phase, the oldest close first: found by size and discriminator alone, then each read again at confirmed", async () => {
+    const closedLate = {
+      owner: addressOf(11),
+      mint: addressOf(12),
+      phase: SalePhase.Closed,
+      closedAt: 1_800_000_500n,
+      presaleTotal: 2_000_000_000n,
+      depositors: 3,
+    };
+    const closedEarly = {
+      owner: addressOf(13),
+      mint: addressOf(14),
+      phase: SalePhase.Closed,
+      closedAt: 1_800_000_100n,
+      presaleTotal: 1_000_000n,
+      depositors: 1,
+    };
+    const live = {
+      owner: addressOf(15),
+      mint: addressOf(16),
+      phase: SalePhase.Live,
+      closedAt: 1_700_000_000n,
+      presaleTotal: 5_000_000n,
+      depositors: 2,
+    };
+    const open = {
+      owner: addressOf(17),
+      mint: addressOf(18),
+      phase: SalePhase.Open,
+    };
+    const stub = await rpcStub([
+      benchAccount(1, tokenStateData(open)),
+      benchAccount(2, tokenStateData(closedLate)),
+      benchAccount(3, tokenStateData(closedEarly)),
+      benchAccount(4, tokenStateData(live)),
+      // Not a token state, and a closed one that another program owns.
+      benchAccount(5, ticketData({ depositor: OWNER, mint: MINT, amount: 1n })),
+      {
+        address: addressOf(6),
+        owner: OTHER_PROGRAM,
+        data: tokenStateData({ ...closedEarly, owner: addressOf(19) }),
+      },
+    ]);
+    try {
+      expect(await listSalesInPhase(stub.url, SalePhase.Closed)).toEqual([
+        closedEarly,
+        closedLate,
+      ]);
+      expect(await listSalesInPhase(stub.url, SalePhase.Live)).toEqual([live]);
+      expect(await listSalesInPhase(stub.url, SalePhase.Open)).toEqual([
+        { ...open, closedAt: 0n, presaleTotal: 0n, depositors: 0 },
+      ]);
+      // Another program's accounts only when asked for that program.
+      expect(
+        await listSalesInPhase(stub.url, SalePhase.Closed, OTHER_PROGRAM)
+      ).toEqual([{ ...closedEarly, owner: addressOf(19) }]);
+
+      // Each listing: one search for addresses, one direct read of them.
+      const searchThenRead: StubMethod[] = [
+        "getProgramAccounts",
+        "getMultipleAccounts",
+      ];
+      expect(stub.calls.map((call) => call.method)).toEqual(
+        Array.from({ length: 4 }, () => searchThenRead).flat()
+      );
+      const [search] = stub.callsOf("getProgramAccounts");
+      expect(search.params[0]).toBe(BENCH_PROGRAM_ADDRESS);
+      expect(search.params[1]).toMatchObject({
+        encoding: "base64",
+        commitment: "confirmed",
+        // Addresses only: no data comes from the index.
+        dataSlice: { offset: 0, length: 0 },
+      });
+      // Size and discriminator, and nothing that changes: no phase.
+      expect(search.params[1].filters).toEqual([
+        { dataSize: 152 },
+        {
+          memcmp: {
+            offset: 0,
+            bytes: base58Of(tokenStateData(open).subarray(0, 8)),
+            encoding: "base58",
+          },
+        },
+      ]);
+      const [read] = stub.callsOf("getMultipleAccounts");
+      expect([...read.params[0]].sort()).toEqual(
+        [1, 2, 3, 4].map(addressOf).sort()
+      );
+      expect(read.params[1]).toMatchObject({
+        encoding: "base64",
+        commitment: "confirmed",
+      });
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("an index that trails its accounts: only what the account itself says now counts", async () => {
+    const sale = (seed: number, phase: SalePhase) => ({
+      owner: addressOf(seed),
+      mint: addressOf(seed + 100),
+      phase,
+      closedAt: phase === SalePhase.Open ? 0n : 1_800_000_000n + BigInt(seed),
+      presaleTotal: 1_000_000n,
+      depositors: 1,
+    });
+    const wasClosed = (seed: number) =>
+      benchAccount(seed, tokenStateData(sale(seed, SalePhase.Closed)));
+    const stub = await rpcStub(
+      // What the index still lists: five closed sales.
+      [1, 2, 3, 4, 5].map(wasClosed),
+      {
+        accounts: [
+          // 1 launched since: live now.
+          benchAccount(1, tokenStateData(sale(1, SalePhase.Live))),
+          // 2 is still closed.
+          wasClosed(2),
+          // 3 is gone (closed on a fork); 4 belongs to another program now.
+          { ...wasClosed(4), owner: OTHER_PROGRAM },
+          // 5 holds something else.
+          benchAccount(
+            5,
+            ticketData({ depositor: OWNER, mint: MINT, amount: 1n })
+          ),
+          // 6 exists, but the index doesn't list it yet: the next run finds it.
+          wasClosed(6),
+        ],
+      }
+    );
+    try {
+      expect(await listSalesInPhase(stub.url, SalePhase.Closed)).toEqual([
+        sale(2, SalePhase.Closed),
+      ]);
+      expect(await listSalesInPhase(stub.url, SalePhase.Live)).toEqual([
+        sale(1, SalePhase.Live),
+      ]);
+    } finally {
+      stub.close();
+    }
+
+    // Tickets: the amount as the ticket has it now, not as the index saw it.
+    const ticket = (seed: number, amount: bigint) =>
+      benchAccount(
+        seed,
+        ticketData({ depositor: addressOf(seed + 40), mint: MINT, amount })
+      );
+    const tickets = await rpcStub(
+      [ticket(1, 5_000_000n), ticket(2, 0n), ticket(3, 0n)],
+      { accounts: [ticket(1, 0n), ticket(3, 3_000_000n)] }
+    );
+    try {
+      // 1 was withdrawn since; 2 was closed since; 3 was deposited into again.
+      expect(
+        (await listEmptyTickets(tickets.url)).map((empty) => empty.address)
+      ).toEqual([addressOf(1)]);
+    } finally {
+      tickets.close();
+    }
+
+    // Launch records: the count as the record has it now.
+    const record = (seed: number, unpaidTickets: number) =>
+      benchAccount(
+        seed,
+        launchRecordData({ mint: addressOf(seed + 30), unpaidTickets })
+      );
+    const records = await rpcStub([record(1, 2), record(2, 0)], {
+      accounts: [record(1, 0), record(2, 2)],
+    });
+    try {
+      expect(await listUnpaidLaunches(records.url)).toEqual([
+        { mint: addressOf(32), unpaidTickets: 2 },
+      ]);
+    } finally {
+      records.close();
+    }
+  });
+
+  test("more than 100 accounts are read again 100 at a time", async () => {
+    /** 230 distinct addresses, in address order. */
+    const many = Array.from({ length: 230 }, (_, i) => {
+      const bytes = new Uint8Array(32).fill(7);
+      bytes[0] = i >> 8;
+      bytes[1] = i & 0xff;
+      return getAddressDecoder().decode(bytes);
+    });
+    const stub = await rpcStub(
+      many.map((ticket, i) => ({
+        address: ticket,
+        owner: BENCH_PROGRAM_ADDRESS,
+        // Every third one holds a deposit.
+        data: ticketData({
+          depositor: addressOf(41),
+          mint: MINT,
+          amount: i % 3 === 0 ? 1_000_000n : 0n,
+        }),
+      }))
+    );
+    try {
+      const empty = await listEmptyTickets(stub.url);
+      expect(empty.map((ticket) => ticket.address).sort()).toEqual(
+        many.filter((_, i) => i % 3 !== 0).sort()
+      );
+      expect(stub.callsOf("getProgramAccounts")).toHaveLength(1);
+      const reads = stub.callsOf("getMultipleAccounts");
+      expect(reads.map((read) => read.params[0].length)).toEqual([
+        100, 100, 30,
+      ]);
+      // Every candidate is read, exactly once.
+      expect(reads.flatMap((read) => read.params[0]).sort()).toEqual(
+        [...many].sort()
+      );
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("the live tokens whose launch record still counts unpaid tickets, in mint order", async () => {
+    const stub = await rpcStub([
+      benchAccount(
+        1,
+        launchRecordData({ mint: addressOf(33), unpaidTickets: 4 })
+      ),
+      benchAccount(
+        2,
+        launchRecordData({ mint: addressOf(31), unpaidTickets: 0 })
+      ),
+      benchAccount(
+        3,
+        launchRecordData({ mint: addressOf(32), unpaidTickets: 1 })
+      ),
+      benchAccount(
+        4,
+        tokenStateData({ owner: OWNER, mint: MINT, phase: SalePhase.Live })
+      ),
+    ]);
+    try {
+      expect(await listUnpaidLaunches(stub.url)).toEqual([
+        { mint: addressOf(32), unpaidTickets: 1 },
+        { mint: addressOf(33), unpaidTickets: 4 },
+      ]);
+      const [search] = stub.callsOf("getProgramAccounts");
+      expect(search.params[1].commitment).toBe("confirmed");
+      // The launch records, by size and discriminator.
+      expect(search.params[1].filters).toEqual([
+        { dataSize: 191 },
+        {
+          memcmp: {
+            offset: 0,
+            bytes: base58Of(
+              launchRecordData({ mint: MINT, unpaidTickets: 0 }).subarray(0, 8)
+            ),
+            encoding: "base58",
+          },
+        },
+      ]);
+      const [read] = stub.callsOf("getMultipleAccounts");
+      expect([...read.params[0]].sort()).toEqual(
+        [1, 2, 3].map(addressOf).sort()
+      );
+      expect(read.params[1].commitment).toBe("confirmed");
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("the empty tickets of every token, in address order", async () => {
+    const stub = await rpcStub([
+      benchAccount(
+        3,
+        ticketData({
+          depositor: addressOf(41),
+          mint: addressOf(51),
+          amount: 0n,
+          lastApprovalExpiresAt: 1_800_000_777n,
+        })
+      ),
+      benchAccount(
+        1,
+        ticketData({
+          depositor: addressOf(42),
+          mint: addressOf(52),
+          amount: 0n,
+        })
+      ),
+      benchAccount(
+        2,
+        ticketData({
+          depositor: addressOf(43),
+          mint: addressOf(51),
+          amount: 1_000_000n,
+        })
+      ),
+      // A deposit whose low bytes are zero isn't empty.
+      benchAccount(
+        4,
+        ticketData({
+          depositor: addressOf(44),
+          mint: addressOf(51),
+          amount: 1n << 56n,
+        })
+      ),
+    ]);
+    try {
+      expect(await listEmptyTickets(stub.url)).toEqual([
+        {
+          address: addressOf(1),
+          mint: addressOf(52),
+          depositor: addressOf(42),
+          lastApprovalExpiresAt: 1_800_000_000n,
+        },
+        {
+          address: addressOf(3),
+          mint: addressOf(51),
+          depositor: addressOf(41),
+          lastApprovalExpiresAt: 1_800_000_777n,
+        },
+      ]);
+      const [search] = stub.callsOf("getProgramAccounts");
+      expect(search.params[1].commitment).toBe("confirmed");
+      // Every ticket, by size and discriminator: the amount isn't filtered for.
+      expect(search.params[1].filters).toEqual([
+        { dataSize: 121 },
+        {
+          memcmp: {
+            offset: 0,
+            bytes: base58Of(
+              ticketData({ depositor: OWNER, mint: MINT, amount: 0n }).subarray(
+                0,
+                8
+              )
+            ),
+            encoding: "base58",
+          },
+        },
+      ]);
+      expect(stub.callsOf("getMultipleAccounts")).toHaveLength(1);
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("a mint's unpaid tickets: those of its sale that hold a deposit, in address order", async () => {
+    const stub = await rpcStub([
+      benchAccount(
+        9,
+        ticketData({ depositor: addressOf(61), mint: MINT, amount: 7_000_000n })
+      ),
+      benchAccount(
+        8,
+        ticketData({ depositor: addressOf(62), mint: MINT, amount: 0n })
+      ),
+      benchAccount(
+        7,
+        ticketData({ depositor: addressOf(63), mint: MINT, amount: 5_000_000n })
+      ),
+      benchAccount(
+        6,
+        ticketData({
+          depositor: addressOf(61),
+          mint: addressOf(53),
+          amount: 9_000_000n,
+        })
+      ),
+    ]);
+    try {
+      expect(await listUnpaidTickets(stub.url, MINT)).toEqual([
+        { address: addressOf(7), depositor: addressOf(63), amount: 5_000_000n },
+        { address: addressOf(9), depositor: addressOf(61), amount: 7_000_000n },
+      ]);
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("a node that refuses the search or the read: the lists reject rather than come back short", async () => {
+    const some = [
+      benchAccount(
+        1,
+        tokenStateData({ owner: OWNER, mint: MINT, phase: SalePhase.Closed })
+      ),
+      benchAccount(2, launchRecordData({ mint: MINT, unpaidTickets: 1 })),
+      benchAccount(3, ticketData({ depositor: OWNER, mint: MINT, amount: 0n })),
+    ];
+    for (const fail of ["getProgramAccounts", "getMultipleAccounts"] as const) {
+      const stub = await rpcStub(some, { fail });
+      try {
+        await expect(listUnpaidLaunches(stub.url)).rejects.toThrow();
+        await expect(listEmptyTickets(stub.url)).rejects.toThrow();
+        await expect(
+          listSalesInPhase(stub.url, SalePhase.Closed)
+        ).rejects.toThrow();
+      } finally {
+        stub.close();
+      }
+    }
+  });
+});

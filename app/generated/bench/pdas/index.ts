@@ -8,6 +8,7 @@
 
 export * from "./global";
 export * from "./metadata";
+export * from "./poolCreator";
 export * from "./pullKeys";
 export * from "./saleVault";
 export * from "./tokenNumber";

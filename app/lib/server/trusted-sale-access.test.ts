@@ -1,7 +1,13 @@
 import "./test-env";
 import { beforeEach, describe, expect, test } from "bun:test";
 import { getAddressDecoder, type Address } from "@solana/kit";
-import { findTokenStatePda, findTokenVaultPda } from "../../generated/bench";
+import {
+  CLOSE_LAPSE,
+  findTokenStatePda,
+  findTokenVaultPda,
+  getTokenStateDecoder,
+  SalePhase,
+} from "../../generated/bench";
 import {
   createFakeChain,
   writeToken,
@@ -77,6 +83,20 @@ const request = (
   lamports: MIN_DEPOSIT_LAMPORTS,
   ...overrides,
 });
+
+/** The time the tests' clock shows, and the moment of a close made a minute earlier. */
+const NOW = 1_800_000_000n;
+const CLOSED_AT = NOW - 60n;
+
+/** Rewrites the token state's phase byte and the time of its close (an i64 at offset 100). */
+async function setPhase(phase: number, closedAt: bigint) {
+  const [state] = await findTokenStatePda({ owner: OWNER_WALLET });
+  const account = chain.accounts.get(state)!;
+  const data = Uint8Array.from(account.data);
+  data[76] = phase;
+  new DataView(data.buffer).setBigInt64(100, closedAt, true);
+  chain.set({ ...account, data });
+}
 
 beforeEach(async () => {
   chain = createFakeChain();
@@ -226,18 +246,73 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
   });
 
   test("2: the trusted sale must be open (any later phase refuses, even one this client doesn't know)", async () => {
-    const [state] = await findTokenStatePda({ owner: OWNER_WALLET });
-    const account = chain.accounts.get(state)!;
     for (const phase of [1, 2, 7]) {
-      const data = Uint8Array.from(account.data);
-      data[76] = phase;
-      chain.set({ ...account, data });
-      expect(await checkDepositAccess(request(), deps())).toMatchObject({
+      await setPhase(phase, CLOSED_AT);
+      expect(
+        await checkDepositAccess(request(), deps({ now: () => NOW }))
+      ).toMatchObject({
         ok: false,
         code: "sale_not_open",
       });
     }
     expect(calls).toEqual([]);
+  });
+
+  test("2: a close that lapsed (7 days old) counts as open again, as in the program", async () => {
+    expect(CLOSE_LAPSE).toBe(7n * 24n * 60n * 60n);
+    await setPhase(SalePhase.Closed, CLOSED_AT);
+    const at = (now: bigint) =>
+      checkDepositAccess(request(), deps({ now: () => now }));
+    // Closed up to the last second before the lapse.
+    for (const now of [CLOSED_AT, NOW, CLOSED_AT + CLOSE_LAPSE - 1n])
+      expect(await at(now)).toMatchObject({
+        ok: false,
+        code: "sale_not_open",
+      });
+    // From 7 days on the program reopens it on the next deposit or withdrawal.
+    for (const now of [CLOSED_AT + CLOSE_LAPSE, CLOSED_AT + 2n * CLOSE_LAPSE])
+      expect(await at(now)).toMatchObject({
+        ok: true,
+        wallet: BUYER_WALLET,
+        token: { mint: MINT, phase: 0 },
+      });
+    // The token state itself still stores the close: nothing was sent.
+    const [state] = await findTokenStatePda({ owner: OWNER_WALLET });
+    expect(
+      getTokenStateDecoder().decode(chain.accounts.get(state)!.data)
+    ).toMatchObject({ phase: SalePhase.Closed, closedAt: CLOSED_AT });
+  });
+
+  test("2: only a close lapses: a live token stays live, an unknown phase stays what it is", async () => {
+    const longAfter = CLOSED_AT + 10n * CLOSE_LAPSE;
+    for (const phase of [SalePhase.Live, 7]) {
+      await setPhase(phase, CLOSED_AT);
+      expect(
+        await checkDepositAccess(request(), deps({ now: () => longAfter }))
+      ).toMatchObject({ ok: false, code: "sale_not_open" });
+      expect(
+        await findBenchToken(chain.reader, MINT, undefined, longAfter)
+      ).toMatchObject({ phase });
+    }
+  });
+
+  test("findBenchToken reads the phase in force: at the time given, or by this machine's clock", async () => {
+    await setPhase(SalePhase.Closed, CLOSED_AT);
+    const at = async (now?: bigint) =>
+      (await findBenchToken(chain.reader, MINT, undefined, now))?.phase;
+    expect(await at(CLOSED_AT + CLOSE_LAPSE - 1n)).toBe(SalePhase.Closed);
+    expect(await at(CLOSED_AT + CLOSE_LAPSE)).toBe(SalePhase.Open);
+    // Without a time: a close 8 days ago has lapsed, one 6 days ago hasn't.
+    const today = BigInt(Math.floor(Date.now() / 1000));
+    const day = 24n * 60n * 60n;
+    await setPhase(SalePhase.Closed, today - 8n * day);
+    expect(await at()).toBe(SalePhase.Open);
+    await setPhase(SalePhase.Closed, today - 6n * day);
+    expect(await at()).toBe(SalePhase.Closed);
+    // An open sale is open at any time.
+    await setPhase(SalePhase.Open, 0n);
+    expect(await at(0n)).toBe(SalePhase.Open);
+    expect(await at()).toBe(SalePhase.Open);
   });
 
   test("3: the owner must be a member (their wallet's keyed hash)", async () => {

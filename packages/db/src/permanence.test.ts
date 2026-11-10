@@ -345,6 +345,7 @@ run("Phase 2 database rules", () => {
       expect(journal.entries.map((entry) => entry.tag).slice(6)).toEqual([
         "0006_permanent_connections",
         "0007_app_role",
+        "0008_pending_closes",
       ]);
     });
 

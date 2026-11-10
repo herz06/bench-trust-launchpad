@@ -48,16 +48,17 @@ Phase 2 keeps phase 1's Postgres database (`frontend_demo`, live at bench.market
 | `users.wallet_ciphertext`, `users.wallet_lookup_hash` | The member's Solana wallet, created in Turnkey at sign-up in its own Turnkey sub-organization. Stored encrypted and bound to the X account id, plus a keyed hash of the address for lookups. The key (`WALLET_ENCRYPTION_KEY`) lives outside the database, so the database alone can't link a person to a wallet. |
 | `connection_requests` | Invites, addressed to an **X account id**, so they wait for people who aren't on Bench yet. Permanent: no withdraw and no ignore. |
 | `connections` | Accepted invites: **one row per pair** (smaller user id first), linked to the invite that created it. Only the invited X account can accept. |
+| `pending_closes` | Owners' signed `close_sale` transactions that Bench is still sending (`creator-withdrawal-model.md`, Launch reliability, item 1): one row per durable nonce account in use, holding the fully signed transaction. No member id: the transaction is all the resend needs. A row is never changed, and goes once its transaction can't land anymore. |
 
 1. **Same database.** Phase 2 continues phase 1's database and migration history. Don't recreate tables, renumber ids or reassign token numbers.
 2. **Identity is the X account id.** Handles are for display only: a handle can change owners, and invites must not follow it.
 3. **Permanence is a database rule** (`packages/db`, migrations `0006_permanent_connections` and `0007_app_role`):
     - Triggers reject `UPDATE`, `DELETE` and `TRUNCATE` on `connections`, for every role, the database owner included. Its foreign keys to `users` change from `ON DELETE CASCADE` to `ON DELETE RESTRICT`; members are anonymized, never deleted.
     - Invites are permanent too: triggers reject `DELETE` and `TRUNCATE` on `connection_requests`. An `UPDATE` may only change the status, from pending to accepted, or bring back an invite ignored before invites became permanent (ignored to pending or accepted), together with `responded_at`. Who sent an invite, to whom and when never change.
-    - The app connects as a member of the role `bench_app`, which has only the rights the app uses: read and insert on `connections` (no update or delete), no delete on `users` or `connection_requests`, no `TRUNCATE` anywhere, and no access to the migrations table. Every later migration that adds a table grants `bench_app` exactly what the app needs there.
+    - The app connects as a member of the role `bench_app`, which has only the rights the app uses: read and insert on `connections` (no update or delete), no delete on `users` or `connection_requests`, no `TRUNCATE` anywhere, and no access to the migrations table. Every later migration that adds a table grants `bench_app` exactly what the app needs there: `0008_pending_closes` grants read, insert and delete on its table, and no update.
 4. **One wallet per member:** the Turnkey wallet from sign-up. It never changes once the member's token exists, because the token state is seeded by it. Approvals are only ever issued for this wallet, never for an address sent by the browser.
 5. **Wallets stay encrypted.** Reuse phase 1's `wallet-crypto.ts` unchanged: the key derivation labels (`bench-wallet-encryption`, `bench-wallet-lookup`) and the binding to `wallet:<x_user_id>` must stay identical, or existing wallets can't be read. Back up `WALLET_ENCRYPTION_KEY` in a key-management service: losing it breaks the owner lookup for every token.
-6. **No member↔wallet or member↔token column.** The owner of a token is found like this: mint → token state (on-chain) → owner wallet → `wallet_lookup_hash` → member. Never store a lookup hash next to a wallet address (for example in indexer tables); compute it when needed.
+6. **No member↔wallet or member↔token column.** The owner of a token is found like this: mint → token state (on-chain) → owner wallet → `wallet_lookup_hash` → member. Never store a lookup hash next to a wallet address (for example in indexer tables); compute it when needed. `pending_closes` keeps to this: a signed close names its owner's wallet, as the chain will once it lands, and no member.
 7. **No approvals table.** The on-chain deposits are the record. Logs must never pair a member with a wallet.
 8. **Token names are `TT <n>`.** Phase 1's unused `formatToken` still says `PT`; change it if it's reused.
 
@@ -119,7 +120,7 @@ Approvals are only needed for trusted-sale deposits. Trading a live token and ta
 Before signing an approval, the backend checks, in this order:
 
 1. The requester is signed in, has finished onboarding and has a wallet.
-2. The mint is a Bench token (its token state is our program's PDA), and its trusted sale is open.
+2. The mint is a Bench token (its token state is our program's PDA), and its trusted sale is open. A close that lapsed counts as open again, as in the program (`creator-withdrawal-model.md`, Closing the trusted sale, rule 5; built 2026-11-10).
 3. The owner is the member whose `wallet_lookup_hash` matches the owner wallet in the token state. No match: refuse.
 4. The requester is not the owner.
 5. A `connections` row exists for the two of them.
@@ -180,6 +181,7 @@ Phase-1 wallets have one credential: signing in with X, through Turnkey. That st
         - `signTransaction` adds only the member's signature and returns the rest of the transaction unchanged. That holds for a durable nonce, for secp256r1 instructions, and for an empty fee-payer slot, which `bench_payer` signs afterwards.
         - The member's wallet, passed as `signWith`, must be a required signer of the transaction, or Turnkey adds no signature.
         - Bench's relay checks the signers before it adds `bench_payer`'s signature. `cancel_pull_key_recovery` has no wallet signer, so it needs no Turnkey signature.
+        - **The close** is signed this way too (built 2026-11-10): Bench prepares it on a durable nonce, the browser signs (`app/lib/close-sale/client.ts`), and Bench's relay checks it again before `bench_payer` signs (`creator-withdrawal-model.md`, Closing the trusted sale). Tested with injected signing and, end to end, with the fake-Turnkey wallet's key; **[VERIFY]** in a browser, through the Turnkey session, once the close has its button (step 9).
     - **How the browser gets its signing session** (built 2026-11-09, modeled on bench-network's working integration; Turnkey's docs: "Bring your own auth", "Social logins", "Sessions"):
         - At each X sign-in the browser makes a new P-256 key in IndexedDB, non-extractable (`@turnkey/core`), and runs the X authorization itself. Its pending state (state, PKCE verifier, the key's public half) stays in the browser for 10 minutes.
         - The X login binds that key: the OIDC token's nonce is SHA-256 of the key's lowercase hex text (Turnkey's rule, checked against its example). Bench's server computes the nonce from the key and uses its own redirect URI, never the browser's.

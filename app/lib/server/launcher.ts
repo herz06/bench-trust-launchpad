@@ -1,0 +1,1606 @@
+import "server-only";
+import {
+  createNoopSigner,
+  getAddressDecoder,
+  getU64Decoder,
+  type Address,
+  type Instruction,
+} from "@solana/kit";
+import {
+  findAssociatedTokenPda,
+  getCreateAssociatedTokenIdempotentInstruction,
+  getTokenSize,
+} from "@solana-program/token";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findTokenStatePda,
+  PRESALE_DUST_LAMPORTS,
+  SalePhase,
+} from "../../generated/bench";
+import { decodeDammPool, decodeDammPosition } from "../damm-pool";
+import {
+  DAMM_V2_PROGRAM_ADDRESS,
+  findLaunchAddresses,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+  WSOL_MINT_ADDRESS,
+} from "../launch-addresses";
+import {
+  DAMM_MAX_SQRT_PRICE,
+  FEE_CLIFF_NUMERATOR,
+  FEE_NUMBER_OF_PERIODS,
+  launchTemplate,
+  presaleTokens,
+  solToLamports,
+  type LaunchTemplate,
+} from "../launch-template";
+import {
+  sendBenchTransaction,
+  simulateBenchTransaction,
+  type PriorityFee,
+  type SendDependencies,
+  type SendOptions,
+  type SendOutcome,
+} from "./bench-sender";
+import {
+  buildLaunchInstruction,
+  buildPayoutInstruction,
+  effectivePhase,
+  LAUNCH_COMPUTE_UNIT_LIMIT,
+  LAUNCH_COST_LAMPORTS,
+  LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  LAUNCH_MIN_PAYER_LAMPORTS,
+  readLaunchRecord,
+  readLaunchSettings,
+  readTokenState,
+  type EmptyTicket,
+  type LaunchSettings,
+  type SaleSummary,
+  type UnpaidLaunch,
+  type UnpaidTicket,
+} from "./launch-chain";
+import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
+import { findBenchToken } from "./trusted-sale-access";
+import { readTicket } from "./trusted-sale-relay";
+import { closeExpiredTicket } from "./trusted-sale-tickets";
+
+/**
+ * After the owner's `close_sale` lands: the launch, its read-back and the
+ * depositors' payouts (docs/creator-withdrawal-model.md, Closing the trusted
+ * sale and Launch reliability; Presale and launch 3–4), and the catch-up job
+ * that settles whatever an earlier run left unfinished
+ * (scripts/settle-sales.ts).
+ *
+ * - `launch` and `payout` are permissionless and no member is there: Bench's
+ *   payer sends them and pays (bench-sender.ts: version 1, simulated first,
+ *   resent until confirmed, the priority fee rising with each new blockhash).
+ * - Everything is idempotent: a token that's already live, a batch that's
+ *   already paid and a payout after the last ticket all count as done. The
+ *   close's own follow-up and the catch-up job can run at the same time.
+ * - The chain's state decides, read at "confirmed": never a transaction's
+ *   logs or events (a node keeps 10,000 bytes of logs, fewer than a full
+ *   batch writes).
+ * - Nothing here logs. Outcomes and the job's output are counts and kinds,
+ *   never a wallet, a mint, a member or a signature, and never an RPC error's
+ *   text (the server's RPC URL may carry an API key). `cause` is for tests
+ *   and local dev tooling only: never logged, stored or sent.
+ */
+
+// ---------------------------------------------------------------- what things cost
+
+/**
+ * The launch's priority fee, a total per transaction: 10,000 lamports under
+ * the first blockhash, doubled under each new one, at most 0.001 SOL. A
+ * launch has to land (Launch reliability 3) and happens once per token.
+ */
+export const LAUNCH_PRIORITY_FEE: PriorityFee = {
+  startLamports: 10_000n,
+  maxLamports: 1_000_000n,
+};
+
+/** A payout batch's priority fee: smaller, since one token can need many batches. */
+export const PAYOUT_PRIORITY_FEE: PriorityFee = {
+  startLamports: 5_000n,
+  maxLamports: 200_000n,
+};
+
+/** The most a launch can take from bench_payer for good: its cost, its signature and the highest priority fee. */
+export const LAUNCH_RESERVE_LAMPORTS =
+  LAUNCH_COST_LAMPORTS +
+  LAMPORTS_PER_SIGNATURE +
+  LAUNCH_PRIORITY_FEE.maxLamports;
+
+/**
+ * Depositors per payout transaction. Each one's associated token account is
+ * created in front of the payout, and a transaction's instruction trace holds
+ * 64 entries, CPIs included: a creation takes 5, the payout's transfer a
+ * sixth, the payout itself one. So 10 depositors would fit (61 entries); 8
+ * leaves room (49). Measured in the program's tests (tests/payout.rs).
+ */
+export const PAYOUT_BATCH_SIZE = 8;
+
+/**
+ * A batch's compute budget. Measured in the program's tests: 37,652 compute
+ * units for one depositor with a creation and 199,753 for ten, so about
+ * 20,000 each; the last batch also moves the dust and closes the payout
+ * vault. The associated token program's address search varies, so each
+ * depositor gets half as much again.
+ */
+export const PAYOUT_COMPUTE_UNITS_BASE = 40_000;
+export const PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR = 30_000;
+/** Bench's program, SPL Token, the associated token program and a batch's small accounts. */
+export const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
+
+/**
+ * After this many tickets in a row that can't be paid even alone, a token's
+ * payout stops: by then the problem isn't one depositor's token account.
+ */
+export const PAYOUT_REFUSAL_LIMIT = 2 * PAYOUT_BATCH_SIZE;
+
+/** The most a batch of `depositors` can take from bench_payer: a token account each, the signature and the highest priority fee. */
+export function payoutBatchCostLamports(
+  depositors: number,
+  tokenAccountRent: bigint
+): bigint {
+  return (
+    BigInt(depositors) * tokenAccountRent +
+    LAMPORTS_PER_SIGNATURE +
+    PAYOUT_PRIORITY_FEE.maxLamports
+  );
+}
+
+/**
+ * How long a launch or a payout batch is resent before this attempt gives up
+ * and leaves it to the next run of the catch-up job. The priority fee only
+ * rises with each new blockhash, about a minute apart, so the sender's usual
+ * two minutes would end at the second step: ten let it climb most of the way
+ * to its cap. A caller that can't wait that long sets `send.timeoutMs`.
+ */
+export const SEND_TIMEOUT_MS = 10 * 60_000;
+
+/** After a confirmation, how long the chain may take to show it (an RPC node behind by a few slots). */
+const READ_BACK_ATTEMPTS = 10;
+const READ_BACK_INTERVAL_MS = 1_000;
+
+// ---------------------------------------------------------------- dependencies
+
+/** A token by its owner's wallet and its mint. Both are public on the chain; neither goes into an outcome. */
+export type TokenRef = { owner: Address; mint: Address };
+
+export type LauncherDependencies = {
+  /** Reads the chain at "confirmed" (token-chain.ts: createAccountReader). */
+  accounts: AccountReader;
+  /** bench_payer and the RPC it sends through (bench-sender.ts). */
+  sender: SendDependencies;
+  /** A mint's tickets that still hold a deposit, in address order (launch-chain.ts: listUnpaidTickets). */
+  listUnpaidTickets(mint: Address): Promise<UnpaidTicket[]>;
+  programAddress?: Address;
+  /** Unix seconds, for a close's 7-day lapse; tests inject. */
+  now?: () => bigint;
+  /** The sender's timing; tests inject a clock. */
+  send?: SendOptions;
+};
+
+const nowSeconds = (deps: { now?: () => bigint }) =>
+  deps.now?.() ?? BigInt(Math.floor(Date.now() / 1000));
+
+const sleeper = (deps: LauncherDependencies) =>
+  deps.send?.sleep ??
+  ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+/** The sender's options for a launch or a batch: the caller's, with this module's longer timeout unless it set one. */
+const sendOptions = (deps: LauncherDependencies): SendOptions => ({
+  ...deps.send,
+  timeoutMs: deps.send?.timeoutMs ?? SEND_TIMEOUT_MS,
+});
+
+/** The template for the settings' starting market cap; null while the config or the template isn't set. */
+function templateOf(
+  settings: LaunchSettings | null
+): { dammConfig: Address; template: LaunchTemplate } | null {
+  if (!settings?.dammConfig || settings.startingMarketCap === 0n) return null;
+  try {
+    return {
+      dammConfig: settings.dammConfig,
+      template: launchTemplate(settings.startingMarketCap),
+    };
+  } catch {
+    // A starting market cap the template's math refuses: the program wouldn't have stored it.
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------- the read-back
+
+/**
+ * The fee schedule every Bench pool is created with (docs/fee-schedule.md;
+ * launch.rs): 1.5% falling in 19 steps of 0.06% with the market cap, never
+ * expiring, and collected in SOL only.
+ */
+const FEE_MODE_MARKET_CAP_LINEAR = 3;
+const FEE_REDUCTION_FACTOR = 600_000n;
+const FEE_SCHEDULER_EXPIRATION = 0xffff_ffff;
+const COLLECT_FEE_ONLY_SOL = 1;
+/** DAMM v2's own rounding can move what the presale buys by a base unit (launch-template.ts). */
+const TOKENS_BOUGHT_TOLERANCE = 2n;
+
+/**
+ * The read-back's checks, by name:
+ * - `settings`: the global settings hold the DAMM v2 config and the template;
+ * - `token-live`: the owner's token state is this mint's, and live;
+ * - `launch-record`: the record names the mint, and the pool and position at
+ *   their derived addresses;
+ * - `pool`: a DAMM v2 pool lives there, pairing the token with wrapped SOL in
+ *   the derived vaults;
+ * - `pool-range`: from the template's starting price to DAMM v2's maximum;
+ * - `pool-liquidity`: the template's launch liquidity;
+ * - `pool-anchor`: exactly the anchor slice is locked for good;
+ * - `pool-fee`: the fee schedule, starting from the template's price;
+ * - `pool-fee-in-sol`: fees are collected in SOL only;
+ * - `pool-creator`: the token state created the pool;
+ * - `position`: a DAMM v2 position lives there, this pool's, under the
+ *   derived NFT mint;
+ * - `position-liquidity`: it holds all the liquidity, the anchor locked, none
+ *   vesting;
+ * - `position-nft`: its NFT is held for the token state;
+ * - `tokens-bought`: the presale bought what the curve gives (within 2 base
+ *   units);
+ * - `pool-presale`: the pool's SOL vault got the whole presale.
+ */
+export type LaunchCheck =
+  | "settings"
+  | "token-live"
+  | "launch-record"
+  | "pool"
+  | "pool-range"
+  | "pool-liquidity"
+  | "pool-anchor"
+  | "pool-fee"
+  | "pool-fee-in-sol"
+  | "pool-creator"
+  | "position"
+  | "position-liquidity"
+  | "position-nft"
+  | "tokens-bought"
+  | "pool-presale";
+
+/** Which checks failed; names of checks only, no address. */
+export type VerifyLaunchResult =
+  { ok: true } | { ok: false; failed: LaunchCheck[] };
+
+/** A DAMM v2 account's decoded data; null if nothing of DAMM v2's lives at `address`. */
+async function readDammAccount<T>(
+  reader: AccountReader,
+  address: Address,
+  decode: (data: Uint8Array) => T
+): Promise<T | null> {
+  const account = await reader.getAccount(address);
+  if (!account || account.owner !== DAMM_V2_PROGRAM_ADDRESS) return null;
+  try {
+    return decode(account.data);
+  } catch {
+    return null;
+  }
+}
+
+/** A token account's program, mint, owner and amount: the same first 72 bytes in SPL Token and Token-2022. */
+async function readTokenAccount(
+  reader: AccountReader,
+  address: Address
+): Promise<{
+  program: Address;
+  mint: Address;
+  owner: Address;
+  amount: bigint;
+} | null> {
+  const account = await reader.getAccount(address);
+  if (!account || account.data.length < 72) return null;
+  const key = (at: number) =>
+    getAddressDecoder().decode(account.data.subarray(at, at + 32));
+  return {
+    program: account.owner,
+    mint: key(0),
+    owner: key(32),
+    amount: getU64Decoder().decode(account.data, 64),
+  };
+}
+
+/**
+ * The read-back of a launch, from the chain's state at "confirmed": the token
+ * state, the launch record, the pool, the position and its NFT, and the
+ * pool's SOL, against the template the global settings hold. Every check is
+ * made; the result names those that failed (see LaunchCheck). An account
+ * that's missing fails each check that reads it. Without the settings nothing
+ * can be compared, and `settings` is the only name.
+ *
+ * It's the launch that is checked, so it belongs right after one. Two
+ * amounts move later: liquidity someone else adds raises the pool's
+ * (`pool-liquidity`), and the owner's pull empties the position. Trades don't
+ * disturb it: a buy only adds to the pool's SOL, and nobody holds tokens to
+ * sell before the payouts, so `pool-presale` asks for at least the presale
+ * (less the 10 lamports the program tolerates), not for exactly it.
+ *
+ * RPC errors throw.
+ */
+export async function verifyLaunch(
+  reader: AccountReader,
+  expected: TokenRef,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<VerifyLaunchResult> {
+  const settings = templateOf(await readLaunchSettings(reader, programAddress));
+  if (!settings) return { ok: false, failed: ["settings"] };
+  const { template } = settings;
+  const a = await findLaunchAddresses(
+    { mint: expected.mint, dammConfig: settings.dammConfig },
+    { programAddress }
+  );
+  const [tokenState] = await findTokenStatePda(
+    { owner: expected.owner },
+    { programAddress }
+  );
+
+  const state = await readTokenState(reader, expected.owner, programAddress);
+  const record = await readLaunchRecord(reader, expected.mint, programAddress);
+  const pool = await readDammAccount(reader, a.pool, decodeDammPool);
+  const position = await readDammAccount(
+    reader,
+    a.position,
+    decodeDammPosition
+  );
+  const nft = await readTokenAccount(reader, a.positionNftAccount);
+  const solVault = await readTokenAccount(reader, a.dammTokenBVault);
+
+  const live =
+    state !== null &&
+    state.owner === expected.owner &&
+    state.mint === expected.mint &&
+    state.phase === SalePhase.Live;
+  // The close froze it, and the launch doesn't change it.
+  const presale = live ? state.presaleTotal : null;
+  const bought = presale === null ? null : presaleTokens(template, presale);
+
+  const checks: Record<Exclude<LaunchCheck, "settings">, boolean> = {
+    "token-live": live,
+    "launch-record":
+      record !== null &&
+      record.mint === expected.mint &&
+      record.pool === a.pool &&
+      record.position === a.position,
+    pool:
+      pool !== null &&
+      pool.tokenAMint === expected.mint &&
+      pool.tokenBMint === WSOL_MINT_ADDRESS &&
+      pool.tokenAVault === a.dammTokenAVault &&
+      pool.tokenBVault === a.dammTokenBVault,
+    "pool-range":
+      pool !== null &&
+      pool.sqrtMinPrice === template.sqrtMinPrice &&
+      pool.sqrtMaxPrice === DAMM_MAX_SQRT_PRICE,
+    "pool-liquidity":
+      pool !== null && pool.liquidity === template.launchLiquidity,
+    "pool-anchor":
+      pool !== null && pool.permanentLockLiquidity === template.anchorLiquidity,
+    "pool-fee":
+      pool !== null &&
+      pool.fee.cliffFeeNumerator === FEE_CLIFF_NUMERATOR &&
+      pool.fee.baseFeeMode === FEE_MODE_MARKET_CAP_LINEAR &&
+      BigInt(pool.fee.numberOfPeriod) === FEE_NUMBER_OF_PERIODS &&
+      pool.fee.sqrtPriceStepBps === template.feeSqrtPriceStepBps &&
+      pool.fee.schedulerExpirationDuration === FEE_SCHEDULER_EXPIRATION &&
+      pool.fee.reductionFactor === FEE_REDUCTION_FACTOR &&
+      pool.initSqrtPrice === template.sqrtMinPrice,
+    "pool-fee-in-sol":
+      pool !== null && pool.collectFeeMode === COLLECT_FEE_ONLY_SOL,
+    "pool-creator": pool !== null && pool.creator === tokenState,
+    position:
+      position !== null &&
+      position.pool === a.pool &&
+      position.nftMint === a.positionNftMint,
+    "position-liquidity":
+      position !== null &&
+      position.permanentLockedLiquidity === template.anchorLiquidity &&
+      position.unlockedLiquidity ===
+        template.launchLiquidity - template.anchorLiquidity &&
+      position.vestedLiquidity === 0n,
+    "position-nft":
+      nft !== null &&
+      nft.program === TOKEN_2022_PROGRAM_ADDRESS &&
+      nft.mint === a.positionNftMint &&
+      nft.owner === tokenState &&
+      nft.amount === 1n,
+    "tokens-bought":
+      record !== null &&
+      bought !== null &&
+      record.tokensBought >= bought - TOKENS_BOUGHT_TOLERANCE &&
+      record.tokensBought <= bought + TOKENS_BOUGHT_TOLERANCE,
+    "pool-presale":
+      solVault !== null &&
+      presale !== null &&
+      presale > 0n &&
+      solVault.program === TOKEN_PROGRAM_ADDRESS &&
+      solVault.mint === WSOL_MINT_ADDRESS &&
+      solVault.owner === a.poolAuthority &&
+      solVault.amount >= presale - PRESALE_DUST_LAMPORTS,
+  };
+  const failed = (
+    Object.keys(checks) as Exclude<LaunchCheck, "settings">[]
+  ).filter((name) => !checks[name]);
+  return failed.length === 0 ? { ok: true } : { ok: false, failed };
+}
+
+// ---------------------------------------------------------------- the launch
+
+/**
+ * Why a token wasn't launched, or didn't read back:
+ * - `no-token`: the wallet has no token state, or it's another mint's;
+ * - `not-closed`: the trusted sale is open, so there's nothing to launch;
+ * - `close-lapsed`: the close is 7 days old; the sale is open again and the
+ *   owner has to close it again;
+ * - `settings-not-set`: the global settings have no DAMM v2 config or template;
+ * - `payer-short`: bench_payer holds less than LAUNCH_MIN_PAYER_LAMPORTS;
+ * - `simulation-failed`, `landed-with-error`, `timeout`, `rpc-error`: how the
+ *   sender's attempt ended (bench-sender.ts), with the token still not live;
+ * - `send-error`: the transaction couldn't be built or signed;
+ * - `read-back-failed`: the token is live, but `checks` didn't hold;
+ * - `chain-error`: the chain couldn't be read.
+ */
+export type LaunchFailureKind =
+  | "no-token"
+  | "not-closed"
+  | "close-lapsed"
+  | "settings-not-set"
+  | "payer-short"
+  | "simulation-failed"
+  | "landed-with-error"
+  | "timeout"
+  | "rpc-error"
+  | "send-error"
+  | "read-back-failed"
+  | "chain-error";
+
+export type LaunchFailure = {
+  status: "failed";
+  kind: LaunchFailureKind;
+  /** With `read-back-failed`: the checks that didn't hold. */
+  checks?: LaunchCheck[];
+  /** Tests and local dev tooling only: never logged, stored or sent. */
+  cause?: unknown;
+};
+
+export type LaunchOutcome =
+  | { status: "launched" } // this call's launch, read back
+  | { status: "already-live" } // launched before, or by someone else meanwhile
+  | LaunchFailure;
+
+const launchFailed = (
+  kind: LaunchFailureKind,
+  cause?: unknown
+): LaunchFailure =>
+  cause === undefined
+    ? { status: "failed", kind }
+    : { status: "failed", kind, cause };
+
+/** The sale as a launch needs it, or why there's nothing to launch. */
+async function readClosedSale(
+  token: TokenRef,
+  deps: LauncherDependencies,
+  programAddress: Address
+): Promise<
+  | { status: "closed"; dammConfig: Address }
+  | { status: "already-live" }
+  | LaunchFailure
+> {
+  const state = await readTokenState(
+    deps.accounts,
+    token.owner,
+    programAddress
+  );
+  if (!state || state.mint !== token.mint) return launchFailed("no-token");
+  if (state.phase === SalePhase.Live) return { status: "already-live" };
+  if (state.phase !== SalePhase.Closed) return launchFailed("not-closed");
+  // The launch record is written by the launch alone: with one, the token is
+  // live, whatever a node that is behind still shows for its state.
+  if (await readLaunchRecord(deps.accounts, token.mint, programAddress))
+    return { status: "already-live" };
+  // The program refuses a lapsed close (CloseLapsed): the owner closes again.
+  if (effectivePhase(state, nowSeconds(deps)) !== SalePhase.Closed)
+    return launchFailed("close-lapsed");
+  const settings = templateOf(
+    await readLaunchSettings(deps.accounts, programAddress)
+  );
+  if (!settings) return launchFailed("settings-not-set");
+  return { status: "closed", dammConfig: settings.dammConfig };
+}
+
+/** The launch as a Bench transaction: one instruction, the limits measured for it, a fee that rises. */
+async function launchTransaction(
+  token: TokenRef,
+  dammConfig: Address,
+  deps: LauncherDependencies,
+  programAddress: Address
+) {
+  return {
+    instructions: [
+      await buildLaunchInstruction(
+        {
+          payer: deps.sender.benchPayer.address,
+          owner: token.owner,
+          mint: token.mint,
+          dammConfig,
+        },
+        programAddress
+      ),
+    ],
+    signers: [],
+    computeUnitLimit: LAUNCH_COMPUTE_UNIT_LIMIT,
+    loadedAccountsDataSizeLimit: LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    priorityFee: LAUNCH_PRIORITY_FEE,
+  };
+}
+
+/**
+ * Launches `token` if its sale is closed and the close hasn't lapsed: checks
+ * that bench_payer can pay, sends `launch` (simulated first, resent until it
+ * lands), then reads the launch back (`verifyLaunch`). A token that is live
+ * already is a success: a second launch, by this call or another sender,
+ * fails harmlessly on the launch record. Nothing is sent for a sale that's
+ * open, lapsed or unknown.
+ */
+export async function launchToken(
+  token: TokenRef,
+  deps: LauncherDependencies
+): Promise<LaunchOutcome> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+
+  // 1. A closed sale, the settings, and a payer that can pay: before anything is sent.
+  let sale: Awaited<ReturnType<typeof readClosedSale>>;
+  let balance: bigint;
+  try {
+    sale = await readClosedSale(token, deps, programAddress);
+    if (sale.status !== "closed") return sale;
+    balance =
+      (await deps.accounts.getAccount(deps.sender.benchPayer.address))
+        ?.lamports ?? 0n;
+  } catch (cause) {
+    return launchFailed("chain-error", cause);
+  }
+  if (balance < LAUNCH_MIN_PAYER_LAMPORTS) return launchFailed("payer-short");
+
+  // 2. The launch. It landed if the launch record exists.
+  let sent: SendOutcome | { status: "error"; cause: unknown };
+  try {
+    sent = await sendBenchTransaction(
+      {
+        ...(await launchTransaction(
+          token,
+          sale.dammConfig,
+          deps,
+          programAddress
+        )),
+        landed: async () =>
+          (await readLaunchRecord(
+            deps.accounts,
+            token.mint,
+            programAddress
+          )) !== null,
+      },
+      deps.sender,
+      sendOptions(deps)
+    );
+  } catch (cause) {
+    sent = { status: "error", cause };
+  }
+
+  // 3. Whatever the sender says, the chain decides.
+  if (sent.status === "confirmed" || sent.status === "landed") {
+    const sleep = sleeper(deps);
+    let verified: VerifyLaunchResult | undefined;
+    let chainError: unknown;
+    // The launch landed; a lagging RPC node may not show all of it yet.
+    for (let attempt = 0; attempt < READ_BACK_ATTEMPTS; attempt++) {
+      if (attempt > 0) await sleep(READ_BACK_INTERVAL_MS);
+      try {
+        verified = await verifyLaunch(deps.accounts, token, programAddress);
+      } catch (cause) {
+        chainError = cause;
+        continue;
+      }
+      if (verified.ok) return { status: "launched" };
+    }
+    // What the last reading that worked found; chain-error only if none did.
+    if (!verified) return launchFailed("chain-error", chainError);
+    return verified.ok
+      ? { status: "launched" }
+      : { status: "failed", kind: "read-back-failed", checks: verified.failed };
+  }
+
+  // The sender didn't see it land. Live anyway: another sender's launch, or a late landing.
+  try {
+    const state = await readTokenState(
+      deps.accounts,
+      token.owner,
+      programAddress
+    );
+    if (state?.mint === token.mint && state.phase === SalePhase.Live)
+      return { status: "already-live" };
+  } catch (cause) {
+    return launchFailed("chain-error", cause);
+  }
+  return sent.status === "error"
+    ? launchFailed("send-error", sent.cause)
+    : launchFailed(sent.kind, sent);
+}
+
+/**
+ * One simulated launch of `token`, for the dry run: signed by bench_payer and
+ * simulated with signature checks, never sent. Not ok for a sale that isn't
+ * closed or whose launch the cluster would refuse.
+ */
+export async function simulateLaunch(
+  token: TokenRef,
+  deps: LauncherDependencies
+): Promise<{ ok: boolean; unitsConsumed: bigint | null }> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  try {
+    const sale = await readClosedSale(token, deps, programAddress);
+    if (sale.status !== "closed") return { ok: false, unitsConsumed: null };
+    const { ok, unitsConsumed } = await simulateBenchTransaction(
+      await launchTransaction(token, sale.dammConfig, deps, programAddress),
+      deps.sender
+    );
+    return { ok, unitsConsumed };
+  } catch {
+    return { ok: false, unitsConsumed: null };
+  }
+}
+
+// ---------------------------------------------------------------- the payouts
+
+/**
+ * Why a token's payout stopped:
+ * - `no-token`: the wallet has no token state, or it's another mint's;
+ * - `not-live`: the token hasn't launched, so there's no launch record;
+ * - `settings-not-set`: the global settings can't be read as a launched
+ *   token's;
+ * - `tickets-missing`: the record counts unpaid tickets, but the node lists
+ *   none (its index is behind, or it doesn't serve the list);
+ * - `payer-short`: bench_payer can't pay the next batch's token accounts;
+ * - `refused`: PAYOUT_REFUSAL_LIMIT tickets in a row couldn't be paid, each
+ *   alone: that isn't one depositor's doing, so the payout stops rather than
+ *   try every ticket;
+ * - `timeout`, `rpc-error`: how the sender's attempt at a batch ended;
+ * - `send-error`: a batch couldn't be built or signed;
+ * - `chain-error`: the chain couldn't be read.
+ */
+export type PayoutFailureKind =
+  | "no-token"
+  | "not-live"
+  | "settings-not-set"
+  | "tickets-missing"
+  | "payer-short"
+  | "refused"
+  | "timeout"
+  | "rpc-error"
+  | "send-error"
+  | "chain-error";
+
+/**
+ * How a token's payout ended. `paid` counts the tickets this call's
+ * transactions settled (a ticket someone else paid in the meantime included).
+ * - `complete`: the launch record shows no unpaid ticket;
+ * - `incomplete`: every ticket that can be paid was, but `stuck` of them
+ *   can't be (their owner's token account refuses the payout), or the record
+ *   still counts `unpaid` for another reason: the next run goes on;
+ * - `stopped`: `approveBatch` said no before a batch (the job's --max-sol);
+ * - `failed`: see PayoutFailureKind.
+ */
+export type PayoutOutcome =
+  | { status: "complete"; paid: number }
+  | { status: "incomplete"; paid: number; stuck: number; unpaid: number }
+  | { status: "stopped"; paid: number }
+  | {
+      status: "failed";
+      kind: PayoutFailureKind;
+      paid: number;
+      /** Tests and local dev tooling only: never logged, stored or sent. */
+      cause?: unknown;
+    };
+
+export type PayoutOptions = {
+  /**
+   * Asked before each batch with the most it can cost bench_payer
+   * (`payoutBatchCostLamports`); false stops the payout before that batch is
+   * sent.
+   */
+  approveBatch?(maxCostLamports: bigint): Promise<boolean>;
+};
+
+type BatchResult =
+  | { kind: "paid" }
+  /** Refused in simulation, or failed on landing: nothing in it was paid. */
+  | { kind: "refused" }
+  /** The record shows no unpaid ticket: someone else finished the payout. */
+  | { kind: "complete" }
+  | { kind: "stopped" }
+  | { kind: "failed"; failure: PayoutFailureKind; cause?: unknown };
+
+/**
+ * Pays out `token`'s depositors: every ticket that still holds a deposit, in
+ * address order, PAYOUT_BATCH_SIZE to a transaction. In front of the payout
+ * instruction, each depositor's associated token account is created if it
+ * isn't there (the associated token program's idempotent creation), paid by
+ * bench_payer; the program then pays each ticket's floored share into it and
+ * closes the ticket, whose rent goes back to Bench's payer.
+ *
+ * - A batch landed when its tickets are gone. A resent batch is harmless: the
+ *   program skips a ticket that's closed or empty.
+ * - A payout sent after the last ticket fails (the payout vault is closed),
+ *   so after any failure the launch record is read: no unpaid ticket means
+ *   done.
+ * - One depositor can make their own token account refuse a payout, and with
+ *   it the whole batch. A refused batch is paid ticket by ticket, so only
+ *   that depositor's ticket stays behind (`stuck`).
+ * - Done when the launch record's `unpaidTickets` is 0.
+ */
+export async function payOutToken(
+  token: TokenRef,
+  deps: LauncherDependencies,
+  options: PayoutOptions = {}
+): Promise<PayoutOutcome> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const payer = deps.sender.benchPayer.address;
+  let paid = 0;
+  let stuck = 0;
+  const failed = (kind: PayoutFailureKind, cause?: unknown): PayoutOutcome =>
+    cause === undefined
+      ? { status: "failed", kind, paid }
+      : { status: "failed", kind, paid, cause };
+  const unpaidTickets = async () =>
+    (await readLaunchRecord(deps.accounts, token.mint, programAddress))
+      ?.unpaidTickets;
+
+  // 1. A live token whose record still counts unpaid tickets, and its tickets.
+  let settings: LaunchSettings;
+  let dammConfig: Address;
+  let tickets: UnpaidTicket[];
+  let tokenAccountRent: bigint;
+  let unpaidAtStart: number;
+  try {
+    const state = await readTokenState(
+      deps.accounts,
+      token.owner,
+      programAddress
+    );
+    if (!state || state.mint !== token.mint) return failed("no-token");
+    const counted =
+      state.phase === SalePhase.Live ? await unpaidTickets() : undefined;
+    if (counted === undefined) return failed("not-live");
+    if (counted === 0) return { status: "complete", paid };
+    unpaidAtStart = counted;
+    const read = await readLaunchSettings(deps.accounts, programAddress);
+    if (!read?.dammConfig) return failed("settings-not-set");
+    settings = read;
+    dammConfig = read.dammConfig;
+    tickets = await deps.listUnpaidTickets(token.mint);
+    tokenAccountRent = await deps.accounts.minimumBalance(getTokenSize());
+  } catch (cause) {
+    return failed("chain-error", cause);
+  }
+  if (tickets.length === 0) return failed("tickets-missing");
+
+  /** Sends one transaction for `batch` and says how it ended. */
+  async function payBatch(
+    batch: readonly UnpaidTicket[]
+  ): Promise<BatchResult> {
+    const cost = payoutBatchCostLamports(batch.length, tokenAccountRent);
+    if (options.approveBatch && !(await options.approveBatch(cost)))
+      return { kind: "stopped" };
+    let outcome: SendOutcome;
+    try {
+      const balance = (await deps.accounts.getAccount(payer))?.lamports ?? 0n;
+      if (balance < cost) return { kind: "failed", failure: "payer-short" };
+    } catch (cause) {
+      return { kind: "failed", failure: "chain-error", cause };
+    }
+    try {
+      const pairs = await Promise.all(
+        batch.map(async (ticket) => {
+          const [destination] = await findAssociatedTokenPda({
+            owner: ticket.depositor,
+            mint: token.mint,
+            tokenProgram: TOKEN_PROGRAM_ADDRESS,
+          });
+          return { ticket: ticket.address, destination };
+        })
+      );
+      const instructions: Instruction[] = [
+        // Each depositor's token account, if it isn't there yet.
+        ...batch.map((ticket, index) =>
+          getCreateAssociatedTokenIdempotentInstruction({
+            payer: createNoopSigner(payer),
+            ata: pairs[index].destination,
+            owner: ticket.depositor,
+            mint: token.mint,
+          })
+        ),
+        await buildPayoutInstruction(
+          {
+            // The settings' own bench_payer gets the tickets' rent, as the program requires.
+            benchPayer: settings.benchPayer,
+            owner: token.owner,
+            mint: token.mint,
+            dammConfig,
+            pairs,
+          },
+          programAddress
+        ),
+      ];
+      outcome = await sendBenchTransaction(
+        {
+          instructions,
+          signers: [],
+          computeUnitLimit:
+            PAYOUT_COMPUTE_UNITS_BASE +
+            PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR * batch.length,
+          loadedAccountsDataSizeLimit: PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          priorityFee: PAYOUT_PRIORITY_FEE,
+          // Landed when these tickets are gone: paid and closed.
+          landed: async () => {
+            for (const ticket of batch) {
+              const current = await readTicket(
+                deps.accounts,
+                ticket.address,
+                programAddress
+              );
+              if (current && current.amount > 0n) return false;
+            }
+            return true;
+          },
+        },
+        deps.sender,
+        sendOptions(deps)
+      );
+    } catch (cause) {
+      return { kind: "failed", failure: "send-error", cause };
+    }
+    if (outcome.status !== "failed") return { kind: "paid" };
+    // A payout after the last ticket fails, because the payout vault is closed: that's done.
+    try {
+      if ((await unpaidTickets()) === 0) return { kind: "complete" };
+    } catch (cause) {
+      return { kind: "failed", failure: "chain-error", cause };
+    }
+    return outcome.kind === "timeout" || outcome.kind === "rpc-error"
+      ? { kind: "failed", failure: outcome.kind, cause: outcome }
+      : { kind: "refused" };
+  }
+
+  // 2. The batches, in order.
+  let refusedInARow = 0;
+  /** Counts one transaction's result; the outcome, if it ends the payout. */
+  const settle = (
+    count: number,
+    result: BatchResult
+  ): PayoutOutcome | undefined => {
+    switch (result.kind) {
+      case "paid":
+        paid += count;
+        refusedInARow = 0;
+        return undefined;
+      case "refused":
+        stuck += count;
+        refusedInARow += count;
+        return refusedInARow >= PAYOUT_REFUSAL_LIMIT
+          ? failed("refused")
+          : undefined;
+      case "complete":
+        return { status: "complete", paid };
+      case "stopped":
+        return { status: "stopped", paid };
+      case "failed":
+        return failed(result.failure, result.cause);
+    }
+  };
+  for (let i = 0; i < tickets.length; i += PAYOUT_BATCH_SIZE) {
+    const batch = tickets.slice(i, i + PAYOUT_BATCH_SIZE);
+    const whole = await payBatch(batch);
+    if (whole.kind !== "refused" || batch.length === 1) {
+      const end = settle(batch.length, whole);
+      if (end) return end;
+      continue;
+    }
+    // One ticket's token account can refuse the whole batch: each alone.
+    for (const ticket of batch) {
+      const end = settle(1, await payBatch([ticket]));
+      if (end) return end;
+    }
+  }
+
+  // 3. The launch record decides. If everything it counted was paid here, a
+  //    lagging node may still show the old count for a moment.
+  const sleep = sleeper(deps);
+  let unpaid: number | undefined;
+  try {
+    const attempts =
+      stuck === 0 && paid >= unpaidAtStart ? READ_BACK_ATTEMPTS : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (attempt > 0) await sleep(READ_BACK_INTERVAL_MS);
+      unpaid = await unpaidTickets();
+      if (unpaid === 0) return { status: "complete", paid };
+    }
+  } catch (cause) {
+    return failed("chain-error", cause);
+  }
+  return { status: "incomplete", paid, stuck, unpaid: unpaid ?? 0 };
+}
+
+/** Whether the token is live after this launch: launched now or before, or launched with a read-back that failed. */
+export const isLive = (launch: LaunchOutcome) =>
+  launch.status !== "failed" || launch.kind === "read-back-failed";
+
+/**
+ * The close's follow-up for one token, started at once: the launch, then,
+ * once the token is live, the payouts. A launch whose read-back failed is
+ * live all the same, and the tokens are the depositors': they're paid out
+ * either way.
+ *
+ * `launch` settles when the launch has ended, so whoever tells the owner
+ * doesn't wait for the payouts; `settled` when the payouts have ended too.
+ * Either rejects only for an error neither `launchToken` nor `payOutToken`
+ * foresaw: the caller handles both.
+ */
+export function followClose(
+  token: TokenRef,
+  deps: LauncherDependencies
+): {
+  launch: Promise<LaunchOutcome>;
+  settled: Promise<{ launch: LaunchOutcome; payout?: PayoutOutcome }>;
+} {
+  const launch = launchToken(token, deps);
+  const settled = launch.then(async (outcome) =>
+    isLive(outcome)
+      ? { launch: outcome, payout: await payOutToken(token, deps) }
+      : { launch: outcome }
+  );
+  return { launch, settled };
+}
+
+/** The close's follow-up for one token (`followClose`), awaited to its end. */
+export async function launchAndPayOut(
+  token: TokenRef,
+  deps: LauncherDependencies
+): Promise<{ launch: LaunchOutcome; payout?: PayoutOutcome }> {
+  return await followClose(token, deps).settled;
+}
+
+// ---------------------------------------------------------------- the catch-up job
+
+/**
+ * The owners' signed `close_sale` transactions that haven't landed yet: kept
+ * and resent by the close flow (each uses a durable nonce, so it stays valid
+ * until it lands).
+ */
+export type PendingCloses = {
+  /** Resends every one of them once: how many have landed, how many still wait, how many were given up for good. */
+  resendAll(): Promise<{ landed: number; pending: number; dropped: number }>;
+  /** How many wait, for the dry run, which resends none. Optional. */
+  count?(): Promise<number>;
+};
+
+export type SettleDependencies = LauncherDependencies & {
+  pendingCloses: PendingCloses;
+  /** Every token whose sale is stored as closed (launch-chain.ts: listSalesInPhase). */
+  listClosedSales(): Promise<SaleSummary[]>;
+  /** The live tokens with tickets left to pay (launch-chain.ts: listUnpaidLaunches). */
+  listUnpaidLaunches(): Promise<UnpaidLaunch[]>;
+  /** Every empty ticket (launch-chain.ts: listEmptyTickets). */
+  listEmptyTickets(): Promise<EmptyTicket[]>;
+  /** One line of output. */
+  print(line: string): void;
+};
+
+export type SettleOptions =
+  { mode: "dry-run" } | { mode: "run"; maxLamports: bigint };
+
+type Counts<Kind extends string> = Partial<Record<Kind, number>>;
+
+/** What the job found and did: counts and amounts only. */
+export type SettleReport = {
+  mode: "dry-run" | "run";
+  /**
+   * Dry run: everything could be listed, every launch simulated ok and
+   * bench_payer covers the cost. Run: nothing failed, and no ticket that can
+   * be paid was left unpaid.
+   */
+  ok: boolean;
+  /** Why the job stopped before the end. Names no token. */
+  stopped?: string;
+  /** Run: what resending the owners' closes did. */
+  closes?: { landed: number; pending: number; dropped: number };
+  /** Dry run: the closes waiting, if the close flow counts them. */
+  pendingCloses?: number;
+  /** Sales stored as closed, and how many of those closes have lapsed. */
+  closedSales: number;
+  lapsedCloses: number;
+  launched: number;
+  alreadyLive: number;
+  launchFailures: Counts<LaunchFailureKind | "unexpected-error">;
+  /** The read-back's checks that failed, over every launch. */
+  failedChecks: Counts<LaunchCheck>;
+  /** Dry run: one simulated launch per closed sale. */
+  simulations?: { ok: number; failed: number };
+  /** Live tokens with tickets left to pay, and those tickets. */
+  unpaidTokens: number;
+  unpaidTickets: number;
+  payoutsComplete: number;
+  payoutsIncomplete: number;
+  payoutFailures: Counts<PayoutFailureKind | "unexpected-error">;
+  ticketsPaid: number;
+  ticketsStuck: number;
+  /** Empty tickets, and those whose last approval has expired. */
+  emptyTickets: number;
+  dueTickets: number;
+  ticketsClosed: number;
+  ticketCloseFailures: number;
+  balanceLamports?: bigint;
+  /** Dry run: the most a run could take from bench_payer. */
+  estimatedLamports?: bigint;
+  /** Run: what bench_payer's balance went down by (negative: more rent came back than was spent). */
+  spentLamports?: bigint;
+};
+
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+/** Lamports as SOL, exactly ("0.0196"). */
+export function formatSol(lamports: bigint): string {
+  const sign = lamports < 0n ? "-" : "";
+  const value = lamports < 0n ? -lamports : lamports;
+  const fraction = (value % LAMPORTS_PER_SOL)
+    .toString()
+    .padStart(9, "0")
+    .replace(/0+$/, "");
+  return `${sign}${value / LAMPORTS_PER_SOL}${fraction ? `.${fraction}` : ""}`;
+}
+
+/**
+ * Failures the next token would meet too: the job stops rather than repeat
+ * them. Anything else is one token's own (a launch or payouts the cluster
+ * refuses, a read-back that fails): counted, and the job goes on, so one
+ * token that can't be settled never holds up the others.
+ */
+const STOP_REASONS: Partial<
+  Record<LaunchFailureKind | PayoutFailureKind, string>
+> = {
+  "payer-short": "bench_payer's balance is too low",
+  timeout: "a transaction didn't land in time",
+  "rpc-error": "the RPC didn't answer",
+  "chain-error": "the chain couldn't be read",
+};
+
+/**
+ * An empty ticket counts as due this long after its last approval expired:
+ * the program goes by the cluster's clock, which can trail this machine's.
+ */
+export const TICKET_DUE_MARGIN_SECONDS = 60n;
+/** One ticket's close failing is its own matter; this many in a row are the cluster's, and the job stops. */
+export const TICKET_CLOSE_FAILURE_LIMIT = 3;
+
+function count<Kind extends string>(counts: Counts<Kind>, kind: Kind) {
+  counts[kind] = (counts[kind] ?? 0) + 1;
+}
+
+const total = (counts: Counts<string>) =>
+  Object.values(counts).reduce((sum: number, n) => sum + (n ?? 0), 0);
+
+/** "kind 2, other 1": kinds and how often, nothing else. */
+const listed = (counts: Counts<string>) =>
+  Object.entries(counts)
+    .map(([kind, n]) => `${kind} ${n}`)
+    .join(", ");
+
+/** The job's preflight: Bench's program is deployed, and its global settings name our bench_payer. */
+export async function checkSettlePreflight(
+  deps: LauncherDependencies
+): Promise<{ ok: true } | { ok: false; problem: string }> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const problem = (text: string) => ({ ok: false as const, problem: text });
+  if (!(await deps.accounts.getAccount(programAddress))?.executable)
+    return problem("Bench's program isn't deployed");
+  const settings = await readLaunchSettings(deps.accounts, programAddress);
+  if (!settings) return problem("Bench's global settings don't exist");
+  if (settings.benchPayer !== deps.sender.benchPayer.address)
+    return problem("the global settings name another bench_payer");
+  return { ok: true };
+}
+
+/**
+ * The catch-up job (scripts/settle-sales.ts): whatever a close's own
+ * follow-up left unfinished, in this order.
+ *
+ *   a. Resends the owners' closes that haven't landed (`pendingCloses`).
+ *   b. Launches every sale that is closed and whose close hasn't lapsed, the
+ *      oldest close first.
+ *   c. Pays out every live token whose launch record still counts unpaid
+ *      tickets (those launched in b. included).
+ *   d. Closes the empty tickets whose last approval expired at least a minute
+ *      ago; their rent goes back to bench_payer.
+ *
+ * - **Dry run:** sends nothing. It lists what a run would do, simulates each
+ *   launch, and compares the most a run could cost with bench_payer's balance.
+ * - **Run:** stops before bench_payer would have spent more than
+ *   `maxLamports`, by how far its balance has gone down since the start. The
+ *   closes in a. are the owners' own transactions with their fee fixed when
+ *   they signed: they're counted afterwards, not held back.
+ * - One token's failure doesn't hold up the others. A failure the next token
+ *   would meet too (bench_payer short, a transaction that doesn't land, an
+ *   RPC that doesn't answer) stops the job; the next run goes on from there.
+ *
+ * Output is counts and amounts: never a wallet, a mint, a member or a
+ * signature, and never an error's text.
+ */
+export async function settleSales(
+  deps: SettleDependencies,
+  options: SettleOptions
+): Promise<SettleReport> {
+  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const payer = deps.sender.benchPayer.address;
+  const dryRun = options.mode === "dry-run";
+  const maxLamports = options.mode === "run" ? options.maxLamports : 0n;
+  const report: SettleReport = {
+    mode: options.mode,
+    ok: false,
+    closedSales: 0,
+    lapsedCloses: 0,
+    launched: 0,
+    alreadyLive: 0,
+    launchFailures: {},
+    failedChecks: {},
+    unpaidTokens: 0,
+    unpaidTickets: 0,
+    payoutsComplete: 0,
+    payoutsIncomplete: 0,
+    payoutFailures: {},
+    ticketsPaid: 0,
+    ticketsStuck: 0,
+    emptyTickets: 0,
+    dueTickets: 0,
+    ticketsClosed: 0,
+    ticketCloseFailures: 0,
+  };
+  const say = (line: string) => deps.print(`[settle-sales] ${line}`);
+  /** Whatever keeps the job from being ok without stopping it. */
+  let problems = 0;
+  /** Why the job goes no further: the first reason given. Said last, after what was done. */
+  let reasonToStop: string | undefined;
+  const halt = (reason: string) => {
+    reasonToStop ??= reason;
+  };
+  const halted = () => reasonToStop;
+  const stop = (reason: string) => {
+    report.stopped = reason;
+    say(`stopped: ${reason}`);
+    return report;
+  };
+  /** A step that names no token; its error's text is never printed (it could name the RPC). */
+  async function step<T>(
+    what: string,
+    run: () => Promise<T>
+  ): Promise<T | undefined> {
+    try {
+      return await run();
+    } catch {
+      halt(`${what} failed`);
+      return undefined;
+    }
+  }
+  const balance = async () =>
+    (await deps.accounts.getAccount(payer))?.lamports ?? 0n;
+
+  say(
+    dryRun
+      ? "dry run: nothing is sent"
+      : `run: spending at most ${formatSol(maxLamports)} SOL`
+  );
+
+  const preflight = await step("the preflight", () =>
+    checkSettlePreflight(deps)
+  );
+  if (!preflight) return stop(halted() ?? "the preflight failed");
+  if (!preflight.ok) return stop(`preflight: ${preflight.problem}`);
+  say("preflight: ok");
+  const read = await step("reading bench_payer's balance", balance);
+  if (read === undefined)
+    return stop(halted() ?? "reading bench_payer's balance failed");
+  const startBalance: bigint = read;
+  report.balanceLamports = startBalance;
+
+  /**
+   * Whether `cost` more still fits under --max-sol, by how far bench_payer's
+   * balance has gone down since the start. If not, or if the balance can't be
+   * read, the job halts.
+   */
+  async function affords(cost: bigint): Promise<boolean> {
+    const current = await step("reading bench_payer's balance", balance);
+    if (current === undefined) return false;
+    if (startBalance - current + cost <= maxLamports) return true;
+    halt("--max-sol reached");
+    return false;
+  }
+
+  /** The sales to launch, the oldest close first. */
+  let due: SaleSummary[] = [];
+  /** Tokens found live in this run: paid out below even if the node doesn't list their record yet. */
+  const nowLive: SaleSummary[] = [];
+  /** The unpaid tickets of each token to pay out. */
+  let unpaidPerToken: number[] = [];
+  let dueTickets: EmptyTicket[] = [];
+
+  // a. The owners' closes that haven't landed.
+  async function closes() {
+    /** What the close flow reports is printed, so it has to be a count and nothing else. */
+    const counted = (value: unknown): number => {
+      if (!Number.isSafeInteger(value) || (value as number) < 0)
+        throw new Error("Not a count");
+      return value as number;
+    };
+    try {
+      if (dryRun) {
+        if (!deps.pendingCloses.count) {
+          say("pending closes: not counted (a dry run resends none)");
+          return;
+        }
+        report.pendingCloses = counted(await deps.pendingCloses.count());
+        say(
+          `pending closes: ${report.pendingCloses} waiting (a dry run resends none)`
+        );
+        return;
+      }
+      const resent = await deps.pendingCloses.resendAll();
+      const [landed, pending, dropped] = [
+        counted(resent.landed),
+        counted(resent.pending),
+        counted(resent.dropped),
+      ];
+      report.closes = { landed, pending, dropped };
+      say(
+        `pending closes: landed ${landed}, still waiting ${pending}, dropped ${dropped}`
+      );
+    } catch {
+      // The launches and payouts below don't depend on it.
+      problems++;
+      say(
+        dryRun
+          ? "pending closes: counting them failed"
+          : "pending closes: resending them failed"
+      );
+    }
+  }
+
+  // b. Every sale that is closed, and whose close hasn't lapsed.
+  async function launches() {
+    const closed = await step("listing the closed sales", () =>
+      deps.listClosedSales()
+    );
+    if (!closed) return;
+    const now = nowSeconds(deps);
+    const stored = closed.filter((sale) => sale.phase === SalePhase.Closed);
+    due = stored.filter(
+      (sale) => effectivePhase(sale, now) === SalePhase.Closed
+    );
+    report.closedSales = stored.length;
+    report.lapsedCloses = stored.length - due.length;
+    say(
+      `closed sales: ${stored.length} (to launch ${due.length}, lapsed ${report.lapsedCloses})`
+    );
+
+    if (dryRun) {
+      const simulations = { ok: 0, failed: 0 };
+      for (const sale of due) {
+        if ((await simulateLaunch(sale, deps)).ok) simulations.ok++;
+        else simulations.failed++;
+      }
+      report.simulations = simulations;
+      problems += simulations.failed;
+      if (due.length > 0)
+        say(
+          `launch simulations: ok ${simulations.ok}, failed ${simulations.failed}`
+        );
+      return;
+    }
+
+    for (const sale of due) {
+      if (!(await affords(LAUNCH_RESERVE_LAMPORTS))) break;
+      let outcome: LaunchOutcome;
+      try {
+        outcome = await launchToken(sale, deps);
+      } catch {
+        problems++;
+        count(report.launchFailures, "unexpected-error");
+        halt("a launch failed unexpectedly");
+        break;
+      }
+      if (outcome.status === "launched") {
+        report.launched++;
+        nowLive.push(sale);
+        continue;
+      }
+      if (outcome.status === "already-live") {
+        report.alreadyLive++;
+        nowLive.push(sale);
+        continue;
+      }
+      problems++;
+      count(report.launchFailures, outcome.kind);
+      if (outcome.kind === "read-back-failed") {
+        for (const check of outcome.checks ?? [])
+          count(report.failedChecks, check);
+        // Live all the same: its depositors are paid out below.
+        nowLive.push(sale);
+      }
+      const reason = STOP_REASONS[outcome.kind];
+      if (reason) {
+        halt(reason);
+        break;
+      }
+    }
+    say(
+      `launches: launched ${report.launched}, already live ${report.alreadyLive}, failed ${total(report.launchFailures)}`
+    );
+    if (total(report.launchFailures) > 0)
+      say(`launch failed: ${listed(report.launchFailures)}`);
+    if (total(report.failedChecks) > 0)
+      say(`read-back failed: ${listed(report.failedChecks)}`);
+  }
+
+  // c. Every live token whose launch record still counts unpaid tickets.
+  async function payouts() {
+    const unpaid = await step(
+      "listing the live tokens with unpaid tickets",
+      () => deps.listUnpaidLaunches()
+    );
+    if (!unpaid) return;
+    const owners = new Map(nowLive.map((sale) => [sale.mint, sale.owner]));
+    const known = new Set(unpaid.map((launch) => launch.mint));
+    const toPay: UnpaidLaunch[] = [...unpaid];
+    // A token that went live in this run may not be listed yet: its record says.
+    for (const sale of nowLive) {
+      if (known.has(sale.mint)) continue;
+      const record = await step("reading a launch record", () =>
+        readLaunchRecord(deps.accounts, sale.mint, programAddress)
+      );
+      if (record === undefined) return;
+      if (record && record.unpaidTickets > 0)
+        toPay.push({ mint: sale.mint, unpaidTickets: record.unpaidTickets });
+    }
+    unpaidPerToken = toPay.map((launch) => launch.unpaidTickets);
+    report.unpaidTokens = toPay.length;
+    report.unpaidTickets = unpaidPerToken.reduce((sum, n) => sum + n, 0);
+    say(
+      `tokens with unpaid tickets: ${toPay.length} (${report.unpaidTickets} tickets)`
+    );
+    if (dryRun) return;
+
+    for (const launch of toPay) {
+      let owner = owners.get(launch.mint);
+      if (!owner) {
+        // The token's vault names its token state, and that names the owner.
+        const token = await step("reading a live token", () =>
+          findBenchToken(deps.accounts, launch.mint, programAddress)
+        );
+        if (token === undefined) break;
+        if (token === null) {
+          problems++;
+          count(report.payoutFailures, "no-token");
+          continue;
+        }
+        owner = token.owner;
+      }
+      let outcome: PayoutOutcome;
+      try {
+        outcome = await payOutToken({ owner, mint: launch.mint }, deps, {
+          approveBatch: affords,
+        });
+      } catch {
+        problems++;
+        count(report.payoutFailures, "unexpected-error");
+        halt("a payout failed unexpectedly");
+        break;
+      }
+      report.ticketsPaid += outcome.paid;
+      if (outcome.status === "complete") report.payoutsComplete++;
+      else if (outcome.status === "incomplete") {
+        problems++;
+        report.payoutsIncomplete++;
+        report.ticketsStuck += outcome.stuck;
+      } else if (outcome.status === "failed") {
+        problems++;
+        count(report.payoutFailures, outcome.kind);
+        const reason = STOP_REASONS[outcome.kind];
+        if (reason) halt(reason);
+      }
+      // "stopped": `affords` said no, and said why.
+      if (halted()) break;
+    }
+    say(
+      `payouts: complete ${report.payoutsComplete}, incomplete ${report.payoutsIncomplete}, failed ${total(report.payoutFailures)}; tickets paid ${report.ticketsPaid}, stuck ${report.ticketsStuck}`
+    );
+    if (total(report.payoutFailures) > 0)
+      say(`payout failed: ${listed(report.payoutFailures)}`);
+  }
+
+  // d. The empty tickets whose last approval has expired.
+  async function tickets() {
+    const empty = await step("listing the empty tickets", () =>
+      deps.listEmptyTickets()
+    );
+    if (!empty) return;
+    const now = nowSeconds(deps);
+    // The program closes one only once its clock is past the last approval.
+    dueTickets = empty.filter(
+      (ticket) => now > ticket.lastApprovalExpiresAt + TICKET_DUE_MARGIN_SECONDS
+    );
+    report.emptyTickets = empty.length;
+    report.dueTickets = dueTickets.length;
+    say(`empty tickets: ${empty.length} (due ${dueTickets.length})`);
+    if (dryRun) return;
+
+    let failedInARow = 0;
+    for (const ticket of dueTickets) {
+      if (!(await affords(LAMPORTS_PER_SIGNATURE))) break;
+      try {
+        const result = await closeExpiredTicket(
+          { mint: ticket.mint, depositor: ticket.depositor },
+          {
+            accounts: deps.accounts,
+            sender: deps.sender,
+            now: deps.now,
+            programAddress: deps.programAddress,
+            send: deps.send,
+          }
+        );
+        // Not due or gone: it changed since it was listed, and there's nothing to do.
+        if (result === "closed") report.ticketsClosed++;
+        failedInARow = 0;
+      } catch {
+        problems++;
+        report.ticketCloseFailures++;
+        if (++failedInARow >= TICKET_CLOSE_FAILURE_LIMIT) {
+          halt("closing empty tickets keeps failing");
+          break;
+        }
+      }
+    }
+    say(
+      `ticket closes: closed ${report.ticketsClosed}, failed ${report.ticketCloseFailures}`
+    );
+  }
+
+  /** The dry run's last line: the most a run could cost, against the balance. */
+  async function estimate() {
+    const rent = await step("reading the rent", () =>
+      deps.accounts.minimumBalance(getTokenSize())
+    );
+    if (rent === undefined) return;
+    // The sales a run would launch have depositors to pay as well.
+    const ticketsPerToken = [
+      ...due.map((sale) => sale.depositors),
+      ...unpaidPerToken,
+    ];
+    let cost =
+      BigInt(due.length) * LAUNCH_RESERVE_LAMPORTS +
+      BigInt(dueTickets.length) * LAMPORTS_PER_SIGNATURE;
+    for (const depositors of ticketsPerToken) {
+      for (let left = depositors; left > 0; left -= PAYOUT_BATCH_SIZE)
+        cost += payoutBatchCostLamports(
+          Math.min(left, PAYOUT_BATCH_SIZE),
+          rent
+        );
+    }
+    report.estimatedLamports = cost;
+    say(
+      `cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(startBalance)} SOL`
+    );
+    const covered =
+      startBalance >= cost &&
+      (due.length === 0 || startBalance >= LAUNCH_MIN_PAYER_LAMPORTS);
+    if (!covered) {
+      problems++;
+      say("bench_payer's balance doesn't cover it");
+    }
+  }
+
+  await closes();
+  if (!halted()) await launches();
+  if (!halted()) await payouts();
+  if (!halted()) await tickets();
+  if (dryRun) {
+    if (!halted()) await estimate();
+  } else {
+    try {
+      const spent = startBalance - (await balance());
+      report.spentLamports = spent;
+      say(
+        spent >= 0n
+          ? `spent ${formatSol(spent)} SOL`
+          : `spent nothing: ${formatSol(-spent)} SOL more rent came back than went out`
+      );
+    } catch {
+      // The counts above still hold.
+    }
+  }
+  const reason = halted();
+  if (reason) return stop(reason);
+  report.ok = problems === 0;
+  return report;
+}
+
+// ---------------------------------------------------------------- the command line
+
+export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: resends the owners' closes that haven't
+landed, launches every closed sale, pays out the depositors of every live token,
+and closes the empty tickets whose approval has expired.
+
+  npm run settle-sales -- --dry-run
+  npm run settle-sales -- --run --max-sol <SOL>
+
+  --dry-run        lists what a run would do and simulates each launch; sends nothing
+  --run            does it, in that order
+  --max-sol <SOL>  the most bench_payer may spend (required with --run)
+
+Output is counts only: no wallet, mint, member or signature.`;
+
+export class SettleUsageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SettleUsageError";
+  }
+}
+
+/** The command line's options; throws SettleUsageError for anything else. */
+export function parseSettleSalesArguments(
+  args: readonly string[]
+): { help: true } | { help: false; options: SettleOptions } {
+  let mode: "dry-run" | "run" | undefined;
+  let maxSol: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const [flag, inline] = args[i].split(/=(.*)/s, 2) as [string, string?];
+    switch (flag) {
+      case "--help":
+      case "-h":
+        return { help: true };
+      case "--dry-run":
+      case "--run": {
+        const chosen = flag === "--dry-run" ? "dry-run" : "run";
+        if (mode && mode !== chosen)
+          throw new SettleUsageError("Choose --dry-run or --run, not both");
+        mode = chosen;
+        break;
+      }
+      case "--max-sol": {
+        const given = inline ?? args[++i];
+        if (given === undefined || given.startsWith("--"))
+          throw new SettleUsageError("--max-sol needs a value");
+        maxSol = given;
+        break;
+      }
+      default:
+        throw new SettleUsageError(`Unknown argument: ${args[i]}`);
+    }
+  }
+  if (!mode) throw new SettleUsageError("Choose --dry-run or --run");
+  if (mode === "dry-run") {
+    if (maxSol !== undefined)
+      throw new SettleUsageError("--max-sol goes with --run");
+    return { help: false, options: { mode } };
+  }
+  if (maxSol === undefined) throw new SettleUsageError("--run needs --max-sol");
+  let maxLamports: bigint;
+  try {
+    maxLamports = solToLamports(maxSol);
+  } catch {
+    throw new SettleUsageError(`Not an amount of SOL: ${maxSol}`);
+  }
+  if (maxLamports <= 0n)
+    throw new SettleUsageError("--max-sol must be more than 0");
+  return { help: false, options: { mode, maxLamports } };
+}

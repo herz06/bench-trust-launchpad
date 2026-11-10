@@ -98,3 +98,79 @@ pub struct TicketClosed {
     pub mint: Pubkey,
     pub depositor: Pubkey,
 }
+
+/// The admin set Bench's DAMM v2 config.
+#[event]
+pub struct DammConfigSet {
+    pub damm_config: Pubkey,
+}
+
+/// The admin set the template.
+#[event]
+pub struct TemplateSet {
+    /// M0, in lamports.
+    pub starting_market_cap: u64,
+    pub sqrt_min_price: u128,
+    pub launch_liquidity: u128,
+    pub fee_sqrt_price_step_bps: u32,
+}
+
+/// The template can't change anymore.
+#[event]
+pub struct TemplateFrozen {}
+
+/// Launches are open, for every token and for good.
+#[event]
+pub struct LaunchesOpened {}
+
+/// The owner closed their trusted sale: the amount is frozen.
+#[event]
+pub struct SaleClosed {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    /// Lamports in the sale, frozen until the launch.
+    pub presale_total: u64,
+    pub depositors: u32,
+    pub closed_at: i64,
+}
+
+/// A close lapsed (no launch within 7 days) and the sale is open again.
+#[event]
+pub struct SaleReopened {
+    pub mint: Pubkey,
+}
+
+/// A depositor got their tokens and their ticket closed.
+#[event]
+pub struct PaidOut {
+    pub mint: Pubkey,
+    pub depositor: Pubkey,
+    /// Lamports they had deposited.
+    pub deposit: u64,
+    /// Tokens they received.
+    pub tokens: u64,
+}
+
+/// Every depositor is paid: the rounding dust went to the token vault and the
+/// payout vault is closed.
+#[event]
+pub struct PayoutCompleted {
+    pub mint: Pubkey,
+    /// Base units left over from flooring each payout.
+    pub dust: u64,
+}
+
+/// A closed trusted sale launched: the pool exists and the token trades.
+#[event]
+pub struct Launched {
+    pub mint: Pubkey,
+    pub pool: Pubkey,
+    pub position: Pubkey,
+    /// Lamports the presale swap spent (the frozen trusted sale).
+    pub presale_total: u64,
+    /// Tokens it bought, for the depositors.
+    pub tokens_bought: u64,
+    /// Liquidity of the launch position, and the slice of it locked for good.
+    pub liquidity: u128,
+    pub anchor_liquidity: u128,
+}

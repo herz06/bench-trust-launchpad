@@ -40,6 +40,10 @@ solana-sha256-hasher = "=3.1.0"
 # with the curve25519 validate-point syscall (159 CU). Solana 3 line, already
 # in the lock file through anchor-spl.
 solana-curve25519 = "=3.1.14"
+# The launch calls Meteora DAMM v2 by CPI. `declare_program!(cp_amm)` expands
+# DAMM v2's zero-copy accounts with #[zero_copy], which derives bytemuck::Pod
+# and needs the crate as a direct dependency.
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 
 [dev-dependencies]
 # `precompiles` loads the secp256r1 precompile, so the tests verify real signatures.

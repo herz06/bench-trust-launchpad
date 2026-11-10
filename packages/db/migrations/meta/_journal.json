@@ -57,6 +57,13 @@
       "when": 1794176195455,
       "tag": "0007_app_role",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794267821393,
+      "tag": "0008_pending_closes",
+      "breakpoints": true
     }
   ]
 }

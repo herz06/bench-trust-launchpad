@@ -2,10 +2,13 @@ import "./test-env";
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSigner, type KeyPairSigner } from "@solana/kit";
 import {
+  PRIORITY_FEE_LIMIT_LAMPORTS,
+  priorityFeeLamports,
   sendBenchTransaction,
   signBenchTransaction,
   simulateBenchTransaction,
   type BenchTransaction,
+  type PriorityFee,
 } from "./bench-sender";
 import { buildCreateTokenInstruction } from "./token-chain";
 import {
@@ -275,5 +278,150 @@ describe("sending a Bench-only transaction", () => {
     expect((await simulateBenchTransaction(t.transaction, t.deps)).ok).toBe(
       false
     );
+  });
+});
+
+describe("the priority fee", () => {
+  const FEE: PriorityFee = { startLamports: 10_000n, maxLamports: 60_000n };
+  const LIMITS = {
+    computeUnitLimit: 200_000,
+    loadedAccountsDataSizeLimit: 4 * 1024 * 1024,
+  };
+
+  test("none unless the transaction asks for one: the config holds the two limits and nothing else", async () => {
+    const s = await setup();
+    await sendBenchTransaction(s.transaction, s.deps, s.options);
+    const sent = await decodeCreateToken(s.rpc.sends[0]);
+    expect(Object.keys(sent.config ?? {}).sort()).toEqual(
+      Object.keys(LIMITS).sort()
+    );
+  });
+
+  test("a total in lamports in the message config, next to the limits, never an instruction", async () => {
+    const s = await setup();
+    const outcome = await sendBenchTransaction(
+      { ...s.transaction, priorityFee: FEE },
+      s.deps,
+      s.options
+    );
+    expect(outcome.status).toBe("confirmed");
+    // decodeCreateToken refuses anything but the one create_token instruction.
+    const sent = await decodeCreateToken(s.rpc.sends[0]);
+    expect(sent.config).toEqual({ ...LIMITS, priorityFeeLamports: 10_000n });
+    expect(sent.version).toBe(1);
+  });
+
+  test("doubles with each new blockhash, up to its cap; resends under one blockhash are unchanged", async () => {
+    // Each blockhash lasts two sends; the ninth send (the fifth blockhash) lands.
+    const s = await setup({ landOnSend: 9, blockhashLifetime: 1 });
+    const outcome = await sendBenchTransaction(
+      { ...s.transaction, priorityFee: FEE },
+      s.deps,
+      s.options
+    );
+    expect(outcome.status).toBe("confirmed");
+    expect(s.rpc.blockhashes).toBe(5);
+    // Every signing is simulated, with the fee it will pay.
+    const signings = await Promise.all(
+      s.rpc.simulations.map(decodeCreateToken)
+    );
+    expect(signings.map((sent) => sent.config?.priorityFeeLamports)).toEqual([
+      10_000n,
+      20_000n,
+      40_000n,
+      60_000n,
+      60_000n,
+    ]);
+    expect(new Set(signings.map((sent) => sent.blockhash)).size).toBe(5);
+    expect(s.rpc.sends[0]).toBe(s.rpc.sends[1]);
+    expect(s.rpc.sends[2]).not.toBe(s.rpc.sends[1]);
+    // Nothing else changes between signings.
+    for (const sent of signings) {
+      expect(sent.mint).toBe(s.mint.address);
+      expect(sent.config?.computeUnitLimit).toBe(LIMITS.computeUnitLimit);
+    }
+    // What landed paid the fifth blockhash's fee.
+    const landed = await decodeCreateToken(s.rpc.sends[8]);
+    expect(landed.config?.priorityFeeLamports).toBe(60_000n);
+  });
+
+  test("the fee per blockhash: the start doubled, never above the cap", () => {
+    const fee = { startLamports: 5_000n, maxLamports: 100_000n };
+    expect(
+      [0, 1, 2, 3, 4, 5, 6].map((r) => priorityFeeLamports(fee, r))
+    ).toEqual([5_000n, 10_000n, 20_000n, 40_000n, 80_000n, 100_000n, 100_000n]);
+    // However long it takes to land.
+    for (const round of [63, 64, 65, 100_000])
+      expect(priorityFeeLamports(fee, round)).toBe(100_000n);
+    // A start at the cap is a flat fee.
+    const flat = { startLamports: 7_000n, maxLamports: 7_000n };
+    expect([0, 1, 9].map((r) => priorityFeeLamports(flat, r))).toEqual([
+      7_000n,
+      7_000n,
+      7_000n,
+    ]);
+    expect(
+      priorityFeeLamports(
+        { startLamports: 1n, maxLamports: PRIORITY_FEE_LIMIT_LAMPORTS },
+        40
+      )
+    ).toBe(PRIORITY_FEE_LIMIT_LAMPORTS);
+  });
+
+  test("a fee that can't rise, a cap below the start or above 0.01 SOL, and a bad round are refused", () => {
+    expect(PRIORITY_FEE_LIMIT_LAMPORTS).toBe(10_000_000n);
+    for (const fee of [
+      { startLamports: 0n, maxLamports: 10_000n },
+      { startLamports: -1n, maxLamports: 10_000n },
+      { startLamports: 10_001n, maxLamports: 10_000n },
+      { startLamports: 10_000n, maxLamports: PRIORITY_FEE_LIMIT_LAMPORTS + 1n },
+    ])
+      expect(() => priorityFeeLamports(fee, 0)).toThrow("priority fee");
+    for (const round of [-1, 0.5, Number.NaN])
+      expect(() => priorityFeeLamports(FEE, round)).toThrow("round");
+  });
+
+  test("a refused fee stops the send before anything is signed, simulated or sent", async () => {
+    const s = await setup();
+    await expect(
+      sendBenchTransaction(
+        {
+          ...s.transaction,
+          priorityFee: { startLamports: 0n, maxLamports: 5_000n },
+        },
+        s.deps,
+        s.options
+      )
+    ).rejects.toThrow("priority fee");
+    expect(s.benchPayer.signed).toHaveLength(0);
+    expect(s.rpc.simulations).toHaveLength(0);
+    expect(s.rpc.sends).toHaveLength(0);
+  });
+
+  test("signBenchTransaction takes the round; simulateBenchTransaction simulates the first round's fee", async () => {
+    const s = await setup();
+    const lifetime = { blockhash: testBlockhash(1), lastValidBlockHeight: 10n };
+    const transaction = { ...s.transaction, priorityFee: FEE };
+    const feeOf = async (round?: number) =>
+      (
+        await decodeCreateToken(
+          (
+            await signBenchTransaction(
+              transaction,
+              s.benchPayer,
+              lifetime,
+              round
+            )
+          ).wire
+        )
+      ).config?.priorityFeeLamports;
+    expect(await feeOf()).toBe(10_000n);
+    expect(await feeOf(2)).toBe(40_000n);
+    expect(await feeOf(7)).toBe(60_000n);
+
+    await simulateBenchTransaction(transaction, s.deps);
+    const simulated = await decodeCreateToken(s.rpc.simulations[0]);
+    expect(simulated.config?.priorityFeeLamports).toBe(10_000n);
+    expect(s.rpc.sends).toHaveLength(0);
   });
 });

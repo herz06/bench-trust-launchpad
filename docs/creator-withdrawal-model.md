@@ -115,8 +115,8 @@ Solana's network fees, not the trading fee above. **Rule:** Bench (`bench_payer`
 | Pull-key registration and changes | Bench | At onboarding new members usually hold no SOL (`connections-and-approvals.md`, Wallet authority). About 0.0018 SOL of rent once per network member |
 | Deposit | Bench | `bench_payer` signs anyway, since it pays the ticket rent (refunded when the ticket closes); the deposit amount stays exact. Measured on devnet 2026-11-09: 15,000 lamports (two signatures and the approval check) plus 0.00126 SOL of ticket rent the first time |
 | Taking a deposit back | Bench (decided 2026-11-09) | The depositor may have put in all their SOL; closing the ticket refunds Bench's rent. Bench pays by policy, but the program doesn't require its signature, so Bench can't block a withdrawal (decided 2026-11-09). 10,000 lamports (measured on devnet 2026-11-09) |
-| `close_sale` | Bench | Owners never hold tokens and may hold no SOL; Bench resends the durable-nonce transaction until it lands (Launch reliability, item 1) |
-| Launch, payout batches, `reseed` | Bench | Permissionless and run by Bench's backend; no member is there. About 0.018 SOL per launch and 0.002 SOL per depositor's token account |
+| `close_sale` | Bench | Owners never hold tokens and may hold no SOL; Bench resends the durable-nonce transaction until it lands (Launch reliability, item 1). Bench pays by policy, but the program needs only the owner's signature, so Bench can't block a close. 10,000 lamports for the two signatures (measured on a devnet fork 2026-11-10; 493 bytes with the nonce's advance). Bench prepares no close while `bench_payer` holds less than the launch needs (Launch reliability, item 8) |
+| Launch, payout batches, `reseed` | Bench | Permissionless and run by Bench's backend; no member is there. Measured on a devnet fork 2026-11-10: 0.0196 SOL per launch, all rent but the 5,000-lamport fee and a 10,000-lamport priority fee (0.0015 SOL of it is the payout vault's and comes back when the payouts complete), and 0.0015 SOL per depositor's token account; each paid ticket returns its 0.00126 SOL of rent. Close, launch and payout of a sale with one depositor cost 0.0184 SOL in all. The priority fee rises until the transaction lands (Launch reliability, item 3) |
 | Pull, plus its Jito tip | Bench | The owner's wallet may be empty, and funding it just before would be visible (Pull without warning, item 4) |
 | `claim_fees` | Bench (decided 2026-11-09) | An owner with an empty wallet couldn't otherwise claim their own fees |
 | Trading (buy, sell) | The member (decided 2026-11-09) | They spend their own SOL anyway; Bench paying would subsidize bots and spam |
@@ -209,6 +209,9 @@ Every token uses the same template, so the same SOL in a token means the same pr
 **Curve (first cycle):** a constant-product curve with `M0` acting as a virtual SOL reserve.
 - Market cap = `M0 × (1 + SOL_in_position / M0)²`
 - Tokens bought with S SOL from the start = `supply × S / (M0 + S)`
+- **Exact amounts (measured 2026-11-10 against the DAMM v2 program):**
+    - `S` is the SOL that reaches the position: what a buyer pays minus the pool's trading fee. The presale buy starts at the starting price, so it pays 1.5% on its whole amount (`fee-schedule.md`, section 5, item 5).
+    - The formulas above are for a range without a top. The pool's range ends at DAMM v2's maximum price, so a buy gets slightly more: `supply × S / (M0 + S × (1 − √P_min / √P_max))`. For `M0` = 50 SOL that is at most 1.1 parts in 10¹¹ more (236 base units on a 10,000 SOL presale). With it, every launch in the tests matches DAMM v2 to the base unit, for `M0` from 0.001 SOL to 97,000 SOL.
 
 **Trusted sale of S SOL:**
 - Depositors' share of supply = `S / (M0 + S)`
@@ -217,6 +220,12 @@ Every token uses the same template, so the same SOL in a token means the same pr
 - Depositors' paper multiple at launch = `1 + S / M0` (only realizable against later buyers)
 
 **Calibration:** `M0` lives in the program's global settings during the closed beta and MUST be frozen before the public mainnet launch. Changing it afterwards would split tokens into two price classes and break "same SOL → same price" across tokens.
+
+- **Built 2026-11-10:** `M0` is the template's only free value.
+    - `set_template` (admin) takes `M0` in lamports, `sqrt_min_price` and the fee scheduler's step. The program checks that both follow from `M0` (the largest whole numbers that satisfy their formulas) and refuses anything else, so the settings can't disagree with each other. It computes the launch position's liquidity itself: for `M0` = 50 SOL, 18,902,287,831,770,629,596,802,439,841,552, the SDK's number.
+    - A template needs a fee step of at least 1, so `M0` must stay below the market cap where the fee reaches its floor (98,240 SOL).
+    - `freeze_template` (admin) is one-way: afterwards `set_template` is refused for good.
+    - `set_damm_config` (admin) sets Bench's dedicated config. The program accepts only an account of DAMM v2 that is a dynamic config and names the program's PDA `["damm_pool_creator"]` as its pool creator authority. DAMM v2 refuses to create a pool with a launch's own range and fees through a static config, so a config no launch could use is refused when it's set, not by the first launch.
 
 **Transparency (must implement in the UI):**
 - During the trusted sale, show live the projected opening market cap and the share of supply the trusted sale will hold.
@@ -236,8 +245,34 @@ The presale decides the token's opening price. More presale SOL means a higher o
     2. wrap the total presale SOL and swap it into the position
 
     The opening price is the price after step 2. The dedicated config prevents anyone else from creating the pool, and atomicity prevents anyone from buying between creating the pool (step 1) and the presale swap (step 2).
+    - **Built 2026-11-10:** `launch` is one instruction that anyone can send. Its only argument is `rent_budget`: what the fee payer lends for DAMM v2's new accounts, of which the unused part comes back before the instruction ends. Nothing a caller passes changes the outcome. DAMM v2's pool creation has one `payer` that both pays the rent and signs the token transfers, so:
+        - `["launch_payer", mint]`, a program address without data, is that payer. The token state approves it for the supply, and DAMM v2 pulls the tokens straight from the token vault.
+        - The token state is the pool's `creator`, so it owns the position's NFT. The NFT's mint is the program address `["position_nft_mint", mint]`. So the pool, its vaults and the position all follow from the token's mint and Bench's config, and the launch needs one signature.
+        - The presale is wrapped in `["launch_wsol", mint]`, which exists only inside the instruction. The swap takes exactly `presale_total`, never the sale vault's rent or lamports someone sent to it.
+        - Everything is measured as a difference, so lamports or tokens sent to any of these addresses beforehand change nothing.
+        - The program checks the result itself: the pool took the supply (at most 1,000 base units of rounding left in the vault), the swap used the presale and bought tokens. The swap's own minimum is 1 token unit, because nobody can trade between the pool's creation and the swap.
+        - It writes the launch record, which also makes a second launch impossible.
+
+    | Account | Address (seeds) | What it is |
+    |---|---|---|
+    | launch record | `["launch", mint]` | Created by `launch`: mint, pool, position, launch time, tokens bought, tickets left to pay, bumps, 64 reserved bytes. 191 bytes. The pull and fee claims will pin the pool and position against it |
+    | payout vault | `["payout_vault", mint]` | The tokens the presale bought, until `payout` has handed them out; then it closes. Its authority is the token state |
+    | position NFT mint | `["position_nft_mint", mint]` | The mint of the position's NFT (Token-2022, created by DAMM v2), signed for by the program |
+    | launch payer | `["launch_payer", mint]` | A System Program account without data: DAMM v2's payer during the launch, empty before and after |
+    | launch WSOL | `["launch_wsol", mint]` | The presale as wrapped SOL during the launch; closed before the instruction ends |
+    | pool creator authority | `["damm_pool_creator"]` | The pool creator authority of Bench's DAMM v2 config. It only signs |
+
+    The global settings gained the launch switch, the template (`M0`, `sqrt_min_price`, the launch liquidity, the fee step), its freeze and the config's address; the token state gained the close's time and the phases `Closed` and `Live`. All of it came out of reserved bytes, so accounts from before still load.
 4. **Payout:** the tokens from the presale swap go to a program vault. Each depositor gets `user_deposit / total_deposits × tokens_bought`, floored, paid out after launch in permissionless batches (see **Launch reliability**, item 5). Bench pays for each depositor's token account; closing the ticket refunds its rent to `bench_payer`.
+    - **Built 2026-11-10:** `payout` takes pairs of a ticket and a token account that belongs to the ticket's depositor. Any token account of theirs will do; Bench's backend uses the associated one and creates it in the same transaction.
+        - Each depositor gets `floor(deposit × tokens_bought / presale_total)` and their ticket closes, its rent going to `bench_payer`.
+        - A ticket that is closed or empty is skipped, and a ticket named twice is paid once, so a resent batch is harmless.
+        - After the last ticket, what flooring left over (less than one base unit per depositor) goes to the token vault and the payout vault closes. A payout sent after that fails, because the vault is gone; the backend treats that as done.
+        - The depositors' tokens wait in their own vault, so a pull can never count them as unsold.
+    - **Limits per transaction (measured):** 28 depositors whose token accounts exist already (a transaction names at most 64 accounts), or 10 when each account is created in the same transaction (a transaction's instruction trace holds 64 entries and a creation takes 5). Solana keeps only 10,000 bytes of a transaction's logs, which cuts off the events of larger batches, so the backend reads accounts, never logs.
+    - **Bench's backend (built 2026-11-10)** pays 8 depositors per transaction, each with the creation of their associated token account (idempotent, so an account that exists is no problem). A batch the cluster refuses is paid ticket by ticket: a depositor can make their own token account refuse a payout, and would otherwise hold up the other seven. Such a ticket stays unpaid until the depositor undoes it; the tokens wait in the payout vault.
 5. **No presale cap.** With no practical top to the price range, any realistic presale fills completely. The launch MUST revert if the presale swap does not use the full presale SOL apart from rounding dust of a few lamports (a guard against misconfiguration). Dust stays in the vault and goes to the owner with the first `withdraw_all`. No refund path is needed.
+    - **Built 2026-11-10:** the launch reverts if more than 10 lamports of the presale stay unused. In every test, from 0.001 SOL to 10,000 SOL, the swap used all of it.
 6. **Disclosure at deposit time** (use this wording): "Your SOL is used to buy at launch. You can take it back until the owner closes the trusted sale. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens."
 
 ## Closing the trusted sale (must implement)
@@ -252,12 +287,36 @@ The trusted sale opens at the owner's first connection and has **no time limit**
 5. **A stuck close lapses.** If the token hasn't launched 7 days after the close (only possible during an outage or a breaking Meteora change), the sale reopens: depositors can withdraw again, and the owner can close again later.
 6. **Launches open once, for every token.** At go-live, trusted sales open and take deposits, but nobody can close one yet. The program's global settings hold a launch switch (`launches_open`), off at deployment. The admin multisig turns it on once (`open_launches`); no instruction can turn it off again, so Bench can't stop launches afterwards. From then on, every owner closes whenever they want, including owners whose trusted sale opens later. Deposits and withdrawals work as usual before the switch.
 
+**Built 2026-11-10:**
+- **`close_sale`** has one signer, the owner, and writes only the token state. `bench_payer` isn't one of its accounts: Bench pays the fee as the transaction's fee payer, and the owner (or anyone) could pay instead. It checks, in this order: launches are open, the sale is open, it holds more than 0 SOL. The owner's pull keys must exist. 8,996 compute units in a 386-byte version 1 transaction.
+- **The lapse (rule 5) needs no transaction of its own.** From 7 days after the close, deposits, withdrawals and `close_sale` treat a sale that hasn't launched as open, and the first of them resets it. `launch` refuses a close that has lapsed, so the two never overlap: up to the last second of the 7 days the launch still runs.
+- **`open_launches`** needs the DAMM v2 config and the template to be set, and is refused a second time. No other instruction touches the switch.
+
+**Built 2026-11-10, the backend:**
+- **The owner's close** (`app/lib/server/close-sale-relay.ts`; the nonce accounts and what happens to a signed close: Launch reliability, item 1):
+    - `POST /api/close-sale/prepare` checks what the program will check (launches are open, the sale is open and holds deposits, the owner has a pull key) and that `bench_payer` can pay for the launch, so the owner reads a clear refusal before signing. It picks a free nonce account and builds the unsigned version 1 transaction: `AdvanceNonceAccount`, then `close_sale`, with `bench_payer` as the fee payer and the nonce's authority. It simulates it and reserves nothing. The request names nothing: a member can only close their own sale.
+    - The owner signs once in their browser (`app/lib/close-sale/client.ts`).
+    - `POST /api/close-sale/relay` trusts nothing from the prepare step. The message must be, byte for byte, the close Bench builds for the member's own wallet on one of its nonce accounts, within the budget, at the nonce's current value, with the member's valid signature. The relay simulates it as the member sent it, and only then does `bench_payer` sign. It claims the nonce account in `pending_closes` before the first send, then sends the same bytes every 2 seconds until they land.
+    - After 45 seconds without a landing it answers "pending". The signed close stays in `pending_closes`, the settle job keeps sending it, and the owner's page asks again with the same transaction; no second signature. While a close of theirs is on its way, an owner can't start another.
+    - Both routes take same-origin requests from network members only, are rate-limited per member, and log refusal codes only.
+    - 9,146 compute units in a 493-byte version 1 transaction (on a devnet fork).
+- **After the close** (`app/lib/server/launcher.ts`): the relay launches the token at once and answers with the launch's outcome; the depositors' payouts go on after the answer.
+    - `launch` is sent by `bench_payer` alone, simulated first and resent until it lands. Then the launcher reads the launch back from the chain against the template: the token state, the launch record, the pool (pair, range, liquidity, anchor, fee schedule, creator), the position and its NFT, the tokens bought and the pool's SOL. A launch that reads back wrong is reported, and its depositors are paid all the same: the tokens are theirs.
+    - A token that is live already counts as launched, whoever sent the launch.
+    - Everything is decided from the chain's state, never from a transaction's logs.
+- **The settle job** (`npm run settle-sales`) finishes whatever a close's own follow-up left, in this order: it sends the pending closes again, launches every closed sale (the oldest close first), pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired.
+    - `-- --dry-run` sends nothing: it lists what a run would do, simulates each launch and compares the cost with `bench_payer`'s balance. `-- --run --max-sol <SOL>` does it, and stops before `bench_payer` would have spent more than the cap.
+    - One token's failure doesn't hold up the others. A failure the next token would meet too (the payer short, the RPC not answering) stops the run.
+    - It can run next to the relay's own follow-up: both go by the chain's state. It prints counts only.
+    - Not scheduled yet: it has to run regularly before go-live (`docs-index.md`, step 5).
+- **Tested** end to end on Surfpool against the real DAMM v2 program (`tests/e2e/close-and-launch.e2e.test.ts`): a close through prepare and relay; a close that doesn't reach the cluster at first and is sent again until it lands; a close that another one got ahead of; the launch, its read-back and the payouts through the launcher, through the relay's follow-up and through the settle job.
+
 ### No front-running (MUST hold)
 1. **Nothing to trade before launch.** No tokens exist outside the program before launch, so nobody can buy, sell or provide liquidity early. This also makes the seconds between the close and the launch harmless.
 2. **Nobody else can create the pool.** Only our program's PDA can create pools with Bench's dedicated DAMM v2 config, and the program only does so inside `launch` **[VERIFIED on devnet 2026-11-08: other signers are refused; the PDA creates pools through a test program at the devnet program ID]**.
 3. **Pool creation and the presale buy are inseparable.** Creating the pool with the program-owned token-only position and the presale swap MUST happen in the **same instruction** of our program. No transaction can contain one without the other, so nobody can trade in between, and nothing can be inserted between them within a block **[VERIFIED on devnet 2026-11-08 with a test program: pool creation through the config, presale swap and anchor lock as CPIs of one instruction, 983 bytes with the shared lookup table]**.
 4. **Public trading starts at the opening price.** The pool opens for trading immediately, but only after the presale swap has moved the price. Anyone buying right after the launch, bots included, pays the curve price at the opening market cap and gets no advantage over the trusted sale.
-5. **If the launch is too large for one transaction:** only item 3 must stay together. The anchor lock may move to a follow-up transaction; `withdraw_all` is only allowed once it's done.
+5. **If the launch is too large for one transaction:** only item 3 must stay together. The anchor lock may move to a follow-up transaction; `withdraw_all` is only allowed once it's done. **Not needed (built 2026-11-10):** pool creation, anchor lock and presale buy are one instruction (Launch reliability, item 5).
 6. **No blocking the launch:** a third party sending lamports to the pool's future addresses must not make pool creation fail **[VERIFIED on devnet 2026-11-08 for a customizable pool and for a pool through Bench's devnet config: pre-funding all six future addresses didn't block creation]**.
 
 ### Launch reliability (MUST hold)
@@ -265,13 +324,21 @@ The trusted sale opens at the owner's first connection and has **no time limit**
 Goal: pressing "Close trusted sale" always launches the token. The only intended way for it not to launch is a trusted sale that is empty at that moment.
 
 1. **The owner signs one small transaction, once.** `close_sale` only touches the token state, so it lands easily. It uses a durable nonce (Solana's native mechanism for transactions that don't expire; Bench keeps a pool of nonce accounts), so Bench's backend can resend the same signed transaction until it lands. The owner never signs twice because of congestion. The owner signs with their Turnkey wallet after signing in with X; no passkey is needed, since only the pull needs one. Turnkey's `signTransaction` adds only the owner's signature and leaves the transaction unchanged: the nonce stays in the blockhash field, and the empty slot is left for `bench_payer`, which signs the identical message afterwards (settled 2026-11-08; confirmed by the Turnkey team 2026-11-09). The owner's wallet, passed as `signWith`, must be a required signer of the transaction, or Turnkey adds no signature (`connections-and-approvals.md`, Wallet authority). Backup path: sign the message bytes with Turnkey's raw-payload signing (Ed25519, `HASH_FUNCTION_NOT_APPLICABLE`).
+    - **Built 2026-11-10:** Bench's nonce accounts are derived, not stored: account `i` is `createAccountWithSeed(bench_payer, "close-nonce-<i>")`, with `bench_payer` as its nonce authority, up to 32 (`scripts/create-close-nonces.ts` creates them). A nonce account carries one unlanded close at a time; the relay claims it with a row in `pending_closes` before the first send (`connections-and-approvals.md`, Storage).
+    - **A signed close stays valid until its nonce advances.** So `bench_payer` signs only a close that just passed simulation, the signed bytes leave the server only to be sent, and a row goes only when its close can never land again: its signature is confirmed, or its nonce has moved on.
 2. **The launch can't fail on business rules.** The close already checked `presale_total > 0` and froze the sale, so last-second deposits or withdrawals can't affect the launch.
 3. **Unlimited retries without the owner.** Because `launch` needs no owner signature, the backend rebuilds it with a fresh blockhash and a higher priority fee on every retry until it lands.
+    - **Built 2026-11-10:** the priority fee is a total per transaction, stated in the version 1 message. A launch starts at 10,000 lamports and doubles with each new blockhash, up to 0.001 SOL; a payout batch starts at 5,000 lamports and stops at 0.0002 SOL. One attempt lasts up to 10 minutes; after that the settle job tries again (Closing the trusted sale).
 4. **Idempotent.** A resent close or launch that arrives after the first one landed fails harmlessly ("already closed", "already live"), and the backend treats that as success.
-5. **Constant-size launch.** `launch` MUST NOT read or write depositor tickets. Its cost is the same with 1 or 10,000 depositors; token distribution to depositors happens afterwards in separate, permissionless batches. One global address lookup table holds the shared accounts (programs, config, WSOL mint), so the launch stays well under Solana's transaction size limit.
+    - **Built 2026-11-10:** the relay answers "closed" for a sale that is closed or live already, and the launcher "already live". A signed close that another close got ahead of is still sent until the program has refused it. That uses up its nonce: forgotten instead, it would stay valid and could close the sale once more after a lapse.
+5. **Constant-size launch.** `launch` MUST NOT read or write depositor tickets. Its cost is the same with 1 or 10,000 depositors; token distribution to depositors happens afterwards in separate, permissionless batches. The launch is a version 1 transaction with every account inline and no address lookup table (decided 2026-11-09): version 1 transactions can't use one and, at up to 4,096 bytes, don't need one.
+    - **Measured 2026-11-10** (in the program's tests against mainnet's DAMM v2 build, and on a devnet fork): 991 bytes with 26 accounts and one signature; 183,000–198,000 compute units, 216,000 when someone pre-funded all ten future addresses.
+    - **The tight limit is the instruction trace:** a transaction may run 64 instructions, calls into other programs included. The launch uses 38, and 50 with all ten future addresses pre-funded (a pre-funded address costs up to two more), so pre-funding can't block it (No front-running, item 6).
 6. **Simulate first.** The backend simulates the close before the owner signs, and the launch before sending it, and fixes any problem first (for example, topping up `bench_payer`).
+    - **Built 2026-11-10:** prepare simulates the unsigned close; the relay simulates it again with the owner's signature on it, and only then does `bench_payer` sign. The launcher simulates every launch and every payout batch before sending it, and the settle job's dry run simulates each launch that is due.
 7. **No dust failures.** Each single deposit must be at least a technical minimum of **0.001 SOL**, so the presale swap always produces tokens. This isn't a trust threshold; it only rules out amounts too small to swap.
 8. **Bench's payer never runs dry.** Monitor the `bench_payer` balance and top it up automatically; it pays the close fee, the launch rent, and the fee and Jito tip of every pull.
+    - **Built 2026-11-10:** before a launch is sent, `bench_payer` must hold 0.07 SOL: the 0.05 SOL it lends for DAMM v2's rent, of which the unused part comes back in the same instruction, and the 0.02 SOL the launch costs. Bench prepares and relays a close only while the payer holds that and the close's fee, so a close that goes through doesn't leave its launch waiting for SOL. The settle job never spends more than its `--max-sol`. The monitoring and the automatic top-up aren't built yet.
 9. **Catch external changes early.** A scheduled test runs the close and launch against the live DAMM v2 program and Bench's config on a mainnet fork, so a Meteora upgrade or config change is noticed before an owner presses the button.
 
 **Remaining cases where the button doesn't launch:**
