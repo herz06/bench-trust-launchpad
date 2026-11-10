@@ -69,6 +69,13 @@ export type ChainAccount = {
 export type AccountReader = {
   /** null if the account doesn't exist. At "confirmed". */
   getAccount(address: Address): Promise<ChainAccount | null>;
+  /**
+   * Several accounts as they were at one moment: one request, so none is
+   * from a later slot than another. For numbers that are worked out from
+   * more than one account (fee-chain.ts). In `addresses`' order, null where
+   * no account exists. At "confirmed".
+   */
+  getAccounts(addresses: readonly Address[]): Promise<(ChainAccount | null)[]>;
   /** The rent-exempt minimum for `space` bytes, on this cluster. */
   minimumBalance(space: number): Promise<bigint>;
 };
@@ -95,6 +102,26 @@ export function createAccountReader(rpcUrl: string): AccountReader {
         executable: value.executable,
         data: new Uint8Array(base64.encode(value.data[0])),
       };
+    },
+    async getAccounts(addresses) {
+      if (addresses.length === 0) return [];
+      const { value } = await rpc
+        .getMultipleAccounts([...addresses], {
+          encoding: "base64",
+          commitment: "confirmed",
+        })
+        .send();
+      return value.map((account, index) =>
+        account
+          ? {
+              address: addresses[index],
+              owner: account.owner,
+              lamports: account.lamports,
+              executable: account.executable,
+              data: new Uint8Array(base64.encode(account.data[0])),
+            }
+          : null
+      );
     },
     minimumBalance(space) {
       let minimum = minimums.get(space);

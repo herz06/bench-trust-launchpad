@@ -94,6 +94,8 @@ export type FakeChain = {
   accounts: Map<Address, ChainAccount>;
   /** Every address read through the reader, in order. */
   reads: Address[];
+  /** Every request for several accounts at once: the addresses it named. */
+  requests: Address[][];
   reader: AccountReader;
   set(account: ChainAccount): void;
   /** Throws on every read while set. */
@@ -105,6 +107,7 @@ export function createFakeChain(): FakeChain {
   const chain: FakeChain = {
     accounts,
     reads: [],
+    requests: [],
     failReads: false,
     set(account) {
       accounts.set(account.address, account);
@@ -117,6 +120,17 @@ export function createFakeChain(): FakeChain {
         return account
           ? { ...account, data: Uint8Array.from(account.data) }
           : null;
+      },
+      async getAccounts(addresses) {
+        chain.requests.push([...addresses]);
+        chain.reads.push(...addresses);
+        if (chain.failReads) throw new Error("The RPC is down");
+        return addresses.map((address) => {
+          const account = accounts.get(address);
+          return account
+            ? { ...account, data: Uint8Array.from(account.data) }
+            : null;
+        });
       },
       async minimumBalance(space) {
         return rentFor(space);
