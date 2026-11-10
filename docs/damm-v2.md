@@ -36,7 +36,7 @@ The full rules are in `creator-withdrawal-model.md` (Pull and restart). On DAMM 
     - **The limit that matters is the instruction trace:** 64 instructions per transaction, calls into other programs included. The launch runs 38.
 2. **Pull (`withdraw_all`):** claim the position's fees, `remove_all_liquidity`, and send all SOL to the owner.
 3. **Price drop:** one `swap2` PartialFill from the program vault with the price limit at `P_min`, offering at most half of the vault's tokens. With only the anchor left, very few tokens are needed, and the swap lands exactly on `P_min`.
-4. **Restart:** on DAMM v2, token-only liquidity can only be added at `P_min`. If the price drop reached it, add the vault's remaining tokens to the position in the same transaction. Otherwise the permissionless `reseed` does it once holders' sells have brought the price close: a finishing PartialFill sell of at most 0.1% of the vault's tokens lands exactly on `P_min`, then the remaining tokens go in token-only.
+4. **Restart:** on DAMM v2, token-only liquidity can only be added at `P_min`. If the price drop reached it, add the vault's remaining tokens to the position in the same transaction. Otherwise the permissionless `reseed` does it once holders' sells have brought the price close: a finishing PartialFill sell of at most 0.1% of the vault's tokens lands exactly on `P_min`, then the remaining tokens go in token-only. Until then `withdraw_all` is refused: nothing is unlocked, and `remove_all_liquidity` fails with `InsufficientLiquidity` on a position without unlocked liquidity (measured on devnet 2026-11-08, `spike/scripts/03-anchor-lock.ts`).
 
 ## 3. Custom logic we write
 
