@@ -149,21 +149,30 @@ export async function getFundTraderInstructions(input: {
   ];
   if (lamports > 0n)
     instructions.push(
-      {
-        // The System Program's transfer: instruction 2, then the lamports.
-        programAddress: SYSTEM_PROGRAM,
-        accounts: [
-          signing(trader, AccountRole.WRITABLE_SIGNER),
-          writable(accounts.wsol),
-        ],
-        data: bytes(
-          new Uint8Array([2, 0, 0, 0]),
-          getU64Encoder().encode(lamports)
-        ),
-      },
+      getTransferInstruction({ from: trader, to: accounts.wsol, lamports }),
       getSyncNativeInstruction({ account: accounts.wsol })
     );
   return instructions;
+}
+
+/** The System Program's transfer of `lamports` from `from`'s wallet to `to`. */
+export function getTransferInstruction(input: {
+  from: TransactionSigner;
+  to: Address;
+  lamports: bigint;
+}): Instruction {
+  return {
+    // Instruction 2, then the lamports.
+    programAddress: SYSTEM_PROGRAM,
+    accounts: [
+      signing(input.from, AccountRole.WRITABLE_SIGNER),
+      writable(input.to),
+    ],
+    data: bytes(
+      new Uint8Array([2, 0, 0, 0]),
+      getU64Encoder().encode(input.lamports)
+    ),
+  };
 }
 
 /**
