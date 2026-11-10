@@ -80,7 +80,8 @@ This makes the model more trustworthy for buyers: the creator can't sell into th
         - A claim paid what had waited together with the owner's half of newer fees. A pull after a collection paid out the half that had waited, and a claim after a pull went through.
         - Refused before anything was signed, with the reason the owner's page had given: nothing to pay, a payout below Bench's minimum, and a payout of 120,000 lamports into an emptied wallet. After another buy the same wallet was paid 720,000 lamports.
         - With an outsider's position in the pool, a collection and a claim took the fees of the program's position only.
-        - No claim or collection moved the price, the liquidity or a token, and the pool paid out exactly the position's fees. A claim cost `bench_payer` 10,000 lamports.**]**
+        - No claim or collection moved the price, the liquidity or a token, and the pool paid out exactly the position's fees. A claim cost `bench_payer` 10,000 lamports.
+        - A claim made in a browser on `/dev/pull`, signed through the Turnkey session with no passkey, paid the owner of TT 9 their 60,011 lamports (`connections-and-approvals.md`, Wallet authority 1).**]**
         - **Tested** end to end on Surfpool against the real DAMM v2 program (`tests/e2e/pull.e2e.test.ts`):
             - A claim after a holder's buy paid the owner 18,060,000 lamports, exactly what their page had shown, and Bench 18,059,999, of 36,119,999 in fees. The price, the liquidity and the token vault didn't move, and the pool's SOL fell by exactly the fees. `bench_payer` paid 10,000 lamports; the claim is 882 bytes.
             - Refused before anything was signed: an empty wallet whose payout was below the rent minimum, a payout below Bench's minimum, a member without a token, and a second claim right after the first. The signed claim sent again was refused, and so was the same claim posted by another member.
