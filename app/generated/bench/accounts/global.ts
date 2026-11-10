@@ -115,6 +115,14 @@ export type Global = {
    */
   feeSqrtPriceStepBps: number;
   /**
+   * Where `sweep_treasury` sends Bench's share of the fees; a multisig on
+   * mainnet. All zero (unset) until the admin sets it with `set_treasury`;
+   * a Global from before this field existed reads as unset.
+   */
+  treasury: Address;
+  /** Bump of `["bench_fees"]`, the account Bench's share collects in. */
+  benchFeesBump: number;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -178,6 +186,14 @@ export type GlobalArgs = {
    */
   feeSqrtPriceStepBps: number;
   /**
+   * Where `sweep_treasury` sends Bench's share of the fees; a multisig on
+   * mainnet. All zero (unset) until the admin sets it with `set_treasury`;
+   * a Global from before this field existed reads as unset.
+   */
+  treasury: Address | HasAddress;
+  /** Bump of `["bench_fees"]`, the account Bench's share collects in. */
+  benchFeesBump: number;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -202,7 +218,9 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["sqrtMinPrice", getU128Encoder()],
       ["launchLiquidity", getU128Encoder()],
       ["feeSqrtPriceStepBps", getU32Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 114)],
+      ["treasury", getAddressEncoder()],
+      ["benchFeesBump", getU8Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 81)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -225,7 +243,9 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["sqrtMinPrice", getU128Decoder()],
     ["launchLiquidity", getU128Decoder()],
     ["feeSqrtPriceStepBps", getU32Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 114)],
+    ["treasury", getAddressDecoder()],
+    ["benchFeesBump", getU8Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 81)],
   ]);
 }
 

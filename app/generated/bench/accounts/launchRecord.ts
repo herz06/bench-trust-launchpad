@@ -17,6 +17,8 @@ import {
   fixEncoderSize,
   getAddressDecoder,
   getAddressEncoder,
+  getBooleanDecoder,
+  getBooleanEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getI64Decoder,
@@ -79,6 +81,16 @@ export type LaunchRecord = {
   payoutVaultBump: number;
   /** Bump of the position NFT mint `["position_nft_mint", mint]`. */
   positionNftMintBump: number;
+  /**
+   * A pull's price drop didn't reach the pool's minimum price, so its
+   * restart is still owed: `reseed` does it, and until then `withdraw_all`
+   * is refused. A record from before this field existed reads as false.
+   */
+  restartPending: boolean;
+  /** Pulls so far. */
+  pulls: number;
+  /** Unix time of the last pull; 0 before the first. */
+  lastPullAt: bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -104,6 +116,16 @@ export type LaunchRecordArgs = {
   payoutVaultBump: number;
   /** Bump of the position NFT mint `["position_nft_mint", mint]`. */
   positionNftMintBump: number;
+  /**
+   * A pull's price drop didn't reach the pool's minimum price, so its
+   * restart is still owed: `reseed` does it, and until then `withdraw_all`
+   * is refused. A record from before this field existed reads as false.
+   */
+  restartPending: boolean;
+  /** Pulls so far. */
+  pulls: number;
+  /** Unix time of the last pull; 0 before the first. */
+  lastPullAt: number | bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -122,7 +144,10 @@ export function getLaunchRecordEncoder(): FixedSizeEncoder<LaunchRecordArgs> {
       ["bump", getU8Encoder()],
       ["payoutVaultBump", getU8Encoder()],
       ["positionNftMintBump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 64)],
+      ["restartPending", getBooleanEncoder()],
+      ["pulls", getU32Encoder()],
+      ["lastPullAt", getI64Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 51)],
     ]),
     (value) => ({ ...value, discriminator: LAUNCH_RECORD_DISCRIMINATOR })
   );
@@ -141,7 +166,10 @@ export function getLaunchRecordDecoder(): FixedSizeDecoder<LaunchRecord> {
     ["bump", getU8Decoder()],
     ["payoutVaultBump", getU8Decoder()],
     ["positionNftMintBump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 64)],
+    ["restartPending", getBooleanDecoder()],
+    ["pulls", getU32Decoder()],
+    ["lastPullAt", getI64Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 51)],
   ]);
 }
 

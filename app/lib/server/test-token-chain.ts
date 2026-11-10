@@ -166,7 +166,10 @@ export async function deployPrograms(
         sqrtMinPrice: 0n,
         launchLiquidity: 0n,
         feeSqrtPriceStepBps: 0,
-        reserved: new Uint8Array(114),
+        // No treasury yet: unset reads as the zero address.
+        treasury: SYSTEM_PROGRAM,
+        benchFeesBump: 0,
+        reserved: new Uint8Array(81),
       })
     ),
   });

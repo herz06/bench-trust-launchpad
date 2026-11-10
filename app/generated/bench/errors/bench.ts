@@ -153,6 +153,30 @@ export const BENCH_ERROR__ODD_PAYOUT_ACCOUNTS = 0x17b2; // 6066
 export const BENCH_ERROR__WRONG_PAYOUT_TICKET = 0x17b3; // 6067
 /** WrongPayoutDestination: The token account isn't the depositor's, or holds another token */
 export const BENCH_ERROR__WRONG_PAYOUT_DESTINATION = 0x17b4; // 6068
+/** InvalidTreasury: The treasury can't be the zero address or the account the fees collect in */
+export const BENCH_ERROR__INVALID_TREASURY = 0x17b5; // 6069
+/** TreasuryNotSet: The treasury isn't set */
+export const BENCH_ERROR__TREASURY_NOT_SET = 0x17b6; // 6070
+/** WrongTreasury: Not the treasury in the settings */
+export const BENCH_ERROR__WRONG_TREASURY = 0x17b7; // 6071
+/** NothingToSweep: Nothing to forward to the treasury */
+export const BENCH_ERROR__NOTHING_TO_SWEEP = 0x17b8; // 6072
+/** TreasuryBelowRent: The treasury would hold less than its rent minimum */
+export const BENCH_ERROR__TREASURY_BELOW_RENT = 0x17b9; // 6073
+/** NotLive: The token isn't live */
+export const BENCH_ERROR__NOT_LIVE = 0x17ba; // 6074
+/** WrongPool: Not this token's pool */
+export const BENCH_ERROR__WRONG_POOL = 0x17bb; // 6075
+/** WrongPosition: Not this token's position */
+export const BENCH_ERROR__WRONG_POSITION = 0x17bc; // 6076
+/** RestartPending: A restart is pending: reseed has to run before the next pull */
+export const BENCH_ERROR__RESTART_PENDING = 0x17bd; // 6077
+/** NoRestartPending: No restart is pending */
+export const BENCH_ERROR__NO_RESTART_PENDING = 0x17be; // 6078
+/** PriceNotAtMinimum: The price isn't at the pool's minimum: the finishing sell wasn't enough */
+export const BENCH_ERROR__PRICE_NOT_AT_MINIMUM = 0x17bf; // 6079
+/** InvalidPool: Not a DAMM v2 pool */
+export const BENCH_ERROR__INVALID_POOL = 0x17c0; // 6080
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -177,8 +201,10 @@ export type BenchError =
   | typeof BENCH_ERROR__INVALID_DAMM_CONFIG
   | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
+  | typeof BENCH_ERROR__INVALID_POOL
   | typeof BENCH_ERROR__INVALID_TEMPLATE
   | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
+  | typeof BENCH_ERROR__INVALID_TREASURY
   | typeof BENCH_ERROR__LAST_PULL_KEY
   | typeof BENCH_ERROR__LAUNCHES_ALREADY_OPEN
   | typeof BENCH_ERROR__LAUNCHES_NOT_OPEN
@@ -187,9 +213,12 @@ export type BenchError =
   | typeof BENCH_ERROR__MISSING_APPROVAL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
+  | typeof BENCH_ERROR__NO_RESTART_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
   | typeof BENCH_ERROR__NOT_BENCH_PAYER
   | typeof BENCH_ERROR__NOTHING_BOUGHT
+  | typeof BENCH_ERROR__NOTHING_TO_SWEEP
+  | typeof BENCH_ERROR__NOT_LIVE
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof BENCH_ERROR__ODD_PAYOUT_ACCOUNTS
@@ -201,8 +230,10 @@ export type BenchError =
   | typeof BENCH_ERROR__OWNER_NOT_WALLET_KEY
   | typeof BENCH_ERROR__PASSKEY_NOT_VERIFIED
   | typeof BENCH_ERROR__PRESALE_NOT_FULLY_USED
+  | typeof BENCH_ERROR__PRICE_NOT_AT_MINIMUM
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
+  | typeof BENCH_ERROR__RESTART_PENDING
   | typeof BENCH_ERROR__SALE_NOT_CLOSED
   | typeof BENCH_ERROR__SALE_NOT_OPEN
   | typeof BENCH_ERROR__SUPPLY_NOT_IN_POOL
@@ -210,6 +241,8 @@ export type BenchError =
   | typeof BENCH_ERROR__TICKET_APPROVAL_LIVE
   | typeof BENCH_ERROR__TICKET_NOT_EMPTY
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
+  | typeof BENCH_ERROR__TREASURY_BELOW_RENT
+  | typeof BENCH_ERROR__TREASURY_NOT_SET
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
@@ -221,9 +254,12 @@ export type BenchError =
   | typeof BENCH_ERROR__WRONG_PASSKEY_CHALLENGE
   | typeof BENCH_ERROR__WRONG_PAYOUT_DESTINATION
   | typeof BENCH_ERROR__WRONG_PAYOUT_TICKET
+  | typeof BENCH_ERROR__WRONG_POOL
   | typeof BENCH_ERROR__WRONG_POOL_AUTHORITY
+  | typeof BENCH_ERROR__WRONG_POSITION
   | typeof BENCH_ERROR__WRONG_SYSVAR
-  | typeof BENCH_ERROR__WRONG_TICKET;
+  | typeof BENCH_ERROR__WRONG_TICKET
+  | typeof BENCH_ERROR__WRONG_TREASURY;
 
 let benchErrorMessages: Record<BenchError, string> | undefined;
 if (process.env["NODE_ENV"] !== "production") {
@@ -250,8 +286,10 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
+    [BENCH_ERROR__INVALID_POOL]: `Not a DAMM v2 pool`,
     [BENCH_ERROR__INVALID_TEMPLATE]: `The starting price or the fee step doesn't follow from the starting market cap`,
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
+    [BENCH_ERROR__INVALID_TREASURY]: `The treasury can't be the zero address or the account the fees collect in`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
     [BENCH_ERROR__LAUNCHES_ALREADY_OPEN]: `Launches are already open`,
     [BENCH_ERROR__LAUNCHES_NOT_OPEN]: `Launches aren't open yet`,
@@ -260,9 +298,12 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
+    [BENCH_ERROR__NO_RESTART_PENDING]: `No restart is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
     [BENCH_ERROR__NOT_BENCH_PAYER]: `Only Bench's payer can create tokens`,
     [BENCH_ERROR__NOTHING_BOUGHT]: `The presale swap bought no tokens`,
+    [BENCH_ERROR__NOTHING_TO_SWEEP]: `Nothing to forward to the treasury`,
+    [BENCH_ERROR__NOT_LIVE]: `The token isn't live`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
     [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in pairs: a ticket and a token account`,
@@ -274,8 +315,10 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__OWNER_NOT_WALLET_KEY]: `The owner must be a wallet key, not a program address`,
     [BENCH_ERROR__PASSKEY_NOT_VERIFIED]: `The passkey approval lacks user presence or user verification`,
     [BENCH_ERROR__PRESALE_NOT_FULLY_USED]: `The presale swap didn't use the whole presale`,
+    [BENCH_ERROR__PRICE_NOT_AT_MINIMUM]: `The price isn't at the pool's minimum: the finishing sell wasn't enough`,
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,
+    [BENCH_ERROR__RESTART_PENDING]: `A restart is pending: reseed has to run before the next pull`,
     [BENCH_ERROR__SALE_NOT_CLOSED]: `The trusted sale isn't closed, or the token is already live`,
     [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
     [BENCH_ERROR__SUPPLY_NOT_IN_POOL]: `The pool didn't take the full supply`,
@@ -283,6 +326,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__TICKET_APPROVAL_LIVE]: `The ticket's last approval hasn't expired yet`,
     [BENCH_ERROR__TICKET_NOT_EMPTY]: `The ticket still holds a deposit`,
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
+    [BENCH_ERROR__TREASURY_BELOW_RENT]: `The treasury would hold less than its rent minimum`,
+    [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
@@ -294,9 +339,12 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__WRONG_PASSKEY_CHALLENGE]: `The passkey approval is not for this challenge`,
     [BENCH_ERROR__WRONG_PAYOUT_DESTINATION]: `The token account isn't the depositor's, or holds another token`,
     [BENCH_ERROR__WRONG_PAYOUT_TICKET]: `Not a ticket of this token's trusted sale`,
+    [BENCH_ERROR__WRONG_POOL]: `Not this token's pool`,
     [BENCH_ERROR__WRONG_POOL_AUTHORITY]: `Not DAMM v2's pool authority`,
+    [BENCH_ERROR__WRONG_POSITION]: `Not this token's position`,
     [BENCH_ERROR__WRONG_SYSVAR]: `Not the Instructions sysvar`,
     [BENCH_ERROR__WRONG_TICKET]: `This ticket belongs to another depositor or token`,
+    [BENCH_ERROR__WRONG_TREASURY]: `Not the treasury in the settings`,
   };
 }
 

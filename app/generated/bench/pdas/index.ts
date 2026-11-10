@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./benchFees";
 export * from "./global";
 export * from "./metadata";
 export * from "./poolCreator";
