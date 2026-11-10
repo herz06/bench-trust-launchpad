@@ -76,6 +76,7 @@ Pools through Bench's devnet DAMM v2 config need a signature from its pool creat
 | damm 9 (dynamic config)                             | `11-dynamic-config.ts`     | Done (4 PASS); pools through the config in script 12 | `results/11-dynamic-config.json`     |
 | damm 9, damm 3, token order, fees (config pools)    | `12-config-pool.ts`        | Done (18 PASS), through the test program             | `results/12-config-pool.json`        |
 | The pull's passkey (Pull without warning 1)         | `13-pull-passkey.ts`       | Done (29 PASS), with a real passkey                  | `results/13-pull-passkey.json`       |
+| damm 10 (Bench's launch, read with Meteora's SDK)   | `15-check-launch.ts`       | Done (39 PASS), three launches on devnet             | `results/15-check-launch.json`       |
 
 ## Notes from setup
 

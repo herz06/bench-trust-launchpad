@@ -100,12 +100,23 @@ Details and exact values live in the files above.
         - The settle job (`npm run settle-sales`), which finishes whatever a close's own follow-up left.
         - Tests: unit and database tests, and end to end on Surfpool through the relay, the launcher and the settle job, against the real DAMM v2 program.
     - **Rehearsed on a devnet fork 2026-11-10, through the backend:** the nonce accounts; a close through prepare and relay, then the launch and the payout through the launcher, every read-back matching; two more sales closed only, then launched and paid out by the settle job.
-    - **On devnet 2026-11-10:**
+    - **Verified on devnet 2026-11-10:**
         - The upgrade: extended by 196,608 bytes (signature `2qqoZFs5uuvrcqThZ3F7gZoVEjdhvXV7sU17UBf9aGaYDjvGapSgR8QpzpGNQTRx4q4naL5cjJpg5XLzp89Ar7yE`), then upgraded (signature `aCBJ1knciXucjm3SuhXeu6BxCoptsHyn1Vk4AWPace5MHt2iHuVuMVzVoMBf2AVA8iocygKrmoR8qSt5EDmMp4U`); the deployed bytes match the build.
         - `set_damm_config` over the existing settings: signature `2coU9Po53pNr7fq9iGeZYM75gYcAzBr8zm4HHDVRSLajFPqPHiZLpa3y9d7v49j3kidjiDgVyhgytNRQAvY7UNs1`. `set_template` with `M0` = 50 SOL: signature `HeqkMxxVx1WbGTKkLnbrAmk5Tj6Nfi8CewCzqrNa4dghagKruxNs386WQaLN1R9u1FjnWCbZ8nHBs5kCborSyBe`. The template isn't frozen.
-        - A generated owner's pull key, registered with a software passkey (signature `2bvFETsm6UM3ypxGAZe3zXKrFfbz3YGNZj2b1Yt8a9xUDFaMjKkAprB3znCJMA9L7USYWaqQm9UYGjAA1fCAviYC`); their close is refused with `LaunchesNotOpen` while launches are closed (simulated).
-        - Bench's four close nonce accounts (`scripts/create-close-nonces.ts`, 0.0042 SOL): the first is `2Bk3EXWTH6fupaimW9QKd2aqcH8A7kwnqJn87UqPstYG`, created with signature `EBJJPFS5KEtxp8Bk8H5kzk4AfQf3AvHJpvgwQmfb7vzMnmuQqptB9iVqoDZy8vMtWXvDo3yyEQ3knS1eXrSXP5g`. Bench's prepare refuses a close with `launches_not_open`, and the settle job's dry run finds nothing to do.
-        - **[VERIFY]** the switch and the launches on devnet itself, through the backend (`npm run close-and-launch:devnet -- --launch`, and `-- --close` with the settle job). `open_launches` can't be undone there either, so it waits for an explicit go.
+        - A generated owner's pull key, registered with a software passkey (signature `2bvFETsm6UM3ypxGAZe3zXKrFfbz3YGNZj2b1Yt8a9xUDFaMjKkAprB3znCJMA9L7USYWaqQm9UYGjAA1fCAviYC`).
+        - Bench's four close nonce accounts (`scripts/create-close-nonces.ts`, 0.0042 SOL): the first is `2Bk3EXWTH6fupaimW9QKd2aqcH8A7kwnqJn87UqPstYG`, created with signature `EBJJPFS5KEtxp8Bk8H5kzk4AfQf3AvHJpvgwQmfb7vzMnmuQqptB9iVqoDZy8vMtWXvDo3yyEQ3knS1eXrSXP5g`.
+        - Before the switch, a close was refused: by the program with `LaunchesNotOpen` (simulated) and by Bench's prepare with `launches_not_open`. The settle job's dry run found nothing to do.
+        - The switch: `open_launches`, signature `5FQNdneEDa31thQfyr7PSQVBR43rY4jbvdDpPaRa5JVZCA4zEdM2Ch1oM3KW6h6VZ5XwgWhXGcxFUjSBXdaN4gzv`. It can't be turned off again, so on devnet every owner can close from now on.
+        - Three launches with generated members, through the backend (`npm run close-and-launch:devnet`). Each owner's close went through prepare and the relay, on a durable nonce:
+            - TT 10, one depositor with 0.003 SOL: close `5rRnS6PwN96N2J6TXViozy7SefgnpXgjYqXNJGkTHUnjmurPCgXmkiWLgh6i7Py7LQndAtp39kwVM3XqQaMUkzV5`, launch `5uw6jzAYGpNnSpest84MHyRoVFKzTpqM5ooy96Y8SZrJb9tHVE9yp1x4FyLbrVNKfUQT3tNqDydMDxSqhLJszZhE`, payout `2zptKqaX4cnD9b3fA4n7KLFfXGEJTqa8NHRKaNiUcnSXFEVySpr5VgFt3mWHSfuGo89FaoiaAH857qSWzGywxj57`.
+            - TT 17, two depositors with 0.02 SOL: close `2HZ1ecaCSVST4Q5dX1S4gwdWVjqRakeXPGuCj6DyiJPwKGsYZtkuuSdH7XSqHuZZkkgB2EUYz5uBWkdV6i9pQQso`, launch `4ei2X8zKRAwi4jB3cek7sbiaotJ9VRra5uMeYbAkaSz85pSEPRe4VyQfa4kMRhftqzpszswcspRogu4Q953Gws2m`, payout `BxkwxUFH2io5c1BSTMM8kVB2HGPwG6PaV8j65jfdrNcu9YHkPP9aU9kV8sVjud1DdndDqSKybuJ6BUBBQ3TarLH`.
+            - TT 12, one depositor with the 0.001 SOL minimum: the script sent only the close (`4Md4FpN8gREq2gxipXjWAaF35fy2UjB1iPcqUK2ZmDcKiug5KZUixT9pFofAh3KQFVxghgx9tzswhWc4QF1T7SDy`). The settle job (`npm run settle-sales`) launched the token (`5WNqT2Yjuc2qXrHWyjhnPwjFRxwH37Z1mUszn1pv3412R4MSFk6F5ZgZpfcx3HS6T7AybrKJZNTKcFyryYA1JCip`) and paid it out (`2h6KbMsexGQdTYG5b8WipuZoWSwjTEe5npG2xoFZznoxauQZnRbk8ZWTChYu4EcgyX8Wz5BTYL82gMdzdQoE2eBK`).
+        - Every launch was read back against the template: by the launcher, by the script, and with Meteora's own SDK (`spike/scripts/15-check-launch.ts`: 39 checks, results in `spike/results/15-check-launch.json`). Every depositor holds their share.
+        - Measured:
+            - A close: 9,146 compute units in a 493-byte version 1 transaction, 10,000 lamports.
+            - A launch: 194,191–201,689 compute units in 999 bytes, 15,000 lamports of fees.
+            - A payout: 35,559–37,059 compute units with one new token account (602 bytes), 59,314 with two (711 bytes), 10,000 lamports each.
+            - Close, launch and payouts cost `bench_payer` 0.0184 SOL with one depositor and 0.0186 SOL with two. An owner's first pull key costs 0.0018 SOL more.
     - **Deferred:**
         - Scheduling the settle job, and monitoring and topping up `bench_payer` (with step 3's catch-up run).
         - The close button and its page (step 9); until then the close isn't signed in a browser.
