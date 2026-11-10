@@ -1,10 +1,10 @@
 {
   "script": "17-check-pull",
   "rpc": "https://api.devnet.solana.com",
-  "startedAt": "2026-11-10T15:43:51.846Z",
-  "finishedAt": "2026-11-10T15:43:55.309Z",
+  "startedAt": "2026-11-10T16:24:46.591Z",
+  "finishedAt": "2026-11-10T16:24:59.156Z",
   "counts": {
-    "PASS": 33
+    "PASS": 44
   },
   "entries": [
     {
@@ -204,11 +204,78 @@
       "check": "a buy of 0.001 SOL is quoted at the fee's top tier again",
       "status": "PASS",
       "detail": "fee 15000 lamports (1.5%), 413691850 base units out"
+    },
+    {
+      "item": "McVWnm",
+      "check": "the launch record counts at least one pull",
+      "status": "PASS",
+      "detail": "1 pull(s), the last at 2026-11-10T16:16:29.000Z; restart done"
+    },
+    {
+      "item": "McVWnm",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HHTnEwhRoe7PLP8L7ogFfG1AvgpVhdLWz6CrrYkKpu5x"
+    },
+    {
+      "item": "McVWnm",
+      "check": "the position's anchor is untouched",
+      "status": "PASS",
+      "detail": "1890228783177062959680243984 (1e-4 of the launch liquidity)"
+    },
+    {
+      "item": "McVWnm",
+      "check": "restarted: the price is exactly the pool's minimum",
+      "status": "PASS",
+      "detail": "sqrt price 900108944359803676"
+    },
+    {
+      "item": "McVWnm",
+      "check": "restarted: the position holds unlocked liquidity again",
+      "status": "PASS",
+      "detail": "18892953034740648765011587000165 unlocked, of 18894843263523825827971267244149 in the pool"
+    },
+    {
+      "item": "McVWnm",
+      "check": "the position's NFT still belongs to the token state",
+      "status": "PASS",
+      "detail": "so only Bench's program can move the liquidity"
+    },
+    {
+      "item": "McVWnm",
+      "check": "Bench's vault keeps only rounding dust",
+      "status": "PASS",
+      "detail": "0 base units"
+    },
+    {
+      "item": "McVWnm",
+      "check": "the pool's token vault holds what its liquidity needs at this price",
+      "status": "PASS",
+      "detail": "20991729258673 base units held, 20991729258671 needed by the SDK's math; 8270741327 are with holders"
+    },
+    {
+      "item": "McVWnm",
+      "check": "every lamport in the pool is liquidity or a fee",
+      "status": "PASS",
+      "detail": "60033 lamports held: 0 liquidity, 60006 Meteora's fees, 23 unclaimed by 1 position(s); 4 of rounding"
+    },
+    {
+      "item": "McVWnm",
+      "check": "at the minimum the pool's liquidity holds no SOL",
+      "status": "PASS",
+      "detail": "everything buyers put in went out with the pull"
+    },
+    {
+      "item": "McVWnm",
+      "check": "a buy of 0.001 SOL is quoted at the fee's top tier again",
+      "status": "PASS",
+      "detail": "fee 15000 lamports (1.5%), 413691847 base units out"
     }
   ],
   "mints": [
     "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy",
     "9XH54oF1ZvC9hBsi8DmiHPUTCJQmwS9TJ5423wj2USt",
-    "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck"
+    "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck",
+    "McVWnmamC2GbXyFM2m6nayyjWy6a9K14NXTx9MEcYMr"
   ]
 }

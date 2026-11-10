@@ -30,6 +30,10 @@
  *   npm run pull:devnet -- --sweep
  *       forwards Bench's share of the fees to the treasury now, whatever has
  *       collected, with the settle job's own code (which waits for 0.05 SOL).
+ *   npm run pull:devnet -- --inspect <signature>
+ *       a pull made elsewhere (in a browser, with a real passkey), read back
+ *       from its transaction: what was sent, which key approved it and how,
+ *       and what the program recorded. Sends nothing.
  *
  * Members are named by their handle (`dn3` for `fake_dn3`). The steps run in
  * the order given and may be repeated. A restart that a pull left owed, and
@@ -65,12 +69,14 @@ import {
   appendTransactionMessageInstructions,
   createSolanaRpc,
   createTransactionMessage,
+  decompileTransactionMessage,
   estimateAndSetResourceLimitsFactory,
   estimateResourceLimitsFactory,
   fillTransactionMessageProvisoryResourceLimits,
   generateKeyPairSigner,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
   getSignatureFromTransaction,
   getTransactionDecoder,
   getU64Decoder,
@@ -94,6 +100,7 @@ import {
   findPullKeysPda,
   findTokenStatePda,
   getPulledEventDecoder,
+  getWithdrawAllInstructionDataDecoder,
   PULLED_EVENT_DISCRIMINATOR,
   SalePhase,
   type Global,
@@ -101,7 +108,11 @@ import {
 } from "../app/generated/bench";
 import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
 import { solToLamports } from "../app/lib/launch-template";
-import { sameKey } from "../app/lib/pull-keys/encoding";
+import {
+  bytesToHex,
+  sameKey,
+  SECP256R1_PROGRAM_ADDRESS,
+} from "../app/lib/pull-keys/encoding";
 import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
 import { findPullAccounts } from "../app/lib/pull/accounts";
 import {
@@ -156,7 +167,7 @@ const BASE_UNITS_PER_TOKEN = 1_000_000n;
 /** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const USAGE =
-  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] [--sweep] …";
+  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] [--sweep] [--inspect <signature>] …";
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -194,7 +205,8 @@ type Step =
   | { kind: "outside"; trader: string; owner: string; lamports: bigint }
   | { kind: "pull"; owner: string }
   | { kind: "expect-refusal"; owner: string }
-  | { kind: "sweep" };
+  | { kind: "sweep" }
+  | { kind: "inspect"; signature: string };
 
 function parseSteps(args: readonly string[]): Step[] {
   const steps: Step[] = [];
@@ -215,6 +227,8 @@ function parseSteps(args: readonly string[]): Step[] {
     }
     if (!value) refuse(`${flag} needs a value; ${USAGE}`);
     if (flag === "--pull") steps.push({ kind: "pull", owner: value });
+    else if (flag === "--inspect")
+      steps.push({ kind: "inspect", signature: value });
     else if (flag === "--expect-refusal")
       steps.push({ kind: "expect-refusal", owner: value });
     else if (flag === "--buy" || flag === "--sell" || flag === "--outside") {
@@ -913,6 +927,116 @@ async function expectRefusal(owner: GeneratedMember) {
   );
 }
 
+// ---------------------------------------------------------------- a pull made elsewhere
+
+/** Where the precompile's one signature and its key sit in the passkey check (app/lib/pull-keys/encoding.ts). */
+const CHECK_PUBLIC_KEY_OFFSET = 2 + 14 + 64;
+const CHECK_MESSAGE_OFFSET = CHECK_PUBLIC_KEY_OFFSET + 33;
+/** WebAuthn's authenticator data: 32 bytes of RP ID hash, then the flags. */
+const FLAGS_OFFSET = 32;
+
+/**
+ * A pull that landed, read back from its transaction: a browser's, say, with
+ * a real passkey. What was sent, which key approved it and how its client
+ * data looked, and what the program recorded of it.
+ */
+async function inspect(signature: Signature) {
+  say(`--- the pull ${signature} ---`);
+  const found = await landed(signature);
+  if (!found) return check("the node serves the transaction", false);
+  const wire = getBase64Encoder().encode(found.transaction[0]);
+  const transaction = getTransactionDecoder().decode(wire);
+  const compiled = getCompiledTransactionMessageDecoder().decode(
+    transaction.messageBytes
+  );
+  if (compiled.version !== 1)
+    return check("a version 1 transaction", false, `${compiled.version}`);
+  const instructions = decompileTransactionMessage(compiled)
+    .instructions as readonly Instruction[];
+  const [passkeyCheck, withdrawAll] = instructions;
+  const signers = Object.keys(transaction.signatures);
+  say(
+    `landed ${found.blockTime ? new Date(Number(found.blockTime) * 1000).toISOString() : "at an unknown time"} in slot ${found.slot}: version 1, ${wire.length} bytes, ${found.meta?.computeUnitsConsumed ?? "?"} compute units, fee ${found.meta?.fee ?? "?"} lamports, ${instructions.length} instructions${instructions.length > 2 ? " (with a tip)" : ""}`
+  );
+  check("it landed without an error", !found.meta?.err);
+  check(
+    "Bench's payer paid, and one more wallet signed",
+    signers.length === 2 && signers[0] === payer.address
+  );
+  if (
+    passkeyCheck?.programAddress !== SECP256R1_PROGRAM_ADDRESS ||
+    withdrawAll?.programAddress !== BENCH_PROGRAM_ADDRESS ||
+    !passkeyCheck.data ||
+    !withdrawAll.data
+  )
+    return check("the passkey check, then Bench's withdraw_all", false);
+  let approval;
+  try {
+    ({ approval } = getWithdrawAllInstructionDataDecoder().decode(
+      withdrawAll.data
+    ));
+  } catch {
+    return check("the second instruction is withdraw_all", false);
+  }
+  // The owner is withdraw_all's second account, after the payer.
+  const owner = withdrawAll.accounts?.[1]?.address;
+  check("the owner's wallet is the other signer", owner === signers[1]);
+  if (!owner) return;
+
+  // The passkey: its key, and what the authenticator said about the approval.
+  const check1 = new Uint8Array(passkeyCheck.data);
+  const key = check1.subarray(CHECK_PUBLIC_KEY_OFFSET, CHECK_MESSAGE_OFFSET);
+  const flags = check1[CHECK_MESSAGE_OFFSET + FLAGS_OFFSET];
+  const said = [
+    flags & 0x01 ? "user present" : "",
+    flags & 0x04 ? "user verified" : "",
+    flags & 0x08 ? "a passkey that can be synced" : "",
+    flags & 0x10 ? "backed up" : "",
+  ].filter(Boolean);
+  const format =
+    approval.clientData.__kind === "Standard"
+      ? "the standard client data"
+      : approval.clientData.__kind === "ChromeExtra"
+        ? "client data with Chrome's extra member"
+        : `client data sent in full (${approval.clientData.fields[0].length} bytes)`;
+  say(
+    `approved by the passkey ${bytesToHex(key).slice(0, 16)}… with ${format}; the authenticator says: ${said.join(", ")}`
+  );
+  const keys = await readPullKeysState(
+    createPullChainReader(rpcUrl),
+    BENCH_PROGRAM_ADDRESS,
+    owner
+  );
+  check(
+    "the approving key is one of the owner's pull keys",
+    Boolean(keys?.keys.some((registered) => sameKey(registered, key)))
+  );
+  // Whose pull, and whether these scripts could have made it.
+  let ownerMember: GeneratedMember | undefined;
+  for (const member of members)
+    if ((await memberWallet(member.id)) === owner) ownerMember = member;
+  if (ownerMember) {
+    const software = await createSoftwarePasskeyFromSeed(
+      originOf(await readGlobal()),
+      ownerMember.xUserId
+    );
+    say(
+      `the owner is ${ownerMember.handle}; the key ${sameKey(software.publicKey, key) ? "is this script's software passkey" : "is not a software passkey of these scripts: a real passkey"}`
+    );
+  }
+
+  const event = await pulledEvent(signature);
+  if (!event) return check("the pull's event can be read", false);
+  check(
+    "the event names the owner",
+    event.owner === owner,
+    `pull number ${event.pulls} of the token ${event.mint}`
+  );
+  say(
+    `paid to the owner ${formatSol(event.paid)} SOL; fees claimed ${formatSol(event.feesClaimed)} SOL, Bench's half ${formatSol(event.benchFees)} SOL; the drop sold ${formatTokens(event.tokensSold)} tokens; kept for the next pull ${formatSol(event.kept)} SOL; restart ${event.restartPending ? "owed" : "done in the same transaction"}`
+  );
+}
+
 // ---------------------------------------------------------------- Bench's fees
 
 /** Forwards what has collected to the treasury now, with the settle job's own code and no threshold. */
@@ -991,6 +1115,8 @@ try {
     else if (step.kind === "outside") await outside(step);
     else if (step.kind === "pull") await pull(memberNamed(step.owner));
     else if (step.kind === "sweep") await sweep();
+    else if (step.kind === "inspect")
+      await inspect(step.signature as Signature);
     else await expectRefusal(memberNamed(step.owner));
   }
   if (steps.length > 0)
