@@ -1,0 +1,925 @@
+/**
+ * The pull on a real cluster (devnet), with generated members only (build
+ * step 6): a generated owner pulls their token's liquidity the way an
+ * owner's browser does, Bench's relay checks, signs and submits it, and the
+ * script reads everything back (docs/creator-withdrawal-model.md, Pull and
+ * restart; Pull without warning).
+ *
+ *   npm run pull:devnet
+ *       the survey: the treasury and the fees collected, and every generated
+ *       member's live token: its price against the pool's minimum, the SOL
+ *       in the owner's position, the pulls so far and the pull keys. Sends
+ *       nothing.
+ *   npm run pull:devnet -- --buy <trader>:<owner>:<SOL>
+ *       <trader> buys <owner>'s token on its pool for <SOL>, from their own
+ *       wallet (which pays its own fee, as every trade does).
+ *   npm run pull:devnet -- --sell <trader>:<owner>:<tokens | all | near-minimum>
+ *       <trader> sells that many tokens, everything they hold, or what
+ *       brings the price just close enough to the minimum for a restart
+ *       that is owed (less than 0.1% of the vault away).
+ *   npm run pull:devnet -- --outside <trader>:<owner>:<SOL>
+ *       <trader> puts the tokens they hold, with up to <SOL> of their own,
+ *       into a position of their own in <owner>'s pool: outside liquidity.
+ *   npm run pull:devnet -- --pull <owner>
+ *       the pull: what the owner's page loads, the passkey's approval, the
+ *       wallet's signature, then Bench's relay as the route wires it; and
+ *       the script's own read-back.
+ *   npm run pull:devnet -- --expect-refusal <owner>
+ *       while a restart is owed: the owner's page offers no pull, and one
+ *       sent anyway is refused by Bench before anything is signed.
+ *
+ * Members are named by their handle (`dn3` for `fake_dn3`). The steps run in
+ * the order given and may be repeated. A restart that a pull left owed, and
+ * forwarding Bench's fees, are the settle job's: `npm run settle-sales`.
+ *
+ * What stands in for what:
+ * - The owner approves with the software passkey derived from their X id
+ *   (software-passkey.dev.ts), which `close-and-launch:devnet` registered as
+ *   their pull key, where a browser would ask a real passkey. Anyone could
+ *   compute it: generated members only.
+ * - The owner signs with their fake-Turnkey wallet, where their browser
+ *   would sign with its Turnkey session.
+ * - Everything else is the app's own: the page's loader and `pullLiquidity`
+ *   (app/lib/pull), the route's handler and the relay with the server's
+ *   settings (app/lib/server/pull-handler.ts, pull-runtime.ts): its RPC,
+ *   bench_payer, the member's wallet from the database, and the way pulls go
+ *   on this cluster.
+ * - The traders are generated members too, trading with plain DAMM v2
+ *   instructions (scripts/lib/damm-trades.ts), as anyone can.
+ *
+ * It never upgrades the program and never sets the treasury: those are the
+ * admin's (`anchor program deploy`, `scripts/set-treasury.ts`).
+ *
+ * Settings come from .env.local (SOLANA_RPC_URL, PUBLIC_SOLANA_RPC_URL,
+ * BENCH_PAYER_KEYPAIR_PATH, DATABASE_URL, PASSKEY_ORIGIN). A variable set on
+ * the command line wins over the file: to rehearse on a local chain that
+ * forks devnet, set SOLANA_RPC_URL and PUBLIC_SOLANA_RPC_URL to it. Dev
+ * builds with the fake Turnkey organization only, on a local database: never
+ * real members.
+ */
+import {
+  appendTransactionMessageInstructions,
+  createSolanaRpc,
+  createTransactionMessage,
+  estimateAndSetResourceLimitsFactory,
+  estimateResourceLimitsFactory,
+  fillTransactionMessageProvisoryResourceLimits,
+  generateKeyPairSigner,
+  getBase64EncodedWireTransaction,
+  getBase64Encoder,
+  getSignatureFromTransaction,
+  getU64Decoder,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+  type Signature,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  fetchGlobal,
+  fetchMaybeLaunchRecord,
+  fetchMaybePullKeys,
+  fetchMaybeTokenState,
+  findBenchFeesPda,
+  findGlobalPda,
+  findPullKeysPda,
+  findTokenStatePda,
+  getPulledEventDecoder,
+  PULLED_EVENT_DISCRIMINATOR,
+  SalePhase,
+  type Global,
+  type PulledEvent,
+} from "../app/generated/bench";
+import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
+import { solToLamports } from "../app/lib/launch-template";
+import { sameKey } from "../app/lib/pull-keys/encoding";
+import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
+import { findPullAccounts } from "../app/lib/pull/accounts";
+import {
+  createPullChainReader,
+  loadPullInput,
+  readPullKeysState,
+} from "../app/lib/pull/chain";
+import {
+  pullLiquidity,
+  PullRequestError,
+  type PullInput,
+  type PullOutcome,
+  type PullPageConfig,
+} from "../app/lib/pull/client";
+import { benchPayer } from "../app/lib/server/bench-payer";
+import { serverEnv } from "../app/lib/server/env";
+import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
+import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
+import { handlePullRelay } from "../app/lib/server/pull-handler";
+import {
+  createPullRelayDependencies,
+  readPullConfig,
+} from "../app/lib/server/pull-runtime";
+import { memberWallet } from "../app/lib/server/wallets";
+import {
+  findTraderAccounts,
+  getFundTraderInstructions,
+  getOutsidePositionInstructions,
+  getSwapInstruction,
+  tokenOnlyLiquidity,
+  tokensToMinimum,
+  type PoolRef,
+} from "./lib/damm-trades";
+import {
+  generatedMembers,
+  generatedMembersOnlyRefusal,
+  signAsMember,
+  type GeneratedMember,
+} from "./lib/generated-members";
+
+const TAG = "pull:devnet";
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+/** Bench's tokens have 6 decimals. */
+const BASE_UNITS_PER_TOKEN = 1_000_000n;
+/** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
+const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
+const USAGE =
+  "usage: npm run pull:devnet -- [--buy <trader>:<owner>:<SOL>] [--sell <trader>:<owner>:<tokens|all|near-minimum>] [--outside <trader>:<owner>:<SOL>] [--pull <owner>] [--expect-refusal <owner>] …";
+
+const say = (line: string) => console.log(`[${TAG}] ${line}`);
+function refuse(message: string): never {
+  console.error(`[${TAG}] ${message}`);
+  process.exit(2);
+}
+
+const formatSol = (lamports: bigint) => {
+  const sign = lamports < 0n ? "-" : "";
+  const value = lamports < 0n ? -lamports : lamports;
+  const fraction = (value % LAMPORTS_PER_SOL)
+    .toString()
+    .padStart(9, "0")
+    .replace(/0+$/, "");
+  return `${sign}${value / LAMPORTS_PER_SOL}${fraction ? `.${fraction}` : ""}`;
+};
+const formatTokens = (baseUnits: bigint) => {
+  const fraction = (baseUnits % BASE_UNITS_PER_TOKEN)
+    .toString()
+    .padStart(6, "0")
+    .replace(/0+$/, "");
+  return `${baseUnits / BASE_UNITS_PER_TOKEN}${fraction ? `.${fraction}` : ""}`;
+};
+
+// ---------------------------------------------------------------- arguments and guards
+
+type Step =
+  | { kind: "buy"; trader: string; owner: string; lamports: bigint }
+  | {
+      kind: "sell";
+      trader: string;
+      owner: string;
+      amount: bigint | "all" | "near-minimum";
+    }
+  | { kind: "outside"; trader: string; owner: string; lamports: bigint }
+  | { kind: "pull"; owner: string }
+  | { kind: "expect-refusal"; owner: string };
+
+function parseSteps(args: readonly string[]): Step[] {
+  const steps: Step[] = [];
+  const sol = (flag: string, value: string): bigint => {
+    try {
+      return solToLamports(value);
+    } catch {
+      refuse(`${flag}: ${value} isn't an amount of SOL`);
+    }
+  };
+  for (let i = 0; i < args.length; i += 2) {
+    const [flag, value] = [args[i], args[i + 1]];
+    if (!value) refuse(`${flag} needs a value; ${USAGE}`);
+    if (flag === "--pull") steps.push({ kind: "pull", owner: value });
+    else if (flag === "--expect-refusal")
+      steps.push({ kind: "expect-refusal", owner: value });
+    else if (flag === "--buy" || flag === "--sell" || flag === "--outside") {
+      const [trader, owner, amount, ...rest] = value.split(":");
+      if (!trader || !owner || !amount || rest.length > 0)
+        refuse(`${flag} takes <trader>:<owner>:<amount>; ${USAGE}`);
+      if (flag === "--buy")
+        steps.push({
+          kind: "buy",
+          trader,
+          owner,
+          lamports: sol(flag, amount),
+        });
+      else if (flag === "--outside")
+        steps.push({
+          kind: "outside",
+          trader,
+          owner,
+          lamports: sol(flag, amount),
+        });
+      else if (amount === "all" || amount === "near-minimum")
+        steps.push({ kind: "sell", trader, owner, amount });
+      else {
+        if (!/^\d+(\.\d{1,6})?$/.test(amount))
+          refuse(`--sell: ${amount} isn't an amount of tokens`);
+        const [whole, fraction = ""] = amount.split(".");
+        steps.push({
+          kind: "sell",
+          trader,
+          owner,
+          amount:
+            BigInt(whole) * BASE_UNITS_PER_TOKEN +
+            BigInt(fraction.padEnd(6, "0")),
+        });
+      }
+    } else refuse(`unknown argument ${flag}; ${USAGE}`);
+  }
+  return steps;
+}
+
+const steps = parseSteps(process.argv.slice(2));
+const refusal = generatedMembersOnlyRefusal();
+if (refusal) refuse(refusal);
+
+// ---------------------------------------------------------------- the chain
+
+const rpcUrl = serverEnv.SOLANA_RPC_URL;
+const rpc = createSolanaRpc(rpcUrl);
+const payer = await benchPayer();
+const confirmed = { commitment: "confirmed" } as const;
+
+/** Checks that failed, by name: the exit code. */
+const failures: string[] = [];
+function check(what: string, ok: boolean, detail = "") {
+  say(`  ${ok ? "ok    " : "FAILED"} ${what}${detail ? ` (${detail})` : ""}`);
+  if (!ok) failures.push(what);
+}
+
+async function balance(address: Address): Promise<bigint> {
+  return (await rpc.getBalance(address, confirmed).send()).value;
+}
+
+/** An account's data and owner; null if nothing lives there. */
+async function account(address: Address) {
+  const { value } = await rpc
+    .getAccountInfo(address, { ...confirmed, encoding: "base64" })
+    .send();
+  if (!value) return null;
+  return {
+    owner: value.owner,
+    data: new Uint8Array(getBase64Encoder().encode(value.data[0])),
+  };
+}
+
+/** A token account's amount; 0 if it doesn't exist. */
+async function tokenAmount(address: Address): Promise<bigint> {
+  const found = await account(address);
+  if (!found || found.data.length < 72) return 0n;
+  return getU64Decoder().decode(found.data, 64);
+}
+
+/** The cluster's clock (unix seconds): approvals follow it, not this machine's. */
+async function chainNow(): Promise<bigint> {
+  const found = await account(CLOCK_SYSVAR);
+  if (!found) throw new Error("the cluster's clock can't be read");
+  return Buffer.from(found.data).readBigInt64LE(32);
+}
+
+/** A landed transaction, once the node serves it. */
+async function landed(signature: Signature) {
+  // A node may know a signature's status a moment before the transaction.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const found = await rpc
+      .getTransaction(signature, {
+        ...confirmed,
+        encoding: "base64",
+        maxSupportedTransactionVersion: 1,
+      })
+      .send();
+    if (found) return found;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return null;
+}
+
+/** What a landed transaction used: compute units, size and fee. */
+async function measured(signature: Signature): Promise<string> {
+  const found = await landed(signature);
+  if (!found) return "not measured: the node doesn't serve the transaction yet";
+  const bytes = getBase64Encoder().encode(found.transaction[0]).length;
+  return `version ${found.version}, ${found.meta?.computeUnitsConsumed ?? "?"} compute units, ${bytes} bytes, fee ${found.meta?.fee ?? "?"} lamports`;
+}
+
+/** The pull's own account of itself: its `Pulled` event, from the transaction's logs. */
+async function pulledEvent(signature: Signature): Promise<PulledEvent | null> {
+  const found = await landed(signature);
+  for (const line of found?.meta?.logMessages ?? []) {
+    if (!line.startsWith("Program data: ")) continue;
+    const bytes = new Uint8Array(
+      getBase64Encoder().encode(line.slice("Program data: ".length))
+    );
+    if (PULLED_EVENT_DISCRIMINATOR.every((byte, i) => bytes[i] === byte))
+      return getPulledEventDecoder().decode(bytes);
+  }
+  return null;
+}
+
+async function readGlobal(): Promise<Global> {
+  const [address] = await findGlobalPda();
+  return (await fetchGlobal(rpc, address, confirmed)).data;
+}
+
+/** Why something failed, for the output: a relay's code, else the error without any URL. */
+function reasonOf(error: unknown): string {
+  if (error instanceof PullRequestError) return error.code;
+  if (!(error instanceof Error)) return "error";
+  // The RPC URL may carry an API key: a message that names a URL stays out.
+  return /https?:\/\//i.test(error.message)
+    ? error.name
+    : `${error.name}: ${error.message}`;
+}
+
+/** Instructions in one version 1 transaction paid and signed by `signer`, its budget measured by simulation. */
+async function sendAs(
+  signer: KeyPairSigner,
+  instructions: readonly Instruction[]
+): Promise<Signature> {
+  const { value: lifetime } = await rpc.getLatestBlockhash(confirmed).send();
+  const message = await estimateAndSetResourceLimitsFactory(
+    estimateResourceLimitsFactory({ rpc })
+  )(
+    pipe(
+      createTransactionMessage({ version: 1 }),
+      (m) => setTransactionMessageFeePayerSigner(signer, m),
+      (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+      (m) => appendTransactionMessageInstructions(instructions, m),
+      (m) => fillTransactionMessageProvisoryResourceLimits(m)
+    )
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  const signature = getSignatureFromTransaction(transaction);
+  await rpc
+    .sendTransaction(getBase64EncodedWireTransaction(transaction), {
+      encoding: "base64",
+    })
+    .send();
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const {
+      value: [status],
+    } = await rpc.getSignatureStatuses([signature]).send();
+    if (status?.err) throw new Error("the transaction failed on-chain");
+    if (
+      status?.confirmationStatus === "confirmed" ||
+      status?.confirmationStatus === "finalized"
+    )
+      return signature;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error("the transaction wasn't confirmed");
+}
+
+// ---------------------------------------------------------------- the generated members and their tokens
+
+const members = await generatedMembers();
+
+function memberNamed(name: string): GeneratedMember {
+  const handle = name.toLowerCase().replace(/^fake_/, "");
+  const member = members.find((candidate) => candidate.handle === handle);
+  if (!member) refuse(`no generated member ${name}`);
+  return member;
+}
+
+/** A generated member's live token: its wallet, mint, record, pool and the accounts a pull names. Null unless live. */
+async function liveTokenOf(member: GeneratedMember) {
+  const wallet = await memberWallet(member.id);
+  if (!wallet) return null;
+  const [statePda] = await findTokenStatePda({ owner: wallet });
+  const state = await fetchMaybeTokenState(rpc, statePda, confirmed);
+  if (!state.exists || state.data.phase !== SalePhase.Live) return null;
+  const mint = state.data.mint;
+  const record = await fetchMaybeLaunchRecord(
+    rpc,
+    await findLaunchRecordAddress(mint),
+    confirmed
+  );
+  if (!record.exists) return null;
+  const pool = record.data.pool;
+  return {
+    wallet,
+    mint,
+    number: state.data.number,
+    record: record.data,
+    ref: { mint, pool } satisfies PoolRef,
+    accounts: await findPullAccounts({ owner: wallet, mint, pool }),
+  };
+}
+type LiveToken = NonNullable<Awaited<ReturnType<typeof liveTokenOf>>>;
+
+/** The token's pool, the program's position in it, and the vaults, as the chain has them now. */
+async function market(token: LiveToken) {
+  const a = token.accounts;
+  const [poolAccount, positionAccount] = await Promise.all([
+    account(token.ref.pool),
+    account(a.position),
+  ]);
+  if (!poolAccount || !positionAccount)
+    throw new Error("the pool or the position can't be read");
+  const pool = decodeDammPool(poolAccount.data);
+  const position = decodeDammPosition(positionAccount.data);
+  return {
+    pool,
+    position,
+    /** The unsold tokens in the program's vault. */
+    vault: await tokenAmount(a.tokenVault),
+    /** What the pool holds in SOL, Meteora's own share of the fees included. */
+    poolSol: await tokenAmount(a.dammTokenBVault),
+    saleVault: await balance(a.saleVault),
+    /** The SOL in the owner's position: its liquidity times the price's distance from the minimum. */
+    trustedWith:
+      ((position.unlockedLiquidity + position.permanentLockedLiquidity) *
+        (pool.sqrtPrice - pool.sqrtMinPrice)) >>
+      128n,
+  };
+}
+
+/** How far the price is above the pool's minimum, for the output. */
+function priceLine(pool: { sqrtPrice: bigint; sqrtMinPrice: bigint }): string {
+  if (pool.sqrtPrice === pool.sqrtMinPrice) return "at the pool's minimum";
+  // The price is the square of the square-root price.
+  const ratio =
+    (pool.sqrtPrice * pool.sqrtPrice * 1_000_000n) /
+    (pool.sqrtMinPrice * pool.sqrtMinPrice);
+  return `${Number(ratio) / 1_000_000} times the pool's minimum`;
+}
+
+/** Bench's origin as the global settings name it: the passkeys are made for it. */
+function originOf(global: Global): string {
+  return new TextDecoder().decode(
+    Uint8Array.from(global.passkeyOrigin).subarray(0, global.passkeyOriginLen)
+  );
+}
+
+// ---------------------------------------------------------------- the survey
+
+async function survey() {
+  const global = await readGlobal();
+  const [benchFees] = await findBenchFeesPda();
+  const rentMinimum = await rpc.getMinimumBalanceForRentExemption(0n).send();
+  const collected = await balance(benchFees);
+  const unset = global.treasury === "11111111111111111111111111111111";
+  say(
+    `treasury ${unset ? "NOT set (scripts/set-treasury.ts)" : global.treasury}; fees collected ${formatSol(
+      collected > rentMinimum ? collected - rentMinimum : 0n
+    )} SOL${collected === 0n ? " (the fee account doesn't exist yet)" : ""}`
+  );
+  say(
+    `Bench's payer ${payer.address}: ${formatSol(await balance(payer.address))} SOL`
+  );
+  const config = await readPullConfig(BENCH_PROGRAM_ADDRESS);
+  say(
+    `pulls on ${config.cluster} go ${config.tip ? `through Jito, tip ${config.tip.lamports} lamports` : "through Bench's RPC (no Jito here)"}`
+  );
+  say(`generated members: ${members.length}`);
+  const origin = originOf(global);
+  for (const member of members) {
+    const token = await liveTokenOf(member);
+    if (!token) continue;
+    const m = await market(token);
+    const [pullKeysPda] = await findPullKeysPda({ owner: token.wallet });
+    const pullKeys = await fetchMaybePullKeys(rpc, pullKeysPda, confirmed);
+    const passkey = await createSoftwarePasskeyFromSeed(origin, member.xUserId);
+    const seeded =
+      pullKeys.exists &&
+      pullKeys.data.keys
+        .slice(0, pullKeys.data.keyCount)
+        .some((key) => sameKey(Uint8Array.from(key), passkey.publicKey));
+    say(
+      `${member.handle} (member ${member.id}): TT ${token.number}, price ${priceLine(m.pool)}, ${formatSol(
+        m.trustedWith
+      )} SOL in the position, ${formatTokens(m.vault)} tokens in the vault, pulls ${token.record.pulls}${
+        token.record.restartPending ? ", RESTART OWED" : ""
+      }, pull keys ${
+        pullKeys.exists
+          ? `${pullKeys.data.keyCount} (counter ${pullKeys.data.counter}${seeded ? ", this script's software passkey among them" : ", NOT this script's software passkey"})`
+          : "none"
+      }, wallet ${token.wallet} with ${formatSol(await balance(token.wallet))} SOL`
+    );
+  }
+}
+
+// ---------------------------------------------------------------- trades
+
+/** The trader's wallet as a signer, and the owner's live token; null (and a failure) without one. */
+async function tradeParties(
+  label: string,
+  traderName: string,
+  ownerName: string
+) {
+  const trader = memberNamed(traderName);
+  const owner = memberNamed(ownerName);
+  const token = await liveTokenOf(owner);
+  if (!token) {
+    say(`${label}: ${owner.handle} has no live token`);
+    failures.push(label);
+    return null;
+  }
+  const signer = await fakeTurnkeyWalletSigner(trader.xUserId);
+  return {
+    trader,
+    owner,
+    token,
+    signer,
+    held: async () =>
+      tokenAmount(
+        (await findTraderAccounts(signer.address, token.mint)).tokens
+      ),
+  };
+}
+
+async function buy(step: Extract<Step, { kind: "buy" }>) {
+  const label = `${step.trader} buys ${step.owner}'s token for ${formatSol(step.lamports)} SOL`;
+  const parties = await tradeParties(label, step.trader, step.owner);
+  if (!parties) return;
+  const { token, signer, held } = parties;
+  try {
+    const before = await held();
+    const signature = await sendAs(signer, [
+      ...(await getFundTraderInstructions({
+        trader: signer,
+        mint: token.mint,
+        lamports: step.lamports,
+      })),
+      await getSwapInstruction(token.ref, {
+        trader: signer,
+        side: "buy",
+        amount: step.lamports,
+      }),
+    ]);
+    say(
+      `${label}: ${signature}; ${formatTokens((await held()) - before)} tokens; price now ${priceLine(
+        (await market(token)).pool
+      )}`
+    );
+  } catch (error) {
+    say(`${label}: failed (${reasonOf(error)})`);
+    failures.push(label);
+  }
+}
+
+async function sell(step: Extract<Step, { kind: "sell" }>) {
+  const label = `${step.trader} sells ${step.owner}'s token (${typeof step.amount === "bigint" ? formatTokens(step.amount) : step.amount})`;
+  const parties = await tradeParties(label, step.trader, step.owner);
+  if (!parties) return;
+  const { token, signer, held } = parties;
+  try {
+    const holds = await held();
+    let amount: bigint;
+    if (step.amount === "all") amount = holds;
+    else if (step.amount === "near-minimum") {
+      // What still has to be sold for the price to reach the minimum, less
+      // a gap the restart's own finishing sell (at most 0.1% of the vault)
+      // closes.
+      const m = await market(token);
+      amount = tokensToMinimum(m.pool) - m.vault / 5_000n;
+    } else amount = step.amount;
+    if (amount <= 0n || amount > holds) {
+      say(
+        `${label}: ${amount <= 0n ? "nothing to sell" : `needs ${formatTokens(amount)} tokens, the trader holds ${formatTokens(holds)}`}`
+      );
+      failures.push(label);
+      return;
+    }
+    const signature = await sendAs(signer, [
+      await getSwapInstruction(token.ref, {
+        trader: signer,
+        side: "sell",
+        amount,
+      }),
+    ]);
+    say(
+      `${label}: ${signature}; ${formatTokens(amount)} tokens; price now ${priceLine(
+        (await market(token)).pool
+      )}`
+    );
+  } catch (error) {
+    say(`${label}: failed (${reasonOf(error)})`);
+    failures.push(label);
+  }
+}
+
+async function outside(step: Extract<Step, { kind: "outside" }>) {
+  const label = `${step.trader} adds outside liquidity to ${step.owner}'s pool`;
+  const parties = await tradeParties(label, step.trader, step.owner);
+  if (!parties) return;
+  const { token, signer, held } = parties;
+  try {
+    const tokens = await held();
+    const { pool } = await market(token);
+    if (tokens === 0n || pool.sqrtPrice === pool.sqrtMinPrice) {
+      say(
+        `${label}: ${tokens === 0n ? "the trader holds no tokens" : "the price is at the minimum, where a position takes no SOL"}`
+      );
+      failures.push(label);
+      return;
+    }
+    // A little less than those tokens are worth at the current price, so
+    // rounding can't ask for more than the trader holds.
+    const liquidity =
+      (tokenOnlyLiquidity(tokens, pool.sqrtPrice, pool.sqrtMaxPrice) / 100n) *
+      99n;
+    const position = await getOutsidePositionInstructions(token.ref, {
+      owner: signer,
+      nftMint: await generateKeyPairSigner(),
+      liquidity,
+    });
+    const signature = await sendAs(signer, [
+      ...(await getFundTraderInstructions({
+        trader: signer,
+        mint: token.mint,
+        lamports: step.lamports,
+      })),
+      ...position.instructions,
+    ]);
+    say(
+      `${label}: ${signature}; position ${position.position} with liquidity ${liquidity} (the program's own: ${
+        (await market(token)).position.unlockedLiquidity
+      })`
+    );
+  } catch (error) {
+    say(`${label}: failed (${reasonOf(error)})`);
+    failures.push(label);
+  }
+}
+
+// ---------------------------------------------------------------- the pull
+
+/** What a page loads besides the chain: `GET /api/pull/config`, public values only. */
+async function pageConfig(): Promise<PullPageConfig> {
+  const { programId, benchPayer, rpId, origin, tip } = await readPullConfig(
+    BENCH_PROGRAM_ADDRESS
+  );
+  return { programId, benchPayer, rpId, origin, tip };
+}
+
+/**
+ * The owner's pull from `input`, as their browser makes it: the passkey, the
+ * wallet, then one request to Bench, answered by the route's own handler
+ * with the server's own wiring.
+ */
+async function pullFrom(
+  owner: GeneratedMember,
+  input: PullInput
+): Promise<PullOutcome> {
+  const passkey = await createSoftwarePasskeyFromSeed(
+    input.config.origin,
+    owner.xUserId
+  );
+  const now = Number(await chainNow()) * 1000;
+  return pullLiquidity(input, {
+    approve: ({ challenge }) => passkey.assert(challenge),
+    signTransaction: (wire) => signAsMember(owner, wire),
+    fetch: (path, init) =>
+      handlePullRelay(new Request(new URL(path, input.config.origin), init), {
+        sameOrigin: () => true,
+        sessionUser: async () => ({ id: owner.id, xUserId: owner.xUserId }),
+        // Generated members stand in for network members.
+        isNetworkMember: async () => true,
+        dependencies: createPullRelayDependencies,
+      }),
+    now: () => now,
+  });
+}
+
+async function pull(owner: GeneratedMember) {
+  say(`--- ${owner.handle} (member ${owner.id}): the pull ---`);
+  const token = await liveTokenOf(owner);
+  if (!token) return check(`${owner.handle} has a live token`, false);
+  const config = await pageConfig();
+  const global = await readGlobal();
+  check(
+    "the server's passkey origin is the one in the global settings",
+    config.origin === originOf(global),
+    config.origin
+  );
+  // The page: read from the browser's RPC, before the owner decides.
+  const loaded = await loadPullInput(
+    createPullChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL),
+    config,
+    token.wallet
+  );
+  if (loaded.status !== "ready")
+    return check("the owner's page has a pull ready", false, loaded.status);
+
+  const a = token.accounts;
+  const [benchFees] = await findBenchFeesPda();
+  const rentMinimum = await rpc.getMinimumBalanceForRentExemption(0n).send();
+  const before = {
+    market: await market(token),
+    owner: await balance(token.wallet),
+    payer: await balance(payer.address),
+    benchFees: await balance(benchFees),
+  };
+  say(
+    `before: price ${priceLine(before.market.pool)}, ${formatSol(before.market.trustedWith)} SOL in the position, ${formatSol(
+      before.market.poolSol
+    )} SOL in the pool, ${formatTokens(before.market.vault)} tokens in the vault, pulls ${token.record.pulls}, counter ${loaded.input.pullKeys.counter}`
+  );
+
+  let outcome: PullOutcome;
+  try {
+    outcome = await pullFrom(owner, loaded.input);
+  } catch (error) {
+    say(`pull: FAILED (${reasonOf(error)})`);
+    if (error instanceof PullRequestError)
+      for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
+    failures.push("the pull");
+    return;
+  }
+  if (outcome.status !== "landed") {
+    say(
+      `pull: ${outcome.status}${"signature" in outcome ? ` (${outcome.signature})` : ""}`
+    );
+    failures.push("the pull");
+    return;
+  }
+  const signature = outcome.signature as Signature;
+  say(`pull: ${signature} (${await measured(signature)})`);
+
+  // The read-back.
+  const event = await pulledEvent(signature);
+  const after = {
+    market: await market(token),
+    owner: await balance(token.wallet),
+    payer: await balance(payer.address),
+    benchFees: await balance(benchFees),
+  };
+  const record = (await liveTokenOf(owner))?.record;
+  const keys = await readPullKeysState(
+    createPullChainReader(rpcUrl),
+    BENCH_PROGRAM_ADDRESS,
+    token.wallet
+  );
+  if (!event || !record)
+    return check("the pull's event and the launch record can be read", false);
+  const ownerGained = after.owner - before.owner;
+  say(
+    `the owner's wallet gained ${formatSol(ownerGained)} SOL; fees claimed ${formatSol(event.feesClaimed)} SOL, Bench's half ${formatSol(
+      event.benchFees
+    )} SOL; the drop sold ${formatTokens(event.tokensSold)} tokens; kept for the next pull ${formatSol(event.kept)} SOL`
+  );
+  check(
+    "the event names this token, its owner and the next pull number",
+    event.mint === token.mint &&
+      event.owner === token.wallet &&
+      event.pulls === token.record.pulls + 1
+  );
+  check(
+    "the owner's wallet gained exactly what the event says was paid",
+    ownerGained === event.paid,
+    `${ownerGained} lamports`
+  );
+  check(
+    "Bench's fee account gained Bench's half of the claimed fees",
+    after.benchFees - before.benchFees === event.benchFees &&
+      (event.benchFees === event.feesClaimed / 2n || event.benchFees === 0n),
+    `${event.benchFees} of ${event.feesClaimed} lamports`
+  );
+  const tip = config.tip ? BigInt(config.tip.lamports) : 0n;
+  check(
+    "Bench's payer paid the fee for two signatures and the passkey check, and the tip where there is one",
+    before.payer - after.payer === 15_000n + tip,
+    `${before.payer - after.payer} lamports`
+  );
+  check(
+    "the token's SOL vault holds its rent and what was kept, nothing more",
+    after.market.saleVault === rentMinimum + event.kept,
+    `${after.market.saleVault} lamports`
+  );
+  check(
+    "the wrapped-SOL account of the pull is gone again",
+    (await account(a.pullWsol)) === null
+  );
+  check(
+    "the position's anchor is untouched",
+    after.market.position.permanentLockedLiquidity ===
+      before.market.position.permanentLockedLiquidity
+  );
+  check(
+    "the record counts the pull, and the pull keys' counter moved by one",
+    record.pulls === token.record.pulls + 1 &&
+      record.lastPullAt > 0n &&
+      keys?.counter === loaded.input.pullKeys.counter + 1n
+  );
+  if (event.restartPending) {
+    // Outside liquidity took the half of the vault the drop may sell.
+    say(
+      "the price drop met outside liquidity: the restart is owed (the settle job finishes it once holders have sold the price down)"
+    );
+    check(
+      "the drop sold half the vault, and the price is still above the minimum",
+      event.tokensSold === (after.market.vault + event.tokensSold) / 2n &&
+        after.market.pool.sqrtPrice > after.market.pool.sqrtMinPrice
+    );
+    check(
+      "the position holds only its anchor, and the record says a restart is owed",
+      after.market.position.unlockedLiquidity === 0n &&
+        record.restartPending &&
+        event.restartLiquidity === 0n
+    );
+  } else {
+    check(
+      "the price is exactly the pool's minimum",
+      after.market.pool.sqrtPrice === after.market.pool.sqrtMinPrice
+    );
+    check(
+      "the position is restarted with the vault's tokens, which keeps only dust",
+      after.market.position.unlockedLiquidity === event.restartLiquidity &&
+        event.restartLiquidity > 0n &&
+        after.market.vault < 1_000n &&
+        !record.restartPending,
+      `${after.market.vault} base units left`
+    );
+  }
+  say(
+    `after: price ${priceLine(after.market.pool)}, ${formatSol(after.market.poolSol)} SOL left in the pool, ${formatTokens(
+      after.market.vault
+    )} tokens in the vault`
+  );
+}
+
+/** While a restart is owed: no pull is offered, and one sent anyway is refused before Bench signs. */
+async function expectRefusal(owner: GeneratedMember) {
+  say(`--- ${owner.handle}: a pull while the restart is owed ---`);
+  const token = await liveTokenOf(owner);
+  if (!token) return check(`${owner.handle} has a live token`, false);
+  if (!token.record.restartPending)
+    return check("a restart is owed", false, "none is");
+  const config = await pageConfig();
+  const loaded = await loadPullInput(
+    createPullChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL),
+    config,
+    token.wallet
+  );
+  check(
+    "the owner's page offers no pull",
+    loaded.status === "restart-pending",
+    loaded.status
+  );
+  const keys = await readPullKeysState(
+    createPullChainReader(rpcUrl),
+    BENCH_PROGRAM_ADDRESS,
+    token.wallet
+  );
+  if (!keys) return check("the owner has pull keys", false);
+  const payerBefore = await balance(payer.address);
+  const answer = await pullFrom(owner, {
+    config,
+    owner: token.wallet,
+    mint: token.mint,
+    pool: token.ref.pool,
+    pullKeys: keys,
+    lifetime: (await rpc.getLatestBlockhash(confirmed).send()).value,
+  }).then(
+    (outcome) => outcome.status,
+    (error) => reasonOf(error)
+  );
+  check(
+    "Bench refuses a pull sent anyway, with restart_pending",
+    answer === "restart_pending",
+    answer
+  );
+  check(
+    "Bench's payer paid nothing, and the record still counts the same pulls",
+    (await balance(payer.address)) === payerBefore &&
+      (await liveTokenOf(owner))?.record.pulls === token.record.pulls
+  );
+}
+
+// ---------------------------------------------------------------- the run
+
+try {
+  if (steps.length === 0) await survey();
+  for (const step of steps) {
+    if (step.kind === "buy") await buy(step);
+    else if (step.kind === "sell") await sell(step);
+    else if (step.kind === "outside") await outside(step);
+    else if (step.kind === "pull") await pull(memberNamed(step.owner));
+    else await expectRefusal(memberNamed(step.owner));
+  }
+  if (steps.length > 0)
+    say(
+      failures.length === 0
+        ? "all checks passed"
+        : `FAILED: ${failures.join("; ")}`
+    );
+  process.exit(failures.length === 0 ? 0 : 1);
+} catch (error) {
+  // Names no wallet; the RPC URL stays out (it may carry an API key).
+  console.error(
+    `[${TAG}] stopped: ${error instanceof Error ? error.name : "error"}${
+      error instanceof Error && !/https?:\/\//i.test(error.message)
+        ? `: ${error.message}`
+        : ""
+    }`
+  );
+  process.exit(1);
+}
