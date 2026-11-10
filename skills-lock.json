@@ -1,6 +1,12 @@
 {
   "version": 1,
   "skills": {
+    "meteora": {
+      "source": "MeteoraAg/meteora-invent",
+      "sourceType": "github",
+      "skillPath": "skills/meteora/SKILL.md",
+      "computedHash": "034b9551089bcd8cf1b7dc0baa652b7e308f768c13332cf083f730422cffca73"
+    },
     "solana-dev": {
       "source": "solana-foundation/solana-dev-skill",
       "sourceType": "github",
