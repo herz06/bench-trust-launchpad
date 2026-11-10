@@ -433,7 +433,7 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
    ```
 
    - The owner approves with the software passkey that `close-and-launch:devnet` registered for them, and signs with their fake-Turnkey wallet. Everything else is the app's: the loader and `pullLiquidity`, the route's handler, the relay with the server's settings.
-   - `--sell` and `--outside` make the case of someone else's liquidity in the pool; `--expect-refusal` shows that no pull is taken while a restart is owed. With devnet's template (50 SOL) that case needs about 61 SOL, so it is rehearsed on a surfnet that forks devnet: the same commands with `SOLANA_RPC_URL` and `PUBLIC_SOLANA_RPC_URL` set to it.
+   - `--sell` and `--outside` make the case of someone else's liquidity in the pool; `--expect-refusal` shows that no pull is taken while a restart is owed. With devnet's template (50 SOL) that case needs about 61 SOL. It can be rehearsed on a surfnet that forks devnet (the same commands with `SOLANA_RPC_URL` and `PUBLIC_SOLANA_RPC_URL` set to it); on devnet it ran once with a token launched under a 0.5 SOL template (TT 15).
    - A second opinion on what it reads back: `spike/scripts/17-check-pull.ts <mint>` checks a pulled token with Meteora's own SDK. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key: its results file records the URL.
 
 ### End-to-end test
