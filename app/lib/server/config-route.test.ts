@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterAll, describe, expect, mock, test } from "bun:test";
 import {
   generateKeyPair,
   getAddressFromPublicKey,
@@ -6,15 +6,23 @@ import {
 } from "@solana/kit";
 import { SECRET_RPC_URL } from "./test-env";
 
-// Bench's payer from memory instead of a keypair file.
+// Bench's payer from memory instead of a keypair file. A module mock stays
+// in place for every test file that runs after this one, and the order of
+// the files isn't fixed. So the mock keeps the module's other exports, and
+// the real module is put back when this file is done.
+const realBenchPayer = { ...(await import("./bench-payer")) };
 const keys = await generateKeyPair();
 const payerAddress = await getAddressFromPublicKey(keys.publicKey);
 mock.module("./bench-payer", () => ({
+  ...realBenchPayer,
   benchPayer: async () => ({
     address: payerAddress,
     sign: (message: Uint8Array) => signBytes(keys.privateKey, message),
   }),
 }));
+afterAll(() => {
+  mock.module("./bench-payer", () => realBenchPayer);
+});
 const { GET } = await import("@/app/api/pull-keys/config/route");
 
 describe("GET /api/pull-keys/config", () => {
