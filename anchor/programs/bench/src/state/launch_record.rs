@@ -23,13 +23,21 @@ pub struct LaunchRecord {
     pub payout_vault_bump: u8,
     /// Bump of the position NFT mint `["position_nft_mint", mint]`.
     pub position_nft_mint_bump: u8,
+    /// A pull's price drop didn't reach the pool's minimum price, so its
+    /// restart is still owed: `reseed` does it, and until then `withdraw_all`
+    /// is refused. A record from before this field existed reads as false.
+    pub restart_pending: bool,
+    /// Pulls so far.
+    pub pulls: u32,
+    /// Unix time of the last pull; 0 before the first.
+    pub last_pull_at: i64,
     /// Room for later steps. All zero for now.
-    pub reserved: [u8; 64],
+    pub reserved: [u8; 51],
 }
 
 impl LaunchRecord {
     /// 191 bytes.
-    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 64;
+    pub const SPACE: usize = 8 + 32 + 32 + 32 + 8 + 8 + 4 + 1 + 1 + 1 + 1 + 4 + 8 + 51;
 }
 
 const _: () = assert!(LaunchRecord::SPACE == 191);

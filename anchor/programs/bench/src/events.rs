@@ -187,3 +187,36 @@ pub struct TreasurySwept {
     pub treasury: Pubkey,
     pub lamports: u64,
 }
+
+/// The owner pulled: every lamport of the position went to them.
+#[event]
+pub struct Pulled {
+    pub mint: Pubkey,
+    pub owner: Pubkey,
+    /// The owner's pulls of this token so far, this one included.
+    pub pulls: u32,
+    /// Lamports paid into the owner's wallet.
+    pub paid: u64,
+    /// Lamports that are the owner's but stayed in the token's SOL vault,
+    /// because their wallet couldn't take them; they go out with the next pull.
+    pub kept: u64,
+    /// The position's fees this pull claimed, and Bench's half of them.
+    pub fees_claimed: u64,
+    pub bench_fees: u64,
+    /// Vault tokens the price drop sold.
+    pub tokens_sold: u64,
+    /// Liquidity of the restart; 0 while the restart is owed to `reseed`.
+    pub restart_liquidity: u128,
+    pub restart_pending: bool,
+}
+
+/// A pull's restart was finished by `reseed`.
+#[event]
+pub struct Reseeded {
+    pub mint: Pubkey,
+    /// Vault tokens the finishing sell sold, and the lamports it brought,
+    /// which wait in the token's SOL vault for the owner's next pull.
+    pub tokens_sold: u64,
+    pub lamports: u64,
+    pub restart_liquidity: u128,
+}

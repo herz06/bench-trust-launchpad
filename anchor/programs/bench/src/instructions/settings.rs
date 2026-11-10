@@ -16,7 +16,7 @@ use anchor_lang::Discriminator;
 use crate::cp_amm;
 use crate::error::BenchError;
 use crate::events::{DammConfigSet, LaunchesOpened, TemplateFrozen, TemplateSet};
-use crate::math::{mul_div_floor, U256};
+use crate::math::{token_only_liquidity, U256};
 use crate::state::Global;
 use crate::{
     DAMM_MAX_SQRT_PRICE, DAMM_POOL_CREATOR_SEED, FEE_NUMBER_OF_PERIODS, GLOBAL_SEED, TOTAL_SUPPLY,
@@ -104,13 +104,10 @@ fn is_fee_step(m0: u64, step: u32) -> bool {
 }
 
 /// Liquidity of the token-only launch position: the full supply between
-/// `sqrt_min_price` and DAMM v2's maximum price, as DAMM v2 computes it from a
-/// token amount: `floor(supply * sqrt_min * sqrt_max / (sqrt_max - sqrt_min))`.
+/// `sqrt_min_price` and DAMM v2's maximum price (`math::token_only_liquidity`).
 /// `None` if the price isn't below the maximum or the result leaves 128 bits.
 fn template_liquidity(sqrt_min_price: u128) -> Option<u128> {
-    let range = DAMM_MAX_SQRT_PRICE.checked_sub(sqrt_min_price)?;
-    let supply_at_price = u128::from(TOTAL_SUPPLY).checked_mul(sqrt_min_price)?;
-    mul_div_floor(supply_at_price, DAMM_MAX_SQRT_PRICE, range)
+    token_only_liquidity(TOTAL_SUPPLY, sqrt_min_price, DAMM_MAX_SQRT_PRICE)
 }
 
 /// Sets `global.damm_config`. The account must be a dynamic DAMM v2 config

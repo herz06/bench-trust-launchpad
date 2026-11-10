@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod launchpad;
+pub mod pulls;
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
 use bench::{ClientData, PasskeyApproval, PullKeys, TokenNumber, TokenState};

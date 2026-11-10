@@ -18,6 +18,28 @@ fn with_probe(mut pad: Launchpad) -> Launchpad {
 }
 
 #[test]
+fn a_pull_through_another_program_is_refused() {
+    let (pad, _) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let mut pad = with_probe(pad);
+    pad.set_treasury();
+    let owner = pad.owner.insecure_clone();
+    let (check, approval) = pad.pull_approval(&Opts::default());
+    let pull = pad.withdraw_all_ix(&pad.env.payer.pubkey(), approval);
+
+    // The same pull, valid in every other respect, called by the probe.
+    fails_bench(
+        pad.env.send(&[check.clone(), through_cpi(&pull)], &[&owner]),
+        1,
+        BenchError::NotTopLevel,
+    );
+    assert_eq!(pad.record().unwrap().pulls, 0);
+
+    // Directly, it lands.
+    ok(pad.env.send(&[check, pull], &[&owner]));
+    assert_eq!(pad.record().unwrap().pulls, 1);
+}
+
+#[test]
 fn a_deposit_through_another_program_is_refused() {
     let mut pad = with_probe(Launchpad::new());
     let wallet = solana_sdk::signature::Keypair::new();

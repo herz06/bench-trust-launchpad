@@ -37,6 +37,8 @@ The full rules are in `creator-withdrawal-model.md` (Pull and restart). On DAMM 
 2. **Pull (`withdraw_all`):** claim the position's fees, `remove_all_liquidity`, and send all SOL to the owner.
 3. **Price drop:** one `swap2` PartialFill from the program vault with the price limit at `P_min`, offering at most half of the vault's tokens. With only the anchor left, very few tokens are needed, and the swap lands exactly on `P_min`.
 4. **Restart:** on DAMM v2, token-only liquidity can only be added at `P_min`. If the price drop reached it, add the vault's remaining tokens to the position in the same transaction. Otherwise the permissionless `reseed` does it once holders' sells have brought the price close: a finishing PartialFill sell of at most 0.1% of the vault's tokens lands exactly on `P_min`, then the remaining tokens go in token-only. Until then `withdraw_all` is refused: nothing is unlocked, and `remove_all_liquidity` fails with `InsufficientLiquidity` on a position without unlocked liquidity (measured on devnet 2026-11-08, `spike/scripts/03-anchor-lock.ts`).
+    - **Built 2026-11-10**, as calls into DAMM v2 from Bench's `withdraw_all` and `reseed`, all signed by the token state (it owns the position's NFT and the vaults): `claim_position_fee`, `remove_all_liquidity` with no minimums, `swap2` in PartialFill mode with no minimum out, and `add_liquidity` with the liquidity the program computes from the vault's tokens (`floor(tokens × √P_min × √P_max / (√P_max − √P_min))`, the launch's formula) and a SOL limit of 0, which DAMM v2 accepts only at the minimum price. In every test the restart left at most rounding dust in the vault.
+    - The price drop pays the pool's fee like any trade: 1.5% of the SOL the anchor holds. That fee accrues to the position and is collected by the next claim or pull.
 
 ## 3. Custom logic we write
 
@@ -53,8 +55,9 @@ DAMM v2 does the pricing and liquidity math. This logic is ours, and unaudited u
 | Launch orchestration: pool, position, anchor lock, presale swap | New, CPI glue. Built 2026-11-10 |
 | Fees | None: native scheduler. Owner-can't-buy is enforced in the Bench app |
 | `claim_fees` with the 50/50 split of the LP share | New, CPI glue |
-| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue |
-| Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position |
+| `withdraw_all` + passkey check (secp256r1) + fee claim + best-effort price drop + restart | New, CPI glue. Built 2026-11-10 (the program; the private submission and devnet follow) |
+| Permissionless `reseed` | New, small: a finishing PartialFill sell of at most 0.1% of the vault to land on `P_min`, then adds the program's own tokens to the owner's position. Built 2026-11-10 |
+| `set_treasury`, `sweep_treasury`: Bench's share of the fees collects in a program account and is forwarded | New, small. Built 2026-11-10 |
 | Minting after token creation | None: fixed supply, mint authority revoked at token creation |
 | Account validation for every CPI | New. The most common source of Solana exploits, and the main audit focus |
 

@@ -155,4 +155,19 @@ pub enum BenchError {
     NothingToSweep,
     #[msg("The treasury would hold less than its rent minimum")]
     TreasuryBelowRent,
+    // The pull and the restart.
+    #[msg("The token isn't live")]
+    NotLive,
+    #[msg("Not this token's pool")]
+    WrongPool,
+    #[msg("Not this token's position")]
+    WrongPosition,
+    #[msg("A restart is pending: reseed has to run before the next pull")]
+    RestartPending,
+    #[msg("No restart is pending")]
+    NoRestartPending,
+    #[msg("The price isn't at the pool's minimum: the finishing sell wasn't enough")]
+    PriceNotAtMinimum,
+    #[msg("Not a DAMM v2 pool")]
+    InvalidPool,
 }

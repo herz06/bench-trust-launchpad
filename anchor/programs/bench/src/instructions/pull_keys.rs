@@ -175,7 +175,7 @@ pub fn handle_cancel_pull_key_recovery(
 }
 
 /// Applies a matured recovery before the keys are used (see `PullKeys::settle`).
-fn settle(pull_keys: &mut PullKeys, now: i64) {
+pub(super) fn settle(pull_keys: &mut PullKeys, now: i64) {
     if let Some(key) = pull_keys.settle(now) {
         emit!(PullKeyRecoveryCompleted {
             owner: pull_keys.owner,
@@ -215,9 +215,6 @@ fn verify_key_change_approval(
     origin: &[u8],
     now: i64,
 ) -> Result<()> {
-    check_expiry(approval.expires_at, now)?;
-    let (signer, message) = passkey_signature_before(instructions, back)?;
-    require!(pull_keys.is_registered(&signer), BenchError::UnknownPasskey);
     let challenge = key_change_challenge(
         &crate::ID,
         &pull_keys.owner,
@@ -226,7 +223,26 @@ fn verify_key_change_approval(
         pull_keys.counter,
         approval.expires_at,
     );
-    verify_webauthn(&message, &challenge, &approval.client_data, origin)
+    verify_registered_approval(instructions, back, pull_keys, &challenge, approval, origin, now)
+}
+
+/// An approval by one of the owner's registered keys, `back` instructions
+/// before: current, and a WebAuthn assertion over `challenge` made on `origin`.
+/// The challenge carries what is approved and the counter that makes it
+/// single-use; the caller increases the counter afterwards.
+pub(super) fn verify_registered_approval(
+    instructions: &AccountInfo,
+    back: usize,
+    pull_keys: &PullKeys,
+    challenge: &[u8; 32],
+    approval: &PasskeyApproval,
+    origin: &[u8],
+    now: i64,
+) -> Result<()> {
+    check_expiry(approval.expires_at, now)?;
+    let (signer, message) = passkey_signature_before(instructions, back)?;
+    require!(pull_keys.is_registered(&signer), BenchError::UnknownPasskey);
+    verify_webauthn(&message, challenge, &approval.client_data, origin)
 }
 
 #[derive(Accounts)]

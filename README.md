@@ -150,6 +150,8 @@ npm run anchor-test    # Run tests
 
 The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/tests.rs`, and use each program's ID from `declare_id!`. CI runs them in the "Program" job, together with the pull-key end-to-end test (see Pull keys below).
 
+`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`).
+
 ## Database
 
 `packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as) and `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.

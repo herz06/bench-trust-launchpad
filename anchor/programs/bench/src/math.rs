@@ -87,6 +87,17 @@ pub fn mul_div_floor(a: u128, b: u128, d: u128) -> Option<u128> {
     U256::mul_u128(a, b).checked_div_u128(d)
 }
 
+/// Liquidity of a token-only position holding `amount` base units between
+/// `sqrt_min_price` and `sqrt_max_price`, at the bottom of the range, as
+/// DAMM v2 computes it from a token amount:
+/// `floor(amount * sqrt_min * sqrt_max / (sqrt_max - sqrt_min))`.
+/// `None` if the range is empty or the result leaves 128 bits.
+pub fn token_only_liquidity(amount: u64, sqrt_min_price: u128, sqrt_max_price: u128) -> Option<u128> {
+    let range = sqrt_max_price.checked_sub(sqrt_min_price)?;
+    let amount_at_price = u128::from(amount).checked_mul(sqrt_min_price)?;
+    mul_div_floor(amount_at_price, sqrt_max_price, range)
+}
+
 #[cfg(test)]
 mod tests {
     //! The expected values come from Python's integers (computed apart from

@@ -16,7 +16,7 @@ use solana_sha256_hasher::hashv;
 
 use crate::error::BenchError;
 use crate::{
-    KEY_CHANGE_DOMAIN, MAX_APPROVAL_LIFETIME, PASSKEY_LEN, PULL_KEY_DOMAIN,
+    KEY_CHANGE_DOMAIN, MAX_APPROVAL_LIFETIME, PASSKEY_LEN, PULL_DOMAIN, PULL_KEY_DOMAIN,
 };
 
 /// Solana's secp256r1 (P-256) signature-verification precompile (SIMD-0075).
@@ -237,6 +237,22 @@ pub fn key_change_challenge(
         owner.as_ref(),
         &[action],
         key,
+        &counter.to_le_bytes(),
+        &expires_at.to_le_bytes(),
+    ])
+    .to_bytes()
+}
+
+/// A registered key's approval of one pull
+/// (`docs/creator-withdrawal-model.md`, Pull without warning, item 1):
+/// `SHA-256("bench-pull-v1" ‖ program id ‖ mint ‖ counter ‖ expires_at)`.
+/// `counter` is the owner's `pull_keys.counter`, which every pull and every
+/// key change increases, so an approval works once.
+pub fn pull_challenge(program_id: &Pubkey, mint: &Pubkey, counter: u64, expires_at: i64) -> [u8; 32] {
+    hashv(&[
+        PULL_DOMAIN,
+        program_id.as_ref(),
+        mint.as_ref(),
         &counter.to_le_bytes(),
         &expires_at.to_le_bytes(),
     ])
