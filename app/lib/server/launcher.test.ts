@@ -2854,6 +2854,36 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
     }
   });
 
+  test("a host that can't keep work alive: the launch is still answered, and the follow-up still runs", async () => {
+    const w = await world();
+    const sale = await w.addSale(DEPOSITS);
+    const logged: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        logged.push(args.join(" "));
+      }
+    );
+    try {
+      // next/server's `after` throws where the host offers no waitUntil.
+      const launch = createCloseFollowUp(
+        () => {
+          throw new Error("`after()` will not work correctly");
+        },
+        async () => w.deps
+      );
+      expect(await launch(sale)).toBe("launched");
+      expect(logged).toEqual(["[close-sale] follow-up can't be kept alive"]);
+      // Nothing keeps the payouts alive, but here nothing stops them either.
+      for (let waited = 0; waited < 200 && w.rpc.landed.length < 2; waited++)
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(
+        w.rpc.landed.map((sent) => sent.instructions.at(-1)?.kind)
+      ).toEqual(["launch", "payout"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("dependencies that can't be made: the launch rejects for the relay to report, and nothing is left unhandled", async () => {
     const kept: Promise<unknown>[] = [];
     const logged: string[] = [];

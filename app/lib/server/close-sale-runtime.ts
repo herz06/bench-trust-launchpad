@@ -103,7 +103,9 @@ const launchBySettleJob = async (): Promise<LaunchOutcome> => "pending";
  * - `keepAlive` gets the whole follow-up at once, while the request is still
  *   open, so the server goes on with it after the answer (the route passes
  *   next/server's `after`). Whatever it leaves unfinished, the settle job
- *   finishes.
+ *   finishes. On a host that can't keep work alive `after` throws: the
+ *   follow-up then runs as far as the host lets it, and the answer is still
+ *   the launch's.
  * - Logs kinds and check names only: never a wallet, a mint, a signature or
  *   an error's text.
  */
@@ -113,26 +115,31 @@ export function createCloseFollowUp(
     createLauncherDependencies()
 ): CloseSaleDependencies["launch"] {
   return (token) => {
-    const followUp = dependencies().then((deps) => followClose(token, deps));
-    keepAlive(
-      followUp
-        .then(({ settled }) => settled)
-        .then(({ launch, payout }) => {
-          if (launch.status === "failed")
-            console.error(
-              launch.kind === "read-back-failed"
-                ? `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`
-                : `[close-sale] launch failed: ${launch.kind}`
-            );
-          if (payout && payout.status !== "complete")
-            console.error(
-              `[close-sale] payout ${payout.status}${payout.status === "failed" ? `: ${payout.kind}` : ""}`
-            );
-        })
-        .catch(() => {
-          console.error("[close-sale] follow-up failed");
-        })
-    );
+    const followUp = Promise.resolve()
+      .then(dependencies)
+      .then((deps) => followClose(token, deps));
+    const work = followUp
+      .then(({ settled }) => settled)
+      .then(({ launch, payout }) => {
+        if (launch.status === "failed")
+          console.error(
+            launch.kind === "read-back-failed"
+              ? `[close-sale] launch read-back failed: ${(launch.checks ?? []).join(", ")}`
+              : `[close-sale] launch failed: ${launch.kind}`
+          );
+        if (payout && payout.status !== "complete")
+          console.error(
+            `[close-sale] payout ${payout.status}${payout.status === "failed" ? `: ${payout.kind}` : ""}`
+          );
+      })
+      .catch(() => {
+        console.error("[close-sale] follow-up failed");
+      });
+    try {
+      keepAlive(work);
+    } catch {
+      console.error("[close-sale] follow-up can't be kept alive");
+    }
     return followUp
       .then(({ launch }) => launch)
       .then((launch): LaunchOutcome =>
