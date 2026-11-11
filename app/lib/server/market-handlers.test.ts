@@ -1,0 +1,617 @@
+import { SECRET_RPC_URL } from "./test-env";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { DAMM_MAX_SQRT_PRICE } from "../launch-template";
+import { birdeyeChartUrl } from "../market/birdeye-chart";
+import {
+  fetchMarketToken,
+  fetchMarketTokens,
+  MarketRequestError,
+  type FetchLike,
+} from "../market/client";
+import type {
+  ChartSource,
+  MarketTokenPayload,
+  MarketTokensPayload,
+  SolUsdRate,
+} from "../market/types";
+import { readMarketSnapshot } from "./market-chain";
+import {
+  handleMarketToken,
+  handleMarketTokens,
+  MARKET_MAX_AGE_SECONDS,
+  type MarketHandlerDependencies,
+  type ReadSnapshot,
+} from "./market-handlers";
+import {
+  SOL,
+  sqrtPriceWith,
+  writeLiveToken,
+  type MarketTestToken,
+} from "./test-market";
+import { createFakeChain } from "./test-token-chain";
+
+const RATE: SolUsdRate = { usd: 163.42, asOf: 1_762_810_830, stale: false };
+/** When the server read the snapshot from the chain. */
+const READ_AT = 1_762_810_835;
+
+/** TT 12 launched and never bought; TT 7 holds 10 SOL and was pulled once before. */
+let fresh: MarketTestToken;
+let trusted: MarketTestToken;
+let snapshot: ReadSnapshot | null;
+let solUsd: SolUsdRate | null;
+let chart: ChartSource;
+/** How often each dependency was asked. */
+let asked: { snapshot: number; solUsd: number };
+/** What the handlers wrote to the error log. */
+let errors: string[];
+let spies: ReturnType<typeof spyOn>[];
+
+function deps(
+  overrides: Partial<MarketHandlerDependencies> = {}
+): MarketHandlerDependencies {
+  return {
+    snapshot: async () => {
+      asked.snapshot += 1;
+      return snapshot;
+    },
+    solUsd: async () => {
+      asked.solUsd += 1;
+      return solUsd;
+    },
+    chart: () => chart,
+    ...overrides,
+  };
+}
+
+beforeEach(async () => {
+  const chain = createFakeChain();
+  fresh = await writeLiveToken(chain, { number: 12 });
+  trusted = await writeLiveToken(chain, {
+    number: 7,
+    sol: 10n * SOL,
+    pulls: 1,
+    lastPullAt: 1_762_800_000n,
+  });
+  // The snapshot as the chain's reader makes it.
+  snapshot = {
+    ...(await readMarketSnapshot({
+      reader: chain.reader,
+      listLiveTokens: async () => [fresh, trusted],
+    })),
+    readAt: READ_AT,
+  };
+  solUsd = RATE;
+  chart = "none";
+  asked = { snapshot: 0, solUsd: 0 };
+  errors = [];
+  spies = [
+    spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.join(" "));
+    }),
+    // Nothing is written anywhere else.
+    ...(["log", "info", "warn", "debug"] as const).map((level) =>
+      spyOn(console, level).mockImplementation(() => {
+        throw new Error(`The handlers wrote to console.${level}`);
+      })
+    ),
+  ];
+});
+
+afterEach(() => {
+  for (const spy of spies) spy.mockRestore();
+  // Whatever a test did: a fixed line, which names no token and no URL.
+  for (const line of errors)
+    expect(line).toMatch(/^\[market\] (tokens|token) failed$/);
+});
+
+/** TT 7 as the routes answer it at 163.42 dollars a SOL. */
+const trustedAnswer = () => ({
+  number: 7,
+  mint: trusted.mint,
+  pool: trusted.pool,
+  // 50 SOL * 1.2^2 = 72 SOL for 21,000,000 tokens.
+  price: { usd: "0.000560297", sol: "0.000003428571428" },
+  marketCap: {
+    usd: "11766.2",
+    sol: "71.999999999",
+    lamports: "71999999999",
+  },
+  trustedWith: {
+    usd: "1634.20",
+    sol: "10.000000000",
+    lamports: "10000000000",
+  },
+  pulls: 1,
+  lastPullAt: 1_762_800_000,
+  restartPending: false,
+  atMinimum: false,
+});
+
+/** TT 12 at the starting price. */
+const freshAnswer = () => ({
+  number: 12,
+  mint: fresh.mint,
+  pool: fresh.pool,
+  price: { usd: "0.000389095", sol: "0.000002380952380" },
+  // The template's 50 SOL, to the lamport the square root rounds off.
+  marketCap: { usd: "8171.00", sol: "49.999999999", lamports: "49999999999" },
+  trustedWith: { usd: "0.00000", sol: "0.000000000", lamports: "0" },
+  pulls: 0,
+  lastPullAt: null,
+  restartPending: false,
+  atMinimum: true,
+});
+
+/** The same without a rate: the SOL figures as they are, no dollars. */
+function withoutDollars<
+  T extends {
+    price: { usd: unknown };
+    marketCap: { usd: unknown };
+    trustedWith: { usd: unknown };
+  },
+>(token: T) {
+  return {
+    ...token,
+    price: { ...token.price, usd: null },
+    marketCap: { ...token.marketCap, usd: null },
+    trustedWith: { ...token.trustedWith, usd: null },
+  };
+}
+
+async function errorOf(response: Response) {
+  return (await response.json()) as {
+    error: { code: string; message: string };
+  };
+}
+
+describe("GET /api/market/tokens", () => {
+  test("every live token by number, each figure in dollars and in SOL", async () => {
+    const response = await handleMarketTokens(deps());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    expect(await response.json()).toEqual({
+      readAt: READ_AT,
+      solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
+      chart: "none",
+      tokens: [trustedAnswer(), freshAnswer()],
+    });
+    expect(asked).toEqual({ snapshot: 1, solUsd: 1 });
+    expect(errors).toEqual([]);
+  });
+
+  test("a browser or a CDN may keep an answer five seconds, and no longer", async () => {
+    expect(MARKET_MAX_AGE_SECONDS).toBe(5);
+    const response = await handleMarketTokens(deps());
+    expect(response.headers.get("cache-control")).toBe(
+      "public, max-age=5, s-maxage=5"
+    );
+  });
+
+  test("without a rate there are no dollars: solUsd and every usd are null", async () => {
+    solUsd = null;
+    const response = await handleMarketTokens(deps());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      readAt: READ_AT,
+      solUsd: null,
+      chart: "none",
+      tokens: [withoutDollars(trustedAnswer()), withoutDollars(freshAnswer())],
+    });
+  });
+
+  test("a stale rate is said to be stale, and the dollars are still its dollars", async () => {
+    solUsd = { ...RATE, stale: true };
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(body.solUsd).toEqual({
+      usd: 163.42,
+      asOf: 1_762_810_830,
+      stale: true,
+    });
+    expect(body.tokens).toEqual([trustedAnswer(), freshAnswer()]);
+  });
+
+  test("a rate that can't be had only takes the dollars away, never the answer", async () => {
+    const broken: Array<MarketHandlerDependencies["solUsd"]> = [
+      () => Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
+      () => {
+        throw new Error("BIRDEYE_API_KEY");
+      },
+      // Not a rate: nothing is multiplied with it.
+      async () => ({ ...RATE, usd: 0 }),
+      async () => ({ ...RATE, usd: -163.42 }),
+      async () => ({ ...RATE, usd: NaN }),
+      async () => ({ ...RATE, usd: Infinity }),
+    ];
+    for (const rate of broken) {
+      const response = await handleMarketTokens(deps({ solUsd: rate }));
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        readAt: READ_AT,
+        solUsd: null,
+        chart: "none",
+        tokens: [
+          withoutDollars(trustedAnswer()),
+          withoutDollars(freshAnswer()),
+        ],
+      });
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("only the rate's own three values are passed on", async () => {
+    const response = await handleMarketTokens(
+      deps({
+        solUsd: async () =>
+          ({ ...RATE, apiKey: "birdeye-secret-test-key" }) as SolUsdRate,
+      })
+    );
+    const text = await response.text();
+    expect(text).not.toContain("birdeye-secret-test-key");
+    expect((JSON.parse(text) as MarketTokensPayload).solUsd).toEqual(RATE);
+  });
+
+  test("the chart's source is the cluster's", async () => {
+    chart = "birdeye";
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(body.chart).toBe("birdeye");
+    // What a page builds its chart frame from.
+    const [token] = body.tokens;
+    expect(birdeyeChartUrl({ mint: token.mint, pool: token.pool })).toStartWith(
+      `https://embed.birdeye.so/tv-widget/${trusted.mint}?chain=solana&viewMode=pair&pairAddress=${trusted.pool}&`
+    );
+  });
+
+  test("no live token yet: an empty list, not an error", async () => {
+    snapshot = { tokens: [], leftOut: 0, readAt: READ_AT };
+    const response = await handleMarketTokens(deps());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      readAt: READ_AT,
+      solUsd: RATE,
+      chart: "none",
+      tokens: [],
+    });
+  });
+
+  test("every big number travels as a decimal string, written out in full", async () => {
+    // A token at DAMM v2's maximum price: no pool gets there, but nothing
+    // may turn into an exponent or lose a digit on the way.
+    const max = snapshot!.tokens[0];
+    snapshot = {
+      tokens: [
+        {
+          ...max,
+          sqrtPrice: DAMM_MAX_SQRT_PRICE,
+          marketCapLamports: 387_367_064_988_454_965_950_057_776_930_949_999n,
+          trustedWithLamports: (1n << 64n) - 1n,
+        },
+      ],
+      leftOut: 0,
+      readAt: READ_AT,
+    };
+    const response = await handleMarketTokens(deps());
+    const text = await response.text();
+    const [token] = (JSON.parse(text) as MarketTokensPayload).tokens;
+    expect(token.price).toEqual({
+      usd: "3014450000000000000",
+      sol: "18446050713735950.759526560806235",
+    });
+    expect(token.marketCap).toEqual({
+      usd: "63303500000000000000000000000",
+      sol: "387367064988454965950057776.930949999",
+      lamports: "387367064988454965950057776930949999",
+    });
+    expect(token.trustedWith).toEqual({
+      usd: "3014570000000",
+      sol: "18446744073.709551615",
+      lamports: "18446744073709551615",
+    });
+    expect(text).not.toMatch(/[0-9]e[+-]?[0-9]/i);
+  });
+
+  test("an answer names tokens and pools, and nothing about owners or members", async () => {
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(Object.keys(body).sort()).toEqual([
+      "chart",
+      "readAt",
+      "solUsd",
+      "tokens",
+    ]);
+    for (const token of body.tokens) {
+      expect(Object.keys(token).sort()).toEqual([
+        "atMinimum",
+        "lastPullAt",
+        "marketCap",
+        "mint",
+        "number",
+        "pool",
+        "price",
+        "pulls",
+        "restartPending",
+        "trustedWith",
+      ]);
+      expect(Object.keys(token.price).sort()).toEqual(["sol", "usd"]);
+      for (const amount of [token.marketCap, token.trustedWith])
+        expect(Object.keys(amount).sort()).toEqual(["lamports", "sol", "usd"]);
+    }
+    const text = JSON.stringify(body);
+    for (const token of [fresh, trusted]) {
+      expect(text).not.toContain(token.position);
+      expect(text).not.toContain(token.launchRecord);
+    }
+  });
+
+  test("without a snapshot that is recent enough: 503 unavailable, and nothing is kept", async () => {
+    snapshot = null;
+    const response = await handleMarketTokens(deps());
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      error: {
+        code: "unavailable",
+        message: "Market data isn't available right now",
+      },
+    });
+    // The read that failed is logged where it failed, not per visitor.
+    expect(errors).toEqual([]);
+  });
+
+  test("anything unexpected answers 503 without its message", async () => {
+    const failing: Array<Partial<MarketHandlerDependencies>> = [
+      {
+        snapshot: () =>
+          Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
+      },
+      {
+        snapshot: () => {
+          throw new Error(`Invalid server environment: ${SECRET_RPC_URL}`);
+        },
+      },
+      {
+        chart: () => {
+          throw new Error(`Invalid server environment: ${SECRET_RPC_URL}`);
+        },
+      },
+    ];
+    for (const overrides of failing) {
+      errors.length = 0;
+      const response = await handleMarketTokens(deps(overrides));
+      expect(response.status).toBe(503);
+      const text = await response.text();
+      expect(JSON.parse(text)).toEqual({
+        error: {
+          code: "unavailable",
+          message: "Market data isn't available right now",
+        },
+      });
+      expect(text).not.toContain("api-key");
+      expect(text).not.toContain("rpc.example.com");
+      expect(errors).toEqual(["[market] tokens failed"]);
+    }
+  });
+});
+
+describe("GET /api/market/tokens/<number>", () => {
+  test("one live token by its number", async () => {
+    const response = await handleMarketToken("7", deps());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe(
+      "public, max-age=5, s-maxage=5"
+    );
+    expect(await response.json()).toEqual({
+      readAt: READ_AT,
+      solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
+      chart: "none",
+      token: trustedAnswer(),
+    });
+
+    chart = "birdeye";
+    solUsd = null;
+    const other = (await (
+      await handleMarketToken("12", deps())
+    ).json()) as MarketTokenPayload;
+    expect(other).toEqual({
+      readAt: READ_AT,
+      solUsd: null,
+      chart: "birdeye",
+      token: withoutDollars(freshAnswer()),
+    });
+    expect(errors).toEqual([]);
+  });
+
+  test("the number is digits only: anything else is refused before the snapshot is asked for", async () => {
+    const notNumbers = [
+      "",
+      "abc",
+      "TT7",
+      "7a",
+      "-7",
+      "+7",
+      "7.0",
+      "7e0",
+      "0x7",
+      " 7",
+      "7 ",
+      "7\n",
+      "7/8",
+      "7?x=1",
+      "７",
+      "٧",
+      "seven",
+      trusted.mint,
+      "../tokens",
+      "%37",
+    ];
+    for (const bad of notNumbers) {
+      const response = await handleMarketToken(bad, deps());
+      expect([bad, response.status]).toEqual([bad, 400]);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({
+        error: {
+          code: "bad_request",
+          message: "Name the token by its number",
+        },
+      });
+    }
+    // What isn't even text.
+    for (const bad of [undefined, null, 7, ["7"], {}]) {
+      const response = await handleMarketToken(
+        bad as unknown as string,
+        deps()
+      );
+      expect(response.status).toBe(400);
+      expect((await errorOf(response)).error.code).toBe("bad_request");
+    }
+    expect(asked).toEqual({ snapshot: 0, solUsd: 0 });
+    expect(errors).toEqual([]);
+  });
+
+  test("a number no live token has: 404 not_found", async () => {
+    const unknown = [
+      "8",
+      "0",
+      "31",
+      // Only a number's own spelling names its token.
+      "07",
+      "007",
+      "70",
+      // Past any token number there can be.
+      "4294967296",
+      "9007199254740993",
+      "7".repeat(400),
+    ];
+    for (const number of unknown) {
+      const response = await handleMarketToken(number, deps());
+      expect([number, response.status]).toEqual([number, 404]);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({
+        error: {
+          code: "not_found",
+          message: "No live token has this number",
+        },
+      });
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("a token the snapshot left out isn't guessed: not found until it can be read", async () => {
+    snapshot = { tokens: [snapshot!.tokens[1]], leftOut: 1, readAt: READ_AT };
+    expect((await handleMarketToken("7", deps())).status).toBe(404);
+    expect((await handleMarketToken("12", deps())).status).toBe(200);
+  });
+
+  test("without a snapshot: 503 unavailable; anything unexpected too, without its message", async () => {
+    snapshot = null;
+    let response = await handleMarketToken("7", deps());
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({
+      error: {
+        code: "unavailable",
+        message: "Market data isn't available right now",
+      },
+    });
+    expect(errors).toEqual([]);
+
+    response = await handleMarketToken(
+      "7",
+      deps({
+        snapshot: () =>
+          Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
+      })
+    );
+    expect(response.status).toBe(503);
+    const text = await response.text();
+    expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe(
+      "unavailable"
+    );
+    expect(text).not.toContain("api-key");
+    expect(errors).toEqual(["[market] token failed"]);
+  });
+
+  test("the price follows the curve: 50 SOL in the position, four times the starting market cap", async () => {
+    const chain = createFakeChain();
+    const token = await writeLiveToken(chain, { number: 3, sol: 50n * SOL });
+    snapshot = {
+      ...(await readMarketSnapshot({
+        reader: chain.reader,
+        listLiveTokens: async () => [token],
+      })),
+      readAt: READ_AT,
+    };
+    expect(snapshot.tokens[0].sqrtPrice).toBe(sqrtPriceWith(50n * SOL));
+    const body = (await (
+      await handleMarketToken("3", deps())
+    ).json()) as MarketTokenPayload;
+    expect(body.token.marketCap).toEqual({
+      usd: "32684.0",
+      sol: "199.999999999",
+      lamports: "199999999999",
+    });
+    expect(body.token.trustedWith).toEqual({
+      usd: "8171.00",
+      sol: "50.000000000",
+      lamports: "50000000000",
+    });
+    expect(body.token.price).toEqual({
+      usd: "0.00155638",
+      sol: "0.000009523809523",
+    });
+  });
+});
+
+describe("the browser's helper against these handlers", () => {
+  /** `fetch` as a visitor's browser on Bench's page: straight into the handlers. */
+  const browserFetch: FetchLike = async (path, init) => {
+    // A plain GET: nothing but the path goes to the server.
+    expect(init).toEqual({ method: "GET" });
+    if (path === "/api/market/tokens") return handleMarketTokens(deps());
+    const one = /^\/api\/market\/tokens\/([^/]+)$/.exec(path);
+    if (one) return handleMarketToken(decodeURIComponent(one[1]), deps());
+    throw new Error(`Not a market route: ${path}`);
+  };
+
+  test("every live token, and one by its number, as the page's types say", async () => {
+    const all = await fetchMarketTokens({ fetch: browserFetch });
+    expect(all).toEqual({
+      readAt: READ_AT,
+      solUsd: RATE,
+      chart: "none",
+      tokens: [trustedAnswer(), freshAnswer()],
+    });
+    const one = await fetchMarketToken(12, { fetch: browserFetch });
+    expect(one).toEqual({
+      readAt: READ_AT,
+      solUsd: RATE,
+      chart: "none",
+      token: freshAnswer(),
+    });
+    // The same token, from the same snapshot, either way.
+    expect(one.token).toEqual(all.tokens[1]);
+  });
+
+  test("a refusal reaches the page as the helper's error, with the server's code and status", async () => {
+    const notLive = await fetchMarketToken(31, { fetch: browserFetch }).catch(
+      (caught: unknown) => caught
+    );
+    expect(notLive).toBeInstanceOf(MarketRequestError);
+    expect(notLive).toMatchObject({ code: "not_found", status: 404 });
+
+    snapshot = null;
+    for (const request of [
+      () => fetchMarketTokens({ fetch: browserFetch }),
+      () => fetchMarketToken(7, { fetch: browserFetch }),
+    ]) {
+      const unavailable = await request().catch((caught: unknown) => caught);
+      expect(unavailable).toBeInstanceOf(MarketRequestError);
+      expect(unavailable).toMatchObject({ code: "unavailable", status: 503 });
+    }
+    expect(errors).toEqual([]);
+  });
+});

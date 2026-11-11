@@ -1,0 +1,736 @@
+import { SECRET_RPC_URL } from "./test-env";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import { getBase58Encoder, type Address } from "@solana/kit";
+import { SalePhase } from "../../generated/bench";
+import type { MarketTokenPayload, MarketTokensPayload } from "../market/types";
+import { CLUSTERS } from "./env";
+import type { SaleSummary } from "./launch-chain";
+import {
+  CHART_SOURCES,
+  createMarketSnapshots,
+  LIVE_TOKENS_REFRESH_MS,
+  MARKET_READ_TIMEOUT_MS,
+  MARKET_REFRESH_MS,
+  MARKET_STALE_MS,
+  marketDependencies,
+} from "./market-runtime";
+import {
+  addressOf,
+  marketPoolData,
+  SOL,
+  sqrtPriceWith,
+  writeLiveToken,
+  writeTokenState,
+  type MarketTestToken,
+} from "./test-market";
+import { createFakeChain, type FakeChain } from "./test-token-chain";
+import type { ChainAccount } from "./token-chain";
+
+/** What the runtime wrote to the error log. */
+let errors: string[];
+let spies: ReturnType<typeof spyOn>[];
+
+beforeEach(() => {
+  errors = [];
+  spies = [
+    spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.join(" "));
+    }),
+    // Nothing is written anywhere else.
+    ...(["log", "info", "warn", "debug"] as const).map((level) =>
+      spyOn(console, level).mockImplementation(() => {
+        throw new Error(`The runtime wrote to console.${level}`);
+      })
+    ),
+  ];
+});
+
+afterEach(() => {
+  for (const spy of spies) spy.mockRestore();
+  setSystemTime();
+  // Whatever a test did: every line is a code, and none names the RPC.
+  for (const line of errors) {
+    expect(line).toMatch(
+      /^\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out))$/
+    );
+  }
+});
+
+describe("where each cluster's charts come from", () => {
+  test("every cluster has a source; Birdeye follows neither a local chain nor devnet", () => {
+    expect(Object.keys(CHART_SOURCES).sort()).toEqual([...CLUSTERS].sort());
+    expect(CHART_SOURCES.localnet).toBe("none");
+    expect(CHART_SOURCES.devnet).toBe("none");
+  });
+});
+
+/** A live token as the listing names it. */
+const sale = (token: MarketTestToken): SaleSummary => ({
+  owner: addressOf(5, token.number),
+  mint: token.mint,
+  number: token.number,
+  phase: SalePhase.Live,
+  closedAt: 1_800_000_500n,
+  presaleTotal: 2n * SOL,
+  depositors: 1,
+});
+
+/** Sets the price of `token`'s pool as `sol` lamports in the position make it. */
+function trade(chain: FakeChain, token: MarketTestToken, sol: bigint) {
+  chain.set({
+    ...chain.accounts.get(token.pool)!,
+    data: marketPoolData({ mint: token.mint, sqrtPrice: sqrtPriceWith(sol) }),
+  });
+}
+
+/**
+ * The server's snapshot over a fake chain, a listing that counts how often
+ * it is asked, and a clock that only moves when a test moves it.
+ */
+function world() {
+  const chain = createFakeChain();
+  const state = {
+    time: 1_762_810_830_000,
+    /** The live tokens, as the listing answers them. */
+    live: [] as MarketTestToken[],
+    lists: 0,
+    listFails: false,
+  };
+  const { snapshot } = createMarketSnapshots({
+    reader: chain.reader,
+    listLiveTokens: async () => {
+      state.lists += 1;
+      if (state.listFails) throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
+      return state.live.map(sale);
+    },
+    now: () => state.time,
+  });
+  const numbers = async () =>
+    (await snapshot())?.tokens.map((token) => token.number) ?? null;
+  return { chain, state, snapshot, numbers };
+}
+
+describe("the server's snapshot", () => {
+  test("the times: the list every 60 seconds, the numbers every 5, a failed read's snapshot for 60", () => {
+    expect(LIVE_TOKENS_REFRESH_MS).toBe(60_000);
+    expect(MARKET_REFRESH_MS).toBe(5_000);
+    expect(MARKET_STALE_MS).toBe(60_000);
+  });
+
+  test("the list of live tokens is read at most every 60 seconds, the numbers at most every 5, however many ask", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [
+      await writeLiveToken(w.chain, { number: 7, sol: 10n * SOL }),
+      await writeLiveToken(w.chain, { number: 12 }),
+    ];
+    // Nothing is read until somebody asks.
+    expect(w.state.lists).toBe(0);
+    expect(w.chain.requests).toHaveLength(0);
+
+    const first = await w.snapshot();
+    expect(first?.tokens.map((token) => token.number)).toEqual([7, 12]);
+    expect(w.state.lists).toBe(1);
+    // The launch records, then the pools with their positions.
+    expect(w.chain.requests).toHaveLength(2);
+
+    // A thousand visitors within the 5 seconds: the same snapshot, no read.
+    w.state.time = start + 4_999;
+    for (let i = 0; i < 1_000; i++) expect(await w.snapshot()).toBe(first);
+    expect(w.state.lists).toBe(1);
+    expect(w.chain.requests).toHaveLength(2);
+
+    // Every 5 seconds the numbers again; the list not before the minute is over.
+    for (let seconds = 5; seconds < 60; seconds += 5) {
+      w.state.time = start + seconds * 1_000;
+      expect(await w.snapshot()).not.toBe(first);
+      expect(await w.snapshot()).toBe(await w.snapshot());
+      expect(w.chain.requests).toHaveLength(2 + (seconds / 5) * 2);
+      expect(w.state.lists).toBe(1);
+    }
+    w.state.time = start + 60_000;
+    await w.snapshot();
+    expect(w.state.lists).toBe(2);
+    expect(w.chain.requests).toHaveLength(2 + 12 * 2);
+    // And from then on a minute again.
+    w.state.time = start + 119_999;
+    await w.snapshot();
+    expect(w.state.lists).toBe(2);
+    w.state.time = start + 125_000;
+    await w.snapshot();
+    expect(w.state.lists).toBe(3);
+  });
+
+  test("a trade shows with the next numbers; a token that launched, once the list is read again", async () => {
+    const w = world();
+    const start = w.state.time;
+    const first = await writeLiveToken(w.chain, { number: 7, sol: SOL });
+    w.state.live = [first];
+    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(SOL);
+
+    // A buy, and another token's launch, two seconds later.
+    w.state.time = start + 2_000;
+    trade(w.chain, first, 3n * SOL);
+    w.state.live.push(await writeLiveToken(w.chain, { number: 12 }));
+    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(SOL);
+
+    w.state.time = start + 5_000;
+    const next = await w.snapshot();
+    expect(next?.tokens[0].trustedWithLamports).toBe(3n * SOL);
+    expect(next?.tokens.map((token) => token.number)).toEqual([7]);
+
+    w.state.time = start + 55_000;
+    expect(await w.numbers()).toEqual([7]);
+    w.state.time = start + 60_000;
+    expect(await w.numbers()).toEqual([7, 12]);
+    expect(errors).toEqual([]);
+  });
+
+  test("one read in flight at a time: those who ask meanwhile wait for it and share it", async () => {
+    const chain = createFakeChain();
+    const token = await writeLiveToken(chain, { number: 7, sol: SOL });
+    let lists = 0;
+    let requests = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let time = 0;
+    const { snapshot } = createMarketSnapshots({
+      reader: {
+        getAccounts: async (addresses) => {
+          requests += 1;
+          await held;
+          return chain.reader.getAccounts(addresses);
+        },
+      },
+      listLiveTokens: async () => {
+        lists += 1;
+        return [sale(token)];
+      },
+      now: () => time,
+    });
+    const asked = Array.from({ length: 50 }, () => snapshot());
+    // Later visitors, while the same read is still under way.
+    time = 30_000;
+    asked.push(snapshot(), snapshot());
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(lists).toBe(1);
+    expect(requests).toBe(1);
+
+    release();
+    const snapshots = await Promise.all(asked);
+    expect(snapshots[0]?.tokens.map(({ number }) => number)).toEqual([7]);
+    for (const one of snapshots) expect(one).toBe(snapshots[0]);
+    expect(lists).toBe(1);
+    expect(requests).toBe(2);
+  });
+
+  test("if the chain can't be read, the last snapshot is served while it is younger than 60 seconds; then there is none", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [await writeLiveToken(w.chain, { number: 7, sol: SOL })];
+    const good = await w.snapshot();
+    expect(good?.tokens).toHaveLength(1);
+
+    w.chain.failReads = true;
+    w.state.time = start + 5_000;
+    expect(await w.snapshot()).toBe(good);
+    expect(errors).toEqual(["[market] snapshot: unreadable"]);
+    // Not read again before the next 5 seconds are over.
+    const requests = w.chain.requests.length;
+    w.state.time = start + 9_999;
+    expect(await w.snapshot()).toBe(good);
+    expect(w.chain.requests).toHaveLength(requests);
+
+    w.state.time = start + 59_999;
+    expect(await w.snapshot()).toBe(good);
+    w.state.time = start + 60_000;
+    expect(await w.snapshot()).toBeNull();
+    w.state.time = start + 600_000;
+    expect(await w.snapshot()).toBeNull();
+    // One line per failed read (three by now), and never the error's text.
+    expect(errors).toEqual(Array(3).fill("[market] snapshot: unreadable"));
+
+    // The chain is back.
+    w.chain.failReads = false;
+    w.state.time += 5_000;
+    expect(await w.numbers()).toEqual([7]);
+  });
+
+  test("with no list at all there is no snapshot, and the list is tried again 5 seconds later", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.listFails = true;
+    expect(await w.snapshot()).toBeNull();
+    expect(w.state.lists).toBe(1);
+    // The tokens' accounts aren't asked for without a list.
+    expect(w.chain.requests).toHaveLength(0);
+    w.state.time = start + 4_999;
+    expect(await w.snapshot()).toBeNull();
+    expect(w.state.lists).toBe(1);
+    w.state.time = start + 5_000;
+    expect(await w.snapshot()).toBeNull();
+    expect(w.state.lists).toBe(2);
+    expect(errors).toEqual([
+      "[market] live-tokens: unreadable",
+      "[market] live-tokens: unreadable",
+    ]);
+
+    w.state.listFails = false;
+    w.state.time = start + 10_000;
+    expect(await w.numbers()).toEqual([7]);
+    expect(w.state.lists).toBe(3);
+  });
+
+  test("a list that can't be read again doesn't stop the numbers: the tokens listed last are read on", async () => {
+    const w = world();
+    const start = w.state.time;
+    const token = await writeLiveToken(w.chain, { number: 7, sol: SOL });
+    w.state.live = [token];
+    await w.snapshot();
+
+    w.state.listFails = true;
+    w.state.live.push(await writeLiveToken(w.chain, { number: 12 }));
+    w.state.time = start + 60_000;
+    trade(w.chain, token, 2n * SOL);
+    const next = await w.snapshot();
+    expect(next?.tokens.map(({ number }) => number)).toEqual([7]);
+    expect(next?.tokens[0].trustedWithLamports).toBe(2n * SOL);
+    expect(w.state.lists).toBe(2);
+    expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+
+    // With a list in hand it is tried again a minute later, not with every snapshot.
+    w.state.time = start + 115_000;
+    trade(w.chain, token, 4n * SOL);
+    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(4n * SOL);
+    expect(w.state.lists).toBe(2);
+    w.state.time = start + 120_000;
+    await w.snapshot();
+    expect(w.state.lists).toBe(3);
+
+    // However old the list gets, its tokens' numbers are the chain's.
+    w.state.time = start + 24 * 3_600_000;
+    expect(await w.numbers()).toEqual([7]);
+
+    w.state.listFails = false;
+    w.state.time += 60_000;
+    expect(await w.numbers()).toEqual([7, 12]);
+  });
+
+  test("tokens a snapshot leaves out are noted when their count changes, not with every read", async () => {
+    const w = world();
+    const start = w.state.time;
+    const good = await writeLiveToken(w.chain, { number: 7 });
+    const broken = await writeLiveToken(w.chain, { number: 12 });
+    w.state.live = [good, broken];
+    const pool = w.chain.accounts.get(broken.pool)!;
+    w.chain.accounts.delete(broken.pool);
+
+    for (let read = 0; read < 5; read++) {
+      w.state.time = start + read * 5_000;
+      const snapshot = await w.snapshot();
+      expect(snapshot?.leftOut).toBe(1);
+      expect(snapshot?.tokens.map(({ number }) => number)).toEqual([7]);
+    }
+    expect(errors).toEqual(["[market] snapshot: tokens_left_out"]);
+
+    // Readable again: nothing to note. Then two at once.
+    w.chain.set(pool);
+    w.state.time = start + 30_000;
+    expect((await w.snapshot())?.leftOut).toBe(0);
+    expect(errors).toHaveLength(1);
+    w.chain.accounts.delete(good.position);
+    w.chain.accounts.delete(broken.position);
+    w.state.time = start + 35_000;
+    expect(await w.snapshot()).toEqual({
+      tokens: [],
+      leftOut: 2,
+      readAt: (start + 35_000) / 1000,
+    });
+    expect(errors).toEqual([
+      "[market] snapshot: tokens_left_out",
+      "[market] snapshot: tokens_left_out",
+    ]);
+  });
+});
+
+// ---------------------------------------------------------------- the routes, on this server's settings
+
+type RpcCall = { url: string; method: string };
+type RpcFilter =
+  { dataSize: number } | { memcmp: { offset: number; bytes: string } };
+
+/**
+ * A node behind `fetch`, where the server's RPC URL points: it answers
+ * `getProgramAccounts` and `getMultipleAccounts` from `chain`'s accounts the
+ * way a node does, and nothing leaves the process. A request for any other
+ * address fails the test.
+ */
+function fakeNode(chain: FakeChain) {
+  const calls: RpcCall[] = [];
+  const state = { down: false };
+  const json = (account: ChainAccount, data: Uint8Array = account.data) => ({
+    data: [Buffer.from(data).toString("base64"), "base64"],
+    executable: account.executable,
+    lamports: Number(account.lamports),
+    owner: account.owner,
+    rentEpoch: 0,
+    space: account.data.length,
+  });
+  const matches = (filter: RpcFilter, data: Uint8Array) => {
+    if ("dataSize" in filter) return data.length === filter.dataSize;
+    const { offset, bytes } = filter.memcmp;
+    return getBase58Encoder()
+      .encode(bytes)
+      .every((byte, i) => data[offset + i] === byte);
+  };
+  const answer = (method: string, params: unknown[]) => {
+    if (method === "getProgramAccounts") {
+      const [program, config] = params as [
+        Address,
+        {
+          dataSlice?: { offset: number; length: number };
+          filters: RpcFilter[];
+        },
+      ];
+      const slice = config.dataSlice;
+      return [...chain.accounts.values()]
+        .filter(
+          (account) =>
+            account.owner === program &&
+            config.filters.every((filter) => matches(filter, account.data))
+        )
+        .map((account) => ({
+          pubkey: account.address,
+          account: json(
+            account,
+            slice
+              ? account.data.subarray(slice.offset, slice.offset + slice.length)
+              : account.data
+          ),
+        }));
+    }
+    if (method === "getMultipleAccounts") {
+      const [addresses] = params as [Address[]];
+      return {
+        context: { slot: 1 },
+        value: addresses.map((wanted) => {
+          const account = chain.accounts.get(wanted);
+          return account ? json(account) : null;
+        }),
+      };
+    }
+    throw new Error(`The market asked the node for ${method}`);
+  };
+  const impl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const call = JSON.parse(String(init?.body)) as {
+      id: unknown;
+      method: string;
+      params: unknown[];
+    };
+    calls.push({ url, method: call.method });
+    if (url !== SECRET_RPC_URL)
+      throw new Error("A request left for somewhere else");
+    if (state.down) throw new TypeError(`fetch failed: ${SECRET_RPC_URL}`);
+    return new Response(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: call.id,
+        result: answer(call.method, call.params),
+      }),
+      { status: 200, headers: { "content-type": "application/json" } }
+    );
+  }) as typeof fetch;
+  return { impl, calls, state };
+}
+
+describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server's settings", () => {
+  // The server keeps one snapshot for the whole process, so this is one
+  // story told in order, on a clock the test moves.
+  const START = Date.parse("2026-11-10T21:40:30Z");
+  const at = (ms: number) => setSystemTime(new Date(START + ms));
+  const methods = (calls: RpcCall[]) => calls.map((call) => call.method);
+  const tokenRoute = async (number: string) => {
+    const { GET } = await import("@/app/api/market/tokens/[number]/route");
+    return GET(
+      new Request(`http://localhost:3002/api/market/tokens/${number}`),
+      {
+        params: Promise.resolve({ number }),
+      }
+    );
+  };
+  const tokensRoute = async () => {
+    const { GET } = await import("@/app/api/market/tokens/route");
+    return GET();
+  };
+
+  test("from the node's accounts to the routes' answers, with the reads the server allows itself", async () => {
+    const chain = createFakeChain();
+    const node = fakeNode(chain);
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(node.impl);
+    try {
+      at(0);
+      // TT 7 holds 10 SOL, TT 12 was never bought, TT 31's sale is still open.
+      const trusted = await writeLiveToken(chain, {
+        number: 7,
+        sol: 10n * SOL,
+        pulls: 1,
+        lastPullAt: 1_762_800_000n,
+      });
+      const fresh = await writeLiveToken(chain, { number: 12 });
+      writeTokenState(chain, { number: 7 });
+      writeTokenState(chain, { number: 12 });
+      writeTokenState(chain, { number: 31, phase: SalePhase.Open });
+
+      // A path that names no number is refused before anything is read.
+      let response = await tokenRoute("abc");
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: {
+          code: "bad_request",
+          message: "Name the token by its number",
+        },
+      });
+      expect(node.calls).toHaveLength(0);
+
+      // The list: found through the node's index, read again directly, then
+      // the launch records, then the pools with their positions.
+      response = await tokensRoute();
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe(
+        "public, max-age=5, s-maxage=5"
+      );
+      const text = await response.text();
+      const body = JSON.parse(text) as MarketTokensPayload;
+      // No Birdeye key in the tests' settings: no rate, so no dollars; and
+      // a local chain has no charts.
+      expect(body.solUsd).toBeNull();
+      expect(body.chart).toBe("none");
+      expect(body.tokens).toEqual([
+        {
+          number: 7,
+          mint: trusted.mint,
+          pool: trusted.pool,
+          price: { usd: null, sol: "0.000003428571428" },
+          marketCap: {
+            usd: null,
+            sol: "71.999999999",
+            lamports: "71999999999",
+          },
+          trustedWith: {
+            usd: null,
+            sol: "10.000000000",
+            lamports: "10000000000",
+          },
+          pulls: 1,
+          lastPullAt: 1_762_800_000,
+          restartPending: false,
+          atMinimum: false,
+        },
+        {
+          number: 12,
+          mint: fresh.mint,
+          pool: fresh.pool,
+          price: { usd: null, sol: "0.000002380952380" },
+          marketCap: {
+            usd: null,
+            sol: "49.999999999",
+            lamports: "49999999999",
+          },
+          trustedWith: { usd: null, sol: "0.000000000", lamports: "0" },
+          pulls: 0,
+          lastPullAt: null,
+          restartPending: false,
+          atMinimum: true,
+        },
+      ]);
+      expect(methods(node.calls)).toEqual([
+        "getProgramAccounts",
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+      ]);
+      // Asked of the server's RPC, whose URL and key appear nowhere.
+      expect(new Set(node.calls.map((call) => call.url))).toEqual(
+        new Set([SECRET_RPC_URL])
+      );
+      expect(text).not.toContain("api-key");
+      expect(text).not.toContain("rpc.example.com");
+
+      // The other route answers from the same snapshot: no further read.
+      at(3_000);
+      response = await tokenRoute("7");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        readAt: body.readAt,
+        solUsd: null,
+        chart: "none",
+        token: body.tokens[0],
+      });
+      // A token whose sale is still open isn't live, and has no numbers.
+      response = await tokenRoute("31");
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({
+        error: {
+          code: "not_found",
+          message: "No live token has this number",
+        },
+      });
+      expect(node.calls).toHaveLength(4);
+
+      // Five seconds on, after a buy of TT 12: the numbers are read again
+      // (two requests), the list isn't.
+      trade(chain, fresh, SOL);
+      at(5_000);
+      const bought = (await (
+        await tokenRoute("12")
+      ).json()) as MarketTokenPayload;
+      expect(bought.token.trustedWith.lamports).toBe("1000000000");
+      expect(bought.token.atMinimum).toBe(false);
+      expect(methods(node.calls).slice(4)).toEqual([
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+      ]);
+
+      // TT 31 launches: it is live from the minute's next list on.
+      const launched = await writeLiveToken(chain, { number: 31, sol: SOL });
+      writeTokenState(chain, { number: 31 });
+      at(55_000);
+      expect((await tokenRoute("31")).status).toBe(404);
+      at(60_000);
+      response = await tokenRoute("31");
+      expect(response.status).toBe(200);
+      expect(((await response.json()) as MarketTokenPayload).token.mint).toBe(
+        launched.mint
+      );
+      expect(
+        methods(node.calls).filter((method) => method === "getProgramAccounts")
+      ).toHaveLength(2);
+
+      // The node goes down: the last snapshot for up to a minute, then 503.
+      node.state.down = true;
+      at(65_000);
+      response = await tokensRoute();
+      expect(response.status).toBe(200);
+      expect(
+        ((await response.json()) as MarketTokensPayload).tokens.map(
+          (token) => token.number
+        )
+      ).toEqual([7, 12, 31]);
+      at(119_999);
+      expect((await tokensRoute()).status).toBe(200);
+      at(120_000);
+      response = await tokensRoute();
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const unavailable = await response.text();
+      expect(JSON.parse(unavailable)).toEqual({
+        error: {
+          code: "unavailable",
+          message: "Market data isn't available right now",
+        },
+      });
+      expect(unavailable).not.toContain("api-key");
+      expect((await tokenRoute("7")).status).toBe(503);
+      // What failed is logged as a code, once per read, never per visitor.
+      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.join("\n")).not.toContain("api-key");
+      const logged = errors.length;
+      for (let i = 0; i < 20; i++) await tokensRoute();
+      expect(errors).toHaveLength(logged);
+
+      // And back.
+      node.state.down = false;
+      at(125_000);
+      response = await tokensRoute();
+      expect(response.status).toBe(200);
+      expect(
+        ((await response.json()) as MarketTokensPayload).tokens
+      ).toHaveLength(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("this server's dependencies: no Birdeye key in the tests, so no rate and nobody asked", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
+      throw new Error("The market fetched something");
+    }) as unknown as typeof fetch);
+    try {
+      expect(await marketDependencies.solUsd()).toBeNull();
+      expect(marketDependencies.chart()).toBe("none");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe("a hung node", () => {
+  test("the chain gets ten seconds for a read", () => {
+    expect(MARKET_READ_TIMEOUT_MS).toBe(10_000);
+  });
+
+  test("a read that doesn't come back in time counts as failed: no snapshot, then the next read's", async () => {
+    const chain = createFakeChain();
+    const token = await writeLiveToken(chain, { number: 4 });
+    const state = { time: 1_762_810_830_000, hangs: true };
+    const { snapshot } = createMarketSnapshots({
+      reader: {
+        getAccounts: (addresses) =>
+          state.hangs
+            ? new Promise(() => {})
+            : chain.reader.getAccounts(addresses),
+      },
+      listLiveTokens: async () => [sale(token)],
+      now: () => state.time,
+      readTimeoutMs: 20,
+    });
+    // Nobody waits longer than the limit, and the failure is a code.
+    expect(await snapshot()).toBeNull();
+    expect(errors).toEqual(["[market] snapshot: unreadable"]);
+    // Five seconds on the node answers again.
+    state.hangs = false;
+    state.time += MARKET_REFRESH_MS;
+    expect((await snapshot())?.tokens.map((t) => t.number)).toEqual([4]);
+  });
+
+  test("a list of live tokens that doesn't come back in time is a failed read too", async () => {
+    const state = { time: 1_762_810_830_000 };
+    const { snapshot } = createMarketSnapshots({
+      reader: createFakeChain().reader,
+      listLiveTokens: () => new Promise(() => {}),
+      now: () => state.time,
+      readTimeoutMs: 20,
+    });
+    expect(await snapshot()).toBeNull();
+    expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+  });
+});
+
+describe("a snapshot says when it was read", () => {
+  test("the time its read began, in unix seconds; a stale one keeps its own", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [await writeLiveToken(w.chain, { number: 4 })];
+    expect((await w.snapshot())?.readAt).toBe(start / 1000);
+    // The chain can't be read: the last snapshot is served, with its own time.
+    w.state.listFails = true;
+    w.chain.reader.getAccounts = async () => {
+      throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
+    };
+    w.state.time = start + 20_000;
+    expect((await w.snapshot())?.readAt).toBe(start / 1000);
+  });
+});
