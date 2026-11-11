@@ -462,10 +462,15 @@ async function readAccountsOfKind(
   return accounts;
 }
 
-/** A token's trusted sale, as the catch-up job needs it. */
+/**
+ * A token and its trusted sale, as the catch-up job needs them, and the
+ * market snapshot for the live ones (market-chain.ts).
+ */
 export type SaleSummary = {
   owner: Address;
   mint: Address;
+  /** The token's number: the n in "TT n". */
+  number: number;
   phase: SalePhase;
   /** Unix time of the owner's close; 0 while the sale is open. */
   closedAt: bigint;
@@ -505,6 +510,7 @@ export async function listSalesInPhase(
         return {
           owner: state.owner,
           mint: state.mint,
+          number: state.number,
           phase: state.phase,
           closedAt: state.closedAt,
           presaleTotal: state.presaleTotal,

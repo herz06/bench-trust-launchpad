@@ -3189,6 +3189,7 @@ function job(w: World, overrides: Partial<SettleDependencies> = {}) {
         .map(({ value }) => ({
           owner: value.owner,
           mint: value.mint,
+          number: value.number,
           phase: value.phase,
           closedAt: value.closedAt,
           presaleTotal: value.presaleTotal,
@@ -5722,6 +5723,7 @@ describe("the launcher's dependencies from the settings", () => {
         {
           owner: tokens[1].owner,
           mint: tokens[1].mint,
+          number: 31,
           phase: SalePhase.Closed,
           closedAt: CLOSED_AT,
           presaleTotal: 2n * SOL,
