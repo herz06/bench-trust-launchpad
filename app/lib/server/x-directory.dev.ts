@@ -1,0 +1,114 @@
+import "server-only";
+import { users } from "@bench-network/db";
+import { asc, like } from "drizzle-orm";
+import { db, type Database } from "./db";
+import { serverEnv } from "./env";
+import { fakeXUserId } from "./fake-turnkey.dev";
+import {
+  normalizeXHandle,
+  X_SEARCH_MAX_ACCOUNTS,
+  XDirectoryError,
+  xSearchText,
+  type XAccount,
+  type XDirectory,
+} from "./x-directory";
+
+/**
+ * The fake X login's accounts (dev builds with TURNKEY_FAKE=1 only; this
+ * file is `*.dev.ts`). It stands in for twitterapi.io (x-directory.ts) where
+ * X itself is the fake login's page: there every handle is an account, with
+ * the id the fake login signs it in under (`fake_<handle>`), so an invite
+ * sent to a handle reaches whoever signs in with it. twitterapi.io would
+ * answer with X's real accounts, whose ids no fake login ever has.
+ *
+ * Nothing is asked of anyone outside: a search reads the handles of the
+ * members who signed up with the fake login from Bench's own database.
+ * scripts/check-production-build.mjs fails a production build that contains
+ * this file.
+ */
+
+/** The marker scripts/check-production-build.mjs looks for: a production build must never contain the fake accounts. */
+export const FAKE_X_DIRECTORY_KEY = "bench-fake-x-directory-v1";
+
+function assertFake() {
+  if (process.env.NODE_ENV === "production" || !serverEnv.TURNKEY_FAKE) {
+    throw new Error(
+      `The fake X accounts (${FAKE_X_DIRECTORY_KEY}) need TURNKEY_FAKE=1 in a dev build`
+    );
+  }
+}
+
+/** The fake login's account for a handle: what its sign-in gives (fake-turnkey.dev.ts). */
+const fakeAccount = (handle: string): XAccount => ({
+  id: fakeXUserId(handle),
+  handle,
+  name: `Fake ${handle}`,
+  avatarUrl: null,
+  followers: null,
+});
+
+export function createFakeXDirectory(deps: {
+  /** The X handles of the members who signed up with the fake login (their x_user_id starts with "fake_"), lowercase. */
+  memberHandles(): Promise<string[]>;
+}): XDirectory {
+  assertFake();
+  return {
+    /** With the fake login every handle is an account. */
+    async byHandle(input) {
+      const handle = normalizeXHandle(input);
+      return handle ? fakeAccount(handle) : null;
+    },
+
+    /**
+     * The members whose handle starts with what was typed, in the order
+     * they are given, then what was typed itself if it is a handle: at most
+     * 8, none twice. Nothing for what the real search wouldn't ask about.
+     */
+    async search(query) {
+      const text = xSearchText(query);
+      if (text === null) return [];
+      let members: string[];
+      try {
+        members = await deps.memberHandles();
+      } catch {
+        // As the real lookup fails: a fixed line, and nothing of the error.
+        console.error("[x-directory] dev: the members can't be read");
+        throw new XDirectoryError("unavailable");
+      }
+      const found = new Set<string>();
+      for (const member of members) {
+        const handle = normalizeXHandle(member);
+        if (handle?.startsWith(text)) found.add(handle);
+      }
+      const typed = normalizeXHandle(text);
+      if (typed) found.add(typed);
+      return [...found].slice(0, X_SEARCH_MAX_ACCOUNTS).map(fakeAccount);
+    },
+  };
+}
+
+/**
+ * The X handles of the members who signed up with the fake login,
+ * lowercase, in the handles' order. Dev members seeded another way
+ * (`dev_<handle>`) and real ones are not among them: no fake login signs in
+ * as them.
+ */
+export async function fakeLoginHandles(
+  database: Database = db
+): Promise<string[]> {
+  assertFake();
+  const rows = await database
+    .select({ xHandle: users.xHandle })
+    .from(users)
+    // "\_" is an underscore itself: alone it would stand for any character.
+    .where(like(users.xUserId, "fake\\_%"))
+    .orderBy(asc(users.xHandle));
+  return rows.map((row) => row.xHandle.toLowerCase());
+}
+
+/** The fake X login's accounts for this server: its members come from the database. */
+export function fakeXDirectory(database: Database = db): XDirectory {
+  return createFakeXDirectory({
+    memberHandles: () => fakeLoginHandles(database),
+  });
+}
