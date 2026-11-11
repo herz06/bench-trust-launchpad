@@ -1,0 +1,72 @@
+import type { MarketAmount, MarketPrice } from "./market/types";
+
+/**
+ * How the pages write money. Every figure of Bench's routes comes in dollars
+ * and in SOL (app/lib/market/types.ts); a page shows the dollars, and the
+ * SOL wherever there is no rate, labelled as SOL: nothing is ever shown as
+ * dollars that isn't (docs/docs-index.md, step 8). Formatting only: nothing
+ * here decides how much money moves.
+ */
+
+export function formatUsd(value: number): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  if (abs === 0) return "$0";
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e4) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  if (abs >= 100) return `${sign}$${Math.round(abs).toLocaleString("en-US")}`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+/** A token's price in dollars: tiny at the bottom, so three significant digits there. */
+export function formatUsdPrice(value: number): string {
+  if (value === 0) return "$0";
+  if (value >= 0.01) return `$${value.toFixed(4)}`;
+  const digits = Math.min(12, 2 - Math.floor(Math.log10(value)));
+  return `$${value.toFixed(digits)}`;
+}
+
+/** Lamports as SOL with up to three decimal places. */
+export function formatSol(lamports: bigint): string {
+  const negative = lamports < 0n;
+  const abs = negative ? -lamports : lamports;
+  if (abs > 0n && abs < 1_000_000n) return "<0.001 SOL";
+  const milli = abs / 1_000_000n;
+  const fraction = (milli % 1_000n)
+    .toString()
+    .padStart(3, "0")
+    .replace(/0+$/, "");
+  return `${negative ? "-" : ""}${milli / 1_000n}${fraction ? `.${fraction}` : ""} SOL`;
+}
+
+/** A price in SOL per token, as the routes give it, cut to three significant digits. */
+export function formatSolPrice(sol: string): string {
+  const value = Number(sol);
+  if (!Number.isFinite(value) || value === 0) return "0 SOL";
+  if (value >= 0.01) return `${value.toFixed(4)} SOL`;
+  const digits = Math.min(15, 2 - Math.floor(Math.log10(value)));
+  return `${value.toFixed(digits)} SOL`;
+}
+
+/** An amount as a page shows it: dollars where the answer has a rate, SOL otherwise. */
+export function money(amount: MarketAmount): string {
+  return amount.usd === null
+    ? formatSol(BigInt(amount.lamports))
+    : formatUsd(Number(amount.usd));
+}
+
+/** A token's price as a page shows it: dollars where the answer has a rate, SOL otherwise. */
+export function priceLabel(price: MarketPrice): string {
+  return price.usd === null
+    ? formatSolPrice(price.sol)
+    : formatUsdPrice(Number(price.usd));
+}
+
+/** How long ago a moment was, in the largest unit that fits: "3d", "5h", "12m", "now". */
+export function ago(unixSeconds: number, nowSeconds: number): string {
+  const seconds = Math.max(0, nowSeconds - unixSeconds);
+  if (seconds < 60) return "now";
+  if (seconds < 3_600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3_600)}h`;
+  return `${Math.floor(seconds / 86_400)}d`;
+}

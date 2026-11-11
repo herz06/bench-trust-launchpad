@@ -1,0 +1,187 @@
+import { describe, expect, test } from "bun:test";
+import type { KnownPerson } from "../identity/types";
+import { joinPeople } from "../people/join";
+import { ownerOf, totalLabel, tradeRows } from "./trade-rows";
+import type { MarketAmount, MarketToken } from "./types";
+
+const amount = (sol: number, usd: number | null = sol * 100): MarketAmount => ({
+  usd: usd === null ? null : String(usd),
+  sol: sol.toFixed(9),
+  lamports: String(BigInt(Math.round(sol * 1e9))),
+});
+
+const token = (
+  number: number,
+  capSol: number,
+  more: Partial<MarketToken> = {}
+): MarketToken => ({
+  number,
+  mint: `mint${number}`,
+  pool: `pool${number}`,
+  price: { usd: "0.0002", sol: "0.000002" },
+  marketCap: amount(capSol),
+  trustedWith: amount(1),
+  pulls: 0,
+  lastPullAt: null,
+  restartPending: false,
+  atMinimum: false,
+  launchedAt: 1_000 + number,
+  ownerConfirmed: true,
+  connections: 3,
+  ...more,
+});
+
+const person = (
+  tokenNumber: number,
+  relation: KnownPerson["relation"],
+  handle: string
+): KnownPerson => ({
+  tokenNumber,
+  relation,
+  xHandle: `${handle}_x`,
+  benchHandle: handle,
+  name: `${handle} Name`,
+  avatarUrl: null,
+});
+
+const tokens = [
+  token(9, 50, { pulls: 1, lastPullAt: 900 }),
+  token(10, 80),
+  token(12, 80, { launchedAt: 5_000 }),
+  token(15, 60, { pulls: 2 }),
+];
+const everyone = [
+  person(9, "pulled", "herz0g"),
+  person(15, "published", "dn6"),
+];
+const mine = [person(12, "connection", "lena"), person(7, "self", "me")];
+const base = {
+  tokens,
+  people: joinPeople(everyone, mine),
+  publicNumbers: new Set(everyone.map((one) => one.tokenNumber)),
+  mutual: { "10": [12, 99] },
+  filter: "mcap" as const,
+  search: "",
+};
+const numbers = (rows: { token: MarketToken }[]) =>
+  rows.map((row) => row.token.number);
+
+describe("the Trade page's list", () => {
+  test("by market cap: the largest first, the lower number first where equal", () => {
+    expect(numbers(tradeRows(base))).toEqual([10, 12, 15, 9]);
+  });
+
+  test("new: the newest launch first", () => {
+    expect(numbers(tradeRows({ ...base, filter: "new" }))).toEqual([
+      12, 15, 10, 9,
+    ]);
+  });
+
+  test("public profiles: the tokens whose owner everyone may see", () => {
+    expect(numbers(tradeRows({ ...base, filter: "public" }))).toEqual([15, 9]);
+  });
+
+  test("anonymous: the tokens whose owner this viewer may not see", () => {
+    expect(numbers(tradeRows({ ...base, filter: "anon" }))).toEqual([10]);
+    // Signed out, a connection's token is anonymous too.
+    expect(
+      numbers(
+        tradeRows({ ...base, people: joinPeople(everyone, []), filter: "anon" })
+      )
+    ).toEqual([10, 12]);
+  });
+
+  test("a row names its owner only where the viewer may see them", () => {
+    const rows = tradeRows(base);
+    const row = (number: number) =>
+      rows.find((one) => one.token.number === number)!;
+    expect(row(12).label).toBe("TT 12 (@lena)");
+    expect(row(12).owner?.relation).toBe("connection");
+    expect(row(10).label).toBe("TT 10");
+    expect(row(10).owner).toBeNull();
+  });
+
+  test("the red circle is for a token whose owner has pulled at least once", () => {
+    const pulled = tradeRows(base)
+      .filter((row) => row.pulled)
+      .map((row) => row.token.number);
+    expect(pulled.sort((a, b) => a - b)).toEqual([9, 15]);
+  });
+
+  test("the viewer's connections among an owner's: only people the viewer has", () => {
+    const row = tradeRows(base).find((one) => one.token.number === 10)!;
+    // 99 is in the answer but not among the viewer's people: it is left out.
+    expect(row.mutual.map((one) => one.tokenNumber)).toEqual([12]);
+    expect(
+      tradeRows(base).find((one) => one.token.number === 9)!.mutual
+    ).toEqual([]);
+  });
+
+  test("a search by number finds that token, however it is written", () => {
+    for (const search of ["12", "TT 12", "tt12", " Tt 12 "])
+      expect(numbers(tradeRows({ ...base, search }))).toEqual([12]);
+    expect(numbers(tradeRows({ ...base, search: "1" }))).toEqual([]);
+  });
+
+  test("a search by handle or name finds only owners the viewer may see", () => {
+    expect(numbers(tradeRows({ ...base, search: "@len" }))).toEqual([12]);
+    expect(numbers(tradeRows({ ...base, search: "DN6_X" }))).toEqual([15]);
+    expect(numbers(tradeRows({ ...base, search: "herz0g name" }))).toEqual([9]);
+    // Signed out, the same search finds nothing: TT 12's owner isn't shown.
+    expect(
+      numbers(
+        tradeRows({ ...base, people: joinPeople(everyone, []), search: "len" })
+      )
+    ).toEqual([]);
+  });
+
+  test("nobody is put to a token whose owner isn't confirmed, whatever the lists hold for its number", () => {
+    // The lists go by number. Here they hold someone for 9 (public), for 12
+    // (the viewer's connection) and for 15 (public), from before these
+    // tokens turned out to be someone else's on the chain.
+    const unconfirmed = tokens.map((one) => ({
+      ...one,
+      ownerConfirmed: false,
+      connections: null,
+    }));
+    const rows = tradeRows({
+      ...base,
+      tokens: unconfirmed,
+      mutual: { "9": [12], "10": [12] },
+    });
+    expect(rows.map((row) => [row.label, row.owner, row.mutual])).toEqual([
+      ["TT 10", null, []],
+      ["TT 12", null, []],
+      ["TT 15", null, []],
+      ["TT 9", null, []],
+    ]);
+    // They are anonymous tokens for every filter and every search.
+    expect(
+      numbers(tradeRows({ ...base, tokens: unconfirmed, filter: "public" }))
+    ).toEqual([]);
+    expect(
+      numbers(tradeRows({ ...base, tokens: unconfirmed, filter: "anon" }))
+    ).toEqual([10, 12, 15, 9]);
+    for (const search of ["herz0g", "lena", "dn6", "@dn6", "Name"])
+      expect(tradeRows({ ...base, tokens: unconfirmed, search })).toEqual([]);
+    // By number they are still found, and the red circle is the chain's.
+    const [nine] = tradeRows({ ...base, tokens: unconfirmed, search: "TT 9" });
+    expect([nine.label, nine.pulled]).toEqual(["TT 9", true]);
+
+    // One token of the list, and only that one.
+    const mixed = tokens.map((one) =>
+      one.number === 12 ? { ...one, ownerConfirmed: false } : one
+    );
+    expect(
+      tradeRows({ ...base, tokens: mixed }).map((row) => row.label)
+    ).toEqual(["TT 10", "TT 12", "TT 15 (@dn6)", "TT 9 (@herz0g)"]);
+    expect(ownerOf(mixed[2], base.people)).toBeNull();
+    expect(ownerOf(tokens[2], base.people)?.benchHandle).toBe("lena");
+  });
+
+  test("a tile adds up in dollars only where every amount has a dollar figure", () => {
+    expect(totalLabel([amount(50), amount(80)])).toBe("$13.0K");
+    expect(totalLabel([amount(50), amount(80, null)])).toBe("130 SOL");
+    expect(totalLabel([])).toBe("$0");
+  });
+});
