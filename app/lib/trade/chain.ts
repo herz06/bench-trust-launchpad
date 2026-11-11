@@ -13,21 +13,39 @@
  * the chain. The box loads it when it opens, again every few seconds while
  * it is open, and once more when the member presses the button.
  *
+ * **Which pool is the token's, and whether the token is the member's own,
+ * is the chain's word, not a server's.** Bench's route names the token's
+ * mint and pool; the pool is traded on only if the launch record that
+ * Bench's program wrote for that mint names it too. And a member is the
+ * token's owner if the program's token state of their wallet is this
+ * token's.
+ *
  * The reader is a parameter, so tests pass their own. No server-only code.
  */
 import {
   createSolanaRpc,
   getAddressDecoder,
+  getAddressEncoder,
   getBase64Encoder,
+  getProgramDerivedAddress,
   getU64Decoder,
   type Address,
   type Blockhash,
+  type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
   findGlobalPda,
+  findTokenStatePda,
   getGlobalDecoder,
   getGlobalSize,
+  getLaunchRecordDecoder,
+  getLaunchRecordSize,
+  getTokenStateDecoder,
+  getTokenStateSize,
   GLOBAL_DISCRIMINATOR,
+  LAUNCH_RECORD_DISCRIMINATOR,
+  LAUNCH_SEED,
+  TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { decodeDammPool, type DammPool } from "../damm-pool";
 import {
@@ -105,6 +123,26 @@ export function createTradeChainReader(rpcUrl: string): TradeChainReader {
   };
 }
 
+/**
+ * `account`'s data if it is the program's own account of one kind: owned
+ * by the program, of that kind's size, with its discriminator. Else null.
+ */
+function programAccount(
+  account: TradeChainAccount | null,
+  programId: Address,
+  size: number,
+  discriminator: ReadonlyUint8Array
+): Uint8Array | null {
+  if (
+    !account ||
+    account.owner !== programId ||
+    account.data.length !== size ||
+    !discriminator.every((byte, i) => account.data[i] === byte)
+  )
+    return null;
+  return account.data;
+}
+
 /** A System Program account that was never set: how the settings write "no treasury". */
 const UNSET_ADDRESS = "11111111111111111111111111111111" as Address;
 
@@ -120,15 +158,65 @@ export async function loadTreasury(
 ): Promise<Address | null> {
   const [address] = await findGlobalPda({ programAddress: programId });
   const [account] = await reader.accounts([address]);
-  if (
-    !account ||
-    account.owner !== programId ||
-    account.data.length !== getGlobalSize() ||
-    !GLOBAL_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
-  )
-    return null;
-  const { treasury } = getGlobalDecoder().decode(account.data);
+  const data = programAccount(
+    account,
+    programId,
+    getGlobalSize(),
+    GLOBAL_DISCRIMINATOR
+  );
+  if (!data) return null;
+  const { treasury } = getGlobalDecoder().decode(data);
   return treasury === UNSET_ADDRESS ? null : treasury;
+}
+
+/**
+ * The pool that Bench's program recorded for the token in `account`, its
+ * launch record (`["launch", mint]`); null if the account isn't the
+ * program's launch record of that mint.
+ */
+function recordedPool(
+  account: TradeChainAccount | null,
+  programId: Address,
+  mint: Address
+): Address | null {
+  const data = programAccount(
+    account,
+    programId,
+    getLaunchRecordSize(),
+    LAUNCH_RECORD_DISCRIMINATOR
+  );
+  if (!data) return null;
+  try {
+    const record = getLaunchRecordDecoder().decode(data);
+    return record.mint === mint ? record.pool : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The mint of the token `wallet` owns, from `account`, the program's token
+ * state of that wallet (`["token_state", owner]`); null if the wallet has
+ * no token.
+ */
+function ownedMint(
+  account: TradeChainAccount | null,
+  programId: Address,
+  wallet: Address
+): Address | null {
+  const data = programAccount(
+    account,
+    programId,
+    getTokenStateSize(),
+    TOKEN_STATE_DISCRIMINATOR
+  );
+  if (!data) return null;
+  try {
+    const state = getTokenStateDecoder().decode(data);
+    return state.owner === wallet ? state.mint : null;
+  } catch {
+    return null;
+  }
 }
 
 /** An SPL token account: its size, and where its mint, its owner, its amount and its state sit. */
@@ -178,6 +266,12 @@ export type TradeState = {
     hasTokenAccount: boolean;
     /** Whether the member's wrapped-SOL account exists (a trade creates and closes it). */
     hasWsolAccount: boolean;
+    /**
+     * The token is the member's own: the program's token state of their
+     * wallet is this token's. An owner doesn't trade their token
+     * (refusal.ts).
+     */
+    ownsToken: boolean;
   } | null;
   /**
    * The referral account to name in a trade: the treasury's wrapped-SOL
@@ -189,16 +283,19 @@ export type TradeState = {
 
 /**
  * The pool, the member's wallet and accounts, and the referral account, in
- * one request. Null if `pool` isn't the token's pool as a quote needs it:
- * DAMM v2's, a pool account, pairing `mint` with wrapped SOL.
+ * one request. Null if `pool` isn't the token's pool as a trade needs it:
+ * the pool that Bench's program recorded at the launch of `mint`, DAMM
+ * v2's, a pool account, pairing `mint` with wrapped SOL.
  *
  * `member` names the wallet and its two token accounts for the mint
  * (instructions.ts: findTraderAccounts); null for a visitor, for whom only
- * the pool is read.
+ * the pool and its record are read.
  */
 export async function loadTradeState(
   reader: TradeChainReader,
   input: {
+    /** Bench's program: its launch record says which pool is the token's. */
+    programId: Address;
     mint: Address;
     pool: Address;
     member: { wallet: Address; tokens: Address; wsol: Address } | null;
@@ -206,18 +303,34 @@ export async function loadTradeState(
     treasury: Address | null;
   }
 ): Promise<TradeState | null> {
-  const { mint, member, treasury } = input;
-  const referral = treasury ? await findReferralAccount(treasury) : null;
+  const { programId, mint, member, treasury } = input;
+  const [[launchRecord], referral, ownState] = await Promise.all([
+    getProgramDerivedAddress({
+      programAddress: programId,
+      seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
+    }),
+    treasury ? findReferralAccount(treasury) : null,
+    member
+      ? findTokenStatePda(
+          { owner: member.wallet },
+          { programAddress: programId }
+        ).then(([found]) => found)
+      : null,
+  ]);
   const addresses = [
     input.pool,
-    ...(member ? [member.wallet, member.tokens, member.wsol] : []),
+    launchRecord,
+    ...(member && ownState
+      ? [member.wallet, member.tokens, member.wsol, ownState]
+      : []),
     ...(referral ? [referral] : []),
   ];
   const accounts = await reader.accounts(addresses);
   if (accounts.length !== addresses.length)
     throw new Error("The accounts read don't match the ones asked for");
 
-  const poolAccount = accounts[0];
+  const [poolAccount, recordAccount] = accounts;
+  if (recordedPool(recordAccount, programId, mint) !== input.pool) return null;
   if (!poolAccount || poolAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
     return null;
   let pool: DammPool;
@@ -239,7 +352,7 @@ export async function loadTradeState(
         : null,
   };
   if (member) {
-    const [, wallet, tokens, wsol] = accounts;
+    const [, , wallet, tokens, wsol, tokenState] = accounts;
     const holding = tokenAmount(tokens, mint, member.wallet);
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
@@ -247,6 +360,7 @@ export async function loadTradeState(
       hasTokenAccount: holding !== null,
       hasWsolAccount:
         tokenAmount(wsol, WSOL_MINT_ADDRESS, member.wallet) !== null,
+      ownsToken: ownedMint(tokenState, programId, member.wallet) === mint,
     };
   }
   return state;
