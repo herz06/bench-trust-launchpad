@@ -137,6 +137,7 @@ describe("decodeDammPool", () => {
     put(data, scheduler("reduction_factor"), 8, 600_000n);
     put(data, at("pool_fees.protocol_fee_percent"), 1, 20n);
     put(data, at("pool_fees.referral_fee_percent"), 1, 21n);
+    put(data, at("pool_fees.dynamic_fee.initialized"), 1, 1n);
     put(data, at("pool_fees.init_sqrt_price"), 16, template.sqrtMinPrice);
     data.set(tokenA.bytes, at("token_a_mint"));
     data.set(tokenB.bytes, at("token_b_mint"));
@@ -166,6 +167,7 @@ describe("decodeDammPool", () => {
       },
       protocolFeePercent: 20,
       referralFeePercent: 21,
+      dynamicFee: true,
       initSqrtPrice: template.sqrtMinPrice,
       tokenAMint: tokenA.address,
       tokenBMint: tokenB.address,

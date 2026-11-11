@@ -23,10 +23,10 @@
  * Meteora's SDK (cp-amm-sdk 1.5.1, `getSwapResultFromExactInput` and what it
  * calls), which the app doesn't import: it needs web3.js v1.
  *
- * Not in here: DAMM v2's dynamic (volatility) fee. No Bench pool has one and
- * ../damm-pool.ts doesn't read it, so a pool that were given one would be
- * quoted without it. A pool whose fee schedule or fee mode isn't Bench's is
- * refused (see `feeNumerator`).
+ * Not in here: DAMM v2's dynamic (volatility) fee. No Bench pool has one,
+ * and a pool that were given one is refused like any pool whose fee
+ * schedule or fee mode isn't Bench's (see `feeNumerator`): it would fill
+ * for less than is worked out here.
  *
  * Pure arithmetic on bigints. No server-only code and no Node API: it runs
  * in a browser.
@@ -82,15 +82,16 @@ function divideUp(a: bigint, b: bigint): bigint {
  *
  * Throws for a pool that isn't Bench's in what its fee depends on: another
  * fee mode than the linear market-cap schedule, a schedule that ends sooner,
- * or fees in anything but SOL. A quote for such a pool would be wrong
- * without saying so.
+ * fees in anything but SOL, or a dynamic fee on top. A quote for such a
+ * pool would be wrong without saying so.
  */
 export function feeNumerator(pool: DammPool): bigint {
   const { fee } = pool;
   if (
     fee.baseFeeMode !== FEE_MODE_MARKET_CAP_LINEAR ||
     fee.schedulerExpirationDuration !== FEE_SCHEDULER_EXPIRATION ||
-    pool.collectFeeMode !== COLLECT_FEE_ONLY_SOL
+    pool.collectFeeMode !== COLLECT_FEE_ONLY_SOL ||
+    pool.dynamicFee
   )
     throw new Error("Not a Bench pool: it charges its fee another way");
   if (pool.sqrtPrice <= pool.initSqrtPrice) return fee.cliffFeeNumerator;

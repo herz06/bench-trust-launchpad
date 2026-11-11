@@ -647,7 +647,10 @@ describe("feeNumerator", () => {
     };
     // Fees in both tokens.
     const inBoth = { ...pool, collectFeeMode: 0 };
-    for (const other of [exponential, ending, inBoth]) {
+    // DAMM v2's dynamic fee on top of the schedule's: such a pool fills for
+    // less than the schedule alone says.
+    const volatile = { ...pool, dynamicFee: true };
+    for (const other of [exponential, ending, inBoth, volatile]) {
       expect(() => feeNumerator(other)).toThrow(refused);
       expect(() => quoteBuy(other, SOL)).toThrow(refused);
       expect(() => quoteSell(other, 1_000_000n)).toThrow(refused);

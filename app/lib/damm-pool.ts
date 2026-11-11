@@ -35,6 +35,13 @@ export type DammPool = {
   };
   protocolFeePercent: number;
   referralFeePercent: number;
+  /**
+   * Whether the pool has DAMM v2's dynamic (volatility) fee, which is
+   * charged on top of the schedule's. `launch` gives no Bench pool one; a
+   * pool that had one would fill for less than the schedule alone says
+   * (app/lib/trade/quote.ts refuses to quote it).
+   */
+  dynamicFee: boolean;
   /** The price the fee schedule starts from. */
   initSqrtPrice: bigint;
   tokenAMint: Address;
@@ -119,6 +126,9 @@ export function decodeDammPool(data: Uint8Array): DammPool {
     },
     protocolFeePercent: data[48],
     referralFeePercent: data[50],
+    // pool_fees.dynamic_fee begins after five bytes of padding, with the
+    // byte that says whether it is set up.
+    dynamicFee: data[56] !== 0,
     initSqrtPrice: u128(152),
     tokenAMint: key(168),
     tokenBMint: key(200),
