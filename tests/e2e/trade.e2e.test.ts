@@ -35,6 +35,13 @@
  * - After a pull the pool is at its minimum price, where the program takes
  *   no sale and `maxSellTokens` says 0; after the next buy it takes exactly
  *   what `maxSellTokens` says, and not one base unit more.
+ * - One trade goes all the way through the page's own code
+ *   (app/lib/trade/client.ts: the chain check, the checks of the screen,
+ *   the simulation, the limits, the send and the following), with someone
+ *   else's buy landing while the wallet signs. It fills as the pool quoted
+ *   when it ran: the limits a trade is sent with are what its simulation
+ *   used plus headroom, since the same swap uses more compute units once
+ *   the pool has moved.
  *
  * Runs against the surfnet in TRADE_E2E_RPC and skips without it. It uses
  * Surfpool's cheatcodes, so a surfnet only, never devnet itself: on a fresh
@@ -58,6 +65,7 @@ import {
   appendTransactionMessageInstructions,
   createSolanaRpc,
   createTransactionMessage,
+  decompileTransactionMessage,
   estimateAndSetResourceLimitsFactory,
   estimateResourceLimitsFactory,
   fillTransactionMessageProvisoryResourceLimits,
@@ -76,6 +84,8 @@ import {
   getStructDecoder,
   getTransactionDecoder,
   getTransactionEncoder,
+  getTransactionMessageComputeUnitLimit,
+  getTransactionMessageLoadedAccountsDataSizeLimit,
   getU128Decoder,
   getU64Decoder,
   getU8Decoder,
@@ -87,6 +97,7 @@ import {
   signBytes,
   signTransactionMessageWithSigners,
   type Address,
+  type Base64EncodedWireTransaction,
   type Instruction,
   type KeyPairSigner,
   type Signature,
@@ -177,6 +188,8 @@ import {
   type TrustedSaleDependencies,
 } from "@/app/lib/server/trusted-sale-relay";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
+import { createTradeChainReader } from "@/app/lib/trade/chain";
+import { makeTrade } from "@/app/lib/trade/client";
 import {
   findPoolAccounts,
   findTraderAccounts,
@@ -199,6 +212,7 @@ import {
   findReferralAccount,
   isReferralAccount,
 } from "@/app/lib/trade/referral";
+import { createTradeNetwork } from "@/app/lib/trade/send";
 import {
   getFundTraderInstructions,
   getSwapInstruction,
@@ -952,6 +966,11 @@ suite(
           break;
         await new Promise((resolve) => setTimeout(resolve, 200));
       }
+      return landed(signature);
+    }
+
+    /** What became of a transaction that was sent: read back from the chain, failed or not. */
+    async function landed(signature: Signature): Promise<Landed> {
       for (let attempt = 0; attempt < 150; attempt += 1) {
         const found = await rpc
           .getTransaction(signature, {
@@ -2107,6 +2126,146 @@ suite(
         expect(maxSellTokens(sold.after.pool)).toBe(0n);
         console.log(
           `[e2e] after a buy for ${sol(SOL)} the most that could be sold was ${most} base units, for ${sol(sold.quote.amountOut)}; one more was refused. The price then stood ${sold.after.pool.sqrtPrice - sold.after.pool.sqrtMinPrice} above the minimum of ${sold.after.pool.sqrtMinPrice}`
+        );
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "a trade made by the page's own code still fills when someone else's buy lands between its simulation and its landing: its limits leave room for a pool that has moved",
+      async () => {
+        const ref = await poolRef(ids.pulled);
+        const trader = await wallet(2n * SOL);
+        const walletMinimum = BigInt(
+          await rpc.getMinimumBalanceForRentExemption(0n).send()
+        );
+        // What the member sees and presses: a buy for 0.005 SOL, for at
+        // least 2.5% less than the quote on their screen.
+        const seen = await look(trader.address, ref);
+        const amountIn = SOL / 200n;
+        const seenQuote = quoteBuy(seen.pool, amountIn);
+        if (!seenQuote) throw new Error("no quote: the pool wouldn't fill it");
+        const order = {
+          side: "buy" as const,
+          amountIn,
+          minimumOut: minimumOut(seenQuote.amountOut),
+        };
+
+        /** What happened while the wallet was asked to sign. */
+        let between:
+          | Promise<{
+              limits: { computeUnits?: number; loadedData?: number };
+              simulated: { computeUnits: bigint; loadedData: number | null };
+              before: Look;
+            }>
+          | undefined;
+        const outcome = await makeTrade(
+          {
+            reader: createTradeChainReader(RPC!),
+            network: createTradeNetwork(RPC!),
+            // The member's wallet, as Turnkey signs for it. Before it
+            // signs, someone else's buy lands: the pool the trade was
+            // simulated on is no longer the pool it will run on.
+            sign: async (address, bytes) => {
+              const transaction = getTransactionDecoder().decode(bytes);
+              between = (async () => {
+                expect(address).toBe(trader.address);
+                const message = decompileTransactionMessage(
+                  getCompiledTransactionMessageDecoder().decode(
+                    transaction.messageBytes
+                  )
+                );
+                // What this very transaction uses on the pool as it
+                // stands: what the page's own simulation measured.
+                const { value } = await rpc
+                  .simulateTransaction(
+                    getBase64Decoder().decode(
+                      bytes
+                    ) as Base64EncodedWireTransaction,
+                    { ...atConfirmed, encoding: "base64", sigVerify: false }
+                  )
+                  .send();
+                expect(value.err).toBeNull();
+                await trade(bob, ref, "buy", SOL / 100n);
+                return {
+                  limits: {
+                    computeUnits:
+                      getTransactionMessageComputeUnitLimit(message),
+                    loadedData:
+                      getTransactionMessageLoadedAccountsDataSizeLimit(message),
+                  },
+                  simulated: {
+                    computeUnits: BigInt(value.unitsConsumed ?? 0n),
+                    loadedData: value.loadedAccountsDataSize ?? null,
+                  },
+                  before: await look(trader.address, ref),
+                };
+              })();
+              await between;
+              const signature = await signBytes(
+                trader.keyPair.privateKey,
+                new Uint8Array(transaction.messageBytes)
+              );
+              return new Uint8Array(
+                getTransactionEncoder().encode({
+                  ...transaction,
+                  signatures: {
+                    ...transaction.signatures,
+                    [trader.address]: signature,
+                  },
+                })
+              );
+            },
+          },
+          {
+            programId: BENCH_PROGRAM_ADDRESS,
+            number: members.get(ids.pulled)!.tokenNumber,
+            token: ref,
+            wallet: trader.address,
+            treasury,
+            rents: { tokenAccount: tokenAccountRent, wallet: walletMinimum },
+            ownToken: false,
+            order,
+            money: sol,
+          }
+        ).then(
+          (signature) => ({ signature }),
+          (error: unknown) => ({ error })
+        );
+        // What went wrong in between, if anything did, is the test's own
+        // failure, not a trade that "wasn't signed".
+        if (!between) throw new Error("the trade never reached the wallet");
+        const { limits, simulated, before } = await between;
+        if (!("signature" in outcome)) throw outcome.error;
+
+        // The limits the page set: what the simulation used, with the
+        // headroom Bench's other transactions take.
+        expect(limits.computeUnits).toBe(
+          computeUnitBudget(Number(simulated.computeUnits))
+        );
+        if (simulated.loadedData !== null)
+          expect(limits.loadedData).toBe(
+            loadedDataBudget(simulated.loadedData)
+          );
+
+        // It landed behind the other buy and filled: exactly as the pool
+        // quoted when it ran, for the minimum the member saw.
+        const result = await landed(outcome.signature);
+        const after = await look(trader.address, ref);
+        expect(before.pool.sqrtPrice > seen.pool.sqrtPrice).toBe(true);
+        const quote = quoteBuy(before.pool, amountIn);
+        if (!quote) throw new Error("no quote: the pool wouldn't fill it");
+        expect(quote.amountOut < seenQuote.amountOut).toBe(true);
+        expectFill(
+          { ...order, referralAccount: await referralAsThePage() },
+          quote,
+          before,
+          after,
+          result
+        );
+        expect(result.computeUnits <= BigInt(limits.computeUnits!)).toBe(true);
+        console.log(
+          `[e2e] a buy through the page's own code: simulated at ${simulated.computeUnits} compute units, sent with a limit of ${limits.computeUnits}, and used ${result.computeUnits} behind someone else's buy (${result.computeUnits - simulated.computeUnits} more than simulated)`
         );
       },
       TIMEOUT_MS
