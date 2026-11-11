@@ -582,30 +582,36 @@ export function tradesMark(
 }
 
 /** This server's trades and its traders' token numbers: made on first use. */
-let poolTrades: PoolTrades | undefined;
-let traderNumbers: TraderNumbers | undefined;
+let tradesReading: { trades: PoolTrades; traders: TraderNumbers } | undefined;
 
 /**
- * The trades route's dependencies for this server. The trades are read
- * through this server's one line for its RPC (chain-history.ts), and wait
- * in it as one reader: the route is open to everyone, and what it reads
- * grows with what anyone puts on a pool's list. So however many tokens'
- * trades are being read, Bench's own readings of its events and its pulls
- * keep their turn in the line.
+ * The trades route's dependencies for this server. All that the route asks
+ * of the node, the trades and the traders' token states, goes through this
+ * server's one line for its RPC (chain-history.ts), and waits in it as one
+ * reader: the route is open to everyone, and what it reads grows with what
+ * anyone puts on a pool's list. So however many tokens' trades are being
+ * read, Bench's own readings of its events and its pulls keep their turn
+ * in the line, and the route sends no faster than the line does.
  */
 export function marketTradesDependencies(): MarketTradesDependencies {
-  const rpcUrl = serverEnv.SOLANA_RPC_URL;
-  const trades = (poolTrades ??= createPoolTrades({
-    history: createChainHistory(rpcUrl, asOneReader(sharedPacedSender(rpcUrl))),
-  }));
-  if (!traderNumbers) {
-    const reader = createAccountReader(rpcUrl);
-    traderNumbers = createTraderNumbers({
-      accounts: (addresses) => reader.getAccounts(addresses),
-      membersForWallets: (wallets) => membersForWallets(wallets),
-    });
+  if (!tradesReading) {
+    const rpcUrl = serverEnv.SOLANA_RPC_URL;
+    const history = createChainHistory(
+      rpcUrl,
+      asOneReader(sharedPacedSender(rpcUrl))
+    );
+    tradesReading = {
+      trades: createPoolTrades({ history }),
+      // The token states are read as final, as the trades are: a trade is
+      // listed once it is final, and whatever its trader owned by then is
+      // final too.
+      traders: createTraderNumbers({
+        accounts: (addresses) => history.accounts(addresses),
+        membersForWallets: (wallets) => membersForWallets(wallets),
+      }),
+    };
   }
-  const traders = traderNumbers;
+  const { trades, traders } = tradesReading;
   return {
     snapshot: marketDependencies.snapshot,
     newest: (token) =>

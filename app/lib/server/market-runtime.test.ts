@@ -1667,6 +1667,88 @@ describe("a token's trades, for its route", () => {
     expect(tradesMark(token)).toBe(mark);
   });
 
+  // Stands before the test of a node that can't be reached: after a read
+  // that failed, the traders' numbers rest for 5 seconds.
+  test("on this server's settings, the traders' token states wait in the server's line with the trades, as the same reader", async () => {
+    /** What the node was asked, in the order the requests left. */
+    const asked: string[] = [];
+    let commitment: unknown;
+    let answerFirst = () => {};
+    const firstAnswered = new Promise<void>((resolve) => {
+      answerFirst = resolve;
+    });
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      expect(String(input)).toBe(SECRET_RPC_URL);
+      const call = JSON.parse(String(init?.body)) as {
+        id: unknown;
+        method: string;
+        params: [unknown, { commitment?: string }?];
+      };
+      const states = call.method === "getMultipleAccounts";
+      asked.push(states ? "token states" : String(call.params[0]));
+      if (states) commitment = call.params[1]?.commitment;
+      // The node takes its time over the first request.
+      if (asked.length === 1) await firstAnswered;
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: call.id,
+          // No trades on the list, and no account at any address.
+          result: states
+            ? {
+                context: { slot: 1 },
+                value: (call.params[0] as unknown[]).map(() => null),
+              }
+            : [],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as unknown as typeof fetch);
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+    try {
+      const deps = marketTradesDependencies();
+      const traded = {
+        ...token,
+        mint: addressOf(1, 51),
+        pool: addressOf(2, 51),
+      };
+      const others = addressOf(4, 53);
+      const trades = deps.newest(traded as Parameters<typeof deps.newest>[0]);
+      for (let tries = 0; tries < 500 && asked.length === 0; tries++)
+        await pause(2);
+      // While the trades' request is with the node: a page's traders are
+      // asked for, and then something else of the line.
+      const numbers = deps.traderNumbers([addressOf(3, 51)]);
+      await pause(50);
+      const other = createChainHistory(SECRET_RPC_URL).signatures(
+        others,
+        null,
+        5
+      );
+      await pause(50);
+      // Neither has left: the line sends one request at a time.
+      expect(asked).toEqual([traded.pool]);
+      answerFirst();
+      expect((await numbers).size).toBe(0);
+      expect((await trades)?.trades).toEqual([]);
+      await other;
+      // The token states were asked behind the other reading, though they
+      // were asked for before it: their request entered the line only once
+      // the trades' request before it had been answered.
+      expect(asked).toEqual([traded.pool, others, "token states"]);
+      // As final, as the trades are: the RPC library leaves "finalized"
+      // out of a request, since it is what a node answers with unasked.
+      expect(commitment).toBeUndefined();
+      expect(errors).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   test("on this server's settings, a node that can't be reached costs the trades and the numbers, and nothing rejects", async () => {
     const calls: string[] = [];
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (

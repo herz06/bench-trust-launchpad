@@ -449,6 +449,13 @@ export type ChainHistory = TokenEventsRpc &
      * "confirmed", which can be a few seconds ahead.
      */
     account(address: Address): Promise<FinalizedAccount | null>;
+    /**
+     * Several accounts at "finalized" in one request, in the order asked:
+     * null where none exists. At most 100, the node's own limit.
+     */
+    accounts(
+      addresses: readonly Address[]
+    ): Promise<(FinalizedAccount | null)[]>;
   };
 
 /**
@@ -543,6 +550,26 @@ export function createChainHistory(
             data: new Uint8Array(base64.encode(value.data[0])),
           }
         : null;
+    },
+
+    async accounts(addresses) {
+      if (addresses.length === 0) return [];
+      const { value } = await send((abortSignal) =>
+        rpc
+          .getMultipleAccounts([...addresses], {
+            ...FINALIZED,
+            encoding: "base64",
+          })
+          .send({ abortSignal })
+      );
+      return value.map((account) =>
+        account
+          ? {
+              owner: account.owner,
+              data: new Uint8Array(base64.encode(account.data[0])),
+            }
+          : null
+      );
     },
 
     async transaction(signature) {
