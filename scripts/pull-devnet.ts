@@ -152,6 +152,7 @@ import {
 } from "../app/lib/claim-fees/client";
 import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
 import { solToLamports } from "../app/lib/launch-template";
+import { trustedWithLamports } from "../app/lib/market/numbers";
 import {
   bytesToHex,
   sameKey,
@@ -584,10 +585,7 @@ async function market(token: LiveToken) {
     poolSol: await tokenAmount(a.dammTokenBVault),
     saleVault: await balance(a.saleVault),
     /** The SOL in the owner's position: its liquidity times the price's distance from the minimum. */
-    trustedWith:
-      ((position.unlockedLiquidity + position.permanentLockedLiquidity) *
-        (pool.sqrtPrice - pool.sqrtMinPrice)) >>
-      128n,
+    trustedWith: trustedWithLamports(pool, position),
   };
 }
 

@@ -3,8 +3,8 @@
  * env.ts reads the environment once per process, so all files share one set.
  * Dev mocks on, a fixed test encryption key, a server RPC URL that stands for
  * a secret (it must never show up in a response), the fake Turnkey
- * organization in place of the real one, and the fake permanent storage in
- * place of Arweave.
+ * organization in place of the real one, the fake permanent storage in
+ * place of Arweave, and no Birdeye key, so that no test asks Birdeye.
  */
 export const TEST_FOUNDER_X_USER_ID = "fake_founder";
 export const TEST_APP_ORIGIN = "http://localhost:3002";
@@ -30,5 +30,6 @@ Object.assign(process.env, {
   PERMANENT_STORAGE_FAKE: "1",
   METADATA_UPLOADER_KEYPAIR_PATH: "",
   APPROVAL_SIGNER_KEYPAIR_PATH: "",
+  BIRDEYE_API_KEY: "",
   FOUNDER_X_USER_IDS: TEST_FOUNDER_X_USER_ID,
 });

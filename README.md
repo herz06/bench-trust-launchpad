@@ -491,6 +491,17 @@ In the app, a claim is two endpoints and a browser helper, like a deposit:
 
 The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above).
 
+## Market data
+
+Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs/decisions/charts-and-market-data.md`). A live token's numbers are read from the chain, and its chart is Birdeye's.
+
+- **The numbers** (`app/lib/market/numbers.ts`, `app/lib/server/market-chain.ts`): price, market cap and "trusted with" for every live token, from its pool and Bench's position in it, read in one request so both are from the same moment. "Trusted with" is the SOL in the owner's position: what a pull would pay out of it.
+- **Dollars first** (`app/lib/server/sol-usd.ts`): every figure is given in dollars and in SOL. The SOL/USD rate comes from Birdeye's API (`BIRDEYE_API_KEY`), asked every 15 seconds at most and only while someone is looking. Without a key, or once Birdeye hasn't answered for 10 minutes, the dollar figures are null and the SOL figures stand alone.
+- **The routes** `GET /api/market/tokens` and `GET /api/market/tokens/<number>` are public and read-only: they say only what the chain shows anyone. Both are answered from one snapshot that the server re-reads every 5 seconds at most, so RPC use doesn't grow with visitors.
+- **The chart** (`app/components/token-chart.tsx`, `app/lib/market/birdeye-chart.ts`) is Birdeye's embedded widget, pinned to the token's own pool, in a sandboxed frame that is sent no referrer. Birdeye follows mainnet only: on localnet and devnet the component shows a note in the chart's place.
+
+The dev page `/dev/market` lists the live tokens with their numbers, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
+
 ## Regenerating the Client
 
 If you modify a program, build it and regenerate its TypeScript client:

@@ -124,6 +124,7 @@ import {
 import { decodeDammPool, decodeDammPosition } from "@/app/lib/damm-pool";
 import { findLaunchAddresses } from "@/app/lib/launch-addresses";
 import { launchTemplate } from "@/app/lib/launch-template";
+import { trustedWithLamports } from "@/app/lib/market/numbers";
 import { approvalExpiry, pullKeyChallenge } from "@/app/lib/pull-keys/encoding";
 import {
   createSoftwarePasskey,
@@ -1229,6 +1230,21 @@ suite(
         expect(ownerGained).toBe(event.paid);
         expect((await balance(benchFees)) - feesBefore).toBe(event.benchFees);
         expect(payerBefore - (await balance(payer.address))).toBe(15_000n);
+        // "Trusted with", as a page showed it before the pull: the SOL in the
+        // owner's position. The pull paid it out, with the owner's half of
+        // the fees and what waited for them in the token's SOL vault. Only
+        // the trading fee on the anchor's SOL is missing, which the price
+        // drop sells into: the anchor is 0.01% of the position.
+        const trusted = trustedWithLamports(before.pool, before.position);
+        const waited =
+          saleVaultBefore > rentMinimum ? saleVaultBefore - rentMinimum : 0n;
+        const fromPosition =
+          event.paid - (event.feesClaimed - event.benchFees) - waited;
+        expect(fromPosition <= trusted).toBe(true);
+        expect(trusted - fromPosition <= trusted / 50_000n + 2n).toBe(true);
+        console.log(
+          `[e2e] "trusted with" before the first pull: ${trusted} lamports; the pull paid ${fromPosition} of them`
+        );
         // Everything buyers put in but the trading fees' other shares: the
         // deposit and the buy, less what they paid in fees, plus the owner's
         // part of those fees.

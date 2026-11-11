@@ -86,6 +86,12 @@ const runtimeEnvSchema = z
      * (docs/connections-and-approvals.md, Approval flow, Keys).
      */
     APPROVAL_SIGNER_KEYPAIR_PATH: optionalString,
+    /**
+     * Birdeye's API key: the SOL/USD rate behind every figure in dollars
+     * (sol-usd.ts). A secret: it goes into the request to Birdeye and never
+     * into a response or a log. Without it the market data is in SOL alone.
+     */
+    BIRDEYE_API_KEY: optionalString,
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -154,6 +160,7 @@ const runtimeEnvSchema = z
         TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY,
         TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
+        BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
       };
       for (const [key, value] of Object.entries(required)) {
         if (!value) {
@@ -214,6 +221,8 @@ const runtimeEnvSchema = z
       BENCH_PAYER_KEYPAIR_PATH: env.BENCH_PAYER_KEYPAIR_PATH ?? "",
       METADATA_UPLOADER_KEYPAIR_PATH: env.METADATA_UPLOADER_KEYPAIR_PATH ?? "",
       APPROVAL_SIGNER_KEYPAIR_PATH: env.APPROVAL_SIGNER_KEYPAIR_PATH ?? "",
+      /** Empty without a key: then there is no SOL/USD rate, and nothing is shown in dollars. */
+      BIRDEYE_API_KEY: env.BIRDEYE_API_KEY ?? "",
       /** Token files go to the fake permanent storage (dev builds only), not Arweave. */
       PERMANENT_STORAGE_FAKE: Boolean(env.PERMANENT_STORAGE_FAKE && devMocks),
       PASSKEY_RP_ID: env.PASSKEY_RP_ID ?? "localhost",

@@ -1,0 +1,186 @@
+import "server-only";
+import {
+  lamportsToSol,
+  lamportsToUsd,
+  priceSol,
+  priceUsd,
+} from "../market/numbers";
+import type {
+  ChartSource,
+  MarketAmount,
+  MarketErrorCode,
+  MarketErrorPayload,
+  MarketToken,
+  MarketTokenPayload,
+  MarketTokensPayload,
+  SolUsdRate,
+} from "../market/types";
+import type { MarketSnapshot, TokenMarket } from "./market-chain";
+
+/**
+ * GET /api/market/tokens and GET /api/market/tokens/<number> (the route
+ * files pass the real dependencies; tests pass their own).
+ *
+ * - Public and read-only, for anyone, signed in or not: they answer only
+ *   what the chain shows everybody about the live tokens. No session is
+ *   read, and nothing is taken from the request but the token's number in
+ *   the second route's path.
+ * - Both answer from the one snapshot the server keeps (market-runtime.ts),
+ *   so the chain is read as often with a thousand visitors as with one.
+ * - tokens: `{ readAt, solUsd, chart, tokens }`, every live token by number.
+ * - tokens/<number>: `{ readAt, solUsd, chart, token }`. The number is
+ *   digits only, else 400 `bad_request`; no live token with that number:
+ *   404 `not_found`.
+ * - Without a snapshot that is recent enough: 503 `unavailable`.
+ * - Every figure comes in SOL and in dollars at `solUsd`'s rate. Without a
+ *   rate, `solUsd` and every `usd` are null: nothing is ever shown as
+ *   dollars that isn't. Amounts are decimal strings
+ *   (app/lib/market/types.ts).
+ *
+ * Errors answer `{ error: { code, message } }`. A request that is answered
+ * or refused isn't logged: these routes are open to everyone, and a chain or
+ * a rate that can't be read is logged where it is read, once per read
+ * (market-runtime.ts, sol-usd.ts). Only what shouldn't happen at all is
+ * logged here, as a fixed line.
+ */
+
+/** The server's snapshot, with the unix time, in seconds, when its read began. */
+export type ReadSnapshot = MarketSnapshot & { readAt: number };
+
+export type MarketHandlerDependencies = {
+  /** The server's snapshot of every live token; null if it has none that is recent enough. */
+  snapshot(): Promise<ReadSnapshot | null>;
+  /** The SOL/USD rate; null if there is none. */
+  solUsd(): Promise<SolUsdRate | null>;
+  /** Where this cluster's charts come from. */
+  chart(): ChartSource;
+};
+
+/**
+ * How long a browser or a CDN may keep an answer, in seconds: as long as the
+ * server itself keeps its numbers before it reads them again.
+ */
+export const MARKET_MAX_AGE_SECONDS = 5;
+
+const CACHED = {
+  "cache-control": `public, max-age=${MARKET_MAX_AGE_SECONDS}, s-maxage=${MARKET_MAX_AGE_SECONDS}`,
+};
+const NOT_CACHED = { "cache-control": "no-store" };
+
+function errorResponse(status: number, code: MarketErrorCode, message: string) {
+  const body: MarketErrorPayload = { error: { code, message } };
+  return Response.json(body, { status, headers: NOT_CACHED });
+}
+
+/** The rate as the routes answer it, if it is one: dollars per SOL, a positive number. */
+function rateOf(solUsd: SolUsdRate | null): SolUsdRate | null {
+  if (!solUsd || !Number.isFinite(solUsd.usd) || solUsd.usd <= 0) return null;
+  return { usd: solUsd.usd, asOf: solUsd.asOf, stale: solUsd.stale };
+}
+
+/** An amount of lamports as the routes answer it; in dollars only with a rate. */
+function amount(lamports: bigint, solUsd: SolUsdRate | null): MarketAmount {
+  return {
+    usd: solUsd ? lamportsToUsd(lamports, solUsd.usd) : null,
+    sol: lamportsToSol(lamports),
+    lamports: lamports.toString(),
+  };
+}
+
+/** One token's numbers as the routes answer them. */
+function tokenOf(token: TokenMarket, solUsd: SolUsdRate | null): MarketToken {
+  return {
+    number: token.number,
+    mint: token.mint,
+    pool: token.pool,
+    price: {
+      usd: solUsd ? priceUsd(token.sqrtPrice, solUsd.usd) : null,
+      sol: priceSol(token.sqrtPrice),
+    },
+    marketCap: amount(token.marketCapLamports, solUsd),
+    trustedWith: amount(token.trustedWithLamports, solUsd),
+    pulls: token.pulls,
+    lastPullAt: token.lastPullAt,
+    restartPending: token.restartPending,
+    atMinimum: token.atMinimum,
+  };
+}
+
+/**
+ * The snapshot and the rate, then `answer`'s response. The rate is asked for
+ * while the snapshot is read, and a rate that can't be had only takes the
+ * dollars away, never the answer.
+ */
+async function respond(
+  deps: MarketHandlerDependencies,
+  what: "tokens" | "token",
+  answer: (
+    snapshot: ReadSnapshot,
+    solUsd: SolUsdRate | null,
+    chart: ChartSource
+  ) => Response | Promise<Response>
+): Promise<Response> {
+  try {
+    const [snapshot, solUsd] = await Promise.all([
+      deps.snapshot(),
+      Promise.resolve()
+        .then(() => deps.solUsd())
+        .catch(() => null),
+    ]);
+    if (snapshot) return await answer(snapshot, rateOf(solUsd), deps.chart());
+  } catch {
+    // The server's settings, most likely: nothing a visitor did.
+    console.error(`[market] ${what} failed`);
+  }
+  return errorResponse(
+    503,
+    "unavailable",
+    "Market data isn't available right now"
+  );
+}
+
+/** GET /api/market/tokens (see above). */
+export function handleMarketTokens(
+  deps: MarketHandlerDependencies
+): Promise<Response> {
+  return respond(deps, "tokens", (snapshot, solUsd, chart) => {
+    const body: MarketTokensPayload = {
+      readAt: snapshot.readAt,
+      solUsd,
+      chart,
+      tokens: snapshot.tokens.map((token) => tokenOf(token, solUsd)),
+    };
+    return Response.json(body, { headers: CACHED });
+  });
+}
+
+/** A token's number as a path names it: digits, and nothing else. */
+const TOKEN_NUMBER = /^[0-9]+$/;
+
+/**
+ * GET /api/market/tokens/<number> (see above). `number` is the path's last
+ * segment as it came.
+ */
+export async function handleMarketToken(
+  number: string,
+  deps: MarketHandlerDependencies
+): Promise<Response> {
+  if (typeof number !== "string" || !TOKEN_NUMBER.test(number))
+    return errorResponse(400, "bad_request", "Name the token by its number");
+  return respond(deps, "token", (snapshot, solUsd, chart) => {
+    // Compared as text, so "007" and digits too many to be a number are
+    // simply no token's number.
+    const token = snapshot.tokens.find(
+      (candidate) => candidate.number.toString() === number
+    );
+    if (!token)
+      return errorResponse(404, "not_found", "No live token has this number");
+    const body: MarketTokenPayload = {
+      readAt: snapshot.readAt,
+      solUsd,
+      chart,
+      token: tokenOf(token, solUsd),
+    };
+    return Response.json(body, { headers: CACHED });
+  });
+}

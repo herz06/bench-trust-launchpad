@@ -217,6 +217,7 @@ const addressOf = (seed: number): Address =>
 function tokenStateData(fields: {
   owner: Address;
   mint: Address;
+  number?: number;
   phase: SalePhase;
   closedAt?: bigint;
   presaleTotal?: bigint;
@@ -226,7 +227,7 @@ function tokenStateData(fields: {
     getTokenStateEncoder().encode({
       owner: fields.owner,
       mint: fields.mint,
-      number: 31,
+      number: fields.number ?? 31,
       phase: fields.phase,
       createdAt: 1_800_000_000n,
       bump: 255,
@@ -568,9 +569,12 @@ describe("what the catch-up job lists", () => {
   });
 
   test("the sales in a phase, the oldest close first: found by size and discriminator alone, then each read again at confirmed", async () => {
+    // Each with its own token number (a u32: one of them is past 2^31),
+    // which the listing reads with the rest.
     const closedLate = {
       owner: addressOf(11),
       mint: addressOf(12),
+      number: 12,
       phase: SalePhase.Closed,
       closedAt: 1_800_000_500n,
       presaleTotal: 2_000_000_000n,
@@ -579,6 +583,7 @@ describe("what the catch-up job lists", () => {
     const closedEarly = {
       owner: addressOf(13),
       mint: addressOf(14),
+      number: 4_000_000_014,
       phase: SalePhase.Closed,
       closedAt: 1_800_000_100n,
       presaleTotal: 1_000_000n,
@@ -587,6 +592,7 @@ describe("what the catch-up job lists", () => {
     const live = {
       owner: addressOf(15),
       mint: addressOf(16),
+      number: 16,
       phase: SalePhase.Live,
       closedAt: 1_700_000_000n,
       presaleTotal: 5_000_000n,
@@ -595,6 +601,7 @@ describe("what the catch-up job lists", () => {
     const open = {
       owner: addressOf(17),
       mint: addressOf(18),
+      number: 0,
       phase: SalePhase.Open,
     };
     const stub = await rpcStub([
@@ -668,6 +675,7 @@ describe("what the catch-up job lists", () => {
     const sale = (seed: number, phase: SalePhase) => ({
       owner: addressOf(seed),
       mint: addressOf(seed + 100),
+      number: seed,
       phase,
       closedAt: phase === SalePhase.Open ? 0n : 1_800_000_000n + BigInt(seed),
       presaleTotal: 1_000_000n,

@@ -65,13 +65,13 @@ Users that are connected with each other see who is behind each other's token (e
 
 All tokens that are live are listed here. Every token is listed by its token name, e.g. TT 12. The account connected to the token is not publicly available. It is only visible to connections of that person, to people they invited, or to everyone if the person sets their profile to public.
 
-The number of connections of a person is visible, as is how much money they are trusted with.
+The number of connections of a person is visible, as is how much money they are trusted with. How often the owner has pulled liquidity, and when last, is shown with it.
 
 Users can see when a connection of theirs is connected to a person. E.g. I am connected to @peter. I see a live token TT 34 with 12 connections. I see @peter is one of these connections since I am connected with him. I don't see the handles of the other 11 connections since I am not connected with them. I don't see the identity of TT 34.
 
 Each token has its dedicated token page where the token can be bought and sold.
 
-The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here.
+The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart: it is listed in the token's history, with its time and the amount taken.
 
 Presales are never publicly tradable. They are always only for connections of that person.
 
