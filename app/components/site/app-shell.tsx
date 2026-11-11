@@ -39,11 +39,13 @@ function TopRight({ profileActive }: { profileActive: boolean }) {
           {pending ? (
             "Please wait"
           ) : (
-            <>
+            // One piece, so the button's gap stands between the logo and
+            // the words and not inside them.
+            <span>
               Sign in
               {/* Left out on a phone, where the header has no room for it (bench.css). */}
               <span className="si-with"> with X</span>
-            </>
+            </span>
           )}
         </button>
       </div>
