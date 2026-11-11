@@ -176,6 +176,40 @@ Holders want to see a pull coming: anyone who knew in advance could sell first a
     - **[VERIFY]** which sandwiching blocklists are maintained and in what form: a search on 2026-11-10 found none that is published and current. Until one is, the backend's list is Bench's own (item 7).
 6. **What stays visible:** the pull itself, once it has landed, by design.
 7. **Watch every pull.** After each pull, the indexer checks the same slot and the slots before it for sells that look like front-running. A validator whose block front-ran a pull goes on Bench's blocklist. A front-run in an earlier slot means the pull leaked somewhere else, and must be investigated.
+    - **Built 2026-11-11** (`app/lib/server/pull-watch.ts`, `chain-history.ts`, `index-tokens.ts`; `npm run index-tokens`). There is no indexer of swaps (`docs-index.md`, step 8): the watch reads the chain's finalized history for each pull.
+        - **What counts** is any transaction that took SOL out of the pool before the pull: a sell, or an outsider withdrawing liquidity. It is read from the pool's two vaults in each transaction's token balances, matched by the vaults' addresses. Bench's own pulls, claims, collections and restarts are left out only for the amount the program's own event names, and only where that event is beyond doubt: the transaction's logs are whole and show exactly one event for each of Bench's instructions that ran in it (`docs-index.md`, step 8). `claim_fees`, `collect_fees` and `reseed` can be put into anyone's transaction, so naming the token isn't enough, and a sell next to one of them still counts.
+        - **What is looked at:**
+            - The pull's own slot, read as a whole block, so nothing in it can be missed.
+            - The window: the 151 blocks before it, as long as the pull's blockhash can have lived. Blocks, not slots: skipped slots stretch it.
+            - The context: the 10 minutes before the pull. An earlier attempt that expired leaves no trace on the chain, but it was seen on its way.
+            - A pull that Bench's payer didn't pay for didn't come through Bench. Nothing bounds how long it existed, so its whole context is judged as its window.
+        - **The earlier transactions** are the SOL vault's own list, which checks itself: each transaction must start from the amount the one before left, up to the pull. A break means one is missing, and the pull stays unchecked, never clean. A transaction that takes the vault from a lookup table is listed all the same (checked on mainnet 2026-11-10).
+            - **A transaction that names the vault without touching it is passed over.** Anyone can list the vault as one more account of a plain transfer, for 5,000 lamports. A node records token amounts only for a transaction that names a token program, so such a transaction shows no amount of the vault, before or after: it can't have moved it. It is no part of the chain, and the chain never starts from it. Without this rule one such transaction would leave a pull unchecked for good.
+            - **Limits.** From the list, one check fetches at most 1,000 transactions and looks at 50,000 entries (failed ones are never fetched).
+                - Reached before the window, a limit cuts the context short, and the check says from when on everything was read.
+                - Reached inside the window, it makes the check read the window another way: its 151 blocks, each whole, like the pull's own. A flood of transactions that name the vault can't hide anything from that. Nothing before the window is looked at then.
+                - A pull that didn't come through Bench has no window to read block by block: it stays unchecked, and `npm run index-tokens -- --run --check-limit <n>` raises the limit for it.
+        - **The verdict** is worked out from the stored facts when it is reported, so its lines can move without the chain being read again. They are Bench's own judgement: the design names no amount. A share is what an outflow took of what there was to take.
+
+            | Verdict | When | What follows |
+            |---|---|---|
+            | `front-run` | SOL taken ahead of the pull in its own slot, or in earlier slots of the window led by the validator of the pull's block: together at least 0.01 SOL or 1%, so a sell made in pieces counts as one | The validator is a candidate for the list |
+            | `leak suspected` | SOL taken in other validators' slots inside the window: one outflow of at least 5%, or 10% together | Find out where the pull was seen |
+            | `noted` | Anything less, and everything in the context before the window | Nothing |
+            | `clean` | No SOL left the pool in the time looked at | Nothing |
+
+            - **A validator that can't be named is judged as the pull's own.** If the node can't tell who led a slot with an outflow, or the pull's own block, those outflows count towards `front-run`. Not knowing never makes a verdict milder. A check that lacks a validator isn't stored while the pull is less than an hour old: the node may still tell.
+            - **A front-run doesn't hide a leak.** Beside a `front-run`, what left the pool in slots that aren't known to be the pull's own validator's is judged by the leak's two lines by itself, and shown with it. An outflow whose validator can't be named counts on both sides.
+            - **A pull stored without its amounts** (`docs-index.md`, step 8) counts as having paid nothing, which makes every share larger.
+
+        - **A finding waits for a person.** The job ends not ok while a `front-run` or a `leak suspected` is unsettled, and `--report` prints the evidence with a ready entry for either list. A front-run is settled by listing its validator in `app/lib/server/validator-blocklist.ts`, either kind by listing the pull as reviewed in the same file. Nobody but a person edits those lists.
+            - A front-run that comes with enough for a leak stays, as `leak suspected`, once its validator is listed: only listing the pull as reviewed settles that part.
+            - A pull that still can't be checked an hour after it landed waits for a decision the same way.
+        - **Who led a slot** is asked the same way for the pull's block and for every slot with an outflow, so two slots of one validator compare equal: the leader schedule first, and the account the block's fees were paid to once the schedule no longer reaches that far back.
+            - **[VERIFY]** before mainnet that a block's fees are always paid to the validator's identity. If they can be paid to another account, the validator of a pull that is checked days late would be stored, and printed for the list, under the wrong address.
+        - **Stored** in `pull_checks` and `pull_check_outflows` (`connections-and-approvals.md`, Storage): signatures and validators' identities, and no wallet.
+        - **Not scheduled yet,** like the settle job (`docs-index.md`, step 8): until it is, a front-run is noticed when someone runs the job.
+        - **[ASK JITO]** whether a bundle that loses the auction reaches any validator. If it does, the validators of the slots before the pull's saw it too, and the context matters more.
 
 ## Fees (must implement)
 

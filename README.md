@@ -154,7 +154,7 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 
 ## Database
 
-`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as) and `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
+`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch) and `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
 
 Local Postgres runs in WSL on port **5433**, reachable as `localhost:5433` from WSL and Windows alike (`sudo service postgresql start` if it isn't running). Port 5432 on Windows may be another server, such as phase 1's own local one. Run the database tests in WSL with Bun; they hang under Bun on Windows. The URL must be a superuser's, since the tests create and drop their own databases:
 
@@ -493,14 +493,44 @@ The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above).
 
 ## Market data
 
-Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs/decisions/charts-and-market-data.md`). A live token's numbers are read from the chain, and its chart is Birdeye's.
+Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs/decisions/charts-and-market-data.md`). A live token's numbers are read from the chain, its chart is Birdeye's, and what Bench's own program did on it is read into the database.
 
 - **The numbers** (`app/lib/market/numbers.ts`, `app/lib/server/market-chain.ts`): price, market cap and "trusted with" for every live token, from its pool and Bench's position in it, read in one request so both are from the same moment. "Trusted with" is the SOL in the owner's position: what a pull would pay out of it.
 - **Dollars first** (`app/lib/server/sol-usd.ts`): every figure is given in dollars and in SOL. The SOL/USD rate comes from Birdeye's API (`BIRDEYE_API_KEY`), asked every 15 seconds at most and only while someone is looking. Without a key, or once Birdeye hasn't answered for 10 minutes, the dollar figures are null and the SOL figures stand alone.
-- **The routes** `GET /api/market/tokens` and `GET /api/market/tokens/<number>` are public and read-only: they say only what the chain shows anyone. Both are answered from one snapshot that the server re-reads every 5 seconds at most, so RPC use doesn't grow with visitors.
+- **The routes** `GET /api/market/tokens` and `GET /api/market/tokens/<number>` are public and read-only: they say only what the chain shows anyone. Both are answered from one snapshot that the server re-reads every 5 seconds at most, so RPC use doesn't grow with visitors. A token's own route also lists its newest 50 pulls.
 - **The chart** (`app/components/token-chart.tsx`, `app/lib/market/birdeye-chart.ts`) is Birdeye's embedded widget, pinned to the token's own pool, in a sandboxed frame that is sent no referrer. Birdeye follows mainnet only: on localnet and devnet the component shows a note in the chart's place.
+- **What Bench's program did** (`app/lib/server/token-events.ts`, `program-actions.ts`, `program-logs.ts`): each live token's pulls, finished restarts, fee claims and collections, read from the chain's finalized history into `token_events`.
+  - Every instruction of Bench's on a live token names the token's launch record and trades don't, so that record's own list of transactions is all that is read.
+  - What happened is taken from the instructions that ran, which the node keeps whole and nobody can forge. The amounts are the program's own event's, from the logs.
+  - Logs are cut off after 10,000 bytes, and whoever sends a transaction can fill them. So amounts are taken only from logs that are whole and show exactly one event per instruction. Otherwise the row is stored without amounts and waits for a person.
+- **The watch** (`app/lib/server/pull-watch.ts`; `docs/creator-withdrawal-model.md`, Pull without warning 7): for each pull, every transaction that took SOL out of its pool in the pull's own slot, in the 151 blocks before it (as long as its blockhash can have lived) and in the 10 minutes before that. The facts are stored in `pull_checks` and `pull_check_outflows`, and the verdict is worked out from them.
+- None of the new tables holds a wallet, a member or a lookup hash (`docs/connections-and-approvals.md`, Storage).
 
-The dev page `/dev/market` lists the live tokens with their numbers, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
+1. **The job** reads the events and checks the pulls. It needs the server's RPC and the database, and no key: it sends nothing.
+
+   ```bash
+   npm run index-tokens -- --dry-run   # what a run would read and check; stores nothing
+   npm run index-tokens -- --run       # reads every live token's new transactions and checks every pull that has no check yet
+   npm run index-tokens -- --report    # the findings that wait for a decision, with their evidence
+   ```
+
+   - A run and a dry run print counts, and the mint of a token whose reading needs a person. The report prints signatures and validators' identities, which are public on the chain.
+   - The job ends with exit code 1 while something waits for a decision:
+     - a finding: a pull whose verdict is `front-run` or `leak suspected`;
+     - a pull that still can't be checked an hour after it landed;
+     - a transaction stored without its amounts, or one of which it can't be told what Bench's program did in it.
+   - A front-run is settled by listing its validator in `app/lib/server/validator-blocklist.ts` (`VALIDATOR_BLOCKLIST`). Everything else, and a front-run where no validator is to be listed, is settled by listing the transaction as reviewed in the same file (`REVIEWED_TRANSACTIONS`). Both lists are edited by hand; `--report` prints each entry ready to paste.
+   - A run also ends with exit code 1 when a token couldn't be read to the point the chain is at:
+     - the launch record counts a pull that isn't stored an hour after it;
+     - the node has listed a transaction for an hour without serving it;
+     - the node's list of the token's transactions wasn't whole;
+     - the stored restarts don't match the launch record.
+   - `--check-limit <n>` with `--run` raises how many transactions one pull's check reads (1,000 by default), for a pull that stays unchecked as `too-many-transactions`.
+   - It isn't scheduled yet, like the settle job. Until it is, a token's route starts the reading for its own token when the chain counts a pull that isn't stored: one reading at a time, at most every 15 seconds, of 50 transactions at most.
+
+2. **The dev page.** `/dev/market` lists the live tokens with their numbers, a token's pulls, fees and checks, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
+
+The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above): it reads back what its pulls, restart, claims and collections left on the chain, watches every pull, and places a holder's sell just before one to see it found.
 
 ## Regenerating the Client
 
