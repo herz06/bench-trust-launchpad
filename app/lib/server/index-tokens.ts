@@ -16,6 +16,7 @@ import type {
 import type {
   BlockedValidator,
   ReviewedTransaction,
+  Settled,
 } from "./validator-blocklist";
 
 /**
@@ -30,30 +31,41 @@ import type {
  *   for the cluster's problem and reads no more tokens in that run.
  * - **A dry run** says what a run would read and check, and stores nothing.
  * - **A report** prints what waits for a decision, with its evidence.
- *   Nothing on the chain is read for it.
+ *   Nothing on the chain is read for it, so it works while the RPC is down.
  *
  * What waits for a decision, each until a person has settled it in
  * validator-blocklist.ts. Nothing here edits those lists.
  * - **A finding:** a checked pull whose verdict is `front-run` or `leak
  *   suspected`. A front-run is settled by listing the validator, either
- *   kind by listing the pull as reviewed. A front-run that comes with
- *   enough for a leak in slots that aren't known to be that validator's
- *   stays, as `leak suspected`, once its validator is listed.
+ *   kind by listing the pull as reviewed for that kind. A front-run that
+ *   comes with enough for a leak in slots that aren't known to be that
+ *   validator's stays, as `leak suspected`, once the front-run is settled.
+ *   Listing a validator settles the front-runs up to the day it was
+ *   listed: a pull front-run by it after that day reached a validator
+ *   Bench sends no pull to, and is a finding of its own.
  * - **A pull that still can't be checked** an hour after it landed.
  * - **A transaction that wasn't read whole:** an instruction stored without
  *   its amounts, or a transaction of which it can't be told what Bench's
  *   program did in it (program-actions.ts). These come from the database,
  *   so whichever reader stored them, a run and the report show them.
+ * A reviewed entry settles the kinds it names and no other: a pull listed
+ * because its amounts weren't read still shows a front-run found later.
  *
  * What a run alone can see, and says with the token's mint:
- * - a pull the launch record counts that isn't stored an hour after it,
- *   whether or not the token was read to its end;
+ * - a pull the launch record counts that isn't stored an hour after it
+ *   landed, whether or not the token was read to its end;
  * - a transaction the node has listed for more than an hour and doesn't
  *   serve, which keeps everything after it unread;
+ * - transactions that have waited for more than an hour because a run
+ *   reads only so many (`--read-limit` raises that);
  * - a list of transactions that wasn't whole, from which nothing is read;
  * - stored restarts that don't match the launch record.
- * Each makes the run not ok. Inside the hour the first two are a node
- * that lags, and only counted.
+ * Each makes the run not ok. Inside the hour the first three are a node
+ * that lags or a token that is being caught up, and only counted.
+ *
+ * Not a finding, and counted all the same: a pull before which SOL left
+ * its pool without it amounting to one (`noted`). `--report --noted` lists
+ * those with what left.
  *
  * Otherwise a run and a dry run print counts: no signature, validator or
  * wallet. The report prints signatures and validators' identities: all of it
@@ -63,7 +75,11 @@ import type {
  * It needs the server's RPC and the database, and no key: it sends nothing.
  */
 
-export type IndexOptions = { mode: "dry-run" | "run" | "report" };
+export type IndexOptions = {
+  mode: "dry-run" | "run" | "report";
+  /** With "report": also list the pulls whose verdict is `noted`. */
+  noted?: boolean;
+};
 
 /** A pull's verdict, worked out from its stored check (pull-watch.ts). */
 export type PullVerdictName =
@@ -78,6 +94,8 @@ export type LiveLaunch = {
   /** Unix seconds of the last pull, by the program's clock; null before the first. */
   lastPullAt: bigint | null;
   restartPending: boolean;
+  /** Unix seconds of the launch, by the program's clock. */
+  launchedAt: bigint;
 };
 
 export type IndexDependencies = {
@@ -119,16 +137,17 @@ export type IndexDependencies = {
   now(): bigint;
   print(line: string): void;
   programAddress?: Address;
+  /** The most requests for transactions and blocks a run makes for one token (token-events.ts). */
   maxTransactions?: number;
 };
 
 /** After this many tokens in a row that can't be read, a run reads no more. */
 export const MAX_FAILURES_IN_A_ROW = 3;
 /**
- * How long something may wait on the node before it waits for a decision:
- * a pull without a check, a pull the launch record counts that isn't
- * stored, a transaction the node lists and doesn't serve. The node may lag,
- * not for an hour.
+ * How long something may wait before it waits for a decision: a pull
+ * without a check, a pull the launch record counts that isn't stored, a
+ * transaction the node lists and doesn't serve, transactions a run left
+ * for the next. The node may lag and a token may be behind, not for an hour.
  */
 export const UNCHECKED_GRACE_SECONDS = 3_600n;
 
@@ -156,45 +175,107 @@ type Finding = {
   outflows: readonly PullOutflow[];
   /** With a front-run: the window's outflows that aren't known to be the pull's own validator's, enough for a leak by themselves. */
   leak: readonly PullOutflow[];
+  /**
+   * With a front-run whose validator is on the list all the same: the
+   * entry's `since`, and whether it names a day. If it does, the pull
+   * landed after that day; if not, the entry settles nothing.
+   */
+  listed: { since: string; namesADay: boolean } | null;
 };
 
-/** The findings nobody has settled yet, oldest first. */
-async function openFindings(deps: IndexDependencies): Promise<Finding[]> {
-  const reviewed = new Set(deps.reviewed.map(({ signature }) => signature));
-  const blocked = new Set(deps.blocklist.map(({ identity }) => identity));
+/** A checked pull before which SOL left its pool without it amounting to a finding. */
+type Noted = {
+  pull: StoredTokenEvent;
+  check: PullCheck;
+  outflows: readonly PullOutflow[];
+};
+
+/** The transactions someone has settled a thing of the kind `what` for. */
+const settledFor = (deps: IndexDependencies, what: Settled) =>
+  new Set(
+    deps.reviewed
+      .filter(({ settles }) => settles.includes(what))
+      .map(({ signature }) => signature)
+  );
+
+/**
+ * Unix seconds of the end of the day a list entry names (UTC); null if it
+ * names none, which settles nothing.
+ */
+function endOfDay(day: string): bigint | null {
+  if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)) return null;
+  const start = Date.parse(`${day}T00:00:00Z`);
+  return Number.isNaN(start) ? null : BigInt(start / 1000) + 86_400n;
+}
+
+/** The findings nobody has settled yet and the pulls that are `noted`, each oldest first. */
+async function readChecks(
+  deps: IndexDependencies
+): Promise<{ findings: Finding[]; noted: Noted[] }> {
+  const frontRunReviewed = settledFor(deps, "front-run");
+  const leakReviewed = settledFor(deps, "leak suspected");
+  const listed = new Map(
+    deps.blocklist.map(({ identity, since }) => [identity, since])
+  );
   const findings: Finding[] = [];
+  const noted: Noted[] = [];
   for (const { pull, check } of await deps.store.checks()) {
-    if (reviewed.has(pull.signature)) continue;
     const { verdict, outflows, leak } = deps.verdictOf(check, {
       paidLamports: pull.paidLamports ?? 0n,
       keptLamports: pull.keptLamports ?? 0n,
     });
-    if (verdict === "noted" || verdict === "clean") continue;
-    // A front-run is the pull's own block's validator: once it is listed,
-    // the front-run has had its consequence. What left the pool in slots
-    // that aren't known to be that validator's hasn't: another validator's,
-    // or one that can't be named. That still has to be looked into.
-    if (verdict === "front-run" && check.leader && blocked.has(check.leader)) {
-      if (leak.length > 0)
-        findings.push({
-          pull,
-          check,
-          verdict: "leak suspected",
-          outflows: leak,
-          leak: [],
-        });
+    if (verdict === "clean") continue;
+    if (verdict === "noted") {
+      noted.push({ pull, check, outflows });
       continue;
     }
-    findings.push({ pull, check, verdict, outflows, leak });
+    if (verdict === "leak suspected") {
+      if (!leakReviewed.has(pull.signature))
+        findings.push({ pull, check, verdict, outflows, leak, listed: null });
+      continue;
+    }
+    // A front-run is the pull's own block's validator. Listing it is the
+    // front-run's consequence, for the pulls up to that day: a pull it
+    // front-ran afterwards reached a validator Bench sends no pull to, and
+    // somebody has to learn of that.
+    const since = check.leader ? (listed.get(check.leader) ?? null) : null;
+    const listedUntil = since === null ? null : endOfDay(since);
+    const settled =
+      frontRunReviewed.has(pull.signature) ||
+      (listedUntil !== null && pull.blockTime < listedUntil);
+    if (!settled) {
+      findings.push({
+        pull,
+        check,
+        verdict,
+        outflows,
+        leak,
+        listed:
+          since === null ? null : { since, namesADay: listedUntil !== null },
+      });
+      continue;
+    }
+    // What left the pool in slots that aren't known to be that validator's
+    // isn't settled with the front-run: another validator's, or one that
+    // can't be named. That still has to be looked into.
+    if (leak.length > 0 && !leakReviewed.has(pull.signature))
+      findings.push({
+        pull,
+        check,
+        verdict: "leak suspected",
+        outflows: leak,
+        leak: [],
+        listed: null,
+      });
   }
-  return findings;
+  return { findings, noted };
 }
 
 /** The stored pulls without a check that landed more than an hour ago and that nobody has settled. */
 async function overduePulls(
   deps: IndexDependencies
 ): Promise<StoredTokenEvent[]> {
-  const reviewed = new Set(deps.reviewed.map(({ signature }) => signature));
+  const reviewed = settledFor(deps, "unchecked");
   const before = deps.now() - UNCHECKED_GRACE_SECONDS;
   return (await deps.store.uncheckedPulls()).filter(
     (pull) => pull.blockTime < before && !reviewed.has(pull.signature)
@@ -206,7 +287,7 @@ type Unread = { signature: Signature; rows: StoredTokenEvent[] };
 
 /** The transactions that weren't read whole and that nobody has settled, oldest first. */
 async function unreadTransactions(deps: IndexDependencies): Promise<Unread[]> {
-  const reviewed = new Set(deps.reviewed.map(({ signature }) => signature));
+  const reviewed = settledFor(deps, "not read whole");
   const bySignature = new Map<Signature, Unread>();
   for (const row of await deps.store.flagged()) {
     if (reviewed.has(row.signature)) continue;
@@ -218,16 +299,18 @@ async function unreadTransactions(deps: IndexDependencies): Promise<Unread[]> {
   return [...bySignature.values()];
 }
 
-/** What waits for a decision, from the database alone. */
+/** What waits for a decision, and what is only noted, from the database alone. */
 type Waiting = {
   findings: Finding[];
   overdue: StoredTokenEvent[];
   unread: Unread[];
+  /** Waits for nothing: counted, and listed on request. */
+  noted: Noted[];
 };
 
 async function waiting(deps: IndexDependencies): Promise<Waiting> {
   return {
-    findings: await openFindings(deps),
+    ...(await readChecks(deps)),
     overdue: await overduePulls(deps),
     unread: await unreadTransactions(deps),
   };
@@ -250,6 +333,15 @@ function printWaiting(deps: IndexDependencies, waits: Waiting) {
   deps.print(`transactions that weren't read whole: ${unread.length}`);
   if (!nothingWaits(waits))
     deps.print("  npm run index-tokens -- --report shows them");
+  printNoted(deps, waits);
+}
+
+/** The count of what is only noted: it waits for nothing. */
+function printNoted(deps: IndexDependencies, { noted }: Waiting) {
+  if (noted.length > 0)
+    deps.print(
+      `pulls before which SOL left their pool without it amounting to a finding: ${noted.length} (--report --noted lists them)`
+    );
 }
 
 /** A line with a count, and under it the mint of each token it counts. */
@@ -328,13 +420,14 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
   let tokensRead = 0;
   let notFinal = 0;
   let unreadableTokens = 0;
-  let moreWaiting = 0;
+  let catchingUp = 0;
   let nodeBehind = 0;
   let pullsNotStoredYet = 0;
   let failuresInARow = 0;
   /** What makes the run not ok, by token. */
   const pullsMissing: Address[] = [];
   const stalled: Address[] = [];
+  const behind: Address[] = [];
   const listsNotWhole: Address[] = [];
   const restartsOff: Address[] = [];
   for (const token of tokens) {
@@ -370,14 +463,20 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
       tokensRead += 1;
       totals.read += report.read;
       totals.stored += report.stored;
-      if (report.more) moreWaiting += 1;
+      // A run always gets through at least one more slot, so a token with
+      // more than one run reads is behind, not stuck: for an hour that is
+      // catching up, after it somebody has to know.
+      if (report.more) {
+        if (overdue(report.behindSince)) behind.push(token.mint);
+        else catchingUp += 1;
+      }
       if (report.incomplete) listsNotWhole.push(token.mint);
       if (report.waiting) {
         if (overdue(report.waitingSince)) stalled.push(token.mint);
         else nodeBehind += 1;
       }
       if (report.pullsUnstored > 0) {
-        if (overdue(report.lastPullAt)) pullsMissing.push(token.mint);
+        if (overdue(report.pullsUnstoredSince)) pullsMissing.push(token.mint);
         else pullsNotStoredYet += 1;
       }
       if (report.gaps.includes("restart_mismatch"))
@@ -395,9 +494,9 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
     deps.print(
       `tokens whose launch isn't final yet: ${notFinal} (the next run reads them)`
     );
-  if (moreWaiting > 0)
+  if (catchingUp > 0)
     deps.print(
-      `tokens with more transactions than one run reads: ${moreWaiting} (run again)`
+      `tokens with more transactions than one run reads: ${catchingUp} (run again)`
     );
   if (nodeBehind > 0)
     deps.print(
@@ -423,7 +522,12 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
   );
   printTokens(
     deps,
-    "tokens whose list of transactions the node didn't give whole (nothing was read)",
+    "tokens with transactions that have waited for more than an hour to be read (run again; --read-limit raises what one run reads)",
+    behind
+  );
+  printTokens(
+    deps,
+    "tokens whose list of transactions the node didn't give whole, or whose block didn't hold what the list named (reading stopped there)",
     listsNotWhole
   );
   printTokens(
@@ -499,6 +603,7 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
       unreadableTokens === 0 &&
       pullsMissing.length === 0 &&
       stalled.length === 0 &&
+      behind.length === 0 &&
       listsNotWhole.length === 0 &&
       restartsOff.length === 0 &&
       nothingWaits(waits),
@@ -534,8 +639,10 @@ function printOutflows(
 }
 
 const REVIEWED_FILE = "app/lib/server/validator-blocklist.ts";
-const reviewedEntry = (signature: Signature) =>
-  `    { signature: "${signature}", reason: "<what was found>", since: "<today>" },`;
+const reviewedEntry = (signature: Signature, settles: readonly Settled[]) =>
+  `    { signature: "${signature}", settles: [${settles
+    .map((what) => `"${what}"`)
+    .join(", ")}], reason: "<what was found>", since: "<today>" },`;
 
 /** A stored row that wasn't read whole, in words. */
 function unreadRow(row: StoredTokenEvent): string {
@@ -550,29 +657,41 @@ function unreadRow(row: StoredTokenEvent): string {
     : `token ${row.mint}: ${what[row.kind]} stored without its amounts`;
 }
 
-async function report(deps: IndexDependencies): Promise<{ ok: boolean }> {
+/** A checked pull's own lines: its token, its place, what it paid, its validator and its window. */
+function printPull(
+  deps: IndexDependencies,
+  pull: StoredTokenEvent,
+  check: PullCheck
+) {
+  deps.print(
+    `  token ${pull.mint}, slot ${check.slot}, place ${check.txIndex} in its block, paid ${
+      pull.paidLamports === null
+        ? "an amount that wasn't read (it counts as nothing)"
+        : `${formatSol(pull.paidLamports)} SOL`
+    }`
+  );
+  deps.print(
+    `  produced by validator ${check.leader ?? "unknown"}; window ${
+      check.windowStartSlot === null
+        ? "unknown (the pull didn't come through Bench)"
+        : `from slot ${check.windowStartSlot}`
+    }`
+  );
+}
+
+async function report(
+  deps: IndexDependencies,
+  options: IndexOptions
+): Promise<{ ok: boolean }> {
   const waits = await waiting(deps);
-  const { findings, overdue, unread } = waits;
+  const { findings, overdue, unread, noted } = waits;
   deps.print(
     `[index-tokens] report: ${count(findings.length, "finding")} waiting for a decision, ${count(overdue.length, "pull")} unchecked for more than an hour, ${count(unread.length, "transaction")} not read whole`
   );
-  for (const { pull, check, verdict, outflows, leak } of findings) {
+  for (const { pull, check, verdict, outflows, leak, listed } of findings) {
     deps.print("");
     deps.print(`${verdict}: pull ${pull.signature}`);
-    deps.print(
-      `  token ${pull.mint}, slot ${check.slot}, place ${check.txIndex} in its block, paid ${
-        pull.paidLamports === null
-          ? "an amount that wasn't read (it counts as nothing)"
-          : `${formatSol(pull.paidLamports)} SOL`
-      }`
-    );
-    deps.print(
-      `  produced by validator ${check.leader ?? "unknown"}; window ${
-        check.windowStartSlot === null
-          ? "unknown (the pull didn't come through Bench)"
-          : `from slot ${check.windowStartSlot}`
-      }`
-    );
+    printPull(deps, pull, check);
     printOutflows(deps, outflows, check);
     if (leak.length > 0) {
       deps.print(
@@ -580,17 +699,30 @@ async function report(deps: IndexDependencies): Promise<{ ok: boolean }> {
       );
       printOutflows(deps, leak, check);
     }
-    if (verdict === "front-run" && check.leader) {
+    if (verdict === "front-run" && listed?.namesADay) {
+      // The list didn't keep this pull away from the validator: that is the
+      // finding, and listing it again settles nothing.
+      deps.print(
+        `  that validator has been on VALIDATOR_BLOCKLIST since ${listed.since}, and this pull landed after that day: it reached a validator Bench sends no pull to`
+      );
+      deps.print(
+        `  once looked into, add to REVIEWED_TRANSACTIONS in ${REVIEWED_FILE} to settle it:`
+      );
+    } else if (verdict === "front-run" && listed) {
+      // An entry that doesn't say since when settles nothing.
+      deps.print(
+        `  that validator is on VALIDATOR_BLOCKLIST in ${REVIEWED_FILE}, but its "since" names no day (YYYY-MM-DD): with a day, the entry settles the pulls it front-ran up to that day`
+      );
+      deps.print(
+        "  or, if this pull was looked into by itself, add to REVIEWED_TRANSACTIONS in the same file:"
+      );
+    } else if (verdict === "front-run" && check.leader) {
       deps.print(
         `  to list the validator, add to VALIDATOR_BLOCKLIST in ${REVIEWED_FILE}:`
       );
       deps.print(
         `    { identity: "${check.leader}", reason: "front-ran the pull ${pull.signature} (slot ${check.slot})", since: "<today>" },`
       );
-      if (leak.length > 0)
-        deps.print(
-          "  that settles the front-run only: the rest then waits as leak suspected until the pull is listed as reviewed"
-        );
       deps.print(
         "  or, if it was looked into and no validator is to be listed, add to REVIEWED_TRANSACTIONS in the same file:"
       );
@@ -598,7 +730,11 @@ async function report(deps: IndexDependencies): Promise<{ ok: boolean }> {
       deps.print(
         `  once looked into, add to REVIEWED_TRANSACTIONS in ${REVIEWED_FILE} to settle it:`
       );
-    deps.print(reviewedEntry(pull.signature));
+    deps.print(reviewedEntry(pull.signature, [verdict]));
+    if (verdict === "front-run" && leak.length > 0)
+      deps.print(
+        '  either settles the front-run only: the rest then waits as leak suspected, until an entry in REVIEWED_TRANSACTIONS for this pull names "leak suspected"'
+      );
   }
   for (const pull of overdue) {
     deps.print("");
@@ -606,7 +742,7 @@ async function report(deps: IndexDependencies): Promise<{ ok: boolean }> {
     deps.print(
       `  token ${pull.mint}, slot ${pull.slot}: a run couldn't check it (it says why); if the node no longer serves its history, add to REVIEWED_TRANSACTIONS in ${REVIEWED_FILE}:`
     );
-    deps.print(reviewedEntry(pull.signature));
+    deps.print(reviewedEntry(pull.signature, ["unchecked"]));
   }
   for (const { signature, rows } of unread) {
     deps.print("");
@@ -616,7 +752,19 @@ async function report(deps: IndexDependencies): Promise<{ ok: boolean }> {
     deps.print(
       `  its logs were cut off, or don't say what its instructions did; once looked at, add to REVIEWED_TRANSACTIONS in ${REVIEWED_FILE}:`
     );
-    deps.print(reviewedEntry(signature));
+    deps.print(reviewedEntry(signature, ["not read whole"]));
+  }
+  if (options.noted) {
+    // Not findings: nothing here waits for a decision or changes the exit code.
+    for (const { pull, check, outflows } of noted) {
+      deps.print("");
+      deps.print(`noted: pull ${pull.signature}`);
+      printPull(deps, pull, check);
+      printOutflows(deps, outflows, check);
+    }
+  } else if (noted.length > 0) {
+    deps.print("");
+    printNoted(deps, waits);
   }
   return { ok: nothingWaits(waits) };
 }
@@ -632,7 +780,7 @@ export async function indexTokens(
     case "run":
       return await run(deps);
     case "report":
-      return await report(deps);
+      return await report(deps, options);
   }
 }
 
@@ -649,11 +797,19 @@ out of its pool just before it.
   --dry-run  says what a run would read and check; stores nothing
   --run      reads every live token's new transactions and checks every pull
              that has no check yet
-  --report   prints what waits for a decision, with its evidence
+  --report   prints what waits for a decision, with its evidence; reads
+             nothing on the chain
 
+  --read-limit <n>   with --run: the most requests for transactions and
+             blocks a run makes for one token (default 1000). For a token
+             whose transactions have waited for more than an hour.
   --check-limit <n>  with --run: the most transactions one pull's check
-             reads (default 1000). For a pull that stays unchecked as
-             too-many-transactions: its pool was busier than that.
+             reads (default 1000). It looks at 50 entries of the pool's
+             list for each, and never at fewer than 50000. For a pull that
+             stays unchecked as too-many-transactions: its pool was busier
+             than that.
+  --noted            with --report: also lists the pulls before which SOL
+             left their pool without it amounting to a finding.
 
 A run and a dry run print counts, and the mint of a token whose reading needs
 a person. The report prints signatures and validators' identities, which are
@@ -669,29 +825,41 @@ export class IndexUsageError extends Error {
 
 /**
  * The command line's options; throws IndexUsageError for anything else.
- * `checkLimit` is for the watch the job runs on (index-tokens-runtime.ts).
+ * `readLimit` is for the reader and `checkLimit` for the watch the job
+ * runs on (index-tokens-runtime.ts).
  */
-export function parseIndexTokensArguments(
-  args: readonly string[]
-):
-  { help: true } | { help: false; options: IndexOptions; checkLimit?: number } {
+export function parseIndexTokensArguments(args: readonly string[]):
+  | { help: true }
+  | {
+      help: false;
+      options: IndexOptions;
+      readLimit?: number;
+      checkLimit?: number;
+    } {
   let mode: IndexOptions["mode"] | undefined;
+  let readLimit: number | undefined;
   let checkLimit: number | undefined;
+  let noted = false;
   for (let at = 0; at < args.length; at++) {
     const arg = args[at];
     switch (arg) {
       case "--help":
       case "-h":
         return { help: true };
+      case "--read-limit":
       case "--check-limit": {
         const value = args[++at] ?? "";
         if (!/^[1-9][0-9]{0,6}$/.test(value))
           throw new IndexUsageError(
-            "--check-limit takes a whole number from 1 to 9999999"
+            `${arg} takes a whole number from 1 to 9999999`
           );
-        checkLimit = Number(value);
+        if (arg === "--read-limit") readLimit = Number(value);
+        else checkLimit = Number(value);
         break;
       }
+      case "--noted":
+        noted = true;
+        break;
       case "--dry-run":
       case "--run":
       case "--report": {
@@ -708,11 +876,16 @@ export function parseIndexTokensArguments(
     }
   }
   if (!mode) throw new IndexUsageError("Choose --dry-run, --run or --report");
+  if (readLimit !== undefined && mode !== "run")
+    throw new IndexUsageError("--read-limit goes with --run");
   if (checkLimit !== undefined && mode !== "run")
     throw new IndexUsageError("--check-limit goes with --run");
+  if (noted && mode !== "report")
+    throw new IndexUsageError("--noted goes with --report");
   return {
     help: false,
-    options: { mode },
+    options: noted ? { mode, noted } : { mode },
+    ...(readLimit === undefined ? {} : { readLimit }),
     ...(checkLimit === undefined ? {} : { checkLimit }),
   };
 }

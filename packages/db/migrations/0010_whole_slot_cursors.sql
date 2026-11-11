@@ -1,0 +1,12 @@
+-- How far a token's own transactions have been read (docs/docs-index.md, step 8).
+--
+-- Until now a cursor named the newest transaction read, and the reader read again whatever else
+-- shared that transaction's slot. From now on the reader reads a token's transactions one slot at
+-- a time, each slot whole, and a cursor names a slot that was read whole: nothing at or below it
+-- is read again (app/lib/server/token-events.ts).
+--
+-- A cursor stored under the old meaning can stand in a slot of which only a part was read. One
+-- slot back, every stored cursor is true under the new meaning: everything below its
+-- transaction's slot had been read. The reader then reads that one slot again, whole, which
+-- stores nothing twice. No table or column changes.
+UPDATE "token_event_cursors" SET "slot" = "slot" - 1;

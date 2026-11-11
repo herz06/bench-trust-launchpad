@@ -26,7 +26,8 @@ import type {
  * The chain's finalized history, as the reader of Bench's events
  * (token-events.ts) and the pull watch (pull-watch.ts) ask for it: an
  * address's transactions, a transaction with its logs, a block with every
- * transaction's accounts and token balances, and who led a slot.
+ * transaction's accounts and token balances, a block with every transaction
+ * whole, and who led a slot.
  *
  * - Everything is read at "finalized": what is stored from it is never
  *   rolled back.
@@ -39,12 +40,18 @@ import type {
  *   in that order already (checked on mainnet 2026-11-10).
  * - A transaction comes with every instruction that ran in it, the ones
  *   other programs called included: they are kept whole where logs are cut
- *   off. A block read with accounts only has none.
+ *   off. A block read with accounts only has none; a block read whole has
+ *   them for every transaction, as each would come by itself.
  * - Who led a slot is asked the same way for every slot: the leader
  *   schedule, and the block's fee reward once the schedule no longer names
  *   it. So two slots of one validator compare equal.
  * - Requests are spaced out, and a node that answers "too many requests" is
- *   asked again after a pause, a few times.
+ *   asked again after a pause, a few times. The spacing is one for the
+ *   whole process and each RPC URL: a plan's limit is shared by everything
+ *   that reads, however many readings run at once.
+ * - A node that doesn't answer a request within 30 seconds has failed it:
+ *   requests go out one after the other, so one that hangs would hold every
+ *   reading behind it.
  *
  * Nothing here logs. An RPC error is passed on as it is: the caller keeps
  * its text out of every answer and log (the server's RPC URL may carry an
@@ -93,6 +100,17 @@ export type RpcTransaction = {
       instructions?: readonly RpcInstruction[] | null;
     };
   };
+};
+
+/** `getBlock` with `transactionDetails: "full"` and the "json" encoding: every transaction as `getTransaction` gives it. */
+export type RpcFullBlock = {
+  blockTime: bigint | null;
+  transactions: readonly {
+    meta: RpcMeta | null;
+    transaction: RpcTransaction["transaction"] & {
+      signatures: readonly Signature[];
+    };
+  }[];
 };
 
 /** `getBlock` with `transactionDetails: "accounts"` and rewards. */
@@ -207,6 +225,24 @@ export function toWatchTransaction(
 }
 
 /**
+ * Every transaction of a block as `getBlock` returned it whole, in the
+ * block's own order, each as `toWatchTransaction` gives it.
+ */
+export function toWatchTransactions(
+  slot: bigint,
+  found: RpcFullBlock
+): WatchTransaction[] {
+  return found.transactions.map(({ meta, transaction }) =>
+    toWatchTransaction(transaction.signatures[0], {
+      slot,
+      blockTime: found.blockTime,
+      meta,
+      transaction,
+    })
+  );
+}
+
+/**
  * A block as `getBlock` returned it with accounts only, in the watch's form.
  * `leader` is the account its fees were paid to: the validator that produced
  * it (`createChainHistory` asks the leader schedule first).
@@ -257,22 +293,41 @@ const isTooManyRequests = (error: unknown): boolean =>
 export const REQUEST_SPACING_MS = 125;
 /** The pauses before a request the node refused as one too many is sent again. */
 export const TOO_MANY_REQUESTS_PAUSES_MS = [1_000, 2_000, 4_000, 8_000];
+/** How long the node gets for one request. */
+export const REQUEST_TIMEOUT_MS = 30_000;
+
+/** A request the node didn't answer in time. Its text names no URL. */
+export class RequestTimeoutError extends Error {
+  constructor() {
+    super("The node didn't answer in time");
+    this.name = "RequestTimeoutError";
+  }
+}
+
+/** Sends a request; `abortSignal` ends it when its time is up. */
+export type PacedSender = <T>(
+  request: (abortSignal: AbortSignal) => Promise<T>
+) => Promise<T>;
 
 /**
  * Sends requests one after the other, spaced out, and sends one again after
  * a pause when the node answers "too many requests". Any other error, and
- * that one after the last pause, is passed on.
+ * that one after the last pause, is passed on. A request the node doesn't
+ * answer in time is given up (`RequestTimeoutError`), whether or not it
+ * heeds its abort signal, so the ones behind it go on.
  */
 export function createPacedSender(
   options: {
     spacingMs?: number;
     pausesMs?: readonly number[];
+    timeoutMs?: number;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
   } = {}
-) {
+): PacedSender {
   const spacingMs = options.spacingMs ?? REQUEST_SPACING_MS;
   const pausesMs = options.pausesMs ?? TOO_MANY_REQUESTS_PAUSES_MS;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const now = options.now ?? Date.now;
   const sleep =
     options.sleep ??
@@ -282,13 +337,37 @@ export function createPacedSender(
   /** One request at a time, in the order they were asked for. */
   let queue: Promise<unknown> = Promise.resolve();
 
-  async function attempt<T>(request: () => Promise<T>): Promise<T> {
+  /** The request's answer, or `RequestTimeoutError` once its time is up. */
+  async function inTime<T>(
+    request: (abortSignal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new RequestTimeoutError());
+        controller.abort();
+      }, timeoutMs);
+    });
+    const answer = request(controller.signal);
+    // What a request given up brings later mustn't end as an unhandled rejection.
+    answer.catch(() => {});
+    try {
+      return await Promise.race([answer, late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function attempt<T>(
+    request: (abortSignal: AbortSignal) => Promise<T>
+  ): Promise<T> {
     for (let tries = 0; ; tries++) {
       const wait = free - now();
       if (wait > 0) await sleep(wait);
       free = now() + spacingMs;
       try {
-        return await request();
+        return await inTime(request);
       } catch (error) {
         if (!isTooManyRequests(error) || tries >= pausesMs.length) throw error;
         await sleep(pausesMs[tries]);
@@ -296,12 +375,31 @@ export function createPacedSender(
     }
   }
 
-  return function send<T>(request: () => Promise<T>): Promise<T> {
+  return function send<T>(
+    request: (abortSignal: AbortSignal) => Promise<T>
+  ): Promise<T> {
     const result = queue.then(() => attempt(request));
     // The next request waits for this one, whether it worked or not.
     queue = result.catch(() => {});
     return result;
   };
+}
+
+/** This process's sender for each RPC URL, made on first use. */
+const senders = new Map<string, PacedSender>();
+
+/**
+ * The one sender this process has for `rpcUrl`: every reading that asks the
+ * same node waits in the same line, so together they send no faster than
+ * one would.
+ */
+export function sharedPacedSender(rpcUrl: string): PacedSender {
+  let sender = senders.get(rpcUrl);
+  if (!sender) {
+    sender = createPacedSender();
+    senders.set(rpcUrl, sender);
+  }
+  return sender;
 }
 
 const FINALIZED = { commitment: "finalized" } as const;
@@ -321,10 +419,16 @@ export type ChainHistory = TokenEventsRpc &
     account(address: Address): Promise<FinalizedAccount | null>;
   };
 
-/** The chain's history for SOLANA_RPC_URL (may carry an API key: never put its errors in a log or a result). */
-export function createChainHistory(rpcUrl: string): ChainHistory {
+/**
+ * The chain's history for SOLANA_RPC_URL (may carry an API key: never put
+ * its errors in a log or a result). `send` is how its requests go out:
+ * this process's one sender for the URL unless a test passes its own.
+ */
+export function createChainHistory(
+  rpcUrl: string,
+  send: PacedSender = sharedPacedSender(rpcUrl)
+): ChainHistory {
   const rpc = createSolanaRpc(rpcUrl);
-  const send = createPacedSender();
   const base64 = getBase64Encoder();
 
   async function signatures(
@@ -332,14 +436,14 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
     before: Signature | null,
     limit: number
   ): Promise<WatchSignature[]> {
-    const found = await send(() =>
+    const found = await send((abortSignal) =>
       rpc
         .getSignaturesForAddress(address, {
           ...FINALIZED,
           limit,
           ...(before ? { before } : {}),
         })
-        .send()
+        .send({ abortSignal })
     );
     return found.map((entry) => ({
       signature: entry.signature,
@@ -352,10 +456,15 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
   /** A slot's leader from the leader schedule, which answers for the current epoch and the next; null otherwise. */
   async function leaderFromSchedule(slot: bigint): Promise<Address | null> {
     try {
-      const [leader] = await send(() => rpc.getSlotLeaders(slot, 1).send());
+      const [leader] = await send((abortSignal) =>
+        rpc.getSlotLeaders(slot, 1).send({ abortSignal })
+      );
       return leader ?? null;
     } catch (error) {
-      if (isTooManyRequests(error)) throw error;
+      // A node that is asked too much, or doesn't answer, hasn't said that
+      // the schedule doesn't name the slot.
+      if (isTooManyRequests(error) || error instanceof RequestTimeoutError)
+        throw error;
       return null;
     }
   }
@@ -363,7 +472,7 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
   /** The block's producer from its rewards alone; null if the node has no block there. */
   async function leaderFromBlock(slot: bigint): Promise<Address | null> {
     try {
-      const block = await send(() =>
+      const block = await send((abortSignal) =>
         rpc
           .getBlock(slot, {
             ...FINALIZED,
@@ -371,7 +480,7 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
             transactionDetails: "none",
             rewards: true,
           })
-          .send()
+          .send({ abortSignal })
       );
       if (!block) return null;
       return toWatchBlock(slot, {
@@ -391,8 +500,10 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
       signatures(address, before, limit),
 
     async account(address) {
-      const { value } = await send(() =>
-        rpc.getAccountInfo(address, { ...FINALIZED, encoding: "base64" }).send()
+      const { value } = await send((abortSignal) =>
+        rpc
+          .getAccountInfo(address, { ...FINALIZED, encoding: "base64" })
+          .send({ abortSignal })
       );
       return value
         ? {
@@ -403,14 +514,14 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
     },
 
     async transaction(signature) {
-      const found = await send(() =>
+      const found = await send((abortSignal) =>
         rpc
           .getTransaction(signature, {
             ...FINALIZED,
             ...VERSIONS,
             encoding: "json",
           })
-          .send()
+          .send({ abortSignal })
       );
       return found
         ? toWatchTransaction(signature, found as unknown as RpcTransaction)
@@ -419,7 +530,7 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
 
     async block(slot) {
       try {
-        const found = await send(() =>
+        const found = await send((abortSignal) =>
           rpc
             .getBlock(slot, {
               ...FINALIZED,
@@ -427,7 +538,7 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
               transactionDetails: "accounts",
               rewards: true,
             })
-            .send()
+            .send({ abortSignal })
         );
         if (!found) return null;
         const block = toWatchBlock(slot, found as unknown as RpcBlock);
@@ -444,14 +555,96 @@ export function createChainHistory(rpcUrl: string): ChainHistory {
       }
     },
 
+    async blockTransactions(slot) {
+      try {
+        const found = await send((abortSignal) =>
+          rpc
+            .getBlock(slot, {
+              ...FINALIZED,
+              ...VERSIONS,
+              encoding: "json",
+              transactionDetails: "full",
+              rewards: false,
+            })
+            .send({ abortSignal })
+        );
+        return found
+          ? toWatchTransactions(slot, found as unknown as RpcFullBlock)
+          : null;
+      } catch (error) {
+        if (isNoBlock(error)) return null;
+        throw error;
+      }
+    },
+
     async blockSlots(start, end) {
-      return await send(() => rpc.getBlocks(start, end, FINALIZED).send());
+      return await send((abortSignal) =>
+        rpc.getBlocks(start, end, FINALIZED).send({ abortSignal })
+      );
     },
 
     async leader(slot) {
       // An older slot's producer, which the schedule no longer names, is
       // read from its block's fee reward.
       return (await leaderFromSchedule(slot)) ?? (await leaderFromBlock(slot));
+    },
+  };
+}
+
+/** How many transactions and how many whole blocks a run keeps of what it has read. */
+export const KEPT_TRANSACTIONS = 2_000;
+export const KEPT_BLOCKS = 4;
+
+/**
+ * The same history, with the transactions and whole blocks it has read kept
+ * for as long as it is used: one run of the job.
+ *
+ * Anyone can name many tokens' launch records in one transaction, which
+ * puts that transaction on each of those tokens' lists. Kept, it is asked
+ * for once in a run and not once per token; the same goes for a block a
+ * crowded slot is read from. What is finalized never changes, so a kept
+ * answer is the node's answer. What the node didn't serve isn't kept: it
+ * may serve it a moment later. The oldest answers go first once there are
+ * more than the limits.
+ */
+export function withReadCache<
+  History extends Pick<ChainHistory, "transaction" | "blockTransactions">,
+>(
+  history: History,
+  limits: { transactions?: number; blocks?: number } = {}
+): History {
+  const keep = <Key, Value>(most: number) => {
+    const kept = new Map<Key, Value>();
+    return {
+      get: (key: Key) => kept.get(key),
+      set(key: Key, value: Value) {
+        if (most <= 0) return;
+        kept.set(key, value);
+        if (kept.size > most) kept.delete(kept.keys().next().value as Key);
+      },
+    };
+  };
+  const transactions = keep<Signature, WatchTransaction>(
+    limits.transactions ?? KEPT_TRANSACTIONS
+  );
+  const blocks = keep<bigint, readonly WatchTransaction[]>(
+    limits.blocks ?? KEPT_BLOCKS
+  );
+  return {
+    ...history,
+    async transaction(signature: Signature) {
+      const kept = transactions.get(signature);
+      if (kept) return kept;
+      const found = await history.transaction(signature);
+      if (found) transactions.set(signature, found);
+      return found;
+    },
+    async blockTransactions(slot: bigint) {
+      const kept = blocks.get(slot);
+      if (kept) return kept;
+      const found = await history.blockTransactions(slot);
+      if (found) blocks.set(slot, found);
+      return found;
     },
   };
 }

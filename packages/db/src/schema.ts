@@ -201,9 +201,10 @@ export const pendingCloses = pgTable("pending_closes", {
  *
  * A row's amounts come from the program's own event in the transaction's logs. Where the logs
  * were cut off or don't say what the transaction's instructions did, the row is there without
- * them (a pull without its number): that it happened is known from the instruction. A row of
- * the kind `unreadable` marks a transaction whose logs show an event of the token that no
- * instruction in it accounts for.
+ * them (a pull without its number): that it happened is known from the instruction. A collection
+ * is the exception: anyone can send one, so its amounts are then read from the transfers the
+ * instruction itself made. A row of the kind `unreadable` marks a transaction whose logs show an
+ * event of the token that no instruction in it accounts for.
  *
  * Deliberately no wallet, no member and no lookup hash: a row names its transaction, and whoever
  * signed it is found on the chain. Rows are only ever added.
@@ -250,12 +251,16 @@ export const tokenEvents = pgTable(
   ],
 );
 
-/** Phase 2: how far each token's own transactions have been read: the newest one processed. */
+/**
+ * Phase 2: how far each token's own transactions have been read: every slot up to `slot`, each of
+ * them whole. The reader goes by the slot alone and never reads at or below it again.
+ */
 export const tokenEventCursors = pgTable("token_event_cursors", {
   /** The token's mint. */
   mint: text().primaryKey(),
-  /** The newest transaction read, and its slot. */
+  /** A transaction of that slot, for a person who looks. */
   signature: text().notNull(),
+  /** The newest slot read whole. */
   slot: bigint({ mode: "bigint" }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });

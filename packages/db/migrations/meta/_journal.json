@@ -71,6 +71,13 @@
       "when": 1794362774289,
       "tag": "0009_token_events",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794398876440,
+      "tag": "0010_whole_slot_cursors",
+      "breakpoints": true
     }
   ]
 }

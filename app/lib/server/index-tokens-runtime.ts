@@ -3,7 +3,11 @@ import type { Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
 import { decodeDammPool } from "../damm-pool";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
-import { createChainHistory, type ChainHistory } from "./chain-history";
+import {
+  createChainHistory,
+  withReadCache,
+  type ChainHistory,
+} from "./chain-history";
 import { serverEnv } from "./env";
 import type { IndexDependencies } from "./index-tokens";
 import {
@@ -34,7 +38,13 @@ export type IndexRuntimeOptions = {
   rpcUrl?: string;
   /** Default: the tables of migration 0009 in Bench's database. */
   store?: TokenEventStore;
-  /** The most transactions one pull's check reads. Default: the watch's own (pull-watch.ts). */
+  /** The most requests for transactions and blocks a run makes for one token. Default: the reader's own (token-events.ts). */
+  readLimit?: number;
+  /**
+   * The most transactions one pull's check reads; the most entries of the
+   * pool's list it looks at rises with it. Default: the watch's own
+   * (pull-watch.ts).
+   */
   checkLimit?: number;
 };
 
@@ -55,19 +65,35 @@ export async function readFinalizedVaults(
   }
 }
 
-/** The job's dependencies (scripts/index-tokens.ts). */
-export async function createIndexDependencies(
+/**
+ * The job's dependencies (scripts/index-tokens.ts). Nothing is read from
+ * the chain or the database to make them: a report, which reads only the
+ * database, works while the RPC is down.
+ */
+export function createIndexDependencies(
   options: IndexRuntimeOptions & { print(line: string): void }
-): Promise<IndexDependencies> {
+): IndexDependencies {
   const rpcUrl = options.rpcUrl ?? serverEnv.SOLANA_RPC_URL;
-  const history = createChainHistory(rpcUrl);
-  // Bench's payer as the settings name it now: a pull it paid for came
-  // through Bench's relay. A pull paid by an earlier payer reads as one that
-  // didn't, and is judged over the whole context: the careful side.
+  // One run: a transaction or a block many tokens' lists name is asked for
+  // once.
+  const history = withReadCache(createChainHistory(rpcUrl));
   const confirmed = createAccountReader(rpcUrl);
-  const settings = await readLaunchSettings(confirmed);
-  if (!settings) throw new Error("Bench's global settings can't be read");
-  const benchPayer = settings.benchPayer;
+  // Bench's payer as the settings name it now, read when the first pull is
+  // checked: a pull it paid for came through Bench's relay. A pull paid by
+  // an earlier payer reads as one that didn't, and is judged over the whole
+  // context: the careful side.
+  let payer: Promise<Address> | undefined;
+  const benchPayer = (): Promise<Address> => {
+    payer ??= readLaunchSettings(confirmed).then((settings) => {
+      if (!settings) throw new Error("Bench's global settings can't be read");
+      return settings.benchPayer;
+    });
+    // Settings that couldn't be read are read again for the next pull.
+    payer.catch(() => {
+      payer = undefined;
+    });
+    return payer;
+  };
   return {
     listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
     async launchRecord(mint) {
@@ -80,13 +106,13 @@ export async function createIndexDependencies(
     poolVaults: (pool) => readFinalizedVaults(history, pool),
     rpc: history,
     store: options.store ?? createTokenEventStore(),
-    checkPull: (pull) =>
+    checkPull: async (pull) =>
       checkPull(
         {
           rpc: history,
           benchEvents: async (transaction, mint) =>
             benchEventsOf(transaction, { mint }),
-          benchPayer,
+          benchPayer: await benchPayer(),
         },
         pull,
         options.checkLimit === undefined
@@ -98,5 +124,6 @@ export async function createIndexDependencies(
     reviewed: REVIEWED_TRANSACTIONS,
     now: () => BigInt(Math.floor(Date.now() / 1000)),
     print: options.print,
+    maxTransactions: options.readLimit,
   };
 }

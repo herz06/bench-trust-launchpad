@@ -500,9 +500,9 @@ Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs
 - **The routes** `GET /api/market/tokens` and `GET /api/market/tokens/<number>` are public and read-only: they say only what the chain shows anyone. Both are answered from one snapshot that the server re-reads every 5 seconds at most, so RPC use doesn't grow with visitors. A token's own route also lists its newest 50 pulls.
 - **The chart** (`app/components/token-chart.tsx`, `app/lib/market/birdeye-chart.ts`) is Birdeye's embedded widget, pinned to the token's own pool, in a sandboxed frame that is sent no referrer. Birdeye follows mainnet only: on localnet and devnet the component shows a note in the chart's place.
 - **What Bench's program did** (`app/lib/server/token-events.ts`, `program-actions.ts`, `program-logs.ts`): each live token's pulls, finished restarts, fee claims and collections, read from the chain's finalized history into `token_events`.
-  - Every instruction of Bench's on a live token names the token's launch record and trades don't, so that record's own list of transactions is all that is read.
+  - Every instruction of Bench's on a live token names the token's launch record and trades don't, so that record's own list of transactions is all that is read: the oldest first, one slot at a time, each slot whole. A slot with more than 16 of them is read as its block, in one request, so nobody can stall a token's reading by filling a slot.
   - What happened is taken from the instructions that ran, which the node keeps whole and nobody can forge. The amounts are the program's own event's, from the logs.
-  - Logs are cut off after 10,000 bytes, and whoever sends a transaction can fill them. So amounts are taken only from logs that are whole and show exactly one event per instruction. Otherwise the row is stored without amounts and waits for a person.
+  - Logs are cut off after 10,000 bytes, and whoever sends a transaction can fill them. So amounts are taken only from logs that are whole and show exactly one event per instruction. Otherwise the row is stored without amounts and waits for a person. A collection is the exception, because anyone can send one: its amounts are then read from the transfers it made.
 - **The watch** (`app/lib/server/pull-watch.ts`; `docs/creator-withdrawal-model.md`, Pull without warning 7): for each pull, every transaction that took SOL out of its pool in the pull's own slot, in the 151 blocks before it (as long as its blockhash can have lived) and in the 10 minutes before that. The facts are stored in `pull_checks` and `pull_check_outflows`, and the verdict is worked out from them.
 - None of the new tables holds a wallet, a member or a lookup hash (`docs/connections-and-approvals.md`, Storage).
 
@@ -511,7 +511,7 @@ Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs
    ```bash
    npm run index-tokens -- --dry-run   # what a run would read and check; stores nothing
    npm run index-tokens -- --run       # reads every live token's new transactions and checks every pull that has no check yet
-   npm run index-tokens -- --report    # the findings that wait for a decision, with their evidence
+   npm run index-tokens -- --report    # the findings that wait for a decision, with their evidence; reads only the database
    ```
 
    - A run and a dry run print counts, and the mint of a token whose reading needs a person. The report prints signatures and validators' identities, which are public on the chain.
@@ -520,13 +520,18 @@ Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs
      - a pull that still can't be checked an hour after it landed;
      - a transaction stored without its amounts, or one of which it can't be told what Bench's program did in it.
    - A front-run is settled by listing its validator in `app/lib/server/validator-blocklist.ts` (`VALIDATOR_BLOCKLIST`). Everything else, and a front-run where no validator is to be listed, is settled by listing the transaction as reviewed in the same file (`REVIEWED_TRANSACTIONS`). Both lists are edited by hand; `--report` prints each entry ready to paste.
+     - A reviewed entry names what it settles (`settles: ["front-run"]`, `"leak suspected"`, `"unchecked"`, `"not read whole"`) and settles nothing else on that transaction.
+     - Listing a validator settles the pulls it front-ran up to the day in its `since`. A pull it front-runs after that day is a finding again.
    - A run also ends with exit code 1 when a token couldn't be read to the point the chain is at:
-     - the launch record counts a pull that isn't stored an hour after it;
+     - the launch record counts a pull that isn't stored an hour after it landed;
+     - its transactions have waited for more than an hour because a run reads only so many;
      - the node has listed a transaction for an hour without serving it;
      - the node's list of the token's transactions wasn't whole;
      - the stored restarts don't match the launch record.
-   - `--check-limit <n>` with `--run` raises how many transactions one pull's check reads (1,000 by default), for a pull that stays unchecked as `too-many-transactions`.
-   - It isn't scheduled yet, like the settle job. Until it is, a token's route starts the reading for its own token when the chain counts a pull that isn't stored: one reading at a time, at most every 15 seconds, of 50 transactions at most.
+   - `--read-limit <n>` with `--run` raises how many requests a run makes for one token's transactions and blocks (1,000 by default), for a token that stays behind.
+   - `--check-limit <n>` with `--run` raises how many transactions one pull's check reads (1,000 by default) and, 50 for each, how many entries of the pool's list it looks at, for a pull that stays unchecked as `too-many-transactions`.
+   - `--noted` with `--report` also lists the pulls before which SOL left their pool without it amounting to a finding. A run only counts them.
+   - It isn't scheduled yet, like the settle job. Until it is, a token's route starts the reading for its own token when the chain counts a pull that isn't stored: one reading at a time, at most every 15 seconds, of 2,000 list entries and 50 requests at most.
 
 2. **The dev page.** `/dev/market` lists the live tokens with their numbers, a token's pulls, fees and checks, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
 

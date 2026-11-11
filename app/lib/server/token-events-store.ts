@@ -33,8 +33,8 @@ import type {
  *
  * - `token_events`: one row per pull, finished restart, fee claim and
  *   collection, and one for a transaction of which it can't be told what
- *   Bench's program did in it. `token_event_cursors`: per token, the newest
- *   transaction read.
+ *   Bench's program did in it. `token_event_cursors`: per token, the slot
+ *   up to which its transactions have been read, every slot whole.
  * - `pull_checks` and `pull_check_outflows`: each checked pull and the
  *   transactions that took SOL out of its pool before it.
  * - Every row is a token's: one transaction can hold instructions for
@@ -45,7 +45,39 @@ import type {
  *   the chain.
  * - Rows are only ever added (the app's role can't change or delete them);
  *   a cursor only moves forward.
+ * - However many rows one step stores, a statement carries at most 1,000 of
+ *   them: Postgres takes 65,535 parameters a statement, and a slot or a
+ *   check can hold more rows than that allows.
  */
+
+/** The most rows one INSERT carries (the widest row here has 15 columns). */
+export const ROWS_PER_INSERT = 1_000;
+
+/** `rows` in pieces of at most `ROWS_PER_INSERT`, each with the place of its first row. */
+function pieces<Row>(rows: readonly Row[]): { from: number; rows: Row[] }[] {
+  const all: { from: number; rows: Row[] }[] = [];
+  for (let from = 0; from < rows.length; from += ROWS_PER_INSERT)
+    all.push({ from, rows: rows.slice(from, from + ROWS_PER_INSERT) });
+  return all;
+}
+
+/**
+ * Whether an error is Postgres refusing a second row with a token's pull
+ * number. Two readers that store the same pull at the same moment can meet
+ * there before they meet on the row's own key.
+ */
+function isPullNumberTaken(error: unknown): boolean {
+  for (let at = error, depth = 0; at && depth < 5; depth++) {
+    const { code, constraint_name: constraint } = at as {
+      code?: unknown;
+      constraint_name?: unknown;
+    };
+    if (code === "23505" && constraint === "token_events_pull_number_unique")
+      return true;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return false;
+}
 
 const seconds = (date: Date): bigint =>
   BigInt(Math.floor(date.getTime() / 1000));
@@ -154,7 +186,7 @@ function onePerTransaction<Row>(
 export function createTokenEventStore(
   database: Database = db
 ): TokenEventStore {
-  /** Oldest first: transactions are stored oldest first, one at a time, so within a slot the time a row was stored is the order they were read in. */
+  /** Oldest first: a slot's rows are stored together, a microsecond apart in the order they were read in, so within a slot the time a row was stored at is that order. */
   const oldest = [
     asc(tokenEvents.slot),
     asc(tokenEvents.createdAt),
@@ -178,40 +210,65 @@ export function createTokenEventStore(
     },
 
     async record(cursor, events) {
-      await database.transaction(async (tx) => {
-        if (events.length > 0)
+      const store = () =>
+        database.transaction(async (tx) => {
+          const added = new Set<string>();
+          for (const { from, rows } of pieces(events)) {
+            const stored = await tx
+              .insert(tokenEvents)
+              .values(
+                rows.map((event, at) => ({
+                  ...event,
+                  blockTime: date(event.blockTime),
+                  // One step's rows share its time: each is put a
+                  // microsecond after the one before, which keeps the
+                  // order they were given in.
+                  createdAt: sql`now() + ${from + at}::integer * interval '1 microsecond'`,
+                }))
+              )
+              // The same row read again is left as it is. Anything else
+              // that collides (a second pull with a token's pull number)
+              // is an error, not something to pass over.
+              .onConflictDoNothing({
+                target: [
+                  tokenEvents.mint,
+                  tokenEvents.signature,
+                  tokenEvents.ordinal,
+                ],
+              })
+              .returning({
+                signature: tokenEvents.signature,
+                ordinal: tokenEvents.ordinal,
+              });
+            for (const row of stored)
+              added.add(`${row.signature}:${row.ordinal}`);
+          }
           await tx
-            .insert(tokenEvents)
-            .values(
-              events.map((event) => ({
-                ...event,
-                blockTime: date(event.blockTime),
-              }))
-            )
-            // The same row read again is left as it is. Anything else that
-            // collides (a second pull with a token's pull number) is an
-            // error, not something to pass over.
-            .onConflictDoNothing({
-              target: [
-                tokenEvents.mint,
-                tokenEvents.signature,
-                tokenEvents.ordinal,
-              ],
+            .insert(tokenEventCursors)
+            .values(cursor)
+            .onConflictDoUpdate({
+              target: tokenEventCursors.mint,
+              set: {
+                signature: cursor.signature,
+                slot: cursor.slot,
+                updatedAt: sql`now()`,
+              },
+              // Never back.
+              setWhere: sql`${tokenEventCursors.slot} <= ${cursor.slot}`,
             });
-        await tx
-          .insert(tokenEventCursors)
-          .values(cursor)
-          .onConflictDoUpdate({
-            target: tokenEventCursors.mint,
-            set: {
-              signature: cursor.signature,
-              slot: cursor.slot,
-              updatedAt: sql`now()`,
-            },
-            // Never back.
-            setWhere: sql`${tokenEventCursors.slot} <= ${cursor.slot}`,
-          });
-      });
+          return events.filter((event) =>
+            added.has(`${event.signature}:${event.ordinal}`)
+          );
+        });
+      try {
+        return await store();
+      } catch (error) {
+        // Another reader was storing the same pull: once it is done the
+        // row is there and is left as it is. A second pull with that number
+        // fails again, and that error stands.
+        if (!isPullNumberTaken(error)) throw error;
+        return await store();
+      }
     },
 
     async events(mint) {
@@ -309,21 +366,24 @@ export function createTokenEventStore(
           })
           .returning({ pullSignature: pullChecks.pullSignature });
         // A pull already checked keeps its first check, outflows included.
-        if (stored.length === 0 || check.outflows.length === 0) return;
-        await tx.insert(pullCheckOutflows).values(
-          check.outflows.map((outflow) => ({
-            pullSignature: check.pullSignature,
-            mint: check.mint,
-            signature: outflow.signature,
-            slot: outflow.slot,
-            blockTime:
-              outflow.blockTime === null ? null : date(outflow.blockTime),
-            txIndex: outflow.txIndex,
-            leader: outflow.leader,
-            solOutLamports: outflow.solOutLamports,
-            tokenDelta: outflow.tokenDelta,
-          }))
-        );
+        if (stored.length === 0) return;
+        // A busy pool's check can hold more outflows than one statement
+        // takes: in pieces, all of them or none.
+        for (const { rows } of pieces(check.outflows))
+          await tx.insert(pullCheckOutflows).values(
+            rows.map((outflow) => ({
+              pullSignature: check.pullSignature,
+              mint: check.mint,
+              signature: outflow.signature,
+              slot: outflow.slot,
+              blockTime:
+                outflow.blockTime === null ? null : date(outflow.blockTime),
+              txIndex: outflow.txIndex,
+              leader: outflow.leader,
+              solOutLamports: outflow.solOutLamports,
+              tokenDelta: outflow.tokenDelta,
+            }))
+          );
       });
     },
 
@@ -393,7 +453,7 @@ export function createMemoryTokenEventStore(): TokenEventStore {
     },
 
     async record(cursor, added) {
-      // Checked before anything is stored: all of a transaction or nothing.
+      // Checked before anything is stored: all of a slot or nothing.
       for (const event of added) {
         if (event.pullNumber === null) continue;
         const taken = events.find(
@@ -407,12 +467,14 @@ export function createMemoryTokenEventStore(): TokenEventStore {
             "a token's pull number is stored once (token_events_pull_number_unique)"
           );
       }
-      for (const event of added)
-        if (!events.some((stored) => sameRow(stored, event)))
-          events.push(copy(event));
+      const fresh = added.filter(
+        (event) => !events.some((stored) => sameRow(stored, event))
+      );
+      for (const event of fresh) events.push(copy(event));
       const current = cursors.get(cursor.mint);
       if (!current || current.slot <= cursor.slot)
         cursors.set(cursor.mint, { ...cursor });
+      return fresh.map(copy);
     },
 
     async events(mint) {

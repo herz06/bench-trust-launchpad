@@ -52,7 +52,11 @@ import type {
  * Where it keeps the list from being read through the window, the window is
  * read block by block instead, like the pull's own slot: however many
  * transactions name the vault, none can be hidden in a block that is read
- * whole.
+ * whole. A pull that didn't come through Bench has no window, and so no
+ * blocks to read instead: it stays unchecked until the caller raises the
+ * check's limit. More transactions are then fetched and more entries of the
+ * list looked at, so however many such transactions there are, a limit
+ * large enough reads past them.
  *
  * Nothing here logs, and an RPC error is passed on as it is: the caller keeps
  * its text out of every answer and log (the server's RPC URL may carry an API
@@ -91,8 +95,9 @@ export const WINDOW_SEARCH_SLOTS = 100_000n;
 
 /**
  * The most transactions one check fetches from the SOL vault's transaction
- * list. An entry of the list that failed, or that is of the pull's own
- * slot, is never fetched and costs nothing.
+ * list, unless the caller names another number
+ * (`PullWatchOptions.maxTransactions`). An entry of the list that failed,
+ * or that is of the pull's own slot, is never fetched and costs nothing.
  *
  * As many again may be fetched for their logs: the transactions that came
  * out of a block and took SOL out, in the pull's own slot and in the window
@@ -106,21 +111,41 @@ export const WINDOW_SEARCH_SLOTS = 100_000n;
  * check stands with a shorter context. Otherwise the window is read block
  * by block, at most 151 blocks, and only then. A pull without a window has
  * no blocks to fall back on and is "unchecked". A caller that meets a busy
- * pool can raise the limit.
+ * pool can raise the limit, and the most entries of the list looked at
+ * rises with it (SIGNATURES_LISTED_PER_TRANSACTION_READ).
  */
 export const MAX_TRANSACTIONS_READ = 1_000;
 
 /**
- * The most entries of the SOL vault's transaction list one check looks at.
+ * The most entries of the SOL vault's transaction list one check looks at,
+ * where it may fetch MAX_TRANSACTIONS_READ transactions or fewer. A check
+ * that may fetch more looks at more
+ * (SIGNATURES_LISTED_PER_TRANSACTION_READ): this is the least the limit
+ * ever is.
+ *
  * Every entry of every page counts, also one the node has given before: so
  * a node that keeps giving entries it gave already can't keep a check going
  * forever, and neither can a list full of failed transactions, which are
  * never fetched. A page without a single new entry ends the reading at
- * once. Either way what follows is what follows from reaching
- * MAX_TRANSACTIONS_READ in the list: a shorter context, the window read
- * block by block, or "unchecked" for a pull without a window.
+ * once. Either way what follows is what follows from reaching the limit on
+ * transactions fetched: a shorter context, the window read block by block,
+ * or "unchecked" for a pull without a window.
  */
 export const MAX_SIGNATURES_LISTED = 50_000;
+
+/**
+ * How many entries of the list a check looks at for each transaction it may
+ * fetch from it: for the default's 1,000 transactions that is
+ * MAX_SIGNATURES_LISTED. So the one limit a caller can raise
+ * (`PullWatchOptions.maxTransactions`) raises both.
+ *
+ * A number of entries that nothing raised would keep a pull without a
+ * window unchecked for good. A failed transaction that names the vault
+ * costs 5,000 lamports to send and is never fetched: behind more of them
+ * than that number, the limit on transactions fetched is never reached, and
+ * raising it would change nothing.
+ */
+export const SIGNATURES_LISTED_PER_TRANSACTION_READ = 50;
 
 /**
  * How many entries of the SOL vault's transaction list are asked for at a
@@ -189,7 +214,9 @@ export type PullWatchDependencies = {
    * Bench's events for `mint` in a transaction that was fetched with its
    * logs. Whoever provides it reads them from Bench's own call frames only,
    * and can hold them against the instructions that ran in the
-   * transaction. The watch never asks it about a transaction without logs.
+   * transaction; a collection whose logs were cut off may come with what
+   * its own transfers moved instead (program-actions.ts). The watch never
+   * asks it about a transaction without logs: such a one excuses nothing.
    */
   benchEvents(
     transaction: WatchTransaction,
@@ -200,7 +227,15 @@ export type PullWatchDependencies = {
 };
 
 export type PullWatchOptions = {
-  /** Default: MAX_TRANSACTIONS_READ. */
+  /**
+   * The most transactions the check fetches from the SOL vault's
+   * transaction list. Default: MAX_TRANSACTIONS_READ.
+   *
+   * The most entries of the list it looks at follows from it:
+   * SIGNATURES_LISTED_PER_TRANSACTION_READ for each transaction, and never
+   * fewer than MAX_SIGNATURES_LISTED. So a larger number here raises both
+   * limits, and a smaller one lowers only the first.
+   */
   maxTransactions?: number;
 };
 
@@ -237,9 +272,10 @@ export type PullUncheckedReason =
    */
   | "history-incomplete"
   /**
-   * A limit (MAX_TRANSACTIONS_READ, MAX_SIGNATURES_LISTED) kept the SOL
-   * vault's transaction list from being read far enough, and the pull has
-   * no window whose blocks could be read instead.
+   * A limit kept the SOL vault's transaction list from being read far
+   * enough, the one on transactions fetched or the one on entries looked
+   * at, and the pull has no window whose blocks could be read instead.
+   * `PullWatchOptions.maxTransactions` raises both limits.
    */
   | "too-many-transactions";
 
@@ -448,9 +484,10 @@ type Earlier = {
  * Failed transactions aren't fetched: they change no amount. Neither are
  * those of the pull's own slot, which its block shows.
  *
- * Two limits: `budget` transactions fetched, and MAX_SIGNATURES_LISTED
- * entries of the list looked at. What follows depends on where the entry is
- * at which one of them is reached:
+ * Two limits: `budget` transactions fetched, and
+ * SIGNATURES_LISTED_PER_TRANSACTION_READ times as many entries of the list
+ * looked at, never fewer than MAX_SIGNATURES_LISTED. What follows depends
+ * on where the entry is at which one of them is reached:
  * - **Inside the window,** or anywhere for a pull that has no window (its
  *   whole context is judged as one): the list can't check the pull, which
  *   is "too-many-transactions". A check that left part of the window out
@@ -475,6 +512,13 @@ async function readEarlier(
   let anchorSlot: bigint | null = null;
   let listed = 0;
   let fetched = 0;
+  // The most entries looked at follows the budget, so that raising the one
+  // raises the other, and is never fewer than MAX_SIGNATURES_LISTED. A
+  // comparison, not Math.max: a budget that is no number (NaN) leaves the
+  // least in place, where Math.max would give a limit nothing ever reaches.
+  const inProportion = budget * SIGNATURES_LISTED_PER_TRANSACTION_READ;
+  const mostListed =
+    inProportion > MAX_SIGNATURES_LISTED ? inProportion : MAX_SIGNATURES_LISTED;
 
   /** What was read, with nothing judged in the slot the chain starts from. */
   const finished = (
@@ -537,7 +581,7 @@ async function readEarlier(
       // The slot the chain starts from is complete.
       if (anchorSlot !== null && entry.slot < anchorSlot)
         return finished(links, anchorSlot, scope.contextStartTime);
-      if (listed >= MAX_SIGNATURES_LISTED) return stoppedAt(entry.slot);
+      if (listed >= mostListed) return stoppedAt(entry.slot);
       listed += 1;
       if (seen.has(entry.signature)) continue;
       seen.add(entry.signature);
@@ -740,20 +784,28 @@ async function takenByBench(
  *   inside a slot isn't trusted: there the amounts give the order. A list
  *   that ends before anything older than the context must end at the vault's
  *   creation.
- * - **The list's limits** (MAX_TRANSACTIONS_READ, MAX_SIGNATURES_LISTED),
- *   reached before the window with something read there to start the chain
- *   from, cut the context short: `contextStartTime` then says from when on
- *   everything was read (`readEarlier`).
+ * - **The list's limits:** `options.maxTransactions` transactions fetched
+ *   (default: MAX_TRANSACTIONS_READ), and
+ *   SIGNATURES_LISTED_PER_TRANSACTION_READ times as many entries looked at,
+ *   never fewer than MAX_SIGNATURES_LISTED. Reached before the window with
+ *   something read there to start the chain from, they cut the context
+ *   short: `contextStartTime` then says from when on everything was read
+ *   (`readEarlier`).
  * - **The window, block by block:** where a limit keeps the list from being
  *   read through the window, the window's blocks are read whole instead,
  *   like the pull's own (`readWindow`). The chain then runs through them in
  *   the blocks' own order and ends at the window's oldest transaction:
  *   blocks that were read whole need nothing older to vouch for them.
- *   Nothing before the window is read then. `contextStartTime` is the time
- *   of the window's first block, never earlier than the context reaches,
- *   and the pull's own time if that block's isn't known: no context at all.
+ *   Nothing before the window is read then, and the block before the
+ *   window's first one usually shares that block's second: blocks are about
+ *   400 ms apart. So `contextStartTime` is one second after the time of the
+ *   window's first block: from then on everything was read. It is never
+ *   earlier than the context reaches and never later than the pull's own
+ *   time, and it is the pull's own time if that block's isn't known: no
+ *   context at all.
  *   A pull without a window has no blocks to fall back on, its context
- *   being 10 minutes of them: it stays unchecked.
+ *   being 10 minutes of them: it stays unchecked until the caller raises
+ *   the limits far enough for the list to be read.
  * - **An outflow** is a transaction after which the SOL vault held less,
  *   beyond what Bench's own events in it account for (`takenByBench`). The
  *   owner's own earlier pull is none. Each carries the validator that led
@@ -830,13 +882,19 @@ export async function checkPull(
     if ("unchecked" in chained) return chained;
     earlier = read.links;
     for (const [slot, leader] of read.leaders) leaders.set(slot, leader);
-    // Nothing before the window was read: the context starts with the
-    // window, and there is none where its first block's time isn't known.
+    // Nothing before the window was read, and the block before the window's
+    // first usually shares that block's second: blocks are about 400 ms
+    // apart. Every later block is of a later slot, so everything from the
+    // next second on was read, and the context starts there. Never earlier
+    // than the context reaches, and never later than the pull's own time:
+    // that is no context at all, as where that block's time isn't known.
+    const afterFirstBlock =
+      read.startTime === null ? pull.blockTime : read.startTime + 1n;
     contextStartTime =
-      read.startTime === null
+      afterFirstBlock > pull.blockTime
         ? pull.blockTime
-        : read.startTime > contextReach
-          ? read.startTime
+        : afterFirstBlock > contextReach
+          ? afterFirstBlock
           : contextReach;
   } else {
     // The chain, walked back from the pull: through its own slot in the

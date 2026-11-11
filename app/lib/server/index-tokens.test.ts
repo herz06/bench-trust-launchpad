@@ -30,6 +30,7 @@ import type {
   TokenEventStore,
   WatchTransaction,
 } from "./token-events-types";
+import type { Settled } from "./validator-blocklist";
 
 const VALIDATOR = address(101);
 const OTHER_VALIDATOR = address(102);
@@ -74,11 +75,23 @@ function token(
       pulls,
       lastPullAt: pulls > 0 ? START : null,
       restartPending: false,
+      // The record's first transaction created it.
+      launchedAt: timeOf(history[0]?.slot ?? 0n),
       ...launch,
     },
     history,
   };
 }
+
+/** Every kind of thing a reviewed entry can settle. */
+const EVERYTHING: readonly Settled[] = [
+  "front-run",
+  "leak suspected",
+  "unchecked",
+  "not read whole",
+];
+/** The day the fake chain's transactions land on (`START`), as a list entry names it. */
+const THAT_DAY = "2027-01-15";
 
 let store: TokenEventStore;
 let printed: string[];
@@ -95,13 +108,23 @@ type Scenario = {
   verdicts?: Record<string, PullVerdictName>;
   /** The pulls whose front-run comes with enough for a leak elsewhere in the window. */
   leaks?: readonly string[];
-  blocklist?: readonly string[];
-  reviewed?: readonly string[];
+  /** Validators on the list: since the day the pulls land on, unless a day is given. */
+  blocklist?: readonly (string | { identity: string; since: string })[];
+  /** Transactions settled: for everything, unless the kinds are given. */
+  reviewed?: readonly (
+    string | { signature: string; settles: readonly Settled[] }
+  )[];
   now?: bigint;
+  maxTransactions?: number;
 };
 
 function dependencies(scenario: Scenario) {
-  const calls = { checkPull: [] as PullToCheck[], transaction: 0 };
+  const calls = {
+    checkPull: [] as PullToCheck[],
+    transaction: 0,
+    blocks: 0,
+    settings: 0,
+  };
   const byRecord = (record: Address) =>
     scenario.tokens.find(
       (entry) =>
@@ -110,6 +133,23 @@ function dependencies(scenario: Scenario) {
         entry.launch.address === record
     )!;
   const failing = () => new Error(`fetch failed for ${SECRET_RPC_URL}`);
+  const served = (entry: Token, one: Landed): WatchTransaction => {
+    const whole = landed(one.ran ?? []);
+    return {
+      signature: one.name as Signature,
+      slot: one.slot,
+      blockTime: timeOf(one.slot),
+      failed: false,
+      accountKeys:
+        entry.launch && entry.launch !== "not-final"
+          ? [entry.launch.address]
+          : [],
+      preTokenBalances: [],
+      postTokenBalances: [],
+      logMessages: one.logs === undefined ? whole.logMessages : one.logs,
+      instructions: whole.instructions,
+    };
+  };
   const rpc: TokenEventsRpc = {
     async signatures(record, before, limit) {
       const entry = byRecord(record);
@@ -130,21 +170,20 @@ function dependencies(scenario: Scenario) {
       for (const entry of scenario.tokens) {
         const one = entry.history.find(({ name }) => name === signature);
         if (!one) continue;
-        if (one.unserved) return null;
-        const whole = landed(one.ran ?? []);
-        return {
-          signature,
-          slot: one.slot,
-          blockTime: timeOf(one.slot),
-          failed: false,
-          accountKeys: [],
-          preTokenBalances: [],
-          postTokenBalances: [],
-          logMessages: one.logs === undefined ? whole.logMessages : one.logs,
-          instructions: whole.instructions,
-        };
+        return one.unserved ? null : served(entry, one);
       }
       return null;
+    },
+    async blockTransactions(slot) {
+      calls.blocks += 1;
+      const inBlock = scenario.tokens.flatMap((entry) =>
+        entry.history
+          .filter((one) => one.slot === slot)
+          .map((one) => ({ entry, one }))
+      );
+      if (inBlock.length === 0 || inBlock.some(({ one }) => one.unserved))
+        return null;
+      return inBlock.map(({ entry, one }) => served(entry, one));
     },
   };
   const outflow: PullOutflow = {
@@ -210,18 +249,20 @@ function dependencies(scenario: Scenario) {
         leak,
       };
     },
-    blocklist: (scenario.blocklist ?? []).map((identity) => ({
-      identity,
+    blocklist: (scenario.blocklist ?? []).map((entry) => ({
+      identity: typeof entry === "string" ? entry : entry.identity,
       reason: "test",
-      since: "2026-11-10",
+      since: typeof entry === "string" ? THAT_DAY : entry.since,
     })),
-    reviewed: (scenario.reviewed ?? []).map((signature) => ({
-      signature,
+    reviewed: (scenario.reviewed ?? []).map((entry) => ({
+      signature: typeof entry === "string" ? entry : entry.signature,
+      settles: typeof entry === "string" ? EVERYTHING : entry.settles,
       reason: "test",
-      since: "2026-11-10",
+      since: THAT_DAY,
     })),
     now: () => scenario.now ?? START + 1_000n,
     print: (line) => printed.push(line),
+    maxTransactions: scenario.maxTransactions,
   };
   return { deps, calls };
 }
@@ -444,10 +485,14 @@ describe("what the launch record counts and the database doesn't hold", () => {
       printed.length = 0;
       expect(await indexTokens(slow, { mode: "run" })).toEqual({ ok: false });
       expect(printed).toContain(`transactions read: ${read}, events stored: 0`);
-      expect(printed).toContain(
-        "tokens with more transactions than one run reads: 1 (run again)"
+      // What it left for the next run has waited for more than an hour too.
+      const at = printed.indexOf(
+        "tokens with transactions that have waited for more than an hour to be read (run again; --read-limit raises what one run reads): 1"
       );
-      expect(printed).toContain(`  ${entry.mint}`);
+      expect(printed[at + 1]).toBe(`  ${entry.mint}`);
+      expect(printed).toContain(
+        "tokens with a pull the launch record counts that isn't stored after an hour: 1"
+      );
     }
     // The third stores it, and checks it.
     printed.length = 0;
@@ -455,6 +500,101 @@ describe("what the launch record counts and the database doesn't hold", () => {
     expect(printed).toContain("transactions read: 1, events stored: 1");
     expect(printed).toContain("pulls checked: 1");
     expect(printed.join("\n")).not.toContain("isn't stored");
+  });
+
+  test("more transactions naming the record in one slot than a run reads: the job gets through, and what came after is stored and checked", async () => {
+    const LIMIT = 5;
+    const entry = token(
+      8,
+      1,
+      [
+        { name: "launch-h", slot: 10n },
+        // Anyone can send these: each only names the launch record.
+        ...Array.from({ length: LIMIT + 1 }, (_, at) => ({
+          name: `naming-${at}`,
+          slot: 20n,
+        })),
+        { name: "the-pull", slot: 30n, ran: [pulled(address(8), 1)] },
+        { name: "claim-h", slot: 40n, ran: [ranClaim({ mint: address(8) })] },
+        {
+          name: "collect-h",
+          slot: 50n,
+          ran: [ranCollect({ mint: address(8) })],
+        },
+      ],
+      { lastPullAt: timeOf(30n) }
+    );
+    const { deps, calls } = dependencies({
+      tokens: [entry],
+      now: timeOf(60n),
+      maxTransactions: LIMIT,
+    });
+    // The first run reads the crowded slot as its block, and says that
+    // more is waiting; the second reads what Bench's program did after it.
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(calls.blocks).toBe(1);
+    expect(printed).toContain(
+      "tokens with more transactions than one run reads: 1 (run again)"
+    );
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect((await store.events(address(8))).map((event) => event.kind)).toEqual(
+      ["pulled", "fees_claimed", "fees_collected"]
+    );
+    expect(calls.checkPull.map((pull) => pull.signature as string)).toEqual([
+      "the-pull",
+    ]);
+    expect(printed).toContain("pulls checked: 1");
+    expect(printed.join("\n")).not.toContain("more transactions");
+    // Nothing is left: later runs read nothing.
+    calls.transaction = 0;
+    calls.blocks = 0;
+    for (let run = 0; run < 3; run++)
+      expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(calls.transaction + calls.blocks).toBe(0);
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: true });
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
+  });
+
+  test("how long a pull has been missing isn't counted again from every newer pull", async () => {
+    // The node's list leaves out the token's first pull; its second, hours
+    // later, is listed and stored.
+    const entry = token(
+      9,
+      2,
+      [
+        { name: "launch-i", slot: 10n },
+        { name: "pull-i2", slot: 9_000n, ran: [pulled(address(9), 2)] },
+      ],
+      { lastPullAt: timeOf(9_000n) }
+    );
+    // A minute after the second pull: the first has been missing since
+    // before the second landed, which is the latest it can have landed.
+    const young: Scenario = { tokens: [entry], now: timeOf(9_060n) };
+    expect(
+      await indexTokens(dependencies(young).deps, { mode: "run" })
+    ).toEqual({ ok: true });
+    expect(printed).toContain(
+      "tokens with a pull the launch record counts that isn't stored yet: 1 (the next run goes on)"
+    );
+    // The owner pulls a third time, more than an hour after the second.
+    // The first pull is no younger for it.
+    entry.history.push({
+      name: "pull-i3",
+      slot: 14_000n,
+      ran: [pulled(address(9), 3)],
+    });
+    entry.launch.pulls = 3;
+    entry.launch.lastPullAt = timeOf(14_000n);
+    printed.length = 0;
+    const later: Scenario = { tokens: [entry], now: timeOf(14_060n) };
+    expect(
+      await indexTokens(dependencies(later).deps, { mode: "run" })
+    ).toEqual({ ok: false });
+    const at = printed.indexOf(
+      "tokens with a pull the launch record counts that isn't stored after an hour: 1"
+    );
+    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
   });
 
   test("a transaction the node lists and doesn't serve: a lagging node at first, a stalled token after an hour", async () => {
@@ -493,9 +633,12 @@ describe("what the launch record counts and the database doesn't hold", () => {
     calls.transaction = 0;
     printed.length = 0;
     expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
-    expect(calls.transaction).toBe(0);
+    // Only the list's oldest transaction was looked at, to see whether it
+    // is the launch: it isn't, and nothing was read or stored.
+    expect(calls.transaction).toBe(1);
+    expect(printed).toContain("transactions read: 0, events stored: 0");
     const at = printed.indexOf(
-      "tokens whose list of transactions the node didn't give whole (nothing was read): 1"
+      "tokens whose list of transactions the node didn't give whole, or whose block didn't hold what the list named (reading stopped there): 1"
     );
     expect(printed[at + 1]).toBe(`  ${entry.mint}`);
   });
@@ -757,10 +900,35 @@ describe("findings", () => {
       `  produced by validator ${VALIDATOR}; window from slot -135`,
       `  a-leak: took 30 SOL, a sell, 100 slots earlier, inside the window, validator ${OTHER_VALIDATOR}`,
       "  once looked into, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts to settle it:",
-      '    { signature: "pull-b1", reason: "<what was found>", since: "<today>" },',
+      '    { signature: "pull-b1", settles: ["leak suspected"], reason: "<what was found>", since: "<today>" },',
     ]);
 
-    // Listing the pull as reviewed settles all of it.
+    // So does settling the front-run as reviewed: the leak is another matter.
+    printed.length = 0;
+    const frontRunOnly = dependencies({
+      ...scenario,
+      reviewed: [{ signature: "pull-b1", settles: ["front-run"] }],
+    });
+    expect(await indexTokens(frontRunOnly.deps, { mode: "run" })).toEqual({
+      ok: false,
+    });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 0, leak suspected 1)"
+    );
+    // And the leak settled alone leaves the front-run.
+    printed.length = 0;
+    const leakOnly = dependencies({
+      ...scenario,
+      reviewed: [{ signature: "pull-b1", settles: ["leak suspected"] }],
+    });
+    expect(await indexTokens(leakOnly.deps, { mode: "run" })).toEqual({
+      ok: false,
+    });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 1, leak suspected 0)"
+    );
+
+    // Listing the pull as reviewed for both settles all of it.
     expect(
       await indexTokens(
         dependencies({
@@ -773,9 +941,10 @@ describe("findings", () => {
     ).toEqual({ ok: true });
   });
 
-  test("SOL taken out below every threshold is noted, and waits for nobody", async () => {
+  test("SOL taken out below every threshold is noted: counted, listed on request, and it waits for nobody", async () => {
+    const tokens = [TT_B()];
     const { deps } = dependencies({
-      tokens: [TT_B()],
+      tokens,
       verdicts: { "pull-b1": "noted" },
     });
     expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
@@ -783,9 +952,117 @@ describe("findings", () => {
     expect(printed).toContain(
       "findings waiting for a decision: 0 (front-run 0, leak suspected 0)"
     );
+    // A run says that there is one, and nothing of which.
+    expect(printed.at(-1)).toBe(
+      "pulls before which SOL left their pool without it amounting to a finding: 1 (--report --noted lists them)"
+    );
+    expectCountsOnly(tokens);
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: true });
+    expect(printed.at(-1)).toBe(
+      "pulls before which SOL left their pool without it amounting to a finding: 1 (--report --noted lists them)"
+    );
+
     printed.length = 0;
     expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
-    expect(printed).toHaveLength(1);
+    expect(printed).toEqual([
+      "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole",
+      "",
+      "pulls before which SOL left their pool without it amounting to a finding: 1 (--report --noted lists them)",
+    ]);
+    // Asked for, each is shown with what left its pool.
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report", noted: true })).toEqual({
+      ok: true,
+    });
+    expect(printed.slice(1)).toEqual([
+      "",
+      "noted: pull pull-b1",
+      `  token ${address(2)}, slot 25, place 18 in its block, paid 0.000000077 SOL`,
+      `  produced by validator ${VALIDATOR}; window from slot -135`,
+      `  a-sell: took 0.5 SOL, a sell, the pull's own slot, before it, validator ${VALIDATOR}`,
+    ]);
+  });
+
+  test("listing a validator settles the pulls it front-ran up to that day; one it front-runs afterwards is a finding of its own", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "front-run" },
+    };
+    // The pull lands on 2027-01-15. Listed that day, or later: settled.
+    for (const since of [THAT_DAY, "2027-03-01"])
+      expect(
+        await indexTokens(
+          dependencies({
+            ...scenario,
+            blocklist: [{ identity: VALIDATOR, since }],
+          }).deps,
+          { mode: "run" }
+        )
+      ).toEqual({ ok: true });
+
+    // Listed the day before, or for a year: the pull reached a validator
+    // Bench sends no pull to, and it sold first again.
+    for (const since of ["2027-01-14", "2026-01-15"]) {
+      printed.length = 0;
+      const { deps } = dependencies({
+        ...scenario,
+        blocklist: [{ identity: VALIDATOR, since }],
+      });
+      expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+      expect(printed).toContain(
+        "findings waiting for a decision: 1 (front-run 1, leak suspected 0)"
+      );
+      printed.length = 0;
+      expect(await indexTokens(deps, { mode: "report" })).toEqual({
+        ok: false,
+      });
+      expect(printed.slice(2)).toEqual([
+        "front-run: pull pull-b1",
+        `  token ${address(2)}, slot 25, place 18 in its block, paid 0.000000077 SOL`,
+        `  produced by validator ${VALIDATOR}; window from slot -135`,
+        `  a-sell: took 0.5 SOL, a sell, the pull's own slot, before it, validator ${VALIDATOR}`,
+        `  that validator has been on VALIDATOR_BLOCKLIST since ${since}, and this pull landed after that day: it reached a validator Bench sends no pull to`,
+        "  once looked into, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts to settle it:",
+        '    { signature: "pull-b1", settles: ["front-run"], reason: "<what was found>", since: "<today>" },',
+      ]);
+    }
+
+    // An entry without a day settles nothing: it has to say since when.
+    for (const since of [
+      "",
+      "<today>",
+      "15.01.2027",
+      "2027-1-15",
+      "2027-13-45",
+    ]) {
+      const { deps } = dependencies({
+        ...scenario,
+        blocklist: [{ identity: VALIDATOR, since }],
+      });
+      expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+      // And the report says what is wrong with the entry, not that the
+      // pull came after it.
+      printed.length = 0;
+      await indexTokens(deps, { mode: "report" });
+      expect(printed.slice(6)).toEqual([
+        '  that validator is on VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts, but its "since" names no day (YYYY-MM-DD): with a day, the entry settles the pulls it front-ran up to that day',
+        "  or, if this pull was looked into by itself, add to REVIEWED_TRANSACTIONS in the same file:",
+        '    { signature: "pull-b1", settles: ["front-run"], reason: "<what was found>", since: "<today>" },',
+      ]);
+    }
+
+    // Listing the pull as reviewed for it settles it.
+    expect(
+      await indexTokens(
+        dependencies({
+          ...scenario,
+          blocklist: [{ identity: VALIDATOR, since: "2027-01-14" }],
+          reviewed: [{ signature: "pull-b1", settles: ["front-run"] }],
+        }).deps,
+        { mode: "run" }
+      )
+    ).toEqual({ ok: true });
   });
 
   test("a suspected leak is settled only by listing the pull as reviewed", async () => {
@@ -872,7 +1149,7 @@ describe("transactions that weren't read whole", () => {
       "  slot 20",
       `  token ${address(7)}: a pull stored without its amounts`,
       "  its logs were cut off, or don't say what its instructions did; once looked at, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts:",
-      '    { signature: "cut-pull", reason: "<what was found>", since: "<today>" },',
+      '    { signature: "cut-pull", settles: ["not read whole"], reason: "<what was found>", since: "<today>" },',
     ]);
 
     const settled = dependencies({ ...scenario, reviewed: ["cut-pull"] });
@@ -934,10 +1211,43 @@ describe("transactions that weren't read whole", () => {
     expect(printed).toContain(
       `  token ${address(7)}, slot 20, place 18 in its block, paid an amount that wasn't read (it counts as nothing)`
     );
-    // One entry settles the pull's finding and its transaction.
+    // An entry settles what it names. Listed because its amounts weren't
+    // read, before or after its check: the finding on it still waits.
+    printed.length = 0;
+    const amountsOnly = dependencies({
+      ...scenario,
+      reviewed: [{ signature: "cut-pull", settles: ["not read whole"] }],
+    });
+    expect(await indexTokens(amountsOnly.deps, { mode: "report" })).toEqual({
+      ok: false,
+    });
+    expect(printed[0]).toBe(
+      "[index-tokens] report: 1 finding waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole"
+    );
+    // And the finding settled leaves the amounts.
+    printed.length = 0;
+    const findingOnly = dependencies({
+      ...scenario,
+      reviewed: [{ signature: "cut-pull", settles: ["leak suspected"] }],
+    });
+    expect(await indexTokens(findingOnly.deps, { mode: "report" })).toEqual({
+      ok: false,
+    });
+    expect(printed[0]).toBe(
+      "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 1 transaction not read whole"
+    );
+    // One entry that names both settles the pull's finding and its transaction.
     expect(
       await indexTokens(
-        dependencies({ ...scenario, reviewed: ["cut-pull"] }).deps,
+        dependencies({
+          ...scenario,
+          reviewed: [
+            {
+              signature: "cut-pull",
+              settles: ["leak suspected", "not read whole"],
+            },
+          ],
+        }).deps,
         { mode: "report" }
       )
     ).toEqual({ ok: true });
@@ -1019,7 +1329,7 @@ describe("the report", () => {
       "  to list the validator, add to VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts:",
       `    { identity: "${VALIDATOR}", reason: "front-ran the pull pull-b1 (slot 25)", since: "<today>" },`,
       "  or, if it was looked into and no validator is to be listed, add to REVIEWED_TRANSACTIONS in the same file:",
-      '    { signature: "pull-b1", reason: "<what was found>", since: "<today>" },',
+      '    { signature: "pull-b1", settles: ["front-run"], reason: "<what was found>", since: "<today>" },',
     ]);
   });
 
@@ -1038,9 +1348,9 @@ describe("the report", () => {
       `  a-leak: took 30 SOL, a sell, 100 slots earlier, inside the window, validator ${OTHER_VALIDATOR}`,
       "  to list the validator, add to VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts:",
       `    { identity: "${VALIDATOR}", reason: "front-ran the pull pull-b1 (slot 25)", since: "<today>" },`,
-      "  that settles the front-run only: the rest then waits as leak suspected until the pull is listed as reviewed",
       "  or, if it was looked into and no validator is to be listed, add to REVIEWED_TRANSACTIONS in the same file:",
-      '    { signature: "pull-b1", reason: "<what was found>", since: "<today>" },',
+      '    { signature: "pull-b1", settles: ["front-run"], reason: "<what was found>", since: "<today>" },',
+      '  either settles the front-run only: the rest then waits as leak suspected, until an entry in REVIEWED_TRANSACTIONS for this pull names "leak suspected"',
     ]);
   });
 
@@ -1061,12 +1371,31 @@ describe("the report", () => {
     // Each comes with the entry that settles it, ready to paste.
     expect(text).toContain(
       "  once looked into, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts to settle it:\n" +
-        '    { signature: "pull-a1", reason: "<what was found>", since: "<today>" },'
+        '    { signature: "pull-a1", settles: ["leak suspected"], reason: "<what was found>", since: "<today>" },'
     );
     expect(text).toContain("unchecked: pull pull-a2");
     expect(text).toContain(
-      '    { signature: "pull-a2", reason: "<what was found>", since: "<today>" },'
+      '    { signature: "pull-a2", settles: ["unchecked"], reason: "<what was found>", since: "<today>" },'
     );
+    // Each kind is settled by an entry that names it, and by no other.
+    for (const [settles, ok] of [
+      [["leak suspected"], false],
+      [["unchecked"], false],
+      [["not read whole", "front-run"], false],
+      [["leak suspected", "unchecked"], true],
+    ] as const)
+      expect(
+        await indexTokens(
+          dependencies({
+            ...scenario,
+            reviewed: ["pull-a1", "pull-a2"].map((signature) => ({
+              signature,
+              settles,
+            })),
+          }).deps,
+          { mode: "report" }
+        )
+      ).toEqual({ ok });
     expect(printed[0]).toBe(
       "[index-tokens] report: 1 finding waiting for a decision, 1 pull unchecked for more than an hour, 0 transactions not read whole"
     );
@@ -1113,9 +1442,50 @@ describe("the command line", () => {
     expect(INDEX_TOKENS_USAGE).toContain("--check-limit <n>");
   });
 
+  test("a run can be given how many requests it makes for one token", () => {
+    expect(
+      parseIndexTokensArguments(["--run", "--read-limit", "20000"])
+    ).toEqual({ help: false, options: { mode: "run" }, readLimit: 20000 });
+    expect(
+      parseIndexTokensArguments([
+        "--read-limit",
+        "7",
+        "--run",
+        "--check-limit",
+        "9",
+      ])
+    ).toEqual({
+      help: false,
+      options: { mode: "run" },
+      readLimit: 7,
+      checkLimit: 9,
+    });
+    expect(INDEX_TOKENS_USAGE).toContain("--read-limit <n>");
+  });
+
+  test("a report can be asked for the noted pulls too", () => {
+    expect(parseIndexTokensArguments(["--report", "--noted"])).toEqual({
+      help: false,
+      options: { mode: "report", noted: true },
+    });
+    expect(parseIndexTokensArguments(["--noted", "--report"])).toEqual({
+      help: false,
+      options: { mode: "report", noted: true },
+    });
+    expect(INDEX_TOKENS_USAGE).toContain("--noted");
+  });
+
   test("anything else is a usage error", () => {
     for (const args of [
       [],
+      ["--run", "--read-limit"],
+      ["--run", "--read-limit", "0"],
+      ["--run", "--read-limit", "12345678"],
+      // Only a run reads, and only a report lists.
+      ["--report", "--read-limit", "5000"],
+      ["--dry-run", "--read-limit", "5000"],
+      ["--run", "--noted"],
+      ["--dry-run", "--noted"],
       ["--run", "--dry-run"],
       ["--max-sol", "1"],
       ["run"],

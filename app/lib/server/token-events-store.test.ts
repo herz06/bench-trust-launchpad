@@ -24,6 +24,7 @@ import type { Database } from "./db";
 import {
   createMemoryTokenEventStore,
   createTokenEventStore,
+  ROWS_PER_INSERT,
 } from "./token-events-store";
 import type {
   PullCheck,
@@ -184,7 +185,7 @@ function rules(store: () => TokenEventStore) {
     expect(await store().events(MINT_B)).toEqual([b]);
   });
 
-  test("a transaction's events are stored with the cursor that names it", async () => {
+  test("a slot's events are stored with the cursor that names it", async () => {
     const pull = pulled("pull-1", 100n, 1);
     await store().record(cursorAt("pull-1", 100n), [pull]);
     expect(await store().cursor(MINT_A)).toEqual(cursorAt("pull-1", 100n));
@@ -195,21 +196,36 @@ function rules(store: () => TokenEventStore) {
     expect(await store().events(MINT_B)).toEqual([]);
   });
 
-  test("a transaction without events still moves the cursor", async () => {
+  test("a slot without events still moves the cursor", async () => {
     await store().record(cursorAt("launch", 50n), []);
     expect(await store().cursor(MINT_A)).toEqual(cursorAt("launch", 50n));
     expect(await store().events(MINT_A)).toEqual([]);
   });
 
-  test("recording the same transaction again changes nothing", async () => {
+  test("recording the same slot again changes nothing, and says that nothing was new", async () => {
     const pull = pulled("pull-1", 100n, 1);
-    await store().record(cursorAt("pull-1", 100n), [pull]);
-    await store().record(cursorAt("pull-1", 100n), [
-      // Even with other amounts: what is stored stays.
-      { ...pull, paidLamports: 1n },
+    expect(await store().record(cursorAt("pull-1", 100n), [pull])).toEqual([
+      pull,
     ]);
+    expect(
+      await store().record(cursorAt("pull-1", 100n), [
+        // Even with other amounts: what is stored stays.
+        { ...pull, paidLamports: 1n },
+      ])
+    ).toEqual([]);
     expect(await store().events(MINT_A)).toEqual([pull]);
     expect(await store().cursor(MINT_A)).toEqual(cursorAt("pull-1", 100n));
+  });
+
+  test("recording returns the rows that were new, in the order given", async () => {
+    const claim = claimed("claim", 100n);
+    await store().record(cursorAt("claim", 100n), [claim]);
+    const pull = { ...pulled("pull-1", 100n, 1) };
+    const late = claimed("late", 100n);
+    expect(
+      await store().record(cursorAt("late", 100n), [pull, claim, late])
+    ).toEqual([pull, late]);
+    expect(await store().record(cursorAt("empty", 101n), [])).toEqual([]);
   });
 
   test("the cursor never moves back", async () => {
@@ -220,10 +236,78 @@ function rules(store: () => TokenEventStore) {
     expect(
       (await store().events(MINT_A)).map((event) => event.signature)
     ).toEqual([signature("claim-0"), signature("pull-1")]);
-    // The same slot moves it: the newest transaction read names it.
+    // The same slot may name another of its transactions.
     await store().record(cursorAt("claim-1", 100n), [claimed("claim-1", 100n)]);
     expect(await store().cursor(MINT_A)).toEqual(cursorAt("claim-1", 100n));
   });
+
+  test("a slot's rows keep the order they are given in, though they are stored at once", async () => {
+    // Neither the signatures' order nor the ordinals': the order read in.
+    const slot = [
+      claimed("m", 100n, MINT_A, 0),
+      claimed("z", 100n, MINT_A, 0),
+      claimed("z", 100n, MINT_A, 1),
+      claimed("a", 100n, MINT_A, 0),
+      claimed("k", 100n, MINT_A, 0),
+    ];
+    await store().record(cursorAt("k", 100n), slot);
+    // A later slot, stored afterwards, and an earlier one stored late.
+    await store().record(cursorAt("b", 120n), [claimed("b", 120n)]);
+    await store().record(cursorAt("y", 90n), [claimed("y", 90n)]);
+    expect(
+      (await store().events(MINT_A)).map((event) => [
+        event.signature,
+        event.ordinal,
+      ])
+    ).toEqual([
+      [signature("y"), 0],
+      [signature("m"), 0],
+      [signature("z"), 0],
+      [signature("z"), 1],
+      [signature("a"), 0],
+      [signature("k"), 0],
+      [signature("b"), 0],
+    ]);
+  });
+
+  test("a slot with more rows than one statement carries is stored whole, in order", async () => {
+    const many = ROWS_PER_INSERT * 2 + 7;
+    const rows = Array.from({ length: many }, (_, at) =>
+      // Names that sort the other way round than they are given.
+      claimed(`c${String(many - at).padStart(6, "0")}`, 100n)
+    );
+    expect(await store().record(cursorAt("crowd", 100n), rows)).toHaveLength(
+      many
+    );
+    const stored = await store().events(MINT_A);
+    expect(stored).toHaveLength(many);
+    expect(stored.map((event) => event.signature)).toEqual(
+      rows.map((event) => event.signature)
+    );
+    // Read again, nothing is new.
+    expect(await store().record(cursorAt("crowd", 100n), rows)).toEqual([]);
+  }, 60_000);
+
+  test("a check with more outflows than one statement carries is stored whole", async () => {
+    const pull = pulled("pull-1", 100n, 1);
+    await store().record(cursorAt("pull-1", 100n), [pull]);
+    // One statement takes 65,535 parameters: 7,282 outflows are more.
+    const outflows = Array.from({ length: 7_300 }, (_, at) => ({
+      signature: signature(`sell-${String(at).padStart(5, "0")}`),
+      slot: pull.slot - 100n,
+      blockTime: pull.blockTime - 40n,
+      txIndex: at,
+      leader: VALIDATOR_B,
+      solOutLamports: BigInt(at + 1),
+      tokenDelta: 1n,
+    }));
+    const check: PullCheck = { ...checkOf(pull), outflows };
+    await store().recordCheck(check);
+    const [stored] = await store().checks();
+    expect(stored.check.outflows).toHaveLength(outflows.length);
+    expect(stored.check.outflows).toEqual(outflows);
+    expect(await store().uncheckedPulls()).toEqual([]);
+  }, 60_000);
 
   test("a token's events come oldest first, in the order they were stored within a slot", async () => {
     await store().record(cursorAt("b", 100n), [claimed("b", 100n)]);
@@ -252,7 +336,7 @@ function rules(store: () => TokenEventStore) {
     ).toEqual([signature("other")]);
   });
 
-  test("a token's pull number is stored once: a second transaction claiming it is refused whole", async () => {
+  test("a token's pull number is stored once: a second transaction claiming it is refused, and its slot with it", async () => {
     await store().record(cursorAt("pull-1", 100n), [pulled("pull-1", 100n, 1)]);
     await expect(
       store().record(cursorAt("pull-x", 110n), [
@@ -260,7 +344,7 @@ function rules(store: () => TokenEventStore) {
         { ...pulled("pull-x", 110n, 1), ordinal: 1 },
       ])
     ).rejects.toThrow();
-    // Nothing of that transaction was stored, and the cursor didn't move.
+    // Nothing of that slot was stored, and the cursor didn't move.
     expect(
       (await store().events(MINT_A)).map((event) => event.signature)
     ).toEqual([signature("pull-1")]);
@@ -504,6 +588,94 @@ run("token events, in the database, as the app's role", () => {
   });
 
   rules(() => store);
+
+  /** The store on a database that counts its transactions, and can be made to fail the next ones. */
+  function counting(failures: unknown[] = []) {
+    const calls = { transactions: 0 };
+    const database = new Proxy(drizzle(app), {
+      get(target, key) {
+        const value = Reflect.get(target, key, target);
+        if (key !== "transaction")
+          return typeof value === "function" ? value.bind(target) : value;
+        return async (...args: unknown[]) => {
+          calls.transactions += 1;
+          if (failures.length > 0) throw failures.shift();
+          return await (value as (...all: unknown[]) => unknown).apply(
+            target,
+            args
+          );
+        };
+      },
+    }) as Database;
+    return { store: createTokenEventStore(database), calls };
+  }
+
+  test("two readers that store the same pull at the same moment: both end well, and the row is there once", async () => {
+    const { store: watched, calls } = counting();
+    const ROUNDS = 20;
+    for (let round = 0; round < ROUNDS; round++) {
+      // A token of its own each round.
+      const mint = `Mint${String.fromCharCode(65 + round)}`.padEnd(
+        43,
+        "1"
+      ) as Address;
+      const pull = pulled(`pull-${round}`, 100n, 1, mint);
+      const cursor = cursorAt(pull.signature, 100n, mint);
+      const added = await Promise.all(
+        Array.from({ length: 4 }, () => watched.record(cursor, [pull]))
+      );
+      // Exactly one of them stored it.
+      expect(added.flat()).toEqual([pull]);
+      expect(await watched.events(mint)).toEqual([pull]);
+    }
+    // Four readers a round, and one more try for each that Postgres
+    // refused over the pull's number while another was storing the row.
+    expect(calls.transactions).toBeGreaterThanOrEqual(ROUNDS * 4);
+    if (process.env.SHOW_RETRIES)
+      console.log(`retries: ${calls.transactions - ROUNDS * 4}`);
+  }, 60_000);
+
+  test("a reader refused over the pull's number, because another was storing the same pull, tries once more", async () => {
+    // As postgres.js names it, and as drizzle wraps it.
+    const refused = Object.assign(new Error("duplicate key value"), {
+      code: "23505",
+      constraint_name: "token_events_pull_number_unique",
+    });
+    for (const failure of [
+      refused,
+      Object.assign(new Error("Failed query"), { cause: refused }),
+    ]) {
+      await owner`truncate table token_event_cursors, token_events`;
+      const { store: once, calls } = counting([failure]);
+      const pull = pulled("pull-1", 100n, 1);
+      expect(await once.record(cursorAt("pull-1", 100n), [pull])).toEqual([
+        pull,
+      ]);
+      expect(calls.transactions).toBe(2);
+    }
+    // Any other refusal isn't tried again.
+    const other = Object.assign(new Error("duplicate key value"), {
+      code: "23505",
+      constraint_name: "something_else",
+    });
+    const { store: never, calls } = counting([other]);
+    await expect(
+      never.record(cursorAt("pull-2", 110n), [pulled("pull-2", 110n, 2)])
+    ).rejects.toBe(other);
+    expect(calls.transactions).toBe(1);
+  });
+
+  test("a second pull with a token's number is the database's own refusal: tried once more, and refused again", async () => {
+    const { store: watched, calls } = counting();
+    await watched.record(cursorAt("pull-1", 100n), [pulled("pull-1", 100n, 1)]);
+    calls.transactions = 0;
+    await expect(
+      watched.record(cursorAt("pull-x", 110n), [pulled("pull-x", 110n, 1)])
+    ).rejects.toThrow();
+    // The real error is the one the store knows: it tried twice.
+    expect(calls.transactions).toBe(2);
+    expect(await watched.cursor(MINT_A)).toEqual(cursorAt("pull-1", 100n));
+  });
 
   test("the rows are the tables': what the store records is what the database holds", async () => {
     const pull = pulled("pull-1", 100n, 1);
