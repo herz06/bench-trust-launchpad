@@ -679,7 +679,7 @@ describe("what isn't Bench's instruction for this token", () => {
     ]);
   });
 
-  test("logs that were cut off: what ran is stored without amounts, and waits for a person", async () => {
+  test("logs that were cut off: what ran is stored, a collection with what its transfers moved and a pull without amounts, which waits for a person", async () => {
     const ran = [collect(), pull(1)];
     const { rpc } = chain([
       {
@@ -712,17 +712,23 @@ describe("what isn't Bench's instruction for this token", () => {
         event.feesLamports,
       ])
     ).toEqual([
-      ["fees_collected", 0, null, null, null],
+      // A collection's amounts are in the transfers it made, which no log
+      // can cut off (program-actions.ts).
+      ["fees_collected", 0, null, null, 120_010n],
       ["pulled", 1, null, null, null],
     ]);
-    expect(await store.flagged()).toEqual(events);
+    expect(events[0]).toMatchObject({
+      benchFeesLamports: 60_005n,
+      keptLamports: 60_005n,
+    });
+    expect(await store.flagged()).toEqual([events[1]]);
     // It is a pull all the same: the watch checks it.
     expect(
       (await store.uncheckedPulls()).map((event) => event.signature)
     ).toEqual(["cut" as Signature]);
   });
 
-  test("logs that say something else than the instructions: a row says so, and no amount is taken", async () => {
+  test("logs that say something else than the instructions: a row says so, and no amount is taken from them", async () => {
     const { rpc } = chain([
       {
         name: "odd",
@@ -741,10 +747,14 @@ describe("what isn't Bench's instruction for this token", () => {
         event.feesLamports,
       ])
     ).toEqual([
-      ["fees_collected", 0, null],
+      // What the collection's own transfers moved, not what the logs say.
+      ["fees_collected", 0, 120_010n],
       ["unreadable", 1, null],
     ]);
-    expect(await store.flagged()).toHaveLength(2);
+    // The transaction still waits for a person.
+    expect((await store.flagged()).map((event) => event.kind)).toEqual([
+      "unreadable",
+    ]);
   });
 
   test("a node that gives no instructions: only whole logs without the token's events say that nothing ran", async () => {
