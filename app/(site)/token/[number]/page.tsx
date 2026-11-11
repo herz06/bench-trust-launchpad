@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
-import { AppShell } from "@/app/components/site/app-shell";
-import { Building } from "@/app/components/site/building";
+import { TokenView } from "@/app/components/site/token-view";
 
 /** A token's page, by its number: `TT 12` is /token/12. */
 export async function generateMetadata({
@@ -15,16 +14,19 @@ export async function generateMetadata({
 
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ number: string }>;
+  searchParams: Promise<{ from?: string | string[] }>;
 }) {
   const { number } = await params;
   if (!/^[1-9][0-9]{0,8}$/.test(number)) notFound();
+  // Where the back link leads: the page the visitor came from.
+  const { from } = await searchParams;
   return (
-    <AppShell view="token" tab="trade">
-      <section aria-label="Token">
-        <Building what={`The page of TT ${number}`} />
-      </section>
-    </AppShell>
+    <TokenView
+      number={Number(number)}
+      from={from === "connect" || from === "profile" ? from : "trade"}
+    />
   );
 }
