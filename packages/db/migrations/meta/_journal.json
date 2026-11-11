@@ -78,6 +78,13 @@
       "when": 1794398876440,
       "tag": "0010_whole_slot_cursors",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794414258462,
+      "tag": "0011_onboarding_and_publishing",
+      "breakpoints": true
     }
   ]
 }
