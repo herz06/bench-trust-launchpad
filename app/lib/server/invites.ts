@@ -11,6 +11,11 @@ import {
   or,
   sql,
 } from "drizzle-orm";
+import type {
+  ConnectionsLimits,
+  ConnectionsOverview,
+  ConnectionsPerson,
+} from "../connections/types";
 import { db, type Database } from "./db";
 import { MEMBER_ID } from "./member-sql";
 
@@ -340,47 +345,6 @@ export async function acceptInvite(
     return { otherMemberId: request.fromUserId };
   });
 }
-
-/** How many rows of each list an answer holds. */
-export type ConnectionsLimits = {
-  received: number;
-  sent: number;
-  connected: number;
-};
-
-/** A member as the Connections page may show them to someone they invited or are connected with. */
-export type ConnectionsPerson = {
-  tokenNumber: number;
-  xHandle: string;
-  benchHandle: string | null;
-  name: string | null;
-  avatarUrl: string | null;
-};
-
-export type ConnectionsOverview = {
-  /** Each list's full size. */
-  totals: ConnectionsLimits;
-  /** Invites to this member that wait for their answer, the newest first, each with who sent it. */
-  received: Array<{
-    requestId: string;
-    /** Unix time, in seconds. */
-    at: number;
-    from: ConnectionsPerson;
-  }>;
-  /**
-   * This member's invites that haven't been accepted, the newest first.
-   * Each shows the X account as it was when the invite was sent, and
-   * nothing newer: whether that account has joined Bench since is not for
-   * the sender to see.
-   */
-  sent: Array<{
-    requestId: string;
-    at: number;
-    to: { xHandle: string; name: string | null; avatarUrl: string | null };
-  }>;
-  /** This member's connections, the newest first. */
-  connected: Array<{ at: number; person: ConnectionsPerson }>;
-};
 
 const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
 
