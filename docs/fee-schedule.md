@@ -89,7 +89,7 @@ DAMM v2 splits every trading fee:
 | 1.50% (start) | 0.30% | 0.60% | 0.60% |
 | 0.36% (floor) | 0.072% | 0.144% | 0.144% |
 
-Pass Bench as the referral account on trades made through Bench, so Bench also receives the referral share of Meteora's protocol fee on its own trades **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee, paid in SOL into Bench's WSOL account on each swap]**. Meteora's docs list the protocol fee as fixed at 20% and the referral share as fixed at 20% of it.
+Pass Bench as the referral account on trades made through Bench, so Bench also receives the referral share of Meteora's protocol fee on its own trades **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee, paid in SOL into Bench's WSOL account on each swap]**. Meteora's docs list the protocol fee as fixed at 20% and the referral share as fixed at 20% of it. The referral account is the treasury's associated wrapped-SOL account (decided 2026-11-11; `creator-withdrawal-model.md`, Fees).
 
 ## 5. Verify on devnet
 
