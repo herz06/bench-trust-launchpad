@@ -5,9 +5,14 @@ import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createCachedRead, type CachedRead } from "./cached-read";
 import { connectionCounts } from "./connections";
+import {
+  createHoldersBook,
+  createHoldersRpc,
+  type HoldersBook,
+} from "./holders-book";
 import { serverEnv, type Cluster } from "./env";
 import { listSalesInPhase, type SaleSummary } from "./launch-chain";
-import { readMarketSnapshot } from "./market-chain";
+import { readMarketSnapshot, type TokenMarket } from "./market-chain";
 import type {
   MarketHandlerDependencies,
   MarketTokenDependencies,
@@ -453,8 +458,75 @@ export function createTokenPulls(deps: {
   };
 }
 
+// ---------------------------------------------------------------- a token's holders
+
+/**
+ * How long a token's route waits for its holders. Past this the numbers go
+ * out without the count; the read goes on, and the next answer has it.
+ */
+export const HOLDERS_WAIT_MS = 2_000;
+/**
+ * The step in which time enters a token's mark: holders that nothing else
+ * has given a reason to read again are read again after this long.
+ */
+export const HOLDERS_STEP_MS = 5 * 60_000;
+
+/**
+ * A token's mark for its holders (holders-book.ts): a value that changes
+ * whenever the holders may have. Its pool's price changes with every
+ * trade; the pulls count each pull, which can end at the very price the
+ * last read saw; the payouts still owed fall as the depositors get their
+ * tokens after the launch; and the time, in steps of five minutes, stands
+ * for what none of these shows: tokens sent from one wallet to another.
+ */
+export function holdersMark(
+  token: Pick<TokenMarket, "sqrtPrice" | "pulls" | "unpaidTickets">,
+  nowMs: number
+): bigint {
+  const step = BigInt(Math.max(0, Math.floor(nowMs / HOLDERS_STEP_MS)));
+  return (
+    (token.sqrtPrice << 96n) |
+    (BigInt(token.pulls) << 64n) |
+    (BigInt(token.unpaidTickets) << 32n) |
+    (step & 0xffff_ffffn)
+  );
+}
+
+/**
+ * How many wallets hold a token, for its route: from the server's holders
+ * book, asked with the token's mark. Null if the book has nothing to
+ * serve, or doesn't answer within two seconds: a visitor's numbers don't
+ * wait for a slow node. Never rejects.
+ */
+export function createHoldersCount(deps: {
+  book: HoldersBook;
+  /** Default: the wall clock. */
+  now?: () => number;
+  /** Default: HOLDERS_WAIT_MS. */
+  waitMs?: number;
+}): MarketTokenDependencies["holders"] {
+  const now = deps.now ?? Date.now;
+  return async (token) => {
+    try {
+      const read = await within(
+        deps.book.holders({
+          mint: token.mint,
+          pool: token.pool,
+          moved: holdersMark(token, now()),
+        }),
+        deps.waitMs ?? HOLDERS_WAIT_MS
+      );
+      return read ? read.count : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 /** This server's stored events and readings: made on first use. */
 let tokenPulls: ReturnType<typeof createTokenPulls> | undefined;
+/** This server's holders: made on first use. */
+let holdersCount: MarketTokenDependencies["holders"] | undefined;
 
 /**
  * A token's route's dependencies for this server. `after` is Next's, from
@@ -468,5 +540,10 @@ export function marketTokenDependencies(
     syncToken: (mint) => syncLiveToken(mint, READ_BEHIND_LIMITS),
     runAfter: after,
   });
-  return { ...marketDependencies, ...tokenPulls };
+  holdersCount ??= createHoldersCount({
+    book: createHoldersBook({
+      rpc: createHoldersRpc(serverEnv.SOLANA_RPC_URL),
+    }),
+  });
+  return { ...marketDependencies, ...tokenPulls, holders: holdersCount };
 }

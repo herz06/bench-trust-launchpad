@@ -18,6 +18,7 @@ import {
   type DammPosition,
 } from "../damm-pool";
 import { TOTAL_SUPPLY } from "../launch-template";
+import { maxSellTokens } from "../trade/quote";
 
 /** A SOL is 10^9 lamports. */
 const SOL_DECIMALS = 9;
@@ -65,6 +66,27 @@ export function atMinimum(
   pool: Pick<DammPool, "sqrtPrice" | "sqrtMinPrice">
 ): boolean {
   return pool.sqrtPrice === pool.sqrtMinPrice;
+}
+
+/**
+ * Whether nobody can sell the token right now: no sale, of any size, would
+ * bring a lamport. That is so at the pool's minimum price, and in a narrow
+ * band above it too. A holder who sells as much as the pool can pay for
+ * leaves the price a hair above the minimum, and from there the program
+ * refuses every sale; up to a few lamports' worth of buying above the
+ * minimum, a sale is filled only for nothing (quote.ts, held against the
+ * program by its vectors). The price alone doesn't say this: the quote
+ * does. A page must say so.
+ *
+ * For a pool the quote doesn't know (not Bench's fee schedule), by its
+ * price alone.
+ */
+export function nobodyCanSell(pool: DammPool): boolean {
+  try {
+    return maxSellTokens(pool) === 0n;
+  } catch {
+    return atMinimum(pool);
+  }
 }
 
 /**

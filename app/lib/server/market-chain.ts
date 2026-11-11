@@ -18,7 +18,7 @@ import {
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
 import {
-  atMinimum,
+  nobodyCanSell,
   tokenMarketCapLamports,
   trustedWithLamports,
 } from "../market/numbers";
@@ -52,13 +52,21 @@ export type TokenMarket = {
   trustedWithLamports: bigint;
   /** Unix time of the launch, in seconds, by the program's clock. */
   launchedAt: number;
+  /** The tokens the trusted sale bought at the launch, in base units. */
+  presaleTokens: bigint;
+  /** Depositors who haven't been paid their tokens yet: above 0 for the seconds after a launch. */
+  unpaidTickets: number;
   /** The owner's pulls so far. */
   pulls: number;
   /** Unix time of the last pull, in seconds; null before the first. */
   lastPullAt: number | null;
   /** The last pull's restart is still owed (`reseed`). */
   restartPending: boolean;
-  /** The price is the pool's minimum, where nobody can sell. */
+  /**
+   * Nobody can sell right now: the price is the pool's minimum, or so
+   * close above it that no sale would bring a lamport
+   * (app/lib/market/numbers.ts: nobodyCanSell).
+   */
   atMinimum: boolean;
 };
 
@@ -185,11 +193,13 @@ function marketOf(
     marketCapLamports: tokenMarketCapLamports(pool.sqrtPrice),
     trustedWithLamports: trustedWithLamports(pool, position),
     launchedAt: Number(token.record.launchedAt),
+    presaleTokens: token.record.tokensBought,
+    unpaidTickets: token.record.unpaidTickets,
     pulls: token.record.pulls,
     lastPullAt:
       token.record.pulls === 0 ? null : Number(token.record.lastPullAt),
     restartPending: token.record.restartPending,
-    atMinimum: atMinimum(pool),
+    atMinimum: nobodyCanSell(pool),
   };
 }
 

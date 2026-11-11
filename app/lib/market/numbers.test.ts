@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { getBase64Encoder } from "@solana/kit";
+import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
+import { decodeDammPool } from "../damm-pool";
 import {
   DAMM_MAX_SQRT_PRICE,
   launchTemplate,
@@ -9,6 +12,7 @@ import {
   atMinimum,
   lamportsToSol,
   lamportsToUsd,
+  nobodyCanSell,
   PRICE_DECIMALS,
   priceSol,
   priceUsd,
@@ -278,5 +282,74 @@ describe("dollars", () => {
     expect(() => lamportsToUsd(10n ** 400n, 163.42)).toThrow(
       "Not an amount in dollars"
     );
+  });
+});
+
+describe("whether nobody can sell", () => {
+  /**
+   * A pool account as it stood just before a trade that the Rust test
+   * anchor/programs/bench/tests/quote_vectors.rs made against the real DAMM
+   * v2 program, by that trade's note.
+   */
+  const poolBefore = (note: string) => {
+    const vector = golden.vectors.find((one) => one.note === note);
+    if (!vector) throw new Error(`No recorded trade is noted "${note}"`);
+    return {
+      pool: decodeDammPool(
+        new Uint8Array(getBase64Encoder().encode(vector.pool))
+      ),
+      filled: vector.filled,
+      received: vector.received ?? null,
+    };
+  };
+
+  test("at the pool's minimum, and in the band above it where no sale brings a lamport", () => {
+    // At the minimum the program refuses every sale.
+    const bottom = poolBefore("at the minimum: sell 1 base units");
+    expect(bottom.filled).toBe(false);
+    expect(atMinimum(bottom.pool)).toBe(true);
+    expect(nobodyCanSell(bottom.pool)).toBe(true);
+
+    // A holder sold as much as the pool could pay for: the price stopped a
+    // hair above the minimum, and the program refuses every sale from there.
+    // The price alone doesn't say so.
+    const hair = poolBefore("a hair above the minimum: sell 1 base units");
+    expect(hair.filled).toBe(false);
+    expect(atMinimum(hair.pool)).toBe(false);
+    expect(nobodyCanSell(hair.pool)).toBe(true);
+
+    // One and two lamports of buying above the minimum: the most that can
+    // be sold is filled, for nothing.
+    for (const note of [
+      "1 lamports above the minimum: the most that can be sold",
+      "2 lamports above the minimum: the most that can be sold",
+    ]) {
+      const band = poolBefore(note);
+      expect([note, band.filled, band.received]).toEqual([note, true, "0"]);
+      expect(nobodyCanSell(band.pool)).toBe(true);
+    }
+  });
+
+  test("not where a sale brings anything, however little", () => {
+    // Three lamports of buying above the minimum: a sale brings one lamport.
+    const three = poolBefore(
+      "3 lamports above the minimum: the most that can be sold"
+    );
+    expect([three.filled, three.received]).toEqual([true, "1"]);
+    expect(nobodyCanSell(three.pool)).toBe(false);
+    // And at an ordinary price.
+    const ordinary = poolBefore("3.25 SOL in: the most the pool can pay for");
+    expect(ordinary.filled).toBe(true);
+    expect(nobodyCanSell(ordinary.pool)).toBe(false);
+  });
+
+  test("a pool the quote doesn't know is judged by its price alone", () => {
+    const { pool } = poolBefore("at the minimum: sell 1 base units");
+    // Another fee mode than Bench's: the quote refuses such a pool.
+    const other = { ...pool, fee: { ...pool.fee, baseFeeMode: 0 } };
+    expect(nobodyCanSell(other)).toBe(true);
+    expect(
+      nobodyCanSell({ ...other, sqrtPrice: other.sqrtMinPrice + 1n })
+    ).toBe(false);
   });
 });

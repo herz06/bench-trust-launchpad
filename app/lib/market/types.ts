@@ -72,6 +72,13 @@ export type MarketToken = {
    */
   ownerConfirmed: boolean;
   /**
+   * The tokens the trusted sale bought at the launch, in base units (6
+   * decimals), written out in full: its share of the fixed supply is what a
+   * token's page must show (docs/creator-withdrawal-model.md, Template,
+   * Transparency).
+   */
+  presaleTokens: string;
+  /**
    * How many people the token's owner is connected with; null while Bench
    * can't tell. The one figure here that isn't on the chain: who they are
    * stays private, how many they are is public (docs/README__Bench.md, Trade).
@@ -84,8 +91,9 @@ export type MarketToken = {
   /** The last pull's restart is still owed, so the owner can't pull again yet. */
   restartPending: boolean;
   /**
-   * The price is the pool's minimum. Nobody can sell there: at its minimum
-   * the pool has no SOL to pay a seller with. A page must say so.
+   * Nobody can sell right now: the price is the pool's minimum, or so close
+   * above it that no sale would bring a lamport. The pool then has no SOL to
+   * pay a seller with. A page must say so.
    */
   atMinimum: boolean;
 };
@@ -144,6 +152,14 @@ export type MarketTokenPayload = {
   solUsd: SolUsdRate | null;
   chart: ChartSource;
   token: MarketToken;
+  /**
+   * How many wallets hold the token, read from the chain
+   * (app/lib/server/holders-book.ts); null while that can't be told. The
+   * token's own vaults and its pool aren't holders. Read again when the
+   * token has traded, been pulled or paid out, and every five minutes
+   * besides, so it can trail by that much.
+   */
+  holders: number | null;
   /**
    * The token's newest pulls, oldest first, at most 50 of them; null while
    * Bench's record of them can't be read. A pull is stored once it is

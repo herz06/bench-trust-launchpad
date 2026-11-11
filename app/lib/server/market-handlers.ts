@@ -35,6 +35,9 @@ import type { StoredTokenEvent } from "./token-events-types";
  * - tokens/<number>: `{ readAt, solUsd, chart, token, pullHistory }`. The
  *   number is digits only, else 400 `bad_request`; no live token with that
  *   number: 404 `not_found`.
+ * - `holders` is how many wallets hold the token, read from the chain when
+ *   a page asks and kept for everyone (holders-book.ts); null while it
+ *   can't be told soon enough. The numbers never wait long for it.
  * - `pullHistory` is the token's newest pulls as Bench has stored them
  *   (token-events.ts): a pull is listed, not drawn on the chart. If the
  *   database can't be read it is null, and the numbers are answered all the
@@ -143,6 +146,7 @@ function tokenOf(
     trustedWith: amount(token.trustedWithLamports, solUsd),
     launchedAt: token.launchedAt,
     ownerConfirmed: confirmed?.has(token.number) === true,
+    presaleTokens: token.presaleTokens.toString(),
     connections:
       typeof count === "number" && Number.isSafeInteger(count) && count >= 0
         ? count
@@ -216,6 +220,12 @@ export function handleMarketTokens(
   });
 }
 
+/** A count as the routes answer it: a whole number from 0, or nothing. */
+const countOf = (count: unknown): number | null =>
+  typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+    ? count
+    : null;
+
 /** A token's number as a path names it: digits, and nothing else. */
 const TOKEN_NUMBER = /^[0-9]+$/;
 
@@ -233,6 +243,12 @@ export type MarketTokenDependencies = MarketHandlerDependencies & {
    * out (market-runtime.ts). Never throws, and nothing waits for it.
    */
   readBehind(mint: string): void;
+  /**
+   * How many wallets hold the token (market-runtime.ts, holders-book.ts);
+   * null if that can't be told soon enough. It may reject: the numbers are
+   * answered without the count then.
+   */
+  holders(token: TokenMarket): Promise<number | null>;
 };
 
 /** A lamport amount of a past moment as the routes answer it; null where it isn't on record. */
@@ -277,6 +293,10 @@ export async function handleMarketToken(
     );
     if (!token)
       return errorResponse(404, "not_found", "No live token has this number");
+    // Asked for while the pulls are read: neither waits for the other.
+    const holding = Promise.resolve()
+      .then(() => deps.holders(token))
+      .catch(() => null);
     // The pulls come from the database, the numbers from the chain: a
     // database that can't be read takes only the list away.
     let pullHistory: MarketPull[] | null = null;
@@ -294,6 +314,7 @@ export async function handleMarketToken(
       solUsd,
       chart,
       token: tokenOf(token, extras),
+      holders: countOf(await holding),
       pullHistory,
     };
     return Response.json(body, { headers: CACHED });

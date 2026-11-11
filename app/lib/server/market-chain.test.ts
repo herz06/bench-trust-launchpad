@@ -70,6 +70,8 @@ describe("readMarketSnapshot", () => {
           marketCapLamports: 72n * SOL - 1n,
           trustedWithLamports: 10n * SOL,
           launchedAt: 1_800_000_600,
+          presaleTokens: 796_036_174_716n,
+          unpaidTickets: 0,
           pulls: 0,
           lastPullAt: null,
           restartPending: false,
@@ -84,6 +86,8 @@ describe("readMarketSnapshot", () => {
           // The anchor slice is a ten-thousandth of the launch liquidity.
           trustedWithLamports: (2n * SOL) / 10_000n,
           launchedAt: 1_762_700_000,
+          presaleTokens: 796_036_174_716n,
+          unpaidTickets: 0,
           pulls: 2,
           lastPullAt: 1_762_810_830,
           restartPending: true,
@@ -98,6 +102,8 @@ describe("readMarketSnapshot", () => {
           marketCapLamports: M0 - 1n,
           trustedWithLamports: 0n,
           launchedAt: 1_800_000_600,
+          presaleTokens: 796_036_174_716n,
+          unpaidTickets: 0,
           pulls: 0,
           lastPullAt: null,
           restartPending: false,
@@ -465,10 +471,12 @@ describe("readMarketSnapshot", () => {
       "mint",
       "number",
       "pool",
+      "presaleTokens",
       "pulls",
       "restartPending",
       "sqrtPrice",
       "trustedWithLamports",
+      "unpaidTickets",
     ]);
     // The program's own accounts behind the numbers aren't part of them.
     expect(Object.values(market)).not.toContain(token.position);
