@@ -1,0 +1,120 @@
+"use client";
+
+import { address, type Address } from "@solana/kit";
+import { useMemo } from "react";
+import useSWR from "swr";
+import {
+  createTradeChainReader,
+  loadTradeState,
+  loadTreasury,
+  type TradeChainReader,
+  type TradeState,
+} from "../trade/chain";
+import { fetchTradeConfig, type TradeConfig } from "../trade/config";
+import { findTraderAccounts, type PoolRef } from "../trade/instructions";
+import type { TradeRents } from "../trade/plan";
+import { createTradeNetwork, type TradeNetwork } from "../trade/send";
+import { retryWithNextPoll } from "./use-market";
+
+/** How often the trade box reads the chain again while it is open. */
+export const TRADE_STATE_POLL_MS = 5_000;
+
+/** The sizes of the two kinds of account a trade touches: a token account, and a wallet. */
+const TOKEN_ACCOUNT_SIZE = 165;
+const WALLET_SIZE = 0;
+
+/**
+ * What trading needs besides a token, read once per visit: where the
+ * browser reaches the chain, the treasury in Bench's settings, and what
+ * the cluster asks an account to hold.
+ */
+export type TradeSetup = {
+  config: TradeConfig;
+  reader: TradeChainReader;
+  network: TradeNetwork;
+  treasury: Address | null;
+  rents: TradeRents;
+};
+
+async function loadSetup(): Promise<TradeSetup> {
+  const config = await fetchTradeConfig();
+  const reader = createTradeChainReader(config.rpcUrl);
+  const [treasury, tokenAccount, wallet] = await Promise.all([
+    loadTreasury(reader, config.programId),
+    reader.minimumBalance(TOKEN_ACCOUNT_SIZE),
+    reader.minimumBalance(WALLET_SIZE),
+  ]);
+  return {
+    config,
+    reader,
+    network: createTradeNetwork(config.rpcUrl),
+    treasury,
+    rents: { tokenAccount, wallet },
+  };
+}
+
+/** `token` as addresses; null if it names none. */
+function refOf(token: { mint: string; pool: string }): PoolRef | null {
+  try {
+    return { mint: address(token.mint), pool: address(token.pool) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * What the trade box works from, kept up to date: the pool, and for a
+ * signed-in member their wallet, their tokens and their accounts, read by
+ * their own browser from the chain (app/lib/trade/chain.ts). Bench's
+ * server is asked for nothing but where the chain is reached.
+ *
+ * - `state` is undefined until the first read, and null if the pool isn't
+ *   the token's as the chain has it: then it isn't traded here.
+ * - `failed` says the last read didn't come through. `state` is then what
+ *   was read before, of unknown age: nothing to quote from.
+ */
+export function useTrade(
+  token: { mint: string; pool: string },
+  wallet: string | null
+) {
+  const ref = useMemo(
+    () => refOf({ mint: token.mint, pool: token.pool }),
+    [token.mint, token.pool]
+  );
+  const setup = useSWR("trade-setup", loadSetup, {
+    revalidateOnFocus: false,
+    revalidateIfStale: false,
+    onErrorRetry: retryWithNextPoll,
+  });
+  const ready = setup.data;
+  const state = useSWR<TradeState | null>(
+    ready && ref ? ["trade-state", ref.mint, ref.pool, wallet] : null,
+    async () => {
+      if (!ready || !ref) throw new Error("Not ready to read the chain");
+      const member = wallet ? address(wallet) : null;
+      const accounts = member
+        ? await findTraderAccounts(member, ref.mint)
+        : null;
+      return loadTradeState(ready.reader, {
+        programId: ready.config.programId,
+        mint: ref.mint,
+        pool: ref.pool,
+        member: member && accounts ? { wallet: member, ...accounts } : null,
+        treasury: ready.treasury,
+      });
+    },
+    {
+      refreshInterval: TRADE_STATE_POLL_MS,
+      revalidateOnFocus: true,
+      onErrorRetry: retryWithNextPoll,
+    }
+  );
+  return {
+    ref,
+    setup: ready ?? null,
+    state: state.data,
+    failed: Boolean(setup.error || state.error),
+    /** Reads the chain again now: after a trade. */
+    refresh: state.mutate,
+  };
+}

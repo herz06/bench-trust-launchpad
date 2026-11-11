@@ -1,17 +1,395 @@
 "use client";
 
+import { address } from "@solana/kit";
+import { useMemo, useState } from "react";
+import { useSWRConfig } from "swr";
+import { useTrade } from "@/app/lib/hooks/use-trade";
 import type { MarketTokenPayload } from "@/app/lib/market/types";
+import { lamportsLabel } from "@/app/lib/money";
+import { useSession } from "@/app/lib/session/session";
+import { useLogin } from "@/app/lib/session/use-login";
+import {
+  formatFee,
+  formatTokens,
+  lamportsAsTyped,
+  type AmountUnit,
+} from "@/app/lib/trade/amounts";
+import { makeTrade } from "@/app/lib/trade/client";
+import { tradeErrorMessage, tradeMayBeRetried } from "@/app/lib/trade/errors";
+import {
+  orderOf,
+  planTrade,
+  type TradeOrder,
+  type TradePlan,
+} from "@/app/lib/trade/plan";
+import { MAX_SLIPPAGE_BPS } from "@/app/lib/trade/quote";
+import type { TradeRefusalCode } from "@/app/lib/trade/refusal";
+import { Modal, useToast } from "./bench-ui";
+import { useTransactionPopup } from "./transaction-popup-provider";
+
+/** The amounts one press fills in: dollars with a rate, SOL without. */
+const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
+  usd: [50, 100, 500, 1000],
+  sol: [0.1, 0.5, 1, 5],
+};
+
+/** "2.5%": the most a trade may fill worse than quoted. */
+const SLIPPAGE = `${Number(MAX_SLIPPAGE_BPS) / 100}%`;
 
 /**
- * Buying and selling a live token. Until its parts are in (the quote, the
- * transaction, the checks before signing), the box says so.
+ * The reasons a member reads as a fact about the token or themselves, not
+ * as something wrong with what they typed.
+ */
+const STANDING: readonly TradeRefusalCode[] = [
+  "own_token",
+  "not_traded_here",
+  "nothing_held",
+  "nobody_can_sell",
+];
+
+/**
+ * The pop-up before every buy, with the wording the spec gives for buyers
+ * (docs/creator-withdrawal-model.md, Consequences). Nothing is built or
+ * signed until "I understand, buy".
+ */
+function BuyConfirmation({
+  open,
+  label,
+  plan,
+  money,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  label: string;
+  /** The buy as it stands now: what the member reads here is what is sent. */
+  plan: TradePlan | null;
+  money: (lamports: bigint) => string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const quote = plan && orderOf(plan) ? plan.quote : null;
+  return (
+    <Modal open={open} onClose={onCancel} title={`Buy ${label}?`}>
+      <div className="owner-warning" role="alert">
+        <span>
+          The creator can withdraw all SOL in the pool at once, which drops the
+          price to near zero, and can claim trading fees in SOL. The creator
+          holds no tokens, and nobody can mint new tokens.
+        </span>
+      </div>
+      <p>
+        {quote
+          ? `You pay ${money(quote.amountIn)} including the ${formatFee(quote.feeNumerator)} fee, for about ${formatTokens(quote.amountOut)} tokens.`
+          : (plan?.refusal?.message ??
+            "This amount can't be bought right now.")}
+      </p>
+      <div className="modal-acts">
+        <button type="button" className="btn rd" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="btn primary rd"
+          disabled={!quote}
+          onClick={onConfirm}
+        >
+          I understand, buy
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function SignInButton() {
+  const { login, pending } = useLogin();
+  return (
+    <button
+      type="button"
+      className="btn primary"
+      style={{ justifyContent: "center", height: 44 }}
+      disabled={pending}
+      onClick={() => void login()}
+    >
+      {pending ? "Connecting…" : "Sign in to trade"}
+    </button>
+  );
+}
+
+/**
+ * Buying and selling a live token (docs/docs-index.md, step 9).
+ *
+ * What a member types is an amount of money: what a buy pays, what a sale
+ * should bring. The box quotes it from the token's pool as the member's
+ * own browser read it from the chain, and says why a trade can't be sent
+ * before anything is built (app/lib/trade/plan.ts). A press sends the
+ * trade as it stood on the screen at that moment, for at least 2.5% less
+ * than that quote (app/lib/trade/client.ts): built, signed and sent in
+ * this browser, with no server of Bench's in its path.
  */
 export function TradeBox({ market }: { market: MarketTokenPayload }) {
+  const { token } = market;
+  const { me } = useSession();
+  const wallet = me?.wallet ?? null;
+  const toast = useToast();
+  const popup = useTransactionPopup();
+  const { mutate } = useSWRConfig();
+  const { ref, setup, state, failed, refresh } = useTrade(token, wallet);
+
+  const solUsd = market.solUsd?.usd ?? null;
+  const unit: AmountUnit = solUsd === null ? "sol" : "usd";
+  const [side, setSide] = useState<"buy" | "sell">("buy");
+  // What was typed counts only in the unit it was typed in: 100 dollars
+  // must never become 100 SOL because the rate went away.
+  const [typed, setTyped] = useState<{ text: string; unit: AmountUnit }>({
+    text: "",
+    unit,
+  });
+  const text = typed.unit === unit ? typed.text : "";
+  const [sellAll, setSellAll] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+
+  const label = `TT ${token.number}`;
+  const ownToken = me !== null && me.tokenNumber === token.number;
+  const plan = useMemo(() => {
+    if (!setup || !state || failed) return null;
+    return planTrade({
+      form: { side, text, unit, sellAll: side === "sell" && sellAll },
+      pool: state.pool,
+      member: state.member,
+      ownToken: ownToken || state.member?.ownsToken === true,
+      solUsd,
+      rents: setup.rents,
+      money: (lamports) => lamportsLabel(lamports, solUsd),
+    });
+  }, [failed, ownToken, sellAll, setup, side, solUsd, state, text, unit]);
+  const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
+
+  function type(next: string) {
+    setSellAll(false);
+    setTyped({ text: next, unit });
+  }
+
+  function send(order: TradeOrder) {
+    if (!setup || !ref || !wallet) return;
+    const bought = order.side === "buy";
+    popup
+      .run({
+        label: `${bought ? "Buy" : "Sell"} ${label}`,
+        async run(reached) {
+          reached("preparing");
+          // Loaded here, not with the page: Turnkey's client is large.
+          const turnkey = await import("@/app/lib/turnkey/client");
+          await makeTrade(
+            {
+              reader: setup.reader,
+              network: setup.network,
+              sign: turnkey.signWithTurnkey,
+              onStage: (stage) =>
+                reached(
+                  stage === "simulating"
+                    ? "preparing"
+                    : stage === "signing"
+                      ? "signing"
+                      : "confirming"
+                ),
+            },
+            {
+              programId: setup.config.programId,
+              token: ref,
+              wallet: address(wallet),
+              treasury: setup.treasury,
+              rents: setup.rents,
+              ownToken,
+              order,
+              money,
+            }
+          );
+        },
+        explain: tradeErrorMessage,
+        mayRetry: tradeMayBeRetried,
+      })
+      .then(
+        () => {
+          toast(`${bought ? "Bought" : "Sold"} ${label}.`);
+          setSellAll(false);
+          setTyped({ text: "", unit });
+        },
+        // The pop-up has said what went wrong.
+        () => {}
+      )
+      .finally(() => {
+        // Whatever became of it, the chain is read again.
+        void refresh();
+        void mutate(["market", "token", token.number]);
+      });
+  }
+
+  function submit() {
+    if (!plan) return;
+    if (plan.refusal?.code === "no_amount") {
+      toast(`Enter an amount in ${unit === "usd" ? "dollars" : "SOL"}`);
+      return;
+    }
+    const order = orderOf(plan);
+    if (!order) return;
+    if (order.side === "buy") setConfirming(true);
+    else send(order);
+  }
+
+  function confirmBuy() {
+    setConfirming(false);
+    // The buy as it stands on the screen at this press.
+    const order = plan && plan.side === "buy" ? orderOf(plan) : null;
+    if (order) send(order);
+  }
+
+  if (state === null || !ref)
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          This token can&apos;t be traded on Bench right now.
+        </p>
+      </div>
+    );
+
+  const member = state?.member ?? null;
+  const quote = plan?.quote ?? null;
+  const refusal = plan?.refusal ?? null;
+  const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
+  // With Max the field shows what the sale brings, as it stands now.
+  const fieldValue =
+    side === "sell" && sellAll && quote
+      ? lamportsAsTyped(quote.amountOut, unit, solUsd)
+      : text;
+  const firstBuy =
+    side === "buy" && member !== null && !member.hasTokenAccount && setup;
+
   return (
     <div className="trade-box">
-      <p className="note" style={{ margin: 0 }}>
-        Buying and selling TT {market.token.number} is being built.
-      </p>
+      <div className="seg" role="group" aria-label="Side">
+        <button
+          type="button"
+          aria-pressed={side === "buy"}
+          onClick={() => {
+            setSide("buy");
+            setSellAll(false);
+          }}
+        >
+          Buy
+        </button>
+        <button
+          type="button"
+          aria-pressed={side === "sell"}
+          onClick={() => setSide("sell")}
+        >
+          Sell
+        </button>
+      </div>
+      <label className="in">
+        {unit === "usd" && <span className="note">$</span>}
+        <input
+          type="text"
+          inputMode="decimal"
+          aria-label={
+            unit === "usd"
+              ? side === "buy"
+                ? "Amount to pay, in dollars"
+                : "Amount to receive, in dollars"
+              : side === "buy"
+                ? "Amount to pay, in SOL"
+                : "Amount to receive, in SOL"
+          }
+          placeholder="0"
+          value={fieldValue}
+          onChange={(event) => type(event.target.value)}
+        />
+        <span className="note">{unit === "usd" ? "USD" : "SOL"}</span>
+      </label>
+      <div className="chips">
+        {AMOUNT_CHIPS[unit].map((chip) => (
+          <button
+            key={chip}
+            type="button"
+            className="chip"
+            onClick={() => type(String(chip))}
+          >
+            {unit === "usd" ? `$${chip}` : `${chip} SOL`}
+          </button>
+        ))}
+        {side === "sell" && member !== null && member.holding > 0n && (
+          <button
+            type="button"
+            className="chip"
+            aria-pressed={sellAll}
+            onClick={() => setSellAll(true)}
+          >
+            Max
+          </button>
+        )}
+      </div>
+      <div className="note num" aria-live="polite">
+        {!plan
+          ? failed
+            ? "The network can't be read right now. Trying again."
+            : "Loading…"
+          : quote && quote.side === "buy"
+            ? `≈ ${formatTokens(quote.amountOut)} tokens · you pay ${money(quote.amountIn)} including the ${formatFee(quote.feeNumerator)} fee`
+            : quote
+              ? `≈ ${formatTokens(quote.amountIn)} tokens sold · you receive ${money(quote.amountOut)} after the ${formatFee(quote.feeNumerator)} fee`
+              : ""}
+      </div>
+      {shownRefusal && (
+        <div
+          className="note"
+          role="status"
+          style={
+            STANDING.includes(shownRefusal.code)
+              ? undefined
+              : { color: "var(--down)" }
+          }
+        >
+          {shownRefusal.message}
+        </div>
+      )}
+      {wallet ? (
+        <button
+          type="button"
+          className={`btn primary ${side === "sell" ? "sell" : ""}`}
+          style={{ justifyContent: "center", height: 44 }}
+          disabled={popup.busy || !plan || shownRefusal !== null}
+          onClick={submit}
+        >
+          {side === "sell" ? "Sell " : "Buy "}
+          {label}
+        </button>
+      ) : (
+        <SignInButton />
+      )}
+      {member !== null && member.holding > 0n && (
+        <div className="note num">
+          You hold {formatTokens(member.holding)} tokens.
+        </div>
+      )}
+      {firstBuy && !shownRefusal && (
+        <div className="note">
+          Your first buy of a token also puts{" "}
+          {money(firstBuy.rents.tokenAccount)} into your account for it. It
+          comes back when you sell all of it.
+        </div>
+      )}
+      <div className="note">
+        A trade that would fill more than {SLIPPAGE} worse than shown isn&apos;t
+        made.
+      </div>
+      <BuyConfirmation
+        open={confirming}
+        label={label}
+        plan={plan && plan.side === "buy" ? plan : null}
+        money={money}
+        onCancel={() => setConfirming(false)}
+        onConfirm={confirmBuy}
+      />
     </div>
   );
 }
