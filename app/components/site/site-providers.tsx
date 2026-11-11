@@ -4,8 +4,9 @@ import type { ReactNode } from "react";
 import { SessionProvider } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { ToastProvider } from "./bench-ui";
+import { TransactionPopupProvider } from "./transaction-popup-provider";
 
-/** What every real page stands in: who is signed in, and the toast. */
+/** What every real page stands in: who is signed in, the toast, and the pop-up of a money action on its way. */
 export function SiteProviders({
   initial,
   children,
@@ -16,7 +17,9 @@ export function SiteProviders({
 }) {
   return (
     <SessionProvider initial={initial}>
-      <ToastProvider>{children}</ToastProvider>
+      <ToastProvider>
+        <TransactionPopupProvider>{children}</TransactionPopupProvider>
+      </ToastProvider>
     </SessionProvider>
   );
 }
