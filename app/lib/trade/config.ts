@@ -1,4 +1,5 @@
 import type { Address } from "@solana/kit";
+import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 
 /**
  * `GET /api/trade/config`: what a browser needs to trade besides what it
@@ -8,7 +9,12 @@ export type TradeConfig = {
   cluster: string;
   /** The browser's RPC: the page reads the chain and sends trades through it. */
   rpcUrl: string;
-  /** Bench's program, whose settings name the treasury. */
+  /**
+   * Bench's program, whose records say which token a number is and which
+   * pool is its own, and whose settings name the treasury. Always the
+   * program this page was built with: `fetchTradeConfig` refuses an answer
+   * that names another.
+   */
   programId: Address;
 };
 
@@ -21,7 +27,15 @@ export class TradeConfigError extends Error {
   }
 }
 
-/** The trade config, as a page loads it with everything else. */
+/**
+ * The trade config, as a page loads it with everything else.
+ *
+ * The program it names must be the one this page was built with
+ * (`BENCH_PROGRAM_ADDRESS`). A trade believes that program's records of a
+ * token (chain.ts), so a route's answer mustn't be able to put another
+ * program in its place: one that names another is refused like one that
+ * couldn't be read.
+ */
 export async function fetchTradeConfig(
   deps: { fetch?: FetchLike } = {}
 ): Promise<TradeConfig> {
@@ -31,12 +45,12 @@ export async function fetchTradeConfig(
   if (
     typeof body.cluster !== "string" ||
     typeof body.rpcUrl !== "string" ||
-    typeof body.programId !== "string"
+    body.programId !== BENCH_PROGRAM_ADDRESS
   )
     throw new TradeConfigError(response.status);
   return {
     cluster: body.cluster,
     rpcUrl: body.rpcUrl,
-    programId: body.programId,
+    programId: BENCH_PROGRAM_ADDRESS,
   };
 }

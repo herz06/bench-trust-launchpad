@@ -37,6 +37,8 @@ export type TradeSetup = {
 };
 
 async function loadSetup(): Promise<TradeSetup> {
+  // The program in it is the one this page was built with: a route's answer
+  // that names another is refused there (app/lib/trade/config.ts).
   const config = await fetchTradeConfig();
   const reader = createTradeChainReader(config.rpcUrl);
   const [treasury, tokenAccount, wallet] = await Promise.all([
@@ -68,13 +70,14 @@ function refOf(token: { mint: string; pool: string }): PoolRef | null {
  * their own browser from the chain (app/lib/trade/chain.ts). Bench's
  * server is asked for nothing but where the chain is reached.
  *
- * - `state` is undefined until the first read, and null if the pool isn't
- *   the token's as the chain has it: then it isn't traded here.
+ * - `state` is undefined until the first read, and null if the number,
+ *   the mint and the pool aren't one token's as the chain has it: then it
+ *   isn't traded here.
  * - `failed` says the last read didn't come through. `state` is then what
  *   was read before, of unknown age: nothing to quote from.
  */
 export function useTrade(
-  token: { mint: string; pool: string },
+  token: { number: number; mint: string; pool: string },
   wallet: string | null
 ) {
   const ref = useMemo(
@@ -88,7 +91,9 @@ export function useTrade(
   });
   const ready = setup.data;
   const state = useSWR<TradeState | null>(
-    ready && ref ? ["trade-state", ref.mint, ref.pool, wallet] : null,
+    ready && ref
+      ? ["trade-state", token.number, ref.mint, ref.pool, wallet]
+      : null,
     async () => {
       if (!ready || !ref) throw new Error("Not ready to read the chain");
       const member = wallet ? address(wallet) : null;
@@ -97,6 +102,7 @@ export function useTrade(
         : null;
       return loadTradeState(ready.reader, {
         programId: ready.config.programId,
+        number: token.number,
         mint: ref.mint,
         pool: ref.pool,
         member: member && accounts ? { wallet: member, ...accounts } : null,

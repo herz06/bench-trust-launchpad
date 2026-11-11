@@ -17,8 +17,10 @@ import {
 import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
 import {
   BENCH_PROGRAM_ADDRESS,
+  findTokenNumberPda,
   findTokenStatePda,
   getLaunchRecordEncoder,
+  getTokenNumberEncoder,
   getTokenStateEncoder,
   LAUNCH_SEED,
   SalePhase,
@@ -33,7 +35,7 @@ import type { TradeChainAccount, TradeChainReader } from "./chain";
 import { makeTrade, type TradeRequest } from "./client";
 import { findTraderAccounts } from "./instructions";
 import type { TradeOrder } from "./plan";
-import { quoteBuy } from "./quote";
+import { minimumOut, quoteBuy, quoteSell } from "./quote";
 import { findReferralAccount } from "./referral";
 import { TradeRefusedError } from "./refusal";
 import { TradeSendError, type TradeNetwork } from "./send";
@@ -58,6 +60,16 @@ const poolBytes = new Uint8Array(
 const pool = decodeDammPool(poolBytes);
 const MINT = pool.tokenAMint;
 
+const NUMBER = 12;
+const [NUMBER_RECORD] = await findTokenNumberPda(
+  { number: NUMBER },
+  { programAddress: BENCH_PROGRAM_ADDRESS }
+);
+const numberRecord = (mint: Address = MINT): TradeChainAccount => ({
+  owner: BENCH_PROGRAM_ADDRESS,
+  lamports: 1_180_000n,
+  data: Uint8Array.from(getTokenNumberEncoder().encode({ mint, bump: 255 })),
+});
 const [RECORD] = await getProgramDerivedAddress({
   programAddress: BENCH_PROGRAM_ADDRESS,
   seeds: [LAUNCH_SEED, getAddressEncoder().encode(MINT)],
@@ -150,6 +162,7 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
       lamports: 8_630_400n,
       data: poolBytes,
     },
+    [NUMBER_RECORD]: numberRecord(),
     [RECORD]: launchRecord(),
     [WALLET]: {
       owner: SYSTEM_PROGRAM,
@@ -210,6 +223,7 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
       },
       {
         programId: BENCH_PROGRAM_ADDRESS,
+        number: NUMBER,
         token: { mint: MINT, pool: POOL },
         wallet: WALLET,
         treasury: TREASURY,
@@ -266,7 +280,16 @@ describe("a trade from the press of the button to its confirmation", () => {
     expect(await w.trade(BUY)).toBe(SIGNATURE);
     expect(w.asked).toEqual(["read", "blockhash", "simulate", "sign", "send"]);
     expect(w.reads).toEqual([
-      [POOL, RECORD, WALLET, TRADER.tokens, TRADER.wsol, OWN_STATE, REFERRAL],
+      [
+        POOL,
+        NUMBER_RECORD,
+        RECORD,
+        WALLET,
+        TRADER.tokens,
+        TRADER.wsol,
+        OWN_STATE,
+        REFERRAL,
+      ],
     ]);
 
     const { payer, instructions, swap } = w.sent();
@@ -274,12 +297,14 @@ describe("a trade from the press of the button to its confirmation", () => {
     // The accounts if missing, the SOL wrapped, the swap, the wrapped SOL
     // unwrapped again.
     expect(instructions).toHaveLength(6);
-    // The order's amount and its minimum: not the newest quote's. The whole
-    // amount or nothing.
-    expect(quoteBuy(pool, SOL / 2n)!.amountOut).not.toBe(777n);
+    // The order's amount, the whole of it or nothing. Its minimum of 777
+    // is far below what the pool gives now, so the pool's own of this
+    // moment stands in its place: 2.5% below the newest quote.
+    const least = minimumOut(quoteBuy(pool, SOL / 2n)!.amountOut);
+    expect(least).toBeGreaterThan(777n);
     expect([swap.amountIn, swap.minimumOut, swap.mode]).toEqual([
       SOL / 2n,
-      777n,
+      least,
       0,
     ]);
     // On the token's pool, between the member's own two accounts, signed by
@@ -288,6 +313,33 @@ describe("a trade from the press of the button to its confirmation", () => {
     expect(swap.accounts.slice(2, 4)).toEqual([TRADER.wsol, TRADER.tokens]);
     expect(swap.accounts[8]).toBe(WALLET);
     expect(swap.accounts[11]).toBe(REFERRAL);
+  });
+
+  test("the minimum is the member's own or the pool's of this moment, whichever is higher: never lower than what they saw", async () => {
+    const now = quoteBuy(pool, SOL / 2n)!.amountOut;
+    const least = minimumOut(now);
+    // The price has moved against the member since their quote: their own
+    // minimum stands, above what the pool gives now. (The program then
+    // refuses the trade in the simulation; here it is only looked at.)
+    const against = world();
+    await against.trade({ ...BUY, minimumOut: now + 5n });
+    expect(against.sent().swap.minimumOut).toBe(now + 5n);
+    // The price is where it was: the two are the same.
+    const still = world();
+    await still.trade({ ...BUY, minimumOut: least });
+    expect(still.sent().swap.minimumOut).toBe(least);
+    // It has moved the member's way, a little or a lot: the pool's own.
+    for (const seen of [least - 1n, 1n]) {
+      const better = world();
+      await better.trade({ ...BUY, minimumOut: seen });
+      expect(better.sent().swap.minimumOut).toBe(least);
+    }
+    // A sale, the same.
+    const sale = world();
+    await sale.trade({ side: "sell", amountIn: 500_000_000n, minimumOut: 5n });
+    expect(sale.sent().swap.minimumOut).toBe(
+      minimumOut(quoteSell(pool, 500_000_000n)!.amountOut)
+    );
   });
 
   test("a referral account that isn't there is not named: the trade is made all the same", async () => {
@@ -317,7 +369,7 @@ describe("a trade from the press of the button to its confirmation", () => {
     ]);
     expect([whole.swap.amountIn, whole.swap.minimumOut]).toEqual([
       1_000_000_000n,
-      5n,
+      minimumOut(quoteSell(pool, 1_000_000_000n)!.amountOut),
     ]);
     // The last instruction closes the token account, to the wallet.
     const last = whole.instructions[3];
@@ -375,6 +427,13 @@ describe("a trade from the press of the button to its confirmation", () => {
         minimumOut: 1n,
       })
     ).toBe("more_than_held");
+    // The number is another token's, or no token's.
+    expect(
+      await refused(world({ [NUMBER_RECORD]: numberRecord(OTHER) }), BUY)
+    ).toBe("not_traded_here");
+    expect(await refused(world(), BUY, { number: NUMBER + 1 })).toBe(
+      "not_traded_here"
+    );
     // The pool isn't the one Bench's program recorded for the token.
     expect(await refused(world({ [RECORD]: launchRecord(OTHER) }), BUY)).toBe(
       "not_traded_here"
@@ -424,6 +483,7 @@ describe("a trade from the press of the button to its confirmation", () => {
         },
         {
           programId: BENCH_PROGRAM_ADDRESS,
+          number: NUMBER,
           token: { mint: MINT, pool: POOL },
           wallet: WALLET,
           treasury: TREASURY,

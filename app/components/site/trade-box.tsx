@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
 import { useTrade } from "@/app/lib/hooks/use-trade";
 import type { MarketTokenPayload } from "@/app/lib/market/types";
-import { lamportsLabel } from "@/app/lib/money";
+import { formatSolPrecise, lamportsLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
 import {
@@ -64,6 +64,7 @@ function BuyConfirmation({
   label: string;
   /** The buy as it stands now: what the member reads here is what is sent. */
   plan: TradePlan | null;
+  /** How an amount that is paid is written: its dollars with the SOL they are, or SOL alone. */
   money: (lamports: bigint) => string;
   onCancel: () => void;
   onConfirm: () => void;
@@ -164,6 +165,12 @@ export function TradeBox({ market }: { market: MarketTokenPayload }) {
     });
   }, [failed, ownToken, sellAll, setup, side, solUsd, state, text, unit]);
   const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
+  // What a trade pays or brings: the dollars are worked out with a rate
+  // that isn't the chain's, so the SOL that moves stands beside them.
+  const moved = (lamports: bigint) =>
+    solUsd === null
+      ? formatSolPrecise(lamports)
+      : `${lamportsLabel(lamports, solUsd)} (${formatSolPrecise(lamports)})`;
 
   function type(next: string) {
     setSellAll(false);
@@ -196,6 +203,7 @@ export function TradeBox({ market }: { market: MarketTokenPayload }) {
             },
             {
               programId: setup.config.programId,
+              number: token.number,
               token: ref,
               wallet: address(wallet),
               treasury: setup.treasury,
@@ -334,11 +342,17 @@ export function TradeBox({ market }: { market: MarketTokenPayload }) {
             ? "The network can't be read right now. Trying again."
             : "Loading…"
           : quote && quote.side === "buy"
-            ? `≈ ${formatTokens(quote.amountOut)} tokens · you pay ${money(quote.amountIn)} including the ${formatFee(quote.feeNumerator)} fee`
+            ? `≈ ${formatTokens(quote.amountOut)} tokens · you pay ${moved(quote.amountIn)} including the ${formatFee(quote.feeNumerator)} fee`
             : quote
-              ? `≈ ${formatTokens(quote.amountIn)} tokens sold · you receive ${money(quote.amountOut)} after the ${formatFee(quote.feeNumerator)} fee`
+              ? `≈ ${formatTokens(quote.amountIn)} tokens sold · you receive ${moved(quote.amountOut)} after the ${formatFee(quote.feeNumerator)} fee`
               : ""}
       </div>
+      {market.solUsd?.stale && (
+        <div className="note" role="status">
+          The live dollar rate is unavailable. Dollar amounts use the last known
+          rate and may be off: the SOL beside them is what the trade moves.
+        </div>
+      )}
       {shownRefusal && (
         <div
           className="note"
@@ -386,7 +400,7 @@ export function TradeBox({ market }: { market: MarketTokenPayload }) {
         open={confirming}
         label={label}
         plan={plan && plan.side === "buy" ? plan : null}
-        money={money}
+        money={moved}
         onCancel={() => setConfirming(false)}
         onConfirm={confirmBuy}
       />

@@ -210,6 +210,25 @@ if (serverEnv.SOLANA_CLUSTER !== "devnet")
 
 const rpcUrl = serverEnv.SOLANA_RPC_URL;
 const rpc = createSolanaRpc(rpcUrl);
+/** Devnet's genesis block: what tells devnet from every other cluster. */
+const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
+/** Anchor's error for an account that should hold something and doesn't. */
+const ANCHOR_ACCOUNT_NOT_INITIALIZED = 3012;
+{
+  // The setting says devnet; the chain has to say so too. A chain on this
+  // machine is a copy for a rehearsal, which can't be anyone's real money.
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(
+    new URL(rpcUrl).hostname
+  );
+  let genesis: string | null = null;
+  try {
+    genesis = await rpc.getGenesisHash().send();
+  } catch {
+    refuse("the chain can't be reached");
+  }
+  if (!local && genesis !== DEVNET_GENESIS_HASH)
+    refuse("SOLANA_RPC_URL isn't devnet's: nothing is traded anywhere else");
+}
 const confirmed = { commitment: "confirmed" } as const;
 const programId = BENCH_PROGRAM_ADDRESS;
 const reader = createTradeChainReader(rpcUrl);
@@ -297,6 +316,7 @@ async function stateOf(
   const accounts = await findTraderAccounts(trader.wallet, token.ref.mint);
   const state = await loadTradeState(reader, {
     programId,
+    number: token.number,
     mint: token.ref.mint,
     pool: token.ref.pool,
     member: { wallet: trader.wallet, ...accounts },
@@ -364,6 +384,7 @@ async function tradeAndCheck(
       { reader, network, sign: trader.sign },
       {
         programId,
+        number: token.number,
         token: token.ref,
         wallet: trader.wallet,
         treasury: options.nameReferral ? setting.treasury : null,
@@ -434,11 +455,16 @@ async function tradeAndCheck(
     }
     if (setting.referral) {
       const grew = referralAfter - referralBefore;
+      // Meteora's share of the fee, and of that the referral's: each
+      // rounded down, as the program does.
+      const meteora =
+        (quote.feeLamports * BigInt(before.pool.protocolFeePercent)) / 100n;
+      const share = (meteora * BigInt(before.pool.referralFeePercent)) / 100n;
       if (options.nameReferral)
         check(
-          "the treasury's referral account grew",
-          grew > 0n,
-          `${grew} lamports, ${((Number(grew) / Number(quote.feeLamports)) * 100).toFixed(2)}% of the fee`
+          "the treasury's referral account received its share of the fee, to the lamport",
+          grew === share && share > 0n,
+          `${grew} lamports, ${share} expected: ${((Number(grew) / Number(quote.feeLamports)) * 100).toFixed(2)}% of the fee`
         );
       else
         check(
@@ -446,7 +472,12 @@ async function tradeAndCheck(
           grew === 0n,
           `${grew} lamports`
         );
-    }
+    } else
+      check(
+        "the treasury's referral account is there to be checked",
+        false,
+        "create it with scripts/create-referral-account.ts"
+      );
     return { quote, signature };
   } catch (error) {
     say(`${label}: failed (${reasonOf(error)})`);
@@ -485,6 +516,7 @@ async function survey(members: readonly GeneratedMember[]) {
   for (const token of await liveTokens()) {
     const state = await loadTradeState(reader, {
       programId,
+      number: token.number,
       mint: token.ref.mint,
       pool: token.ref.pool,
       member: null,
@@ -532,6 +564,7 @@ async function run(
         { reader, network, sign: trader.sign },
         {
           programId,
+          number: token.number,
           token: token.ref,
           wallet: trader.wallet,
           treasury: setting.treasury,
@@ -666,6 +699,12 @@ async function checks(
     () => DEFAULT_BUY_LAMPORTS,
     { nameReferral: false }
   );
+  if (holdersBefore === null)
+    check(
+      "the holders request answered before the buy",
+      false,
+      "the holders checks didn't run"
+    );
   if (bought && holdersBefore !== null) {
     const seconds = await holdersReach(token, holdersBefore + 1);
     check(
@@ -687,6 +726,7 @@ async function checks(
           { reader, network, sign: trader.sign },
           {
             programId,
+            number: token.number,
             token: token.ref,
             wallet: trader.wallet,
             treasury: setting.treasury,
@@ -748,8 +788,9 @@ async function checks(
       : "no quote";
     say(`${name}: a buy that names a referral account which doesn't exist`);
     check(
-      "refused in the simulation, and nothing signed",
-      outcome.startsWith("refused") && trader.signed === signedBefore,
+      "refused in the simulation by the program (an account that isn't there), and nothing signed",
+      outcome === `refused, program error ${ANCHOR_ACCOUNT_NOT_INITIALIZED}` &&
+        trader.signed === signedBefore,
       outcome
     );
   }
@@ -795,13 +836,10 @@ try {
     );
   process.exit(failures.length === 0 ? 0 : 1);
 } catch (error) {
-  // Names no wallet; the RPC URL stays out (it may carry an API key).
+  // The kind of error and nothing of its text: that could name the RPC URL,
+  // which may carry an API key.
   console.error(
-    `[${TAG}] stopped: ${error instanceof Error ? error.name : "error"}${
-      error instanceof Error && !/https?:\/\//i.test(error.message)
-        ? `: ${error.message}`
-        : ""
-    }`
+    `[${TAG}] stopped: ${error instanceof Error ? error.name : "error"}`
   );
   process.exit(1);
 }
