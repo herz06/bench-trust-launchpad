@@ -12,11 +12,12 @@ import "server-only";
  *
  * - `identity` is the validator's identity address, as the leader schedule
  *   names it (not its vote account).
- * - `since` is the day it was listed. Listing a validator settles the pulls
- *   it front-ran up to and on that day (index-tokens.ts). A pull it
- *   front-runs after that day reached a validator Bench sends no pull to:
- *   that is a finding of its own, settled only by listing the pull as
- *   reviewed.
+ * - `since` is the day it was listed, by UTC. Listing a validator settles
+ *   the pulls it front-ran up to and on that day (index-tokens.ts). A pull
+ *   it front-runs after that day reached a validator Bench sends no pull
+ *   to: that is a finding of its own, settled only by listing the pull as
+ *   reviewed. A `since` that is no day of the calendar, or a day that
+ *   hasn't begun by UTC, settles nothing.
  * - Empty today: no pull has been front-run, and on 2026-11-10 no published,
  *   current list of sandwiching validators was found to start from.
  */
@@ -24,7 +25,7 @@ export type BlockedValidator = {
   identity: string;
   /** What it did: the pull it front-ran, or the published list that names it. */
   reason: string;
-  /** The day it was listed, YYYY-MM-DD. */
+  /** The day it was listed, YYYY-MM-DD, by UTC: not a day still to come. */
   since: string;
 };
 

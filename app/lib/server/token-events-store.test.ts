@@ -677,6 +677,122 @@ run("token events, in the database, as the app's role", () => {
     expect(await watched.cursor(MINT_A)).toEqual(cursorAt("pull-1", 100n));
   });
 
+  test("a reader Postgres refused to end a deadlock tries once more, and only once", async () => {
+    // As postgres.js names it, and as drizzle wraps it.
+    const deadlock = Object.assign(new Error("deadlock detected"), {
+      code: "40P01",
+    });
+    const wrapped = Object.assign(new Error("Failed query"), {
+      cause: deadlock,
+    });
+    const rows = [claimed("a", 100n), claimed("b", 100n)];
+    for (const failure of [deadlock, wrapped]) {
+      await owner`truncate table token_event_cursors, token_events`;
+      const { store: once, calls } = counting([failure]);
+      expect(await once.record(cursorAt("b", 100n), rows)).toEqual(rows);
+      expect(calls.transactions).toBe(2);
+      expect(await once.events(MINT_A)).toEqual(rows);
+    }
+    // A second refusal stands, whatever either was over: there is no third
+    // try.
+    const pullNumber = Object.assign(new Error("duplicate key value"), {
+      code: "23505",
+      constraint_name: "token_events_pull_number_unique",
+    });
+    for (const [first, second] of [
+      [deadlock, wrapped],
+      [deadlock, pullNumber],
+      [pullNumber, deadlock],
+    ]) {
+      await owner`truncate table token_event_cursors, token_events`;
+      const { store: twice, calls } = counting([first, second]);
+      await expect(twice.record(cursorAt("b", 100n), rows)).rejects.toBe(
+        second
+      );
+      expect(calls.transactions).toBe(2);
+      expect(await twice.events(MINT_A)).toEqual([]);
+      expect(await twice.cursor(MINT_A)).toBeNull();
+    }
+  });
+
+  /** A fee claim's row as a reader stores it, by hand, on a connection of the test's own. */
+  const storedByHand = (sql: postgres.ISql, row: StoredTokenEvent) =>
+    sql`
+      insert into token_events (mint, signature, ordinal, kind, slot, block_time,
+                                paid_lamports, fees_lamports, bench_fees_lamports)
+      values (${row.mint}, ${row.signature}, ${row.ordinal}, ${row.kind},
+              ${String(row.slot)}::bigint, to_timestamp(${String(row.blockTime)}::bigint),
+              ${String(row.paidLamports)}::bigint, ${String(row.feesLamports)}::bigint,
+              ${String(row.benchFeesLamports)}::bigint)`;
+
+  /** Resolves once this many statements in this file's database wait for another's lock. */
+  async function untilStatementsWait(many: number) {
+    for (let tries = 0; tries < 1_000; tries++) {
+      const [{ waiting }] = await admin`
+        select count(*)::int as waiting from pg_stat_activity
+        where datname = ${DATABASE_NAME} and wait_event_type = 'Lock'`;
+      if (waiting >= many) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`${many} statements never came to wait for another's lock`);
+  }
+
+  test("two readers that store one slot's rows in different orders and stop each other: the one Postgres refuses tries once more, and every row is there once", async () => {
+    const { store: watched, calls } = counting();
+    const [first, middle, last] = ["a", "b", "c"].map((name) =>
+      claimed(name, 100n)
+    );
+    // A third connection holds the middle row back for a while, so that the
+    // two readers meet in an order that doesn't hang on how fast either is.
+    const url = new URL(ADMIN_URL!);
+    url.pathname = `/${DATABASE_NAME}`;
+    const third = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    try {
+      await third`begin`;
+      await storedByHand(third, middle);
+      const { reader } = await owner.begin(async (other) => {
+        // Postgres ends a deadlock by refusing the first of the two to look
+        // for one, a second after it began to wait. The other reader, by
+        // hand, looks only after a minute: the one refused is the store's.
+        await other`set local deadlock_timeout = '60s'`;
+        // The other reader has the slot's last row first.
+        await storedByHand(other, last);
+        // The store's reader puts in the first row and is held up at the
+        // middle one. Whatever comes of it is looked at below (handed out
+        // in an object: the other reader mustn't wait for it).
+        const reader = watched
+          .record(cursorAt("c", 100n), [first, middle, last])
+          .then(
+            (added) => ({ added }),
+            (refusal: unknown) => ({ refusal })
+          );
+        await untilStatementsWait(1);
+        await Promise.all([
+          // The other reader goes on to the first row, and waits for the
+          // store's reader to be done with it.
+          storedByHand(other, first),
+          // Then the middle row is let go. The store's reader goes on to
+          // the last row and waits for the other: neither can go on, until
+          // Postgres refuses the store's reader and the other's row goes in.
+          untilStatementsWait(2).finally(() => third`rollback`),
+        ]);
+        return { reader };
+      });
+      // The store's reader tried once more: it left the two rows the other
+      // had stored as they were, and added the one that was missing.
+      expect(await reader).toEqual({ added: [middle] });
+      expect(calls.transactions).toBe(2);
+      expect(
+        (await watched.events(MINT_A)).sort((a, b) =>
+          a.signature < b.signature ? -1 : 1
+        )
+      ).toEqual([first, middle, last]);
+      expect(await watched.cursor(MINT_A)).toEqual(cursorAt("c", 100n));
+    } finally {
+      await third.end({ timeout: 1 });
+    }
+  }, 30_000);
+
   test("the rows are the tables': what the store records is what the database holds", async () => {
     const pull = pulled("pull-1", 100n, 1);
     await store.record(cursorAt("pull-1", 100n), [pull]);

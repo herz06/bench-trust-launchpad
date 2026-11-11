@@ -60,6 +60,9 @@ type Token = {
 
 const START = 1_800_000_000n;
 const timeOf = (slot: bigint) => START + slot;
+/** Unix seconds of a moment, and the fake chain's slot whose block has that time. */
+const unix = (moment: string) => BigInt(Date.parse(moment) / 1000);
+const slotAt = (moment: string) => unix(moment) - START;
 
 function token(
   seed: number,
@@ -361,18 +364,46 @@ describe("a run", () => {
     ]);
   });
 
-  test("a token that can't be read is counted and passed over, and nothing of the error is printed", async () => {
+  test("a token that can't be read is counted, named by its mint and passed over, and nothing of the error is printed", async () => {
     const broken = { ...TT_A(), broken: true };
     const noRecord = { ...token(3, 0, []), launch: null };
-    const tokens = [broken, TT_B(), noRecord];
+    // Its launch record is read, and then the node fails to list its
+    // transactions.
+    const unlisted = token(4, 1, [
+      { name: "pull-d1", slot: 35n, ran: [pulled(address(4), 1)] },
+    ]);
+    const tokens = [broken, TT_B(), noRecord, unlisted];
     const { deps } = dependencies({ tokens });
+    const { signatures } = deps.rpc;
+    deps.rpc = {
+      ...deps.rpc,
+      signatures: async (record, before, limit) => {
+        if (record === unlisted.launch.address)
+          throw new Error(`fetch failed for ${SECRET_RPC_URL}`);
+        return await signatures(record, before, limit);
+      },
+    };
     expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
     expect((await store.events(address(2))).map((event) => event.kind)).toEqual(
       ["pulled"]
     );
-    expect(printed).toContain("live tokens: 3, read: 1");
-    expect(printed).toContain("tokens that couldn't be read: 2");
-    expectCountsOnly(tokens);
+    expect(printed).toContain("live tokens: 4, read: 1");
+    // Each by its mint, under the count: which token to look at.
+    const at = printed.indexOf("tokens that couldn't be read: 3");
+    expect(printed.slice(at + 1, at + 4)).toEqual([
+      `  ${broken.mint}`,
+      `  ${noRecord.mint}`,
+      `  ${unlisted.mint}`,
+    ]);
+    expect(printed[at + 4]).toBe("pulls checked: 1");
+    // And nothing else of them: no transaction, no validator, and nothing
+    // of the error, whose text holds the RPC URL. The token that was read
+    // isn't named.
+    expectNoEvidence(tokens);
+    const text = printed.join("\n");
+    expect(text).not.toContain("fetch failed");
+    expect(text).not.toContain("rpc.example");
+    expect(text).not.toContain(TT_B().mint);
   });
 
   test("after three tokens in a row that can't be read, the run reads no more", async () => {
@@ -382,9 +413,14 @@ describe("a run", () => {
     const { deps, calls } = dependencies({ tokens });
     expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
     expect(calls.transaction).toBe(0);
-    expect(printed).toContain(
+    // The three it tried are named; the one it didn't get to isn't.
+    const at = printed.indexOf(
       "tokens that couldn't be read: 3 (stopped after three in a row)"
     );
+    expect(printed.slice(at + 1, at + 4)).toEqual(
+      tokens.slice(0, 3).map(({ mint }) => `  ${mint}`)
+    );
+    expect(printed.join("\n")).not.toContain(TT_B().mint);
   });
 
   test("a token launched seconds ago, not final yet, is left for the next run", async () => {
@@ -989,12 +1025,17 @@ describe("findings", () => {
       tokens: [TT_B()],
       verdicts: { "pull-b1": "front-run" },
     };
-    // The pull lands on 2027-01-15. Listed that day, or later: settled.
-    for (const since of [THAT_DAY, "2027-03-01"])
+    // The pull lands on 2027-01-15. Listed that day, or later: settled. A
+    // later day settles once it has come.
+    for (const [since, now] of [
+      [THAT_DAY, undefined],
+      ["2027-03-01", unix("2027-03-01T00:00:00Z")],
+    ] as const)
       expect(
         await indexTokens(
           dependencies({
             ...scenario,
+            ...(now === undefined ? {} : { now }),
             blocklist: [{ identity: VALIDATOR, since }],
           }).deps,
           { mode: "run" }
@@ -1035,6 +1076,11 @@ describe("findings", () => {
       "15.01.2027",
       "2027-1-15",
       "2027-13-45",
+      // November has 30 days: no day, though it reads as December 1.
+      "2026-11-31",
+      // Tomorrow, and a day weeks away: nothing was listed then yet.
+      "2027-01-16",
+      "2027-03-01",
     ]) {
       const { deps } = dependencies({
         ...scenario,
@@ -1046,7 +1092,7 @@ describe("findings", () => {
       printed.length = 0;
       await indexTokens(deps, { mode: "report" });
       expect(printed.slice(6)).toEqual([
-        '  that validator is on VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts, but its "since" names no day (YYYY-MM-DD): with a day, the entry settles the pulls it front-ran up to that day',
+        '  that validator is on VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts, but its "since" names no day (YYYY-MM-DD, and not after today by UTC): with a day, the entry settles the pulls it front-ran up to that day',
         "  or, if this pull was looked into by itself, add to REVIEWED_TRANSACTIONS in the same file:",
         '    { signature: "pull-b1", settles: ["front-run"], reason: "<what was found>", since: "<today>" },',
       ]);
@@ -1063,6 +1109,128 @@ describe("findings", () => {
         { mode: "run" }
       )
     ).toEqual({ ok: true });
+  });
+
+  test("a day the calendar doesn't have settles nothing, whatever day it could be read as", async () => {
+    // A pull that lands on 2 March 2027 at noon (UTC), read ten seconds
+    // later. February has 28 days that year.
+    const noon = slotAt("2027-03-02T12:00:00Z");
+    const scenario: Scenario = {
+      tokens: [
+        token(2, 1, [
+          { name: "pull-m", slot: noon, ran: [pulled(address(2), 1, 77n)] },
+        ]),
+      ],
+      verdicts: { "pull-m": "front-run" },
+      now: timeOf(noon) + 10n,
+    };
+    const listed = (since: string) =>
+      dependencies({ ...scenario, blocklist: [{ identity: VALIDATOR, since }] })
+        .deps;
+    // The day it landed on settles it, and the days before don't.
+    expect(await indexTokens(listed("2027-03-02"), { mode: "run" })).toEqual({
+      ok: true,
+    });
+    for (const since of ["2027-03-01", "2027-02-28"])
+      expect(await indexTokens(listed(since), { mode: "run" })).toEqual({
+        ok: false,
+      });
+    // Read as dates, February 30 and 31 are March 2 and 3, which would
+    // settle it; February 29 is March 1.
+    for (const since of ["2027-02-29", "2027-02-30", "2027-02-31"]) {
+      const deps = listed(since);
+      expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+      printed.length = 0;
+      expect(await indexTokens(deps, { mode: "report" })).toEqual({
+        ok: false,
+      });
+      expect(printed[6]).toBe(
+        '  that validator is on VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts, but its "since" names no day (YYYY-MM-DD, and not after today by UTC): with a day, the entry settles the pulls it front-ran up to that day'
+      );
+    }
+    // In a leap year February 29 is a day.
+    expect(
+      await indexTokens(
+        dependencies({
+          ...scenario,
+          blocklist: [{ identity: VALIDATOR, since: "2028-02-29" }],
+          now: unix("2028-02-29T00:00:00Z"),
+        }).deps,
+        { mode: "run" }
+      )
+    ).toEqual({ ok: true });
+  });
+
+  test("a day that hasn't begun by UTC settles nothing; from its first second it does", async () => {
+    const noon = slotAt("2027-03-02T12:00:00Z");
+    const scenario: Scenario = {
+      tokens: [
+        token(2, 1, [
+          { name: "pull-m", slot: noon, ran: [pulled(address(2), 1, 77n)] },
+        ]),
+      ],
+      verdicts: { "pull-m": "front-run" },
+    };
+    // The pull's validator is listed for the day after the pull.
+    const at = (moment: string) =>
+      dependencies({
+        ...scenario,
+        blocklist: [{ identity: VALIDATOR, since: "2027-03-03" }],
+        now: unix(moment),
+      }).deps;
+    // Read on the day of the pull, the entry would settle every pull that
+    // validator front-runs until the end of the next day.
+    for (const moment of ["2027-03-02T12:00:10Z", "2027-03-02T23:59:59Z"]) {
+      const deps = at(moment);
+      expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+      printed.length = 0;
+      await indexTokens(deps, { mode: "report" });
+      expect(printed[6]).toBe(
+        '  that validator is on VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts, but its "since" names no day (YYYY-MM-DD, and not after today by UTC): with a day, the entry settles the pulls it front-ran up to that day'
+      );
+    }
+    // Once that day has begun it is the day the validator was listed.
+    for (const moment of ["2027-03-03T00:00:00Z", "2027-03-04T09:00:00Z"])
+      expect(await indexTokens(at(moment), { mode: "run" })).toEqual({
+        ok: true,
+      });
+  });
+
+  test("a listed day ends at midnight UTC: a pull in its last second is settled, one in the next isn't", async () => {
+    const tokens = [
+      token(2, 1, [
+        {
+          name: "before-midnight",
+          slot: slotAt("2027-03-02T23:59:59Z"),
+          ran: [pulled(address(2), 1)],
+        },
+      ]),
+      token(3, 1, [
+        {
+          name: "at-midnight",
+          slot: slotAt("2027-03-03T00:00:00Z"),
+          ran: [pulled(address(3), 1)],
+        },
+      ]),
+    ];
+    const { deps } = dependencies({
+      tokens,
+      verdicts: { "before-midnight": "front-run", "at-midnight": "front-run" },
+      blocklist: [{ identity: VALIDATOR, since: "2027-03-02" }],
+      now: unix("2027-03-03T00:00:10Z"),
+    });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 1, leak suspected 0)"
+    );
+    printed.length = 0;
+    await indexTokens(deps, { mode: "report" });
+    const text = printed.join("\n");
+    expect(text).toContain("front-run: pull at-midnight");
+    expect(text).toContain(
+      "  that validator has been on VALIDATOR_BLOCKLIST since 2027-03-02, and this pull landed after that day: it reached a validator Bench sends no pull to"
+    );
+    expect(text).not.toContain("before-midnight");
   });
 
   test("a suspected leak is settled only by listing the pull as reviewed", async () => {
@@ -1294,9 +1462,30 @@ describe("a dry run", () => {
       tokens: [{ ...TT_A(), broken: true }, TT_B(), young],
     });
     expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: false });
-    expect(printed).toContain("tokens that couldn't be read: 1");
+    // Named by its mint, as a run names it, and nothing of the error.
+    const at = printed.indexOf("tokens that couldn't be read: 1");
+    expect(printed[at + 1]).toBe(`  ${address(1)}`);
+    expect(printed[at + 2]).toBe(
+      "stored pulls a run would check: 0 (and every pull it stores)"
+    );
+    expect(printed.join("\n")).not.toContain("secret-key");
     expect(printed).toContain("tokens whose launch isn't final yet: 1");
     expect(printed).toContain("transactions a run would read: 1 (in 1 token)");
+  });
+
+  test("after three tokens in a row that can't be read, it reads no more, and names the three", async () => {
+    const broken = (seed: number) => ({ ...token(seed, 0, []), broken: true });
+    const tokens = [broken(11), broken(12), broken(13), TT_B()];
+    const { deps } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: false });
+    const at = printed.indexOf(
+      "tokens that couldn't be read: 3 (stopped after three in a row)"
+    );
+    expect(printed.slice(at + 1, at + 4)).toEqual(
+      tokens.slice(0, 3).map(({ mint }) => `  ${mint}`)
+    );
+    expect(printed).toContain("transactions a run would read: 0 (in 0 tokens)");
+    expect(printed.join("\n")).not.toContain(TT_B().mint);
   });
 });
 

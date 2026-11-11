@@ -512,6 +512,34 @@ describe("a node that doesn't answer", () => {
     ).rejects.toBeInstanceOf(RequestTimeoutError);
     expect(attempts).toBe(1);
   });
+
+  test("a request that throws before it returns a promise is passed on, and its time doesn't run on behind it", async () => {
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", listener);
+    try {
+      const send = createPacedSender({ spacingMs: 0, timeoutMs: 20 });
+      const thrown = new Error("thrown at once");
+      let signal: AbortSignal | undefined;
+      // As the RPC library does for a slot too large to send: no promise.
+      await expect(
+        send<string>((abortSignal) => {
+          signal = abortSignal;
+          throw thrown;
+        })
+      ).rejects.toBe(thrown);
+      // The line goes on...
+      expect(await send(async () => "next")).toBe("next");
+      // ...and well past the request's time nothing has fired: it wasn't
+      // told to stop, and no rejection is left for the process to end on
+      // (node ends a job on one).
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(signal?.aborted).toBe(false);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", listener);
+    }
+  });
 });
 
 describe("a block read whole", () => {

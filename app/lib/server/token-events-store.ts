@@ -45,6 +45,10 @@ import type {
  *   the chain.
  * - Rows are only ever added (the app's role can't change or delete them);
  *   a cursor only moves forward.
+ * - Two readers can store one slot at the same moment. A row the other has
+ *   stored is left as it is, and a step that Postgres refuses because of
+ *   the other (over a pull's number, or to end a deadlock) is tried once
+ *   more.
  * - However many rows one step stores, a statement carries at most 1,000 of
  *   them: Postgres takes 65,535 parameters a statement, and a slot or a
  *   check can hold more rows than that allows.
@@ -61,23 +65,41 @@ function pieces<Row>(rows: readonly Row[]): { from: number; rows: Row[] }[] {
   return all;
 }
 
+/** What Postgres says of a statement it refused, as postgres.js names it. */
+type Refusal = { code?: unknown; constraint_name?: unknown };
+
+/**
+ * Whether an error is a refusal of Postgres's that `is` holds for: the error
+ * itself, or the one behind it (drizzle wraps what postgres.js throws).
+ */
+function refused(error: unknown, is: (refusal: Refusal) => boolean): boolean {
+  for (let at = error, depth = 0; at && depth < 5; depth++) {
+    if (is(at as Refusal)) return true;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 /**
  * Whether an error is Postgres refusing a second row with a token's pull
  * number. Two readers that store the same pull at the same moment can meet
  * there before they meet on the row's own key.
  */
-function isPullNumberTaken(error: unknown): boolean {
-  for (let at = error, depth = 0; at && depth < 5; depth++) {
-    const { code, constraint_name: constraint } = at as {
-      code?: unknown;
-      constraint_name?: unknown;
-    };
-    if (code === "23505" && constraint === "token_events_pull_number_unique")
-      return true;
-    at = (at as { cause?: unknown }).cause;
-  }
-  return false;
-}
+const isPullNumberTaken = (error: unknown): boolean =>
+  refused(
+    error,
+    ({ code, constraint_name: constraint }) =>
+      code === "23505" && constraint === "token_events_pull_number_unique"
+  );
+
+/**
+ * Whether an error is Postgres ending a deadlock by refusing this step. Two
+ * readers that store one slot's rows in different orders can each wait for
+ * a row the other has put in: Postgres then refuses one of them, and the
+ * other stores the slot.
+ */
+const isDeadlock = (error: unknown): boolean =>
+  refused(error, ({ code }) => code === "40P01");
 
 const seconds = (date: Date): bigint =>
   BigInt(Math.floor(date.getTime() / 1000));
@@ -263,10 +285,15 @@ export function createTokenEventStore(
       try {
         return await store();
       } catch (error) {
-        // Another reader was storing the same pull: once it is done the
-        // row is there and is left as it is. A second pull with that number
-        // fails again, and that error stands.
-        if (!isPullNumberTaken(error)) throw error;
+        // Another reader was storing the same rows, and Postgres refused
+        // this step whole: over a pull's number, or to end a deadlock. One
+        // more try finds the rows the other reader stored and leaves them
+        // as they are. What the second try fails with stands: a second
+        // pull with that number fails again, and a deadlock can come
+        // again while the other reader is still storing (seen only with
+        // slots of more rows than one statement carries). Nothing of this
+        // step is stored then; the other reader stores the slot.
+        if (!isPullNumberTaken(error) && !isDeadlock(error)) throw error;
         return await store();
       }
     },

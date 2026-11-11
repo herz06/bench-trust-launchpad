@@ -112,6 +112,8 @@ type Landed = {
   /** The node lists it but doesn't serve it yet, nor its block. */
   unserved?: boolean;
   blockTime?: bigint | null;
+  /** The node's list gives no time for it; the transaction and its block have theirs. */
+  listedWithoutTime?: boolean;
   /** It is in its block and names the record, and the node's list leaves it out. */
   unlisted?: boolean;
   /** It is in its block and doesn't name the record: no list has it. */
@@ -162,7 +164,7 @@ function chain(history: Landed[], record: Address = RECORD) {
       return newestFirst.slice(from, from + limit).map((entry) => ({
         signature: entry.name as Signature,
         slot: entry.slot,
-        blockTime: timeOf(entry),
+        blockTime: entry.listedWithoutTime ? null : timeOf(entry),
         failed: entry.failed ?? false,
       }));
     },
@@ -210,6 +212,13 @@ function dependencies(
 
 const kinds = async (mint: Address = MINT): Promise<string[][]> =>
   (await store.events(mint)).map((event) => [event.signature, event.kind]);
+
+/** `count` transactions in one slot that name the record and do nothing. */
+const naming = (count: number, slot: bigint): Landed[] =>
+  Array.from({ length: count }, (_, at) => ({
+    name: `naming-${slot}-${at}`,
+    slot,
+  }));
 
 describe("reading a token's transactions", () => {
   test("stores each event with its amounts, oldest first, and the cursor names the newest slot", async () => {
@@ -555,6 +564,24 @@ describe("a list that isn't the whole of it", () => {
     }
   });
 
+  test("the list's oldest entry is the one held against the launch, landed or not", async () => {
+    const { rpc, calls } = chain([
+      // Failed, before the launch: the list goes back that far.
+      { name: "failed", slot: 5n, failed: true },
+      // What landed first is dated a minute after the launch, and isn't it.
+      { name: "first", slot: 10n, ran: [other()], blockTime: 1_700_000_070n },
+      { name: "claim", slot: 20n, ran: [claim()], blockTime: 1_700_000_080n },
+    ]);
+    expect(
+      await syncTokenEvents(
+        dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+        TOKEN
+      )
+    ).toMatchObject({ found: 2, read: 2, stored: 1, incomplete: false });
+    // Nothing ran in the failed one: it is never asked for.
+    expect(calls.transaction).toEqual(["first", "claim"]);
+  });
+
   test("whatever the clocks say, a list whose oldest landed transaction is the launch is whole", async () => {
     const history: Landed[] = [
       // Somebody named the record's address before it existed, and failed.
@@ -578,22 +605,249 @@ describe("a list that isn't the whole of it", () => {
       incomplete: false,
       waiting: false,
     });
-    // The launch was looked at, then read with the rest.
-    expect(calls.transaction).toEqual(["launch", "launch", "claim"]);
+    // The launch was looked at as it was read: it is asked for once.
+    expect(calls.transaction).toEqual(["launch", "claim"]);
 
-    // Another token's launch, or this launch by another program, isn't it.
+    // Read as its block, it is looked at there.
+    store = createMemoryTokenEventStore();
+    const asBlocks = chain(history);
+    expect(
+      await syncTokenEvents(
+        dependencies(asBlocks.rpc, launched, { slotReadAsBlockAbove: -1 }),
+        TOKEN
+      )
+    ).toMatchObject({ found: 2, read: 2, stored: 1, incomplete: false });
+    expect(asBlocks.calls.transaction).toEqual([]);
+    expect(asBlocks.calls.blocks).toEqual([10n, 20n]);
+
+    // Another token's launch, or this launch by another program, isn't it,
+    // whichever way its slot is read.
     for (const instruction of [
       launchInstruction(OTHER_RECORD),
       launchInstruction(RECORD, OTHER_PROGRAM),
     ]) {
-      store = createMemoryTokenEventStore();
       history[1] = {
         ...history[1],
         ran: [{ ...launchOf(), instruction }],
       };
+      for (const slotReadAsBlockAbove of [undefined, -1]) {
+        store = createMemoryTokenEventStore();
+        expect(
+          await syncTokenEvents(
+            dependencies(rpc, launched, { slotReadAsBlockAbove }),
+            TOKEN
+          )
+        ).toMatchObject({ read: 0, stored: 0, incomplete: true });
+        expect(await store.cursor(MINT)).toBeNull();
+      }
+    }
+  });
+
+  test("the look at the list's oldest transaction is the request that reads it: a run makes no more requests than its limit, and none with a limit of 0", async () => {
+    const history: Landed[] = [
+      // The launch, in a block the node dates a minute after the program's
+      // clock: the list's times don't show that it goes back that far.
+      {
+        name: "launch",
+        slot: 10n,
+        ran: [launchOf()],
+        blockTime: 1_700_000_070n,
+      },
+      { name: "a", slot: 20n, ran: [claim()], blockTime: 1_700_000_080n },
+      { name: "b", slot: 30n, ran: [claim()], blockTime: 1_700_000_090n },
+      { name: "c", slot: 40n, ran: [claim()], blockTime: 1_700_000_100n },
+    ];
+    const launched = counted(0, false, null, 1_700_000_010n);
+    for (const [limit, asked, behindSince, cursorSlot] of [
+      [0, [], 1_700_000_070n, null],
+      // A limit of 1 gets past the launch: the look at it costs nothing more.
+      [1, ["launch"], 1_700_000_080n, 10n],
+      [2, ["launch", "a"], 1_700_000_090n, 20n],
+    ] as const) {
+      store = createMemoryTokenEventStore();
+      const { rpc, calls } = chain(history);
+      const report = await syncTokenEvents(
+        dependencies(rpc, launched, { maxTransactions: limit }),
+        TOKEN
+      );
+      expect(calls.transaction).toEqual([...asked]);
+      expect(calls.blocks).toEqual([]);
+      expect(report).toMatchObject({
+        found: 4,
+        read: limit,
+        more: true,
+        behindSince,
+        incomplete: false,
+        waiting: false,
+      });
+      expect((await store.cursor(MINT))?.slot ?? null).toBe(cursorSlot);
+    }
+
+    // With no request to look with, a list is neither taken nor refused:
+    // nothing is read from it, and it waits for a run that may ask.
+    store = createMemoryTokenEventStore();
+    const cut = chain(history.slice(1));
+    const none = dependencies(cut.rpc, launched, { maxTransactions: 0 });
+    expect(await syncTokenEvents(none, TOKEN)).toMatchObject({
+      found: 3,
+      read: 0,
+      more: true,
+      incomplete: false,
+    });
+    expect(cut.calls.transaction).toEqual([]);
+    expect(await store.cursor(MINT)).toBeNull();
+    // One request shows that it doesn't go back to the launch.
+    expect(
+      await syncTokenEvents({ ...none, maxTransactions: 1 }, TOKEN)
+    ).toMatchObject({ read: 0, more: false, incomplete: true });
+    expect(cut.calls.transaction).toEqual(["a"]);
+    expect(await store.cursor(MINT)).toBeNull();
+  });
+
+  test("where the list gives no time for its oldest entry, that transaction's own time is held against the launch", async () => {
+    const history: Landed[] = [
+      // Somebody named the record's address before the launch (the mint is
+      // known from the presale on), and that transaction landed. The node's
+      // list gives no time for it.
+      { name: "early", slot: 5n, listedWithoutTime: true },
+      { name: "launch", slot: 10n, ran: [launchOf()] },
+      { name: "pull-1", slot: 20n, ran: [pull(1)] },
+    ];
+    const launched = counted(1, false, 1_700_000_020n, 1_700_000_010n);
+    const { rpc, calls } = chain(history);
+    expect(
+      await syncTokenEvents(dependencies(rpc, launched), TOKEN)
+    ).toMatchObject({
+      found: 3,
+      read: 3,
+      stored: 1,
+      incomplete: false,
+      waiting: false,
+      pullsUnstored: 0,
+      gaps: [],
+    });
+    // Looked at as it was read: asked for once.
+    expect(calls.transaction).toEqual(["early", "launch", "pull-1"]);
+    const rows = await store.events(MINT);
+
+    // Read as its block, the block's time is the transaction's.
+    store = createMemoryTokenEventStore();
+    const asBlocks = chain(history);
+    expect(
+      await syncTokenEvents(
+        dependencies(asBlocks.rpc, launched, { slotReadAsBlockAbove: -1 }),
+        TOKEN
+      )
+    ).toMatchObject({ read: 3, stored: 1, incomplete: false });
+    expect(asBlocks.calls.blocks).toEqual([5n, 10n, 20n]);
+    expect(await store.events(MINT)).toEqual(rows);
+  });
+
+  test("the transaction's own time gets the same two seconds, and a failed entry is never fetched for its time", async () => {
+    for (const [ahead, whole] of [
+      [LAUNCH_CLOCK_SLACK_SECONDS, true],
+      [LAUNCH_CLOCK_SLACK_SECONDS + 1n, false],
+    ] as const) {
+      store = createMemoryTokenEventStore();
+      const { rpc, calls } = chain([
+        // Failed, and the list's oldest entry: without a time in the list.
+        { name: "failed", slot: 9n, failed: true, listedWithoutTime: true },
+        // Not the launch, to look at, and without a time in the list
+        // either: the time the node serves it with alone decides here.
+        {
+          name: "first",
+          slot: 10n,
+          ran: [other()],
+          blockTime: 1_700_000_010n + ahead,
+          listedWithoutTime: true,
+        },
+        { name: "claim", slot: 20n, ran: [claim()] },
+      ]);
+      const report = await syncTokenEvents(
+        dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+        TOKEN
+      );
+      expect(report.incomplete).toBe(!whole);
+      expect(report.read).toBe(whole ? 2 : 0);
+      // The oldest one that landed is looked at: the list's oldest entry
+      // is no younger than it.
+      expect(calls.transaction).toEqual(whole ? ["first", "claim"] : ["first"]);
+    }
+  });
+
+  test("a time the list gives for its oldest landed transaction stands in for the oldest entry's: nothing is looked at for it", async () => {
+    for (const [ahead, whole] of [
+      [LAUNCH_CLOCK_SLACK_SECONDS, true],
+      [LAUNCH_CLOCK_SLACK_SECONDS + 1n, false],
+    ] as const) {
+      store = createMemoryTokenEventStore();
+      const { rpc } = chain([
+        // Failed, and the list's oldest entry: without a time in the list.
+        { name: "failed", slot: 9n, failed: true, listedWithoutTime: true },
+        // Not the launch. The list has its time.
+        {
+          name: "first",
+          slot: 10n,
+          ran: [other()],
+          blockTime: 1_700_000_010n + ahead,
+        },
+        { name: "claim", slot: 20n, ran: [claim()] },
+      ]);
+      // A node that serves that transaction without a time: the list's
+      // decides, and is the time its slot is read with.
+      const served = rpc.transaction;
+      rpc.transaction = async (signature) => {
+        const transaction = await served(signature);
+        return transaction && signature === "first"
+          ? { ...transaction, blockTime: null }
+          : transaction;
+      };
       expect(
-        await syncTokenEvents(dependencies(rpc, launched), TOKEN)
+        await syncTokenEvents(
+          dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+          TOKEN
+        )
+      ).toMatchObject({
+        read: whole ? 2 : 0,
+        stored: whole ? 1 : 0,
+        incomplete: !whole,
+        waiting: false,
+      });
+    }
+  });
+
+  test("a time the list did give isn't set aside for the transaction's own", async () => {
+    const landed: Landed[] = [
+      { name: "first", slot: 10n, ran: [other()], blockTime: 1_700_000_005n },
+      { name: "claim", slot: 20n, ran: [claim()] },
+    ];
+    for (const history of [
+      landed,
+      // The same below a failed entry that the list gives no time for.
+      [
+        { name: "failed", slot: 9n, failed: true, listedWithoutTime: true },
+        ...landed,
+      ],
+    ]) {
+      store = createMemoryTokenEventStore();
+      const { rpc } = chain(history);
+      // The list dates its oldest landed transaction five seconds after
+      // the launch; the transaction itself, as the node serves it, five
+      // seconds before.
+      const listed = rpc.signatures;
+      rpc.signatures = async (...args) =>
+        (await listed(...args)).map((entry) =>
+          entry.signature === "first"
+            ? { ...entry, blockTime: 1_700_000_015n }
+            : entry
+        );
+      expect(
+        await syncTokenEvents(
+          dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+          TOKEN
+        )
       ).toMatchObject({ read: 0, incomplete: true });
+      expect(await store.cursor(MINT)).toBeNull();
     }
   });
 
@@ -670,13 +924,17 @@ describe("a list that isn't the whole of it", () => {
   });
 
   test("a list without block times can't be held against the launch", async () => {
-    const { rpc } = chain([
+    // No time in the list, and none with the transaction itself either.
+    const { rpc, calls } = chain([
       { name: "launch", slot: 10n, ran: [other()], blockTime: null },
     ]);
     expect(await syncTokenEvents(dependencies(rpc), TOKEN)).toMatchObject({
       read: 0,
       incomplete: true,
+      waiting: false,
     });
+    expect(calls.transaction).toEqual(["launch"]);
+    expect(await store.cursor(MINT)).toBeNull();
   });
 
   test("a cursor below the token's very first transaction is passed by a list that ends with the launch", async () => {
@@ -870,13 +1128,6 @@ describe("what one run doesn't finish", () => {
 });
 
 describe("a slot with many of the token's transactions", () => {
-  /** `count` transactions in one slot that name the record and do nothing. */
-  const naming = (count: number, slot: bigint): Landed[] =>
-    Array.from({ length: count }, (_, at) => ({
-      name: `naming-${slot}-${at}`,
-      slot,
-    }));
-
   test("up to 16 are fetched one by one; more are read as the slot's block, in one request", async () => {
     for (const [count, asBlock] of [
       [SLOT_READ_AS_BLOCK_ABOVE, false],
@@ -1068,10 +1319,118 @@ describe("a slot with many of the token's transactions", () => {
     expect(await store.cursor(MINT)).toMatchObject({ slot: 10n });
   });
 
-  test("a block the node doesn't serve yet waits, like a transaction", async () => {
+  test("a block is held against how many entries the list had for its slot, not only against the ones the run kept", async () => {
+    const history: Landed[] = [
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "a", slot: 20n },
+      { name: "b", slot: 20n },
+      { name: "c", slot: 20n },
+      // The list names it for slot 20, and the block comes without it.
+      { name: "claim", slot: 20n, ran: [claim()], notInBlock: true },
+    ];
+    const { rpc, calls } = chain(history);
+    // Two requests, so three entries are kept of the five: the launch, "a"
+    // and "b". Slot 20 may hold more than the run kept: its block is read.
+    const deps = dependencies(rpc, counted(0), { maxTransactions: 2 });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      found: 5,
+      read: 1,
+      stored: 0,
+      incomplete: true,
+      more: false,
+      gaps: [],
+    });
+    expect(calls.blocks).toEqual([20n]);
+    // The block held everything the run kept, and three where the list had
+    // four: the cursor stays in front of the slot, and the claim isn't
+    // passed.
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 10n });
+
+    // A block that holds all four is read, and the claim is stored.
+    history[4].notInBlock = false;
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      found: 4,
+      read: 4,
+      stored: 1,
+      incomplete: false,
+      more: false,
+    });
+    expect(await kinds()).toEqual([["claim", "fees_claimed"]]);
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+  });
+
+  test("a failed transaction the list named for a slot has to be in its block too, wherever the list has it", async () => {
+    const crowd = naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n);
+    // Never fetched and never kept: only its number can be held against
+    // the block.
+    const failed: Landed = {
+      name: "failed",
+      slot: 20n,
+      failed: true,
+      notInBlock: true,
+    };
+    for (const slot of [
+      // The slot's newest transaction, its oldest, and one in between.
+      [...crowd, failed],
+      [failed, ...crowd],
+      [...crowd.slice(0, 8), failed, ...crowd.slice(8)],
+    ]) {
+      store = createMemoryTokenEventStore();
+      failed.notInBlock = true;
+      const { rpc } = chain([
+        { name: "launch", slot: 10n, ran: [other()] },
+        ...slot,
+      ]);
+      expect(await syncTokenEvents(dependencies(rpc), TOKEN)).toMatchObject({
+        read: 1,
+        incomplete: true,
+      });
+      expect(await store.cursor(MINT)).toMatchObject({ slot: 10n });
+
+      // With it in the block, the slot is read: nothing ran in it, so it
+      // isn't among what was read.
+      failed.notInBlock = false;
+      expect(await syncTokenEvents(dependencies(rpc), TOKEN)).toMatchObject({
+        read: SLOT_READ_AS_BLOCK_ABOVE + 1,
+        incomplete: false,
+      });
+      expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+    }
+  });
+
+  test("a list that comes back to a slot: its block is held against everything the list had for that slot", async () => {
+    const history: Landed[] = [
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "claim", slot: 20n, ran: [claim()] },
+      // The list gives another slot's entry in between, and then slot 20
+      // again: two more, one of them failed and not in the block.
+      { name: "failed-21", slot: 21n, failed: true },
+      { name: "collect", slot: 20n, ran: [collect()] },
+      { name: "failed-20", slot: 20n, failed: true, notInBlock: true },
+    ];
+    const { rpc } = chain(history);
+    const asBlocks = dependencies(rpc, counted(0), {
+      slotReadAsBlockAbove: -1,
+    });
+    // Three entries for slot 20 in the list, two transactions in its block.
+    expect(await syncTokenEvents(asBlocks, TOKEN)).toMatchObject({
+      read: 1,
+      stored: 0,
+      incomplete: true,
+    });
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 10n });
+    history[4].notInBlock = false;
+    expect(await syncTokenEvents(asBlocks, TOKEN)).toMatchObject({
+      read: 2,
+      stored: 2,
+      incomplete: false,
+    });
+  });
+
+  test("a slot of which the node serves neither the block nor a transaction yet waits", async () => {
     const crowd = naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n);
     crowd[0].unserved = true;
-    const { rpc, history } = chain([
+    const { rpc, calls, history } = chain([
       { name: "pull-1", slot: 10n, ran: [pull(1)] },
       ...crowd,
     ]);
@@ -1080,13 +1439,193 @@ describe("a slot with many of the token's transactions", () => {
       waiting: true,
       waitingSince: 1_700_000_020n,
     });
+    // The block first, then the slot's oldest transaction, which the node
+    // doesn't serve either: nothing of the slot is stored.
+    expect(calls.blocks).toEqual([20n]);
+    expect(calls.transaction).toEqual(["pull-1", crowd[0].name]);
     expect(await store.cursor(MINT)).toMatchObject({ slot: 10n });
     history[1].unserved = false;
     expect(await syncTokenEvents(dependencies(rpc), TOKEN)).toMatchObject({
       read: SLOT_READ_AS_BLOCK_ABOVE + 1,
       waiting: false,
     });
+    expect(calls.blocks).toEqual([20n, 20n]);
     expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+  });
+
+  test("a crowded slot whose block the node doesn't serve is fetched one by one, where the run kept all of it", async () => {
+    for (const answer of ["has none", "fails"] as const) {
+      store = createMemoryTokenEventStore();
+      const crowd = naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n);
+      crowd[7] = { name: "claim", slot: 20n, ran: [claim()] };
+      const { rpc, calls } = chain([
+        { name: "launch", slot: 10n, ran: [other()] },
+        ...crowd,
+        { name: "pull-1", slot: 30n, ran: [pull(1)] },
+      ]);
+      // A node that never gives this block: it says it has none, or the
+      // request for it fails (out of time, an answer too large).
+      rpc.blockTransactions = async (slot) => {
+        calls.blocks.push(slot);
+        if (answer === "fails") throw new Error("The node didn't answer");
+        return null;
+      };
+      const report = await syncTokenEvents(
+        dependencies(rpc, counted(1)),
+        TOKEN
+      );
+      // The token isn't held at the slot: what ran in it and after it is
+      // stored.
+      expect(report).toMatchObject({
+        found: SLOT_READ_AS_BLOCK_ABOVE + 3,
+        read: SLOT_READ_AS_BLOCK_ABOVE + 3,
+        stored: 2,
+        more: false,
+        waiting: false,
+        incomplete: false,
+        pullsUnstored: 0,
+        gaps: [],
+      });
+      // The block was asked for once, then each of the slot's transactions.
+      expect(calls.blocks).toEqual([20n]);
+      expect(calls.transaction).toEqual([
+        "launch",
+        ...crowd.map(({ name }) => name),
+        "pull-1",
+      ]);
+      expect(await kinds()).toEqual([
+        ["claim", "fees_claimed"],
+        ["pull-1", "pulled"],
+      ]);
+      expect(await store.cursor(MINT)).toMatchObject({ slot: 30n });
+    }
+  });
+
+  test("one by one in a block's place only within the run's limit: otherwise the request's failure is passed on, or the slot waits", async () => {
+    const crowd = naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n);
+    const failure = new Error("The node didn't answer");
+    for (const fails of [true, false]) {
+      store = createMemoryTokenEventStore();
+      const { rpc, calls } = chain([
+        { name: "launch", slot: 10n, ran: [other()] },
+        ...crowd,
+        { name: "pull-1", slot: 30n, ran: [pull(1)] },
+      ]);
+      await store.record(
+        { mint: MINT, signature: "launch" as Signature, slot: 10n },
+        []
+      );
+      rpc.blockTransactions = async (slot) => {
+        calls.blocks.push(slot);
+        if (fails) throw failure;
+        return null;
+      };
+      // The block takes one of the run's 17 requests: 16 are left for the
+      // slot's 17 transactions.
+      const short = dependencies(rpc, counted(1), {
+        maxTransactions: SLOT_READ_AS_BLOCK_ABOVE + 1,
+      });
+      for (let run = 0; run < 2; run++)
+        if (fails)
+          await expect(syncTokenEvents(short, TOKEN)).rejects.toBe(failure);
+        else
+          expect(await syncTokenEvents(short, TOKEN)).toMatchObject({
+            read: 0,
+            waiting: true,
+            waitingSince: 1_700_000_020n,
+          });
+      expect(calls.blocks).toEqual([20n, 20n]);
+      expect(calls.transaction).toEqual([]);
+      expect(await store.cursor(MINT)).toMatchObject({ slot: 10n });
+
+      // One request more, and the slot is read. The pull after it is the
+      // next run's.
+      const enough = {
+        ...short,
+        maxTransactions: SLOT_READ_AS_BLOCK_ABOVE + 2,
+      };
+      expect(await syncTokenEvents(enough, TOKEN)).toMatchObject({
+        read: SLOT_READ_AS_BLOCK_ABOVE + 1,
+        more: true,
+        behindSince: 1_700_000_030n,
+        waiting: false,
+      });
+      expect(calls.transaction).toEqual(crowd.map(({ name }) => name));
+      expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+    }
+  });
+
+  test("a slot the run kept only part of is never fetched one by one, requests left or not: without its block it waits", async () => {
+    const LIMIT = 20;
+    const { rpc, calls } = chain([
+      ...naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n),
+      ...naming(4, 30n),
+      // The newest two of slot 30's six: the ones the run doesn't keep.
+      { name: "claim", slot: 30n, ran: [claim()] },
+      { name: "collect", slot: 30n, ran: [collect()] },
+    ]);
+    // A node that gives slot 20's block, and never slot 30's.
+    const served = rpc.blockTransactions;
+    rpc.blockTransactions = async (slot) => {
+      if (slot !== 30n) return await served(slot);
+      calls.blocks.push(slot);
+      return null;
+    };
+    // 21 entries kept: slot 20's 17 and four of slot 30's six. Slot 20 took
+    // one request, its block, so 18 are left: enough for the four that
+    // were kept. One by one, the claim and the collection would be passed.
+    const deps = dependencies(rpc, counted(0), { maxTransactions: LIMIT });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      read: SLOT_READ_AS_BLOCK_ABOVE + 1,
+      stored: 0,
+      waiting: true,
+      waitingSince: 1_700_000_030n,
+      more: false,
+    });
+    expect(calls.blocks).toEqual([20n, 30n]);
+    expect(calls.transaction).toEqual([]);
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+
+    // The next run starts behind slot 20 and keeps all six: now they are
+    // few and whole, and fetched one by one without a block being asked for.
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      read: 6,
+      stored: 2,
+      waiting: false,
+    });
+    expect(calls.blocks).toEqual([20n, 30n]);
+    expect(calls.transaction).toHaveLength(6);
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 30n });
+  });
+
+  test("where every slot is to be read as its block, a block that isn't served is not fetched one by one in its place", async () => {
+    const { rpc, calls } = chain([
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "claim", slot: 20n, ran: [claim()] },
+    ]);
+    const blocksOnly = dependencies(rpc, counted(0), {
+      slotReadAsBlockAbove: -1,
+    });
+    rpc.blockTransactions = async (slot) => {
+      calls.blocks.push(slot);
+      return null;
+    };
+    // A check that reads every slot as its block mustn't pass by the other
+    // way: the slot waits.
+    expect(await syncTokenEvents(blocksOnly, TOKEN)).toMatchObject({
+      read: 0,
+      waiting: true,
+      waitingSince: 1_700_000_010n,
+    });
+    const failure = new Error("The node didn't answer");
+    rpc.blockTransactions = async (slot) => {
+      calls.blocks.push(slot);
+      throw failure;
+    };
+    await expect(syncTokenEvents(blocksOnly, TOKEN)).rejects.toBe(failure);
+    expect(calls.blocks).toEqual([10n, 10n]);
+    expect(calls.transaction).toEqual([]);
+    expect(await store.cursor(MINT)).toBeNull();
   });
 
   test("a slot of which one transaction isn't served yet stores nothing of that slot", async () => {
@@ -1206,6 +1745,165 @@ describe("what a reading leaves alone", () => {
       read: 1,
       stored: 1,
     });
+  });
+
+  test("failed transactions above everything that landed aren't waiting, where the list held more than the run kept too", async () => {
+    const { rpc, calls } = chain([
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "a", slot: 20n },
+      { name: "b", slot: 20n },
+      { name: "claim", slot: 20n, ran: [claim()] },
+      { name: "failed", slot: 30n, failed: true },
+    ]);
+    // Two requests: the launch, and slot 20 as its block, because the run
+    // kept three of the four that landed.
+    const deps = dependencies(rpc, counted(0), { maxTransactions: 2 });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      found: 4,
+      read: 4,
+      stored: 1,
+      // Everything that landed is read: nothing waits, for no time.
+      more: false,
+      behindSince: null,
+      gaps: [],
+    });
+    expect(calls.transaction).toEqual(["launch"]);
+    expect(calls.blocks).toEqual([20n]);
+    // Nothing ran in the failed one: the cursor passes it in the same run.
+    expect(await store.cursor(MINT)).toMatchObject({
+      signature: "failed",
+      slot: 30n,
+    });
+    calls.signatures = 0;
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      found: 0,
+      read: 0,
+      more: false,
+    });
+    expect(calls.signatures).toBe(1);
+  });
+
+  test("a transaction that landed above the last slot read still waits, behind failed ones or not", async () => {
+    const { rpc } = chain([
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "a", slot: 20n },
+      { name: "b", slot: 20n },
+      { name: "c", slot: 20n },
+      { name: "failed", slot: 30n, failed: true },
+      { name: "claim", slot: 40n, ran: [claim()] },
+      { name: "failed-2", slot: 50n, failed: true },
+    ]);
+    const deps = dependencies(rpc, counted(0), { maxTransactions: 2 });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      found: 5,
+      read: 4,
+      more: true,
+      // Since the last slot read, at the latest.
+      behindSince: 1_700_000_020n,
+    });
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      found: 1,
+      read: 1,
+      stored: 1,
+      more: false,
+    });
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 50n });
+  });
+
+  test("a reading that asks for no block leaves a crowded slot, and what follows it, to one that does", async () => {
+    const crowd = naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n);
+    const { rpc, calls } = chain([
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "claim", slot: 15n, ran: [claim()] },
+      ...crowd,
+      { name: "pull-1", slot: 30n, ran: [pull(1)] },
+    ]);
+    const noBlocks = dependencies(rpc, counted(1, false, 1_700_000_030n), {
+      maxBlocks: 0,
+    });
+    for (let reading = 0; reading < 3; reading++)
+      expect(await syncTokenEvents(noBlocks, TOKEN)).toMatchObject({
+        read: reading === 0 ? 2 : 0,
+        stored: reading === 0 ? 1 : 0,
+        more: true,
+        // The slot it left has waited since its own time.
+        behindSince: 1_700_000_020n,
+        waiting: false,
+        incomplete: false,
+        pullsUnstored: 1,
+        gaps: [],
+      });
+    // What lay in front of the slot was fetched, one by one. Of the slot
+    // itself nothing was asked for: no block, and none of its transactions.
+    expect(calls.blocks).toEqual([]);
+    expect(calls.transaction).toEqual(["launch", "claim"]);
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 15n });
+
+    // A reading without that limit reads the slot as its block, and on.
+    expect(
+      await syncTokenEvents(dependencies(rpc, counted(1)), TOKEN)
+    ).toMatchObject({
+      read: SLOT_READ_AS_BLOCK_ABOVE + 2,
+      stored: 1,
+      more: false,
+      pullsUnstored: 0,
+    });
+    expect(calls.blocks).toEqual([20n]);
+    // And then there is nothing left for either.
+    expect(await syncTokenEvents(noBlocks, TOKEN)).toMatchObject({
+      found: 0,
+      more: false,
+    });
+  });
+
+  test("no block either where a slot would take one only because the run is short of requests: the next reading fetches it one by one", async () => {
+    const { rpc, calls } = chain([
+      { name: "launch", slot: 10n, ran: [other()] },
+      { name: "a", slot: 20n },
+      { name: "collect", slot: 30n, ran: [collect()] },
+      { name: "claim", slot: 30n, ran: [claim()] },
+    ]);
+    const deps = dependencies(rpc, counted(0), {
+      maxTransactions: 3,
+      maxBlocks: 0,
+    });
+    // One request is left for slot 30's two transactions.
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      read: 2,
+      more: true,
+      behindSince: 1_700_000_030n,
+    });
+    expect(await store.cursor(MINT)).toMatchObject({ slot: 20n });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      read: 2,
+      stored: 2,
+      more: false,
+    });
+    expect(calls.blocks).toEqual([]);
+    expect(calls.transaction).toEqual(["launch", "a", "collect", "claim"]);
+  });
+
+  test("a limit of one block: one crowded slot a reading", async () => {
+    const { rpc, calls } = chain([
+      { name: "launch", slot: 10n, ran: [other()] },
+      ...naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 20n),
+      ...naming(SLOT_READ_AS_BLOCK_ABOVE + 1, 21n),
+      { name: "claim", slot: 30n, ran: [claim()] },
+    ]);
+    const deps = dependencies(rpc, counted(0), { maxBlocks: 1 });
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      read: SLOT_READ_AS_BLOCK_ABOVE + 2,
+      more: true,
+      behindSince: 1_700_000_021n,
+    });
+    expect(calls.blocks).toEqual([20n]);
+    expect(await syncTokenEvents(deps, TOKEN)).toMatchObject({
+      read: SLOT_READ_AS_BLOCK_ABOVE + 2,
+      stored: 1,
+      more: false,
+    });
+    expect(calls.blocks).toEqual([20n, 21n]);
   });
 
   test("a slot read again stores nothing twice, and says it stored nothing", async () => {

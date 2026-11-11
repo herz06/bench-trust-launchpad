@@ -38,7 +38,12 @@ import type {
  *   requests left for, and the slot's whole block is read in one request
  *   instead: every transaction in it that names the record, in the block's
  *   own order. So filling a slot with transactions that name the record
- *   costs whoever does it a fee each, and a reading one request.
+ *   costs whoever does it a fee each, and a reading one request. Where the
+ *   node doesn't serve that block (the request fails, or it says it has
+ *   none), the slot is fetched one by one after all, if the run kept every
+ *   landed entry the list had for it and has requests left for them: a
+ *   block the node can't give would otherwise hold the token's reading
+ *   there for good.
  * - **The list is the node's, and isn't trusted further than it shows.**
  *   Only an empty page ends it: a node may give fewer entries than asked
  *   for. It must reach back to the cursor's slot, or else to the launch,
@@ -46,19 +51,28 @@ import type {
  *   A list reaches the launch if its oldest entry is no younger than the
  *   record's `launchedAt` (the node's time for a block can run a second
  *   ahead of the program's clock, so two seconds are allowed), or if its
- *   oldest landed transaction is the launch itself. A list that ends
- *   before the cursor and before the launch, or repeats itself, is
- *   `incomplete`, and nothing is read from it. A first reading has no
- *   cursor, so its list must reach the launch. A block that doesn't hold a
- *   transaction the list named for its slot is `incomplete` too, and the
- *   reading stops there.
+ *   oldest landed transaction is the launch itself. Where the list gives
+ *   no time for its oldest entry, the time of its oldest landed transaction
+ *   is held against `launchedAt` in its place: the list's time for it, or,
+ *   where the list has none for that one either, the time the node serves
+ *   it with. That transaction is the first a reading reads, so it is
+ *   looked at as it is read, before anything is stored, and never asked
+ *   for twice. A list that ends before the cursor and before the launch,
+ *   or repeats itself, is `incomplete`, and nothing is read from it. A
+ *   first reading has no cursor, so its list must reach the launch. A
+ *   block is held against the list as well: it must hold every transaction
+ *   of its slot that the run kept, and as many that name the record as the
+ *   list named for that slot, failed ones included. A block that doesn't
+ *   is `incomplete` too, and the reading stops there.
  * - **A limit per run.** At most `maxTransactions` requests for
  *   transactions and blocks are made for a token in one run, the oldest
  *   slots first; the result says when more are waiting, and since when.
  *   Only about that many entries of the list are kept in memory, however
  *   long it is. A caller that mustn't page a long list (a visitor's
  *   request) gives `maxListed`: a list with that many unread entries is
- *   left to a reading without it.
+ *   left to a reading without it. One that mustn't read whole blocks gives
+ *   `maxBlocks`: a slot it would have to read as its block is left the
+ *   same way.
  * - **What the result says of the token's pulls.** `pullsUnstored` counts
  *   the pulls the launch record counts that aren't stored, whether or not
  *   the run got to the token's newest transaction, with the latest the
@@ -132,13 +146,23 @@ export type TokenEventsDependencies = {
    * limit.
    */
   maxListed?: number;
+  /**
+   * The most whole blocks one reading asks for. A slot it would have to
+   * read as its block beyond that is left where it is, with everything
+   * after it (`more`), for a reading without this limit. A block is every
+   * transaction of its slot, megabytes on mainnet: a reading that runs in
+   * the process that answers visitors gives 0. Default: no limit.
+   */
+  maxBlocks?: number;
   /** How many signatures one request asks for. */
   pageSize?: number;
   /**
    * How many of a token's transactions in one slot are still fetched one
    * by one. Default: SLOT_READ_AS_BLOCK_ABOVE. With -1 every slot is read
    * as its block: the two ways must store the same rows, and a check can
-   * hold them against each other.
+   * hold them against each other. So with -1 a slot whose block the node
+   * doesn't serve is not fetched one by one in its place: such a check
+   * would pass without having read a block.
    */
   slotReadAsBlockAbove?: number;
 };
@@ -181,6 +205,23 @@ export function createdLaunchRecord(
   );
 }
 
+/**
+ * Whether a time of the node's is no later than the launch's, by the
+ * program's clock and the slack between the two
+ * (LAUNCH_CLOCK_SLACK_SECONDS): a list that goes back that far goes back to
+ * the launch. Not without both times.
+ */
+function noLaterThanLaunch(
+  blockTime: bigint | null,
+  launchedAt: bigint | null
+): boolean {
+  return (
+    blockTime !== null &&
+    launchedAt !== null &&
+    blockTime <= launchedAt + LAUNCH_CLOCK_SLACK_SECONDS
+  );
+}
+
 /** What a token's stored events don't account for. */
 export type EventGap =
   /** The launch record counts a pull that isn't stored. */
@@ -197,13 +238,18 @@ export type TokenSyncReport = {
   stored: number;
   /** Transactions this run stored as ones of which it couldn't be told what Bench's program did in them. */
   unreadable: number;
-  /** More transactions are waiting than this run read. */
+  /**
+   * More transactions are waiting than this run read. Failed ones above
+   * everything that landed don't count: nothing ran in them, and the
+   * cursor passes them.
+   */
   more: boolean;
   /**
    * Unix seconds: since when the oldest transaction this run left for the
    * next has been waiting. Its block's time, or, where the list held more
    * than the run kept, the time of the last slot read, which is earlier.
-   * null if nothing was left for lack of requests.
+   * null if nothing was left for lack of requests, or of blocks the
+   * reading may ask for.
    */
   behindSince: bigint | null;
   /**
@@ -372,23 +418,45 @@ export function eventGaps(
   return owed === (counts.restartPending ? 1 : 0) ? [] : ["restart_mismatch"];
 }
 
+/** How many entries the list gave for one slot, one after the other, failed ones too. */
+type SlotCount = { slot: bigint; listed: number };
+
+/**
+ * What a list that ended above the cursor's slot still has to show: that it
+ * goes back to the launch. Its oldest landed transaction shows it, as the
+ * node serves it.
+ */
+type ListProof = {
+  /** The list's oldest landed transaction: the first one a reading reads. */
+  signature: Signature;
+  /** Whether that transaction, as the node serves it, shows that the list goes back to the launch. */
+  shownBy(transaction: WatchTransaction): boolean;
+};
+
 /** A token's transactions that haven't been read. */
 type Unread = {
   /** The oldest of them, oldest first: at most as many as were asked to be kept. */
   oldest: WatchSignature[];
+  /**
+   * How many entries the list had for each slot of `oldest`: the failed
+   * ones and the ones that weren't kept are counted too.
+   */
+  listedIn: Map<bigint, number>;
   /** How many there are in all, failed ones left out. */
   found: number;
   /** The newest entry of the list above the cursor, failed or not; null if there is none. */
   newest: WatchSignature | null;
+  /** The newest of them that landed; null if none did. */
+  newestLanded: WatchSignature | null;
   /** The node's list ended before the cursor's slot and before the launch, or repeated itself. */
   incomplete: boolean;
   /** The list held more entries above the cursor than the reading looks at. */
   unlisted: boolean;
   /**
-   * The list's oldest landed transaction, where whether the list is whole
-   * hangs on it and the node didn't serve it.
+   * Where whether the list is whole hangs on its oldest landed transaction:
+   * what that one has to show. null where nothing hangs on it.
    */
-  unserved: WatchSignature | null;
+  unproven: ListProof | null;
 };
 
 /**
@@ -411,48 +479,66 @@ async function unreadSignatures(
 ): Promise<Unread> {
   const pageSize = deps.pageSize ?? SIGNATURES_PER_PAGE;
   const maxListed = deps.maxListed ?? Infinity;
-  /** Newest first, as they come: its end holds the oldest. */
-  let kept: WatchSignature[] = [];
+  /** Newest first, as they come: its end holds the oldest. Each with the count of its slot's entries. */
+  let kept: { entry: WatchSignature; inSlot: SlotCount }[] = [];
   let found = 0;
   let listed = 0;
   let newest: WatchSignature | null = null;
+  let newestLanded: WatchSignature | null = null;
   /** The oldest entry the list has given so far, failed or not, and the oldest that landed. */
   let last: WatchSignature | null = null;
   let lastLanded: WatchSignature | null = null;
+  /** The entries given so far for the slot the list is at. */
+  let inSlot: SlotCount | null = null;
   const result = (how: {
     incomplete?: boolean;
     unlisted?: boolean;
-    unserved?: WatchSignature;
-  }): Unread => ({
-    oldest: keep > 0 ? kept.slice(-keep).reverse() : [],
-    found,
-    newest,
-    incomplete: how.incomplete ?? false,
-    unlisted: how.unlisted ?? false,
-    unserved: how.unserved ?? null,
-  });
+    unproven?: ListProof;
+  }): Unread => {
+    const oldest = keep > 0 ? kept.slice(-keep).reverse() : [];
+    // A list that comes back to a slot after another one has counted it
+    // twice: together the two are what it had for that slot.
+    const listedIn = new Map<bigint, number>();
+    for (const count of new Set(oldest.map((one) => one.inSlot)))
+      listedIn.set(count.slot, (listedIn.get(count.slot) ?? 0) + count.listed);
+    return {
+      oldest: oldest.map(({ entry }) => entry),
+      listedIn,
+      found,
+      newest,
+      newestLanded,
+      incomplete: how.incomplete ?? false,
+      unlisted: how.unlisted ?? false,
+      unproven: how.unproven ?? null,
+    };
+  };
   /** What a list that ended above the cursor's slot is: whole only if it goes back to the launch. */
-  const ended = async (): Promise<Unread> => {
+  const ended = (): Unread => {
     if (launchedAt === "unchecked") return result({});
-    // No younger than the launch, by the node's clock: it goes back that far.
-    if (
-      last !== null &&
-      last.blockTime !== null &&
-      launchedAt !== null &&
-      last.blockTime <= launchedAt + LAUNCH_CLOCK_SLACK_SECONDS
-    )
-      return result({});
-    // Or its oldest landed transaction is the launch itself, whatever the
-    // clocks say.
+    // No younger than the launch, by the node's clock: it goes back that
+    // far. The list's time for its oldest entry says so, or, where it gave
+    // none for that one, its time for the oldest that landed: the oldest
+    // entry is no younger than that.
+    const listTime = last?.blockTime ?? lastLanded?.blockTime ?? null;
+    if (noLaterThanLaunch(listTime, launchedAt)) return result({});
     if (lastLanded === null) return result({ incomplete: true });
-    const oldest = await deps.rpc.transaction(lastLanded.signature);
-    if (!oldest) return result({ unserved: lastLanded });
+    // Otherwise its oldest landed transaction has to show it, as the node
+    // serves it. That one is the first a reading reads: it is looked at
+    // there, so no request is made for this alone.
+    const launched = launchedAt;
+    const untimed = listTime === null;
+    const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
     return result({
-      incomplete: !createdLaunchRecord(
-        oldest,
-        launchRecord,
-        deps.programAddress ?? BENCH_PROGRAM_ADDRESS
-      ),
+      unproven: {
+        signature: lastLanded.signature,
+        shownBy: (transaction) =>
+          // It is the launch itself, whatever the clocks say.
+          createdLaunchRecord(transaction, launchRecord, programAddress) ||
+          // Or the list gave no time for it or for anything older, and the
+          // time the node serves it with is no later than the launch's. A
+          // time the list did give is not set aside for another.
+          (untimed && noLaterThanLaunch(transaction.blockTime, launched)),
+      },
     });
   };
   /** The entries pages were asked to come before: one seen twice is a list going in circles. */
@@ -464,7 +550,7 @@ async function unreadSignatures(
     // asked for. A list that ends above the cursor's slot is whole only if
     // it goes back to the launch: a node that keeps less history, or lags,
     // ends it earlier.
-    if (page.length === 0) return await ended();
+    if (page.length === 0) return ended();
     for (const entry of page) {
       // At or below the cursor's slot: read already, every slot whole.
       if (cursor && entry.slot <= cursor.slot) return result({});
@@ -472,11 +558,18 @@ async function unreadSignatures(
       listed += 1;
       newest ??= entry;
       last = entry;
+      // A slot's entries follow each other in the list. How many it has
+      // for a slot, failed or not, is what that slot's block is held
+      // against: the run keeps only some of them.
+      if (inSlot === null || inSlot.slot !== entry.slot)
+        inSlot = { slot: entry.slot, listed: 0 };
+      inSlot.listed += 1;
       if (entry.failed) continue;
+      newestLanded ??= entry;
       lastLanded = entry;
       found += 1;
       if (keep === 0) continue;
-      kept.push(entry);
+      kept.push({ entry, inSlot });
       // Only the oldest are read in this run: the rest needn't be held.
       if (kept.length > 2 * keep + pageSize) kept = kept.slice(-keep);
     }
@@ -507,6 +600,11 @@ export async function countUnreadTransactions(
 type SlotEntries = {
   slot: bigint;
   entries: WatchSignature[];
+  /**
+   * How many entries the list had for the slot in all: the failed ones,
+   * and the ones that weren't kept, are counted too.
+   */
+  listed: number;
   /** False where the list held more than was kept, and these may not be all of the slot's. */
   whole: boolean;
 };
@@ -517,7 +615,13 @@ function bySlot(unread: Unread): SlotEntries[] {
   for (const entry of unread.oldest) {
     const last = slots[slots.length - 1];
     if (last && last.slot === entry.slot) last.entries.push(entry);
-    else slots.push({ slot: entry.slot, entries: [entry], whole: true });
+    else
+      slots.push({
+        slot: entry.slot,
+        entries: [entry],
+        listed: unread.listedIn.get(entry.slot) ?? 0,
+        whole: true,
+      });
   }
   // The newest slot kept may have lost some of its own to the cut.
   if (unread.found > unread.oldest.length && slots.length > 0)
@@ -530,19 +634,33 @@ type SlotRead =
   | { transactions: WatchTransaction[] }
   /** The node didn't serve a transaction, a block or a time it should have. */
   | { waiting: WatchSignature }
-  /** The block doesn't hold a transaction the list named for its slot. */
+  /**
+   * The block doesn't hold what the list named for its slot, or the list's
+   * oldest landed transaction doesn't show that the list goes back to the
+   * launch (`ListProof`).
+   */
   | "incomplete";
 
-/** A slot's transactions, fetched one by one in the list's order. */
+/**
+ * A slot's transactions, fetched one by one in the list's order. `proof`
+ * is what the list's oldest landed transaction has to show, if the list
+ * hangs on it and this slot holds it.
+ */
 async function readOneByOne(
   rpc: TokenEventsRpc,
-  slot: SlotEntries
+  slot: SlotEntries,
+  proof: ListProof | null
 ): Promise<SlotRead> {
   const transactions: WatchTransaction[] = [];
   for (const entry of slot.entries) {
     const transaction = await rpc.transaction(entry.signature);
-    const blockTime = transaction?.blockTime ?? entry.blockTime;
-    if (!transaction || blockTime === null) return { waiting: entry };
+    if (!transaction) return { waiting: entry };
+    // Before its time is asked after: from a list that isn't whole nothing
+    // is read, whatever else is missing.
+    if (proof?.signature === entry.signature && !proof.shownBy(transaction))
+      return "incomplete";
+    const blockTime = transaction.blockTime ?? entry.blockTime;
+    if (blockTime === null) return { waiting: entry };
     transactions.push({ ...transaction, blockTime });
   }
   return { transactions };
@@ -550,22 +668,36 @@ async function readOneByOne(
 
 /**
  * A slot's transactions out of its block: every landed one that names the
- * record, in the block's own order, whether or not the list had it.
+ * record, in the block's own order, whether or not the list had it. `proof`
+ * as for `readOneByOne`.
  */
-async function readFromBlock(
-  rpc: TokenEventsRpc,
+function readFromBlock(
+  block: readonly WatchTransaction[],
   slot: SlotEntries,
-  launchRecord: Address
-): Promise<SlotRead> {
-  const block = await rpc.blockTransactions(slot.slot);
-  if (!block) return { waiting: slot.entries[0] };
+  launchRecord: Address,
+  proof: ListProof | null
+): SlotRead {
   const naming = block.filter((transaction) =>
     transaction.accountKeys.includes(launchRecord)
   );
-  // The block is the slot itself: what the list named for it must be in it.
-  const inBlock = new Set(naming.map(({ signature }) => signature));
-  if (slot.entries.some((entry) => !inBlock.has(entry.signature)))
+  // The block is the slot itself: what the list named for it must be in
+  // it. The entries the run kept are looked for by name. The others, the
+  // failed ones and the ones the run's limit cut off, can only be counted:
+  // a block with fewer transactions that name the record than the list had
+  // for its slot lacks one of them, and one the limit cut off may be a
+  // claim.
+  const inBlock = new Map(
+    naming.map((transaction) => [transaction.signature, transaction])
+  );
+  if (
+    slot.entries.some((entry) => !inBlock.has(entry.signature)) ||
+    naming.length < slot.listed
+  )
     return "incomplete";
+  if (proof) {
+    const oldest = inBlock.get(proof.signature);
+    if (!oldest || !proof.shownBy(oldest)) return "incomplete";
+  }
   const transactions: WatchTransaction[] = [];
   for (const transaction of naming) {
     if (transaction.failed) continue;
@@ -583,6 +715,7 @@ export async function syncTokenEvents(
 ): Promise<TokenSyncReport> {
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const maxTransactions = deps.maxTransactions ?? MAX_TRANSACTIONS_PER_RUN;
+  const maxBlocks = deps.maxBlocks ?? Infinity;
   const asBlockAbove = deps.slotReadAsBlockAbove ?? SLOT_READ_AS_BLOCK_ABOVE;
 
   // Before the list: whatever the record counts is then in the list too.
@@ -607,35 +740,35 @@ export async function syncTokenEvents(
     more: unread.unlisted,
     behindSince: null,
     unlisted: unread.unlisted,
-    // The list's oldest transaction is the first one a reading needs.
-    waiting: unread.unserved !== null,
-    waitingSince: unread.unserved?.blockTime ?? null,
+    waiting: false,
+    waitingSince: null,
     incomplete: unread.incomplete,
     pullsUnstored: 0,
     pullsUnstoredSince: null,
     gaps: [],
   };
 
-  /** Requests made for transactions and blocks. */
+  /** Requests made for transactions and blocks, and how many of them were for blocks. */
   let requests = 0;
+  let blocks = 0;
   /** The newest slot read whole in this run, and its block's time. */
   let done: { slot: bigint; blockTime: bigint | null } | null = null;
   /** Whether every slot kept was read. */
   let throughKept = true;
+  /**
+   * What the list's oldest landed transaction still has to show, where the
+   * list hangs on it. That transaction is in the first slot read, so the
+   * request that reads it is the one that looks at it: the run makes none
+   * beyond its limit, and none at all with a limit of 0.
+   */
+  let proof = unread.unproven;
 
   // The oldest slot first, each whole, so the cursor never passes a
   // transaction unread. From a list that isn't whole, or wasn't looked
   // through, nothing is read: the cursor would pass what it left out.
-  const unusable =
-    unread.incomplete || unread.unlisted || unread.unserved !== null;
+  const unusable = unread.incomplete || unread.unlisted;
   const slots = unusable ? [] : bySlot(unread);
   for (const slot of slots) {
-    if (requests >= maxTransactions) {
-      throughKept = false;
-      report.more = true;
-      report.behindSince = slot.entries[0].blockTime ?? done?.blockTime ?? null;
-      break;
-    }
     // One by one while they are few and the run has requests for all of
     // them. Otherwise the slot's block, which is one request however many
     // there are: so a slot is always finished once it is begun.
@@ -643,10 +776,49 @@ export async function syncTokenEvents(
       !slot.whole ||
       slot.entries.length > asBlockAbove ||
       slot.entries.length > maxTransactions - requests;
-    requests += asBlock ? 1 : slot.entries.length;
-    const read = asBlock
-      ? await readFromBlock(deps.rpc, slot, token.launchRecord)
-      : await readOneByOne(deps.rpc, slot);
+    // No request left, or the slot takes a block and this reading may ask
+    // for no more of them: the slot waits for the next reading, with
+    // everything after it.
+    if (requests >= maxTransactions || (asBlock && blocks >= maxBlocks)) {
+      throughKept = false;
+      report.more = true;
+      report.behindSince = slot.entries[0].blockTime ?? done?.blockTime ?? null;
+      break;
+    }
+    let read: SlotRead;
+    if (asBlock) {
+      requests += 1;
+      blocks += 1;
+      let block: readonly WatchTransaction[] | null = null;
+      let failure: { error: unknown } | null = null;
+      try {
+        block = await deps.rpc.blockTransactions(slot.slot);
+      } catch (error) {
+        failure = { error };
+      }
+      if (block) {
+        read = readFromBlock(block, slot, token.launchRecord, proof);
+      } else if (
+        // The node doesn't serve the block: its request failed, or it says
+        // it has none. One by one after all, where that reads the slot
+        // whole too: the run kept every landed entry the list had for it,
+        // and has requests left for them. Not where every slot was to be
+        // read as its block (`slotReadAsBlockAbove`).
+        asBlockAbove >= 0 &&
+        slot.whole &&
+        slot.entries.length <= maxTransactions - requests
+      ) {
+        requests += slot.entries.length;
+        read = await readOneByOne(deps.rpc, slot, proof);
+      } else if (failure) {
+        throw failure.error;
+      } else {
+        read = { waiting: slot.entries[0] };
+      }
+    } else {
+      requests += slot.entries.length;
+      read = await readOneByOne(deps.rpc, slot, proof);
+    }
     if (read === "incomplete") {
       throughKept = false;
       report.incomplete = true;
@@ -658,6 +830,9 @@ export async function syncTokenEvents(
       report.waitingSince = read.waiting.blockTime;
       break;
     }
+    // The slot that holds the list's oldest landed transaction is read:
+    // the list has shown what it had to.
+    proof = null;
 
     const rows: StoredTokenEvent[] = [];
     for (const transaction of read.transactions) {
@@ -704,17 +879,19 @@ export async function syncTokenEvents(
 
   if (throughKept && !unusable && unread.newest) {
     const reached = done?.slot ?? cursor?.slot ?? null;
-    if (unread.found > unread.oldest.length) {
-      // The list held more than the run kept: whatever lies in slots after
-      // the last one read waits for the next run.
-      if (reached === null || unread.newest.slot > reached) {
-        report.more = true;
-        report.behindSince = done?.blockTime ?? null;
-      }
-    } else if (reached === null || unread.newest.slot > reached) {
+    const above = (entry: WatchSignature | null) =>
+      entry !== null && (reached === null || entry.slot > reached);
+    if (above(unread.newestLanded)) {
+      // The list held more than the run kept, and some of that landed in
+      // slots after the last one read: it waits for the next run.
+      report.more = true;
+      report.behindSince = done?.blockTime ?? null;
+    } else if (above(unread.newest)) {
       // Everything that landed was read, and what the list holds above it
       // failed: nothing ran there. The cursor passes it, so the next
-      // reading doesn't list it again.
+      // reading doesn't list it again. That holds where the list held more
+      // than the run kept, too: the rest was in the last slot read, which
+      // was then read as its block.
       await deps.store.record(
         {
           mint: token.mint,

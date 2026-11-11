@@ -24,6 +24,8 @@ import {
   marketDependencies,
   PULLS_LISTED,
   READ_BEHIND_INTERVAL_MS,
+  READ_BEHIND_LIMITS,
+  READ_BEHIND_MAX_BLOCKS,
   READ_BEHIND_MAX_LISTED,
   READ_BEHIND_MAX_TRANSACTIONS,
   STORED_PULLS_REFRESH_MS,
@@ -42,6 +44,7 @@ import { landed, ranPull, type Ran } from "./test-bench-actions";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import type { ChainAccount } from "./token-chain";
 import { syncTokenEvents, type TokenEventsRpc } from "./token-events";
+import { syncLiveToken } from "./token-events-runtime";
 import { createMemoryTokenEventStore } from "./token-events-store";
 import type { StoredTokenEvent, WatchTransaction } from "./token-events-types";
 
@@ -802,13 +805,20 @@ describe("a token's pulls on this server", () => {
     return { state, deps, runLater };
   }
 
-  test("the limits: a token's newest 50 pulls every 5 seconds, within 3; a reading every 15, of 2,000 list entries and 50 requests at most", () => {
+  test("the limits: a token's newest 50 pulls every 5 seconds, within 3; a reading every 15, of 2,000 list entries and 50 requests at most, and of no whole block", () => {
     expect(PULLS_LISTED).toBe(50);
     expect(STORED_PULLS_REFRESH_MS).toBe(5_000);
     expect(STORED_PULLS_TIMEOUT_MS).toBe(3_000);
     expect(READ_BEHIND_INTERVAL_MS).toBe(15_000);
     expect(READ_BEHIND_MAX_TRANSACTIONS).toBe(50);
     expect(READ_BEHIND_MAX_LISTED).toBe(2_000);
+    expect(READ_BEHIND_MAX_BLOCKS).toBe(0);
+    // What the route hands the reader is these three, and nothing else.
+    expect(READ_BEHIND_LIMITS).toEqual({
+      maxTransactions: 50,
+      maxListed: 2_000,
+      maxBlocks: 0,
+    });
   });
 
   describe("a reading, on what anyone can put on a token's list", () => {
@@ -876,24 +886,31 @@ describe("a token's pulls on this server", () => {
       ];
     }
 
-    /** One reading as the route starts it. */
+    /** The launch record as the chain has it: one pull. */
+    const launchCounts = async () => ({
+      pulls: 1,
+      lastPullAt: START,
+      restartPending: false,
+      launchedAt: START + 10n,
+    });
+
+    /** One reading as the route starts it: within the route's limits. */
     const reading = (
       rpc: TokenEventsRpc,
       store: ReturnType<typeof createMemoryTokenEventStore>
     ) =>
       syncTokenEvents(
-        {
-          rpc,
-          store,
-          launchCounts: async () => ({
-            pulls: 1,
-            lastPullAt: START,
-            restartPending: false,
-            launchedAt: START + 10n,
-          }),
-          maxTransactions: READ_BEHIND_MAX_TRANSACTIONS,
-          maxListed: READ_BEHIND_MAX_LISTED,
-        },
+        { rpc, store, launchCounts, ...READ_BEHIND_LIMITS },
+        { mint: MINT_A, launchRecord: RECORD }
+      );
+
+    /** One reading as the job makes it: without them. */
+    const jobReading = (
+      rpc: TokenEventsRpc,
+      store: ReturnType<typeof createMemoryTokenEventStore>
+    ) =>
+      syncTokenEvents(
+        { rpc, store, launchCounts },
         { mint: MINT_A, launchRecord: RECORD }
       );
 
@@ -928,7 +945,7 @@ describe("a token's pulls on this server", () => {
       expect(readings).toBe(Math.ceil(1_902 / READ_BEHIND_MAX_TRANSACTIONS));
     });
 
-    test("51 transactions naming the record in one slot: the readings get through, store the pull, and stop", async () => {
+    test("51 transactions naming the record in one slot: a visitor's readings ask for no block and leave the slot to the job; once the job has read it, the pull is there and they stop", async () => {
       const { rpc, calls } = chain(
         flooded(READ_BEHIND_MAX_TRANSACTIONS + 1, true)
       );
@@ -947,19 +964,197 @@ describe("a token's pulls on this server", () => {
         },
         now: () => clock,
       });
-      // A visitor's page asks every 5 seconds for an hour; the chain counts one pull.
-      for (let second = 0; second < 3_600; second += 5) {
-        clock = second * 1_000;
-        const { stored } = await tokenPulls.storedPulls(MINT_A);
-        if (stored < 1) tokenPulls.readBehind(MINT_A);
-        while (tasks.length > 0) await tasks.shift()!();
-      }
-      // The first reading reads the launch and the crowded slot's block, the
-      // second the pull. Then the pull is stored, and nothing more is read.
-      expect(readings).toBe(2);
-      // The list: to its end for the first reading, to the cursor for the second.
-      expect(calls).toEqual({ signatures: 3, transaction: 2, blocks: 1 });
+      /** A visitor's page asks every 5 seconds; the chain counts one pull. */
+      const watch = async (fromSecond: number, toSecond: number) => {
+        for (let second = fromSecond; second < toSecond; second += 5) {
+          clock = second * 1_000;
+          const { stored } = await tokenPulls.storedPulls(MINT_A);
+          if (stored < 1) tokenPulls.readBehind(MINT_A);
+          while (tasks.length > 0) await tasks.shift()!();
+        }
+      };
+      await watch(0, 3_600);
+      // For an hour, a reading every 15 seconds, and each a small one. The
+      // first lists the token's transactions to their end and reads the
+      // launch. Every later one lists them down to the launch's slot, which
+      // is one request, and stops in front of the crowded slot again: its
+      // block is megabytes, and not for the process that answers visitors.
+      expect(readings).toBe(3_600 / 15);
+      expect(calls).toEqual({ signatures: 241, transaction: 1, blocks: 0 });
+      expect((await store.pulls(MINT_A, PULLS_LISTED)).stored).toBe(0);
+      expect(await store.cursor(MINT_A)).toMatchObject({ slot: 10n });
+
+      // The job's reading has no such limits: the slot's block, then the pull.
+      expect(await jobReading(rpc, store)).toMatchObject({
+        stored: 1,
+        more: false,
+      });
+      expect(calls).toEqual({ signatures: 242, transaction: 2, blocks: 1 });
+      // The page asks on. The pull is stored, so no reading is started.
+      await watch(3_600, 7_200);
+      expect(readings).toBe(3_600 / 15);
+      expect(calls).toEqual({ signatures: 242, transaction: 2, blocks: 1 });
       expect((await store.pulls(MINT_A, PULLS_LISTED)).stored).toBe(1);
+    });
+
+    test("117 slots of 17 transactions in front of a pull, fewer entries than a reading looks at: two requests for the list a reading, and nothing else", async () => {
+      const CROWDED = 117;
+      const history: Landed[] = [{ slot: 10n }];
+      for (let slot = 0; slot < CROWDED; slot++)
+        for (let at = 0; at < 17; at++)
+          history.push({ slot: BigInt(100 + slot) });
+      history.push({
+        slot: 1_000n,
+        ran: [ranPull({ mint: MINT_A, pulls: 1 })],
+      });
+      expect(history.length - 1).toBeLessThan(READ_BEHIND_MAX_LISTED);
+      const { rpc, calls } = chain(history);
+      const store = createMemoryTokenEventStore();
+      // The launch was read before somebody filled the slots.
+      await store.record(
+        { mint: MINT_A, signature: "t#0" as never, slot: 10n },
+        []
+      );
+      for (let readings = 1; readings <= 5; readings++) {
+        expect(await reading(rpc, store)).toMatchObject({
+          read: 0,
+          unlisted: false,
+          more: true,
+          pullsUnstored: 1,
+        });
+        // Each one the same: the list, and the first crowded slot left.
+        expect(calls).toEqual({
+          signatures: 2 * readings,
+          transaction: 0,
+          blocks: 0,
+        });
+      }
+      expect(await store.cursor(MINT_A)).toMatchObject({ slot: 10n });
+
+      // The job reads every one of the slots as its block, in two runs (a
+      // run keeps the oldest 1,001 entries of a list), and stores the pull.
+      expect(await jobReading(rpc, store)).toMatchObject({
+        stored: 0,
+        more: true,
+      });
+      expect(await jobReading(rpc, store)).toMatchObject({
+        stored: 1,
+        more: false,
+      });
+      expect(calls.blocks).toBe(CROWDED);
+      expect(calls.transaction).toBe(1);
+    });
+
+    test("this server's reading hands the route's limits to the reader: the node is asked for no block", async () => {
+      const READING_RPC_URL = "http://offline.invalid/read-behind";
+      const accounts = createFakeChain();
+      const token = await writeLiveToken(accounts, {
+        number: 7,
+        pulls: 1,
+        lastPullAt: 1_800_000_700n,
+      });
+      // A node behind `fetch`, where nothing leaves the process: the
+      // token's launch record, and a list with 17 transactions that name
+      // it in one slot, above the slot read last.
+      const listed = [
+        ...Array.from({ length: 17 }, (_, at) => ({
+          signature: `crowd${at}`,
+          slot: 20,
+        })),
+        { signature: "launch", slot: 10 },
+      ].map((entry) => ({
+        ...entry,
+        err: null,
+        memo: null,
+        blockTime: 1_800_000_600 + entry.slot,
+        confirmationStatus: "finalized",
+      }));
+      const asked: string[] = [];
+      const answer = (method: string, params: unknown[]) => {
+        switch (method) {
+          case "getAccountInfo": {
+            const account = accounts.accounts.get(params[0] as Address);
+            return {
+              context: { slot: 30 },
+              value: account
+                ? {
+                    data: [
+                      Buffer.from(account.data).toString("base64"),
+                      "base64",
+                    ],
+                    executable: account.executable,
+                    lamports: Number(account.lamports),
+                    owner: account.owner,
+                    rentEpoch: 0,
+                    space: account.data.length,
+                  }
+                : null,
+            };
+          }
+          case "getSignaturesForAddress":
+            return listed;
+          case "getBlock":
+            return {
+              blockHeight: 19,
+              blockTime: 1_800_000_620,
+              blockhash: "11111111111111111111111111111111",
+              parentSlot: 19,
+              previousBlockhash: "11111111111111111111111111111111",
+              transactions: [],
+            };
+          default:
+            throw new Error(`The reading asked the node for ${method}`);
+        }
+      };
+      const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+        input: string | URL | Request,
+        init?: RequestInit
+      ) => {
+        if (String(input) !== READING_RPC_URL)
+          throw new Error("A request left for somewhere else");
+        const call = JSON.parse(String(init?.body)) as {
+          id: unknown;
+          method: string;
+          params: unknown[];
+        };
+        asked.push(call.method);
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: call.id,
+            result: answer(call.method, call.params),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }) as typeof fetch);
+      try {
+        const store = createMemoryTokenEventStore();
+        await store.record(
+          { mint: token.mint, signature: "launch" as never, slot: 10n },
+          []
+        );
+        // As the route starts it (`marketTokenDependencies`).
+        expect(
+          await syncLiveToken(token.mint, {
+            rpcUrl: READING_RPC_URL,
+            store,
+            ...READ_BEHIND_LIMITS,
+          })
+        ).toMatchObject({ found: 17, read: 0, more: true, unlisted: false });
+        expect(asked).toEqual(["getAccountInfo", "getSignaturesForAddress"]);
+
+        // The same reading without the route's limits asks for the slot's
+        // block: it is the limits that keep it from this process.
+        asked.length = 0;
+        await syncLiveToken(token.mint, { rpcUrl: READING_RPC_URL, store });
+        expect(asked).toEqual([
+          "getAccountInfo",
+          "getSignaturesForAddress",
+          "getBlock",
+        ]);
+      } finally {
+        fetchSpy.mockRestore();
+      }
     });
   });
 
