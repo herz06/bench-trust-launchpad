@@ -20,7 +20,7 @@ const NOT_ENOUGH = 1;
 function refusalOf(programError: number | null): string | null {
   switch (programError) {
     case DAMM_EXCEEDED_SLIPPAGE:
-      return "The price moved more than 2.5% against you since the quote, so the trade wasn't made.";
+      return "The price moved more than 2.5% against you before the trade could be made, so it wasn't made.";
     case DAMM_PRICE_RANGE_VIOLATION:
       return "The pool can't fill a trade of this size right now. Try a smaller amount.";
     case DAMM_POOL_DISABLED:

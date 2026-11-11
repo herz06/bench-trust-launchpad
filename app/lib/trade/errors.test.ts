@@ -9,12 +9,12 @@ const SIGNATURE = "sig" as Signature;
 describe("what a member is told when a trade didn't go through", () => {
   test("the price moved more than the slippage: said so, with what it cost", () => {
     expect(tradeErrorMessage(new TradeSendError("refused", 6002))).toBe(
-      "The price moved more than 2.5% against you since the quote, so the trade wasn't made. Nothing was signed, and nothing was paid."
+      "The price moved more than 2.5% against you before the trade could be made, so it wasn't made. Nothing was signed, and nothing was paid."
     );
     expect(
       tradeErrorMessage(new TradeSendError("failed", 6002, SIGNATURE))
     ).toBe(
-      "The price moved more than 2.5% against you since the quote, so the trade wasn't made. Only the network fee was paid."
+      "The price moved more than 2.5% against you before the trade could be made, so it wasn't made. Only the network fee was paid."
     );
   });
 

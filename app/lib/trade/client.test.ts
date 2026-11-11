@@ -191,10 +191,10 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
       asked.push("send");
     },
     async status() {
-      return { confirmed: true, err: null };
+      return { slot: 5_000n, status: { confirmed: true, err: null } };
     },
-    async blockHeight() {
-      return 1_000n;
+    async tip() {
+      return { slot: 5_000n, blockHeight: 1_000n };
     },
   };
   const trade = (order: TradeOrder, request: Partial<TradeRequest> = {}) =>
