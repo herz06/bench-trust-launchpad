@@ -14,7 +14,8 @@ import postgres from "postgres";
 import "./test-env";
 import type { Database } from "./db";
 import { devWalletAddress, sealDevWallet } from "./dev-wallets.dev";
-import { memberIdForWallet, memberWallet } from "./wallets";
+import { walletLookupHash } from "./wallet-crypto";
+import { memberIdForWallet, membersForWallets, memberWallet } from "./wallets";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
 const DATABASE_NAME = "bench_test_c";
@@ -95,6 +96,40 @@ run("wallets.ts against Postgres", () => {
     ).toBeNull();
   });
 
+  test("many wallets at once: each member's id and token number by wallet, and nothing for a wallet that is no member's", async () => {
+    const lena = await devWalletAddress("dev_lena");
+    const mira = await devWalletAddress("dev_mira");
+    const nobody = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B";
+    const numbers = new Map(
+      (
+        await database
+          .select({ id: users.id, tokenNumber: users.tokenNumber })
+          .from(users)
+      ).map((row) => [row.id, row.tokenNumber])
+    );
+    const found = await membersForWallets([lena, nobody, mira, lena], database);
+    expect(found).toEqual(
+      new Map([
+        [lena, { id: ids.dev_lena, tokenNumber: numbers.get(ids.dev_lena)! }],
+        [mira, { id: ids.dev_mira, tokenNumber: numbers.get(ids.dev_mira)! }],
+      ])
+    );
+    // The two are two members, each with their own number.
+    expect(found.get(lena)!.tokenNumber).not.toBe(found.get(mira)!.tokenNumber);
+    expect(await membersForWallets([], database)).toEqual(new Map());
+    expect(await membersForWallets([nobody], database)).toEqual(new Map());
+  });
+
+  test("more wallets than one statement names are asked about in several", async () => {
+    const lena = await devWalletAddress("dev_lena");
+    const mira = await devWalletAddress("dev_mira");
+    // 2,500 wallets nobody has, with the two members' at either end.
+    const strangers = Array.from({ length: 2_500 }, (_, i) => `stranger-${i}`);
+    const found = await membersForWallets([lena, ...strangers, mira], database);
+    expect([...found.keys()].sort()).toEqual([lena, mira].sort());
+    expect(found.get(mira)!.id).toBe(ids.dev_mira);
+  });
+
   test("a ciphertext copied onto another member's row doesn't open", async () => {
     const [lena] = await database
       .select({ walletCiphertext: users.walletCiphertext })
@@ -105,5 +140,35 @@ run("wallets.ts against Postgres", () => {
       .set({ walletCiphertext: lena.walletCiphertext })
       .where(eq(users.id, ids.dev_mira));
     await expect(memberWallet(ids.dev_mira, database)).rejects.toThrow();
+  });
+});
+
+describe("membersForWallets when the database fails", () => {
+  test("the error names no wallet and no lookup hash", async () => {
+    const wallet = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B";
+    const hash = walletLookupHash(wallet);
+    // As drizzle fails: the statement and its parameters in the message.
+    const failing = {
+      select: () => ({
+        from: () => ({
+          where: () =>
+            Promise.reject(
+              new Error(
+                `Failed query: select ... where wallet_lookup_hash in ($1)\nparams: ${hash}`
+              )
+            ),
+        }),
+      }),
+    } as unknown as Database;
+    const failure = await membersForWallets([wallet], failing).catch(
+      (caught: unknown) => caught
+    );
+    expect(failure).toBeInstanceOf(Error);
+    const text = `${(failure as Error).message} ${String((failure as Error).cause ?? "")} ${(failure as Error).stack ?? ""}`;
+    expect((failure as Error).message).toBe(
+      "wallets: the members could not be read"
+    );
+    expect(text).not.toContain(hash);
+    expect(text).not.toContain(wallet);
   });
 });
