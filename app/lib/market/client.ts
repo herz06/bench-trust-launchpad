@@ -3,20 +3,26 @@
  * and "trusted with", in dollars and in SOL, as Bench's server last read
  * them from the chain (app/lib/server/market-handlers.ts).
  *
- *   fetchMarketTokens()      → { readAt, solUsd, chart, tokens }
- *   fetchMarketToken(number) → { readAt, solUsd, chart, token, pullHistory }
+ *   fetchMarketTokens()        → { readAt, solUsd, chart, tokens }
+ *   fetchMarketToken(number)   → { readAt, solUsd, chart, token, pullHistory }
+ *   fetchMarketTrades(number)  → { readAt, stale, trades, older }
  *
  * Whatever Bench refuses or fails at throws `MarketRequestError`: with the
  * server's code ("not_found" for a number no live token has, "unavailable"
- * while the server can't read the chain), or "request_failed" where Bench
- * gave no answer that can be read.
+ * while the server can't read the chain, "gone" for a page of trades that
+ * can't be continued), or "request_failed" where Bench gave no answer that
+ * can be read.
  *
  * The pages keep these up to date through the hooks in
  * app/lib/hooks/use-market.ts. Fetch is a parameter, so tests pass their
  * own. No server-only code.
  */
 import type { FetchLike } from "../trusted-sale/client";
-import type { MarketTokenPayload, MarketTokensPayload } from "./types";
+import type {
+  MarketTokenPayload,
+  MarketTokensPayload,
+  MarketTradesPayload,
+} from "./types";
 
 export type { FetchLike };
 
@@ -93,4 +99,26 @@ export async function fetchMarketToken(
   if (typeof answer.token !== "object" || answer.token === null)
     throw unreadable();
   return answer as MarketTokenPayload;
+}
+
+/**
+ * One page of a live token's trades, the newest first: the newest page, or
+ * with `before` (an earlier page's `older`) the page before that one.
+ * Throws `MarketRequestError` with "gone" where `before` can't be placed
+ * any more: the newest page is then the place to start again.
+ */
+export async function fetchMarketTrades(
+  number: number,
+  before: string | null = null,
+  deps: MarketClientDeps = {}
+): Promise<MarketTradesPayload> {
+  if (!Number.isSafeInteger(number) || number < 0)
+    throw new MarketRequestError("bad_request", "Not a token number", 0);
+  const query = before === null ? "" : `?before=${encodeURIComponent(before)}`;
+  const answer = (await get(
+    deps.fetch ?? defaultFetch,
+    `/api/market/tokens/${number}/trades${query}`
+  )) as Partial<MarketTradesPayload>;
+  if (!Array.isArray(answer.trades)) throw unreadable();
+  return answer as MarketTradesPayload;
 }

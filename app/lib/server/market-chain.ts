@@ -46,6 +46,14 @@ export type TokenMarket = {
   pool: Address;
   /** The pool's price: sqrt(lamports per base unit) in Q64.64. */
   sqrtPrice: bigint;
+  /**
+   * The pool's own count of the fees it has taken in SOL, per unit of
+   * liquidity (DAMM v2's `fee_b_per_liquidity`). It only ever grows, with
+   * every trade that pays a fee, so it tells that the pool was traded on
+   * even where the price is back where it was (market-runtime.ts:
+   * tradesMark). No figure for a page, and no route sends it.
+   */
+  feesTaken: bigint;
   /** The price times the fixed supply. */
   marketCapLamports: bigint;
   /** The SOL in the owner's position (app/lib/market/numbers.ts). */
@@ -190,6 +198,7 @@ function marketOf(
     mint: token.mint,
     pool: token.record.pool,
     sqrtPrice: pool.sqrtPrice,
+    feesTaken: pool.feeBPerLiquidity,
     marketCapLamports: tokenMarketCapLamports(pool.sqrtPrice),
     trustedWithLamports: trustedWithLamports(pool, position),
     launchedAt: Number(token.record.launchedAt),

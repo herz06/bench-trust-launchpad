@@ -66,6 +66,7 @@ describe("readMarketSnapshot", () => {
           mint: trusted.mint,
           pool: trusted.pool,
           sqrtPrice: sqrtPriceWith(10n * SOL),
+          feesTaken: 0n,
           // M0 * (1 + S / M0)^2 = 50 * 1.2^2 = 72 SOL, to the lamport.
           marketCapLamports: 72n * SOL - 1n,
           trustedWithLamports: 10n * SOL,
@@ -82,6 +83,7 @@ describe("readMarketSnapshot", () => {
           mint: pulled.mint,
           pool: pulled.pool,
           sqrtPrice: sqrtPriceWith(2n * SOL),
+          feesTaken: 0n,
           marketCapLamports: 54_079_999_999n,
           // The anchor slice is a ten-thousandth of the launch liquidity.
           trustedWithLamports: (2n * SOL) / 10_000n,
@@ -98,6 +100,7 @@ describe("readMarketSnapshot", () => {
           mint: fresh.mint,
           pool: fresh.pool,
           sqrtPrice: TEMPLATE.sqrtMinPrice,
+          feesTaken: 0n,
           // The template's 50 SOL, to the lamport the square root rounds off.
           marketCapLamports: M0 - 1n,
           trustedWithLamports: 0n,
@@ -158,6 +161,35 @@ describe("readMarketSnapshot", () => {
     const [whole] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
     expect(whole.trustedWithLamports).toBe(0n);
     expect(whole.atMinimum).toBe(true);
+  });
+
+  test("the fees a pool has taken are its own count of them, whole", async () => {
+    const chain = createFakeChain();
+    const token = await writeLiveToken(chain, { number: 5, sol: 10n * SOL });
+    // A count that fills more than half of its 256 bits.
+    const feesTaken = (0xabcdn << 200n) | (7n << 128n) | 12_345n;
+    chain.set({
+      ...chain.accounts.get(token.pool)!,
+      data: marketPoolData({
+        mint: token.mint,
+        sqrtPrice: sqrtPriceWith(10n * SOL),
+        feesTaken,
+      }),
+    });
+    const [read] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
+    expect(read.feesTaken).toBe(feesTaken);
+    // The same pool a trade later: the count has grown, the price hasn't moved.
+    chain.set({
+      ...chain.accounts.get(token.pool)!,
+      data: marketPoolData({
+        mint: token.mint,
+        sqrtPrice: sqrtPriceWith(10n * SOL),
+        feesTaken: feesTaken + 1n,
+      }),
+    });
+    const [later] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
+    expect(later.feesTaken).toBe(feesTaken + 1n);
+    expect(later.sqrtPrice).toBe(read.sqrtPrice);
   });
 
   test("at most 100 addresses a request, and a token's pool and position never apart", async () => {
@@ -465,6 +497,7 @@ describe("readMarketSnapshot", () => {
     expect(Object.values(market)).not.toContain(owner);
     expect(Object.keys(market).sort()).toEqual([
       "atMinimum",
+      "feesTaken",
       "lastPullAt",
       "launchedAt",
       "marketCapLamports",

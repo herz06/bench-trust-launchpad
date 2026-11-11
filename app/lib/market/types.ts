@@ -1,8 +1,9 @@
 /**
  * What Bench's market routes answer (app/lib/server/market-handlers.ts):
  *
- *   GET /api/market/tokens          → MarketTokensPayload
- *   GET /api/market/tokens/<number> → MarketTokenPayload
+ *   GET /api/market/tokens                 → MarketTokensPayload
+ *   GET /api/market/tokens/<number>        → MarketTokenPayload
+ *   GET /api/market/tokens/<number>/trades → MarketTradesPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -170,13 +171,63 @@ export type MarketTokenPayload = {
 };
 
 /**
+ * One trade of a token, as the chain has it (app/lib/server/pool-trades.ts):
+ * a swap on the token's pool that wasn't Bench's own. A trade is listed
+ * once it is final, some seconds after it landed.
+ */
+export type MarketTrade = {
+  /**
+   * The trade's transaction, and its place among the pool's trades in that
+   * transaction, from 0: the two together name the trade.
+   */
+  signature: string;
+  ordinal: number;
+  /** Unix time, in seconds, of the trade's block; null if the node didn't say. */
+  at: number | null;
+  side: "buy" | "sell";
+  /**
+   * What the trader paid (a buy, the trading fee included) or received (a
+   * sale, the fee taken off).
+   */
+  amount: MarketPastAmount;
+  /** The tokens bought or sold, in base units (6 decimals), written out in full. */
+  tokens: string;
+  /**
+   * Who traded: the number of the Bench token their wallet owns, where the
+   * chain shows one and Bench has confirmed whose it is
+   * (app/lib/server/trader-numbers.ts); else the wallet. Never a name: who
+   * is behind a number is for the lists of people to say
+   * (app/lib/people/types.ts).
+   */
+  trader: { tt: number } | { wallet: string };
+};
+
+/** What `GET /api/market/tokens/<number>/trades` answers: one page of a token's trades. */
+export type MarketTradesPayload = {
+  /** Unix time, in seconds, when the server read the newest of these from the chain. */
+  readAt: number;
+  /** The read after that failed: these are the last trades that could be read. */
+  stale: boolean;
+  /** The newest first, 25 at the most. */
+  trades: MarketTrade[];
+  /**
+   * What to ask the trades before these with (`?before=`); null if there
+   * are none, or none within the route's reach.
+   */
+  older: string | null;
+};
+
+/**
  * Why a market route gave no numbers:
  * - `bad_request` (400): the path doesn't name a token by its number;
  * - `not_found` (404): no live token has that number;
+ * - `gone` (410): the page of trades asked for can't be told from where it
+ *   was left off any more: ask for the newest again;
  * - `unavailable` (503): the server couldn't read the chain, and holds
  *   nothing recent enough to answer with.
  */
-export type MarketErrorCode = "bad_request" | "not_found" | "unavailable";
+export type MarketErrorCode =
+  "bad_request" | "not_found" | "gone" | "unavailable";
 
 /** What a market route answers instead, as every Bench route does. */
 export type MarketErrorPayload = {

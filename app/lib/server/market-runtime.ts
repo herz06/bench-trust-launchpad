@@ -4,6 +4,11 @@ import { SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createCachedRead, type CachedRead } from "./cached-read";
+import {
+  asOneReader,
+  createChainHistory,
+  sharedPacedSender,
+} from "./chain-history";
 import { connectionCounts } from "./connections";
 import {
   createHoldersBook,
@@ -22,6 +27,8 @@ import {
   readPublicPeople,
   type PublicPeopleDependencies,
 } from "./people-handlers";
+import type { MarketTradesDependencies } from "./market-trades-handlers";
+import { createPoolTrades, type PoolTrades } from "./pool-trades";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
 import {
@@ -30,6 +37,7 @@ import {
   type TokenOwners,
 } from "./token-directory";
 import { syncLiveToken } from "./token-events-runtime";
+import { createTraderNumbers, type TraderNumbers } from "./trader-numbers";
 import { createTokenEventStore } from "./token-events-store";
 import type { StoredTokenEvent } from "./token-events-types";
 import { publicPeople } from "./visibility";
@@ -546,4 +554,68 @@ export function marketTokenDependencies(
     }),
   });
   return { ...marketDependencies, ...tokenPulls, holders: holdersCount };
+}
+
+// ---------------------------------------------------------------- a token's trades
+
+/**
+ * A token's mark for its trades (pool-trades.ts): a value that changes
+ * whenever its pool has been traded on, and never comes back to one it had.
+ * - The pool's count of the fees it has taken only grows, with every trade
+ *   that pays a fee. Held against the recorded trades of the real DAMM v2
+ *   (quote.vectors.json): it grew with each of the 233 that brought the
+ *   trader anything.
+ * - The price and the pulls stand beside it: a price can come back to
+ *   where it was (a buy and a sale of what it brought; a buy and the
+ *   owner's pull), which is why they alone wouldn't do.
+ * No time enters it: the reader reads a token again and again for a while
+ * after its mark has changed, and a mark that changed by the clock would
+ * keep it reading for good.
+ */
+export function tradesMark(
+  token: Pick<TokenMarket, "feesTaken" | "sqrtPrice" | "pulls">
+): bigint {
+  // The price is a u128 and the pulls a u32: each has its own bits.
+  return (
+    (token.feesTaken << 160n) | (token.sqrtPrice << 32n) | BigInt(token.pulls)
+  );
+}
+
+/** This server's trades and its traders' token numbers: made on first use. */
+let poolTrades: PoolTrades | undefined;
+let traderNumbers: TraderNumbers | undefined;
+
+/**
+ * The trades route's dependencies for this server. The trades are read
+ * through this server's one line for its RPC (chain-history.ts), and wait
+ * in it as one reader: the route is open to everyone, and what it reads
+ * grows with what anyone puts on a pool's list. So however many tokens'
+ * trades are being read, Bench's own readings of its events and its pulls
+ * keep their turn in the line.
+ */
+export function marketTradesDependencies(): MarketTradesDependencies {
+  const rpcUrl = serverEnv.SOLANA_RPC_URL;
+  const trades = (poolTrades ??= createPoolTrades({
+    history: createChainHistory(rpcUrl, asOneReader(sharedPacedSender(rpcUrl))),
+  }));
+  if (!traderNumbers) {
+    const reader = createAccountReader(rpcUrl);
+    traderNumbers = createTraderNumbers({
+      accounts: (addresses) => reader.getAccounts(addresses),
+      membersForWallets: (wallets) => membersForWallets(wallets),
+    });
+  }
+  const traders = traderNumbers;
+  return {
+    snapshot: marketDependencies.snapshot,
+    newest: (token) =>
+      trades.newest({
+        mint: token.mint,
+        pool: token.pool,
+        moved: tradesMark(token),
+      }),
+    before: (token, cursor) =>
+      trades.before({ mint: token.mint, pool: token.pool }, cursor),
+    traderNumbers: (wallets) => traders.numbers(wallets),
+  };
 }

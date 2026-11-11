@@ -65,6 +65,8 @@ export function marketPoolData(fields: {
   sqrtMinPrice?: bigint;
   /** Default: the launch's. */
   liquidity?: bigint;
+  /** The pool's count of the fees it has taken in SOL (`fee_b_per_liquidity`). Default: none yet. */
+  feesTaken?: bigint;
 }): Uint8Array {
   const data = poolData(0n);
   const key = getAddressEncoder();
@@ -88,6 +90,10 @@ export function marketPoolData(fields: {
   data.set(u128.encode(sqrtMinPrice), 424);
   data.set(u128.encode(DAMM_MAX_SQRT_PRICE), 440);
   data.set(u128.encode(fields.sqrtPrice), 456);
+  // A u256, written as its two halves.
+  const feesTaken = fields.feesTaken ?? 0n;
+  data.set(u128.encode(feesTaken & ((1n << 128n) - 1n)), 520);
+  data.set(u128.encode(feesTaken >> 128n), 536);
   // Enabled (481: 0), and fees in SOL only.
   data[484] = 1;
   return data;

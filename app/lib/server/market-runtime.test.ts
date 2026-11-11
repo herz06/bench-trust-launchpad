@@ -29,6 +29,7 @@ import {
   MARKET_REFRESH_MS,
   MARKET_STALE_MS,
   marketDependencies,
+  marketTradesDependencies,
   PUBLIC_PEOPLE_REFRESH_MS,
   PUBLIC_PEOPLE_TIMEOUT_MS,
   publicPeopleDependencies,
@@ -40,6 +41,7 @@ import {
   READ_BEHIND_MAX_TRANSACTIONS,
   STORED_PULLS_REFRESH_MS,
   STORED_PULLS_TIMEOUT_MS,
+  tradesMark,
 } from "./market-runtime";
 import {
   addressOf,
@@ -52,6 +54,7 @@ import {
 } from "./test-market";
 import { landed, ranPull, type Ran } from "./test-bench-actions";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
+import { createChainHistory } from "./chain-history";
 import type { ChainAccount } from "./token-chain";
 import { syncTokenEvents, type TokenEventsRpc } from "./token-events";
 import { syncLiveToken } from "./token-events-runtime";
@@ -83,7 +86,7 @@ afterEach(() => {
   // Whatever a test did: every line is a code, and none names the RPC.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable)$/
+      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable|traders: unreadable)|\[trades\] unreadable)$/
     );
   }
 });
@@ -1611,5 +1614,150 @@ describe("a token's holders, for its route", () => {
     ).toBeNull();
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(errors).toEqual([]);
+  });
+});
+
+describe("a token's trades, for its route", () => {
+  const token = {
+    number: 7,
+    mint: addressOf(1, 7),
+    pool: addressOf(2, 7),
+    sqrtPrice: sqrtPriceWith(10n * SOL),
+    feesTaken: 5n << 100n,
+    pulls: 1,
+  };
+
+  test("the mark changes with the fees the pool has taken, with its price and with a pull, and with nothing else", () => {
+    const mark = tradesMark(token);
+    expect(tradesMark({ ...token })).toBe(mark);
+    const others = [
+      // A trade and the same back: the price is where it was, the fees aren't.
+      tradesMark({ ...token, feesTaken: token.feesTaken + 1n }),
+      tradesMark({ ...token, sqrtPrice: token.sqrtPrice + 1n }),
+      tradesMark({ ...token, sqrtPrice: token.sqrtPrice - 1n }),
+      tradesMark({ ...token, pulls: 2 }),
+      tradesMark({ ...token, pulls: 0 }),
+      // The three don't run into each other: the largest price there is,
+      // the most pulls, and fees that fill their 256 bits.
+      tradesMark({ ...token, sqrtPrice: token.sqrtPrice + 1n, pulls: 0 }),
+      tradesMark({ ...token, sqrtPrice: (1n << 128n) - 1n }),
+      tradesMark({ ...token, pulls: 0xffff_ffff }),
+      tradesMark({ ...token, feesTaken: (1n << 256n) - 1n }),
+      tradesMark({ feesTaken: 0n, sqrtPrice: 1n << 127n, pulls: 0 }),
+      tradesMark({ feesTaken: 1n, sqrtPrice: 0n, pulls: 0 }),
+    ];
+    expect(new Set([mark, ...others]).size).toBe(12);
+    // Each of the three has its own bits: no two tokens that differ in one
+    // bit of one of them share a mark.
+    const none = { feesTaken: 0n, sqrtPrice: 0n, pulls: 0 };
+    const single = [
+      ...Array.from({ length: 256 }, (_, bit) =>
+        tradesMark({ ...none, feesTaken: 1n << BigInt(bit) })
+      ),
+      ...Array.from({ length: 128 }, (_, bit) =>
+        tradesMark({ ...none, sqrtPrice: 1n << BigInt(bit) })
+      ),
+      ...Array.from({ length: 32 }, (_, bit) =>
+        tradesMark({ ...none, pulls: 2 ** bit })
+      ),
+    ];
+    expect(new Set(single).size).toBe(256 + 128 + 32);
+    // No clock: the same token is the same mark whenever it is asked.
+    setSystemTime(new Date(Date.parse("2027-01-01T00:00:00Z")));
+    expect(tradesMark(token)).toBe(mark);
+  });
+
+  test("on this server's settings, a node that can't be reached costs the trades and the numbers, and nothing rejects", async () => {
+    const calls: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      calls.push(
+        `${String(input) === SECRET_RPC_URL ? "rpc" : "elsewhere"} ${
+          (JSON.parse(String(init?.body)) as { method: string }).method
+        }`
+      );
+      throw new TypeError(`fetch failed: ${SECRET_RPC_URL}`);
+    }) as unknown as typeof fetch);
+    try {
+      const deps = marketTradesDependencies();
+      const asked = token as Parameters<typeof deps.newest>[0];
+      expect(await deps.newest(asked)).toBeNull();
+      // A cursor of a list this server never read names nothing: no request.
+      expect(await deps.before(asked, `${"2".repeat(88)}:0`)).toBeNull();
+      expect((await deps.traderNumbers([addressOf(3, 7)])).size).toBe(0);
+      // The trades are asked of the pool's list, the numbers of the
+      // traders' token states: both of this server's RPC, and nothing else.
+      expect(calls).toEqual([
+        "rpc getSignaturesForAddress",
+        "rpc getMultipleAccounts",
+      ]);
+      expect(errors).toEqual([
+        "[trades] unreadable",
+        "[market] traders: unreadable",
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("on this server's settings, every token's trades wait in the server's line as one reader", async () => {
+    /** The addresses whose lists the node was asked for, in the order the requests left. */
+    const asked: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const call = JSON.parse(String(init?.body)) as {
+        id: unknown;
+        method: string;
+        params: [string];
+      };
+      expect(call.method).toBe("getSignaturesForAddress");
+      asked.push(call.params[0]);
+      // Nothing names the address yet.
+      return new Response(
+        JSON.stringify({ jsonrpc: "2.0", id: call.id, result: [] }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as unknown as typeof fetch);
+    try {
+      const deps = marketTradesDependencies();
+      const first = {
+        ...token,
+        mint: addressOf(1, 41),
+        pool: addressOf(2, 41),
+      };
+      const second = {
+        ...token,
+        mint: addressOf(1, 42),
+        pool: addressOf(2, 42),
+      };
+      const others = addressOf(4, 43);
+      // Two tokens' trades are asked for, then something else of the line.
+      const reads = [
+        deps.newest(first as Parameters<typeof deps.newest>[0]),
+        deps.newest(second as Parameters<typeof deps.newest>[0]),
+      ];
+      const other = createChainHistory(SECRET_RPC_URL).signatures(
+        others,
+        null,
+        5
+      );
+      const [a, b] = await Promise.all(reads);
+      await other;
+      expect([a?.trades, b?.trades]).toEqual([[], []]);
+      // The other reading isn't behind both: the two tokens' requests
+      // entered the line one at a time.
+      expect(asked).toHaveLength(3);
+      expect(asked.indexOf(others)).toBeLessThan(asked.indexOf(second.pool));
+      expect(asked.indexOf(first.pool)).toBeLessThan(
+        asked.indexOf(second.pool)
+      );
+      expect(errors).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
