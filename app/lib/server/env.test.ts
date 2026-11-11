@@ -20,6 +20,9 @@ const production = {
   TURNKEY_X_OAUTH2_CREDENTIAL_ID: "credential-id",
   TURNKEY_X_CLIENT_ID: "client-id",
   BIRDEYE_API_KEY: "birdeye-secret-key",
+  RESEND_API_KEY: "resend-secret-key",
+  MAIL_FROM: "Bench <hello@bench.markets>",
+  TWITTERAPI_IO_KEY: "twitterapi-secret-key",
 };
 
 describe("server settings", () => {
@@ -30,7 +33,7 @@ describe("server settings", () => {
     expect(parseServerEnv(production).DEV_MOCKS).toBe(false);
   });
 
-  test("production names its RPC, passkey, app, Turnkey and Birdeye settings, and needs the encryption key", () => {
+  test("production names its RPC, passkey, app, Turnkey, Birdeye, mail and X lookup settings, and needs the encryption key", () => {
     for (const key of [
       "SOLANA_RPC_URL",
       "PASSKEY_RP_ID",
@@ -43,6 +46,9 @@ describe("server settings", () => {
       "TURNKEY_X_OAUTH2_CREDENTIAL_ID",
       "TURNKEY_X_CLIENT_ID",
       "BIRDEYE_API_KEY",
+      "RESEND_API_KEY",
+      "MAIL_FROM",
+      "TWITTERAPI_IO_KEY",
     ] as const) {
       expect(() => parseServerEnv({ ...production, [key]: "" })).toThrow(
         new RegExp(key)
@@ -204,6 +210,43 @@ describe("server settings", () => {
     }
     expect(message).toContain("APP_URL");
     expect(message).not.toContain("birdeye-secret-key");
+  });
+
+  test("the mail and X lookup keys: optional locally, required in production, never in an error", () => {
+    const local = parseServerEnv(base);
+    expect([
+      local.RESEND_API_KEY,
+      local.MAIL_FROM,
+      local.TWITTERAPI_IO_KEY,
+    ]).toEqual(["", "", ""]);
+    const set = parseServerEnv({
+      ...base,
+      RESEND_API_KEY: " resend-secret-key ",
+      MAIL_FROM: " Bench <hello@bench.markets> ",
+      TWITTERAPI_IO_KEY: " twitterapi-secret-key ",
+    });
+    expect([set.RESEND_API_KEY, set.MAIL_FROM, set.TWITTERAPI_IO_KEY]).toEqual([
+      "resend-secret-key",
+      "Bench <hello@bench.markets>",
+      "twitterapi-secret-key",
+    ]);
+    for (const key of ["RESEND_API_KEY", "MAIL_FROM", "TWITTERAPI_IO_KEY"]) {
+      const settings: Record<string, string> = { ...production };
+      delete settings[key];
+      expect(() => parseServerEnv(settings)).toThrow(
+        new RegExp(`${key}: is required`)
+      );
+    }
+    // Another setting's problem shows neither key.
+    let message = "";
+    try {
+      parseServerEnv({ ...production, APP_URL: "not-a-url" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("APP_URL");
+    expect(message).not.toContain("resend-secret-key");
+    expect(message).not.toContain("twitterapi-secret-key");
   });
 
   test("founders by X account id", () => {
