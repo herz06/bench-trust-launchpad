@@ -209,9 +209,9 @@ export const STORED_PULLS_TIMEOUT_MS = 3_000;
  */
 export const READ_BEHIND_INTERVAL_MS = 15_000;
 /**
- * The most requests for transactions and blocks one such reading makes: a
- * pull is one transaction, and whatever lies in front of it is the job's to
- * work through (index-tokens.ts), not a visitor's request's.
+ * The most requests one such reading makes for the transactions the list
+ * names: a pull is one transaction, and whatever lies in front of it is the
+ * job's to work through (index-tokens.ts), not a visitor's request's.
  */
 export const READ_BEHIND_MAX_TRANSACTIONS = 50;
 /**
@@ -220,6 +220,21 @@ export const READ_BEHIND_MAX_TRANSACTIONS = 50;
  * by a visitor's request mustn't grow with it: a longer list is the job's.
  */
 export const READ_BEHIND_MAX_LISTED = 2_000;
+/**
+ * The most whole blocks one such reading asks for: none. A slot with more
+ * of a token's transactions than are fetched one by one is read as its
+ * block (token-events.ts), which is every transaction of that slot:
+ * megabytes that this process would take in and work through while it
+ * answers visitors. Anyone can fill a slot that way for a few thousand
+ * lamports, so such a slot is the job's too, with whatever lies behind it.
+ */
+export const READ_BEHIND_MAX_BLOCKS = 0;
+/** The three together, as the reader takes them. */
+export const READ_BEHIND_LIMITS = {
+  maxTransactions: READ_BEHIND_MAX_TRANSACTIONS,
+  maxListed: READ_BEHIND_MAX_LISTED,
+  maxBlocks: READ_BEHIND_MAX_BLOCKS,
+} as const;
 
 /**
  * What a token's route needs besides the numbers: its stored pulls, and a
@@ -235,12 +250,15 @@ export const READ_BEHIND_MAX_LISTED = 2_000;
  * - a token's new events are read from the chain at most every 15 seconds,
  *   one reading at a time, and only while the chain counts a pull that
  *   isn't stored. A reading runs after the answer (`runAfter` is Next's
- *   `after`), looks at no more than 2,000 entries of the token's list and
- *   makes no more than 50 requests for what they name, stores only what is
- *   final, and changes nothing if it runs twice (token-events.ts). Every
- *   reading's requests go out through the one line this server has for
- *   its RPC (chain-history.ts), so readings of many tokens at once send no
- *   faster than one.
+ *   `after`), looks at no more than 2,000 entries of the token's list,
+ *   makes no more than 50 requests for the transactions they name and none
+ *   for a whole block, stores only what is final, and changes nothing if
+ *   it runs twice (token-events.ts). A longer list, or a slot crowded with
+ *   transactions that name the token's record, is left to the job, and a
+ *   pull behind it shows once the job has read that far. Every reading's
+ *   requests go out through the one line this server has for its RPC
+ *   (chain-history.ts), so readings of many tokens at once send no faster
+ *   than one.
  *
  * What fails is logged as a code, once per failed read. In memory, so per
  * server instance.
@@ -332,11 +350,7 @@ export function marketTokenDependencies(
 ): MarketTokenDependencies {
   tokenPulls ??= createTokenPulls({
     storedPulls: (mint) => createTokenEventStore().pulls(mint, PULLS_LISTED),
-    syncToken: (mint) =>
-      syncLiveToken(mint, {
-        maxTransactions: READ_BEHIND_MAX_TRANSACTIONS,
-        maxListed: READ_BEHIND_MAX_LISTED,
-      }),
+    syncToken: (mint) => syncLiveToken(mint, READ_BEHIND_LIMITS),
     runAfter: after,
   });
   return { ...marketDependencies, ...tokenPulls };

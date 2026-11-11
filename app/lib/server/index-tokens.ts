@@ -27,9 +27,11 @@ import type {
  * - **A run** reads every live token's new transactions into the database
  *   (token-events.ts), then checks every stored pull that has no check yet
  *   (pull-watch.ts) and stores the facts it found. A token that can't be
- *   read is counted and passed over; after three in a row the job takes it
- *   for the cluster's problem and reads no more tokens in that run.
+ *   read is counted, named by its mint and passed over; after three in a
+ *   row the job takes it for the cluster's problem and reads no more tokens
+ *   in that run.
  * - **A dry run** says what a run would read and check, and stores nothing.
+ *   It names a token that can't be read the same way.
  * - **A report** prints what waits for a decision, with its evidence.
  *   Nothing on the chain is read for it, so it works while the RPC is down.
  *
@@ -42,7 +44,9 @@ import type {
  *   validator's stays, as `leak suspected`, once the front-run is settled.
  *   Listing a validator settles the front-runs up to the day it was
  *   listed: a pull front-run by it after that day reached a validator
- *   Bench sends no pull to, and is a finding of its own.
+ *   Bench sends no pull to, and is a finding of its own. An entry whose
+ *   `since` names no day of the calendar, or a day that hasn't begun by
+ *   UTC, settles nothing.
  * - **A pull that still can't be checked** an hour after it landed.
  * - **A transaction that wasn't read whole:** an instruction stored without
  *   its amounts, or a transaction of which it can't be told what Bench's
@@ -177,8 +181,8 @@ type Finding = {
   leak: readonly PullOutflow[];
   /**
    * With a front-run whose validator is on the list all the same: the
-   * entry's `since`, and whether it names a day. If it does, the pull
-   * landed after that day; if not, the entry settles nothing.
+   * entry's `since`, and whether it names a day (`endOfDay`). If it does,
+   * the pull landed after that day; if not, the entry settles nothing.
    */
   listed: { since: string; namesADay: boolean } | null;
 };
@@ -200,12 +204,21 @@ const settledFor = (deps: IndexDependencies, what: Settled) =>
 
 /**
  * Unix seconds of the end of the day a list entry names (UTC); null if it
- * names none, which settles nothing.
+ * names none, which settles nothing. `now` is unix seconds.
+ *
+ * An entry says the day its validator was listed, so a day that hasn't
+ * begun by UTC names none either: it would settle whatever that validator
+ * front-runs until that day is over.
  */
-function endOfDay(day: string): bigint | null {
+function endOfDay(day: string, now: bigint): bigint | null {
   if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day)) return null;
   const start = Date.parse(`${day}T00:00:00Z`);
-  return Number.isNaN(start) ? null : BigInt(start / 1000) + 86_400n;
+  // A day the calendar doesn't have is read as a later one that it has
+  // ("2027-02-30" as March 2): only a day that reads back as itself is one.
+  if (Number.isNaN(start) || new Date(start).toISOString().slice(0, 10) !== day)
+    return null;
+  const begins = BigInt(start / 1000);
+  return begins > now ? null : begins + 86_400n;
 }
 
 /** The findings nobody has settled yet and the pulls that are `noted`, each oldest first. */
@@ -217,6 +230,7 @@ async function readChecks(
   const listed = new Map(
     deps.blocklist.map(({ identity, since }) => [identity, since])
   );
+  const now = deps.now();
   const findings: Finding[] = [];
   const noted: Noted[] = [];
   for (const { pull, check } of await deps.store.checks()) {
@@ -239,7 +253,7 @@ async function readChecks(
     // front-ran afterwards reached a validator Bench sends no pull to, and
     // somebody has to learn of that.
     const since = check.leader ? (listed.get(check.leader) ?? null) : null;
-    const listedUntil = since === null ? null : endOfDay(since);
+    const listedUntil = since === null ? null : endOfDay(since, now);
     const settled =
       frontRunReviewed.has(pull.signature) ||
       (listedUntil !== null && pull.blockTime < listedUntil);
@@ -348,11 +362,33 @@ function printNoted(deps: IndexDependencies, { noted }: Waiting) {
 function printTokens(
   deps: IndexDependencies,
   line: string,
-  mints: readonly Address[]
+  mints: readonly Address[],
+  /** What the line says after its count. */
+  note = ""
 ) {
   if (mints.length === 0) return;
-  deps.print(`${line}: ${mints.length}`);
+  deps.print(`${line}: ${mints.length}${note}`);
   for (const mint of mints) deps.print(`  ${mint}`);
+}
+
+/**
+ * The tokens that couldn't be read, each by its mint: which token it is
+ * says where to look. Why it couldn't be read stays out: an RPC error's
+ * text may hold the server's RPC URL.
+ */
+function printUnreadable(
+  deps: IndexDependencies,
+  mints: readonly Address[],
+  failuresInARow: number
+) {
+  printTokens(
+    deps,
+    "tokens that couldn't be read",
+    mints,
+    failuresInARow >= MAX_FAILURES_IN_A_ROW
+      ? " (stopped after three in a row)"
+      : ""
+  );
 }
 
 // ---------------------------------------------------------------- the three modes
@@ -363,8 +399,8 @@ async function dryRun(deps: IndexDependencies): Promise<{ ok: boolean }> {
   let unread = 0;
   let withUnread = 0;
   let notFinal = 0;
-  let unreadableTokens = 0;
   let failuresInARow = 0;
+  const unreadable: Address[] = [];
   for (const token of tokens) {
     if (failuresInARow >= MAX_FAILURES_IN_A_ROW) break;
     try {
@@ -382,7 +418,7 @@ async function dryRun(deps: IndexDependencies): Promise<{ ok: boolean }> {
       unread += found;
       if (found > 0) withUnread += 1;
     } catch {
-      unreadableTokens += 1;
+      unreadable.push(token.mint);
       failuresInARow += 1;
     }
   }
@@ -392,16 +428,13 @@ async function dryRun(deps: IndexDependencies): Promise<{ ok: boolean }> {
   );
   if (notFinal > 0)
     deps.print(`tokens whose launch isn't final yet: ${notFinal}`);
-  if (unreadableTokens > 0)
-    deps.print(
-      `tokens that couldn't be read: ${unreadableTokens}${failuresInARow >= MAX_FAILURES_IN_A_ROW ? " (stopped after three in a row)" : ""}`
-    );
+  printUnreadable(deps, unreadable, failuresInARow);
   deps.print(
     `stored pulls a run would check: ${(await deps.store.uncheckedPulls()).length} (and every pull it stores)`
   );
   const waits = await waiting(deps);
   printWaiting(deps, waits);
-  return { ok: unreadableTokens === 0 && nothingWaits(waits) };
+  return { ok: unreadable.length === 0 && nothingWaits(waits) };
 }
 
 async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
@@ -419,12 +452,12 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
   const totals = { read: 0, stored: 0 };
   let tokensRead = 0;
   let notFinal = 0;
-  let unreadableTokens = 0;
   let catchingUp = 0;
   let nodeBehind = 0;
   let pullsNotStoredYet = 0;
   let failuresInARow = 0;
   /** What makes the run not ok, by token. */
+  const unreadable: Address[] = [];
   const pullsMissing: Address[] = [];
   const stalled: Address[] = [];
   const behind: Address[] = [];
@@ -482,7 +515,7 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
       if (report.gaps.includes("restart_mismatch"))
         restartsOff.push(token.mint);
     } catch {
-      unreadableTokens += 1;
+      unreadable.push(token.mint);
       failuresInARow += 1;
     }
   }
@@ -506,10 +539,7 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
     deps.print(
       `tokens with a pull the launch record counts that isn't stored yet: ${pullsNotStoredYet} (the next run goes on)`
     );
-  if (unreadableTokens > 0)
-    deps.print(
-      `tokens that couldn't be read: ${unreadableTokens}${failuresInARow >= MAX_FAILURES_IN_A_ROW ? " (stopped after three in a row)" : ""}`
-    );
+  printUnreadable(deps, unreadable, failuresInARow);
   printTokens(
     deps,
     "tokens with a pull the launch record counts that isn't stored after an hour",
@@ -600,7 +630,7 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
   printWaiting(deps, waits);
   return {
     ok:
-      unreadableTokens === 0 &&
+      unreadable.length === 0 &&
       pullsMissing.length === 0 &&
       stalled.length === 0 &&
       behind.length === 0 &&
@@ -709,9 +739,10 @@ async function report(
         `  once looked into, add to REVIEWED_TRANSACTIONS in ${REVIEWED_FILE} to settle it:`
       );
     } else if (verdict === "front-run" && listed) {
-      // An entry that doesn't say since when settles nothing.
+      // An entry that doesn't say since when, or says a day that is still
+      // to come, settles nothing.
       deps.print(
-        `  that validator is on VALIDATOR_BLOCKLIST in ${REVIEWED_FILE}, but its "since" names no day (YYYY-MM-DD): with a day, the entry settles the pulls it front-ran up to that day`
+        `  that validator is on VALIDATOR_BLOCKLIST in ${REVIEWED_FILE}, but its "since" names no day (YYYY-MM-DD, and not after today by UTC): with a day, the entry settles the pulls it front-ran up to that day`
       );
       deps.print(
         "  or, if this pull was looked into by itself, add to REVIEWED_TRANSACTIONS in the same file:"

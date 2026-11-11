@@ -79,6 +79,8 @@ export async function syncLiveToken(
     maxTransactions?: number;
     /** The most entries of the token's list this reading looks at. Default: no limit. */
     maxListed?: number;
+    /** The most whole blocks this reading asks for. Default: no limit. */
+    maxBlocks?: number;
   } = {}
 ): Promise<TokenSyncReport | null> {
   const history = createChainHistory(
@@ -100,6 +102,7 @@ export async function syncLiveToken(
       },
       maxTransactions: options.maxTransactions,
       maxListed: options.maxListed,
+      maxBlocks: options.maxBlocks,
     },
     { mint, launchRecord: launch.address }
   );

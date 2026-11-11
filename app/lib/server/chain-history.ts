@@ -349,10 +349,17 @@ export function createPacedSender(
         controller.abort();
       }, timeoutMs);
     });
-    const answer = request(controller.signal);
-    // What a request given up brings later mustn't end as an unhandled rejection.
-    answer.catch(() => {});
+    // Whoever waits for `late` waits for it in the race below. Should its
+    // time ever run out with nobody waiting, that mustn't end the process.
+    late.catch(() => {});
     try {
+      // Inside the `try`: a request can throw before it returns a promise
+      // (the RPC library does, for a slot too large to send), and the timer
+      // has to be cleared then too. Left armed, it would reject `late` long
+      // after the caller had its error.
+      const answer = request(controller.signal);
+      // What a request given up brings later mustn't end as an unhandled rejection.
+      answer.catch(() => {});
       return await Promise.race([answer, late]);
     } finally {
       clearTimeout(timer);
