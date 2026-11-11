@@ -48,11 +48,18 @@ export function withNewest(
   };
 }
 
-/** The list with the next older page below it. */
+/**
+ * The list with the next older page below it. `askedWith` is the cursor
+ * the page was asked for with: if the list's end is no longer there (the
+ * list started again from the newest while the page was on its way), the
+ * page belongs to a list that is gone, and isn't put under this one.
+ */
 export function withOlder(
   list: TradesList,
+  askedWith: string,
   page: Pick<MarketTradesPayload, "trades" | "older">
 ): TradesList {
+  if (list.older !== askedWith) return list;
   const listed = new Set(list.trades.map(tradeKey));
   return {
     trades: [
