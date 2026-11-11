@@ -124,6 +124,7 @@ run("the preflight against real databases", () => {
       "0007_app_role",
       "0008_pending_closes",
       "0009_token_events",
+      "0010_whole_slot_cursors",
     ]);
     expect(report.counts).toEqual({ members: 0, membersWithoutWallet: 0, connections: 0, pendingInvites: 0 });
   });

@@ -11,7 +11,9 @@
  * Skipped when TEST_DATABASE_URL is not set.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
@@ -70,6 +72,86 @@ describe("migration 0009", () => {
       'GRANT SELECT, INSERT ON TABLE "pull_checks" TO "bench_app";',
       'GRANT SELECT, INSERT ON TABLE "pull_check_outflows" TO "bench_app";',
     ]);
+  });
+});
+
+describe("migration 0010", () => {
+  test("comes after every earlier migration, and is one statement that changes no table", () => {
+    const journal = JSON.parse(readFileSync(`${MIGRATIONS}/meta/_journal.json`, "utf8")) as Journal;
+    const own = journal.entries[10];
+    expect({ idx: own.idx, tag: own.tag }).toEqual({ idx: 10, tag: "0010_whole_slot_cursors" });
+    for (const entry of journal.entries.slice(0, 10)) expect(entry.when).toBeLessThan(own.when);
+    const statements = readFileSync(`${MIGRATIONS}/0010_whole_slot_cursors.sql`, "utf8")
+      .split("--> statement-breakpoint")
+      .map((statement) => statement.replace(/^--.*$/gm, "").trim());
+    expect(statements).toEqual(['UPDATE "token_event_cursors" SET "slot" = "slot" - 1;']);
+    // The tables are 0009's: the two snapshots differ in nothing but their ids.
+    const tables = (tag: string) => {
+      const snapshot = JSON.parse(readFileSync(`${MIGRATIONS}/meta/${tag}_snapshot.json`, "utf8"));
+      delete snapshot.id;
+      delete snapshot.prevId;
+      return snapshot;
+    };
+    expect(tables("0010")).toEqual(tables("0009"));
+  });
+});
+
+run("migration 0010, on a database that was read before it", () => {
+  const NAME = "bench_test_whole_slot_cursors";
+  let admin: postgres.Sql;
+  let owner: postgres.Sql;
+  let before: string;
+
+  beforeAll(async () => {
+    admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
+    await admin.unsafe(`drop database if exists "${NAME}" with (force)`).simple();
+    await admin.unsafe(`create database "${NAME}"`).simple();
+    const url = new URL(ADMIN_URL!);
+    url.pathname = `/${NAME}`;
+    owner = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    // The state before it: a copy of our migrations whose journal stops after 0009.
+    before = mkdtempSync(join(tmpdir(), "bench-before-0010-"));
+    cpSync(MIGRATIONS, before, { recursive: true });
+    const journalPath = join(before, "meta", "_journal.json");
+    const journal = JSON.parse(readFileSync(journalPath, "utf8")) as Journal;
+    journal.entries = journal.entries.slice(0, 10);
+    writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+    await migrate(drizzle(owner), { migrationsFolder: before });
+  }, 60_000);
+
+  afterAll(async () => {
+    await owner?.end();
+    await admin?.unsafe(`drop database if exists "${NAME}" with (force)`).simple();
+    await admin?.end();
+    if (before) rmSync(before, { recursive: true, force: true });
+  }, 60_000);
+
+  test("every cursor is put one slot back, so that slot is read again whole; nothing else changes", async () => {
+    // As the reader left them until now: a cursor names the newest transaction read, and its
+    // slot may hold others that weren't.
+    await owner`insert into token_event_cursors (mint, signature, slot) values
+      ('MintA', 'pull-a', 400), ('MintB', 'claim-b', 1), ('MintC', 'launch-c', 0)`;
+    await owner`insert into token_events (mint, signature, ordinal, kind, slot, block_time, fees_lamports)
+      values ('MintA', 'pull-a', 0, 'fees_claimed', 400, now(), 7)`;
+    const [{ updated }] = await owner`select updated_at::text as updated from token_event_cursors where mint = 'MintA'`;
+
+    await migrate(drizzle(owner), { migrationsFolder: MIGRATIONS });
+    const cursors = await owner`select mint, signature, slot::text as slot, updated_at::text as updated
+      from token_event_cursors order by mint`;
+    expect(cursors.map((row) => [row.mint, row.signature, row.slot])).toEqual([
+      ["MintA", "pull-a", "399"],
+      ["MintB", "claim-b", "0"],
+      // A slot can't be below 0 on the chain; a cursor there reads everything.
+      ["MintC", "launch-c", "-1"],
+    ]);
+    expect(cursors[0].updated).toBe(updated);
+    const events = await owner`select signature, slot::text as slot, fees_lamports::text as fees from token_events`;
+    expect(events.map((row) => ({ ...row }))).toEqual([{ signature: "pull-a", slot: "400", fees: "7" }]);
+
+    // Applied once: migrating again moves nothing.
+    await migrate(drizzle(owner), { migrationsFolder: MIGRATIONS });
+    const [{ slot }] = await owner`select slot::text as slot from token_event_cursors where mint = 'MintA'`;
+    expect(slot).toBe("399");
   });
 });
 
