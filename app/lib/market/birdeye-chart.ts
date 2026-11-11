@@ -10,6 +10,9 @@
  * that isn't one is refused, so no text from elsewhere can change where the
  * frame points.
  *
+ * The widget has a dark and a light theme. A token's chart takes the one
+ * the site is shown in (docs/docs-index.md, step 8): `chartThemeForSite`.
+ *
  * Pure. No server-only code.
  */
 import { isAddress } from "@solana/kit";
@@ -18,6 +21,17 @@ import { isAddress } from "@solana/kit";
 export const BIRDEYE_CHART_BASE_URL = "https://embed.birdeye.so/tv-widget/";
 
 export type BirdeyeChartTheme = "dark" | "light";
+
+/**
+ * The widget's theme for the site's own, as the site's light/dark switch
+ * has it: light where the site is light, dark otherwise. Dark is the
+ * site's default, and what holds before the browser knows.
+ */
+export function chartThemeForSite(
+  siteTheme: string | undefined
+): BirdeyeChartTheme {
+  return siteTheme === "light" ? "light" : "dark";
+}
 
 export type BirdeyeChartInput = {
   /** The token's mint. */
