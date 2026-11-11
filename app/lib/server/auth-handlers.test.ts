@@ -127,21 +127,34 @@ describe("POST /api/auth/logout and GET /api/me", () => {
     const signedOut = await handleMe({
       sessionUser: async () => null,
       memberWallet: async () => "So1Address",
+      isNetworkMember: async () => true,
     });
     expect(signedOut.status).toBe(401);
-    expect(signedOut.headers.get("cache-control")).toBe("no-store");
+    expect(signedOut.headers.get("cache-control")).toBe("private, no-store");
 
     const me = await handleMe({
       sessionUser: async () => ({
         id: "user-1",
+        xUserId: "x-1",
         xHandle: "lena_x",
+        xName: "Lena on X",
+        xAvatarUrl: "https://pbs.twimg.com/profile_images/1/lena_normal.jpg",
         benchHandle: "lena",
+        name: null,
+        tokenNumber: 7,
+        onboardedAt: new Date("2026-11-01T00:00:00Z"),
       }),
       memberWallet: async (userId) =>
         userId === "user-1" ? "So1Address" : null,
+      isNetworkMember: async (member) => member.xUserId === "x-1",
     });
     expect(me.status).toBe(200);
-    expect(me.headers.get("cache-control")).toBe("no-store");
-    expect(await me.json()).toEqual({ handle: "lena", wallet: "So1Address" });
+    expect(me.headers.get("cache-control")).toBe("private, no-store");
+    // The two fields the dev pages read stay what they were (the whole
+    // answer: me.test.ts).
+    expect(await me.json()).toMatchObject({
+      handle: "lena",
+      wallet: "So1Address",
+    });
   });
 });

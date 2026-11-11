@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { readMe, type MeDependencies } from "./me";
 import { WalletMismatchError } from "./turnkey-wallet";
 import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
 
@@ -93,30 +94,18 @@ export async function handleLogout(
 }
 
 /**
- * GET /api/me: the signed-in member, for their own browser only: handle and
- * their own wallet (docs/connections-and-approvals.md, Opening tokens safely,
- * Hidden wallets rule 2). Never cached.
+ * GET /api/me: the signed-in member, for their own browser only: who they
+ * are on Bench and their own wallet (docs/connections-and-approvals.md,
+ * Opening tokens safely, Hidden wallets rule 2). The answer is the one the
+ * site's layout renders the page with (me.ts). Never cached.
  */
-export async function handleMe(deps: {
-  sessionUser(): Promise<{
-    id: string;
-    xHandle: string;
-    benchHandle: string | null;
-  } | null>;
-  memberWallet(userId: string): Promise<string | null>;
-}): Promise<Response> {
-  const headers = { "cache-control": "no-store" };
-  const user = await deps.sessionUser();
-  if (!user)
+export async function handleMe(deps: MeDependencies): Promise<Response> {
+  const headers = { "cache-control": "private, no-store" };
+  const me = await readMe(deps);
+  if (!me)
     return Response.json(
       { error: { code: "signed_out", message: "Not signed in" } },
       { status: 401, headers }
     );
-  return Response.json(
-    {
-      handle: user.benchHandle ?? user.xHandle,
-      wallet: await deps.memberWallet(user.id),
-    },
-    { headers }
-  );
+  return Response.json(me, { headers });
 }

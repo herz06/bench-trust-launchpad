@@ -14,3 +14,6 @@ app/lib/server/wallet-crypto.ts
 # Design docs: kept exactly as written
 docs
 CLAUDE.md
+# The prototype's stylesheets, taken as they are
+app/(site)/bench.css
+app/(site)/site.css
