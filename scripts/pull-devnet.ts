@@ -112,6 +112,7 @@ import {
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
   type Address,
+  type FixedSizeDecoder,
   type Instruction,
   type KeyPairSigner,
   type ReadonlyUint8Array,
@@ -190,6 +191,7 @@ import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import { readFeeState } from "../app/lib/server/fee-chain";
 import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
+import { readProgramData } from "../app/lib/server/program-logs";
 import { handlePullRelay } from "../app/lib/server/pull-handler";
 import {
   createPullRelayDependencies,
@@ -441,37 +443,31 @@ async function measured(signature: Signature): Promise<string> {
   return `version ${found.version}, ${found.meta?.computeUnitsConsumed ?? "?"} compute units, ${bytes} bytes, fee ${found.meta?.fee ?? "?"} lamports`;
 }
 
-/** The pull's own account of itself: its `Pulled` event, from the transaction's logs. */
-async function pulledEvent(signature: Signature): Promise<PulledEvent | null> {
-  const found = await landed(signature);
-  for (const line of found?.meta?.logMessages ?? []) {
-    if (!line.startsWith("Program data: ")) continue;
-    const bytes = new Uint8Array(
-      getBase64Encoder().encode(line.slice("Program data: ".length))
-    );
-    if (PULLED_EVENT_DISCRIMINATOR.every((byte, i) => bytes[i] === byte))
-      return getPulledEventDecoder().decode(bytes);
-  }
-  return null;
-}
-
-/** One of the program's events from a landed transaction's logs; null if it logged none of this kind. */
+/**
+ * One of the program's events from a landed transaction's logs; null if it
+ * logged none of this kind. Only a line the program wrote in its own call
+ * frame counts (app/lib/server/program-logs.ts): another program can print a
+ * look-alike.
+ */
 async function eventOf<Event>(
   signature: Signature,
   discriminator: ReadonlyUint8Array,
-  decoder: { decode(bytes: Uint8Array): Event }
+  decoder: FixedSizeDecoder<Event>
 ): Promise<Event | null> {
   const found = await landed(signature);
-  for (const line of found?.meta?.logMessages ?? []) {
-    if (!line.startsWith("Program data: ")) continue;
-    const bytes = new Uint8Array(
-      getBase64Encoder().encode(line.slice("Program data: ".length))
-    );
-    if (discriminator.every((byte, i) => bytes[i] === byte))
+  const { data } = readProgramData(found?.meta?.logMessages ?? []);
+  for (const bytes of data)
+    if (
+      bytes.length === decoder.fixedSize &&
+      discriminator.every((byte, i) => bytes[i] === byte)
+    )
       return decoder.decode(bytes);
-  }
   return null;
 }
+
+/** The pull's own account of itself: its `Pulled` event. */
+const pulledEvent = (signature: Signature): Promise<PulledEvent | null> =>
+  eventOf(signature, PULLED_EVENT_DISCRIMINATOR, getPulledEventDecoder());
 
 async function readGlobal(): Promise<Global> {
   const [address] = await findGlobalPda();
