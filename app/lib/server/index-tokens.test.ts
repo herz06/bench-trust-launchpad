@@ -1,0 +1,1135 @@
+import "./test-env";
+import { beforeEach, describe, expect, test } from "bun:test";
+import type { Address, Signature } from "@solana/kit";
+import {
+  INDEX_TOKENS_USAGE,
+  indexTokens,
+  IndexUsageError,
+  MAX_FAILURES_IN_A_ROW,
+  parseIndexTokensArguments,
+  UNCHECKED_GRACE_SECONDS,
+  type IndexDependencies,
+  type LiveLaunch,
+  type PullVerdictName,
+} from "./index-tokens";
+import {
+  address,
+  landed,
+  ranClaim,
+  ranCollect,
+  ranPull,
+  ranReseed,
+  type Ran,
+} from "./test-bench-actions";
+import type { TokenEventsRpc } from "./token-events";
+import { createMemoryTokenEventStore } from "./token-events-store";
+import type {
+  PullCheck,
+  PullOutflow,
+  PullToCheck,
+  TokenEventStore,
+  WatchTransaction,
+} from "./token-events-types";
+
+const VALIDATOR = address(101);
+const OTHER_VALIDATOR = address(102);
+const SECRET_RPC_URL = "https://rpc.example/?api-key=secret-key";
+
+type Landed = {
+  name: string;
+  slot: bigint;
+  /** What ran in it, in order. */
+  ran?: Ran[];
+  /** Its logs, where they aren't simply what ran. */
+  logs?: readonly string[] | null;
+  /** The node lists it but doesn't serve it. */
+  unserved?: boolean;
+};
+
+/** A token on the fake chain: its launch record and that record's transactions, oldest first. */
+type Token = {
+  mint: Address;
+  launch: LiveLaunch | "not-final" | null;
+  history: Landed[];
+  /** The node fails every request about this token. */
+  broken?: boolean;
+  /** The node's list of its transactions leaves out everything up to here. */
+  listedFrom?: number;
+};
+
+const START = 1_800_000_000n;
+const timeOf = (slot: bigint) => START + slot;
+
+function token(
+  seed: number,
+  pulls: number,
+  history: Landed[],
+  launch: Partial<LiveLaunch> = {}
+): Token & { launch: LiveLaunch } {
+  return {
+    mint: address(seed),
+    launch: {
+      address: address(seed + 50),
+      pool: address(seed + 100),
+      pulls,
+      lastPullAt: pulls > 0 ? START : null,
+      restartPending: false,
+      ...launch,
+    },
+    history,
+  };
+}
+
+let store: TokenEventStore;
+let printed: string[];
+beforeEach(() => {
+  store = createMemoryTokenEventStore();
+  printed = [];
+});
+
+type Scenario = {
+  tokens: Token[];
+  /** What the watch says of a pull, by its signature; checked and clean if absent. */
+  unchecked?: Record<string, string>;
+  /** A pull's verdict, by its signature; clean if absent. */
+  verdicts?: Record<string, PullVerdictName>;
+  /** The pulls whose front-run comes with enough for a leak elsewhere in the window. */
+  leaks?: readonly string[];
+  blocklist?: readonly string[];
+  reviewed?: readonly string[];
+  now?: bigint;
+};
+
+function dependencies(scenario: Scenario) {
+  const calls = { checkPull: [] as PullToCheck[], transaction: 0 };
+  const byRecord = (record: Address) =>
+    scenario.tokens.find(
+      (entry) =>
+        entry.launch !== null &&
+        entry.launch !== "not-final" &&
+        entry.launch.address === record
+    )!;
+  const failing = () => new Error(`fetch failed for ${SECRET_RPC_URL}`);
+  const rpc: TokenEventsRpc = {
+    async signatures(record, before, limit) {
+      const entry = byRecord(record);
+      if (entry.broken) throw failing();
+      const newestFirst = entry.history.slice(entry.listedFrom ?? 0).reverse();
+      const from = before
+        ? newestFirst.findIndex((one) => one.name === before) + 1
+        : 0;
+      return newestFirst.slice(from, from + limit).map((one) => ({
+        signature: one.name as Signature,
+        slot: one.slot,
+        blockTime: timeOf(one.slot),
+        failed: false,
+      }));
+    },
+    async transaction(signature): Promise<WatchTransaction | null> {
+      calls.transaction += 1;
+      for (const entry of scenario.tokens) {
+        const one = entry.history.find(({ name }) => name === signature);
+        if (!one) continue;
+        if (one.unserved) return null;
+        const whole = landed(one.ran ?? []);
+        return {
+          signature,
+          slot: one.slot,
+          blockTime: timeOf(one.slot),
+          failed: false,
+          accountKeys: [],
+          preTokenBalances: [],
+          postTokenBalances: [],
+          logMessages: one.logs === undefined ? whole.logMessages : one.logs,
+          instructions: whole.instructions,
+        };
+      }
+      return null;
+    },
+  };
+  const outflow: PullOutflow = {
+    signature: "a-sell" as Signature,
+    slot: 0n,
+    blockTime: null,
+    txIndex: 3,
+    leader: VALIDATOR,
+    solOutLamports: 500_000_000n,
+    tokenDelta: 7_000n,
+  };
+  const elsewhere: PullOutflow = {
+    signature: "a-leak" as Signature,
+    slot: 0n,
+    blockTime: null,
+    txIndex: null,
+    leader: OTHER_VALIDATOR,
+    solOutLamports: 30_000_000_000n,
+    tokenDelta: 9_000n,
+  };
+  const deps: IndexDependencies = {
+    listLiveTokens: async () => scenario.tokens.map(({ mint }) => ({ mint })),
+    async launchRecord(mint) {
+      const entry = scenario.tokens.find((one) => one.mint === mint)!;
+      if (entry.broken) throw failing();
+      return entry.launch;
+    },
+    async poolVaults(pool) {
+      return { tokenVault: address(250), solVault: pool };
+    },
+    rpc,
+    store,
+    async checkPull(pull) {
+      calls.checkPull.push(pull);
+      const reason = scenario.unchecked?.[pull.signature];
+      if (reason) return { unchecked: reason };
+      const check: PullCheck = {
+        pullSignature: pull.signature,
+        mint: pull.mint,
+        slot: pull.slot,
+        txIndex: 18,
+        leader: VALIDATOR,
+        windowStartSlot: pull.slot - 160n,
+        contextStartTime: pull.blockTime - 600n,
+        outflows: scenario.verdicts?.[pull.signature]
+          ? [
+              ...(scenario.leaks?.includes(pull.signature)
+                ? [{ ...elsewhere, slot: pull.slot - 100n }]
+                : []),
+              { ...outflow, slot: pull.slot },
+            ]
+          : [],
+      };
+      return { checked: check };
+    },
+    verdictOf: (check) => {
+      const leak = check.outflows.filter(
+        ({ signature }) => signature === elsewhere.signature
+      );
+      return {
+        verdict: scenario.verdicts?.[check.pullSignature] ?? "clean",
+        outflows: check.outflows.filter((one) => !leak.includes(one)),
+        leak,
+      };
+    },
+    blocklist: (scenario.blocklist ?? []).map((identity) => ({
+      identity,
+      reason: "test",
+      since: "2026-11-10",
+    })),
+    reviewed: (scenario.reviewed ?? []).map((signature) => ({
+      signature,
+      reason: "test",
+      since: "2026-11-10",
+    })),
+    now: () => scenario.now ?? START + 1_000n,
+    print: (line) => printed.push(line),
+  };
+  return { deps, calls };
+}
+
+const pulled = (mint: Address, pulls: number, paid = 2_000_000_000n) =>
+  ranPull({ mint, pulls, paid });
+
+const TT_A = () =>
+  token(1, 2, [
+    { name: "launch-a", slot: 10n },
+    { name: "pull-a1", slot: 20n, ran: [pulled(address(1), 1)] },
+    { name: "claim-a", slot: 30n, ran: [ranClaim({ mint: address(1) })] },
+    { name: "pull-a2", slot: 40n, ran: [pulled(address(1), 2)] },
+  ]);
+const TT_B = () =>
+  token(2, 1, [
+    { name: "pull-b1", slot: 25n, ran: [pulled(address(2), 1, 77n)] },
+  ]);
+
+/** Nothing printed names a transaction or a validator, or holds anything of an error. */
+function expectNoEvidence(tokens: Token[]) {
+  const text = printed.join("\n");
+  for (const entry of tokens)
+    for (const one of entry.history) expect(text).not.toContain(one.name);
+  expect(text).not.toContain(VALIDATOR);
+  expect(text).not.toContain("secret-key");
+}
+/** And no token either: counts only. */
+function expectCountsOnly(tokens: Token[]) {
+  expectNoEvidence(tokens);
+  for (const entry of tokens)
+    expect(printed.join("\n")).not.toContain(entry.mint);
+}
+
+const NOTHING_WAITS = [
+  "findings waiting for a decision: 0 (front-run 0, leak suspected 0)",
+  "pulls that couldn't be checked for more than an hour: 0",
+  "transactions that weren't read whole: 0",
+];
+const AFTER_AN_HOUR = (slot: bigint) =>
+  timeOf(slot) + UNCHECKED_GRACE_SECONDS + 1n;
+
+describe("a run", () => {
+  test("reads every live token's transactions and checks every pull it stored", async () => {
+    const tokens = [TT_A(), TT_B()];
+    const { deps, calls } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+
+    expect((await store.events(address(1))).map((event) => event.kind)).toEqual(
+      ["pulled", "fees_claimed", "pulled"]
+    );
+    expect((await store.events(address(2))).map((event) => event.kind)).toEqual(
+      ["pulled"]
+    );
+    // Each pull was handed to the watch with its pool's vaults and what it paid.
+    expect(calls.checkPull.map((pull) => pull.signature as string)).toEqual([
+      "pull-a1",
+      "pull-b1",
+      "pull-a2",
+    ]);
+    expect(calls.checkPull[1]).toEqual({
+      signature: "pull-b1" as Signature,
+      slot: 25n,
+      blockTime: timeOf(25n),
+      mint: address(2),
+      tokenVault: address(250),
+      solVault: address(102),
+      paidLamports: 77n,
+      keptLamports: 7n,
+    });
+    expect(await store.uncheckedPulls()).toEqual([]);
+    expect(await store.checks()).toHaveLength(3);
+    expect(printed).toEqual([
+      "[index-tokens] run",
+      "live tokens: 2, read: 2",
+      "transactions read: 5, events stored: 4",
+      "pulls checked: 3",
+      ...NOTHING_WAITS,
+    ]);
+    expectCountsOnly(tokens);
+  });
+
+  test("a second run reads and checks nothing", async () => {
+    const { deps, calls } = dependencies({ tokens: [TT_A(), TT_B()] });
+    await indexTokens(deps, { mode: "run" });
+    calls.checkPull.length = 0;
+    calls.transaction = 0;
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(calls.transaction).toBe(0);
+    expect(calls.checkPull).toEqual([]);
+    expect(printed.slice(1, 4)).toEqual([
+      "live tokens: 2, read: 2",
+      "transactions read: 0, events stored: 0",
+      "pulls checked: 0",
+    ]);
+  });
+
+  test("a token that can't be read is counted and passed over, and nothing of the error is printed", async () => {
+    const broken = { ...TT_A(), broken: true };
+    const noRecord = { ...token(3, 0, []), launch: null };
+    const tokens = [broken, TT_B(), noRecord];
+    const { deps } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect((await store.events(address(2))).map((event) => event.kind)).toEqual(
+      ["pulled"]
+    );
+    expect(printed).toContain("live tokens: 3, read: 1");
+    expect(printed).toContain("tokens that couldn't be read: 2");
+    expectCountsOnly(tokens);
+  });
+
+  test("after three tokens in a row that can't be read, the run reads no more", async () => {
+    const broken = (seed: number) => ({ ...token(seed, 0, []), broken: true });
+    const tokens = [broken(11), broken(12), broken(13), TT_B()];
+    expect(tokens).toHaveLength(MAX_FAILURES_IN_A_ROW + 1);
+    const { deps, calls } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(calls.transaction).toBe(0);
+    expect(printed).toContain(
+      "tokens that couldn't be read: 3 (stopped after three in a row)"
+    );
+  });
+
+  test("a token launched seconds ago, not final yet, is left for the next run", async () => {
+    const young: Token = { ...token(3, 0, []), launch: "not-final" };
+    const tokens = [young, TT_B()];
+    const { deps } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(printed).toContain("live tokens: 2, read: 1");
+    expect(printed).toContain(
+      "tokens whose launch isn't final yet: 1 (the next run reads them)"
+    );
+    // Three of them in a row are no cluster's problem either.
+    const many = [3, 4, 5].map((seed): Token => ({
+      ...token(seed, 0, []),
+      launch: "not-final",
+    }));
+    printed.length = 0;
+    expect(
+      await indexTokens(dependencies({ tokens: [...many, TT_B()] }).deps, {
+        mode: "run",
+      })
+    ).toEqual({ ok: true });
+    expect(printed).toContain("live tokens: 4, read: 1");
+  });
+
+  test("more transactions than one run reads: said, and no failure", async () => {
+    const { deps } = dependencies({ tokens: [TT_A()] });
+    expect(
+      await indexTokens({ ...deps, maxTransactions: 2 }, { mode: "run" })
+    ).toEqual({ ok: true });
+    expect(printed).toContain(
+      "tokens with more transactions than one run reads: 1 (run again)"
+    );
+    expect(printed).toContain("transactions read: 2, events stored: 1");
+  });
+
+  test("somebody's transactions that only name the launch record store nothing and fail nothing", async () => {
+    const entry = TT_B();
+    entry.history.push({
+      name: "overflown",
+      slot: 26n,
+      logs: [`Program ${address(9)} invoke [1]`, "Log truncated"],
+    });
+    const { deps } = dependencies({ tokens: [entry] });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(printed).toContain("transactions read: 2, events stored: 1");
+    expect(printed).toContain("transactions that weren't read whole: 0");
+  });
+});
+
+describe("what the launch record counts and the database doesn't hold", () => {
+  test("a pull that isn't stored yet is counted while it is young, and waits for a person after an hour", async () => {
+    const entry = TT_B();
+    // The record counts a second pull, half a minute old, that the node
+    // doesn't list yet.
+    entry.launch.pulls = 2;
+    entry.launch.lastPullAt = timeOf(70n);
+    const scenario: Scenario = { tokens: [entry], now: timeOf(100n) };
+    expect(
+      await indexTokens(dependencies(scenario).deps, { mode: "run" })
+    ).toEqual({ ok: true });
+    expect(printed).toContain(
+      "tokens with a pull the launch record counts that isn't stored yet: 1 (the next run goes on)"
+    );
+    expectCountsOnly([entry]);
+
+    printed.length = 0;
+    scenario.now = AFTER_AN_HOUR(70n);
+    expect(
+      await indexTokens(dependencies(scenario).deps, { mode: "run" })
+    ).toEqual({ ok: false });
+    // Named by its mint: the run is the one that can see it.
+    const at = printed.indexOf(
+      "tokens with a pull the launch record counts that isn't stored after an hour: 1"
+    );
+    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
+    expectNoEvidence([entry]);
+  });
+
+  test("a backlog in front of a pull doesn't keep it quiet: after an hour the run is not ok, read to its end or not", async () => {
+    const entry = token(
+      5,
+      1,
+      [
+        ...Array.from({ length: 6 }, (_, at) => ({
+          name: `naming-${at}`,
+          slot: BigInt(10 + at),
+        })),
+        { name: "pull-behind", slot: 30n, ran: [pulled(address(5), 1)] },
+      ],
+      { lastPullAt: timeOf(30n) }
+    );
+    const scenario: Scenario = { tokens: [entry], now: AFTER_AN_HOUR(30n) };
+    const { deps } = dependencies(scenario);
+    const slow = { ...deps, maxTransactions: 3 };
+    // Two runs don't reach the pull.
+    for (const read of [3, 3]) {
+      printed.length = 0;
+      expect(await indexTokens(slow, { mode: "run" })).toEqual({ ok: false });
+      expect(printed).toContain(`transactions read: ${read}, events stored: 0`);
+      expect(printed).toContain(
+        "tokens with more transactions than one run reads: 1 (run again)"
+      );
+      expect(printed).toContain(`  ${entry.mint}`);
+    }
+    // The third stores it, and checks it.
+    printed.length = 0;
+    await indexTokens(slow, { mode: "run" });
+    expect(printed).toContain("transactions read: 1, events stored: 1");
+    expect(printed).toContain("pulls checked: 1");
+    expect(printed.join("\n")).not.toContain("isn't stored");
+  });
+
+  test("a transaction the node lists and doesn't serve: a lagging node at first, a stalled token after an hour", async () => {
+    const entry = TT_A();
+    entry.history[2].unserved = true;
+    const scenario: Scenario = { tokens: [entry] };
+    expect(
+      await indexTokens(dependencies(scenario).deps, { mode: "run" })
+    ).toEqual({ ok: true });
+    expect(printed).toContain(
+      "tokens where the node didn't serve a transaction yet: 1 (the next run goes on)"
+    );
+    // The pull behind it isn't stored, and its time counts too.
+    expect(printed).toContain(
+      "tokens with a pull the launch record counts that isn't stored yet: 1 (the next run goes on)"
+    );
+
+    printed.length = 0;
+    scenario.now = AFTER_AN_HOUR(30n);
+    expect(
+      await indexTokens(dependencies(scenario).deps, { mode: "run" })
+    ).toEqual({ ok: false });
+    const at = printed.indexOf(
+      "tokens where the node hasn't served a listed transaction for an hour: 1"
+    );
+    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
+  });
+
+  test("a list of transactions that isn't whole: nothing is read from it, and the run is not ok", async () => {
+    const entry = TT_A();
+    const { deps, calls } = dependencies({ tokens: [entry] });
+    await indexTokens({ ...deps, maxTransactions: 1 }, { mode: "run" });
+    // The node has dropped the token's older transactions, the one the
+    // cursor names among them.
+    entry.listedFrom = 2;
+    calls.transaction = 0;
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(calls.transaction).toBe(0);
+    const at = printed.indexOf(
+      "tokens whose list of transactions the node didn't give whole (nothing was read): 1"
+    );
+    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
+  });
+
+  test("stored restarts that don't match the launch record", async () => {
+    const entry = token(
+      6,
+      1,
+      [
+        {
+          name: "pull-pending",
+          slot: 20n,
+          ran: [ranPull({ mint: address(6), pulls: 1, restartPending: true })],
+        },
+      ],
+      // The record says no restart is owed, and no `reseed` is listed.
+      { restartPending: false }
+    );
+    const { deps } = dependencies({ tokens: [entry] });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    const at = printed.indexOf(
+      "tokens whose stored restarts don't match the launch record: 1"
+    );
+    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
+
+    // With the restart listed, they match.
+    entry.history.push({
+      name: "reseed",
+      slot: 25n,
+      ran: [ranReseed({ mint: address(6) })],
+    });
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+  });
+
+  test("a restart that became final while the token was read is no mismatch", async () => {
+    const entry = token(
+      6,
+      1,
+      [
+        {
+          name: "pull-pending",
+          slot: 20n,
+          ran: [ranPull({ mint: address(6), pulls: 1, restartPending: true })],
+        },
+        { name: "reseed", slot: 25n, ran: [ranReseed({ mint: address(6) })] },
+      ],
+      { restartPending: true }
+    );
+    const { deps } = dependencies({ tokens: [entry] });
+    const record = deps.launchRecord;
+    let asked = 0;
+    deps.launchRecord = async (mint) => {
+      const launch = await record(mint);
+      asked += 1;
+      // From the second time on the record has the restart too.
+      return asked > 1 && launch && launch !== "not-final"
+        ? { ...launch, restartPending: false }
+        : launch;
+    };
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(asked).toBe(2);
+  });
+});
+
+describe("pulls that can't be checked yet", () => {
+  test("are counted with the reason, left without a check, and tried again", async () => {
+    const tokens = [TT_B()];
+    const scenario: Scenario = {
+      tokens,
+      unchecked: { "pull-b1": "block-unavailable" },
+    };
+    const { deps, calls } = dependencies(scenario);
+    // A young pull: the node may lag.
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(printed).toContain("pulls checked: 0");
+    expect(printed).toContain(
+      "pulls that couldn't be checked yet: 1 (block-unavailable 1); the next run tries again"
+    );
+    expect(await store.checks()).toEqual([]);
+
+    scenario.unchecked = {};
+    await indexTokens(deps, { mode: "run" });
+    expect(calls.checkPull).toHaveLength(2);
+    expect(await store.checks()).toHaveLength(1);
+  });
+
+  test("an hour after it landed, an unchecked pull waits for a decision, until it is listed as reviewed", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      unchecked: { "pull-b1": "vault-chain-broken" },
+      now: AFTER_AN_HOUR(25n),
+    };
+    const { deps } = dependencies(scenario);
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(printed).toContain(
+      "pulls that couldn't be checked for more than an hour: 1"
+    );
+    expect(printed.at(-1)).toBe(
+      "  npm run index-tokens -- --report shows them"
+    );
+
+    const settled = dependencies({ ...scenario, reviewed: ["pull-b1"] });
+    printed.length = 0;
+    expect(await indexTokens(settled.deps, { mode: "run" })).toEqual({
+      ok: true,
+    });
+  });
+
+  test("a check that can't name the block's validator isn't stored while the pull is young: the node may still tell", async () => {
+    const scenario: Scenario = { tokens: [TT_B()] };
+    const { deps } = dependencies(scenario);
+    const check = deps.checkPull;
+    let leader: Address | null = null;
+    deps.checkPull = async (pull) => {
+      const result = await check(pull);
+      return "checked" in result
+        ? { checked: { ...result.checked, leader } }
+        : result;
+    };
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(printed).toContain(
+      "pulls that couldn't be checked yet: 1 (validator-unknown 1); the next run tries again"
+    );
+    expect(await store.checks()).toEqual([]);
+
+    // The next run's node knows it.
+    leader = VALIDATOR;
+    await indexTokens(deps, { mode: "run" });
+    expect((await store.checks()).map(({ check }) => check.leader)).toEqual([
+      VALIDATOR,
+    ]);
+  });
+
+  test("an outflow inside the window whose slot's validator can't be told holds the check back too; an old pull is stored as far as it is known", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      // The fake watch gives a flagged pull one outflow, in the pull's slot.
+      verdicts: { "pull-b1": "noted" },
+    };
+    const { deps } = dependencies(scenario);
+    const check = deps.checkPull;
+    deps.checkPull = async (pull) => {
+      const result = await check(pull);
+      return "checked" in result
+        ? {
+            checked: {
+              ...result.checked,
+              outflows: result.checked.outflows.map((outflow) => ({
+                ...outflow,
+                leader: null,
+              })),
+            },
+          }
+        : result;
+    };
+    await indexTokens(deps, { mode: "run" });
+    expect(await store.checks()).toEqual([]);
+    expect(printed).toContain(
+      "pulls that couldn't be checked yet: 1 (validator-unknown 1); the next run tries again"
+    );
+
+    // An hour on, the node won't tell anymore: the facts are stored without it.
+    deps.now = () => AFTER_AN_HOUR(25n);
+    await indexTokens(deps, { mode: "run" });
+    const [stored] = await store.checks();
+    expect(stored.check.outflows.map((outflow) => outflow.leader)).toEqual([
+      null,
+    ]);
+  });
+
+  test("a pool that can't be read leaves its pulls unchecked", async () => {
+    const { deps, calls } = dependencies({ tokens: [TT_B()] });
+    deps.poolVaults = async () => null;
+    await indexTokens(deps, { mode: "run" });
+    expect(calls.checkPull).toEqual([]);
+    expect(printed).toContain(
+      "pulls that couldn't be checked yet: 1 (pool-unreadable 1); the next run tries again"
+    );
+  });
+
+  test("a watch that fails on one pull still checks the others, and prints nothing of the error", async () => {
+    const tokens = [TT_A()];
+    const { deps } = dependencies({ tokens });
+    const check = deps.checkPull;
+    deps.checkPull = async (pull) => {
+      if (pull.signature === "pull-a1")
+        throw new Error(`fetch failed for ${SECRET_RPC_URL}`);
+      return await check(pull);
+    };
+    await indexTokens(deps, { mode: "run" });
+    expect(printed).toContain("pulls checked: 1");
+    expect(printed).toContain(
+      "pulls that couldn't be checked yet: 1 (failed 1); the next run tries again"
+    );
+    expectCountsOnly(tokens);
+  });
+});
+
+describe("findings", () => {
+  test("a front-run waits for a decision until its validator is listed", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "front-run" },
+    };
+    const { deps } = dependencies(scenario);
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 1, leak suspected 0)"
+    );
+    expectCountsOnly(scenario.tokens);
+
+    // Another validator on the list settles nothing; the pull's own does.
+    for (const [blocklist, ok] of [
+      [[OTHER_VALIDATOR], false],
+      [[VALIDATOR], true],
+    ] as const)
+      expect(
+        await indexTokens(dependencies({ ...scenario, blocklist }).deps, {
+          mode: "run",
+        })
+      ).toEqual({ ok });
+    // Listing the pull as reviewed settles it too.
+    expect(
+      await indexTokens(
+        dependencies({ ...scenario, reviewed: ["pull-b1"] }).deps,
+        { mode: "run" }
+      )
+    ).toEqual({ ok: true });
+  });
+
+  test("a front-run with enough for a leak in other validators' slots: listing the validator leaves the leak waiting", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "front-run" },
+      leaks: ["pull-b1"],
+    };
+    expect(
+      await indexTokens(dependencies(scenario).deps, { mode: "run" })
+    ).toEqual({ ok: false });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 1, leak suspected 0)"
+    );
+
+    // The validator is listed, also from an earlier pull: the rest still waits.
+    printed.length = 0;
+    const listed = dependencies({ ...scenario, blocklist: [VALIDATOR] });
+    expect(await indexTokens(listed.deps, { mode: "run" })).toEqual({
+      ok: false,
+    });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 0, leak suspected 1)"
+    );
+    printed.length = 0;
+    await indexTokens(listed.deps, { mode: "report" });
+    expect(printed.slice(2)).toEqual([
+      "leak suspected: pull pull-b1",
+      `  token ${address(2)}, slot 25, place 18 in its block, paid 0.000000077 SOL`,
+      `  produced by validator ${VALIDATOR}; window from slot -135`,
+      `  a-leak: took 30 SOL, a sell, 100 slots earlier, inside the window, validator ${OTHER_VALIDATOR}`,
+      "  once looked into, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts to settle it:",
+      '    { signature: "pull-b1", reason: "<what was found>", since: "<today>" },',
+    ]);
+
+    // Listing the pull as reviewed settles all of it.
+    expect(
+      await indexTokens(
+        dependencies({
+          ...scenario,
+          blocklist: [VALIDATOR],
+          reviewed: ["pull-b1"],
+        }).deps,
+        { mode: "run" }
+      )
+    ).toEqual({ ok: true });
+  });
+
+  test("SOL taken out below every threshold is noted, and waits for nobody", async () => {
+    const { deps } = dependencies({
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "noted" },
+    });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect((await store.checks())[0].check.outflows).toHaveLength(1);
+    expect(printed).toContain(
+      "findings waiting for a decision: 0 (front-run 0, leak suspected 0)"
+    );
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
+    expect(printed).toHaveLength(1);
+  });
+
+  test("a suspected leak is settled only by listing the pull as reviewed", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "leak suspected" },
+    };
+    expect(
+      await indexTokens(dependencies(scenario).deps, { mode: "run" })
+    ).toEqual({ ok: false });
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 0, leak suspected 1)"
+    );
+    expect(
+      await indexTokens(
+        dependencies({ ...scenario, blocklist: [VALIDATOR] }).deps,
+        { mode: "run" }
+      )
+    ).toEqual({ ok: false });
+    expect(
+      await indexTokens(
+        dependencies({ ...scenario, reviewed: ["pull-b1"] }).deps,
+        { mode: "run" }
+      )
+    ).toEqual({ ok: true });
+  });
+});
+
+describe("transactions that weren't read whole", () => {
+  /** A pull whose logs were cut off before its event, after a collection for another token. */
+  const cutPull = (): Token => {
+    const ran = [
+      ranCollect({ mint: address(2) }),
+      pulled(address(7), 1, 5_000_000_000n),
+    ];
+    return token(7, 1, [
+      {
+        name: "cut-pull",
+        slot: 20n,
+        ran,
+        logs: [
+          ...landed(ran).logMessages.slice(0, ran[0].logs.length + 1),
+          "Log truncated",
+        ],
+      },
+    ]);
+  };
+
+  test("a pull whose logs were cut off is stored, checked and counted, and waits for a person", async () => {
+    const tokens = [cutPull()];
+    const { deps, calls } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(printed).toContain("transactions read: 1, events stored: 1");
+    // The launch record's pull is in the database: no pull is missing.
+    expect(printed.join("\n")).not.toContain("isn't stored");
+    // It is checked as a pull that paid nothing: every share is larger.
+    expect(calls.checkPull).toHaveLength(1);
+    expect(calls.checkPull[0]).toMatchObject({
+      signature: "cut-pull",
+      paidLamports: 0n,
+      keptLamports: 0n,
+    });
+    expect(printed).toContain("pulls checked: 1");
+    expect(printed).toContain("transactions that weren't read whole: 1");
+    expectCountsOnly(tokens);
+  });
+
+  test("it keeps waiting in every run and in the report, until it is listed as reviewed", async () => {
+    const scenario: Scenario = { tokens: [cutPull()] };
+    const { deps, calls } = dependencies(scenario);
+    await indexTokens(deps, { mode: "run" });
+    // The next run reads nothing new: what waits is in the database.
+    calls.transaction = 0;
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(calls.transaction).toBe(0);
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: false });
+
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: false });
+    expect(printed).toEqual([
+      "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 1 transaction not read whole",
+      "",
+      "not read whole: transaction cut-pull",
+      "  slot 20",
+      `  token ${address(7)}: a pull stored without its amounts`,
+      "  its logs were cut off, or don't say what its instructions did; once looked at, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts:",
+      '    { signature: "cut-pull", reason: "<what was found>", since: "<today>" },',
+    ]);
+
+    const settled = dependencies({ ...scenario, reviewed: ["cut-pull"] });
+    for (const mode of ["run", "dry-run", "report"] as const)
+      expect(await indexTokens(settled.deps, { mode })).toEqual({ ok: true });
+  });
+
+  test("whoever stored them: rows another reader put in the database wait here too", async () => {
+    // As a token's route stores them when it reads behind the job.
+    const at = { signature: "odd" as Signature, slot: 30n, blockTime: 30n };
+    const none = {
+      pullNumber: null,
+      paidLamports: null,
+      keptLamports: null,
+      feesLamports: null,
+      benchFeesLamports: null,
+      tokensSold: null,
+      reseedLamports: null,
+      restartPending: null,
+    };
+    await store.record(
+      { mint: address(2), signature: at.signature, slot: 30n },
+      [
+        {
+          ...at,
+          ...none,
+          mint: address(2),
+          ordinal: 0,
+          kind: "fees_collected",
+        },
+        { ...at, ...none, mint: address(2), ordinal: 1, kind: "unreadable" },
+      ]
+    );
+    const { deps } = dependencies({ tokens: [] });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+    expect(printed).toContain("transactions that weren't read whole: 1");
+    printed.length = 0;
+    await indexTokens(deps, { mode: "report" });
+    expect(printed.slice(2, 6)).toEqual([
+      "not read whole: transaction odd",
+      "  slot 30",
+      `  token ${address(2)}: a collection stored without its amounts`,
+      `  token ${address(2)}: what Bench's program did in it can't be told`,
+    ]);
+  });
+
+  test("a finding on a pull without its amounts says so", async () => {
+    const scenario: Scenario = {
+      tokens: [cutPull()],
+      verdicts: { "cut-pull": "leak suspected" },
+    };
+    const { deps } = dependencies(scenario);
+    await indexTokens(deps, { mode: "run" });
+    printed.length = 0;
+    await indexTokens(deps, { mode: "report" });
+    expect(printed[0]).toBe(
+      "[index-tokens] report: 1 finding waiting for a decision, 0 pulls unchecked for more than an hour, 1 transaction not read whole"
+    );
+    expect(printed).toContain(
+      `  token ${address(7)}, slot 20, place 18 in its block, paid an amount that wasn't read (it counts as nothing)`
+    );
+    // One entry settles the pull's finding and its transaction.
+    expect(
+      await indexTokens(
+        dependencies({ ...scenario, reviewed: ["cut-pull"] }).deps,
+        { mode: "report" }
+      )
+    ).toEqual({ ok: true });
+  });
+});
+
+describe("a dry run", () => {
+  test("says what a run would read and check, and stores nothing", async () => {
+    const tokens = [TT_A(), TT_B()];
+    const { deps, calls } = dependencies({ tokens });
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: true });
+    expect(printed).toEqual([
+      "[index-tokens] dry run: nothing is stored",
+      "live tokens: 2",
+      "transactions a run would read: 5 (in 2 tokens)",
+      "stored pulls a run would check: 0 (and every pull it stores)",
+      ...NOTHING_WAITS,
+    ]);
+    expect(calls.transaction).toBe(0);
+    expect(calls.checkPull).toEqual([]);
+    expect(await store.cursor(address(1))).toBeNull();
+    expect(await store.events(address(1))).toEqual([]);
+    expectCountsOnly(tokens);
+  });
+
+  test("after a run, nothing is left to read, and what waits for a decision is still said", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "front-run" },
+    };
+    const { deps } = dependencies(scenario);
+    await indexTokens(deps, { mode: "run" });
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: false });
+    expect(printed).toContain("transactions a run would read: 0 (in 0 tokens)");
+    expect(printed).toContain(
+      "findings waiting for a decision: 1 (front-run 1, leak suspected 0)"
+    );
+  });
+
+  test("a token that can't be read makes it not ok; one whose launch isn't final doesn't", async () => {
+    const young: Token = { ...token(3, 0, []), launch: "not-final" };
+    const { deps } = dependencies({
+      tokens: [{ ...TT_A(), broken: true }, TT_B(), young],
+    });
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: false });
+    expect(printed).toContain("tokens that couldn't be read: 1");
+    expect(printed).toContain("tokens whose launch isn't final yet: 1");
+    expect(printed).toContain("transactions a run would read: 1 (in 1 token)");
+  });
+});
+
+describe("the report", () => {
+  test("with nothing waiting it says so, and is ok", async () => {
+    const { deps } = dependencies({ tokens: [TT_B()] });
+    await indexTokens(deps, { mode: "run" });
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
+    expect(printed).toEqual([
+      "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole",
+    ]);
+  });
+
+  test("shows a front-run with its evidence and the entry that lists its validator", async () => {
+    const { deps } = dependencies({
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "front-run" },
+    });
+    await indexTokens(deps, { mode: "run" });
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: false });
+    expect(printed).toEqual([
+      "[index-tokens] report: 1 finding waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole",
+      "",
+      "front-run: pull pull-b1",
+      `  token ${address(2)}, slot 25, place 18 in its block, paid 0.000000077 SOL`,
+      `  produced by validator ${VALIDATOR}; window from slot -135`,
+      `  a-sell: took 0.5 SOL, a sell, the pull's own slot, before it, validator ${VALIDATOR}`,
+      "  to list the validator, add to VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts:",
+      `    { identity: "${VALIDATOR}", reason: "front-ran the pull pull-b1 (slot 25)", since: "<today>" },`,
+      "  or, if it was looked into and no validator is to be listed, add to REVIEWED_TRANSACTIONS in the same file:",
+      '    { signature: "pull-b1", reason: "<what was found>", since: "<today>" },',
+    ]);
+  });
+
+  test("shows what else left the pool with a front-run, and that listing the validator doesn't settle it", async () => {
+    const { deps } = dependencies({
+      tokens: [TT_B()],
+      verdicts: { "pull-b1": "front-run" },
+      leaks: ["pull-b1"],
+    });
+    await indexTokens(deps, { mode: "run" });
+    printed.length = 0;
+    await indexTokens(deps, { mode: "report" });
+    expect(printed.slice(5)).toEqual([
+      `  a-sell: took 0.5 SOL, a sell, the pull's own slot, before it, validator ${VALIDATOR}`,
+      "  and in slots inside the window that aren't known to be that validator's, enough to suspect a leak by itself:",
+      `  a-leak: took 30 SOL, a sell, 100 slots earlier, inside the window, validator ${OTHER_VALIDATOR}`,
+      "  to list the validator, add to VALIDATOR_BLOCKLIST in app/lib/server/validator-blocklist.ts:",
+      `    { identity: "${VALIDATOR}", reason: "front-ran the pull pull-b1 (slot 25)", since: "<today>" },`,
+      "  that settles the front-run only: the rest then waits as leak suspected until the pull is listed as reviewed",
+      "  or, if it was looked into and no validator is to be listed, add to REVIEWED_TRANSACTIONS in the same file:",
+      '    { signature: "pull-b1", reason: "<what was found>", since: "<today>" },',
+    ]);
+  });
+
+  test("shows a suspected leak without a validator to list, and a pull unchecked for too long", async () => {
+    const scenario: Scenario = {
+      tokens: [TT_A()],
+      verdicts: { "pull-a1": "leak suspected" },
+      unchecked: { "pull-a2": "vault-chain-broken" },
+      now: AFTER_AN_HOUR(40n),
+    };
+    const { deps } = dependencies(scenario);
+    await indexTokens(deps, { mode: "run" });
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: false });
+    const text = printed.join("\n");
+    expect(text).toContain("leak suspected: pull pull-a1");
+    expect(text).not.toContain("VALIDATOR_BLOCKLIST");
+    // Each comes with the entry that settles it, ready to paste.
+    expect(text).toContain(
+      "  once looked into, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts to settle it:\n" +
+        '    { signature: "pull-a1", reason: "<what was found>", since: "<today>" },'
+    );
+    expect(text).toContain("unchecked: pull pull-a2");
+    expect(text).toContain(
+      '    { signature: "pull-a2", reason: "<what was found>", since: "<today>" },'
+    );
+    expect(printed[0]).toBe(
+      "[index-tokens] report: 1 finding waiting for a decision, 1 pull unchecked for more than an hour, 0 transactions not read whole"
+    );
+  });
+
+  test("reads nothing from the chain", async () => {
+    const { deps, calls } = dependencies({
+      tokens: [{ ...TT_A(), broken: true }],
+    });
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
+    expect(calls.transaction).toBe(0);
+  });
+});
+
+describe("the command line", () => {
+  test("one of the three modes", () => {
+    for (const mode of ["dry-run", "run", "report"] as const)
+      expect(parseIndexTokensArguments([`--${mode}`])).toEqual({
+        help: false,
+        options: { mode },
+      });
+    // The same one twice is still that one.
+    expect(parseIndexTokensArguments(["--run", "--run"])).toEqual({
+      help: false,
+      options: { mode: "run" },
+    });
+  });
+
+  test("help, wherever it stands", () => {
+    expect(parseIndexTokensArguments(["--help"])).toEqual({ help: true });
+    expect(parseIndexTokensArguments(["--run", "-h"])).toEqual({ help: true });
+    expect(INDEX_TOKENS_USAGE).toContain("--report");
+  });
+
+  test("a run can be given how many transactions one pull's check reads", () => {
+    expect(
+      parseIndexTokensArguments(["--run", "--check-limit", "5000"])
+    ).toEqual({ help: false, options: { mode: "run" }, checkLimit: 5000 });
+    expect(parseIndexTokensArguments(["--check-limit", "1", "--run"])).toEqual({
+      help: false,
+      options: { mode: "run" },
+      checkLimit: 1,
+    });
+    expect(INDEX_TOKENS_USAGE).toContain("--check-limit <n>");
+  });
+
+  test("anything else is a usage error", () => {
+    for (const args of [
+      [],
+      ["--run", "--dry-run"],
+      ["--max-sol", "1"],
+      ["run"],
+      // Not a whole number above 0, or no number at all.
+      ["--run", "--check-limit"],
+      ["--run", "--check-limit", "0"],
+      ["--run", "--check-limit", "1.5"],
+      ["--run", "--check-limit", "-3"],
+      ["--run", "--check-limit", "12345678"],
+      ["--run", "--check-limit", "--report"],
+      // Only a run checks pulls.
+      ["--report", "--check-limit", "5000"],
+      ["--dry-run", "--check-limit", "5000"],
+    ])
+      expect(() => parseIndexTokensArguments(args)).toThrow(IndexUsageError);
+  });
+});

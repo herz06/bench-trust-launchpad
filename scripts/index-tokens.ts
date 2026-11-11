@@ -1,0 +1,69 @@
+/**
+ * Reads what Bench's own program did on live tokens into the database
+ * (pulls, restarts, fee claims and collections), and checks every pull for
+ * SOL taken out of its pool just before it (app/lib/server/index-tokens.ts;
+ * docs/docs-index.md, step 8; docs/creator-withdrawal-model.md, Pull without
+ * warning 7).
+ *
+ *   npm run index-tokens -- --dry-run
+ *   npm run index-tokens -- --run
+ *   npm run index-tokens -- --report
+ *
+ * Runs under node, with the server's settings from the environment or
+ * .env.local (SOLANA_RPC_URL and DATABASE_URL). It needs no key: it sends
+ * nothing. A run and a dry run print counts, and the mint of a token whose
+ * reading needs a person. The report prints what waits for a decision with
+ * its signatures and validators, which are public on the chain. Exit code 0
+ * when nothing failed and nothing waits for a decision, 1 otherwise, 2 for
+ * a usage error.
+ */
+import { serverEnv } from "../app/lib/server/env";
+import {
+  INDEX_TOKENS_USAGE,
+  indexTokens,
+  IndexUsageError,
+  parseIndexTokensArguments,
+} from "../app/lib/server/index-tokens";
+import { createIndexDependencies } from "../app/lib/server/index-tokens-runtime";
+
+/** An error's text without the server's RPC URL or any API key in it. */
+function redacted(error: unknown): string {
+  let text =
+    error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+  try {
+    const rpcUrl = serverEnv.SOLANA_RPC_URL;
+    if (rpcUrl) text = text.split(rpcUrl).join("[SOLANA_RPC_URL]");
+  } catch {
+    // Settings that don't parse name no secret either.
+  }
+  return text.replace(/(api[-_]?key=)[^&\s"']+/gi, "$1[redacted]");
+}
+
+let parsed: ReturnType<typeof parseIndexTokensArguments>;
+try {
+  parsed = parseIndexTokensArguments(process.argv.slice(2));
+} catch (error) {
+  if (!(error instanceof IndexUsageError)) throw error;
+  console.error(`[index-tokens] ${error.message}\n\n${INDEX_TOKENS_USAGE}`);
+  process.exit(2);
+}
+if (parsed.help) {
+  console.log(INDEX_TOKENS_USAGE);
+  process.exit(0);
+}
+
+let code = 1;
+try {
+  const report = await indexTokens(
+    await createIndexDependencies({
+      print: (line) => console.log(line),
+      checkLimit: parsed.checkLimit,
+    }),
+    parsed.options
+  );
+  code = report.ok ? 0 : 1;
+} catch (error) {
+  console.error(`[index-tokens] stopped: ${redacted(error)}`);
+}
+// The database pool would keep the process alive.
+process.exit(code);
