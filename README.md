@@ -1,6 +1,6 @@
 # bench-trust-launchpad
 
-Next.js starter with Tailwind CSS, `@solana/kit`, and an Anchor vault program example.
+Bench's app and its `bench` Anchor program: Next.js, Tailwind CSS and `@solana/kit`. It grew out of the Solana starter template, whose vault program is still in the repo as an example (`anchor/programs/vault`, `app/generated/vault`); the template's page, wallet connection and cluster switch are gone.
 
 ## Getting Started
 
@@ -14,18 +14,15 @@ npm run setup   # Builds the Anchor program and generates the TypeScript client
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000), connect your wallet, and interact with the vault.
+Open [http://localhost:3002](http://localhost:3002): the home page, with "Sign in with X" (locally the fake X login, see Sign in with X below). The app needs a `.env.local` (copy `.env.example`) and the database (see Database).
 
 ## What's Included
 
-- **Wallet connection** via wallet-standard with auto-discovery and dropdown UI
-- **Cluster switching** — devnet, testnet, mainnet, and localnet from the header
-- **Wallet balance** display with airdrop button (devnet/testnet/localnet)
-- **SOL Vault program** — deposit and withdraw SOL from a personal PDA vault
-- **Toast notifications** with explorer links for every transaction
-- **Error handling** — human-readable messages for common Solana and program errors
-- **Codama-generated client** — type-safe program interactions using `@solana/kit`
-- **Tailwind CSS v4** with light/dark mode toggle
+- **The real pages** (`app/(site)/`): the header with its tabs, sign-in and the account menu, and the pages behind them, which `docs/docs-index.md` (step 9) lists part by part. They have one light theme and their own root layout and stylesheet (`app/(site)/bench.css`).
+- **The dev pages** (`app/dev/`, `next dev` only): market data, the pull, pull keys and the fake X login, with a root layout of their own and a light/dark switch. No production build contains them (`npm run check:production-build`).
+- **Sign in with X** through Turnkey, and a session the pages read with `useSession()` (`app/lib/session/`).
+- **The `bench` program** and its Codama-generated client (`app/generated/bench`), with the routes and browser helpers for each of its instructions (sections below).
+- **The starter's SOL vault program**, kept as an example: deposit and withdraw SOL from a personal PDA vault.
 
 ## Stack
 
@@ -33,7 +30,8 @@ Open [http://localhost:3000](http://localhost:3000), connect your wallet, and in
 | -------------- | -------------------------------- |
 | Frontend       | Next.js 16, React 19, TypeScript |
 | Styling        | Tailwind CSS v4                  |
-| Solana Client  | `@solana/kit`, wallet-standard   |
+| Solana Client  | `@solana/kit`                    |
+| Wallets        | Turnkey, signed in with X        |
 | Program Client | Codama-generated, `@solana/kit`  |
 | Program        | Anchor (Rust)                    |
 
@@ -41,32 +39,29 @@ Open [http://localhost:3000](http://localhost:3000), connect your wallet, and in
 
 ```
 ├── app/
+│   ├── (site)/                 # The real pages, with their root layout
+│   │   ├── layout.tsx          # Fonts, stylesheets, who is signed in
+│   │   ├── bench.css           # The pages' stylesheet (one light theme)
+│   │   └── …/page.tsx          # Home, trade, token, profile, leaderboard
+│   ├── dev/                    # The dev pages (`next dev` only)
+│   │   └── layout.dev.tsx      # Their root layout and light/dark switch
+│   ├── api/                    # Route handlers
 │   ├── components/
-│   │   ├── cluster-context.tsx  # Cluster state (React context + localStorage)
-│   │   ├── cluster-select.tsx   # Cluster switcher dropdown
-│   │   ├── grid-background.tsx  # Solana-branded decorative grid
-│   │   ├── providers.tsx        # Wallet + theme providers
-│   │   ├── theme-toggle.tsx     # Light/dark mode toggle
-│   │   ├── vault-card.tsx       # Vault deposit/withdraw UI
-│   │   └── wallet-button.tsx    # Wallet connect/disconnect dropdown
-│   ├── generated/vault/        # Codama-generated program client
+│   │   ├── site/               # The real pages' components
+│   │   ├── theme-toggle.tsx    # Light/dark switch of the dev pages
+│   │   └── token-chart.tsx     # A token's chart (Birdeye's widget)
+│   ├── generated/              # Codama-generated clients (bench, vault)
 │   ├── lib/
-│   │   ├── wallet/             # Wallet-standard connection layer
-│   │   │   ├── types.ts        # Wallet types
-│   │   │   ├── standard.ts     # Wallet discovery + session creation
-│   │   │   ├── signer.ts       # WalletSession → TransactionSigner
-│   │   │   └── context.tsx     # WalletProvider + useWallet() hook
-│   │   ├── hooks/
-│   │   │   ├── use-balance.ts  # SWR-based balance fetching
-│   │   │   └── use-send-transaction.ts  # Transaction send with loading state
-│   │   ├── cluster.ts          # Cluster endpoints + RPC factory
-│   │   ├── lamports.ts         # SOL/lamports conversion
-│   │   ├── send-transaction.ts # Transaction build + sign + send pipeline
-│   │   ├── errors.ts           # Transaction error parsing
-│   │   └── explorer.ts         # Explorer URL builder + address helpers
-│   └── page.tsx                # Main page
+│   │   ├── server/             # Server-only code: relays, readers, jobs
+│   │   ├── session/            # Who is signed in, for the browser
+│   │   ├── turnkey/            # Sign-in and signing in the browser
+│   │   └── …                   # One folder per action (pull, claim-fees, …)
+│   └── fonts.ts                # Every font the app loads
 ├── anchor/                     # Anchor workspace
-│   └── programs/vault/         # Vault program (Rust)
+│   ├── programs/bench/         # Bench's program (Rust)
+│   └── programs/vault/         # The starter's vault program (Rust)
+├── packages/db/                # Phase 1's database schema and migrations
+├── scripts/                    # Jobs and devnet runs
 └── codama.json                 # Codama client generation config
 ```
 
@@ -91,7 +86,7 @@ To test against a local validator instead of devnet:
    npm run codama:js   # Regenerate client with local program ID
    ```
 
-3. **Switch to localnet** in the app using the cluster selector in the header.
+3. **Switch to localnet** by setting `SOLANA_CLUSTER=localnet` in `.env.local` and restarting the dev server.
 
 ## Deploy Your Own Vault
 
