@@ -36,3 +36,11 @@ Bench's dedicated DAMM v2 config on devnet (`63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM
 ## `vectors.json`
 
 Golden vectors for the browser's passkey encoders, checked by `vectors.rs`.
+
+## `quote.vectors.json`
+
+Golden vectors for the browser's trade quote (`app/lib/trade/quote.ts`): 523 trades on Bench tokens' pools, made in LiteSVM against `cp_amm.so` above with `swap2` in its exact-in mode. Each holds the pool account as it stood just before the trade and what the program then did: what the trader received, the fee and the price afterwards, or the error it refused with.
+
+- **Written and checked by** `quote_vectors.rs`, which fails if the committed file isn't what it would write. Regenerate with `BENCH_WRITE_VECTORS=1 cargo test --test quote_vectors`.
+- **Read by** `app/lib/trade/quote.test.ts`, which must reproduce every fill and every refusal, and `app/lib/market/numbers.test.ts`, which takes a few pool accounts at the bottom of a range from it.
+- The file names the hash of the `cp_amm.so` it was made against: when that fixture is replaced, regenerate.
