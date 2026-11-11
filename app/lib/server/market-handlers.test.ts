@@ -19,7 +19,7 @@ import {
   handleMarketToken,
   handleMarketTokens,
   MARKET_MAX_AGE_SECONDS,
-  type MarketHandlerDependencies,
+  type MarketTokenDependencies,
   type ReadSnapshot,
 } from "./market-handlers";
 import {
@@ -29,6 +29,7 @@ import {
   type MarketTestToken,
 } from "./test-market";
 import { createFakeChain } from "./test-token-chain";
+import type { StoredTokenEvent } from "./token-events-types";
 
 const RATE: SolUsdRate = { usd: 163.42, asOf: 1_762_810_830, stale: false };
 /** When the server read the snapshot from the chain. */
@@ -40,6 +41,10 @@ let trusted: MarketTestToken;
 let snapshot: ReadSnapshot | null;
 let solUsd: SolUsdRate | null;
 let chart: ChartSource;
+/** What Bench has stored of each token, by mint; a missing mint has nothing stored. */
+let stored: Map<string, StoredTokenEvent[]>;
+/** The tokens whose new events the route had read after its answer. */
+let readBehind: string[];
 /** How often each dependency was asked. */
 let asked: { snapshot: number; solUsd: number };
 /** What the handlers wrote to the error log. */
@@ -47,8 +52,8 @@ let errors: string[];
 let spies: ReturnType<typeof spyOn>[];
 
 function deps(
-  overrides: Partial<MarketHandlerDependencies> = {}
-): MarketHandlerDependencies {
+  overrides: Partial<MarketTokenDependencies> = {}
+): MarketTokenDependencies {
   return {
     snapshot: async () => {
       asked.snapshot += 1;
@@ -59,9 +64,57 @@ function deps(
       return solUsd;
     },
     chart: () => chart,
+    // As the store answers: the rows it holds, and how many of them are pulls.
+    storedPulls: async (mint) => {
+      const pulls = stored.get(mint) ?? [];
+      return {
+        pulls,
+        stored: pulls.filter((event) => event.kind === "pulled").length,
+      };
+    },
+    readBehind: (mint) => {
+      readBehind.push(mint);
+    },
     ...overrides,
   };
 }
+
+/** A pull as Bench stores it: number `number` of `mint`. */
+function storedPull(
+  mint: string,
+  number: number,
+  more: Partial<StoredTokenEvent> = {}
+): StoredTokenEvent {
+  return {
+    mint: mint as StoredTokenEvent["mint"],
+    signature: `pull-${number}` as StoredTokenEvent["signature"],
+    ordinal: 0,
+    kind: "pulled",
+    slot: 1_000n + BigInt(number),
+    blockTime: 1_762_800_000n,
+    pullNumber: number,
+    paidLamports: 4_245_343_629n,
+    keptLamports: 0n,
+    feesLamports: 120_010n,
+    benchFeesLamports: 60_005n,
+    tokensSold: 2_100n,
+    reseedLamports: null,
+    restartPending: false,
+    ...more,
+  };
+}
+
+/** TT 7's stored pull as its route lists it. */
+const trustedPulls = () => [
+  {
+    number: 1,
+    at: 1_762_800_000,
+    signature: "pull-1",
+    paid: { sol: "4.245343629", lamports: "4245343629" },
+    kept: { sol: "0.000000000", lamports: "0" },
+    restartPending: false,
+  },
+];
 
 beforeEach(async () => {
   const chain = createFakeChain();
@@ -82,6 +135,9 @@ beforeEach(async () => {
   };
   solUsd = RATE;
   chart = "none";
+  // TT 7's one pull is stored; nothing of TT 12.
+  stored = new Map([[trusted.mint, [storedPull(trusted.mint, 1)]]]);
+  readBehind = [];
   asked = { snapshot: 0, solUsd: 0 };
   errors = [];
   spies = [
@@ -213,7 +269,7 @@ describe("GET /api/market/tokens", () => {
   });
 
   test("a rate that can't be had only takes the dollars away, never the answer", async () => {
-    const broken: Array<MarketHandlerDependencies["solUsd"]> = [
+    const broken: Array<MarketTokenDependencies["solUsd"]> = [
       () => Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
       () => {
         throw new Error("BIRDEYE_API_KEY");
@@ -363,7 +419,7 @@ describe("GET /api/market/tokens", () => {
   });
 
   test("anything unexpected answers 503 without its message", async () => {
-    const failing: Array<Partial<MarketHandlerDependencies>> = [
+    const failing: Array<Partial<MarketTokenDependencies>> = [
       {
         snapshot: () =>
           Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
@@ -409,6 +465,7 @@ describe("GET /api/market/tokens/<number>", () => {
       solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
       chart: "none",
       token: trustedAnswer(),
+      pullHistory: trustedPulls(),
     });
 
     chart = "birdeye";
@@ -421,6 +478,7 @@ describe("GET /api/market/tokens/<number>", () => {
       solUsd: null,
       chart: "birdeye",
       token: withoutDollars(freshAnswer()),
+      pullHistory: [],
     });
     expect(errors).toEqual([]);
   });
@@ -566,6 +624,182 @@ describe("GET /api/market/tokens/<number>", () => {
   });
 });
 
+describe("a token's pulls, in its own route", () => {
+  const pullsOf = async (number: string, overrides = {}) =>
+    (
+      (await (
+        await handleMarketToken(number, deps(overrides))
+      ).json()) as MarketTokenPayload
+    ).pullHistory;
+
+  test("each stored pull with its time and what it paid, oldest first; other events aren't pulls", async () => {
+    stored.set(trusted.mint, [
+      storedPull(trusted.mint, 1, {
+        paidLamports: 2_972_994n,
+        restartPending: true,
+      }),
+      // A restart, a claim and a transaction that couldn't be read: not pulls.
+      { ...storedPull(trusted.mint, 0), kind: "reseeded", pullNumber: null },
+      {
+        ...storedPull(trusted.mint, 0),
+        kind: "fees_claimed",
+        pullNumber: null,
+      },
+      { ...storedPull(trusted.mint, 0), kind: "unreadable", pullNumber: null },
+      storedPull(trusted.mint, 2, {
+        blockTime: 1_762_810_000n,
+        paidLamports: 1_000_000_000n,
+        keptLamports: 600_000n,
+      }),
+    ]);
+    expect(await pullsOf("7")).toEqual([
+      {
+        number: 1,
+        at: 1_762_800_000,
+        signature: "pull-1",
+        paid: { sol: "0.002972994", lamports: "2972994" },
+        kept: { sol: "0.000000000", lamports: "0" },
+        restartPending: true,
+      },
+      {
+        number: 2,
+        at: 1_762_810_000,
+        signature: "pull-2",
+        // What the owner's wallet couldn't take waits for them.
+        paid: { sol: "1.000000000", lamports: "1000000000" },
+        kept: { sol: "0.000600000", lamports: "600000" },
+        restartPending: false,
+      },
+    ]);
+  });
+
+  test("a pull is in SOL only: the dollar rate of that moment isn't kept", async () => {
+    const [pull] = (await pullsOf("7"))!;
+    expect(Object.keys(pull).sort()).toEqual([
+      "at",
+      "kept",
+      "number",
+      "paid",
+      "restartPending",
+      "signature",
+    ]);
+    expect(Object.keys(pull.paid!).sort()).toEqual(["lamports", "sol"]);
+  });
+
+  test("a pull stored without the program's event is listed all the same, without a number or amounts", async () => {
+    stored.set(trusted.mint, [
+      storedPull(trusted.mint, 1, {
+        signature: "cut-off" as StoredTokenEvent["signature"],
+        pullNumber: null,
+        paidLamports: null,
+        keptLamports: null,
+        feesLamports: null,
+        benchFeesLamports: null,
+        tokensSold: null,
+        restartPending: null,
+      }),
+    ]);
+    expect(await pullsOf("7")).toEqual([
+      {
+        number: null,
+        at: 1_762_800_000,
+        signature: "cut-off",
+        // Not 0: what it paid isn't on record.
+        paid: null,
+        kept: null,
+        restartPending: null,
+      },
+    ]);
+    // It is the pull the chain counts: nothing is left to read.
+    expect(readBehind).toEqual([]);
+  });
+
+  test("the list is the newest pulls; what is held against the chain is how many are stored", async () => {
+    // The store hands out its newest pulls only, with the count of all.
+    const newest = (count: number) => ({
+      storedPulls: async () => ({
+        pulls: [storedPull(trusted.mint, 60)],
+        stored: count,
+      }),
+    });
+    expect(await pullsOf("7", newest(60))).toHaveLength(1);
+    expect(readBehind).toEqual([]);
+    // Fewer stored than the chain counts: read, however long the list is.
+    expect(await pullsOf("7", newest(0))).toHaveLength(1);
+    expect(readBehind).toEqual([trusted.mint]);
+  });
+
+  test("a database that can't be read takes only the list away: the numbers are answered all the same", async () => {
+    const response = await handleMarketToken(
+      "7",
+      deps({
+        storedPulls: async () => {
+          throw new Error(`connect ECONNREFUSED ${SECRET_RPC_URL}`);
+        },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      readAt: READ_AT,
+      solUsd: RATE,
+      chart: "none",
+      token: trustedAnswer(),
+      pullHistory: null,
+    });
+    // Nothing is read behind an answer that couldn't compare, and the
+    // handler logs nothing: the read that failed logs itself.
+    expect(readBehind).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  test("the chain counts a pull that isn't stored: the token's new events are read once the answer is out", async () => {
+    // TT 7's launch record counts one pull; nothing of it is stored yet.
+    stored.delete(trusted.mint);
+    expect(await pullsOf("7")).toEqual([]);
+    expect(readBehind).toEqual([trusted.mint]);
+  });
+
+  test("with every counted pull stored, or none counted, nothing is read", async () => {
+    await pullsOf("7");
+    await pullsOf("12");
+    expect(readBehind).toEqual([]);
+    // More stored than the snapshot counts (it is a few seconds old): nothing either.
+    stored.set(trusted.mint, [
+      storedPull(trusted.mint, 1),
+      storedPull(trusted.mint, 2),
+    ]);
+    expect(await pullsOf("7")).toHaveLength(2);
+    expect(readBehind).toEqual([]);
+  });
+
+  test("no token, no list: a number no live token has asks the database nothing", async () => {
+    let read = 0;
+    const response = await handleMarketToken(
+      "99",
+      deps({
+        storedPulls: async () => {
+          read += 1;
+          return { pulls: [], stored: 0 };
+        },
+      })
+    );
+    expect(response.status).toBe(404);
+    expect(read).toBe(0);
+    expect(readBehind).toEqual([]);
+  });
+
+  test("the list of every token carries no pulls: counts and the last pull's time only", async () => {
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(JSON.stringify(body)).not.toContain("pullHistory");
+    expect(body.tokens[0]).toMatchObject({
+      pulls: 1,
+      lastPullAt: 1_762_800_000,
+    });
+  });
+});
+
 describe("the browser's helper against these handlers", () => {
   /** `fetch` as a visitor's browser on Bench's page: straight into the handlers. */
   const browserFetch: FetchLike = async (path, init) => {
@@ -591,6 +825,7 @@ describe("the browser's helper against these handlers", () => {
       solUsd: RATE,
       chart: "none",
       token: freshAnswer(),
+      pullHistory: [],
     });
     // The same token, from the same snapshot, either way.
     expect(one.token).toEqual(all.tokens[1]);

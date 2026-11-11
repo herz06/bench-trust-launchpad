@@ -4,7 +4,7 @@
  * them from the chain (app/lib/server/market-handlers.ts).
  *
  *   fetchMarketTokens()      → { readAt, solUsd, chart, tokens }
- *   fetchMarketToken(number) → { readAt, solUsd, chart, token }
+ *   fetchMarketToken(number) → { readAt, solUsd, chart, token, pullHistory }
  *
  * Whatever Bench refuses or fails at throws `MarketRequestError`: with the
  * server's code ("not_found" for a number no live token has, "unavailable"

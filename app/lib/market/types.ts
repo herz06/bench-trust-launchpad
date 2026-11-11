@@ -70,6 +70,40 @@ export type MarketToken = {
   atMinimum: boolean;
 };
 
+/** An amount of SOL at a past moment. In SOL only: the dollar rate of that moment isn't kept. */
+export type MarketPastAmount = {
+  /** In SOL, with all nine decimal places. */
+  sol: string;
+  lamports: string;
+};
+
+/**
+ * One pull of a token, as Bench's record of its own program has it
+ * (app/lib/server/token-events.ts). A pull is listed, not drawn on the chart.
+ *
+ * Its number and its amounts are the program's own event's. Where Bench has
+ * the pull without that event (the transaction's logs were cut off), they
+ * are null: the pull happened, and what it paid isn't on record.
+ */
+export type MarketPull = {
+  /** Which pull of the token it was, from 1. */
+  number: number | null;
+  /**
+   * Unix time, in seconds, of the pull's block, as the node gives it. The
+   * token's `lastPullAt` is the program's own clock in that block: for the
+   * same pull the two can be a second apart.
+   */
+  at: number;
+  /** The pull's transaction. */
+  signature: string;
+  /** What it paid into the owner's wallet. */
+  paid: MarketPastAmount | null;
+  /** What it left for the owner in the token's SOL vault, where their wallet couldn't take it. */
+  kept: MarketPastAmount | null;
+  /** Its restart was left to `reseed`. */
+  restartPending: boolean | null;
+};
+
 /** What `GET /api/market/tokens` answers: every live token, by number. */
 export type MarketTokensPayload = {
   /**
@@ -90,6 +124,13 @@ export type MarketTokenPayload = {
   solUsd: SolUsdRate | null;
   chart: ChartSource;
   token: MarketToken;
+  /**
+   * The token's newest pulls, oldest first, at most 50 of them; null while
+   * Bench's record of them can't be read. A pull is stored once it is
+   * final, so for some seconds after one `token.pulls` (from the chain
+   * itself) is ahead of this list.
+   */
+  pullHistory: MarketPull[] | null;
 };
 
 /**

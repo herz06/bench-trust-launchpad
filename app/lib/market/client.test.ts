@@ -74,6 +74,16 @@ describe("the market's numbers in the browser", () => {
       solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
       chart: "birdeye",
       token: TOKEN,
+      pullHistory: [
+        {
+          number: 1,
+          at: 1_762_800_000,
+          signature: "5".repeat(88),
+          paid: { sol: "1.989697013", lamports: "1989697013" },
+          kept: { sol: "0.000000000", lamports: "0" },
+          restartPending: false,
+        },
+      ],
     };
     const b = bench(() => json(answer));
     expect(await fetchMarketToken(12, { fetch: b.fetch })).toEqual(answer);

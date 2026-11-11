@@ -10,12 +10,14 @@ import type {
   MarketAmount,
   MarketErrorCode,
   MarketErrorPayload,
+  MarketPull,
   MarketToken,
   MarketTokenPayload,
   MarketTokensPayload,
   SolUsdRate,
 } from "../market/types";
 import type { MarketSnapshot, TokenMarket } from "./market-chain";
+import type { StoredTokenEvent } from "./token-events-types";
 
 /**
  * GET /api/market/tokens and GET /api/market/tokens/<number> (the route
@@ -28,9 +30,14 @@ import type { MarketSnapshot, TokenMarket } from "./market-chain";
  * - Both answer from the one snapshot the server keeps (market-runtime.ts),
  *   so the chain is read as often with a thousand visitors as with one.
  * - tokens: `{ readAt, solUsd, chart, tokens }`, every live token by number.
- * - tokens/<number>: `{ readAt, solUsd, chart, token }`. The number is
- *   digits only, else 400 `bad_request`; no live token with that number:
- *   404 `not_found`.
+ * - tokens/<number>: `{ readAt, solUsd, chart, token, pullHistory }`. The
+ *   number is digits only, else 400 `bad_request`; no live token with that
+ *   number: 404 `not_found`.
+ * - `pullHistory` is the token's newest pulls as Bench has stored them
+ *   (token-events.ts): a pull is listed, not drawn on the chart. If the
+ *   database can't be read it is null, and the numbers are answered all the
+ *   same. If the chain counts more pulls than are stored, the route has the
+ *   token's new events read once the answer is out.
  * - Without a snapshot that is recent enough: 503 `unavailable`.
  * - Every figure comes in SOL and in dollars at `solUsd`'s rate. Without a
  *   rate, `solUsd` and every `usd` are null: nothing is ever shown as
@@ -157,17 +164,56 @@ export function handleMarketTokens(
 /** A token's number as a path names it: digits, and nothing else. */
 const TOKEN_NUMBER = /^[0-9]+$/;
 
+export type MarketTokenDependencies = MarketHandlerDependencies & {
+  /**
+   * The token's newest stored pulls, oldest first, and how many of its
+   * pulls are stored in all (token-events-store.ts). It may reject: the
+   * numbers are answered without the pulls then.
+   */
+  storedPulls(
+    mint: string
+  ): Promise<{ pulls: readonly StoredTokenEvent[]; stored: number }>;
+  /**
+   * Has the token's new events read into the database once the answer is
+   * out (market-runtime.ts). Never throws, and nothing waits for it.
+   */
+  readBehind(mint: string): void;
+};
+
+/** A lamport amount of a past moment as the routes answer it; null where it isn't on record. */
+const past = (lamports: bigint | null) =>
+  lamports === null
+    ? null
+    : { sol: lamportsToSol(lamports), lamports: lamports.toString() };
+
+/**
+ * A token's stored pulls as the route lists them. One stored without the
+ * program's event is listed too, without a number or amounts: it happened.
+ */
+function pullsOf(pulls: readonly StoredTokenEvent[]): MarketPull[] {
+  return pulls
+    .filter((event) => event.kind === "pulled")
+    .map((event) => ({
+      number: event.pullNumber,
+      at: Number(event.blockTime),
+      signature: event.signature,
+      paid: past(event.paidLamports),
+      kept: past(event.keptLamports),
+      restartPending: event.restartPending,
+    }));
+}
+
 /**
  * GET /api/market/tokens/<number> (see above). `number` is the path's last
  * segment as it came.
  */
 export async function handleMarketToken(
   number: string,
-  deps: MarketHandlerDependencies
+  deps: MarketTokenDependencies
 ): Promise<Response> {
   if (typeof number !== "string" || !TOKEN_NUMBER.test(number))
     return errorResponse(400, "bad_request", "Name the token by its number");
-  return respond(deps, "token", (snapshot, solUsd, chart) => {
+  return respond(deps, "token", async (snapshot, solUsd, chart) => {
     // Compared as text, so "007" and digits too many to be a number are
     // simply no token's number.
     const token = snapshot.tokens.find(
@@ -175,11 +221,24 @@ export async function handleMarketToken(
     );
     if (!token)
       return errorResponse(404, "not_found", "No live token has this number");
+    // The pulls come from the database, the numbers from the chain: a
+    // database that can't be read takes only the list away.
+    let pullHistory: MarketPull[] | null = null;
+    try {
+      const { pulls, stored } = await deps.storedPulls(token.mint);
+      pullHistory = pullsOf(pulls);
+      // The chain counts a pull that isn't stored: have it read. A pull is
+      // stored once it is final, so this can take a few answers.
+      if (stored < token.pulls) deps.readBehind(token.mint);
+    } catch {
+      // Logged where it is read, once per failed read (market-runtime.ts).
+    }
     const body: MarketTokenPayload = {
       readAt: snapshot.readAt,
       solUsd,
       chart,
       token: tokenOf(token, solUsd),
+      pullHistory,
     };
     return Response.json(body, { headers: CACHED });
   });
