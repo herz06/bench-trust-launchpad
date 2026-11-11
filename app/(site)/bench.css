@@ -645,3 +645,17 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 
 /* The Trade page's search box, wide enough for its own placeholder. */
 .v-trade .tsearch{width:264px}
+
+/* The header on a phone. Signed out, the logo, the three tabs and "Sign in with X" are wider than the screen, and the whole page scrolled sideways with them. Up to 640px the button says "Sign in" and the tabs take what room is left (they scroll if even that is too little); up to 440px the logo is its mark alone (the same image, cut off after the mark) and the button its words alone. Signed in, the prototype hides the account button on a phone and puts nothing in its place, which leaves no way to the profile or to signing out: here it stays, as the member's image alone. */
+@media (max-width:640px){
+  .top .wrap{grid-template-columns:auto minmax(0,1fr) auto}
+  .top .tabs{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:none}
+  .top .tabs::-webkit-scrollbar{display:none}
+  .top-right .btn.primary .si-with{display:none}
+  .top-right .btn.primary{padding:0 12px}
+  .top-right .who-btn{display:flex}
+}
+@media (max-width:440px){
+  .top .logo img{width:23px;min-width:0;height:21px;object-fit:cover;object-position:left center}
+  .top-right .btn.primary svg{display:none}
+}

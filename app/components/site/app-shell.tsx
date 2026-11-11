@@ -36,7 +36,15 @@ function TopRight({ profileActive }: { profileActive: boolean }) {
           onClick={() => void login()}
         >
           <XLogoIcon />
-          {pending ? "Please wait" : "Sign in with X"}
+          {pending ? (
+            "Please wait"
+          ) : (
+            <>
+              Sign in
+              {/* Left out on a phone, where the header has no room for it (bench.css). */}
+              <span className="si-with"> with X</span>
+            </>
+          )}
         </button>
       </div>
     );
