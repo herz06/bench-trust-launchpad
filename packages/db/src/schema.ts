@@ -65,6 +65,12 @@ export const users = pgTable(
     /** Keyed hash of the wallet address: keeps wallets unique and lets phase 2 find a wallet's owner. */
     walletLookupHash: text("wallet_lookup_hash").unique(),
     onboardedAt: timestamp("onboarded_at", { withTimezone: true }),
+    /**
+     * Phase 2: when the member published their profile, which shows everyone whose token theirs
+     * is; null while the profile is private. Publishing is permanent: once this is set, a trigger
+     * (migration 0011) refuses every later change of it, for every role.
+     */
+    profilePublishedAt: timestamp("profile_published_at", { withTimezone: true }),
     lastLoginAt: timestamp("last_login_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -335,4 +341,23 @@ export const pullCheckOutflows = pgTable(
       foreignColumns: [pullChecks.pullSignature, pullChecks.mint],
     }),
   ],
+);
+
+/**
+ * Phase 2: which version of Bench's terms a member accepted, and when. One row per member and
+ * version. Rows are only ever added: triggers (migration 0011) refuse to change or remove one,
+ * for every role, so what a member agreed to can't be rewritten afterwards. A member with a row
+ * here can't be deleted (members are anonymized, never deleted).
+ */
+export const termsAcceptances = pgTable(
+  "terms_acceptances",
+  {
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    /** The version of the terms, as the app names it. */
+    version: text().notNull(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.version] })],
 );

@@ -636,3 +636,26 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .v-leaderboard tbody tr.lb-mine td,.v-leaderboard tbody.lb-pinned tr.lb-me:hover td{background:var(--mint)}
 .lb-empty{text-align:center;color:var(--muted);padding:28px!important}
 .lb-more{display:flex;justify-content:center}
+
+/* ---- Added for Bench (docs/docs-index.md, step 9). Everything above is the prototype's. ---- */
+
+/* An owner who has pulled their token's liquidity: a red circle around their image, built like the teal one of a mutual connection (.cn-av.mut). */
+.av-pulled{display:inline-flex;flex:none;border-radius:50%}
+.av-pulled .av{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--red,#D93036)!important}
+
+/* The Trade page's search box, wide enough for its own placeholder. */
+.v-trade .tsearch{width:264px}
+
+/* The header on a phone. Signed out, the logo, the three tabs and "Sign in with X" are wider than the screen, and the whole page scrolled sideways with them. Up to 640px the button says "Sign in" and the tabs take what room is left (they scroll if even that is too little); up to 440px the logo is its mark alone (the same image, cut off after the mark) and the button its words alone. Signed in, the prototype hides the account button on a phone and puts nothing in its place, which leaves no way to the profile or to signing out: here it stays, as the member's image alone. */
+@media (max-width:640px){
+  .top .wrap{grid-template-columns:auto minmax(0,1fr) auto}
+  .top .tabs{min-width:0;max-width:100%;overflow-x:auto;scrollbar-width:none}
+  .top .tabs::-webkit-scrollbar{display:none}
+  .top-right .btn.primary .si-with{display:none}
+  .top-right .btn.primary{padding:0 12px}
+  .top-right .who-btn{display:flex}
+}
+@media (max-width:440px){
+  .top .logo img{width:23px;min-width:0;height:21px;object-fit:cover;object-position:left center}
+  .top-right .btn.primary svg{display:none}
+}

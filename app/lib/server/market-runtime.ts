@@ -1,8 +1,10 @@
 import "server-only";
 import type { Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
+import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createCachedRead, type CachedRead } from "./cached-read";
+import { connectionCounts } from "./connections";
 import { serverEnv, type Cluster } from "./env";
 import { listSalesInPhase, type SaleSummary } from "./launch-chain";
 import { readMarketSnapshot } from "./market-chain";
@@ -11,11 +13,23 @@ import type {
   MarketTokenDependencies,
   ReadSnapshot,
 } from "./market-handlers";
+import {
+  readPublicPeople,
+  type PublicPeopleDependencies,
+} from "./people-handlers";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
+import {
+  createTokenDirectory,
+  type TokenDirectory,
+  type TokenOwners,
+} from "./token-directory";
 import { syncLiveToken } from "./token-events-runtime";
 import { createTokenEventStore } from "./token-events-store";
 import type { StoredTokenEvent } from "./token-events-types";
+import { publicPeople } from "./visibility";
+import { membersForWallets } from "./wallets";
+import { within } from "./within";
 
 /**
  * The market routes' dependencies from the server's settings: the chain on
@@ -32,6 +46,10 @@ import type { StoredTokenEvent } from "./token-events-types";
  *   tokens);
  * - one read is in flight at a time, and whoever asks meanwhile waits for it.
  * In memory, so per server instance, like the rate limits.
+ *
+ * The one figure that isn't the chain's, how many people a token's owner is
+ * connected with, comes from the server's token directory
+ * (token-directory.ts), which is made here over the same snapshot and list.
  */
 
 /**
@@ -59,6 +77,12 @@ export const MARKET_STALE_MS = 60_000;
  */
 export const MARKET_READ_TIMEOUT_MS = 10_000;
 
+/**
+ * A live token as the chain lists it, with the wallet its token state names
+ * as its owner.
+ */
+export type LiveToken = Pick<SaleSummary, "number" | "mint" | "owner">;
+
 export type MarketSnapshots = {
   /**
    * The snapshot of every live token, read again first if it is 5 seconds
@@ -67,18 +91,16 @@ export type MarketSnapshots = {
    * rejects.
    */
   snapshot(): Promise<ReadSnapshot | null>;
+  /**
+   * The live tokens as they were last listed, read again first if that list
+   * is 60 seconds old; null without any list. Never rejects.
+   *
+   * For the server alone. A snapshot holds no owner, and no market route
+   * sends one: the owner's wallet is what leads to the member behind a
+   * token, and only the token directory follows it (token-directory.ts).
+   */
+  liveTokens(): Promise<readonly LiveToken[] | null>;
 };
-
-/** `read`'s value, or a rejection once `timeoutMs` have passed. What `read` brings after that is dropped. */
-function within<T>(read: Promise<T>, timeoutMs: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
-  });
-  // The read left behind mustn't end as an unhandled rejection.
-  read.catch(() => {});
-  return Promise.race([read, late]).finally(() => clearTimeout(timer));
-}
 
 /**
  * The server's snapshot over a chain reader and a lister of the live tokens
@@ -96,7 +118,7 @@ function within<T>(read: Promise<T>, timeoutMs: number): Promise<T> {
  */
 export function createMarketSnapshots(deps: {
   reader: Pick<AccountReader, "getAccounts">;
-  listLiveTokens(): Promise<Pick<SaleSummary, "number" | "mint">[]>;
+  listLiveTokens(): Promise<LiveToken[]>;
   /** Default: the wall clock. */
   now?: () => number;
   /** Default: Bench's program. */
@@ -161,21 +183,36 @@ export function createMarketSnapshots(deps: {
     async snapshot() {
       return (await snapshots.get())?.value ?? null;
     },
+    async liveTokens() {
+      return (await liveTokens.get())?.value ?? null;
+    },
   };
 }
 
-/** This server's snapshot and SOL/USD rate: made on first use, so importing this module never needs the settings. */
-let market: (MarketSnapshots & { solUsd: SolUsdSource }) | undefined;
+/**
+ * This server's snapshot, SOL/USD rate and token directory: made on first
+ * use, so importing this module never needs the settings.
+ */
+let market:
+  | (MarketSnapshots & { solUsd: SolUsdSource; directory: TokenDirectory })
+  | undefined;
 
 function serverMarket() {
   if (!market) {
     const rpcUrl = serverEnv.SOLANA_RPC_URL;
+    const snapshots = createMarketSnapshots({
+      reader: createAccountReader(rpcUrl),
+      listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
+    });
     market = {
-      ...createMarketSnapshots({
-        reader: createAccountReader(rpcUrl),
-        listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
-      }),
+      ...snapshots,
       solUsd: createSolUsdSource({ apiKey: serverEnv.BIRDEYE_API_KEY }),
+      directory: createTokenDirectory({
+        snapshot: snapshots.snapshot,
+        liveTokens: snapshots.liveTokens,
+        membersForWallets: (wallets) => membersForWallets(wallets),
+        connectionCounts: (memberIds) => connectionCounts(memberIds),
+      }),
     };
   }
   return market;
@@ -186,6 +223,84 @@ export const marketDependencies: MarketHandlerDependencies = {
   snapshot: () => serverMarket().snapshot(),
   solUsd: () => serverMarket().solUsd.rate(),
   chart: () => CHART_SOURCES[serverEnv.SOLANA_CLUSTER],
+  connections: () => serverMarket().directory.connections(),
+  async confirmedOwners() {
+    const owners = await serverMarket().directory.owners();
+    return owners ? new Set(owners.members.keys()) : null;
+  },
+};
+
+/**
+ * Who owns this server's live tokens (token-directory.ts), for the routes
+ * that say who may be named behind a token (below, and people-runtime.ts).
+ * Members' internal ids: never to be sent or logged.
+ */
+export function tokenOwners(): Promise<TokenOwners | null> {
+  return serverMarket().directory.owners();
+}
+
+// ---------------------------------------------------------------- the public profiles
+
+/** The least time between two reads of the public profiles from the database. */
+export const PUBLIC_PEOPLE_REFRESH_MS = 15_000;
+/** How long the database gets for them. */
+export const PUBLIC_PEOPLE_TIMEOUT_MS = 3_000;
+
+/**
+ * The profiles everyone may see, kept for everyone who asks: read from the
+ * database at most every 15 seconds, with one read in flight. A profile
+ * that is public stays public, so if a read fails the last list is served
+ * while it is younger than a minute: it can only lack the newest.
+ */
+export function createPublicPeople(deps: {
+  /** The profiles as the route lists them (people-handlers.ts: readPublicPeople). */
+  read(): Promise<KnownPerson[]>;
+  /** Default: the wall clock. */
+  now?: () => number;
+  /** Default: PUBLIC_PEOPLE_TIMEOUT_MS. */
+  readTimeoutMs?: number;
+}): PublicPeopleDependencies {
+  const profiles = createCachedRead({
+    async read() {
+      try {
+        return await within(
+          deps.read(),
+          deps.readTimeoutMs ?? PUBLIC_PEOPLE_TIMEOUT_MS
+        );
+      } catch (error) {
+        console.error("[market] people: unreadable");
+        throw error;
+      }
+    },
+    refreshMs: PUBLIC_PEOPLE_REFRESH_MS,
+    staleMs: MARKET_STALE_MS,
+    now: deps.now,
+  });
+  return {
+    async people() {
+      return (await profiles.get())?.value ?? null;
+    },
+  };
+}
+
+/** This server's public profiles: made on first use. */
+let publicProfiles: PublicPeopleDependencies | undefined;
+
+/**
+ * `GET /api/market/people`'s dependencies for this server. Like every
+ * market route's, they read no session: the list is the same for everyone.
+ */
+export const publicPeopleDependencies: PublicPeopleDependencies = {
+  people() {
+    publicProfiles ??= createPublicPeople({
+      read: () =>
+        readPublicPeople({
+          owners: tokenOwners,
+          publicPeople: (pulled) => publicPeople(pulled),
+        }),
+    });
+    return publicProfiles.people();
+  },
 };
 
 // ---------------------------------------------------------------- a token's pulls

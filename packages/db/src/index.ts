@@ -7,6 +7,7 @@ export {
   pullCheckOutflows,
   pullChecks,
   sessions,
+  termsAcceptances,
   tokenEventCursors,
   tokenEvents,
   users,
