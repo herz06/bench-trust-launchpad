@@ -1,6 +1,6 @@
 # Bench Design Docs: Index
 
-> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, one for Jito marked **[ASK JITO]** (`creator-withdrawal-model.md`, Pull without warning 7), the questions for Birdeye in `decisions/charts-and-market-data.md`, and one design decision marked **[DECIDE]**: whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
+> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, one for Jito marked **[ASK JITO]** (`creator-withdrawal-model.md`, Pull without warning 7), the questions for Birdeye in `decisions/charts-and-market-data.md`, and one design decision marked **[DECIDE]**: whether a large sell shortly before a pull, outside the time the pull can have existed, counts as a finding (`creator-withdrawal-model.md`, Pull without warning 7). Whether a restart that is kept waiting is accepted was decided on 2026-11-11: it is (`creator-withdrawal-model.md`, Pull and restart 4).
 >
 > **Source of truth:** `creator-withdrawal-model.md`. If code and docs disagree, the docs win; ask before deviating.
 
@@ -30,16 +30,18 @@ Details and exact values live in the files above.
 | Starting market cap | 50 SOL, same for every token |
 | Owner | Never holds tokens; earns only via `withdraw_all` (all SOL) and `claim_fees` |
 | Position | Owned by a program PDA; tiny permanently locked anchor slice |
-| Pull | One transaction: claim fees, remove all unlocked liquidity, pay all SOL to the owner, best-effort price drop, restart with unsold tokens (permissionless `reseed` if needed; no further pull until it has run). The only action that needs a second factor: the owner's passkey, checked on-chain by `withdraw_all` (secp256r1), so an X account alone can't pull and Bench can't block a pull. Nothing visible until it lands: built and signed in the browser, Bench sees it only when submitting, sent as a private Jito bundle timed to a trusted validator, no preparation |
+| Pull | One transaction: claim fees, remove all unlocked liquidity, pay all SOL to the owner, best-effort price drop, restart with unsold tokens (permissionless `reseed` if needed; no further pull until it has run). The only action that needs a second factor: the owner's passkey, checked on-chain by `withdraw_all` (secp256r1), so an X account alone can't pull and Bench can't block a pull. Nothing visible until it lands: built and signed in the browser, Bench sees it only when submitting, sent as a private Jito bundle timed to a trusted validator, no preparation. Once it has landed, the owner's profile is public for good and their image carries a red circle (decided 2026-11-11) |
 | Fees | 1.5% falling to 0.36% with market cap (native scheduler); 20% Meteora, 40% owner, 40% Bench; paid in SOL; applies to every trade. The owner claims theirs with `claim_fees`. Bench collects its half at any time with `collect_fees`, without the owner, whose half then waits for their next claim or pull. Bench's share is forwarded to its treasury (a multisig on mainnet) |
 | Token creation | Automatic at the owner's first connection, with no signature from the owner; it opens the trusted sale; Bench pays. Phase-1 members with connections get theirs in one job at go-live (phase 1's database stays live until then). Closing the trusted sale needs > 0 SOL in it |
 | Trusted sale | Connections only, via backend-signed approvals; no time limit; closed manually by the owner with one signature once Bench has opened launches (a one-time, irreversible switch for every token), which freezes the amount; a permissionless launch follows automatically, with pool creation and the presale buy in one instruction; depositors can withdraw until the close (and again if a launch is stuck 7 days after the close), the owner can't; minimum deposit 0.001 SOL |
 | Connections | Mutual and permanent; give access to each other's trusted sales while they're open. Connections always see whose token it is and what the other invests in; they can be made any time, and after a close that's what they give (targeted buys on the market). Stored in phase 1's Postgres tables (invites to X account ids, one row per pair, wallets encrypted), with permanence enforced by the database. Approvals only for the member's own Bench wallet, signed with a key in a key-management service |
-| Sign-up | Open to any X account. Only network members (at least one invitation received, or founders by X account id) can use the Connections page: see, accept and send invitations |
-| Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); X sign-in signs everything except the pull, through a 30-day signing session in the member's browser (one device at a time). The pull also needs a passkey, registered on-chain as the wallet's pull key (network members, at onboarding or the first phase-2 sign-in) and checked by the program |
+| Sign-up | Open to any X account. Only network members (at least one invitation received, or founders by X account id) can use the Connections page: see, accept and send invitations. An invite's X account is found by its handle through twitterapi.io; Bench's mails go out through Resend (both decided 2026-11-11). No passkey is asked for at sign-up |
+| Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); X sign-in signs everything except the pull, through a 30-day signing session in the member's browser (one device at a time). The pull also needs a passkey, registered on-chain as the wallet's pull key and checked by the program. It is set up on the Settings page and only ever asked for to pull (decided 2026-11-11; before that: at onboarding). `close_sale` requires one, so an owner without a passkey is sent to Settings before they can close |
 | Fee payer | Bench pays fees and rent wherever the member may hold no SOL or funding the wallet would warn others (token creation, pull keys, deposits and taking them back, close, launch, payouts, pull, claims); members pay for trades and sending SOL out (`creator-withdrawal-model.md`, Who pays) |
 | "Trusted with" | SOL in the owner's position: its liquidity at the pool's price, measured from the pool's minimum. Display only |
-| Charts and market data | The chart is Birdeye's embedded widget, pinned to the token's own pool (mainnet only), light or dark as the site is. Price, market cap and "trusted with" are read from the chain and given in dollars and in SOL, dollars by default; the SOL/USD rate comes from Birdeye's API. A pull is shown in lists, not on the chart. Bench follows no swaps and keeps no candles (`decisions/charts-and-market-data.md`) |
+| Charts and market data | The chart is Birdeye's embedded widget, pinned to the token's own pool (mainnet only), light or dark as the page is (the real pages have one light theme, decided 2026-11-11; the dev pages keep the switch). Price, market cap and "trusted with" are read from the chain and given in dollars and in SOL, dollars by default; the SOL/USD rate comes from Birdeye's API. A pull is shown by a red circle around the owner's image, on the Trade page and on the token's page, and in the token's history, not on the chart (decided 2026-11-11). Bench follows no swaps and keeps no candles (`decisions/charts-and-market-data.md`) |
+| Trading on Bench | Built and signed in the member's browser and paid by the member. A trade that would fill more than 2.5% worse than quoted doesn't go through. Bench's referral account is the treasury's wrapped-SOL account (all decided 2026-11-11) |
+| Profiles | Private by default: only connections and people the owner invited see who is behind a token. Public for good once the owner publishes the profile or has pulled liquidity (decided 2026-11-11) |
 
 ## Suggested build order
 
@@ -160,7 +162,7 @@ Details and exact values live in the files above.
     - **Deferred:**
         - Which sandwiching blocklists to use (`creator-withdrawal-model.md`, Pull without warning 5): none found that is published and current.
         - Watching each pull for front-running (step 8), and the pull button and its page (step 9).
-    - **Open:** whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4, marked [DECIDE]).
+    - **Decided 2026-11-11:** a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
 7. **`claim_fees`** with the 50/50 split, and **`collect_fees`**, with which Bench takes its half without the owner.
     - **Decided 2026-11-10** (`creator-withdrawal-model.md`, Requirement 5, Fees, and Pull and restart 4):
         - Bench's share keeps collecting in one account for all tokens.
@@ -198,12 +200,13 @@ Details and exact values live in the files above.
         - Scheduling the settle job, deferred since step 5: until then Bench collects and forwards whenever the job is run.
         - Reading the live tokens' fees in batches, once there are more than tens of them (`creator-withdrawal-model.md`, Fees, Known limits).
     - **Noted in the relay's review, not checked or changed:** the comment above the re-encoding check in `decodeWireTransaction` (`app/lib/server/pull-key-relay.ts`, used by every relay) may not hold for version 1 transactions, where that check would always pass. The claim's relay doesn't rely on it: its byte comparison refuses a padded transaction.
-    - **Open:** whether a restart that is kept waiting is accepted (step 6; `creator-withdrawal-model.md`, Pull and restart 4, marked [DECIDE]). Step 7 didn't touch it.
+    - **Decided 2026-11-11:** a restart that is kept waiting is accepted (step 6; `creator-withdrawal-model.md`, Pull and restart 4). Step 7 didn't touch it.
 8. **Market data:** the numbers from the chain, the chart from Birdeye, a record of what Bench's program did on each token, and the watch after every pull. Never store wallet lookup hashes next to wallet addresses.
     - **Decided 2026-11-10** (`decisions/charts-and-market-data.md`). This step was "Indexer: DAMM v2 swap events → candles":
         - **No candles of our own, and no swap indexer.** The chart is Birdeye's embedded widget, pinned to the token's own pool. Devnet and localnet show a placeholder: Birdeye doesn't serve them.
         - **The chart follows the site's light/dark switch** (decided 2026-11-11): the widget has a light and a dark theme, and a token's chart takes the one the page is shown in.
         - **A pull is shown in lists, not on the chart:** the number of pulls and the time of the last one on a token's row, and each pull with its time and the SOL paid in a token's history.
+            - **Changed 2026-11-11:** a token's row and the head of its page show a pull as a red circle around the owner's image, for good, with no number and no time beside it. The routes still give both; the token's history still lists each pull.
         - **Price, market cap and "trusted with" come from the chain,** not from a third party: exact, right the moment a pull lands, and the same on devnet.
         - **Dollars first.** Every figure is given in dollars and in SOL, and dollars are what is shown by default (`README__Bench.md`: balances are shown in dollars). The SOL/USD rate comes from Birdeye's API, refreshed every 15 seconds at most. Without a rate only the SOL figure is given, labelled as SOL.
         - **"Trusted with" is the whole position** (`creator-withdrawal-model.md`, Fees): the pull's price drop pays the locked anchor's SOL to the owner too.
@@ -281,8 +284,23 @@ Details and exact values live in the files above.
         - Flagging wallets funded by the creator (`creator-withdrawal-model.md`, Known limit): before mainnet.
         - Scheduling `index-tokens`, with the settle job (deferred since step 5). Until then the events other than pulls are read, and the pulls are checked, whenever the job is run.
         - Pushing the numbers to the browser instead of asking every 5 seconds.
-    - **Open:** the question for Jito (`creator-withdrawal-model.md`, Pull without warning 7, marked [ASK JITO]), and whether a restart that is kept waiting is accepted (step 6, marked [DECIDE]). Step 8 touched neither: a token's row only shows that a restart is owed.
-9. **Frontend wiring.**
+    - **Open:** the question for Jito (`creator-withdrawal-model.md`, Pull without warning 7, marked [ASK JITO]). Step 8 didn't touch it. That a restart can be kept waiting was accepted on 2026-11-11 (step 6): a token's row only shows that a restart is owed.
+9. **Frontend wiring:** the real pages in front of what steps 2 to 8 built. Their look and screens are the prototype's UI (pages Connections, Trade, Token, Profile, Leaderboard; one light theme); their data and actions are this repo's. Where a sentence or a rule in that UI differs from these docs, the docs win.
+    - **Decided 2026-11-11:**
+        - **A pull is shown by a red circle** around the owner's image, for good, on the Trade page and on the token's page, with no number and no time beside it. Nothing is drawn into the chart.
+        - **A profile turns public once its owner has pulled,** for good, as if they had published it (`connections-and-approvals.md`, section 1; `creator-withdrawal-model.md`, Pull without warning 6).
+        - **Slippage is at most 2.5%:** a trade that would fill more than 2.5% worse than quoted doesn't go through.
+        - **The passkey is only ever asked for to pull.** Nobody is asked for one at sign-up. It is set up on a Settings page, which also holds the other key changes, the email and the display name. `close_sale` still requires a registered passkey: an owner without one is sent to Settings (`connections-and-approvals.md`, Wallet authority 3).
+        - **The referral share** of trades made on Bench goes to the treasury's wrapped-SOL account (`creator-withdrawal-model.md`, Fees).
+        - **A restart that is kept waiting is accepted** (`creator-withdrawal-model.md`, Pull and restart 4).
+        - **twitterapi.io** finds an X account by its handle for an invite, and **Resend** sends Bench's mails.
+        - **Left out for now:** the prototype's 7-day line, 24h change, 24h volume and Trending filter. To decide before mainnet, with Birdeye's answers (`decisions/charts-and-market-data.md`).
+        - **Holders and the leaderboard** are read from the chain on demand while there are few live tokens; a job keeps them beyond that.
+    - **Two rules for every page:**
+        - A person is never sent together with a wallet. Public routes answer with chain data: a TT number where the wallet owns a Bench token, otherwise a bare address, never a name. Who is behind a TT number comes from a public list (profiles that are published or pulled) and, for a signed-in member, a private one (themselves, their connections, people who invited them). The browser puts the two together (`connections-and-approvals.md`, Storage 6 and Hidden wallets).
+        - A member's own figures (balance, tokens held, own deposits, what they invested) are read by their own browser from the chain. Bench's server works nothing out from a member's wallet.
+    - **Parts,** one pull request each: the shell and sign-in; the Trade page; a live token's page with buying and selling; signing up and the Connections page; a token's page while its trusted sale runs; Settings; Profile with My Token; My Portfolio with balance, deposit and withdraw; the Leaderboard with the job that keeps holders.
+    - **Not in this step:** the real terms text; scheduling the jobs (deferred since step 5); mainnet as a cluster of the app (the browser's RPC there, protecting members' trades against sandwiching, Birdeye's chart with Bench's own pools); flagging wallets funded by the creator.
 10. **Tests and fuzzing**, then an independent audit before mainnet.
 
 ## Questions for Meteora

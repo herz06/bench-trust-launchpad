@@ -3,6 +3,8 @@
 # Charts and market data
 
 > **Status: DECIDED 2026-11-10.** The chart is Birdeye's embedded widget. Price, market cap and "trusted with" are read from the chain and shown in dollars by default. A pull is shown in lists, not on the chart. Bench follows no swaps and keeps no candles.
+>
+> **Changed 2026-11-11:** a token's row and the head of its page show a pull as a red circle around the owner's image, with no number and no time beside it. The token's history still lists each pull. The prototype UI's 7-day line, 24h change, 24h volume and Trending filter are left out for now, since Bench follows no swaps; that is to be decided before mainnet, with Birdeye's answers (section 7).
 
 ---
 
@@ -31,7 +33,7 @@ TradingView and Birdeye are two different things. TradingView makes the chart it
 ## 3. The decision
 
 1. **Chart:** Birdeye's embedded widget, pinned to the token's own pool.
-2. **The pull:** shown in lists. A token's row carries the number of pulls and the time of the last one, both straight from its launch record. A token's history lists each pull with its time and the SOL paid, from the record Bench keeps of its own program's events.
+2. **The pull:** shown in lists. A token's row carries the number of pulls and the time of the last one, both straight from its launch record (changed 2026-11-11: the row shows a red circle around the owner's image whenever that number is above 0, and neither the number nor the time). A token's history lists each pull with its time and the SOL paid, from the record Bench keeps of its own program's events.
 3. **Numbers:** price, market cap and "trusted with" are read from the pool and the owner's position on the chain. They are exact, right the moment a pull lands, and they work on devnet.
 4. **Dollars first:** every figure is given in dollars and in SOL, and dollars are what is shown by default. The SOL/USD rate comes from Birdeye's API. Without a rate only the SOL figure is given, labelled as SOL.
 

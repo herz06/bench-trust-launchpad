@@ -41,13 +41,13 @@ The token has a few restrictions:
 
 ### Header
 
-The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does.
+The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option, settings and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does.
 
 ### 1. Signing Up
 
 Signing up is required via X account and handled with Turnkey. Every account gets a Solana wallet address. Only SOL can be sent to that wallet address.
 
-After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed. Members of the network also add a passkey; it's only ever asked for to pull liquidity.
+After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed. No passkey is asked for at sign-up: it is set up in Settings and only ever asked for to pull liquidity.
 
 Any X account can sign up. Getting into the network takes an invitation (see Connections).
 
@@ -63,15 +63,15 @@ Users that are connected with each other see who is behind each other's token (e
 
 ### 3. Trade
 
-All tokens that are live are listed here. Every token is listed by its token name, e.g. TT 12. The account connected to the token is not publicly available. It is only visible to connections of that person, to people they invited, or to everyone if the person sets their profile to public.
+All tokens that are live are listed here. Every token is listed by its token name, e.g. TT 12. The account connected to the token is not publicly available. It is only visible to connections of that person, to people they invited, or to everyone once the person has set their profile to public or has pulled liquidity.
 
-The number of connections of a person is visible, as is how much money they are trusted with. How often the owner has pulled liquidity, and when last, is shown with it.
+The number of connections of a person is visible, as is how much money they are trusted with. An owner who has pulled liquidity is marked for good by a red circle around their image, here and on the token's page.
 
 Users can see when a connection of theirs is connected to a person. E.g. I am connected to @peter. I see a live token TT 34 with 12 connections. I see @peter is one of these connections since I am connected with him. I don't see the handles of the other 11 connections since I am not connected with them. I don't see the identity of TT 34.
 
 Each token has its dedicated token page where the token can be bought and sold.
 
-The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart: it is listed in the token's history, with its time and the amount taken.
+The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart: it is listed in the token's history, with its time and the amount taken. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
 
 Presales are never publicly tradable. They are always only for connections of that person.
 
@@ -85,13 +85,21 @@ The profile is further divided into two parts: **My Token** and **My Portfolio**
 
 The My Token section shows the claimable fees, the amount of money a person is trusted with, the market cap of the user's token and the number of holders. Below that, it has three buttons:
 
-1a. **Close trusted sale.** This can only be pressed once Bench has opened launches and while the trusted sale holds SOL, and disappears once pressed. It only comes back if an outage kept the token from launching for 7 days.
+1a. **Close trusted sale.** This can only be pressed once Bench has opened launches and while the trusted sale holds SOL, and disappears once pressed. It only comes back if an outage kept the token from launching for 7 days. It needs a passkey set up in Settings, though closing itself doesn't ask for it.
 1b. **Claim fees.** This is naturally only possible after the token is live, so the button for closing the trusted sale can turn into this one once it is pressed.
 2. **Publish Profile** This button makes the profile publicly available and lets everyone, not only connections, see which trust token is connected to that person and which other tokens that person invests in. This is permanent.
-3. **Pull liquidity.** This is basically the rug-everything button that takes all the money from the liquidity of the live token. It is only available once the token is live; money in the trusted sale cannot be pulled before launch. When that happens, the token price drops to close to 0 and the token can continue to be traded from there. Pressing it asks for the passkey, the only action on Bench that does. Bench's program checks the passkey on-chain, so nobody can pull with the X account alone. Nothing about it is visible to anyone, on Bench or on-chain, until the pull has happened, so holders can't sell ahead of it.
+3. **Pull liquidity.** This is basically the rug-everything button that takes all the money from the liquidity of the live token. It is only available once the token is live; money in the trusted sale cannot be pulled before launch. When that happens, the token price drops to close to 0 and the token can continue to be traded from there. Pressing it asks for the passkey, the only action on Bench that does. Bench's program checks the passkey on-chain, so nobody can pull with the X account alone. Nothing about it is visible to anyone, on Bench or on-chain, until the pull has happened, so holders can't sell ahead of it. Once it has happened, the profile is public for good and the person's image carries a red circle.
 
 Below that it shows holders of that user's token or participants in the trusted sale.
 
 #### My Portfolio
 
 The portfolio shows the number of open positions, how much was invested, the current value and the PnL. Each position is listed and has a link to the person's token page.
+
+### 5. Settings
+
+The Settings page is reached from the drop down menu. It holds three things:
+
+- **Passkeys.** Setting up the passkey that pulling liquidity asks for, adding a second one, removing one, and replacing them if every passkey is lost. A replacement takes effect after 7 days, and Bench emails the member when one starts.
+- **Email.** Changing the email address. The new address must be confirmed.
+- **Name.** Choosing a new display name. The Bench handle stays as it was chosen at sign-up.
