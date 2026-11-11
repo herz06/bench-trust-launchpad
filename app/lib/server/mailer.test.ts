@@ -1,0 +1,627 @@
+import "./test-env";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  confirmationCodeMail,
+  createMailer,
+  invitationMail,
+  MAIL_TIMEOUT_MS,
+  RESEND_EMAILS_URL,
+  type Mail,
+} from "./mailer";
+
+/** Stands for Resend's API key: it must never show up anywhere but the request's header. */
+const KEY = "re_secret-test-key";
+const FROM = "Bench <hello@bench.example>";
+/** A member's address and their code: neither may reach a log. */
+const TO = "lena@member.example";
+const CODE = "482913";
+/** What Resend says about a mail it refuses: it may repeat all of it. */
+const RESEND_SAYS = `resend-says: the key ${KEY} may not send to ${TO} (code ${CODE})`;
+
+const mail = (): Mail => confirmationCodeMail({ to: TO, code: CODE });
+
+type Call = { url: string; init: RequestInit };
+
+/** Resend, as far as the mailer asks it: every call is noted and answered by `answer`. */
+function resend(
+  answer: (call: Call) => Response | Promise<Response> = () => taken()
+) {
+  const calls: Call[] = [];
+  const impl = (async (url: string | URL | Request, init?: RequestInit) => {
+    const call = { url: String(url), init: init ?? {} };
+    calls.push(call);
+    return answer(call);
+  }) as typeof fetch;
+  return { impl, calls };
+}
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+/** Resend's answer for a mail it took. */
+const taken = () => json({ id: "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794" });
+
+/**
+ * A Resend that never answers. The request ends when its own time limit
+ * does, with the limit's error, as the real fetch's would; one without a
+ * limit ends after a second, with another error.
+ */
+const silent = ((_url: string | URL | Request, init?: RequestInit) =>
+  new Promise<Response>((_, reject) => {
+    const unlimited = setTimeout(
+      () => reject(new Error("The request had no time limit")),
+      1_000
+    );
+    init?.signal?.addEventListener("abort", () => {
+      clearTimeout(unlimited);
+      reject(init.signal!.reason);
+    });
+  })) as typeof fetch;
+
+/**
+ * An answer whose body is still on its way: `letGo` says whether it was
+ * dropped unread, which frees its connection.
+ */
+function unread(status: number) {
+  const state = { letGo: false };
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"id":'));
+    },
+    cancel() {
+      state.letGo = true;
+    },
+  });
+  return { state, response: new Response(body, { status }) };
+}
+
+/** A dev outbox, as far as the mailer uses one. */
+function outbox() {
+  const mails: Mail[] = [];
+  return { mails, add: (added: Mail) => void mails.push(added) };
+}
+
+/** What the mailer wrote to the error log. */
+let errors: string[];
+let spies: ReturnType<typeof spyOn>[];
+
+beforeEach(() => {
+  errors = [];
+  spies = [
+    spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.join(" "));
+    }),
+    // Nothing is written anywhere else.
+    ...(["log", "info", "warn", "debug"] as const).map((level) =>
+      spyOn(console, level).mockImplementation(() => {
+        throw new Error(`The mailer wrote to console.${level}`);
+      })
+    ),
+  ];
+});
+
+afterEach(() => {
+  for (const spy of spies) spy.mockRestore();
+  // Whatever a test did: every line is fixed words and a status, and none
+  // carries the key, the address, the code or anything Resend said.
+  for (const line of errors) {
+    expect(line).toMatch(
+      /^\[mail\] not sent: (rejected [0-9]{1,3}|timeout|unreachable|not_configured)$/
+    );
+    for (const secret of [KEY, TO, CODE, "resend-says", "Bench"])
+      expect(line).not.toContain(secret);
+  }
+});
+
+describe("the request to Resend", () => {
+  test("one POST with the key in its header, the mail as JSON, and five seconds to answer", async () => {
+    const timeout = spyOn(AbortSignal, "timeout");
+    try {
+      const r = resend();
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      const sent = mail();
+      expect(await mailer.send(sent)).toBe(true);
+      expect(r.calls).toHaveLength(1);
+      const [{ url, init }] = r.calls;
+      expect(url).toBe("https://api.resend.com/emails");
+      expect(url).toBe(RESEND_EMAILS_URL);
+      expect(init.method).toBe("POST");
+      expect(init.headers).toEqual({
+        Authorization: `Bearer ${KEY}`,
+        "Content-Type": "application/json",
+      });
+      expect(init.body).toBe(
+        JSON.stringify({
+          from: FROM,
+          to: [TO],
+          subject: sent.subject,
+          text: sent.text,
+          html: sent.html,
+        })
+      );
+      // Never followed anywhere else with the mail and the key.
+      expect(init.redirect).toBe("error");
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      expect(MAIL_TIMEOUT_MS).toBe(5_000);
+      expect(timeout.mock.calls).toEqual([[5_000]]);
+      // And nothing else goes with the request.
+      expect(Object.keys(init).sort()).toEqual([
+        "body",
+        "headers",
+        "method",
+        "redirect",
+        "signal",
+      ]);
+      // The key is in the header and nowhere in the address or the body.
+      expect(url).not.toContain(KEY);
+      expect(init.body).not.toContain(KEY);
+      expect(errors).toEqual([]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  test("only a mail's four fields are sent, whatever else the object holds", async () => {
+    const r = resend();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    const more = { ...mail(), memberId: "a-member", wallet: "a-wallet" };
+    expect(await mailer.send(more)).toBe(true);
+    expect(
+      Object.keys(JSON.parse(r.calls[0].init.body as string)).sort()
+    ).toEqual(["from", "html", "subject", "text", "to"]);
+  });
+
+  test("every status of success counts as taken", async () => {
+    for (const status of [200, 201, 202]) {
+      const r = resend(() => json({ id: "an-id" }, status));
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+      });
+      expect(await mailer.send(mail())).toBe(true);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("Resend's answer is let go unread, whether it took the mail or not", async () => {
+    for (const [status, taken] of [
+      [200, true],
+      [422, false],
+      [500, false],
+    ] as const) {
+      const answer = unread(status);
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: resend(() => answer.response).impl,
+      });
+      expect(await mailer.send(mail())).toBe(taken);
+      expect({ status, ...answer.state }).toEqual({ status, letGo: true });
+    }
+  });
+
+  test("each mail is its own request", async () => {
+    const r = resend();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    expect(await mailer.send(mail())).toBe(true);
+    expect(
+      await mailer.send(
+        invitationMail({ to: TO, appUrl: "https://bench.example" })
+      )
+    ).toBe(true);
+    expect(r.calls).toHaveLength(2);
+    expect(JSON.parse(r.calls[1].init.body as string).subject).toBe(
+      "You have a new invitation on Bench"
+    );
+  });
+});
+
+describe("a mail that isn't sent", () => {
+  /** What a mailer with key and sender makes of one answer: false, and one line. */
+  async function refused(
+    answer: () => Response | Promise<Response>,
+    timeoutMs?: number
+  ) {
+    errors.length = 0;
+    const r = resend(answer);
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+      timeoutMs,
+    });
+    expect(await mailer.send(mail())).toBe(false);
+    expect(r.calls).toHaveLength(1);
+    expect(errors).toHaveLength(1);
+    return errors[0];
+  }
+
+  test("a status that isn't a success: rejected, with the status and nothing Resend said", async () => {
+    for (const status of [400, 401, 403, 422, 429, 500, 503])
+      expect(await refused(() => json({ message: RESEND_SAYS }, status))).toBe(
+        `[mail] not sent: rejected ${status}`
+      );
+    // Even an id in the body doesn't count then, and neither does a redirect.
+    expect(await refused(() => json({ id: "an-id" }, 500))).toBe(
+      "[mail] not sent: rejected 500"
+    );
+    expect(
+      await refused(
+        () =>
+          new Response(null, {
+            status: 307,
+            headers: { location: "https://elsewhere.example/emails" },
+          })
+      )
+    ).toBe("[mail] not sent: rejected 307");
+  });
+
+  test("the status is logged as a number, whatever claims to be one", async () => {
+    expect(
+      await refused(
+        () => ({ ok: false, status: RESEND_SAYS }) as unknown as Response
+      )
+    ).toBe("[mail] not sent: rejected 0");
+  });
+
+  test("no connection, or no answer that is one: unreachable", async () => {
+    for (const failure of [
+      new TypeError("fetch failed"),
+      new Error(`connect ECONNREFUSED while sending to ${TO}`),
+      // A redirect, which the request refuses to follow.
+      new TypeError("redirect mode is set to error"),
+      // Ended by something else than its time limit.
+      new DOMException("The operation was aborted.", "AbortError"),
+      "not even an error",
+      null,
+    ])
+      expect(
+        await refused(() => {
+          throw failure;
+        })
+      ).toBe("[mail] not sent: unreachable");
+    expect(await refused(() => undefined as unknown as Response)).toBe(
+      "[mail] not sent: unreachable"
+    );
+  });
+
+  test("no answer within the time limit: timeout", async () => {
+    const timeout = spyOn(AbortSignal, "timeout");
+    try {
+      errors.length = 0;
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: silent,
+        timeoutMs: 20,
+      });
+      const started = Date.now();
+      expect(await mailer.send(mail())).toBe(false);
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(errors).toEqual(["[mail] not sent: timeout"]);
+      expect(timeout.mock.calls).toEqual([[20]]);
+    } finally {
+      timeout.mockRestore();
+    }
+    // However the limit's error arrives.
+    expect(
+      await refused(() => {
+        throw new DOMException("The operation timed out.", "TimeoutError");
+      })
+    ).toBe("[mail] not sent: timeout");
+  });
+
+  test("no key or no sender, and no outbox: not_configured, and nobody is asked", async () => {
+    for (const [apiKey, from] of [
+      ["", FROM],
+      [KEY, ""],
+      ["", ""],
+    ]) {
+      errors.length = 0;
+      const r = resend();
+      const mailer = createMailer({
+        apiKey,
+        from,
+        outbox: null,
+        fetch: r.impl,
+      });
+      expect(await mailer.send(mail())).toBe(false);
+      expect(await mailer.send(mail())).toBe(false);
+      expect(r.calls).toHaveLength(0);
+      // One line for each mail.
+      expect(errors).toEqual([
+        "[mail] not sent: not_configured",
+        "[mail] not sent: not_configured",
+      ]);
+    }
+  });
+});
+
+describe("the outbox", () => {
+  test("without a key a mail goes into the outbox, as it is, and nowhere else", async () => {
+    for (const from of ["", FROM]) {
+      const r = resend();
+      const box = outbox();
+      const mailer = createMailer({
+        apiKey: "",
+        from,
+        outbox: box,
+        fetch: r.impl,
+      });
+      const first = mail();
+      const second = invitationMail({
+        to: TO,
+        appUrl: "https://bench.example",
+      });
+      expect(await mailer.send(first)).toBe(true);
+      expect(await mailer.send(second)).toBe(true);
+      expect(box.mails).toEqual([first, second]);
+      expect(r.calls).toHaveLength(0);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("with a key and a sender a mail goes to Resend, and the outbox gets none", async () => {
+    const r = resend();
+    const box = outbox();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: box,
+      fetch: r.impl,
+    });
+    expect(await mailer.send(mail())).toBe(true);
+    expect(r.calls).toHaveLength(1);
+    expect(box.mails).toEqual([]);
+    // Nor when Resend refuses it: the outbox is not where a failed mail goes.
+    const refusing = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: box,
+      fetch: resend(() => json({}, 500)).impl,
+    });
+    expect(await refusing.send(mail())).toBe(false);
+    expect(box.mails).toEqual([]);
+    expect(errors).toEqual(["[mail] not sent: rejected 500"]);
+  });
+
+  test("a key without a sender is a setting half made: nothing is sent or kept", async () => {
+    const r = resend();
+    const box = outbox();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: "",
+      outbox: box,
+      fetch: r.impl,
+    });
+    expect(await mailer.send(mail())).toBe(false);
+    expect(r.calls).toHaveLength(0);
+    expect(box.mails).toEqual([]);
+    expect(errors).toEqual(["[mail] not sent: not_configured"]);
+  });
+
+  test("an outbox that fails doesn't make `send` throw", async () => {
+    const r = resend();
+    const mailer = createMailer({
+      apiKey: "",
+      from: "",
+      outbox: {
+        add(added) {
+          throw new Error(`no room for the mail to ${added.to}`);
+        },
+      },
+      fetch: r.impl,
+    });
+    expect(await mailer.send(mail())).toBe(false);
+    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+    // And the mail doesn't go to Resend instead.
+    expect(r.calls).toHaveLength(0);
+  });
+});
+
+describe("the key, the address and the code", () => {
+  test("never appear in a log line, and `send` never throws", async () => {
+    // Everything that could repeat them: what the network throws, and what
+    // Resend answers.
+    const leaks: Array<() => Response | Promise<Response>> = [
+      () => {
+        throw new TypeError(`fetch failed: Authorization: Bearer ${KEY}`);
+      },
+      () => Promise.reject(new Error(RESEND_SAYS)),
+      () => {
+        throw new DOMException(RESEND_SAYS, "TimeoutError");
+      },
+      () => {
+        throw RESEND_SAYS;
+      },
+      () => json({ name: "validation_error", message: RESEND_SAYS }, 422),
+      () => json({ message: RESEND_SAYS }, 401),
+      () => new Response(`<html>${RESEND_SAYS}</html>`, { status: 502 }),
+      () =>
+        ({
+          ok: false,
+          status: RESEND_SAYS,
+          statusText: RESEND_SAYS,
+        }) as unknown as Response,
+      // A success that repeats them: nothing of it is read.
+      () => json({ id: "an-id", message: RESEND_SAYS }),
+    ];
+    const sent: boolean[] = [];
+    for (const leak of leaks) {
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: resend(leak).impl,
+      });
+      sent.push(await mailer.send(mail()));
+      sent.push(
+        await mailer.send(
+          invitationMail({ to: TO, appUrl: "https://bench.example" })
+        )
+      );
+    }
+    expect(sent).toEqual([
+      ...Array(16).fill(false),
+      // The last one answered with a success.
+      true,
+      true,
+    ]);
+    expect(errors).toHaveLength(16);
+    const logged = errors.join("\n");
+    for (const secret of [
+      KEY,
+      TO,
+      CODE,
+      "resend-says",
+      mail().subject,
+      "confirmation code",
+      "invitation",
+    ])
+      expect(logged).not.toContain(secret);
+  });
+
+  test("a key that can't be a header value is not repeated either", async () => {
+    // The real fetch refuses such a header and says why.
+    const mailer = createMailer({
+      apiKey: `${KEY}\nx-injected: 1`,
+      from: FROM,
+      outbox: null,
+      fetch: (async (_url, init) => {
+        new Headers(init?.headers);
+        return taken();
+      }) as typeof fetch,
+    });
+    expect(await mailer.send(mail())).toBe(false);
+    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+  });
+});
+
+describe("the mail with the code", () => {
+  test("carries the six digits, and says they expire in 10 minutes", () => {
+    const sent = confirmationCodeMail({ to: TO, code: CODE });
+    expect(sent.to).toBe(TO);
+    expect(sent.subject).toBe("Your Bench code: 482913");
+    expect(sent.text).toBe(
+      [
+        "Your Bench confirmation code is 482913.",
+        "",
+        "Enter it on Bench to confirm your email address. It expires in 10 minutes.",
+        "",
+        "If you didn't ask for this code, you can ignore this email.",
+      ].join("\n")
+    );
+    expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
+    expect(sent.html).toEndWith("</html>");
+    // The code once, in its own line, and the same sentences as the text.
+    expect(sent.html.split(CODE)).toHaveLength(2);
+    expect(sent.html).toContain(">482913</p>");
+    expect(sent.html).toContain(
+      "Enter it on Bench to confirm your email address. It expires in 10 minutes."
+    );
+    expect(sent.html).toContain(
+      "If you didn&#39;t ask for this code, you can ignore this email."
+    );
+    // It is addressed to nobody by name, and says nothing of the address.
+    expect(sent.text).not.toContain(TO);
+    expect(sent.html).not.toContain(TO);
+  });
+
+  test("another code, another mail", () => {
+    const other = confirmationCodeMail({ to: TO, code: "007311" });
+    expect(other.subject).toBe("Your Bench code: 007311");
+    expect(other.text).toContain("code is 007311.");
+    expect(other.html).toContain(">007311</p>");
+    expect(other.html).not.toContain(CODE);
+  });
+
+  test("its HTML escapes the code, whatever it is", () => {
+    const code = `<img src=x onerror="alert('1')">&amp;`;
+    const sent = confirmationCodeMail({ to: TO, code });
+    expect(sent.html).toContain(
+      ">&lt;img src=x onerror=&quot;alert(&#39;1&#39;)&quot;&gt;&amp;amp;</p>"
+    );
+    expect(sent.html).not.toContain("<img");
+    expect(sent.html).not.toContain('onerror="');
+    // Plain text is plain text: nothing to escape there.
+    expect(sent.text).toContain(`code is ${code}.`);
+    expect(sent.subject).toBe(`Your Bench code: ${code}`);
+  });
+});
+
+describe("the mail about an invitation", () => {
+  const appUrl = "https://bench.example";
+
+  test("says that someone is waiting, links to Bench and names nobody", () => {
+    const sent = invitationMail({ to: TO, appUrl });
+    expect(sent.to).toBe(TO);
+    expect(sent.subject).toBe("You have a new invitation on Bench");
+    expect(sent.text).toBe(
+      [
+        "Someone on Bench wants to connect with you.",
+        "",
+        "Sign in to see who it is and respond: https://bench.example",
+      ].join("\n")
+    );
+    expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
+    expect(sent.html).toEndWith("</html>");
+    expect(sent.html).toContain('<a href="https://bench.example" ');
+    // One link, and no other address of any kind.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    expect(sent.html.split("://")).toHaveLength(2);
+    // Nobody is named: no handle, no token, and not the address itself.
+    for (const part of [sent.subject, sent.text, sent.html]) {
+      expect(part).not.toContain("@");
+      expect(part).not.toMatch(/\bTT\b/);
+    }
+    // There is nothing to name anyone with: the same mail for everyone.
+    const other = invitationMail({ to: "peter@member.example", appUrl });
+    expect({ ...other, to: TO }).toEqual(sent);
+  });
+
+  test("links to whatever address it is given", () => {
+    const sent = invitationMail({
+      to: TO,
+      appUrl: "http://localhost:3002/connections",
+    });
+    expect(sent.text).toEndWith("respond: http://localhost:3002/connections");
+    expect(sent.html).toContain('<a href="http://localhost:3002/connections" ');
+    expect(sent.html).not.toContain("bench.example");
+  });
+
+  test("its HTML escapes the address", () => {
+    const hostile = `https://bench.example/?a=1&b=2"><script>alert('x')</script>`;
+    const sent = invitationMail({ to: TO, appUrl: hostile });
+    expect(sent.html).toContain(
+      '<a href="https://bench.example/?a=1&amp;b=2&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;" '
+    );
+    expect(sent.html).not.toContain("<script>");
+    expect(sent.html).not.toContain('2">');
+    // The attribute is still the one link.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    expect(sent.text).toEndWith(`respond: ${hostile}`);
+  });
+});

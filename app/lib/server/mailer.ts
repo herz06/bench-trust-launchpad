@@ -1,0 +1,191 @@
+import "server-only";
+
+/**
+ * Bench's mails, sent through Resend: the code that confirms an email
+ * address, and the notice that an invitation is waiting.
+ *
+ * - **`send` never throws.** A mail that didn't go out must not undo what
+ *   led to it: the answer is true or false, and the caller decides what to
+ *   tell the member.
+ * - **Without a key nothing is sent.** A dev build then keeps the mail in
+ *   its outbox (mail-outbox.dev.ts), where `GET /api/dev/mail` shows it;
+ *   with no outbox either, `send` answers false. A key without a sender
+ *   answers false too, outbox or not: that is a setting left half done, and
+ *   it should show.
+ * - **The key goes into the request's header and nowhere else, and a mail
+ *   to Resend and nowhere else:** the request follows no redirect.
+ * - **The log says that a mail wasn't sent and why, never which mail.** One
+ *   fixed line per failure (`[mail] not sent: rejected 422`): a word of this
+ *   module's and, where Resend answered, its status as a number. What Resend
+ *   or the network said is dropped, since it could repeat the key, the
+ *   address or the mail itself, and a mail can carry a code.
+ */
+
+/** Resend's API for sending one mail. */
+export const RESEND_EMAILS_URL = "https://api.resend.com/emails";
+
+/** How long Resend gets to take a mail. */
+export const MAIL_TIMEOUT_MS = 5_000;
+
+export type Mail = { to: string; subject: string; text: string; html: string };
+
+export type Mailer = {
+  /**
+   * Sends one mail. True once Resend has taken it, or, where there is no
+   * key and an outbox, once it is in the outbox. Never throws. Never logs
+   * an address, a subject or a mail's text.
+   */
+  send(mail: Mail): Promise<boolean>;
+};
+
+/** Why a mail wasn't sent. Fixed words and a status: nothing of the mail, the request or the answer. */
+type Failure =
+  "not_configured" | "timeout" | "unreachable" | `rejected ${number}`;
+
+/** Whether `error` is the request's own time limit running out. */
+const timedOut = (error: unknown) =>
+  (error as { name?: unknown } | null)?.name === "TimeoutError";
+
+/** The answer's status as a number and nothing else, whatever answered. */
+const statusOf = (response: Response) =>
+  Number.isInteger(response.status) ? response.status : 0;
+
+/** Notes that a mail wasn't sent, and answers so. */
+function notSent(failure: Failure): false {
+  console.error(`[mail] not sent: ${failure}`);
+  return false;
+}
+
+export function createMailer(deps: {
+  /** Resend's API key; "" for none. */
+  apiKey: string;
+  /** Who the mails come from; "" for none. */
+  from: string;
+  /** Where a mail goes when there is no key: a dev build's outbox. null: nowhere, and `send` answers false. */
+  outbox: { add(mail: Mail): void } | null;
+  /** Default: the global `fetch`. */
+  fetch?: typeof fetch;
+  /** Default: `MAIL_TIMEOUT_MS`. */
+  timeoutMs?: number;
+}): Mailer {
+  const { apiKey, from, outbox } = deps;
+  const fetchImpl = deps.fetch ?? fetch;
+  const timeoutMs = deps.timeoutMs ?? MAIL_TIMEOUT_MS;
+  return {
+    async send(mail) {
+      try {
+        if (!apiKey) {
+          if (!outbox) return notSent("not_configured");
+          outbox.add(mail);
+          return true;
+        }
+        if (!from) return notSent("not_configured");
+        const response = await fetchImpl(RESEND_EMAILS_URL, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          // Field by field: nothing else an object passed as a mail holds.
+          body: JSON.stringify({
+            from,
+            to: [mail.to],
+            subject: mail.subject,
+            text: mail.text,
+            html: mail.html,
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+          // A redirect would carry the mail, and the key, to wherever it points.
+          redirect: "error",
+        });
+        // Unread, the answer would keep its connection busy.
+        void response.body?.cancel().catch(() => {});
+        if (!response.ok) return notSent(`rejected ${statusOf(response)}`);
+        return true;
+      } catch (error) {
+        // No answer, or an outbox that failed. The error's text is dropped.
+        return notSent(timedOut(error) ? "timeout" : "unreachable");
+      }
+    },
+  };
+}
+
+/** A text as it stands inside HTML, in an element or a quoted attribute. */
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/** The mails' page: Bench's light ground and dark ink (phase 1's look). */
+const PAGE_STYLE =
+  "margin:0;background:#F3F8F7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;color:#002B2F";
+/** The white card a mail's content sits in. */
+const CARD_STYLE =
+  "background:#ffffff;border:1px solid rgba(0,43,47,0.1);border-radius:16px;padding:28px";
+/** The small line under the card. */
+const FOOTER_STYLE =
+  "margin:16px 0 0;font-size:12px;color:rgba(0,43,47,0.45);text-align:center";
+
+/** The six-digit code that confirms an email address. It says it expires in 10 minutes. */
+export function confirmationCodeMail(input: {
+  to: string;
+  code: string;
+}): Mail {
+  const { to, code } = input;
+  const subject = `Your Bench code: ${code}`;
+  const text = [
+    `Your Bench confirmation code is ${code}.`,
+    "",
+    "Enter it on Bench to confirm your email address. It expires in 10 minutes.",
+    "",
+    "If you didn't ask for this code, you can ignore this email.",
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="${PAGE_STYLE}">
+    <div style="max-width:480px;margin:0 auto;padding:40px 24px">
+      <div style="${CARD_STYLE};text-align:center">
+        <p style="margin:0 0 6px;font-size:13px;color:rgba(0,43,47,0.55)">Confirm your email</p>
+        <h1 style="margin:0 0 20px;font-size:22px;font-weight:500;letter-spacing:-0.02em">Your Bench code</h1>
+        <p style="margin:0 0 20px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:34px;font-weight:600;letter-spacing:8px">${escapeHtml(code)}</p>
+        <p style="margin:0;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">Enter it on Bench to confirm your email address. It expires in 10 minutes.</p>
+      </div>
+      <p style="${FOOTER_STYLE}">If you didn&#39;t ask for this code, you can ignore this email.</p>
+    </div>
+  </body>
+</html>`;
+  return { to, subject, text, html };
+}
+
+/** Tells a member that an invitation is waiting, without saying from whom: they sign in to see. */
+export function invitationMail(input: { to: string; appUrl: string }): Mail {
+  const { to, appUrl } = input;
+  const subject = "You have a new invitation on Bench";
+  const text = [
+    "Someone on Bench wants to connect with you.",
+    "",
+    `Sign in to see who it is and respond: ${appUrl}`,
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="${PAGE_STYLE}">
+    <!-- What an inbox shows beside the subject; hidden in the mail itself. -->
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0">Sign in to see who wants to connect with you.</div>
+    <div style="max-width:480px;margin:0 auto;padding:40px 24px">
+      <div style="${CARD_STYLE}">
+        <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">Someone wants to connect with you</h1>
+        <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
+          You have a new invitation waiting on Bench. Sign in to see who it is and respond.
+        </p>
+        <a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">See invitation</a>
+      </div>
+      <p style="${FOOTER_STYLE}">You get this email because you are a member of Bench.</p>
+    </div>
+  </body>
+</html>`;
+  return { to, subject, text, html };
+}
