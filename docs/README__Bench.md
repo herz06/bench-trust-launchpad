@@ -73,6 +73,8 @@ Each token has its dedicated token page where the token can be bought and sold.
 
 The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart: it is listed in the token's history, with its time and the amount taken. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
 
+Amounts are typed in dollars: what a buy pays, what a sale should bring. Before every buy a pop-up says what the token's creator can do. A token's own owner can't trade it. The trading history names each trader by their token number, or by their wallet where it owns no Bench token; the person behind a number shows only to those who may see them.
+
 Presales are never publicly tradable. They are always only for connections of that person.
 
 ### 4. Profile

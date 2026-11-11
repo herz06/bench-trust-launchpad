@@ -448,7 +448,7 @@ It skips unless `PULL_E2E_RPC` names a surfnet:
 PULL_E2E_RPC=http://127.0.0.1:8899 PULL_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
 ```
 
-The buys, the sells and the outsider's position are plain DAMM v2 instructions, built by hand in `scripts/lib/damm-trades.ts`. CI's "Program" job runs the test with the other end-to-end tests, on the same surfnet.
+The buys, the sells and the outsider's position are plain DAMM v2 instructions, put together in `scripts/lib/damm-trades.ts`; the swap itself is the one a member's trade is built from (`app/lib/trade/instructions.ts`, see Trading below). CI's "Program" job runs the test with the other end-to-end tests, on the same surfnet.
 
 ## Claiming fees
 
@@ -489,7 +489,7 @@ The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above).
 
 ## Market data
 
-Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs/decisions/charts-and-market-data.md`). A live token's numbers are read from the chain, its chart is Birdeye's, and what Bench's own program did on it is read into the database.
+Bench keeps no candles and stores no trades (`docs/docs-index.md`, steps 8 and 9; `docs/decisions/charts-and-market-data.md`). A live token's numbers are read from the chain, its chart is Birdeye's, its trades are read from the chain when a page asks for them (Trading, below), and what Bench's own program did on it is read into the database.
 
 - **The numbers** (`app/lib/market/numbers.ts`, `app/lib/server/market-chain.ts`): price, market cap and "trusted with" for every live token, from its pool and Bench's position in it, read in one request so both are from the same moment. "Trusted with" is the SOL in the owner's position: what a pull would pay out of it.
 - **Dollars first** (`app/lib/server/sol-usd.ts`): every figure is given in dollars and in SOL. The SOL/USD rate comes from Birdeye's API (`BIRDEYE_API_KEY`), asked every 15 seconds at most and only while someone is looking. Without a key, or once Birdeye hasn't answered for 10 minutes, the dollar figures are null and the SOL figures stand alone.
@@ -539,6 +539,45 @@ Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs
 3. **A second opinion on the numbers:** `spike/scripts/19-check-market.ts <mint> … [--expect <saved answer>]` works out the price, the market cap and "trusted with" with Meteora's own SDK, and compares them with a saved answer of `GET /api/market/tokens`. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key.
 
 The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above): it reads back what its pulls, restart, claims and collections left on the chain, watches every pull, and places a holder's sell just before one to see it found.
+
+## Trading
+
+A member buys and sells a live token from their own wallet. Their browser reads the pool, quotes the trade, builds it and signs it, and their wallet pays the network fee: no Bench server is in a trade's path (`docs/creator-withdrawal-model.md`, Fees and Who pays transaction fees and rent).
+
+- `app/lib/trade/quote.ts` works out from the pool account what a trade fills for (what the trader receives, the fee, the price afterwards), the most that can be sold (`maxSellTokens`) and the least a trade may bring, 2.5% below its quote (`minimumOut`).
+- `app/lib/trade/instructions.ts` builds the trade (`getTradeInstructions`): one `swap2` of Meteora's DAMM v2, the whole amount for at least that minimum or nothing, between the member's token account and their wrapped-SOL account, which the trade creates and closes again. A sale of everything closes the token account too. `tradeCosts` says what a trade needs in the wallet besides what it trades with.
+- `app/lib/trade/referral.ts` finds the treasury's wrapped-SOL account, which receives the referral share. A trade names it only if it exists; `bun scripts/create-referral-account.ts <rpc-url> <payer-keypair.json>` creates it, once per cluster.
+- `app/lib/trade/chain.ts` reads what a trade is worked out from, in one request through the browser's RPC: the pool, the member's wallet and accounts, and the referral account. It takes Bench's word for nothing that the chain can say: the pool is traded on only if the launch record Bench's program wrote for the token names it, and the token is the member's own if the program's token state of their wallet is this token's.
+- `app/lib/trade/plan.ts` and `refusal.ts` turn what a member typed into the trade it stands for, and say why a trade can't be sent before anything is built: the token's own owner, nothing to sell, more than the pool can pay for, not enough SOL for the amount, the fee and the rent.
+- `app/lib/trade/client.ts` makes the trade: it reads the chain once more, runs the same checks on it, and builds the trade for the amount and the minimum of the quote the member saw. `send.ts` simulates it before anything is signed, has the wallet sign, sends it and follows it by its signature until it is confirmed, has failed or can't land any more. A send that got no answer is followed all the same: "nothing was traded" is only said where that is known. `errors.ts` puts each outcome into words.
+- The page: `app/components/site/trade-box.tsx` on a token's page (`/token/<number>`), with the pop-up that shows a money action on its way (`transaction-popup.tsx`). `GET /api/trade/config` gives a browser the cluster, its RPC and Bench's program, and nothing else.
+
+A token's trades are read from the chain when its page asks, and kept in the server's memory; nothing is stored:
+
+- `app/lib/server/pool-trades.ts` takes them from the swap events of Meteora's DAMM v2 in the pool's finalized transactions, 25 a page, and leaves out Bench's own swaps (a launch's buy, a pull's price drop, a restart). What a read may ask of the node is bounded per request and per token, and all of it waits in the server's line for its RPC as one reader.
+- `GET /api/market/tokens/<number>/trades` (`?before=<cursor>` for the page before) is public. A trader is the number of the Bench token their wallet owns, where the chain and Bench's database agree on it (`app/lib/server/trader-numbers.ts`), otherwise the wallet; never a name.
+
+On devnet, `npm run trade:devnet` trades as generated members through the same code: without arguments it lists the live tokens with a quote each and sends nothing; `-- --run <trader>[:<SOL>]` buys every live token but the trader's own, sells half of what that brought and then the rest, and holds each fill against its quote to the base unit and the lamport; `-- --sell <trader>:<owner>:<tokens|max>` sells; `-- --checks <trader>:<owner>` runs what the page relies on (a trade without the referral account, a minimum the pool can't meet, a referral account that doesn't exist, how long the holders request trails a trade).
+
+### End-to-end test
+
+`tests/e2e/trade.e2e.test.ts` launches two tokens on a surfnet and trades them against the real Meteora DAMM v2 program. Each trade is quoted from the pool account read just before, built with `getTradeInstructions`, signed by the trader alone and sent as a version 1 transaction whose two limits a simulation measured:
+
+- Buys and sells from 0.001 SOL to 100 SOL fill exactly as quoted, a first buy and a buy across a fee step among them. Afterwards the wallet holds what it held, less what it paid or plus what it received, less the 5,000-lamport fee and, the first time, the token account's rent; no wrapped-SOL account is left. A sale of everything returns the token account's rent.
+- A trade whose price moved against it by just under 2.5% since the quote fills. Just over, the program refuses it (`ExceededSlippage`), and only the fee is spent.
+- A wallet that holds exactly what `tradeCosts` says can trade, and with one lamport less it can't. What `tradeCosts` leaves out is the wallet's own rent minimum: a fee that would cut into it stops the trade in the simulation. Wrapped SOL the member already held is unwrapped by the trade.
+- The referral account receives a fifth of Meteora's fifth of each fee and changes nothing for the trader. A trade that names one which doesn't exist fails (`AccountNotInitialized`).
+- After a pull nothing can be sold (`PriceRangeViolation`, and `maxSellTokens` is 0). After the next buy the pool takes exactly what `maxSellTokens` says.
+- The token's own owner can trade it like anyone: that they don't is the page's rule, not the program's.
+- A sale that brings nothing has no quote and isn't built. Sent without a minimum, the program takes the tokens and pays nothing: that is why every trade carries one.
+
+It skips unless `TRADE_E2E_RPC` names a surfnet:
+
+```bash
+TRADE_E2E_RPC=http://127.0.0.1:8899 TRADE_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
+```
+
+CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
 
 ## Regenerating the Client
 
