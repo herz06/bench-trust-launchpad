@@ -1,0 +1,111 @@
+import { describe, expect, test } from "bun:test";
+import {
+  tradeKey,
+  withNewest,
+  withOlder,
+  type TradesList,
+} from "./trades-list";
+import type { MarketTrade } from "./types";
+
+/** Trade number `n`: the higher, the newer. */
+const trade = (n: number, ordinal = 0): MarketTrade => ({
+  signature: `sig${n}`,
+  ordinal,
+  at: 1_762_800_000 + n,
+  side: n % 2 ? "buy" : "sell",
+  amount: { sol: "0.010000000", lamports: "10000000" },
+  tokens: "4883429968",
+  trader: { wallet: "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" },
+});
+/** The trades from `newest` down to `oldest`, as a page lists them. */
+const page = (newest: number, oldest: number, older: string | null = null) => ({
+  trades: Array.from({ length: newest - oldest + 1 }, (_, index) =>
+    trade(newest - index)
+  ),
+  older,
+});
+const numbers = (list: TradesList) =>
+  list.trades.map((one) => Number(one.signature.slice(3)));
+
+describe("a token's trades, put together from the route's pages", () => {
+  test("the first page is the list", () => {
+    const list = withNewest(null, page(30, 6, "c6"));
+    expect(numbers(list)).toEqual(page(30, 6).trades.map((_, i) => 30 - i));
+    expect(list.older).toBe("c6");
+    // An empty first page is an empty list.
+    expect(withNewest(null, { trades: [], older: null })).toEqual({
+      trades: [],
+      older: null,
+    });
+  });
+
+  test("what is new comes in on top, and the rest stays as it was read", () => {
+    const first = withNewest(null, page(30, 6, "c6"));
+    const loaded = withOlder(first, page(5, 1, null));
+    // Three new trades: the newest page now runs from 33 down to 9.
+    const next = withNewest(loaded, page(33, 9, "c9"));
+    expect(numbers(next)).toEqual(
+      Array.from({ length: 33 }, (_, index) => 33 - index)
+    );
+    // The list's end is where the older pages left it, not the new page's.
+    expect(next.older).toBeNull();
+    // Nothing twice.
+    expect(new Set(next.trades.map(tradeKey)).size).toBe(next.trades.length);
+  });
+
+  test("the same page again changes nothing, and keeps the list itself", () => {
+    const list = withOlder(
+      withNewest(null, page(30, 6, "c6")),
+      page(5, 3, "c3")
+    );
+    expect(withNewest(list, page(30, 6, "c6"))).toBe(list);
+  });
+
+  test("more new trades than a page holds: the list starts again from the newest", () => {
+    const list = withOlder(
+      withNewest(null, page(30, 6, "c6")),
+      page(5, 1, null)
+    );
+    const next = withNewest(list, page(80, 56, "c56"));
+    expect(numbers(next)).toEqual(
+      Array.from({ length: 25 }, (_, index) => 80 - index)
+    );
+    expect(next.older).toBe("c56");
+  });
+
+  test("a page without trades doesn't empty a list that has some", () => {
+    const list = withNewest(null, page(30, 6, "c6"));
+    expect(withNewest(list, { trades: [], older: null })).toBe(list);
+    // A list without any takes the page.
+    const empty = withNewest(null, { trades: [], older: null });
+    expect(numbers(withNewest(empty, page(3, 1)))).toEqual([3, 2, 1]);
+  });
+
+  test("an older page goes below, without what is already listed", () => {
+    const list = withNewest(null, page(30, 6, "c6"));
+    const more = withOlder(list, page(7, 2, "c2"));
+    expect(numbers(more)).toEqual(
+      Array.from({ length: 29 }, (_, index) => 30 - index)
+    );
+    expect(more.older).toBe("c2");
+    expect(numbers(withOlder(more, { trades: [], older: null }))).toEqual(
+      numbers(more)
+    );
+  });
+
+  test("two trades of one transaction are two trades", () => {
+    const both = { trades: [trade(5, 1), trade(5, 0), trade(4)], older: null };
+    const list = withNewest(null, both);
+    expect(list.trades).toHaveLength(3);
+    const next = withNewest(list, {
+      trades: [trade(6), trade(5, 1), trade(5, 0)],
+      older: null,
+    });
+    expect(next.trades.map(tradeKey)).toEqual([
+      "sig6:0",
+      "sig5:1",
+      "sig5:0",
+      "sig4:0",
+    ]);
+  });
+});

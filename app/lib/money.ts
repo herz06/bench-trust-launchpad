@@ -39,6 +39,19 @@ export function formatSol(lamports: bigint): string {
   return `${negative ? "-" : ""}${milli / 1_000n}${fraction ? `.${fraction}` : ""} SOL`;
 }
 
+/**
+ * Lamports that a member's own browser worked out, as a page shows them:
+ * dollars at `solUsd` (dollars per SOL), SOL without a rate. Less than
+ * half a cent is "<$0.01", never "$0.00": it is something.
+ */
+export function lamportsLabel(lamports: bigint, solUsd: number | null): string {
+  if (solUsd === null || !Number.isFinite(solUsd) || solUsd <= 0)
+    return formatSol(lamports);
+  const dollars = (Number(lamports) / 1e9) * solUsd;
+  if (dollars > 0 && dollars < 0.005) return "<$0.01";
+  return formatUsd(dollars);
+}
+
 /** A price in SOL per token, as the routes give it, cut to three significant digits. */
 export function formatSolPrice(sol: string): string {
   const value = Number(sol);
@@ -60,6 +73,12 @@ export function priceLabel(price: MarketPrice): string {
   return price.usd === null
     ? formatSolPrice(price.sol)
     : formatUsdPrice(Number(price.usd));
+}
+
+/** How long ago a moment was, as a list says it: "3d ago", "12m ago", "just now". */
+export function agoLabel(unixSeconds: number, nowSeconds: number): string {
+  const span = ago(unixSeconds, nowSeconds);
+  return span === "now" ? "just now" : `${span} ago`;
 }
 
 /** How long ago a moment was, in the largest unit that fits: "3d", "5h", "12m", "now". */

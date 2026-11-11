@@ -1,11 +1,14 @@
 "use client";
 
+import { useCallback, useState } from "react";
 import useSWR, { type Revalidator, type RevalidatorOptions } from "swr";
 import {
   fetchMarketToken,
   fetchMarketTokens,
-  type MarketRequestError,
+  fetchMarketTrades,
+  MarketRequestError,
 } from "../market/client";
+import { withNewest, withOlder, type TradesList } from "../market/trades-list";
 
 /**
  * How often a page asks Bench for the market's numbers again: as often as
@@ -22,7 +25,7 @@ export const MARKET_POLL_MS = 5_000;
  * must notice its launch. So a failure is retried at the pace of the poll:
  * a server that can't answer is asked as often as one that can, not more.
  */
-function retryWithNextPoll(
+export function retryWithNextPoll(
   _error: unknown,
   _key: string,
   _config: unknown,
@@ -90,5 +93,58 @@ export function useMarketToken(number?: number | null) {
     isLoading,
     error: error as MarketRequestError | undefined,
     mutate,
+  };
+}
+
+/**
+ * A live token's trades, the newest first, kept up to date, with the older
+ * pages a visitor has loaded below them (app/lib/market/trades-list.ts).
+ * A trade shows once it is final, some seconds after it landed.
+ *
+ * `trades` is null until the first answer. `more` says that an older page
+ * can be asked for, and `loadMore` asks for it. A component that shows
+ * another token's trades is another component: give it a `key`.
+ */
+export function useMarketTrades(number: number) {
+  const [list, setList] = useState<TradesList | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const { data, error, mutate } = useSWR(
+    ["market", "trades", number] as const,
+    ([, , asked]) => fetchMarketTrades(asked),
+    {
+      ...POLLING,
+      onSuccess: (page) => setList((current) => withNewest(current, page)),
+    }
+  );
+  // Before the first answer of this visit: what another component last had.
+  const shown = list ?? (data ? withNewest(null, data) : null);
+  const older = shown?.older ?? null;
+
+  const loadMore = useCallback(async () => {
+    if (older === null) return;
+    setLoadingMore(true);
+    try {
+      const page = await fetchMarketTrades(number, older);
+      setList((current) => (current ? withOlder(current, page) : current));
+    } catch (cause) {
+      // A page that can't be continued: the list starts again from the
+      // newest. Anything else leaves the list as it is, to be tried again.
+      if (cause instanceof MarketRequestError && cause.code === "gone") {
+        setList(null);
+        void mutate();
+      }
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [mutate, number, older]);
+
+  return {
+    trades: shown?.trades ?? null,
+    more: older !== null,
+    loadMore,
+    loadingMore,
+    error: error as MarketRequestError | undefined,
+    /** Asks for the newest trades now: after a trade of one's own. */
+    refresh: mutate,
   };
 }
