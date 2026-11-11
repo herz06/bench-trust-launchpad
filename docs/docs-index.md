@@ -1,6 +1,6 @@
 # Bench Design Docs: Index
 
-> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, the questions for Birdeye in `decisions/charts-and-market-data.md`, and one design decision marked **[DECIDE]**: whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
+> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, one for Jito marked **[ASK JITO]** (`creator-withdrawal-model.md`, Pull without warning 7), the questions for Birdeye in `decisions/charts-and-market-data.md`, and one design decision marked **[DECIDE]**: whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
 >
 > **Source of truth:** `creator-withdrawal-model.md`. If code and docs disagree, the docs win; ask before deviating.
 
@@ -214,6 +214,25 @@ Details and exact values live in the files above.
         - The SOL/USD rate from Birdeye's API (`BIRDEYE_API_KEY`, required in production): one request every 15 seconds at most per server, and none while nobody looks. If Birdeye fails, or gives a price it set more than 10 minutes ago, the last good rate is served for up to 10 minutes, marked stale. After that the dollar figures are null and the SOL figures stand alone. The key goes to Birdeye in a header and appears nowhere else.
         - The chart component: Birdeye's widget in a sandboxed frame that is sent no referrer, given the mint and the pool of the token's own launch record; on localnet and devnet a note in its place. Each cluster's chart source is named in code, so mainnet can't be added without one.
         - Browser hooks that ask the routes every 5 seconds, and the dev page `/dev/market`.
+    - **Built 2026-11-11, Bench's events and the watch:**
+        - Four tables (migration `0009_token_events`; `connections-and-approvals.md`, Storage): `token_events`, `token_event_cursors`, `pull_checks`, `pull_check_outflows`. No wallet, member or lookup hash in any of them. One transaction can hold instructions for several tokens, so a row is named by its token's mint and its transaction, and a check by its pull's transaction and its mint.
+        - The reader. A token's own transactions are the ones that name its launch record: every instruction of Bench's on a live token does, and a trade doesn't. Only finalized transactions are read, the oldest first, at most 1,000 per token in a run.
+            - **What happened is taken from the instructions that ran** in a transaction, its own and the ones other programs called. The node keeps them whole, and nobody can write one that didn't run. So a transaction that only names the launch record, which anyone can send, stores nothing, whatever its logs look like.
+            - **The amounts are the program's own event's,** from the logs. Logs are cut off after 10,000 bytes, and whoever sends a transaction can fill them. `claim_fees`, `collect_fees` and `reseed` can also run under another program, which could print a look-alike (noted in review 2026-11-10). So an event counts only from Bench's own call frame, and amounts are taken only from logs that are whole and show exactly one event for each instruction, in order: each of the four instructions emits exactly one.
+            - **Otherwise the row is stored without amounts:** the pull, the restart, the claim or the collection happened, and what it moved isn't on record. Such a row waits for a person. So does a transaction of which it can't be told what the program did in it.
+            - **The node's list of transactions isn't trusted further than it shows.** Only an empty page ends it. It must reach back to the last transaction read: from a list that doesn't, nothing is read. Inside one slot its order isn't taken for the ledger's.
+        - After every run the stored events are held against the launch record: a pull the record counts must be stored, and once a token is read to its newest transaction the restarts still owed must match the record's flag.
+        - The watch after every pull (`creator-withdrawal-model.md`, Pull without warning 7).
+        - The job `npm run index-tokens` (`--dry-run`, `--run`, `--report`): reads every live token's new events and checks every pull that has no check yet. It needs the RPC and the database, and no key. Its exit code is 1 while any of these holds:
+            - a finding waits for a decision, or a pull is still unchecked an hour after it landed;
+            - a row is stored without its amounts, or a transaction couldn't be read, and nobody has listed it as reviewed;
+            - the launch record counts a pull that isn't stored an hour after it, whether or not the token was read to its end;
+            - the node has listed a transaction for an hour without serving it, or its list wasn't whole;
+            - the stored restarts don't match the launch record, or a token can't be read.
+        - A token's route lists its newest 50 pulls from these tables. When the chain counts a pull that isn't stored yet, the route has that token's events read once its answer is out: one reading per token at a time, at most every 15 seconds, of 50 transactions at most. So a pull's row appears on its own, without the job.
+        - `npm run pull:devnet` reads the program's events from Bench's own call frame too.
+        - Tests: 1,425 in the app (62 of them need a database), 51 in `packages/db`, and 37 end to end on Surfpool against the real DAMM v2 program, 5 of them new: the events read back amount for amount, every pull watched and a holder's sell before one found, the job, and one transaction that collects for two tokens. The watch's tests were also run against 64 copies of the watch with one defect each, and noticed every one.
+        - An independent read-only review of the reader and the watch ran before the first commit. It found no way to store an event that didn't happen, and no path for the RPC URL or the Birdeye key into a log, an answer or a row. Its eleven findings are fixed: the rules above, and those in `creator-withdrawal-model.md` (Pull without warning 7), are as they are after it. The two that mattered most: one cheap transaction that names a pool's SOL vault could keep a pull unchecked for good, and a transaction with instructions for two tokens stored only the first token's event.
 9. **Frontend wiring.**
 10. **Tests and fuzzing**, then an independent audit before mainnet.
 

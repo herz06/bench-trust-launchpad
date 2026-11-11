@@ -346,6 +346,7 @@ run("Phase 2 database rules", () => {
         "0006_permanent_connections",
         "0007_app_role",
         "0008_pending_closes",
+        "0009_token_events",
       ]);
     });
 

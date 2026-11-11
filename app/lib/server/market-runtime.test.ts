@@ -16,11 +16,17 @@ import type { SaleSummary } from "./launch-chain";
 import {
   CHART_SOURCES,
   createMarketSnapshots,
+  createTokenPulls,
   LIVE_TOKENS_REFRESH_MS,
   MARKET_READ_TIMEOUT_MS,
   MARKET_REFRESH_MS,
   MARKET_STALE_MS,
   marketDependencies,
+  PULLS_LISTED,
+  READ_BEHIND_INTERVAL_MS,
+  READ_BEHIND_MAX_TRANSACTIONS,
+  STORED_PULLS_REFRESH_MS,
+  STORED_PULLS_TIMEOUT_MS,
 } from "./market-runtime";
 import {
   addressOf,
@@ -33,6 +39,7 @@ import {
 } from "./test-market";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import type { ChainAccount } from "./token-chain";
+import type { StoredTokenEvent } from "./token-events-types";
 
 /** What the runtime wrote to the error log. */
 let errors: string[];
@@ -59,7 +66,7 @@ afterEach(() => {
   // Whatever a test did: every line is a code, and none names the RPC.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out))$/
+      /^\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started))$/
     );
   }
 });
@@ -577,7 +584,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         solUsd: null,
         chart: "none",
         token: body.tokens[0],
+        // The test's settings name a database nobody answers at: the numbers
+        // come all the same, without the list of pulls.
+        pullHistory: null,
       });
+      expect(errors).toEqual(["[market] pulls: unreadable"]);
+      errors.length = 0;
       // A token whose sale is still open isn't live, and has no numbers.
       response = await tokenRoute("31");
       expect(response.status).toBe(404);
@@ -617,6 +629,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(
         methods(node.calls).filter((method) => method === "getProgramAccounts")
       ).toHaveLength(2);
+      // Nothing failed but the list of pulls: once for TT 12, once for TT 31.
+      expect(errors).toEqual([
+        "[market] pulls: unreadable",
+        "[market] pulls: unreadable",
+      ]);
+      errors.length = 0;
 
       // The node goes down: the last snapshot for up to a minute, then 503.
       node.state.down = true;
@@ -732,5 +750,208 @@ describe("a snapshot says when it was read", () => {
     };
     w.state.time = start + 20_000;
     expect((await w.snapshot())?.readAt).toBe(start / 1000);
+  });
+});
+
+describe("a token's pulls on this server", () => {
+  const MINT_A = addressOf(9, 1);
+  const MINT_B = addressOf(9, 2);
+  const pull = (mint: Address, number: number) =>
+    ({ mint, kind: "pulled", pullNumber: number }) as StoredTokenEvent;
+  /** What the store gives for a token: its newest pulls, and how many it holds. */
+  const listOf = (mint: Address) => ({ pulls: [pull(mint, 1)], stored: 1 });
+
+  /** The stored events and the readings over a fake database and a fake chain reader. */
+  function pulls() {
+    const state = {
+      time: 1_762_810_830_000,
+      reads: [] as Address[],
+      fails: false,
+      synced: [] as Address[],
+      syncFails: false,
+      /** A reading doesn't end before this does. */
+      syncWaits: null as Promise<void> | null,
+      /** The tasks handed to `after`, to run when the test says so. */
+      later: [] as (() => Promise<void>)[],
+      afterFails: false,
+    };
+    const deps = createTokenPulls({
+      storedPulls: async (mint) => {
+        state.reads.push(mint);
+        if (state.fails) throw new Error("connect ECONNREFUSED 127.0.0.1");
+        return listOf(mint);
+      },
+      syncToken: async (mint) => {
+        state.synced.push(mint);
+        if (state.syncFails) throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
+        if (state.syncWaits) await state.syncWaits;
+      },
+      runAfter: (task) => {
+        if (state.afterFails) throw new Error("after() outside a request");
+        state.later.push(task);
+      },
+      now: () => state.time,
+    });
+    const runLater = async () => {
+      for (const task of state.later.splice(0)) await task();
+    };
+    return { state, deps, runLater };
+  }
+
+  test("the limits: a token's newest 50 pulls every 5 seconds, within 3; a reading every 15, of 50 transactions at most", () => {
+    expect(PULLS_LISTED).toBe(50);
+    expect(STORED_PULLS_REFRESH_MS).toBe(5_000);
+    expect(STORED_PULLS_TIMEOUT_MS).toBe(3_000);
+    expect(READ_BEHIND_INTERVAL_MS).toBe(15_000);
+    expect(READ_BEHIND_MAX_TRANSACTIONS).toBe(50);
+  });
+
+  test("a database that hangs doesn't hold the answer: past its time the read counts as failed", async () => {
+    const state = { time: 1_762_810_830_000, hangs: true };
+    const deps = createTokenPulls({
+      storedPulls: (mint) =>
+        state.hangs ? new Promise(() => {}) : Promise.resolve(listOf(mint)),
+      syncToken: async () => {},
+      runAfter: () => {},
+      now: () => state.time,
+      storedPullsTimeoutMs: 20,
+    });
+    await expect(deps.storedPulls(MINT_A)).rejects.toThrow();
+    expect(errors).toEqual(["[market] pulls: unreadable"]);
+    state.hangs = false;
+    state.time += STORED_PULLS_REFRESH_MS;
+    expect(await deps.storedPulls(MINT_A)).toEqual(listOf(MINT_A));
+  });
+
+  test("a token's stored events are read from the database at most every 5 seconds, however many ask; each token for itself", async () => {
+    const { state, deps } = pulls();
+    for (let i = 0; i < 100; i++)
+      expect(await deps.storedPulls(MINT_A)).toEqual(listOf(MINT_A));
+    expect(state.reads).toEqual([MINT_A]);
+    await deps.storedPulls(MINT_B);
+    expect(state.reads).toEqual([MINT_A, MINT_B]);
+    state.time += STORED_PULLS_REFRESH_MS - 1;
+    await deps.storedPulls(MINT_A);
+    expect(state.reads).toHaveLength(2);
+    state.time += 1;
+    await deps.storedPulls(MINT_A);
+    expect(state.reads).toEqual([MINT_A, MINT_B, MINT_A]);
+  });
+
+  test("those who ask at the same time share one read", async () => {
+    const { state, deps } = pulls();
+    await Promise.all(
+      Array.from({ length: 20 }, () => deps.storedPulls(MINT_A))
+    );
+    expect(state.reads).toEqual([MINT_A]);
+  });
+
+  test("a database that can't be read: no list, one line, and it isn't asked again before the 5 seconds are over", async () => {
+    const { state, deps } = pulls();
+    await deps.storedPulls(MINT_A);
+    state.time += STORED_PULLS_REFRESH_MS;
+    state.fails = true;
+    // Not the list from before: a list that can't be read again is none.
+    await expect(deps.storedPulls(MINT_A)).rejects.toThrow();
+    await expect(deps.storedPulls(MINT_A)).rejects.toThrow();
+    expect(state.reads).toHaveLength(2);
+    expect(errors).toEqual(["[market] pulls: unreadable"]);
+    // And back, once it can be read again.
+    state.fails = false;
+    state.time += STORED_PULLS_REFRESH_MS;
+    expect(await deps.storedPulls(MINT_A)).toEqual(listOf(MINT_A));
+  });
+
+  test("a reading runs after the answer, not in it", async () => {
+    const { state, deps, runLater } = pulls();
+    deps.readBehind(MINT_A);
+    expect(state.synced).toEqual([]);
+    expect(state.later).toHaveLength(1);
+    await runLater();
+    expect(state.synced).toEqual([MINT_A]);
+  });
+
+  test("a token's reading is started at most every 15 seconds, however many ask; each token for itself", async () => {
+    const { state, deps, runLater } = pulls();
+    for (let i = 0; i < 100; i++) deps.readBehind(MINT_A);
+    deps.readBehind(MINT_B);
+    await runLater();
+    expect(state.synced).toEqual([MINT_A, MINT_B]);
+    state.time += READ_BEHIND_INTERVAL_MS - 1;
+    deps.readBehind(MINT_A);
+    await runLater();
+    expect(state.synced).toHaveLength(2);
+    state.time += 1;
+    deps.readBehind(MINT_A);
+    await runLater();
+    expect(state.synced).toEqual([MINT_A, MINT_B, MINT_A]);
+  });
+
+  test("a reading that fails is one line without the error's text, and the next one is started as usual", async () => {
+    const { state, deps, runLater } = pulls();
+    state.syncFails = true;
+    deps.readBehind(MINT_A);
+    await runLater();
+    expect(errors).toEqual(["[market] pulls: reading failed"]);
+    state.syncFails = false;
+    state.time += READ_BEHIND_INTERVAL_MS;
+    deps.readBehind(MINT_A);
+    await runLater();
+    expect(state.synced).toEqual([MINT_A, MINT_A]);
+  });
+
+  test("a reading that can't be started doesn't break the answer", () => {
+    const { state, deps } = pulls();
+    state.afterFails = true;
+    expect(() => deps.readBehind(MINT_A)).not.toThrow();
+    expect(errors).toEqual(["[market] pulls: reading not started"]);
+    expect(state.synced).toEqual([]);
+  });
+
+  test("a clock that was set back doesn't stop the readings", async () => {
+    const { state, deps, runLater } = pulls();
+    deps.readBehind(MINT_A);
+    await runLater();
+    state.time -= 3_600_000;
+    deps.readBehind(MINT_A);
+    await runLater();
+    expect(state.synced).toEqual([MINT_A, MINT_A]);
+  });
+
+  test("one reading of a token at a time: one that outlasts the 15 seconds isn't joined by a second", async () => {
+    const { state, deps } = pulls();
+    let finish = () => {};
+    state.syncWaits = new Promise<void>((resolve) => (finish = resolve));
+    deps.readBehind(MINT_A);
+    const first = state.later.splice(0).map((task) => task());
+    expect(state.synced).toEqual([MINT_A]);
+    // Long past the interval, and it still runs: nothing is started.
+    state.time += 10 * READ_BEHIND_INTERVAL_MS;
+    for (let i = 0; i < 100; i++) deps.readBehind(MINT_A);
+    expect(state.later).toEqual([]);
+    // Another token's reading is its own.
+    deps.readBehind(MINT_B);
+    expect(state.later).toHaveLength(1);
+    // Once it has ended, the next request starts one again.
+    finish();
+    await Promise.all(first);
+    deps.readBehind(MINT_A);
+    expect(state.later).toHaveLength(2);
+  });
+
+  test("a reading that failed, or couldn't be started, doesn't block the next", async () => {
+    const { state, deps, runLater } = pulls();
+    state.syncFails = true;
+    deps.readBehind(MINT_A);
+    await runLater();
+    state.afterFails = true;
+    state.time += READ_BEHIND_INTERVAL_MS;
+    deps.readBehind(MINT_A);
+    state.syncFails = false;
+    state.afterFails = false;
+    state.time += READ_BEHIND_INTERVAL_MS;
+    deps.readBehind(MINT_A);
+    await runLater();
+    expect(state.synced).toEqual([MINT_A, MINT_A]);
   });
 });

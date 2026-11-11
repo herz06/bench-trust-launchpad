@@ -16,6 +16,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint",
+    "index-tokens": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/index-tokens.ts",
     "open-tokens": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/open-tokens.ts",
     "pull:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/pull-devnet.ts",
     "settle-sales": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/settle-sales.ts",

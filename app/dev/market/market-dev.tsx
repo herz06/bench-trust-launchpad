@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import useSWR from "swr";
 import { TokenChart } from "../../components/token-chart";
 import { useMarketToken, useMarketTokens } from "../../lib/hooks/use-market";
 import type {
@@ -17,7 +18,10 @@ import type {
  * - every live token's price, market cap and "trusted with", in dollars
  *   first and in SOL, kept up to date by the same hooks the pages will use
  *   (`GET /api/market/tokens`, polled);
- * - one token's numbers from its own route (`GET /api/market/tokens/<n>`);
+ * - one token's pulls as its own route lists them
+ *   (`GET /api/market/tokens/<n>`), and everything Bench has stored of it:
+ *   restarts, fee claims, collections and each pull's check with its verdict
+ *   (`GET /api/dev/market`, dev builds only);
  * - the chart: Birdeye's embedded widget where Birdeye follows the cluster,
  *   a note where it doesn't. Birdeye knows mainnet only, so the last section
  *   embeds the widget for any mainnet token, to see what it offers.
@@ -25,8 +29,84 @@ import type {
  * Read-only: nothing here signs or sends anything.
  */
 
-const when = (unixSeconds: number) =>
-  new Date(unixSeconds * 1000).toLocaleString();
+/** A stored event and a stored check, as `GET /api/dev/market` answers them: big integers as decimal strings. */
+type StoredEvent = {
+  signature: string;
+  ordinal: number;
+  kind: string;
+  slot: string;
+  blockTime: string;
+  pullNumber: number | null;
+  paidLamports: string | null;
+  keptLamports: string | null;
+  feesLamports: string | null;
+  benchFeesLamports: string | null;
+  tokensSold: string | null;
+  reseedLamports: string | null;
+  restartPending: boolean | null;
+};
+type StoredOutflow = {
+  signature: string;
+  slot: string;
+  txIndex: number | null;
+  leader: string | null;
+  solOutLamports: string;
+  tokenDelta: string;
+};
+type StoredCheck = {
+  pullSignature: string;
+  pullNumber: number | null;
+  slot: string;
+  txIndex: number;
+  leader: string | null;
+  windowStartSlot: string | null;
+  outflows: StoredOutflow[];
+  verdict: string;
+};
+type Stored = { events: StoredEvent[]; checks: StoredCheck[] };
+
+async function fetchStored(number: number): Promise<Stored> {
+  const response = await fetch(`/api/dev/market?number=${number}`, {
+    cache: "no-store",
+  });
+  const body = (await response.json().catch(() => null)) as
+    (Partial<Stored> & { error?: { message?: string } }) | null;
+  if (!response.ok || !body?.events || !body.checks)
+    throw new Error(
+      body?.error?.message ?? `/api/dev/market answered ${response.status}`
+    );
+  return { events: body.events, checks: body.checks };
+}
+
+const LAMPORTS_PER_SOL = 1_000_000_000n;
+
+/** Lamports as SOL, exactly. */
+function sol(lamports: string | null): string {
+  if (lamports === null) return "–";
+  const value = BigInt(lamports);
+  const fraction = (value % LAMPORTS_PER_SOL)
+    .toString()
+    .padStart(9, "0")
+    .replace(/0+$/, "");
+  return `${value / LAMPORTS_PER_SOL}${fraction ? `.${fraction}` : ""} SOL`;
+}
+
+/**
+ * Whether a stored row is one a person has to look at: an instruction
+ * stored without its amounts (its logs were cut off), or a transaction of
+ * which it can't be told what Bench's program did in it.
+ */
+const notReadWhole = (event: StoredEvent) =>
+  event.kind === "unreadable" ||
+  (event.kind === "reseeded"
+    ? event.reseedLamports === null
+    : event.feesLamports === null);
+
+const when = (unixSeconds: number | string) =>
+  new Date(Number(unixSeconds) * 1000).toLocaleString();
+const short = (text: string) => `${text.slice(0, 8)}…${text.slice(-4)}`;
+const message = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 /** Dollars first; the SOL figure beside them, or alone where there is no rate. */
 function Figure({ figure }: { figure: MarketAmount | MarketPrice }) {
@@ -68,16 +148,26 @@ function notes(token: MarketToken): string {
     .join("; ");
 }
 
-/** One token: its numbers and its chart. */
+/** One token: its numbers, its chart, its pulls, and what Bench has stored of it. */
 function TokenDetail({ number }: { number: number }) {
   const { market, error } = useMarketToken(number);
+  const stored = useSWR(["dev-market", number] as const, ([, asked]) =>
+    fetchStored(asked)
+  );
   if (!market)
     return (
       <p className="text-sm text-muted">
         {error ? `Couldn't load TT ${number}: ${error.message}` : "Loading…"}
       </p>
     );
-  const { token, chart } = market;
+  const { token, chart, pullHistory } = market;
+  const fees = (stored.data?.events ?? []).reduce(
+    (sum, event) => ({
+      all: sum.all + BigInt(event.feesLamports ?? "0"),
+      bench: sum.bench + BigInt(event.benchFeesLamports ?? "0"),
+    }),
+    { all: 0n, bench: 0n }
+  );
 
   return (
     <div className="space-y-5">
@@ -112,6 +202,131 @@ function TokenDetail({ number }: { number: number }) {
       </dl>
 
       <TokenChart source={chart} mint={token.mint} pool={token.pool} />
+
+      <div className="space-y-2">
+        <h3 className="font-semibold">
+          Pulls, as the token&apos;s route lists them
+        </h3>
+        {pullHistory === null ? (
+          <p className="text-sm text-muted">
+            Bench&apos;s record can&apos;t be read right now.
+          </p>
+        ) : pullHistory.length === 0 ? (
+          <p className="text-sm text-muted">
+            None stored
+            {token.pulls > 0
+              ? ` yet: the chain counts ${token.pulls}. They are read once they are final; run npm run index-tokens -- --run, or look again in a moment.`
+              : "."}
+          </p>
+        ) : (
+          <ul className="space-y-1 text-sm">
+            {pullHistory.map((pull) => (
+              <li key={pull.signature}>
+                <span className="font-mono">#{pull.number ?? "?"}</span>{" "}
+                {when(pull.at)}:{" "}
+                {pull.paid === null ? (
+                  "what it paid isn't on record (its logs were cut off)"
+                ) : (
+                  <>
+                    paid <span className="font-mono">{pull.paid.sol} SOL</span>
+                  </>
+                )}
+                {pull.kept !== null &&
+                  pull.kept.lamports !== "0" &&
+                  `, ${pull.kept.sol} SOL left waiting for the owner`}
+                {pull.restartPending && ", its restart left to reseed"}{" "}
+                <span
+                  className="font-mono text-xs text-muted"
+                  title={pull.signature}
+                >
+                  {short(pull.signature)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="space-y-2">
+        <h3 className="font-semibold">What Bench has stored (dev only)</h3>
+        {stored.error ? (
+          <p className="text-sm text-destructive">{message(stored.error)}</p>
+        ) : !stored.data ? (
+          <p className="text-sm text-muted">Loading…</p>
+        ) : (
+          <>
+            <p className="text-sm text-muted">
+              {stored.data.events.length} event(s); fees taken out of the
+              position so far{" "}
+              <span className="font-mono">{sol(fees.all.toString())}</span>, of
+              which Bench&apos;s half{" "}
+              <span className="font-mono">{sol(fees.bench.toString())}</span>.
+            </p>
+            <ul className="space-y-1 text-sm">
+              {stored.data.events.map((event) => (
+                <li key={`${event.signature}:${event.ordinal}`}>
+                  <span className="font-mono">{event.kind}</span>{" "}
+                  {when(event.blockTime)}
+                  {event.paidLamports !== null &&
+                    `, paid ${sol(event.paidLamports)}`}
+                  {event.keptLamports !== null &&
+                    event.keptLamports !== "0" &&
+                    `, kept ${sol(event.keptLamports)}`}
+                  {event.feesLamports !== null &&
+                    `, fees ${sol(event.feesLamports)}`}
+                  {event.reseedLamports !== null &&
+                    `, the finishing sell brought ${sol(event.reseedLamports)}`}
+                  {notReadWhole(event) &&
+                    (event.kind === "unreadable"
+                      ? ": what Bench's program did in it can't be told"
+                      : ", stored without its amounts")}{" "}
+                  <span
+                    className="font-mono text-xs text-muted"
+                    title={event.signature}
+                  >
+                    {short(event.signature)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {stored.data.checks.map((check) => (
+              <div key={check.pullSignature} className="text-sm">
+                <p>
+                  Pull #{check.pullNumber ?? "?"}:{" "}
+                  <span className="font-mono">{check.verdict}</span>. Place{" "}
+                  {check.txIndex} in slot {check.slot}, validator{" "}
+                  <span className="font-mono" title={check.leader ?? ""}>
+                    {check.leader ? short(check.leader) : "unknown"}
+                  </span>
+                  ; window{" "}
+                  {check.windowStartSlot === null
+                    ? "unknown (not through Bench)"
+                    : `from slot ${check.windowStartSlot}`}
+                  .
+                </p>
+                {check.outflows.map((outflow) => (
+                  <p key={outflow.signature} className="pl-4 text-muted">
+                    <span className="font-mono" title={outflow.signature}>
+                      {short(outflow.signature)}
+                    </span>{" "}
+                    took {sol(outflow.solOutLamports)},{" "}
+                    {BigInt(outflow.tokenDelta) > 0n
+                      ? "a sell"
+                      : BigInt(outflow.tokenDelta) < 0n
+                        ? "liquidity withdrawn"
+                        : "no tokens moved"}
+                    , {(BigInt(check.slot) - BigInt(outflow.slot)).toString()}{" "}
+                    slot(s) before the pull
+                  </p>
+                ))}
+              </div>
+            ))}
+            {stored.data.checks.length === 0 && (
+              <p className="text-sm text-muted">No pull checked yet.</p>
+            )}
+          </>
+        )}
+      </div>
     </div>
   );
 }

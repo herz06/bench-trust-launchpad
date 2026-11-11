@@ -2,16 +2,20 @@ import "server-only";
 import type { Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
 import type { ChartSource } from "../market/types";
-import { createCachedRead } from "./cached-read";
+import { createCachedRead, type CachedRead } from "./cached-read";
 import { serverEnv, type Cluster } from "./env";
 import { listSalesInPhase, type SaleSummary } from "./launch-chain";
 import { readMarketSnapshot } from "./market-chain";
 import type {
   MarketHandlerDependencies,
+  MarketTokenDependencies,
   ReadSnapshot,
 } from "./market-handlers";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
+import { syncLiveToken } from "./token-events-runtime";
+import { createTokenEventStore } from "./token-events-store";
+import type { StoredTokenEvent } from "./token-events-types";
 
 /**
  * The market routes' dependencies from the server's settings: the chain on
@@ -183,3 +187,144 @@ export const marketDependencies: MarketHandlerDependencies = {
   solUsd: () => serverMarket().solUsd.rate(),
   chart: () => CHART_SOURCES[serverEnv.SOLANA_CLUSTER],
 };
+
+// ---------------------------------------------------------------- a token's pulls
+
+/** A token's newest stored pulls, oldest first, and how many of its pulls are stored in all. */
+type StoredPulls = { pulls: readonly StoredTokenEvent[]; stored: number };
+
+/** How many of a token's pulls its route lists: the newest. */
+export const PULLS_LISTED = 50;
+/** The least time between two reads of one token's stored pulls from the database. */
+export const STORED_PULLS_REFRESH_MS = 5_000;
+/**
+ * How long the database gets for them. The token's numbers wait for its list
+ * of pulls: past this they go out without it.
+ */
+export const STORED_PULLS_TIMEOUT_MS = 3_000;
+/**
+ * The least time between two readings of one token's new events from the
+ * chain that its route starts. A pull is stored once it is final, about 13
+ * seconds after it landed, so the first reading or two find nothing yet.
+ */
+export const READ_BEHIND_INTERVAL_MS = 15_000;
+/**
+ * The most transactions one such reading reads: a pull is one transaction,
+ * and whatever lies in front of it is the job's to work through
+ * (index-tokens.ts), not a visitor's request's.
+ */
+export const READ_BEHIND_MAX_TRANSACTIONS = 50;
+
+/**
+ * What a token's route needs besides the numbers: its stored pulls, and a
+ * way to have its new ones read (docs/docs-index.md, step 8: a pull is shown
+ * in lists).
+ *
+ * The route is open to everyone, so neither grows with the visitors, or
+ * with what anyone puts on the chain:
+ * - a token's stored pulls are read from the database at most every 5
+ *   seconds, with one read in flight, like the chain's snapshot. Only the
+ *   newest 50 are read, and a read that takes longer than 3 seconds counts
+ *   as failed;
+ * - a token's new events are read from the chain at most every 15 seconds,
+ *   one reading at a time, and only while the chain counts a pull that
+ *   isn't stored. A reading runs after the answer (`runAfter` is Next's
+ *   `after`), reads at most 50 transactions, stores only what is final, and
+ *   changes nothing if it runs twice (token-events.ts).
+ *
+ * What fails is logged as a code, once per failed read. In memory, so per
+ * server instance.
+ */
+export function createTokenPulls(deps: {
+  /** A token's newest stored pulls, oldest first, and how many are stored in all. */
+  storedPulls(mint: Address): Promise<StoredPulls>;
+  /** Reads a token's new events into the database. */
+  syncToken(mint: Address): Promise<unknown>;
+  /** Runs a task once the answer is out. */
+  runAfter(task: () => Promise<void>): void;
+  /** Default: the wall clock. */
+  now?: () => number;
+  /** Default: STORED_PULLS_TIMEOUT_MS. */
+  storedPullsTimeoutMs?: number;
+}): Pick<MarketTokenDependencies, "storedPulls" | "readBehind"> {
+  const now = deps.now ?? Date.now;
+  const storedPullsTimeoutMs =
+    deps.storedPullsTimeoutMs ?? STORED_PULLS_TIMEOUT_MS;
+  const stored = new Map<string, CachedRead<StoredPulls>>();
+  /** When each token's reading was last started. */
+  const started = new Map<string, number>();
+  /** The tokens whose reading hasn't ended. */
+  const reading = new Set<string>();
+  return {
+    async storedPulls(mint) {
+      let cache = stored.get(mint);
+      if (!cache) {
+        cache = createCachedRead({
+          async read() {
+            try {
+              return await within(
+                deps.storedPulls(mint as Address),
+                storedPullsTimeoutMs
+              );
+            } catch (error) {
+              console.error("[market] pulls: unreadable");
+              throw error;
+            }
+          },
+          refreshMs: STORED_PULLS_REFRESH_MS,
+          // A list that can't be read again is no list: the route says so.
+          staleMs: 0,
+          now,
+        });
+        stored.set(mint, cache);
+      }
+      const pulls = await cache.get();
+      if (!pulls) throw new Error("The stored pulls can't be read");
+      return pulls.value;
+    },
+    readBehind(mint) {
+      // A reading that takes longer than the interval isn't joined by a second.
+      if (reading.has(mint)) return;
+      const last = started.get(mint);
+      const since = last === undefined ? Infinity : now() - last;
+      // A clock that was set back mustn't stop the readings.
+      if (since >= 0 && since < READ_BEHIND_INTERVAL_MS) return;
+      started.set(mint, now());
+      reading.add(mint);
+      try {
+        deps.runAfter(async () => {
+          try {
+            await deps.syncToken(mint as Address);
+          } catch {
+            // The error could name the RPC URL: a code only.
+            console.error("[market] pulls: reading failed");
+          } finally {
+            reading.delete(mint);
+          }
+        });
+      } catch {
+        reading.delete(mint);
+        console.error("[market] pulls: reading not started");
+      }
+    },
+  };
+}
+
+/** This server's stored events and readings: made on first use. */
+let tokenPulls: ReturnType<typeof createTokenPulls> | undefined;
+
+/**
+ * A token's route's dependencies for this server. `after` is Next's, from
+ * the route: it keeps the server at a reading once the answer is out.
+ */
+export function marketTokenDependencies(
+  after: (task: () => Promise<void>) => void
+): MarketTokenDependencies {
+  tokenPulls ??= createTokenPulls({
+    storedPulls: (mint) => createTokenEventStore().pulls(mint, PULLS_LISTED),
+    syncToken: (mint) =>
+      syncLiveToken(mint, { maxTransactions: READ_BEHIND_MAX_TRANSACTIONS }),
+    runAfter: after,
+  });
+  return { ...marketDependencies, ...tokenPulls };
+}

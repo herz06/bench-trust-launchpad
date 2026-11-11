@@ -64,6 +64,13 @@
       "when": 1794267821393,
       "tag": "0008_pending_closes",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1794362774289,
+      "tag": "0009_token_events",
+      "breakpoints": true
     }
   ]
 }

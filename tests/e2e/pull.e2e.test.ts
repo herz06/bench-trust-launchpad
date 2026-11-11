@@ -28,6 +28,13 @@
  *   page showed, and the settle job collects Bench's half, forwards it to the
  *   treasury and leaves the owner's half waiting for their next claim.
  *
+ * - What Bench's program did is read back and every pull is watched (build
+ *   step 8). The chain's finalized history gives each pull, restart, claim
+ *   and collection with the amounts its own event had; the watch finds no
+ *   SOL taken out before the pulls nobody sold into, and a holder's sell
+ *   placed just before the first owner's last pull; the job that does both
+ *   (`npm run index-tokens`) ends not ok until that pull is settled.
+ *
  * Pulls go the plain way here: a surfnet has no Jito. The Jito path has its
  * own tests (app/lib/server/pull-submitter.test.ts) and was checked on
  * mainnet (spike/scripts/16-jito-private-path.ts).
@@ -162,6 +169,12 @@ import {
   type ClaimFeesHandlerDependencies,
 } from "@/app/lib/server/claim-fees-handlers";
 import { createClaimFeesRpc } from "@/app/lib/server/claim-fees-runtime";
+import { createChainHistory } from "@/app/lib/server/chain-history";
+import { indexTokens } from "@/app/lib/server/index-tokens";
+import {
+  createIndexDependencies,
+  readFinalizedVaults,
+} from "@/app/lib/server/index-tokens-runtime";
 import { buildCloseSaleInstruction } from "@/app/lib/server/launch-chain";
 import {
   launchToken,
@@ -175,18 +188,26 @@ import {
   createSettleDependencies,
 } from "@/app/lib/server/launcher-runtime";
 import { createFakePermanentStorage } from "@/app/lib/server/permanent-storage-fake.dev";
+import { benchEventsOf } from "@/app/lib/server/program-actions";
 import { handlePullRelay } from "@/app/lib/server/pull-handler";
 import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
 import {
   createPullRpc,
   createPullSubmitter,
 } from "@/app/lib/server/pull-runtime";
-import { collectFees } from "@/app/lib/server/pull-upkeep";
+import {
+  buildCollectFeesInstruction,
+  collectFees,
+} from "@/app/lib/server/pull-upkeep";
+import { checkPull, pullVerdict } from "@/app/lib/server/pull-watch";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
 import {
   createAccountReader,
   TOKEN_METADATA_PROGRAM_ADDRESS,
 } from "@/app/lib/server/token-chain";
+import { syncTokenEvents } from "@/app/lib/server/token-events";
+import { readFinalizedLaunch } from "@/app/lib/server/token-events-runtime";
+import { createMemoryTokenEventStore } from "@/app/lib/server/token-events-store";
 import { FAKE_STORAGE_IMAGE } from "@/app/lib/server/token-metadata";
 import {
   openToken,
@@ -303,6 +324,10 @@ suite(
     let waiting = 0n;
     /** The third owner's first claim as Bench prepared it and as they signed it, to send it again. */
     let firstClaimWire = "";
+    /** A holder's sell placed just before the first owner's last pull, and that pull. */
+    const staged = { sell: "" as Signature, pull: "" as Signature };
+    /** What Bench's program did on this run's tokens, as the reader stores it (build step 8). */
+    const eventStore = createMemoryTokenEventStore();
 
     async function confirmed(signature: Signature) {
       for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -673,8 +698,8 @@ suite(
       wallet: KeyPairSigner,
       ownerId: string,
       amount: bigint
-    ) {
-      await send(
+    ): Promise<Signature> {
+      return await send(
         wallet,
         await getSwapInstruction(await poolRef(ownerId), {
           trader: wallet,
@@ -1927,6 +1952,490 @@ suite(
       TIMEOUT_MS
     );
 
+    // ------------------------------------------------------------ what was done, read back (build step 8)
+
+    /** This run's three tokens, by their owners. */
+    const owners = () => [ids.first, ids.second, ids.third];
+
+    /** Waits until the surfnet has finalized a transaction's slot: Bench stores only what is finalized. */
+    async function finalized(signature: Signature) {
+      const found = await rpc
+        .getTransaction(signature, {
+          ...atConfirmed,
+          encoding: "base64",
+          maxSupportedTransactionVersion: 1,
+        })
+        .send();
+      if (!found) throw new Error("the transaction isn't served");
+      for (let attempt = 0; attempt < 240; attempt += 1) {
+        const slot = await rpc.getSlot({ commitment: "finalized" }).send();
+        if (slot >= found.slot) return;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      }
+      throw new Error("the surfnet didn't finalize the slot");
+    }
+
+    test(
+      "a holder sells just before a pull: the pull lands all the same, and pays what is left",
+      async () => {
+        const bought = await buy(holder, ids.first, BUY_AGAIN);
+        staged.sell = await sell(holder, ids.first, bought / 2n);
+        staged.pull = await pull(ids.first);
+        const event = await pulledEvent(staged.pull);
+        expect(event.pulls).toBe(3);
+        expect(event.restartPending).toBe(false);
+        // Less than the buy put in: the holder took part of it back first.
+        expect(event.paid < BUY_AGAIN).toBe(true);
+        expect(event.paid > BUY_AGAIN / 4n).toBe(true);
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "what Bench's program did is read from the chain's finalized history: every pull, restart, claim and collection, with the amounts its own event gave",
+      async () => {
+        await finalized(staged.pull);
+        const history = createChainHistory(RPC!);
+        for (const owner of owners()) {
+          const mint = mints.get(owner)!;
+          const launch = await readFinalizedLaunch(history, mint);
+          expect(launch).not.toBeNull();
+          const token = { mint, launchRecord: launch!.address };
+          const deps = {
+            rpc: history,
+            store: eventStore,
+            launchCounts: async () => launch,
+          };
+          const report = await syncTokenEvents(deps, token);
+          // Read to its newest transaction from a list that was whole, and
+          // nothing the launch record counts is missing.
+          expect(report).toMatchObject({
+            unreadable: 0,
+            more: false,
+            waiting: false,
+            incomplete: false,
+            pullsUnstored: 0,
+            gaps: [],
+          });
+          expect(report.read).toBe(report.found);
+          expect(report.read > 0).toBe(true);
+          // A second look finds nothing new.
+          expect(await syncTokenEvents(deps, token)).toMatchObject({
+            found: 0,
+            read: 0,
+            stored: 0,
+            gaps: [],
+          });
+        }
+
+        // What ran is read from each transaction's instructions, and every
+        // one of them came with its event in logs that were whole: no row
+        // is without its amounts, and none says a transaction couldn't be
+        // read.
+        expect(await eventStore.flagged()).toEqual([]);
+
+        // Each stored event is the program's own, amount for amount: read
+        // here the test's own way, from every `Program data:` line.
+        const stored = new Map<
+          string,
+          Awaited<ReturnType<typeof eventStore.events>>
+        >();
+        for (const owner of owners()) {
+          const events = await eventStore.events(mints.get(owner)!);
+          stored.set(owner, events);
+          for (const event of events) {
+            expect(event.mint).toBe(mints.get(owner)!);
+            switch (event.kind) {
+              case "pulled": {
+                const own = await pulledEvent(event.signature);
+                expect([
+                  event.pullNumber,
+                  event.paidLamports,
+                  event.keptLamports,
+                  event.feesLamports,
+                  event.benchFeesLamports,
+                  event.tokensSold,
+                  event.restartPending,
+                ]).toEqual([
+                  own.pulls,
+                  own.paid,
+                  own.kept,
+                  own.feesClaimed,
+                  own.benchFees,
+                  own.tokensSold,
+                  own.restartPending,
+                ]);
+                break;
+              }
+              case "reseeded": {
+                const own = await reseededEvent(event.signature);
+                expect([event.tokensSold, event.reseedLamports]).toEqual([
+                  own.tokensSold,
+                  own.lamports,
+                ]);
+                break;
+              }
+              case "fees_claimed": {
+                const own = await feesClaimedEvent(event.signature);
+                expect([
+                  event.paidLamports,
+                  event.feesLamports,
+                  event.benchFeesLamports,
+                ]).toEqual([own.paid, own.feesClaimed, own.benchFees]);
+                break;
+              }
+              case "fees_collected": {
+                const own = await feesCollectedEvent(event.signature);
+                expect([
+                  event.keptLamports,
+                  event.feesLamports,
+                  event.benchFeesLamports,
+                ]).toEqual([own.kept, own.feesClaimed, own.benchFees]);
+                break;
+              }
+              default:
+                throw new Error(`a stored event of kind ${event.kind}`);
+            }
+          }
+        }
+        const kinds = (owner: string) =>
+          stored.get(owner)!.map((event) => event.kind);
+        const pulls = (owner: string) =>
+          stored.get(owner)!.filter((event) => event.kind === "pulled");
+
+        // The first owner pulled three times, the last time after the
+        // holder's sell; nothing else of Bench's happened on their token.
+        expect(kinds(ids.first)).toEqual(["pulled", "pulled", "pulled"]);
+        expect(pulls(ids.first).map((event) => event.pullNumber)).toEqual([
+          1, 2, 3,
+        ]);
+        expect(pulls(ids.first).at(-1)!.signature).toBe(staged.pull);
+        // The second owner's first pull left its restart to `reseed`, which
+        // ran once and made what waited for their second pull.
+        expect(
+          pulls(ids.second).map((event) => [
+            event.pullNumber,
+            event.restartPending,
+          ])
+        ).toEqual([
+          [1, true],
+          [2, false],
+        ]);
+        const restarts = stored
+          .get(ids.second)!
+          .filter((event) => event.kind === "reseeded");
+        expect(restarts.map((event) => event.reseedLamports)).toEqual([
+          waiting,
+        ]);
+        expect(kinds(ids.second)).toContain("fees_collected");
+        expect(kinds(ids.second)).toContain("fees_claimed");
+        // The third owner never pulled: claims and a collection only.
+        expect(pulls(ids.third)).toEqual([]);
+        expect(kinds(ids.third)).toContain("fees_collected");
+        expect(
+          kinds(ids.third).filter((kind) => kind === "fees_claimed").length >= 2
+        ).toBe(true);
+
+        // Every pull the relay handed to the cluster is stored, and no other.
+        expect(
+          [...pulls(ids.first), ...pulls(ids.second)]
+            .map((event) => event.signature)
+            .sort()
+        ).toEqual([...submitted].sort());
+        // `Pulled` is a pull's last log line, and Solana keeps 10,000 bytes
+        // of a transaction's logs: a pull stays far below that.
+        for (const signature of submitted) {
+          const bytes = (await logsOf(signature)).reduce(
+            (sum, line) => sum + Buffer.byteLength(line),
+            0
+          );
+          expect(bytes < 6_000).toBe(true);
+        }
+        console.log(
+          `[e2e] events read back: ${owners()
+            .map((owner) => kinds(owner).length)
+            .join(", ")} for the three tokens`
+        );
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "every pull is checked for SOL taken out of its pool before it: none before the pulls nobody sold into, and the holder's sell before the last one",
+      async () => {
+        const history = createChainHistory(RPC!);
+        for (const pull of await eventStore.uncheckedPulls()) {
+          const launch = await readFinalizedLaunch(history, pull.mint);
+          const vaults = await readFinalizedVaults(history, launch!.pool);
+          expect(vaults).not.toBeNull();
+          const result = await checkPull(
+            {
+              rpc: history,
+              benchEvents: async (transaction, mint) =>
+                benchEventsOf(transaction, { mint }),
+              benchPayer: payer.address,
+            },
+            {
+              signature: pull.signature,
+              slot: pull.slot,
+              blockTime: pull.blockTime,
+              mint: pull.mint,
+              tokenVault: vaults!.tokenVault,
+              solVault: vaults!.solVault,
+              paidLamports: pull.paidLamports ?? 0n,
+              keptLamports: pull.keptLamports ?? 0n,
+            }
+          );
+          if (!("checked" in result))
+            throw new Error(`a pull couldn't be checked: ${result.unchecked}`);
+          await eventStore.recordCheck(result.checked);
+        }
+        const checks = await eventStore.checks();
+        expect(checks.map(({ pull }) => pull.signature).sort()).toEqual(
+          [...submitted].sort()
+        );
+        const judged = (signature: Signature) => {
+          const { pull, check } = checks.find(
+            (entry) => entry.pull.signature === signature
+          )!;
+          return { check, ...pullVerdict(check, pull) };
+        };
+        // Each came through Bench's relay, paid by Bench's payer: its window
+        // is the 151 blocks its blockhash can have lived.
+        for (const { check } of checks) {
+          expect(check.windowStartSlot).not.toBeNull();
+          expect(check.windowStartSlot! < check.slot).toBe(true);
+        }
+
+        // In the order they landed: the first owner's two pulls, the second
+        // owner's two, then the first owner's last.
+        const [first, again, intoOutsider, afterRestart, last] = submitted;
+        expect(last).toBe(staged.pull);
+        // Before these, people only bought or put liquidity in. The first
+        // owner's second pull has their first one in its context: the
+        // owner's own, which isn't SOL anyone took from them.
+        for (const signature of [first, again, intoOutsider])
+          expect(judged(signature)).toMatchObject({
+            verdict: "clean",
+            outflows: [],
+          });
+
+        // Before the second owner's second pull, holders sold the price
+        // down, Bench collected its fees, the owner claimed theirs and the
+        // settle job finished the restart. The sells took SOL out; Bench's
+        // own transactions are accounted for by their events, to the lamport.
+        const benchOwn = new Set(
+          (await eventStore.events(mints.get(ids.second)!)).map(
+            (event) => event.signature
+          )
+        );
+        const later = judged(afterRestart);
+        expect(later.check.outflows.length > 0).toBe(true);
+        for (const outflow of later.check.outflows) {
+          expect(benchOwn.has(outflow.signature)).toBe(false);
+          // A sell: tokens went into the pool as SOL came out.
+          expect(outflow.tokenDelta > 0n).toBe(true);
+          expect(outflow.solOutLamports > 0n).toBe(true);
+        }
+
+        // The holder's sell just before the first owner's last pull, and
+        // nothing else. A surfnet has one validator, so the sell's slot was
+        // led by the validator of the pull's own block: a front-run.
+        const flagged = judged(last);
+        expect(
+          flagged.check.outflows.map((outflow) => outflow.signature)
+        ).toEqual([staged.sell]);
+        const [outflow] = flagged.check.outflows;
+        expect(outflow.tokenDelta > 0n).toBe(true);
+        expect(outflow.solOutLamports > BUY_AGAIN / 4n).toBe(true);
+        expect(outflow.slot < flagged.check.slot).toBe(true);
+        expect(outflow.slot >= flagged.check.windowStartSlot!).toBe(true);
+        expect(flagged.check.leader).not.toBeNull();
+        expect(outflow.leader).toBe(flagged.check.leader);
+        expect(flagged.verdict).toBe("front-run");
+        expect(flagged.outflows.map((entry) => entry.signature)).toEqual([
+          staged.sell,
+        ]);
+        console.log(
+          `[e2e] the watch: ${checks.length} pulls checked; the sell before the last pull took ${outflow.solOutLamports} lamports, ${flagged.check.slot - outflow.slot} slots before it`
+        );
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "the job reads and checks the same way: not ok while a finding waits for a decision, ok once someone has settled it",
+      async () => {
+        const lines: string[] = [];
+        const store = createMemoryTokenEventStore();
+        const deps = {
+          ...(await createIndexDependencies({
+            rpcUrl: RPC!,
+            store,
+            print: (line) => lines.push(line),
+          })),
+          // This run's tokens only: the surfnet may hold others.
+          listLiveTokens: async () =>
+            owners().map((owner) => ({ mint: mints.get(owner)! })),
+          blocklist: [],
+          reviewed: [],
+        };
+        // A dry run stores nothing.
+        expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({
+          ok: true,
+        });
+        expect(await store.events(mints.get(ids.first)!)).toEqual([]);
+
+        // A run stores what was read one by one above, and checks each pull
+        // the same way.
+        expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
+        for (const owner of owners())
+          expect(await store.events(mints.get(owner)!)).toEqual(
+            await eventStore.events(mints.get(owner)!)
+          );
+        expect(await store.checks()).toEqual(await eventStore.checks());
+        console.log(lines.map((line) => `[e2e] ${line}`).join("\n"));
+        // Counts only: no mint and no signature.
+        const text = lines.join("\n");
+        for (const owner of owners())
+          expect(text).not.toContain(mints.get(owner)!);
+        for (const signature of submitted)
+          expect(text).not.toContain(signature);
+
+        // The report shows the finding with its evidence.
+        const report: string[] = [];
+        expect(
+          await indexTokens(
+            { ...deps, print: (line) => report.push(line) },
+            { mode: "report" }
+          )
+        ).toEqual({ ok: false });
+        expect(report.join("\n")).toContain(`front-run: pull ${staged.pull}`);
+        expect(report.join("\n")).toContain(staged.sell);
+
+        // Settled by a person: every flagged pull listed as reviewed.
+        const reviewed = (await store.checks())
+          .filter(({ pull, check }) =>
+            ["front-run", "leak suspected"].includes(
+              pullVerdict(check, pull).verdict
+            )
+          )
+          .map(({ pull }) => ({
+            signature: pull.signature as string,
+            reason: "the end-to-end test's own sell",
+            since: "2026-11-11",
+          }));
+        expect(
+          reviewed.some(({ signature }) => signature === staged.pull)
+        ).toBe(true);
+        expect(
+          await indexTokens({ ...deps, reviewed }, { mode: "run" })
+        ).toEqual({ ok: true });
+      },
+      TIMEOUT_MS
+    );
+
+    test(
+      "one transaction that collects for two tokens is read for both: each token has its own row, whichever is read first",
+      async () => {
+        // Fees for both positions: the holder buys each token. Then anyone
+        // can collect for both in one transaction; here the holder pays.
+        const pair = [ids.second, ids.third];
+        for (const owner of pair) await buy(holder, owner, BUY_AGAIN / 10n);
+        const both = await send(
+          holder,
+          ...(await Promise.all(
+            pair.map(async (owner) => {
+              const instruction = await buildCollectFeesInstruction({
+                payer: holder.address,
+                owner: walletOf(owner),
+                mint: mints.get(owner)!,
+                pool: (await poolRef(owner)).pool,
+              });
+              // The builder names the payer through a signer of its own;
+              // here the holder's wallet signs, as the fee payer.
+              return {
+                ...instruction,
+                accounts: instruction.accounts?.map(({ address, role }) => ({
+                  address,
+                  role,
+                })),
+              };
+            })
+          ))
+        );
+        await finalized(both);
+
+        // The program's two events, read the test's own way.
+        const own = (await logsOf(both))
+          .filter((line) => line.startsWith("Program data: "))
+          .map(
+            (line) =>
+              new Uint8Array(
+                getBase64Encoder().encode(line.slice("Program data: ".length))
+              )
+          )
+          .filter((bytes) =>
+            Array.from(FEES_COLLECTED_EVENT_DISCRIMINATOR).every(
+              (byte, i) => bytes[i] === byte
+            )
+          )
+          .map((bytes) => getFeesCollectedEventDecoder().decode(bytes));
+        expect(own.map((event) => event.mint)).toEqual(
+          pair.map((owner) => mints.get(owner)!)
+        );
+
+        // The token whose instruction came second is read first.
+        const history = createChainHistory(RPC!);
+        for (const owner of [...pair].reverse()) {
+          const mint = mints.get(owner)!;
+          const launch = await readFinalizedLaunch(history, mint);
+          expect(
+            await syncTokenEvents(
+              {
+                rpc: history,
+                store: eventStore,
+                launchCounts: async () => launch,
+              },
+              { mint, launchRecord: launch!.address }
+            )
+          ).toMatchObject({
+            read: 1,
+            stored: 1,
+            unreadable: 0,
+            incomplete: false,
+            gaps: [],
+          });
+        }
+        for (const event of own) {
+          expect(event.benchFees > 0n).toBe(true);
+          const row = (await eventStore.events(event.mint)).at(-1)!;
+          expect([
+            row.signature,
+            row.ordinal,
+            row.kind,
+            row.keptLamports,
+            row.feesLamports,
+            row.benchFeesLamports,
+          ]).toEqual([
+            both,
+            0,
+            "fees_collected",
+            event.kept,
+            event.feesClaimed,
+            event.benchFees,
+          ]);
+        }
+        expect(await eventStore.flagged()).toEqual([]);
+        console.log(
+          `[e2e] one transaction collected for two tokens: ${own
+            .map((event) => event.benchFees)
+            .join(" and ")} lamports for Bench, each stored under its own token`
+        );
+      },
+      TIMEOUT_MS
+    );
+
     test(
       "every transaction was version 1; a pull is the passkey check and the pull itself, a claim is the claim alone, each signed by Bench's payer and the owner",
       async () => {
@@ -1942,8 +2451,8 @@ suite(
           )?.version;
         for (const signature of sent)
           expect(await versionOf(signature)).toBe(1);
-        // The four pulls that landed, each submitted once.
-        expect(submitted.length).toBe(4);
+        // The five pulls that landed, each submitted once.
+        expect(submitted.length).toBe(5);
         for (const signature of submitted)
           expect(await versionOf(signature)).toBe(1);
         // The pull as the first owner's browser built it. No tip: a surfnet

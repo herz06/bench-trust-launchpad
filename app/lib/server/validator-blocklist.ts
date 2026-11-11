@@ -24,3 +24,28 @@ export type BlockedValidator = {
 };
 
 export const VALIDATOR_BLOCKLIST: readonly BlockedValidator[] = [];
+
+/**
+ * Transactions someone has looked into and settled (index-tokens.ts):
+ * - a pull whose check found something, settled without listing a
+ *   validator: ordinary trading, a suspected leak that was investigated, or
+ *   a pull whose history the node no longer serves (pull-watch.ts);
+ * - a transaction stored without its amounts, or of which it couldn't be
+ *   told what Bench's program did in it (program-actions.ts).
+ *
+ * Until a finding's validator is on the list above or its transaction is
+ * here, `npm run index-tokens` ends not ok and `--report` shows it.
+ *
+ * By hand, like the list above: a transaction is public once it has landed,
+ * so its signature says nothing new.
+ */
+export type ReviewedTransaction = {
+  /** The transaction's signature. */
+  signature: string;
+  /** What was found. */
+  reason: string;
+  /** The day it was settled, YYYY-MM-DD. */
+  since: string;
+};
+
+export const REVIEWED_TRANSACTIONS: readonly ReviewedTransaction[] = [];
