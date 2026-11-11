@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   getAddressEncoder,
   getBase64Encoder,
@@ -9,9 +9,11 @@ import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.
 import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
+  findTokenNumberPda,
   findTokenStatePda,
   getGlobalEncoder,
   getLaunchRecordEncoder,
+  getTokenNumberEncoder,
   getTokenStateEncoder,
   LAUNCH_SEED,
   SalePhase,
@@ -24,8 +26,10 @@ import {
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
 import {
+  createTradeChainReader,
   loadTradeState,
   loadTreasury,
+  TRADE_READ_TIMEOUT_MS,
   type TradeChainAccount,
   type TradeChainReader,
 } from "./chain";
@@ -101,6 +105,21 @@ const walletAccount: TradeChainAccount = {
 };
 const member = { wallet: WALLET, tokens: TOKENS, wsol: WSOL };
 
+/** The token's number, and the account the program keeps under it: where it lives, and the account. */
+const NUMBER = 12;
+const [NUMBER_RECORD] = await findTokenNumberPda(
+  { number: NUMBER },
+  { programAddress: BENCH_PROGRAM_ADDRESS }
+);
+function numberRecord(mint: Address = MINT): TradeChainAccount {
+  return {
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: 1_180_000n,
+    data: Uint8Array.from(getTokenNumberEncoder().encode({ mint, bump: 255 })),
+  };
+}
+const numberAccount = numberRecord();
+
 /** The launch record Bench's program wrote for `mint`: where it lives, and the account. */
 const [RECORD] = await getProgramDerivedAddress({
   programAddress: BENCH_PROGRAM_ADDRESS,
@@ -161,18 +180,20 @@ function tokenState(fields: { owner: Address; mint: Address }) {
   } satisfies TradeChainAccount;
 }
 
-/** The state for a chain that holds the pool and its launch record besides `accounts`. */
+/** The state for a chain that holds the pool, its launch record and the number's record besides `accounts`. */
 function load(
   accounts: Record<string, TradeChainAccount | null>,
   input: Partial<Parameters<typeof loadTradeState>[1]> = {}
 ) {
   const { reader, asked } = chain({
     [POOL]: poolAccount,
+    [NUMBER_RECORD]: numberAccount,
     [RECORD]: recordAccount,
     ...accounts,
   });
   const state = loadTradeState(reader, {
     programId: BENCH_PROGRAM_ADDRESS,
+    number: NUMBER,
     mint: MINT,
     pool: POOL,
     member,
@@ -261,7 +282,7 @@ describe("the treasury in Bench's settings", () => {
 });
 
 describe("what a trade is worked out from", () => {
-  test("the pool with its launch record, the wallet, the member's accounts and the referral account, in one request", async () => {
+  test("the pool with the program's two records of the token, the wallet, the member's accounts and the referral account, in one request", async () => {
     const referral = await findReferralAccount(TREASURY);
     const { state, asked } = load(
       {
@@ -273,7 +294,7 @@ describe("what a trade is worked out from", () => {
     );
     const loaded = await state;
     expect(asked).toEqual([
-      [POOL, RECORD, WALLET, TOKENS, WSOL, OWN_STATE, referral],
+      [POOL, NUMBER_RECORD, RECORD, WALLET, TOKENS, WSOL, OWN_STATE, referral],
     ]);
     expect(loaded?.pool).toEqual(decodeDammPool(poolBytes));
     expect(loaded?.member).toEqual({
@@ -287,14 +308,14 @@ describe("what a trade is worked out from", () => {
     expect(loaded?.referralAccount).toBe(referral);
   });
 
-  test("a visitor: the pool and its launch record alone", async () => {
+  test("a visitor: the pool and the program's two records alone", async () => {
     const { state, asked } = load({}, { member: null });
     expect(await state).toEqual({
       pool: decodeDammPool(poolBytes),
       member: null,
       referralAccount: null,
     });
-    expect(asked).toEqual([[POOL, RECORD]]);
+    expect(asked).toEqual([[POOL, NUMBER_RECORD, RECORD]]);
   });
 
   test("a member who has never traded: no accounts, nothing held, an empty wallet", async () => {
@@ -385,9 +406,46 @@ describe("what a trade is worked out from", () => {
       );
       expect((await state)?.referralAccount).toBe(named ? referral : null);
       expect(asked[0]).toEqual(
-        treasury ? [POOL, RECORD, referral] : [POOL, RECORD]
+        treasury
+          ? [POOL, NUMBER_RECORD, RECORD, referral]
+          : [POOL, NUMBER_RECORD, RECORD]
       );
     }
+  });
+
+  test("no state where the mint isn't the one the program keeps under the token's number", async () => {
+    // A route that names a real Bench token under another token's number
+    // would have a member buy something else than the page says.
+    const notThisNumber: Array<TradeChainAccount | null> = [
+      // No such number.
+      null,
+      // The number is another token's.
+      numberRecord(OTHER),
+      // Not the program's own account, or not a number's record.
+      { ...numberAccount, owner: OTHER },
+      { ...numberAccount, data: numberAccount.data.slice(0, 20) },
+      { ...numberAccount, data: new Uint8Array(numberAccount.data.length) },
+      recordAccount,
+    ];
+    for (const account of notThisNumber)
+      expect(await load({ [NUMBER_RECORD]: account }).state).toBeNull();
+    // Another number than the one the record is kept under.
+    expect(await load({}, { number: NUMBER + 1 }).state).toBeNull();
+    // What can't be a token's number asks the chain nothing.
+    for (const number of [-1, 1.5, Number.NaN, 2 ** 32]) {
+      const { state, asked } = load({}, { number });
+      expect(await state).toBeNull();
+      expect(asked).toEqual([]);
+    }
+    // The largest number there is is one.
+    const [last] = await findTokenNumberPda(
+      { number: 0xffff_ffff },
+      { programAddress: BENCH_PROGRAM_ADDRESS }
+    );
+    expect(
+      (await load({ [last]: numberAccount }, { number: 0xffff_ffff }).state)
+        ?.pool
+    ).toEqual(decodeDammPool(poolBytes));
   });
 
   test("no state where the pool isn't the one Bench's program recorded for the token", async () => {
@@ -429,7 +487,10 @@ describe("what a trade is worked out from", () => {
     });
     expect(
       await load(
-        { [otherRecord]: launchRecord({ mint: OTHER }) },
+        {
+          [NUMBER_RECORD]: numberRecord(OTHER),
+          [otherRecord]: launchRecord({ mint: OTHER }),
+        },
         { mint: OTHER }
       ).state
     ).toBeNull();
@@ -448,11 +509,52 @@ describe("what a trade is worked out from", () => {
     await expect(
       loadTradeState(short, {
         programId: BENCH_PROGRAM_ADDRESS,
+        number: NUMBER,
         mint: MINT,
         pool: POOL,
         member,
         treasury: null,
       })
     ).rejects.toThrow("don't match");
+  });
+});
+
+describe("the browser's own reader", () => {
+  test("a node that doesn't answer is given up after the read's time, whatever was asked of it", async () => {
+    let asked = 0;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      asked += 1;
+      // A node that never answers: only the read's own time ends it.
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason)
+        );
+      });
+    }) as unknown as typeof fetch);
+    try {
+      const reader = createTradeChainReader("https://rpc.example", 20);
+      const reads: Array<() => Promise<unknown>> = [
+        () => reader.accounts([POOL]),
+        () => reader.latestBlockhash(),
+        () => reader.minimumBalance(165),
+      ];
+      const started = Date.now();
+      for (const read of reads)
+        expect(
+          await read().then(
+            () => "answered",
+            () => "given up"
+          )
+        ).toBe("given up");
+      expect(asked).toBe(reads.length);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      // What a browser's read gets.
+      expect(TRADE_READ_TIMEOUT_MS).toBe(15_000);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

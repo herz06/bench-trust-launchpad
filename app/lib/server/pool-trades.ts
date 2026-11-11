@@ -139,7 +139,13 @@ import { within } from "./within";
  *   What lies above it is served; a read of the newest whose newest
  *   transaction is such a one has failed.
  * - A list that doesn't show the newest entry already read comes from a
- *   node that lags: nothing is taken from it, and nothing taken back.
+ *   node that lags: nothing is taken from it, and nothing taken back. A
+ *   node can lag by more than a list holds: then its newest entry is told
+ *   by its slot, which is older than the newest kept.
+ * - A first page that is short while more of the list lies below it is
+ *   read on with every read, 40 transactions further each time, until it
+ *   is full or the list ends: transactions that name the pool and trade
+ *   nothing can't leave a token's first page empty.
  * - Nothing here rejects.
  */
 
@@ -402,6 +408,8 @@ export function tradesOf(
 /** One entry of a pool's list, as it is kept. */
 type Entry = {
   signature: Signature;
+  /** The slot the list gives for it. */
+  slot: bigint;
   /** Its trades in the order they ran: none for a transaction that failed or holds no trade. */
   trades: readonly PoolTrade[];
   /** Unix seconds: when the read that listed it last began. */
@@ -742,6 +750,7 @@ export function createPoolTrades(deps: {
         if (found === "left" || found === null) return;
         list.entries.push({
           signature: item.signature,
+          slot: item.slot,
           trades: found,
           listedAt: reading.at,
         });
@@ -766,9 +775,14 @@ export function createPoolTrades(deps: {
     let fresh = false;
     if (
       token.entries.length > 0 &&
-      (page.length === 0 || (before.get(page[0].signature) ?? 0) > 0)
+      (page.length === 0 ||
+        (before.get(page[0].signature) ?? 0) > 0 ||
+        page[0].slot < token.entries[0].slot)
     ) {
-      // A node that lags behind what was read: nothing is taken back.
+      // A node that lags behind what was read: its newest entry is one
+      // that is kept further down, or is older than the newest kept (it
+      // lags by more than the list holds). Nothing is taken from it, and
+      // nothing taken back.
       list = token;
     } else if (page.length === 0) {
       // Nothing names the pool yet.
@@ -797,6 +811,7 @@ export function createPoolTrades(deps: {
         if (!item.failed && !before.has(item.signature)) fresh = true;
         entries.push({
           signature: item.signature,
+          slot: item.slot,
           trades: found,
           listedAt: reading.at,
         });
@@ -847,9 +862,15 @@ export function createPoolTrades(deps: {
     // new (or that was waited for long enough).
     const waited = reading.startedAt - token.markAt;
     if (fresh && waited >= 0) token.sawNew = true;
+    // A first page that isn't full while more of the list lies below it
+    // isn't done: transactions without a trade lie between (anyone can put
+    // them there), and each read gets 40 further down. The reads go on,
+    // while somebody asks, until the page is full or the list ends.
+    const short = bottom === "open" && trades < TRADES_PAGE;
     token.settled =
-      (token.sawNew && waited >= TRADES_SETTLE_MS) ||
-      waited >= TRADES_GIVE_UP_MS;
+      !short &&
+      ((token.sawNew && waited >= TRADES_SETTLE_MS) ||
+        waited >= TRADES_GIVE_UP_MS);
   }
 
   /**

@@ -1,11 +1,21 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   AccountRole,
+  appendTransactionMessageInstructions,
+  type Base64EncodedWireTransaction,
+  createNoopSigner,
+  createTransactionMessage,
+  fillTransactionMessageProvisoryResourceLimits,
   getBase58Encoder,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
   getTransactionDecoder,
   getTransactionEncoder,
+  getTransactionMessageComputeUnitLimit,
+  getTransactionMessageLoadedAccountsDataSizeLimit,
+  pipe,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
   SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
   SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
   SolanaError,
@@ -16,12 +26,15 @@ import {
   type SignatureBytes,
   type TransactionSigner,
 } from "@solana/kit";
+import { computeUnitBudget, loadedDataBudget } from "../pull-keys/transactions";
 import {
+  createTradeNetwork,
   NotTakenError,
   programErrorOf,
   sendTrade,
   TRADE_FOLLOW_MS,
   TRADE_POLL_MS,
+  TRADE_REQUEST_TIMEOUT_MS,
   TRADE_SEND_ATTEMPTS,
   TradeSendError,
   type TradeNetwork,
@@ -75,6 +88,9 @@ function world() {
   const state = {
     time: 1_762_810_830_000,
     height: 1_000n,
+    /** The tip's slot, and how many slots the node that answers for the status is behind it. */
+    slot: 5_000n,
+    statusLag: 0n,
     /** What the node says of the transaction, by poll; the last one repeats. */
     statuses: [{ confirmed: true, err: null }] as Array<
       { confirmed: boolean; err: unknown } | null | "fails"
@@ -116,10 +132,10 @@ function world() {
         state.statuses[Math.min(state.polls, state.statuses.length - 1)];
       state.polls += 1;
       if (status === "fails") throw new Error("fetch failed: rpc-secret");
-      return status;
+      return { slot: state.slot - state.statusLag, status };
     },
-    async blockHeight() {
-      return state.height;
+    async tip() {
+      return { slot: state.slot, blockHeight: state.height };
     },
   };
   const send = () =>
@@ -136,6 +152,7 @@ function world() {
         sleep: async (ms) => {
           state.time += ms;
           state.height += 2n;
+          state.slot += 2n;
         },
         now: () => state.time,
       },
@@ -352,6 +369,29 @@ describe("sending a trade from the member's browser", () => {
     ]);
   });
 
+  test("a failure that isn't confirmed is no failure yet: the same transaction can still land", async () => {
+    // Seen failing in a block that is still being voted on, which is then
+    // dropped; in the block that stays, the trade fills.
+    const w = world();
+    w.state.statuses = [
+      { confirmed: false, err: { InstructionError: [4, { Custom: 6002 }] } },
+      { confirmed: false, err: { InstructionError: [4, { Custom: 6002 }] } },
+      { confirmed: true, err: null },
+    ];
+    expect(await w.send()).toBe(SIGNATURE);
+    expect(w.state.polls).toBe(3);
+
+    // And one that stays failed is failed once it is confirmed, not before.
+    const failed = world();
+    failed.state.statuses = [
+      { confirmed: false, err: { InstructionError: [4, { Custom: 6002 }] } },
+      { confirmed: true, err: { InstructionError: [4, { Custom: 6002 }] } },
+    ];
+    const error = await failed.failure();
+    expect([error.failure, error.programError]).toEqual(["failed", 6002]);
+    expect(failed.state.polls).toBe(2);
+  });
+
   test("never seen, and the chain is past the last block it could land in: expired", async () => {
     const w = world();
     w.state.statuses = [null];
@@ -361,6 +401,40 @@ describe("sending a trade from the member's browser", () => {
     // 2 blocks a second here.
     expect(w.state.polls).toBe(78);
     expect(w.state.height).toBe(1_154n);
+  });
+
+  test("a node that is behind can't say that a trade expired", async () => {
+    // The node that answers for the status is ten slots behind the tip:
+    // what it hasn't seen counts only once it is itself past the end.
+    const behind = world();
+    behind.state.statuses = [null];
+    behind.state.statusLag = 10n;
+    const late = await behind.failure();
+    expect(late.failure).toBe("expired");
+    // Five polls later than with a node that keeps up (two slots a poll).
+    expect(behind.state.polls).toBe(83);
+
+    // One that never catches up says nothing: the trade stays unknown.
+    const stuck = world();
+    stuck.state.statuses = [null];
+    stuck.state.statusLag = 1_000_000n;
+    const unknown = await stuck.failure();
+    expect([unknown.failure, unknown.signature]).toEqual([
+      "unknown",
+      SIGNATURE,
+    ]);
+
+    // And a trade it sees after all, once it has caught up, landed.
+    const caughtUp = world();
+    caughtUp.state.height = 1_151n;
+    caughtUp.state.statusLag = 6n;
+    caughtUp.state.statuses = [
+      null,
+      null,
+      null,
+      { confirmed: true, err: null },
+    ];
+    expect(await caughtUp.send()).toBe(SIGNATURE);
   });
 
   test("unseen past the last block once, then seen: not expired", async () => {
@@ -462,5 +536,128 @@ describe("the number of a program's own error", () => {
     const loop: Record<string, unknown> = {};
     loop.self = loop;
     expect(programErrorOf(loop)).toBeNull();
+  });
+});
+
+describe("the browser's own network", () => {
+  test("a trade's limits are what the simulation used, with headroom: a trade that lands behind someone else's needs a little more", async () => {
+    const asked: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const call = JSON.parse(String(init?.body)) as {
+        id: unknown;
+        method: string;
+      };
+      asked.push(call.method);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: call.id,
+          result: {
+            context: { slot: 1 },
+            value: {
+              err: null,
+              logs: [],
+              accounts: null,
+              unitsConsumed: 43_683,
+              loadedAccountsDataSize: 1_638_774,
+              returnData: null,
+              innerInstructions: null,
+              replacementBlockhash: null,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as unknown as typeof fetch);
+    try {
+      const trader = createNoopSigner(WALLET);
+      const message = pipe(
+        createTransactionMessage({ version: 1 }),
+        (m) => setTransactionMessageFeePayerSigner(trader, m),
+        (m) =>
+          setTransactionMessageLifetimeUsingBlockhash(
+            { blockhash: BLOCKHASH, lastValidBlockHeight: 1_150n },
+            m
+          ),
+        (m) => appendTransactionMessageInstructions([], m),
+        (m) => fillTransactionMessageProvisoryResourceLimits(m)
+      );
+      const limited = await createTradeNetwork(
+        "https://rpc.example"
+      ).withLimits(message);
+      expect(asked).toEqual(["simulateTransaction"]);
+      // 10% and 1,000 units more than measured; the data up to the next 32 KiB.
+      expect(getTransactionMessageComputeUnitLimit(limited)).toBe(
+        computeUnitBudget(43_683)
+      );
+      expect(computeUnitBudget(43_683)).toBe(49_052);
+      expect(getTransactionMessageLoadedAccountsDataSizeLimit(limited)).toBe(
+        loadedDataBudget(1_638_774)
+      );
+      expect(loadedDataBudget(1_638_774)).toBe(1_671_168);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("a node that doesn't answer is given up after the request's time, whatever was asked of it", async () => {
+    let asked = 0;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      asked += 1;
+      // A node that never answers: only the request's own time ends it.
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason)
+        );
+      });
+    }) as unknown as typeof fetch);
+    try {
+      const network = createTradeNetwork("https://rpc.example", 20);
+      const trader = createNoopSigner(WALLET);
+      const message = pipe(
+        createTransactionMessage({ version: 1 }),
+        (m) => setTransactionMessageFeePayerSigner(trader, m),
+        (m) =>
+          setTransactionMessageLifetimeUsingBlockhash(
+            { blockhash: BLOCKHASH, lastValidBlockHeight: 1_150n },
+            m
+          ),
+        (m) => appendTransactionMessageInstructions([], m),
+        (m) => fillTransactionMessageProvisoryResourceLimits(m)
+      );
+      const requests: Array<() => Promise<unknown>> = [
+        () => network.latestBlockhash(),
+        () => network.withLimits(message),
+        () => network.send("AA==" as Base64EncodedWireTransaction),
+        () => network.status(SIGNATURE),
+        () => network.tip(),
+      ];
+      const started = Date.now();
+      for (const request of requests)
+        expect(
+          await request().then(
+            () => "answered",
+            () => "given up"
+          )
+        ).toBe("given up");
+      expect(asked).toBe(requests.length);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      // A send that got no answer is not "the node won't take it": the
+      // trade is followed, since the node may have it.
+      const unanswered = await network
+        .send("AA==" as Base64EncodedWireTransaction)
+        .catch((error: unknown) => error);
+      expect(unanswered).not.toBeInstanceOf(NotTakenError);
+      // What a browser's request gets.
+      expect(TRADE_REQUEST_TIMEOUT_MS).toBe(15_000);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

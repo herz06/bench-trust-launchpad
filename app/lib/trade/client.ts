@@ -3,15 +3,22 @@
  * own browser (docs/docs-index.md, step 9: no server of Bench's is in a
  * trade's path).
  *
- * 1. The chain is read once more: the pool with its launch record, the
- *    wallet, the member's accounts, the referral account (chain.ts).
+ * 1. The chain is read once more: the pool with the program's records of
+ *    the token, the wallet, the member's accounts, the referral account
+ *    (chain.ts).
  * 2. The checks that ran on the screen run again on that state, for the
  *    same amount (plan.ts). What they refuse isn't built.
- * 3. The trade is built for the order as the member saw it: its amount,
- *    for at least 2.5% less than the quote that was on their screen
- *    (docs/creator-withdrawal-model.md, Fees: Slippage). A newer quote
- *    changes neither. If the price has moved further against them, the
- *    program refuses the trade in the simulation, and nothing is signed.
+ * 3. The trade is built for the amount the member saw, for at least 2.5%
+ *    less than the quote that was on their screen
+ *    (docs/creator-withdrawal-model.md, Fees: Slippage). If the price has
+ *    moved further against them, the program refuses the trade in the
+ *    simulation, and nothing is signed.
+ *    - **And for at least 2.5% less than what the pool quotes now,** where
+ *      that is more: the minimum is the higher of the two. A screen can be
+ *      old (a tab that was in the background, a trade tried again from
+ *      the pop-up a minute later), and a minimum far below what the pool
+ *      gives is room for whoever orders transactions around the trade to
+ *      take the difference. The member's own minimum is never lowered.
  * 4. It is simulated, signed by the member's wallet, sent and followed
  *    (send.ts).
  *
@@ -28,6 +35,7 @@ import {
   type PoolRef,
 } from "./instructions";
 import { checkTrade, type TradeOrder, type TradeRents } from "./plan";
+import { minimumOut } from "./quote";
 import { NOT_TRADED_HERE, TradeRefusedError } from "./refusal";
 import { sendTrade, type TradeNetwork, type TradeStage } from "./send";
 
@@ -47,7 +55,8 @@ export type TradeDeps = {
 export type TradeRequest = {
   /** Bench's program (the trade config). */
   programId: Address;
-  /** The token and its pool, as Bench's route names them: held against the chain before anything is built. */
+  /** The token's number, its mint and its pool, as Bench's route names them: held against the chain before anything is built. */
+  number: number;
   token: PoolRef;
   /** The member's wallet: it pays, signs and trades. */
   wallet: Address;
@@ -74,6 +83,7 @@ export async function makeTrade(
   const accounts = await findTraderAccounts(wallet, token.mint);
   const state = await loadTradeState(deps.reader, {
     programId: request.programId,
+    number: request.number,
     mint: token.mint,
     pool: token.pool,
     member: { wallet, ...accounts },
@@ -82,7 +92,7 @@ export async function makeTrade(
   if (!state || !state.member) throw new TradeRefusedError(NOT_TRADED_HERE);
   const { member, referralAccount } = state;
 
-  const { refusal } = checkTrade({
+  const { quote, refusal } = checkTrade({
     side: order.side,
     amountIn: order.amountIn,
     pool: state.pool,
@@ -92,6 +102,12 @@ export async function makeTrade(
     money: request.money,
   });
   if (refusal) throw new TradeRefusedError(refusal);
+  // No refusal means there is a quote; a trade without one isn't built.
+  if (!quote) throw new TradeRefusedError(NOT_TRADED_HERE);
+  // The member's minimum, or the pool's own of this moment if that is
+  // higher: never lower than what they saw.
+  const least = minimumOut(quote.amountOut);
+  const minimum = least > order.minimumOut ? least : order.minimumOut;
 
   // A sale of everything closes the member's token account, and its rent is
   // theirs again.
@@ -111,7 +127,7 @@ export async function makeTrade(
           trader,
           side: order.side,
           amountIn: order.amountIn,
-          minimumOut: order.minimumOut,
+          minimumOut: minimum,
           referralAccount,
           sellsAll,
         }),

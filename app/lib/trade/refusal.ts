@@ -1,4 +1,5 @@
 import { formatTokens } from "./amounts";
+import { TRADE_FEE_LAMPORTS } from "./instructions";
 import type { TradeQuote } from "./quote";
 
 /**
@@ -102,10 +103,11 @@ export type TradeAttempt = {
  *   is wrong with it is the wallet.
  * - **Not enough SOL.** A buy needs what it pays, the network fee and the
  *   rent of the accounts it creates, part of which comes back with the
- *   trade; a sale needs the fee and the rent it gets back. And the wallet
- *   must hold its own rent minimum when the trade is done: the rent that
- *   comes back counts for that, so it only matters to a trade that creates
- *   no wrapped-SOL account.
+ *   trade; a sale needs the fee and the rent it gets back. And never less
+ *   than the fee and the wallet's own rent minimum: the chain takes a fee
+ *   only from a wallet that keeps that minimum. This matters only to a
+ *   small trade that creates no account: every trade ends by closing the
+ *   wrapped-SOL account, whose rent is in the wallet again by then.
  */
 export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
   const { side, amountIn, quote, holding, maxSell, costs, money } = attempt;
@@ -151,29 +153,28 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
         message: `The pool can pay for ${formatTokens(maxSell)} tokens at the most right now.`,
       };
   }
-  // What must be in the wallet besides what a buy pays: the fee, the rent
-  // that stays in a new token account, and the larger of the rent that
-  // comes back and the wallet's own minimum.
+  // What the trade itself takes out of the wallet, and what the chain asks
+  // of a wallet that pays a fee: the larger of the two.
   const { walletMinimum } = attempt;
-  const comesBack = costs.returned >= walletMinimum;
-  const besides =
-    costs.needed -
-    costs.returned +
-    (comesBack ? costs.returned : walletMinimum);
-  const needed = side === "buy" ? amountIn + besides : besides;
-  if (attempt.walletLamports < needed) {
-    const back =
-      comesBack && costs.returned > 0n
-        ? ` ${money(costs.returned)} of it comes back with the trade.`
-        : !comesBack
-          ? ` ${money(walletMinimum)} of it has to stay in the wallet.`
-          : "";
+  const forTheTrade = (side === "buy" ? amountIn : 0n) + costs.needed;
+  const toPayAFee = TRADE_FEE_LAMPORTS + walletMinimum;
+  const needed = forTheTrade > toPayAFee ? forTheTrade : toPayAFee;
+  const have = attempt.walletLamports;
+  if (have < needed) {
+    const note =
+      forTheTrade < toPayAFee
+        ? ` ${money(walletMinimum)} of it has to stay in the wallet.`
+        : costs.returned > 0n
+          ? ` ${money(costs.returned)} of it comes back with the trade.`
+          : money(needed) === money(have)
+            ? " The network fee comes on top of the amount."
+            : "";
     return {
       code: "not_enough_sol",
       message:
         side === "buy"
-          ? `Not enough SOL. This buy needs ${money(needed)} in your wallet, and you have ${money(attempt.walletLamports)}.${back}`
-          : `Not enough SOL for the network fee. This sale needs ${money(needed)} in your wallet, and you have ${money(attempt.walletLamports)}.${back}`,
+          ? `Not enough SOL. This buy needs ${money(needed)} in your wallet, and you have ${money(have)}.${note}`
+          : `Not enough SOL for the network fee. This sale needs ${money(needed)} in your wallet, and you have ${money(have)}.${note}`,
     };
   }
   if (quote === null)

@@ -41,7 +41,7 @@ describe("a token's trades, put together from the route's pages", () => {
 
   test("what is new comes in on top, and the rest stays as it was read", () => {
     const first = withNewest(null, page(30, 6, "c6"));
-    const loaded = withOlder(first, page(5, 1, null));
+    const loaded = withOlder(first, "c6", page(5, 1, null));
     // Three new trades: the newest page now runs from 33 down to 9.
     const next = withNewest(loaded, page(33, 9, "c9"));
     expect(numbers(next)).toEqual(
@@ -56,6 +56,7 @@ describe("a token's trades, put together from the route's pages", () => {
   test("the same page again changes nothing, and keeps the list itself", () => {
     const list = withOlder(
       withNewest(null, page(30, 6, "c6")),
+      "c6",
       page(5, 3, "c3")
     );
     expect(withNewest(list, page(30, 6, "c6"))).toBe(list);
@@ -64,6 +65,7 @@ describe("a token's trades, put together from the route's pages", () => {
   test("more new trades than a page holds: the list starts again from the newest", () => {
     const list = withOlder(
       withNewest(null, page(30, 6, "c6")),
+      "c6",
       page(5, 1, null)
     );
     const next = withNewest(list, page(80, 56, "c56"));
@@ -83,13 +85,32 @@ describe("a token's trades, put together from the route's pages", () => {
 
   test("an older page goes below, without what is already listed", () => {
     const list = withNewest(null, page(30, 6, "c6"));
-    const more = withOlder(list, page(7, 2, "c2"));
+    const more = withOlder(list, "c6", page(7, 2, "c2"));
     expect(numbers(more)).toEqual(
       Array.from({ length: 29 }, (_, index) => 30 - index)
     );
     expect(more.older).toBe("c2");
-    expect(numbers(withOlder(more, { trades: [], older: null }))).toEqual(
+    expect(numbers(withOlder(more, "c2", { trades: [], older: null }))).toEqual(
       numbers(more)
+    );
+  });
+
+  test("an older page that arrives after the list started again isn't put under it", () => {
+    const list = withNewest(null, page(30, 6, "c6"));
+    // More new trades than a page holds came in while the older page was
+    // on its way: the list starts again from the newest.
+    const restarted = withNewest(list, page(200, 176, "c176"));
+    // The page asked for with the old list's end arrives now. Under the
+    // new list it would leave a gap of 170 trades that nothing shows.
+    const late = withOlder(restarted, "c6", page(5, 1, null));
+    expect(late).toBe(restarted);
+    expect(numbers(late)).toEqual(
+      Array.from({ length: 25 }, (_, index) => 200 - index)
+    );
+    expect(late.older).toBe("c176");
+    // Asked for again with the new list's end, the next page joins it.
+    expect(numbers(withOlder(late, "c176", page(175, 151, "c151")))).toEqual(
+      Array.from({ length: 50 }, (_, index) => 200 - index)
     );
   });
 

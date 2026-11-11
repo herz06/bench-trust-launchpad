@@ -125,7 +125,9 @@ export function useMarketTrades(number: number) {
     setLoadingMore(true);
     try {
       const page = await fetchMarketTrades(number, older);
-      setList((current) => (current ? withOlder(current, page) : current));
+      setList((current) =>
+        current ? withOlder(current, older, page) : current
+      );
     } catch (cause) {
       // A page that can't be continued: the list starts again from the
       // newest. Anything else leaves the list as it is, to be tried again.

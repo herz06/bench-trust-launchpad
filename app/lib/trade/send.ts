@@ -9,8 +9,11 @@
  *    message paid by the member's wallet.
  * 2. **It is simulated before anything is signed,** on the browser's RPC,
  *    and both of its resource limits are set from what the simulation used
- *    (on version 1 an unset limit is zero, not a default). A trade the
- *    program would refuse fails here: nothing is signed and nothing is sent.
+ *    (on version 1 an unset limit is zero, not a default), with the
+ *    headroom Bench's other transactions take: the same swap costs more or
+ *    less compute as the pool moves, and a trade that lands behind someone
+ *    else's must not run out. A trade the program would refuse fails here:
+ *    nothing is signed and nothing is sent.
  *    Nor is anything where the simulation couldn't be run at all, which is
  *    said apart: it says nothing about the trade.
  * 3. The member's wallet signs it (Turnkey, in this browser's session).
@@ -18,6 +21,13 @@
  *    nothing else is sent.
  * 4. It is sent, and followed by its signature until it is confirmed, has
  *    failed, or can't land any more because its blockhash has expired.
+ *    - **Only a confirmed answer says what became of it,** a failure as
+ *      much as a fill: a block that is still being voted on can be dropped,
+ *      and the same transaction can land again in one that stays.
+ *    - **That it can't land any more is only taken from a node that is
+ *      itself past the trade's last block,** twice in a row: the answers
+ *      can come from two nodes, one of which is behind.
+ *    - No request waits for longer than 15 seconds.
  *
  * **"Nothing was traded" is only said where that is known.** A trade's
  * signature is the wallet's own, on the transaction: it is known before
@@ -38,7 +48,7 @@ import {
   createNoopSigner,
   createSolanaRpc,
   createTransactionMessage,
-  estimateAndSetResourceLimitsFactory,
+  type estimateAndSetResourceLimitsFactory,
   estimateResourceLimitsFactory,
   fillTransactionMessageProvisoryResourceLimits,
   getBase64Decoder,
@@ -48,6 +58,7 @@ import {
   getTransactionDecoder,
   isSolanaError,
   pipe,
+  setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
@@ -59,6 +70,7 @@ import {
   type Signature,
   type TransactionSigner,
 } from "@solana/kit";
+import { computeUnitBudget, loadedDataBudget } from "../pull-keys/transactions";
 
 /** Where a trade stands, for the page to say. */
 export type TradeStage = "simulating" | "signing" | "sending" | "confirming";
@@ -100,8 +112,14 @@ export class TradeSendError extends Error {
   }
 }
 
-/** Sets a message's resource limits from a simulation of it; rejects if the simulation fails. */
+/**
+ * Sets a message's two resource limits from a simulation of it, with
+ * headroom; rejects if the simulation fails or can't be run.
+ */
 type WithLimits = ReturnType<typeof estimateAndSetResourceLimitsFactory>;
+
+/** How long the browser's RPC gets for one request. */
+export const TRADE_REQUEST_TIMEOUT_MS = 15_000;
 
 /**
  * The node's own answer that it doesn't take a transaction: it was not
@@ -142,30 +160,65 @@ export type TradeNetwork = {
    * with anything else where no answer came.
    */
   send(wire: Base64EncodedWireTransaction): Promise<void>;
-  /** What became of a transaction: null while the node hasn't seen it. */
-  status(
-    signature: Signature
-  ): Promise<{ confirmed: boolean; err: unknown } | null>;
-  /** The chain's block height at "confirmed". */
-  blockHeight(): Promise<bigint>;
+  /**
+   * What a node knows of a transaction, and the slot its answer speaks for.
+   * `status` is null while that node hasn't seen the transaction.
+   */
+  status(signature: Signature): Promise<{
+    slot: bigint;
+    status: { confirmed: boolean; err: unknown } | null;
+  }>;
+  /** The chain's tip at "confirmed": its slot and its block height, from one answer. */
+  tip(): Promise<{ slot: bigint; blockHeight: bigint }>;
 };
 
-/** The network behind the browser's RPC URL (the public one of the trade config). */
-export function createTradeNetwork(rpcUrl: string): TradeNetwork {
+/**
+ * The network behind the browser's RPC URL (the public one of the trade
+ * config). Every request gets `requestTimeoutMs` and is given up after it:
+ * a node that doesn't answer mustn't leave a trade at "Preparing" or
+ * "Confirming" for good.
+ */
+export function createTradeNetwork(
+  rpcUrl: string,
+  requestTimeoutMs: number = TRADE_REQUEST_TIMEOUT_MS
+): TradeNetwork {
   const rpc = createSolanaRpc(rpcUrl);
+  const estimate = estimateResourceLimitsFactory({ rpc });
+  /** Ends a request the node doesn't answer in time. */
+  const inTime = () => ({
+    abortSignal: AbortSignal.timeout(requestTimeoutMs),
+  });
   return {
     async latestBlockhash() {
       const { value } = await rpc
         .getLatestBlockhash({ commitment: "confirmed" })
-        .send();
+        .send(inTime());
       return {
         blockhash: value.blockhash,
         lastValidBlockHeight: value.lastValidBlockHeight,
       };
     },
-    withLimits: estimateAndSetResourceLimitsFactory(
-      estimateResourceLimitsFactory({ rpc })
-    ),
+    withLimits: (async (message: Parameters<WithLimits>[0]) => {
+      const measured = await estimate(message, inTime());
+      // A trade is a version 1 message (sendTrade builds it): the version
+      // that takes both limits.
+      const trade = message as Parameters<
+        typeof setTransactionMessageConfig
+      >[1];
+      return setTransactionMessageConfig(
+        {
+          computeUnitLimit: computeUnitBudget(measured.computeUnitLimit),
+          ...(measured.loadedAccountsDataSizeLimit === undefined
+            ? {}
+            : {
+                loadedAccountsDataSizeLimit: loadedDataBudget(
+                  measured.loadedAccountsDataSizeLimit
+                ),
+              }),
+        },
+        trade
+      );
+    }) as WithLimits,
     async send(wire) {
       try {
         await rpc
@@ -173,7 +226,7 @@ export function createTradeNetwork(rpcUrl: string): TradeNetwork {
             encoding: "base64",
             preflightCommitment: "confirmed",
           })
-          .send();
+          .send(inTime());
       } catch (error) {
         if (isSolanaError(error) && NOT_TAKEN_CODES.has(error.context.__code))
           throw new NotTakenError(error);
@@ -182,17 +235,27 @@ export function createTradeNetwork(rpcUrl: string): TradeNetwork {
     },
     async status(signature) {
       const {
+        context,
         value: [status],
-      } = await rpc.getSignatureStatuses([signature]).send();
-      if (!status) return null;
+      } = await rpc.getSignatureStatuses([signature]).send(inTime());
       return {
-        confirmed:
-          status.confirmationStatus === "confirmed" ||
-          status.confirmationStatus === "finalized",
-        err: status.err,
+        slot: context.slot,
+        status: status
+          ? {
+              confirmed:
+                status.confirmationStatus === "confirmed" ||
+                status.confirmationStatus === "finalized",
+              err: status.err,
+            }
+          : null,
       };
     },
-    blockHeight: () => rpc.getBlockHeight({ commitment: "confirmed" }).send(),
+    async tip() {
+      const info = await rpc
+        .getEpochInfo({ commitment: "confirmed" })
+        .send(inTime());
+      return { slot: info.absoluteSlot, blockHeight: info.blockHeight };
+    },
   };
 }
 
@@ -243,9 +306,8 @@ export const TRADE_FOLLOW_MS = 120_000;
 /** How often a send that gets no answer is tried, before the trade is followed all the same. */
 export const TRADE_SEND_ATTEMPTS = 3;
 /**
- * How many times in a row a trade must be unseen with the chain past its
- * last block before it counts as expired: the answers can come from two
- * nodes, one of which is behind.
+ * How many times in a row a trade must be unseen, by a node that is past
+ * the trade's last block, before it counts as expired.
  */
 const EXPIRED_AFTER = 2;
 
@@ -371,24 +433,44 @@ export async function sendTrade(
 
   deps.onStage?.("confirming");
   const startedAt = now();
+  /** The slot at which the chain was first seen past the trade's last block. */
+  let pastTheEndAt: bigint | null = null;
   let unseenPastTheEnd = 0;
   for (;;) {
-    let status: Awaited<ReturnType<TradeNetwork["status"]>> = null;
-    let height: bigint | null = null;
+    let seen: Awaited<ReturnType<TradeNetwork["status"]>> | null = null;
+    let tip: Awaited<ReturnType<TradeNetwork["tip"]>> | null = null;
     try {
-      [status, height] = await Promise.all([
+      [seen, tip] = await Promise.all([
         network.status(signature),
-        network.blockHeight(),
+        network.tip(),
       ]);
     } catch {
       // A request that failed says nothing about the trade: ask again.
     }
-    if (status?.err)
-      throw new TradeSendError("failed", programErrorOf(status.err), signature);
-    if (status?.confirmed) return signature;
-    // Not seen, and the chain is past the last block it could land in.
+    // Only a confirmed answer counts, for a failure too: one from a block
+    // that is still being voted on can be taken back.
+    if (seen?.status?.confirmed) {
+      if (seen.status.err)
+        throw new TradeSendError(
+          "failed",
+          programErrorOf(seen.status.err),
+          signature
+        );
+      return signature;
+    }
+    if (
+      pastTheEndAt === null &&
+      tip !== null &&
+      tip.blockHeight > lastValidBlockHeight
+    )
+      pastTheEndAt = tip.slot;
+    // Not seen by a node that is itself past the last block it could land
+    // in: a node that is behind can't say that.
     unseenPastTheEnd =
-      !status && height !== null && height > lastValidBlockHeight
+      seen !== null &&
+      seen.status === null &&
+      pastTheEndAt !== null &&
+      seen.slot >= pastTheEndAt
         ? unseenPastTheEnd + 1
         : 0;
     if (unseenPastTheEnd >= EXPIRED_AFTER)

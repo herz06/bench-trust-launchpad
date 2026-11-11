@@ -131,21 +131,52 @@ describe("why the trade box won't send a trade", () => {
     );
   });
 
-  test("a trade that creates no wrapped-SOL account must leave the wallet its own minimum", () => {
-    // Both of the member's accounts are there: the trade costs its fee.
+  test("a trade that creates no account needs what it pays and the fee, and never less than a wallet needs to pay a fee at all", () => {
+    // Both of the member's accounts are there: the trade costs its fee,
+    // and the wrapped-SOL account it closes pays its rent into the wallet.
     const costs = { needed: 5_000n, returned: 0n };
-    const needed = SOL + 5_000n + 890_880n;
-    expect(tradeRefusal(buy({ costs, walletLamports: needed }))).toBeNull();
-    const short = tradeRefusal(buy({ costs, walletLamports: needed - 1n }));
+    expect(
+      tradeRefusal(buy({ costs, walletLamports: SOL + 5_000n }))
+    ).toBeNull();
+    const short = tradeRefusal(buy({ costs, walletLamports: SOL + 4_999n }));
     expect(short?.message).toBe(
-      `Not enough SOL. This buy needs ${needed} lamports in your wallet, and you have ${needed - 1n} lamports. 890880 lamports of it has to stay in the wallet.`
+      `Not enough SOL. This buy needs ${SOL + 5_000n} lamports in your wallet, and you have ${SOL + 4_999n} lamports.`
     );
+    // A small buy from a small wallet: the chain takes a fee only from a
+    // wallet that keeps its own minimum.
+    const small = { costs, amountIn: 1_000n, quote: quote("buy", 1_000n) };
+    expect(
+      tradeRefusal(buy({ ...small, walletLamports: 895_880n }))
+    ).toBeNull();
+    expect(
+      tradeRefusal(buy({ ...small, walletLamports: 895_879n }))?.message
+    ).toBe(
+      "Not enough SOL. This buy needs 895880 lamports in your wallet, and you have 895879 lamports. 890880 lamports of it has to stay in the wallet."
+    );
+    // A sale, the same.
     expect(tradeRefusal(sell({ costs, walletLamports: 895_880n }))).toBeNull();
     expect(code(sell({ costs, walletLamports: 895_879n }))).toBe(
       "not_enough_sol"
     );
-    // The rent that comes back is more than the minimum: it covers it.
+    // Where the trade creates the wrapped-SOL account, its rent is more
+    // than that minimum: what the trade needs is all there is to it.
     expect(tradeRefusal(buy({ walletLamports: SOL + 4_083_560n }))).toBeNull();
+  });
+
+  test("figures that read the same are told apart", () => {
+    // Dollars, as the page writes them: the fee is too small to show.
+    const dollars = (lamports: bigint) =>
+      `$${(Number(lamports) / 2_000_000).toFixed(2)}`;
+    const refusal = tradeRefusal(
+      buy({
+        costs: { needed: 5_000n, returned: 0n },
+        walletLamports: SOL,
+        money: dollars,
+      })
+    );
+    expect(refusal?.message).toBe(
+      "Not enough SOL. This buy needs $500.00 in your wallet, and you have $500.00. The network fee comes on top of the amount."
+    );
   });
 
   test("a sale typed for more than the member's tokens bring", () => {

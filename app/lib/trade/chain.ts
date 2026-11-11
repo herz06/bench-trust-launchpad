@@ -13,12 +13,13 @@
  * the chain. The box loads it when it opens, again every few seconds while
  * it is open, and once more when the member presses the button.
  *
- * **Which pool is the token's, and whether the token is the member's own,
- * is the chain's word, not a server's.** Bench's route names the token's
- * mint and pool; the pool is traded on only if the launch record that
- * Bench's program wrote for that mint names it too. And a member is the
- * token's owner if the program's token state of their wallet is this
- * token's.
+ * **Which token `TT n` is, which pool is its own, and whether the token
+ * is the member's, is the chain's word, not a server's.** Bench's route
+ * names a number's mint and pool. They are traded only if the account the
+ * program keeps for that number names the mint, and the launch record it
+ * wrote for the mint names the pool. A member is the token's owner if the
+ * program's token state of their wallet is this token's. And the program
+ * is the one this page was built with, never one a route names.
  *
  * The reader is a parameter, so tests pass their own. No server-only code.
  */
@@ -35,16 +36,20 @@ import {
 } from "@solana/kit";
 import {
   findGlobalPda,
+  findTokenNumberPda,
   findTokenStatePda,
   getGlobalDecoder,
   getGlobalSize,
   getLaunchRecordDecoder,
   getLaunchRecordSize,
+  getTokenNumberDecoder,
+  getTokenNumberSize,
   getTokenStateDecoder,
   getTokenStateSize,
   GLOBAL_DISCRIMINATOR,
   LAUNCH_RECORD_DISCRIMINATOR,
   LAUNCH_SEED,
+  TOKEN_NUMBER_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { decodeDammPool, type DammPool } from "../damm-pool";
@@ -81,10 +86,23 @@ export type TradeChainReader = {
   minimumBalance(space: number): Promise<bigint>;
 };
 
-/** The reader for the browser's RPC URL (the public one of the trade config). */
-export function createTradeChainReader(rpcUrl: string): TradeChainReader {
+/** How long the browser's RPC gets for one read. */
+export const TRADE_READ_TIMEOUT_MS = 15_000;
+
+/**
+ * The reader for the browser's RPC URL (the public one of the trade
+ * config). Every read gets `readTimeoutMs` and is given up after it.
+ */
+export function createTradeChainReader(
+  rpcUrl: string,
+  readTimeoutMs: number = TRADE_READ_TIMEOUT_MS
+): TradeChainReader {
   const rpc = createSolanaRpc(rpcUrl);
   const base64 = getBase64Encoder();
+  /** Ends a read the node doesn't answer in time. */
+  const inTime = () => ({
+    abortSignal: AbortSignal.timeout(readTimeoutMs),
+  });
   return {
     async accounts(addresses) {
       if (addresses.length === 0) return [];
@@ -93,7 +111,7 @@ export function createTradeChainReader(rpcUrl: string): TradeChainReader {
           encoding: "base64",
           commitment: "confirmed",
         })
-        .send();
+        .send(inTime());
       if (value.length !== addresses.length)
         throw new Error("The accounts read don't match the ones asked for");
       return value.map((account) =>
@@ -109,7 +127,7 @@ export function createTradeChainReader(rpcUrl: string): TradeChainReader {
     async latestBlockhash() {
       const { value } = await rpc
         .getLatestBlockhash({ commitment: "confirmed" })
-        .send();
+        .send(inTime());
       return {
         blockhash: value.blockhash,
         lastValidBlockHeight: value.lastValidBlockHeight,
@@ -117,7 +135,9 @@ export function createTradeChainReader(rpcUrl: string): TradeChainReader {
     },
     async minimumBalance(space) {
       return BigInt(
-        await rpc.getMinimumBalanceForRentExemption(BigInt(space)).send()
+        await rpc
+          .getMinimumBalanceForRentExemption(BigInt(space))
+          .send(inTime())
       );
     },
   };
@@ -189,6 +209,29 @@ function recordedPool(
   try {
     const record = getLaunchRecordDecoder().decode(data);
     return record.mint === mint ? record.pool : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The mint that the program keeps under a token number, from `account`
+ * (`["token_number", n]`); null if the account isn't the program's record
+ * of a number.
+ */
+function numberedMint(
+  account: TradeChainAccount | null,
+  programId: Address
+): Address | null {
+  const data = programAccount(
+    account,
+    programId,
+    getTokenNumberSize(),
+    TOKEN_NUMBER_DISCRIMINATOR
+  );
+  if (!data) return null;
+  try {
+    return getTokenNumberDecoder().decode(data).mint;
   } catch {
     return null;
   }
@@ -283,9 +326,10 @@ export type TradeState = {
 
 /**
  * The pool, the member's wallet and accounts, and the referral account, in
- * one request. Null if `pool` isn't the token's pool as a trade needs it:
- * the pool that Bench's program recorded at the launch of `mint`, DAMM
- * v2's, a pool account, pairing `mint` with wrapped SOL.
+ * one request. Null if this isn't `TT number` and its pool as a trade
+ * needs them: `mint` the one the program keeps under that number, `pool`
+ * the one it recorded at the launch of `mint`, DAMM v2's, a pool account,
+ * pairing `mint` with wrapped SOL.
  *
  * `member` names the wallet and its two token accounts for the mint
  * (instructions.ts: findTraderAccounts); null for a visitor, for whom only
@@ -294,8 +338,10 @@ export type TradeState = {
 export async function loadTradeState(
   reader: TradeChainReader,
   input: {
-    /** Bench's program: its launch record says which pool is the token's. */
+    /** Bench's program: its accounts say which token a number is and which pool is the token's. */
     programId: Address;
+    /** The token's number: the n in "TT n". */
+    number: number;
     mint: Address;
     pool: Address;
     member: { wallet: Address; tokens: Address; wsol: Address } | null;
@@ -304,21 +350,34 @@ export async function loadTradeState(
   }
 ): Promise<TradeState | null> {
   const { programId, mint, member, treasury } = input;
-  const [[launchRecord], referral, ownState] = await Promise.all([
-    getProgramDerivedAddress({
-      programAddress: programId,
-      seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
-    }),
-    treasury ? findReferralAccount(treasury) : null,
-    member
-      ? findTokenStatePda(
-          { owner: member.wallet },
-          { programAddress: programId }
-        ).then(([found]) => found)
-      : null,
-  ]);
+  // A number that can't be a token's is no token's.
+  if (
+    !Number.isInteger(input.number) ||
+    input.number < 0 ||
+    input.number > 0xffff_ffff
+  )
+    return null;
+  const [[numberRecord], [launchRecord], referral, ownState] =
+    await Promise.all([
+      findTokenNumberPda(
+        { number: input.number },
+        { programAddress: programId }
+      ),
+      getProgramDerivedAddress({
+        programAddress: programId,
+        seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
+      }),
+      treasury ? findReferralAccount(treasury) : null,
+      member
+        ? findTokenStatePda(
+            { owner: member.wallet },
+            { programAddress: programId }
+          ).then(([found]) => found)
+        : null,
+    ]);
   const addresses = [
     input.pool,
+    numberRecord,
     launchRecord,
     ...(member && ownState
       ? [member.wallet, member.tokens, member.wsol, ownState]
@@ -329,7 +388,8 @@ export async function loadTradeState(
   if (accounts.length !== addresses.length)
     throw new Error("The accounts read don't match the ones asked for");
 
-  const [poolAccount, recordAccount] = accounts;
+  const [poolAccount, numberAccount, recordAccount] = accounts;
+  if (numberedMint(numberAccount, programId) !== mint) return null;
   if (recordedPool(recordAccount, programId, mint) !== input.pool) return null;
   if (!poolAccount || poolAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
     return null;
@@ -352,7 +412,7 @@ export async function loadTradeState(
         : null,
   };
   if (member) {
-    const [, , wallet, tokens, wsol, tokenState] = accounts;
+    const [, , , wallet, tokens, wsol, tokenState] = accounts;
     const holding = tokenAmount(tokens, mint, member.wallet);
     state.member = {
       walletLamports: wallet?.lamports ?? 0n,
