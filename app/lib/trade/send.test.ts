@@ -1,20 +1,28 @@
 import { describe, expect, test } from "bun:test";
 import {
   AccountRole,
+  getBase58Encoder,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
   getTransactionDecoder,
+  getTransactionEncoder,
+  SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
+  SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
+  SolanaError,
   type Address,
   type Blockhash,
   type Instruction,
   type Signature,
+  type SignatureBytes,
   type TransactionSigner,
 } from "@solana/kit";
 import {
+  NotTakenError,
   programErrorOf,
   sendTrade,
   TRADE_FOLLOW_MS,
   TRADE_POLL_MS,
+  TRADE_SEND_ATTEMPTS,
   TradeSendError,
   type TradeNetwork,
   type TradeStage,
@@ -26,6 +34,20 @@ const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N" as Blockhash;
 const SIGNATURE =
   "62zh8oUZNUAEKTzC2goeSPmtmh6h9CvCZS6jjd47baKWsTGsejL4gh4BM26dQZa936xxcFYUwUunBZaaoWthmkVa" as Signature;
+
+/** `transaction` with the wallet's signature on it: the bytes of SIGNATURE. */
+function signedBy(transaction: Uint8Array, wallet: Address = WALLET) {
+  const decoded = getTransactionDecoder().decode(transaction);
+  return new Uint8Array(
+    getTransactionEncoder().encode({
+      ...decoded,
+      signatures: {
+        ...decoded.signatures,
+        [wallet]: getBase58Encoder().encode(SIGNATURE) as SignatureBytes,
+      },
+    })
+  );
+}
 
 /** One instruction the wallet signs: a transfer of a lamport. */
 const instructions = async (
@@ -59,7 +81,12 @@ function world() {
     >,
     simulation: null as unknown,
     signing: null as unknown,
-    sending: null as unknown,
+    /** What the wallet returns for the transaction it is given. */
+    signs: ((transaction) => signedBy(transaction)) as (
+      transaction: Uint8Array
+    ) => Uint8Array,
+    /** What each send is answered with, in order; the last one repeats. Null: taken. */
+    sending: [null] as unknown[],
     asked: [] as string[],
     signedWith: [] as Array<{ wallet: Address; transaction: Uint8Array }>,
     sent: [] as string[],
@@ -77,10 +104,11 @@ function world() {
       return message;
     }) as TradeNetwork["withLimits"],
     async send(wire) {
+      const sends = state.asked.filter((one) => one === "send").length;
       state.asked.push("send");
-      if (state.sending) throw state.sending;
       state.sent.push(wire);
-      return SIGNATURE;
+      const answer = state.sending[Math.min(sends, state.sending.length - 1)];
+      if (answer) throw answer;
     },
     async status(signature) {
       expect(signature).toBe(SIGNATURE);
@@ -102,7 +130,7 @@ function world() {
           state.asked.push("sign");
           if (state.signing) throw state.signing;
           state.signedWith.push({ wallet, transaction });
-          return transaction;
+          return state.signs(transaction);
         },
         onStage: (stage) => state.stages.push(stage),
         sleep: async (ms) => {
@@ -154,10 +182,10 @@ describe("sending a trade from the member's browser", () => {
     );
     expect(message.staticAccounts[0]).toBe(WALLET);
     expect(message.staticAccounts).toContain(OTHER);
-    // And what was sent is what the wallet returned.
+    // And what was sent is what the wallet returned: that transaction, signed.
     expect(w.state.sent).toHaveLength(1);
     expect([...getBase64Encoder().encode(w.state.sent[0])]).toEqual([
-      ...transaction,
+      ...signedBy(transaction),
     ]);
   });
 
@@ -180,6 +208,36 @@ describe("sending a trade from the member's browser", () => {
     expect(error.message).toBe("The trade ended as refused");
   });
 
+  test("a simulation that couldn't be run says nothing about the trade: unchecked, and nothing signed", async () => {
+    // The node doesn't answer, or answers something that is no simulation.
+    for (const failure of [
+      new TypeError("fetch failed: https://rpc.example/?api-key=secret"),
+      new Error("HTTP error (429): Too Many Requests"),
+      "boom",
+      null,
+    ]) {
+      const w = world();
+      w.state.simulation = failure ?? new Error("x");
+      const error = await w.failure();
+      expect([error.failure, error.programError, error.signature]).toEqual([
+        "unchecked",
+        null,
+        null,
+      ]);
+      expect(w.state.asked).toEqual(["blockhash", "simulate"]);
+      expect(error.message).not.toContain("secret");
+    }
+    // A trade that failed in the simulation before any program ran is
+    // refused all the same: the chain's own word (the wallet's rent, say).
+    const w = world();
+    w.state.simulation = new SolanaError(
+      SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
+      { unitsConsumed: 150n } as never
+    );
+    const refused = await w.failure();
+    expect([refused.failure, refused.programError]).toEqual(["refused", null]);
+  });
+
   test("a wallet that doesn't sign: nothing is sent", async () => {
     const w = world();
     w.state.signing = new Error("The signing session has ended");
@@ -189,11 +247,46 @@ describe("sending a trade from the member's browser", () => {
     expect(w.state.sent).toEqual([]);
   });
 
-  test("a node that doesn't take the transaction", async () => {
+  test("only the transaction that was simulated is sent, with the wallet's signature on it", async () => {
+    // Returned as it was given: no signature on it.
+    const unsigned = world();
+    unsigned.state.signs = (transaction) => transaction;
+    // Signed, but another transaction: one byte of its message differs.
+    const another = world();
+    another.state.signs = (transaction) => {
+      const decoded = getTransactionDecoder().decode(transaction);
+      const messageBytes = Uint8Array.from(decoded.messageBytes);
+      messageBytes[messageBytes.length - 1] ^= 1;
+      return signedBy(
+        new Uint8Array(
+          getTransactionEncoder().encode({
+            ...decoded,
+            messageBytes:
+              messageBytes as unknown as typeof decoded.messageBytes,
+          })
+        )
+      );
+    };
+    // Not a transaction at all.
+    const garbage = world();
+    garbage.state.signs = () => Uint8Array.of(1, 2, 3);
+    for (const w of [unsigned, another, garbage]) {
+      const error = await w.failure();
+      expect([error.failure, error.signature]).toEqual(["not_signed", null]);
+      expect(w.state.sent).toEqual([]);
+      expect(w.state.asked).toEqual(["blockhash", "simulate", "sign"]);
+    }
+  });
+
+  test("a node that answers it won't take the transaction: not sent, and not asked after", async () => {
     const w = world();
-    w.state.sending = new Error(
-      "Transaction simulation failed: custom program error: 0x1773 at rpc-secret"
-    );
+    w.state.sending = [
+      new NotTakenError(
+        new Error(
+          "Transaction simulation failed: custom program error: 0x1773 at rpc-secret"
+        )
+      ),
+    ];
     const error = await w.failure();
     expect([error.failure, error.programError, error.signature]).toEqual([
       "not_sent",
@@ -201,7 +294,48 @@ describe("sending a trade from the member's browser", () => {
       null,
     ]);
     expect(error.message).not.toContain("rpc-secret");
+    expect(w.state.sent).toHaveLength(1);
     expect(w.state.polls).toBe(0);
+  });
+
+  test("a send without an answer is tried again, and the trade is followed: it may have gone out", async () => {
+    // The second try is answered.
+    const answered = world();
+    answered.state.sending = [new Error("fetch failed"), null];
+    answered.state.statuses = [null, { confirmed: true, err: null }];
+    expect(await answered.send()).toBe(SIGNATURE);
+    expect(answered.state.sent).toHaveLength(2);
+    // The same signed transaction each time: it can't trade twice.
+    expect(new Set(answered.state.sent).size).toBe(1);
+
+    // No try is answered, and the trade landed all the same.
+    const silent = world();
+    silent.state.sending = [new Error("fetch failed")];
+    silent.state.statuses = [null, null, { confirmed: true, err: null }];
+    expect(await silent.send()).toBe(SIGNATURE);
+    expect(silent.state.sent).toHaveLength(TRADE_SEND_ATTEMPTS);
+    expect(silent.state.stages.at(-1)).toBe("confirming");
+
+    // No try is answered, and it never shows: said only once the chain is
+    // past the last block it could land in.
+    const lost = world();
+    lost.state.sending = [new Error("429")];
+    lost.state.statuses = [null];
+    const error = await lost.failure();
+    expect([error.failure, error.signature]).toEqual(["expired", SIGNATURE]);
+  });
+
+  test("a refusal after a send without an answer doesn't say that nothing was sent", async () => {
+    const w = world();
+    // The first try got no answer; the second is refused as a transaction
+    // the node has seen already.
+    w.state.sending = [
+      new Error("fetch failed"),
+      new NotTakenError({ err: "AlreadyProcessed" }),
+    ];
+    w.state.statuses = [{ confirmed: true, err: null }];
+    expect(await w.send()).toBe(SIGNATURE);
+    expect(w.state.sent).toHaveLength(2);
   });
 
   test("a trade that landed and was refused by the program: failed, with its number and its signature", async () => {
@@ -223,9 +357,19 @@ describe("sending a trade from the member's browser", () => {
     w.state.statuses = [null];
     const error = await w.failure();
     expect([error.failure, error.signature]).toEqual(["expired", SIGNATURE]);
-    // It was asked after until the height passed 1,150: 2 blocks a second here.
-    expect(w.state.polls).toBe(77);
-    expect(w.state.height).toBe(1_152n);
+    // It was asked after until the height had passed 1,150 twice in a row:
+    // 2 blocks a second here.
+    expect(w.state.polls).toBe(78);
+    expect(w.state.height).toBe(1_154n);
+  });
+
+  test("unseen past the last block once, then seen: not expired", async () => {
+    const w = world();
+    w.state.height = 1_151n;
+    // One node is behind: it hasn't seen the trade that another has confirmed.
+    w.state.statuses = [null, { confirmed: true, err: null }];
+    expect(await w.send()).toBe(SIGNATURE);
+    expect(w.state.polls).toBe(2);
   });
 
   test("seen but not confirmed is waited for past the blockhash; a request that fails says nothing", async () => {
@@ -270,6 +414,22 @@ describe("the number of a program's own error", () => {
     });
     expect(programErrorOf(nested)).toBe(6003);
     expect(programErrorOf({ Custom: 7n })).toBe(7);
+  });
+
+  test("from a failed simulation as @solana/kit reports it", () => {
+    const failed = new SolanaError(
+      SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
+      // The simulation's other figures aren't looked at. No log names the
+      // error: it is read from the cause.
+      {
+        unitsConsumed: 41_000n,
+        cause: new SolanaError(SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM, {
+          code: 6002,
+          index: 4,
+        }),
+      } as never
+    );
+    expect(programErrorOf(failed)).toBe(6002);
   });
 
   test("from a log line or a message", () => {

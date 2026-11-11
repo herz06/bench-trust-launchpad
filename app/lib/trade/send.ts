@@ -11,9 +11,21 @@
  *    and both of its resource limits are set from what the simulation used
  *    (on version 1 an unset limit is zero, not a default). A trade the
  *    program would refuse fails here: nothing is signed and nothing is sent.
+ *    Nor is anything where the simulation couldn't be run at all, which is
+ *    said apart: it says nothing about the trade.
  * 3. The member's wallet signs it (Turnkey, in this browser's session).
- * 4. It is sent, and followed until it is confirmed, has failed, or can't
- *    land any more because its blockhash has expired.
+ *    What comes back must be the transaction that was simulated, signed:
+ *    nothing else is sent.
+ * 4. It is sent, and followed by its signature until it is confirmed, has
+ *    failed, or can't land any more because its blockhash has expired.
+ *
+ * **"Nothing was traded" is only said where that is known.** A trade's
+ * signature is the wallet's own, on the transaction: it is known before
+ * anything is sent. So a send that got no answer is not taken for a trade
+ * that wasn't sent: it is tried again, and then followed like one that
+ * went out, until the chain says what became of it. Only the node's own
+ * answer that it won't take the transaction, on the first try, ends a
+ * trade as not sent.
  *
  * What goes wrong is said as a `TradeSendError` that names the stage and,
  * where a program refused, its error's number (errors.ts turns that into
@@ -32,9 +44,14 @@ import {
   getBase64Decoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
+  getSignatureFromTransaction,
+  getTransactionDecoder,
+  isSolanaError,
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
+  SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM,
+  SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
   type Address,
   type Base64EncodedWireTransaction,
   type Blockhash,
@@ -48,9 +65,13 @@ export type TradeStage = "simulating" | "signing" | "sending" | "confirming";
 
 /**
  * How a trade ended without being confirmed:
- * - `refused`: the simulation failed, so nothing was signed or sent;
- * - `not_signed`: the wallet didn't sign (the signing session has ended, say);
- * - `not_sent`: the node didn't take the transaction;
+ * - `unchecked`: the trade couldn't be built or simulated (the node didn't
+ *   answer, say), so nothing was signed or sent;
+ * - `refused`: the simulation ran and the trade failed in it, so nothing
+ *   was signed or sent;
+ * - `not_signed`: the wallet didn't sign (the signing session has ended,
+ *   say), or what it returned isn't the transaction it was given;
+ * - `not_sent`: the node answered that it won't take the transaction;
  * - `failed`: it landed and the program refused it: only the fee was paid;
  * - `expired`: it wasn't seen before its blockhash expired, and can't land
  *   any more;
@@ -58,7 +79,13 @@ export type TradeStage = "simulating" | "signing" | "sending" | "confirming";
  *   land.
  */
 export type TradeFailure =
-  "refused" | "not_signed" | "not_sent" | "failed" | "expired" | "unknown";
+  | "unchecked"
+  | "refused"
+  | "not_signed"
+  | "not_sent"
+  | "failed"
+  | "expired"
+  | "unknown";
 
 export class TradeSendError extends Error {
   constructor(
@@ -76,6 +103,31 @@ export class TradeSendError extends Error {
 /** Sets a message's resource limits from a simulation of it; rejects if the simulation fails. */
 type WithLimits = ReturnType<typeof estimateAndSetResourceLimitsFactory>;
 
+/**
+ * The node's own answer that it doesn't take a transaction: it was not
+ * sent. Anything else `TradeNetwork.send` rejects with is no answer at all,
+ * after which the node may have taken the transaction all the same.
+ */
+export class NotTakenError extends Error {
+  constructor(
+    /** What the node answered, for the program's error in it. Never shown. */
+    readonly reason: unknown
+  ) {
+    super("The node didn't take the transaction");
+    this.name = "NotTakenError";
+  }
+}
+
+/**
+ * The answers of a node that mean it didn't pass a transaction on, by
+ * their JSON-RPC codes: it failed the node's own simulation (-32002), its
+ * signature doesn't verify (-32003), the node is unhealthy (-32005), or it
+ * can't be read as a transaction (-32602). Every other failure of a send,
+ * a connection that broke and a rate limit among them, says nothing about
+ * where the transaction is.
+ */
+const NOT_TAKEN_CODES = new Set([-32002, -32003, -32005, -32602]);
+
 /** What sending a trade asks of the network; tests replace it. */
 export type TradeNetwork = {
   /** A recent blockhash at "confirmed". */
@@ -84,8 +136,12 @@ export type TradeNetwork = {
     lastValidBlockHeight: bigint;
   }>;
   withLimits: WithLimits;
-  /** Hands the signed transaction to the node; its signature. */
-  send(wire: Base64EncodedWireTransaction): Promise<Signature>;
+  /**
+   * Hands the signed transaction to the node. Rejects with a
+   * `NotTakenError` where the node answered that it won't take it, and
+   * with anything else where no answer came.
+   */
+  send(wire: Base64EncodedWireTransaction): Promise<void>;
   /** What became of a transaction: null while the node hasn't seen it. */
   status(
     signature: Signature
@@ -110,13 +166,20 @@ export function createTradeNetwork(rpcUrl: string): TradeNetwork {
     withLimits: estimateAndSetResourceLimitsFactory(
       estimateResourceLimitsFactory({ rpc })
     ),
-    send: (wire) =>
-      rpc
-        .sendTransaction(wire, {
-          encoding: "base64",
-          preflightCommitment: "confirmed",
-        })
-        .send(),
+    async send(wire) {
+      try {
+        await rpc
+          .sendTransaction(wire, {
+            encoding: "base64",
+            preflightCommitment: "confirmed",
+          })
+          .send();
+      } catch (error) {
+        if (isSolanaError(error) && NOT_TAKEN_CODES.has(error.context.__code))
+          throw new NotTakenError(error);
+        throw error;
+      }
+    },
     async status(signature) {
       const {
         value: [status],
@@ -136,9 +199,10 @@ export function createTradeNetwork(rpcUrl: string): TradeNetwork {
 /**
  * The number of a program's own error in whatever a failed simulation or a
  * failed transaction left behind: `{ Custom: 6002 }` in an instruction
- * error, or "custom program error: 0x1772" in a log line or a message.
- * Null if there is none. It looks through an error's own fields, its cause
- * and its context, a few levels deep.
+ * error as a node writes it, the same error as @solana/kit reads it, or
+ * "custom program error: 0x1772" in a log line or a message. Null if there
+ * is none. It looks through an error's own fields, its cause and its
+ * context, a few levels deep.
  */
 export function programErrorOf(error: unknown): number | null {
   const seen = new Set<unknown>();
@@ -150,6 +214,8 @@ export function programErrorOf(error: unknown): number | null {
     if (typeof value !== "object" || value === null) return null;
     if (depth > 6 || seen.has(value)) return null;
     seen.add(value);
+    if (isSolanaError(value, SOLANA_ERROR__INSTRUCTION_ERROR__CUSTOM))
+      return Number(value.context.code);
     const record = value as Record<string, unknown>;
     const custom = record.Custom;
     if (typeof custom === "number" || typeof custom === "bigint")
@@ -174,6 +240,24 @@ export function programErrorOf(error: unknown): number | null {
 export const TRADE_POLL_MS = 1_000;
 /** How long a sent trade is followed at the most: longer than any blockhash lives. */
 export const TRADE_FOLLOW_MS = 120_000;
+/** How often a send that gets no answer is tried, before the trade is followed all the same. */
+export const TRADE_SEND_ATTEMPTS = 3;
+/**
+ * How many times in a row a trade must be unseen with the chain past its
+ * last block before it counts as expired: the answers can come from two
+ * nodes, one of which is behind.
+ */
+const EXPIRED_AFTER = 2;
+
+/** Whether two byte strings are the same. */
+function sameBytes(
+  a: { length: number; [index: number]: number },
+  b: { length: number; [index: number]: number }
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 /**
  * Sends one trade (see above). Resolves with its signature once it is
@@ -208,7 +292,7 @@ export async function sendTrade(
   const trader = createNoopSigner(input.wallet);
 
   deps.onStage?.("simulating");
-  let wire: Base64EncodedWireTransaction;
+  let simulated: ReturnType<typeof compileTransaction>;
   let lastValidBlockHeight: bigint;
   try {
     const [lifetime, instructions] = await Promise.all([
@@ -225,35 +309,69 @@ export async function sendTrade(
         (m) => fillTransactionMessageProvisoryResourceLimits(m)
       )
     );
-    wire = getBase64EncodedWireTransaction(compileTransaction(message));
+    simulated = compileTransaction(message);
   } catch (error) {
-    throw new TradeSendError("refused", programErrorOf(error));
+    // The trade failed in the simulation: a program refused it, or the
+    // chain did before any program ran. Anything else is a simulation that
+    // never ran: that says nothing about the trade.
+    const programError = programErrorOf(error);
+    const failedInSimulation =
+      programError !== null ||
+      isSolanaError(
+        error,
+        SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS
+      );
+    throw new TradeSendError(
+      failedInSimulation ? "refused" : "unchecked",
+      programError
+    );
   }
 
   deps.onStage?.("signing");
   let signed: Base64EncodedWireTransaction;
+  let signature: Signature;
   try {
-    signed = getBase64Decoder().decode(
-      await deps.sign(
-        input.wallet,
-        new Uint8Array(getBase64Encoder().encode(wire))
+    const bytes = await deps.sign(
+      input.wallet,
+      new Uint8Array(
+        getBase64Encoder().encode(getBase64EncodedWireTransaction(simulated))
       )
-    ) as Base64EncodedWireTransaction;
+    );
+    const transaction = getTransactionDecoder().decode(bytes);
+    // What is sent is what was simulated, and nothing else.
+    if (!sameBytes(transaction.messageBytes, simulated.messageBytes))
+      throw new Error("The wallet returned another transaction");
+    // The fee payer's signature: the wallet's. Throws if it is missing.
+    signature = getSignatureFromTransaction(transaction);
+    signed = getBase64Decoder().decode(bytes) as Base64EncodedWireTransaction;
   } catch {
     throw new TradeSendError("not_signed");
   }
 
   deps.onStage?.("sending");
-  let signature: Signature;
-  try {
-    signature = await network.send(signed);
-  } catch (error) {
-    // The node simulates once more before it takes a transaction.
-    throw new TradeSendError("not_sent", programErrorOf(error));
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await network.send(signed);
+      break;
+    } catch (error) {
+      if (error instanceof NotTakenError) {
+        // The first answer of all: nothing has left the node. (It simulates
+        // once more before it takes a transaction.)
+        if (attempt === 1)
+          throw new TradeSendError("not_sent", programErrorOf(error.reason));
+        // After a send that went unanswered the node may hold the
+        // transaction already, and refuse it for that. What became of it
+        // is on the chain.
+        break;
+      }
+      if (attempt >= TRADE_SEND_ATTEMPTS) break;
+      await sleep(TRADE_POLL_MS);
+    }
   }
 
   deps.onStage?.("confirming");
   const startedAt = now();
+  let unseenPastTheEnd = 0;
   for (;;) {
     let status: Awaited<ReturnType<TradeNetwork["status"]>> = null;
     let height: bigint | null = null;
@@ -269,7 +387,11 @@ export async function sendTrade(
       throw new TradeSendError("failed", programErrorOf(status.err), signature);
     if (status?.confirmed) return signature;
     // Not seen, and the chain is past the last block it could land in.
-    if (!status && height !== null && height > lastValidBlockHeight)
+    unseenPastTheEnd =
+      !status && height !== null && height > lastValidBlockHeight
+        ? unseenPastTheEnd + 1
+        : 0;
+    if (unseenPastTheEnd >= EXPIRED_AFTER)
       throw new TradeSendError("expired", null, signature);
     if (now() - startedAt >= TRADE_FOLLOW_MS)
       throw new TradeSendError("unknown", null, signature);
