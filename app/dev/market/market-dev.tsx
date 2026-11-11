@@ -339,7 +339,8 @@ export function MarketDev() {
   const [shown, setShown] = useState<{ mint: string; pool: string } | null>(
     null
   );
-  const [chartTheme, setChartTheme] = useState<BirdeyeChartTheme>("dark");
+  /** null: as the site is shown, which is what a token's page does. */
+  const [chartTheme, setChartTheme] = useState<BirdeyeChartTheme | null>(null);
 
   return (
     <main className="mx-auto w-full max-w-4xl space-y-6 px-4 py-10 text-foreground">
@@ -468,9 +469,9 @@ export function MarketDev() {
             Show the chart
           </button>
           <span className="text-sm text-muted">Chart colours</span>
-          {(["dark", "light"] as const).map((theme) => (
+          {([null, "dark", "light"] as const).map((theme) => (
             <button
-              key={theme}
+              key={theme ?? "site"}
               aria-pressed={chartTheme === theme}
               className={`rounded-lg border px-3 py-2 text-sm ${
                 chartTheme === theme
@@ -479,17 +480,21 @@ export function MarketDev() {
               }`}
               onClick={() => setChartTheme(theme)}
             >
-              {theme === "dark" ? "Dark" : "Light"}
+              {theme === null
+                ? "As the site"
+                : theme === "dark"
+                  ? "Dark"
+                  : "Light"}
             </button>
           ))}
         </div>
         {shown && (
           <TokenChart
-            key={`${shown.mint}:${shown.pool}:${chartTheme}`}
+            key={`${shown.mint}:${shown.pool}`}
             source="birdeye"
             mint={shown.mint}
             pool={shown.pool}
-            theme={chartTheme}
+            theme={chartTheme ?? undefined}
           />
         )}
       </section>

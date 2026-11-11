@@ -39,7 +39,7 @@ Details and exact values live in the files above.
 | Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); X sign-in signs everything except the pull, through a 30-day signing session in the member's browser (one device at a time). The pull also needs a passkey, registered on-chain as the wallet's pull key (network members, at onboarding or the first phase-2 sign-in) and checked by the program |
 | Fee payer | Bench pays fees and rent wherever the member may hold no SOL or funding the wallet would warn others (token creation, pull keys, deposits and taking them back, close, launch, payouts, pull, claims); members pay for trades and sending SOL out (`creator-withdrawal-model.md`, Who pays) |
 | "Trusted with" | SOL in the owner's position: its liquidity at the pool's price, measured from the pool's minimum. Display only |
-| Charts and market data | The chart is Birdeye's embedded widget, pinned to the token's own pool (mainnet only). Price, market cap and "trusted with" are read from the chain and given in dollars and in SOL, dollars by default; the SOL/USD rate comes from Birdeye's API. A pull is shown in lists, not on the chart. Bench follows no swaps and keeps no candles (`decisions/charts-and-market-data.md`) |
+| Charts and market data | The chart is Birdeye's embedded widget, pinned to the token's own pool (mainnet only), light or dark as the site is. Price, market cap and "trusted with" are read from the chain and given in dollars and in SOL, dollars by default; the SOL/USD rate comes from Birdeye's API. A pull is shown in lists, not on the chart. Bench follows no swaps and keeps no candles (`decisions/charts-and-market-data.md`) |
 
 ## Suggested build order
 
@@ -202,6 +202,7 @@ Details and exact values live in the files above.
 8. **Market data:** the numbers from the chain, the chart from Birdeye, a record of what Bench's program did on each token, and the watch after every pull. Never store wallet lookup hashes next to wallet addresses.
     - **Decided 2026-11-10** (`decisions/charts-and-market-data.md`). This step was "Indexer: DAMM v2 swap events → candles":
         - **No candles of our own, and no swap indexer.** The chart is Birdeye's embedded widget, pinned to the token's own pool. Devnet and localnet show a placeholder: Birdeye doesn't serve them.
+        - **The chart follows the site's light/dark switch** (decided 2026-11-11): the widget has a light and a dark theme, and a token's chart takes the one the page is shown in.
         - **A pull is shown in lists, not on the chart:** the number of pulls and the time of the last one on a token's row, and each pull with its time and the SOL paid in a token's history.
         - **Price, market cap and "trusted with" come from the chain,** not from a third party: exact, right the moment a pull lands, and the same on devnet.
         - **Dollars first.** Every figure is given in dollars and in SOL, and dollars are what is shown by default (`README__Bench.md`: balances are shown in dollars). The SOL/USD rate comes from Birdeye's API, refreshed every 15 seconds at most. Without a rate only the SOL figure is given, labelled as SOL.
