@@ -311,7 +311,9 @@ function TradesList({
                   }}
                 >
                   {trades
-                    ? "No trades yet."
+                    ? more
+                      ? "No trades among the pool's newest transactions. Load more looks further back."
+                      : "No trades yet."
                     : error
                       ? "The trades can't be read right now. Trying again."
                       : "Loading…"}
