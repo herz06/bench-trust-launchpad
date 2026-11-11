@@ -188,7 +188,12 @@ import {
   createSettleDependencies,
 } from "@/app/lib/server/launcher-runtime";
 import { createFakePermanentStorage } from "@/app/lib/server/permanent-storage-fake.dev";
-import { benchEventsOf } from "@/app/lib/server/program-actions";
+import {
+  benchEventsOf,
+  benchInstructionsAt,
+  collectionAmounts,
+  readBenchActions,
+} from "@/app/lib/server/program-actions";
 import { handlePullRelay } from "@/app/lib/server/pull-handler";
 import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
 import {
@@ -2026,6 +2031,27 @@ suite(
             stored: 0,
             gaps: [],
           });
+
+          // The other way through a slot, which a crowded one takes: every
+          // slot read as its whole block stores the same rows, in the same
+          // order.
+          const fromBlocks = createMemoryTokenEventStore();
+          const blocks = await syncTokenEvents(
+            { ...deps, store: fromBlocks, slotReadAsBlockAbove: -1 },
+            token
+          );
+          expect(blocks).toMatchObject({
+            read: report.read,
+            stored: report.stored,
+            unreadable: 0,
+            more: false,
+            waiting: false,
+            incomplete: false,
+            gaps: [],
+          });
+          expect(await fromBlocks.events(mint)).toEqual(
+            await eventStore.events(mint)
+          );
         }
 
         // What ran is read from each transaction's instructions, and every
@@ -2269,11 +2295,11 @@ suite(
         const lines: string[] = [];
         const store = createMemoryTokenEventStore();
         const deps = {
-          ...(await createIndexDependencies({
+          ...createIndexDependencies({
             rpcUrl: RPC!,
             store,
             print: (line) => lines.push(line),
-          })),
+          }),
           // This run's tokens only: the surfnet may hold others.
           listLiveTokens: async () =>
             owners().map((owner) => ({ mint: mints.get(owner)! })),
@@ -2322,6 +2348,7 @@ suite(
           )
           .map(({ pull }) => ({
             signature: pull.signature as string,
+            settles: ["front-run", "leak suspected"] as const,
             reason: "the end-to-end test's own sell",
             since: "2026-11-11",
           }));
@@ -2427,10 +2454,51 @@ suite(
           ]);
         }
         expect(await eventStore.flagged()).toEqual([]);
+
+        // A collection's amounts are also in the transfers it made, which
+        // no log can cut off: for each of the two, what the real program's
+        // own transfers moved is what its event says, to the lamport.
+        const landed = await history.transaction(both);
+        expect(landed?.instructions).not.toBeNull();
+        for (const event of own) {
+          const [collect] = benchInstructionsAt(
+            landed!.instructions!,
+            event.mint
+          );
+          expect(collect.kind).toBe("fees_collected");
+          expect(collectionAmounts(landed!.instructions!, collect.at)).toEqual({
+            feesClaimed: event.feesClaimed,
+            benchFees: event.benchFees,
+            kept: event.kept,
+          });
+          // And with the logs gone, that is what the reader takes.
+          expect(
+            readBenchActions(
+              { instructions: landed!.instructions, logMessages: null },
+              { mint: event.mint }
+            )
+          ).toEqual({
+            unreadable: false,
+            actions: [
+              {
+                kind: "fees_collected",
+                event: {
+                  kind: "fees_collected",
+                  mint: event.mint,
+                  feesClaimed: event.feesClaimed,
+                  benchFees: event.benchFees,
+                  kept: event.kept,
+                },
+              },
+            ],
+          });
+        }
         console.log(
           `[e2e] one transaction collected for two tokens: ${own
             .map((event) => event.benchFees)
-            .join(" and ")} lamports for Bench, each stored under its own token`
+            .join(
+              " and "
+            )} lamports for Bench, each stored under its own token; the same amounts read from each collection's own transfers`
         );
       },
       TIMEOUT_MS

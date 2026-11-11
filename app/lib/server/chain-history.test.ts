@@ -12,12 +12,17 @@ import {
 import {
   createPacedSender,
   REQUEST_SPACING_MS,
+  RequestTimeoutError,
   TOO_MANY_REQUESTS_PAUSES_MS,
   toWatchBlock,
   toWatchTransaction,
+  toWatchTransactions,
+  withReadCache,
   type RpcBlock,
+  type RpcFullBlock,
   type RpcTransaction,
 } from "./chain-history";
+import type { WatchTransaction } from "./token-events-types";
 
 /** A distinct, valid address from a seed byte. */
 const address = (seed: number): Address =>
@@ -443,5 +448,191 @@ describe("spacing requests out, and asking again when told to wait", () => {
       })
     ).rejects.toThrow("Bad Gateway");
     expect(attempts).toBe(1);
+  });
+});
+
+describe("a node that doesn't answer", () => {
+  test("a request is given up after its time, with an error that names no URL, and the next one still leaves", async () => {
+    const send = createPacedSender({ spacingMs: 0, timeoutMs: 20 });
+    let aborted = false;
+    const started = performance.now();
+    const hanging = send(
+      (abortSignal) =>
+        new Promise<string>(() => {
+          abortSignal.addEventListener("abort", () => {
+            aborted = true;
+          });
+        })
+    );
+    await expect(hanging).rejects.toBeInstanceOf(RequestTimeoutError);
+    await expect(hanging).rejects.toThrow("The node didn't answer in time");
+    expect(performance.now() - started).toBeLessThan(1_000);
+    // The request was told to stop, and the line goes on.
+    expect(aborted).toBe(true);
+    expect(await send(async () => "next")).toBe("next");
+  });
+
+  test("a request that ends the moment it is told to stop is still reported as out of time", async () => {
+    const send = createPacedSender({ spacingMs: 0, timeoutMs: 20 });
+    await expect(
+      send(
+        (abortSignal) =>
+          new Promise<string>((_, reject) => {
+            abortSignal.addEventListener("abort", () =>
+              reject(new Error("aborted: https://rpc.example/?api-key=secret"))
+            );
+          })
+      )
+    ).rejects.toBeInstanceOf(RequestTimeoutError);
+  });
+
+  test("an answer in time is the answer, and nothing fires afterwards", async () => {
+    const send = createPacedSender({ spacingMs: 0, timeoutMs: 30 });
+    let aborted = false;
+    expect(
+      await send(async (abortSignal) => {
+        abortSignal.addEventListener("abort", () => {
+          aborted = true;
+        });
+        return "answer";
+      })
+    ).toBe("answer");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(aborted).toBe(false);
+  });
+
+  test("being out of time isn't a reason to ask again", async () => {
+    const send = createPacedSender({ spacingMs: 0, timeoutMs: 10 });
+    let attempts = 0;
+    await expect(
+      send(() => {
+        attempts += 1;
+        return new Promise<string>(() => {});
+      })
+    ).rejects.toBeInstanceOf(RequestTimeoutError);
+    expect(attempts).toBe(1);
+  });
+});
+
+describe("a block read whole", () => {
+  test("gives each transaction under its first signature, with the block's slot and time", () => {
+    const one = (name: string) => ({
+      meta: {
+        err: null,
+        logMessages: [`log of ${name}`],
+        innerInstructions: [],
+        loadedAddresses: { writable: [address(9)], readonly: [] },
+      },
+      transaction: {
+        signatures: [signature(name), signature(`${name}-second`)],
+        message: {
+          accountKeys: [address(1), address(2)],
+          instructions: [instruction(1, [0], [7])],
+        },
+      },
+    });
+    const block: RpcFullBlock = {
+      blockTime: 1_762_800_000n,
+      transactions: [one("b"), one("a")],
+    };
+    const transactions = toWatchTransactions(77n, block);
+    expect(transactions.map((transaction) => transaction.signature)).toEqual([
+      signature("b"),
+      signature("a"),
+    ]);
+    for (const [at, name] of ["b", "a"].entries())
+      expect(transactions[at]).toEqual(
+        toWatchTransaction(signature(name), {
+          slot: 77n,
+          blockTime: 1_762_800_000n,
+          meta: block.transactions[at].meta,
+          transaction: block.transactions[at].transaction,
+        })
+      );
+    expect(transactions[0]).toMatchObject({
+      slot: 77n,
+      blockTime: 1_762_800_000n,
+      accountKeys: [address(1), address(2), address(9)],
+      logMessages: ["log of b"],
+    });
+    expect(transactions[0].instructions).toHaveLength(1);
+  });
+});
+
+describe("what a run has read already", () => {
+  const read = (name: string): WatchTransaction => ({
+    signature: signature(name),
+    slot: 5n,
+    blockTime: 1n,
+    failed: false,
+    accountKeys: [],
+    preTokenBalances: [],
+    postTokenBalances: [],
+    logMessages: [],
+    instructions: [],
+  });
+
+  /** A history that counts what it is asked, and serves only what is in `served`. */
+  function counted(served: { transactions: Set<string>; blocks: Set<bigint> }) {
+    const asked = { transactions: [] as string[], blocks: [] as bigint[] };
+    return {
+      asked,
+      history: {
+        async transaction(name: Signature) {
+          asked.transactions.push(name);
+          return served.transactions.has(name) ? read(name) : null;
+        },
+        async blockTransactions(slot: bigint) {
+          asked.blocks.push(slot);
+          return served.blocks.has(slot) ? [read(`in-${slot}`)] : null;
+        },
+        untouched: "kept as it is",
+      },
+    };
+  }
+
+  test("a transaction and a block are asked for once, however many tokens' lists name them", async () => {
+    const { history, asked } = counted({
+      transactions: new Set(["a", "b"]),
+      blocks: new Set([7n]),
+    });
+    const kept = withReadCache(history);
+    for (let token = 0; token < 60; token++) {
+      expect(await kept.transaction(signature("a"))).toEqual(read("a"));
+      expect(await kept.blockTransactions(7n)).toEqual([read("in-7")]);
+    }
+    expect(await kept.transaction(signature("b"))).toEqual(read("b"));
+    expect(asked).toEqual({ transactions: ["a", "b"], blocks: [7n] });
+    expect(kept.untouched).toBe("kept as it is");
+  });
+
+  test("what the node didn't serve is asked for again", async () => {
+    const served = {
+      transactions: new Set<string>(),
+      blocks: new Set<bigint>(),
+    };
+    const { history, asked } = counted(served);
+    const kept = withReadCache(history);
+    expect(await kept.transaction(signature("late"))).toBeNull();
+    expect(await kept.blockTransactions(9n)).toBeNull();
+    served.transactions.add("late");
+    served.blocks.add(9n);
+    expect(await kept.transaction(signature("late"))).toEqual(read("late"));
+    expect(await kept.blockTransactions(9n)).toEqual([read("in-9")]);
+    expect(asked).toEqual({ transactions: ["late", "late"], blocks: [9n, 9n] });
+  });
+
+  test("no more is kept than the limits: the oldest goes first", async () => {
+    const { history, asked } = counted({
+      transactions: new Set(["a", "b", "c"]),
+      blocks: new Set([1n, 2n]),
+    });
+    const kept = withReadCache(history, { transactions: 2, blocks: 1 });
+    for (const name of ["a", "b", "c", "c", "b", "a"])
+      await kept.transaction(signature(name));
+    // "a" had gone when "c" came; "b" and "c" were still there.
+    expect(asked.transactions).toEqual(["a", "b", "c", "a"]);
+    for (const slot of [1n, 2n, 2n, 1n]) await kept.blockTransactions(slot);
+    expect(asked.blocks).toEqual([1n, 2n, 1n]);
   });
 });

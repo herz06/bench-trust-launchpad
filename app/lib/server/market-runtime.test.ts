@@ -24,6 +24,7 @@ import {
   marketDependencies,
   PULLS_LISTED,
   READ_BEHIND_INTERVAL_MS,
+  READ_BEHIND_MAX_LISTED,
   READ_BEHIND_MAX_TRANSACTIONS,
   STORED_PULLS_REFRESH_MS,
   STORED_PULLS_TIMEOUT_MS,
@@ -37,9 +38,12 @@ import {
   writeTokenState,
   type MarketTestToken,
 } from "./test-market";
+import { landed, ranPull, type Ran } from "./test-bench-actions";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import type { ChainAccount } from "./token-chain";
-import type { StoredTokenEvent } from "./token-events-types";
+import { syncTokenEvents, type TokenEventsRpc } from "./token-events";
+import { createMemoryTokenEventStore } from "./token-events-store";
+import type { StoredTokenEvent, WatchTransaction } from "./token-events-types";
 
 /** What the runtime wrote to the error log. */
 let errors: string[];
@@ -798,12 +802,165 @@ describe("a token's pulls on this server", () => {
     return { state, deps, runLater };
   }
 
-  test("the limits: a token's newest 50 pulls every 5 seconds, within 3; a reading every 15, of 50 transactions at most", () => {
+  test("the limits: a token's newest 50 pulls every 5 seconds, within 3; a reading every 15, of 2,000 list entries and 50 requests at most", () => {
     expect(PULLS_LISTED).toBe(50);
     expect(STORED_PULLS_REFRESH_MS).toBe(5_000);
     expect(STORED_PULLS_TIMEOUT_MS).toBe(3_000);
     expect(READ_BEHIND_INTERVAL_MS).toBe(15_000);
     expect(READ_BEHIND_MAX_TRANSACTIONS).toBe(50);
+    expect(READ_BEHIND_MAX_LISTED).toBe(2_000);
+  });
+
+  describe("a reading, on what anyone can put on a token's list", () => {
+    const RECORD = addressOf(9, 3);
+    const START = 1_700_000_000n;
+    type Landed = { slot: bigint; ran?: Ran[] };
+
+    /** A launch record's list, oldest first, behind the reader's RPC; an entry is named by its place. */
+    function chain(history: Landed[]) {
+      const calls = { signatures: 0, transaction: 0, blocks: 0 };
+      const served = (at: number): WatchTransaction => {
+        const whole = landed(history[at].ran ?? []);
+        return {
+          signature: `t#${at}` as never,
+          slot: history[at].slot,
+          blockTime: START + history[at].slot,
+          failed: false,
+          accountKeys: [RECORD],
+          preTokenBalances: [],
+          postTokenBalances: [],
+          ...whole,
+        };
+      };
+      const rpc: TokenEventsRpc = {
+        async signatures(_address, before, limit) {
+          calls.signatures += 1;
+          const from = before
+            ? Number((before as string).split("#")[1]) - 1
+            : history.length - 1;
+          const page = [];
+          for (let at = from; at >= 0 && page.length < limit; at--)
+            page.push({
+              signature: `t#${at}` as never,
+              slot: history[at].slot,
+              blockTime: START + history[at].slot,
+              failed: false,
+            });
+          return page;
+        },
+        async transaction(signature) {
+          calls.transaction += 1;
+          return served(Number((signature as string).split("#")[1]));
+        },
+        async blockTransactions(slot) {
+          calls.blocks += 1;
+          return history.flatMap((entry, at) =>
+            entry.slot === slot ? [served(at)] : []
+          );
+        },
+      };
+      return { rpc, calls };
+    }
+
+    /** A launch, then `count` transactions that only name the launch record, then the owner's pull. */
+    function flooded(count: number, sameSlot: boolean): Landed[] {
+      return [
+        { slot: 10n },
+        ...Array.from({ length: count }, (_, at) => ({
+          slot: sameSlot ? 100n : BigInt(100 + at),
+        })),
+        {
+          slot: BigInt(101 + count),
+          ran: [ranPull({ mint: MINT_A, pulls: 1 })],
+        },
+      ];
+    }
+
+    /** One reading as the route starts it. */
+    const reading = (
+      rpc: TokenEventsRpc,
+      store: ReturnType<typeof createMemoryTokenEventStore>
+    ) =>
+      syncTokenEvents(
+        {
+          rpc,
+          store,
+          launchCounts: async () => ({
+            pulls: 1,
+            lastPullAt: START,
+            restartPending: false,
+            launchedAt: START + 10n,
+          }),
+          maxTransactions: READ_BEHIND_MAX_TRANSACTIONS,
+          maxListed: READ_BEHIND_MAX_LISTED,
+        },
+        { mint: MINT_A, launchRecord: RECORD }
+      );
+
+    test("its requests don't grow with the list: two for 20,000 entries, two for 40,000, and none for what they name", async () => {
+      for (const junk of [20_000, 40_000]) {
+        const { rpc, calls } = chain(flooded(junk, false));
+        const store = createMemoryTokenEventStore();
+        expect(await reading(rpc, store)).toMatchObject({
+          read: 0,
+          unlisted: true,
+          more: true,
+        });
+        expect(calls).toEqual({ signatures: 2, transaction: 0, blocks: 0 });
+        // Left to the job: nothing stored, no cursor set.
+        expect(await store.cursor(MINT_A)).toBeNull();
+      }
+    });
+
+    test("a list within its limits is read: 1,900 entries in front of the pull take a few readings of 50 requests each", async () => {
+      const { rpc, calls } = chain(flooded(1_900, false));
+      const store = createMemoryTokenEventStore();
+      let readings = 0;
+      while ((await store.pulls(MINT_A, PULLS_LISTED)).stored === 0) {
+        const before = calls.transaction + calls.blocks;
+        await reading(rpc, store);
+        readings += 1;
+        expect(calls.transaction + calls.blocks - before).toBeLessThanOrEqual(
+          READ_BEHIND_MAX_TRANSACTIONS
+        );
+        expect(readings).toBeLessThan(60);
+      }
+      expect(readings).toBe(Math.ceil(1_902 / READ_BEHIND_MAX_TRANSACTIONS));
+    });
+
+    test("51 transactions naming the record in one slot: the readings get through, store the pull, and stop", async () => {
+      const { rpc, calls } = chain(
+        flooded(READ_BEHIND_MAX_TRANSACTIONS + 1, true)
+      );
+      const store = createMemoryTokenEventStore();
+      let clock = 0;
+      const tasks: (() => Promise<void>)[] = [];
+      let readings = 0;
+      const tokenPulls = createTokenPulls({
+        storedPulls: (mint) => store.pulls(mint, PULLS_LISTED),
+        syncToken: async () => {
+          readings += 1;
+          return await reading(rpc, store);
+        },
+        runAfter: (task) => {
+          tasks.push(task);
+        },
+        now: () => clock,
+      });
+      // A visitor's page asks every 5 seconds for an hour; the chain counts one pull.
+      for (let second = 0; second < 3_600; second += 5) {
+        clock = second * 1_000;
+        const { stored } = await tokenPulls.storedPulls(MINT_A);
+        if (stored < 1) tokenPulls.readBehind(MINT_A);
+        while (tasks.length > 0) await tasks.shift()!();
+      }
+      // The first reading reads the launch and the crowded slot's block, the
+      // second the pull. Then the pull is stored, and nothing more is read.
+      expect(readings).toBe(2);
+      // The list: to its end for the first reading, to the cursor for the second.
+      expect(calls).toEqual({ signatures: 3, transaction: 2, blocks: 1 });
+      expect((await store.pulls(MINT_A, PULLS_LISTED)).stored).toBe(1);
+    });
   });
 
   test("a database that hangs doesn't hold the answer: past its time the read counts as failed", async () => {

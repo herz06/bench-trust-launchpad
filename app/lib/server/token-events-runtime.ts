@@ -32,6 +32,11 @@ export type FinalizedLaunch = {
   /** Unix seconds of the last pull, by the program's clock; null before the first. */
   lastPullAt: bigint | null;
   restartPending: boolean;
+  /**
+   * Unix seconds of the launch, by the program's clock: the time of the
+   * block whose transaction created the record.
+   */
+  launchedAt: bigint;
 };
 
 /** A live token's launch record at "finalized"; null if it isn't there or isn't Bench's. */
@@ -55,6 +60,7 @@ export async function readFinalizedLaunch(
     pulls: record.pulls,
     lastPullAt: record.pulls === 0 ? null : record.lastPullAt,
     restartPending: record.restartPending,
+    launchedAt: record.launchedAt,
   };
 }
 
@@ -69,8 +75,10 @@ export async function syncLiveToken(
     rpcUrl?: string;
     /** Default: the tables of migration 0009 in Bench's database. */
     store?: TokenEventStore;
-    /** The most transactions read in this reading. Default: the reader's own. */
+    /** The most requests for transactions and blocks in this reading. Default: the reader's own. */
     maxTransactions?: number;
+    /** The most entries of the token's list this reading looks at. Default: no limit. */
+    maxListed?: number;
   } = {}
 ): Promise<TokenSyncReport | null> {
   const history = createChainHistory(
@@ -91,6 +99,7 @@ export async function syncLiveToken(
         return launch;
       },
       maxTransactions: options.maxTransactions,
+      maxListed: options.maxListed,
     },
     { mint, launchRecord: launch.address }
   );

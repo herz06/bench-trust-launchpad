@@ -86,7 +86,10 @@ export type BenchAction = {
   /**
    * The event the program emitted for it. null where the transaction's logs
    * don't give it: they were cut off, or they don't say what the
-   * instructions say. That it ran is known all the same.
+   * instructions say. That it ran is known all the same. A collection is
+   * the exception: where the logs don't give its event, this holds the
+   * amounts of the transfers the instruction itself made, which are the
+   * event's.
    */
   event: ParsedBenchEvent | null;
 };
@@ -116,7 +119,8 @@ export type TokenEventKind = ParsedBenchEvent["kind"] | "unreadable";
  *
  * A row of one of the four kinds stands for an instruction that ran. Its
  * amounts are the program's own event's; all of them are null where the
- * logs didn't give that event (`BenchAction`).
+ * logs didn't give that event, except a collection's, which are then what
+ * its own transfers moved (`BenchAction`).
  */
 export type StoredTokenEvent = {
   /** The token's mint. One transaction can hold rows of several tokens. */
@@ -146,7 +150,11 @@ export type StoredTokenEvent = {
   restartPending: boolean | null;
 };
 
-/** How far a token's transactions have been read: the newest one processed. */
+/**
+ * How far a token's transactions have been read: every slot up to `slot`,
+ * each of them whole. `signature` names a transaction of that slot, for a
+ * person who looks; the reader goes by the slot alone.
+ */
 export type TokenEventCursor = {
   mint: Address;
   signature: Signature;
@@ -316,14 +324,15 @@ export type TokenEventStore = {
   /** null if nothing of this token was read yet. */
   cursor(mint: Address): Promise<TokenEventCursor | null>;
   /**
-   * Stores a transaction's events and moves the token's cursor to it, as one
-   * step. Events already stored are left as they are; the cursor never moves
-   * back.
+   * Stores a slot's events and moves the token's cursor to that slot, as
+   * one step. Events already stored are left as they are, and the ones given
+   * keep the order they are given in; the cursor never moves back. Returns
+   * the events that were new.
    */
   record(
     cursor: TokenEventCursor,
     events: readonly StoredTokenEvent[]
-  ): Promise<void>;
+  ): Promise<StoredTokenEvent[]>;
   /** A token's stored events, oldest first. */
   events(mint: Address): Promise<StoredTokenEvent[]>;
   /**

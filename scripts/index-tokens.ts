@@ -6,16 +6,17 @@
  * warning 7).
  *
  *   npm run index-tokens -- --dry-run
- *   npm run index-tokens -- --run
- *   npm run index-tokens -- --report
+ *   npm run index-tokens -- --run [--read-limit <n>] [--check-limit <n>]
+ *   npm run index-tokens -- --report [--noted]
  *
  * Runs under node, with the server's settings from the environment or
  * .env.local (SOLANA_RPC_URL and DATABASE_URL). It needs no key: it sends
  * nothing. A run and a dry run print counts, and the mint of a token whose
  * reading needs a person. The report prints what waits for a decision with
- * its signatures and validators, which are public on the chain. Exit code 0
- * when nothing failed and nothing waits for a decision, 1 otherwise, 2 for
- * a usage error.
+ * its signatures and validators, which are public on the chain; it reads
+ * only the database, so it works while the RPC can't be reached. Exit code
+ * 0 when nothing failed and nothing waits for a decision, 1 otherwise, 2
+ * for a usage error.
  */
 import { serverEnv } from "../app/lib/server/env";
 import {
@@ -55,8 +56,9 @@ if (parsed.help) {
 let code = 1;
 try {
   const report = await indexTokens(
-    await createIndexDependencies({
+    createIndexDependencies({
       print: (line) => console.log(line),
+      readLimit: parsed.readLimit,
       checkLimit: parsed.checkLimit,
     }),
     parsed.options

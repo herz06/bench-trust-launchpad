@@ -209,11 +209,17 @@ export const STORED_PULLS_TIMEOUT_MS = 3_000;
  */
 export const READ_BEHIND_INTERVAL_MS = 15_000;
 /**
- * The most transactions one such reading reads: a pull is one transaction,
- * and whatever lies in front of it is the job's to work through
- * (index-tokens.ts), not a visitor's request's.
+ * The most requests for transactions and blocks one such reading makes: a
+ * pull is one transaction, and whatever lies in front of it is the job's to
+ * work through (index-tokens.ts), not a visitor's request's.
  */
 export const READ_BEHIND_MAX_TRANSACTIONS = 50;
+/**
+ * The most entries of a token's list one such reading looks at: two
+ * requests' worth. Anyone can make that list long, and a reading started
+ * by a visitor's request mustn't grow with it: a longer list is the job's.
+ */
+export const READ_BEHIND_MAX_LISTED = 2_000;
 
 /**
  * What a token's route needs besides the numbers: its stored pulls, and a
@@ -229,8 +235,12 @@ export const READ_BEHIND_MAX_TRANSACTIONS = 50;
  * - a token's new events are read from the chain at most every 15 seconds,
  *   one reading at a time, and only while the chain counts a pull that
  *   isn't stored. A reading runs after the answer (`runAfter` is Next's
- *   `after`), reads at most 50 transactions, stores only what is final, and
- *   changes nothing if it runs twice (token-events.ts).
+ *   `after`), looks at no more than 2,000 entries of the token's list and
+ *   makes no more than 50 requests for what they name, stores only what is
+ *   final, and changes nothing if it runs twice (token-events.ts). Every
+ *   reading's requests go out through the one line this server has for
+ *   its RPC (chain-history.ts), so readings of many tokens at once send no
+ *   faster than one.
  *
  * What fails is logged as a code, once per failed read. In memory, so per
  * server instance.
@@ -323,7 +333,10 @@ export function marketTokenDependencies(
   tokenPulls ??= createTokenPulls({
     storedPulls: (mint) => createTokenEventStore().pulls(mint, PULLS_LISTED),
     syncToken: (mint) =>
-      syncLiveToken(mint, { maxTransactions: READ_BEHIND_MAX_TRANSACTIONS }),
+      syncLiveToken(mint, {
+        maxTransactions: READ_BEHIND_MAX_TRANSACTIONS,
+        maxListed: READ_BEHIND_MAX_LISTED,
+      }),
     runAfter: after,
   });
   return { ...marketDependencies, ...tokenPulls };
