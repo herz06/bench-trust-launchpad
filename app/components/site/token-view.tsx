@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { useMarketToken } from "@/app/lib/hooks/use-market";
+import { useMarketToken, useMarketTrades } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import {
@@ -10,10 +10,12 @@ import {
   supplyShareLabel,
 } from "@/app/lib/market/token-page";
 import { ownerOf } from "@/app/lib/market/trade-rows";
+import { tradeKey } from "@/app/lib/market/trades-list";
 import type { MarketTokenPayload } from "@/app/lib/market/types";
-import { ago, formatSol, money, priceLabel } from "@/app/lib/money";
+import { ago, agoLabel, formatSol, money, priceLabel } from "@/app/lib/money";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { shownConnections } from "@/app/lib/people/shown-connections";
+import { formatTokens } from "@/app/lib/trade/amounts";
 import { TokenChart } from "../token-chart";
 import { AppShell } from "./app-shell";
 import {
@@ -189,7 +191,7 @@ function PullsList({ market }: { market: MarketTokenPayload }) {
             {pulls?.map((pull) => (
               <tr key={pull.signature}>
                 <td title={new Date(pull.at * 1_000).toUTCString()}>
-                  {ago(pull.at, readAt)} ago
+                  {agoLabel(pull.at, readAt)}
                 </td>
                 <td className="num">
                   {pull.number === null ? "—" : `#${pull.number}`}
@@ -223,6 +225,114 @@ function PullsList({ market }: { market: MarketTokenPayload }) {
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+/** An amount as a route writes it, a whole number in full; 0 for anything else. */
+const units = (text: string): bigint =>
+  /^[0-9]+$/.test(text) ? BigInt(text) : 0n;
+
+/**
+ * The token's trades, the newest first, as the chain has them
+ * (app/lib/server/pool-trades.ts): each with its time, what was paid or
+ * received and who traded. A trader is a token number, with the person
+ * behind it where the viewer may see them, or a bare wallet. Amounts in
+ * SOL: the dollar rate of that moment isn't kept.
+ */
+function TradesList({
+  number,
+  readAt,
+  people,
+}: {
+  number: number;
+  /** Unix time, in seconds, of the page's newest numbers: what "ago" counts from. */
+  readAt: number;
+  people: People;
+}) {
+  const { trades, more, loadMore, loadingMore, error } =
+    useMarketTrades(number);
+  return (
+    <div className="tp-trades">
+      <h2>Trades</h2>
+      <div className="tablewrap">
+        <table className="trades">
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Side</th>
+              <th>Amount</th>
+              <th>Tokens</th>
+              <th>Trader</th>
+              <th>Transaction</th>
+            </tr>
+          </thead>
+          <tbody>
+            {trades?.map((trade) => (
+              <tr key={tradeKey(trade)}>
+                <td
+                  title={
+                    trade.at === null
+                      ? undefined
+                      : new Date(trade.at * 1_000).toUTCString()
+                  }
+                >
+                  {trade.at === null ? "—" : agoLabel(trade.at, readAt)}
+                </td>
+                <td className={trade.side === "buy" ? "up" : "down"}>
+                  {trade.side === "buy" ? "Buy" : "Sell"}
+                </td>
+                <td className="num">
+                  {formatSol(units(trade.amount.lamports))}
+                </td>
+                <td className="num">{formatTokens(units(trade.tokens))}</td>
+                <td>
+                  {"tt" in trade.trader ? (
+                    <span className="num">
+                      {tokenLabel(trade.trader.tt, people.get(trade.trader.tt))}
+                    </span>
+                  ) : (
+                    <CopyAddress address={trade.trader.wallet} label="Wallet" />
+                  )}
+                </td>
+                <td>
+                  <CopyAddress address={trade.signature} label="Transaction" />
+                </td>
+              </tr>
+            ))}
+            {(trades === null || trades.length === 0) && (
+              <tr>
+                <td
+                  colSpan={6}
+                  style={{
+                    textAlign: "center",
+                    color: "var(--muted)",
+                    padding: 28,
+                  }}
+                >
+                  {trades
+                    ? "No trades yet."
+                    : error
+                      ? "The trades can't be read right now. Trying again."
+                      : "Loading…"}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {more && (
+        <div className="cx-more">
+          <button
+            type="button"
+            className="btn"
+            disabled={loadingMore}
+            onClick={() => void loadMore()}
+          >
+            {loadingMore ? "Loading…" : "Load more"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -315,6 +425,12 @@ function LivePage({
           />
         </aside>
       </div>
+      <TradesList
+        key={token.number}
+        number={token.number}
+        readAt={market.readAt}
+        people={people}
+      />
       <PullsList market={market} />
       {market.solUsd === null && (
         <span className="note">Prices are shown in SOL for now.</span>
