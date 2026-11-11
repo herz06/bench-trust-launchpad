@@ -10,6 +10,7 @@ import {
   PULL_THRESHOLDS,
   pullVerdict,
   SIGNATURE_PAGE_SIZE,
+  SIGNATURES_LISTED_PER_TRANSACTION_READ,
   WINDOW_SEARCH_SLOTS,
   type PullThresholds,
   type PullWatchOptions,
@@ -480,7 +481,8 @@ const blockOutflowOf = (
 /**
  * What a check of `pull` holds where its window was read block by block,
  * every slot has a block and Bench paid for the pull: nothing before the
- * window was read, so the context starts with the window's first block.
+ * window was read, so the context starts one second after the window's
+ * first block. The block before it may be of that same second.
  */
 const blocksCheckOf = (
   pull: PullToCheck,
@@ -488,7 +490,7 @@ const blocksCheckOf = (
   rest: Partial<PullCheck> = {}
 ): PullCheck =>
   checkOf(pull, outflows, {
-    contextStartTime: timeOf(pull.slot - 151n),
+    contextStartTime: timeOf(pull.slot - 151n) + 1n,
     ...rest,
   });
 
@@ -543,6 +545,13 @@ describe("the constants", () => {
     expect(MAX_SIGNATURES_LISTED).toBe(50_000);
     // The most a node gives for one request.
     expect(SIGNATURE_PAGE_SIZE).toBe(1_000);
+  });
+
+  test("50 entries looked at for each transaction fetched: the default's 1,000 come to those 50,000", () => {
+    expect(SIGNATURES_LISTED_PER_TRANSACTION_READ).toBe(50);
+    expect(MAX_TRANSACTIONS_READ * SIGNATURES_LISTED_PER_TRANSACTION_READ).toBe(
+      MAX_SIGNATURES_LISTED
+    );
   });
 });
 
@@ -1924,6 +1933,111 @@ describe("checkPull: the limits", () => {
       );
     }
   });
+
+  test("the entries looked at follow the transactions fetched, 50 for each, and are never fewer than 50,000", async () => {
+    /**
+     * How many entries a check looks at before it gives the list up. Each
+     * page of this node's list is one failed transaction nobody has seen
+     * yet, inside the window, and the list is longer than any limit here: a
+     * check without one would come to its end.
+     */
+    const lookedAt = async (
+      options?: PullWatchOptions,
+      feePayer: Address = OWNER
+    ) => {
+      const { w } = launched();
+      const pull = w.pull(PULL_SLOT, { feePayer });
+      let pages = 0;
+      const rpc: PullWatchRpc = {
+        ...w.rpc,
+        signaturesBefore: async () => {
+          pages += 1;
+          if (pages > 3 * MAX_SIGNATURES_LISTED) return [];
+          return [
+            {
+              signature: `failed${pages}` as Signature,
+              slot: 9_980n,
+              blockTime: timeOf(9_980n),
+              failed: true,
+            },
+          ];
+        },
+      };
+      // Given up inside the window: its blocks are read instead, if the
+      // pull has one.
+      expect(await checkPull({ ...w.deps, rpc }, pull, options)).toEqual(
+        feePayer === BENCH_PAYER
+          ? { checked: blocksCheckOf(pull, []) }
+          : { unchecked: "too-many-transactions" }
+      );
+      // Failed transactions, all of them: not one was fetched.
+      expect(w.calls.transaction).toEqual([]);
+      // The last page asked for held the one entry too many.
+      return pages - 1;
+    };
+
+    // Without a limit of its own.
+    expect(await lookedAt()).toBe(MAX_SIGNATURES_LISTED);
+    // Fewer transactions to fetch are no fewer entries to look at.
+    for (const maxTransactions of [MAX_TRANSACTIONS_READ - 1, 1])
+      expect(await lookedAt({ maxTransactions })).toBe(MAX_SIGNATURES_LISTED);
+    // More are 50 more for each, from the first one above the default.
+    expect(await lookedAt({ maxTransactions: MAX_TRANSACTIONS_READ + 1 })).toBe(
+      MAX_SIGNATURES_LISTED + SIGNATURES_LISTED_PER_TRANSACTION_READ
+    );
+    expect(await lookedAt({ maxTransactions: 2 * MAX_TRANSACTIONS_READ })).toBe(
+      2 * MAX_SIGNATURES_LISTED
+    );
+    // For a pull with a window as for one without.
+    expect(
+      await lookedAt(
+        { maxTransactions: 2 * MAX_TRANSACTIONS_READ },
+        BENCH_PAYER
+      )
+    ).toBe(2 * MAX_SIGNATURES_LISTED);
+    // A limit that is no number raises nothing, and takes no limit away.
+    expect(await lookedAt({ maxTransactions: Number.NaN })).toBe(
+      MAX_SIGNATURES_LISTED
+    );
+  });
+
+  test("a pull that didn't come through Bench, behind 50,000 failed transactions that name the vault: unchecked at the default limit, checked once the limit is raised", async () => {
+    const { w, launch } = launched();
+    // A holder's sell two minutes before the pull: 3 of the 20 SOL.
+    const sell = w.sell(PULL_SLOT - 300n, 3n * SOL);
+    // Then the failed ones, spread over 280 slots after it: 5,000 lamports
+    // each to send, 0.25 SOL for all of them.
+    for (let i = 0; i < MAX_SIGNATURES_LISTED; i++) {
+      const later = BigInt(Math.floor((i * 280) / MAX_SIGNATURES_LISTED));
+      w.add(PULL_SLOT - 290n + later, { failed: true });
+    }
+    // The owner sent the pull themselves: no window, and so no blocks to
+    // read in the list's place.
+    const pull = w.pull(PULL_SLOT, { feePayer: OWNER });
+
+    // The default: the list's 50,001st entry is the sell, and the check
+    // ends there without having fetched anything.
+    expect(await checkPull(w.deps, pull)).toEqual({
+      unchecked: "too-many-transactions",
+    });
+    expect(w.calls.transaction).toEqual([]);
+
+    // Room for one more transaction is room for 50 more entries: the list
+    // is read to the launch, and the sell behind the failed ones is found.
+    const check = await checked(w, pull, {
+      maxTransactions: MAX_TRANSACTIONS_READ + 1,
+    });
+    expect(check).toEqual(
+      checkOf(pull, [outflowOf(w, sell, 3n * SOL, 12n * SOL)], {
+        windowStartSlot: null,
+      })
+    );
+    expect(w.calls.transaction).toEqual([sell.signature, launch.signature]);
+    // 3 SOL of the 20 there were, with the whole context for a window.
+    expect(pullVerdict(check, pull).verdict).toBe("leak suspected");
+    // Neither check read a block besides the pull's own.
+    expect(w.calls.block).toEqual([PULL_SLOT, PULL_SLOT]);
+  });
 });
 
 describe("checkPull: the logs of transactions that came out of a block", () => {
@@ -2341,12 +2455,12 @@ describe("checkPull: the window, read block by block", () => {
     }
   });
 
-  test("the context starts with the window's first block: nothing before the window was read", async () => {
+  test("the context starts one second after the window's first block: nothing before the window was read", async () => {
     const { w } = launched();
     for (let i = 0; i < 20; i++) w.dust(9_900n + BigInt(i));
     const pull = w.pull(PULL_SLOT);
     const check = await checked(w, pull, { maxTransactions: 5 });
-    expect(check.contextStartTime).toBe(timeOf(PULL_SLOT - 151n));
+    expect(check.contextStartTime).toBe(timeOf(PULL_SLOT - 151n) + 1n);
     expect(check.contextStartTime).toBeGreaterThan(
       pull.blockTime - PULL_CONTEXT_SECONDS
     );
@@ -2358,6 +2472,36 @@ describe("checkPull: the window, read block by block", () => {
     ).toBe(pull.blockTime);
   });
 
+  test("the block before the window shares the second of the window's first block: a sell in it wasn't read, and lies before the context's start", async () => {
+    const { w } = launched();
+    const windowStart = PULL_SLOT - 151n;
+    // Slots 9,848 and 9,849 are of one second.
+    expect(timeOf(windowStart - 1n)).toBe(timeOf(windowStart));
+    // A sell in each of them: one slot before the window, and in the
+    // window's first block.
+    const before = w.sell(windowStart - 1n, 3n * SOL);
+    const first = w.sell(windowStart, SOL);
+    // Two plain transfers inside the window, and room to fetch one: the
+    // window's blocks are read in the list's place.
+    w.dust(PULL_SLOT - 20n);
+    w.dust(PULL_SLOT - 10n);
+    const pull = w.pull(PULL_SLOT);
+
+    const check = await checked(w, pull, { maxTransactions: 1 });
+    expect(w.calls.block).toEqual(blocksReadFor(pull));
+    // The window's own sell is found, whatever its time: its block was
+    // read whole.
+    expect(check.outflows).toEqual([
+      blockOutflowOf(w, first, 0, SOL, 4n * SOL),
+    ]);
+    // The one before the window wasn't read, and the check doesn't say it
+    // was: everything was read from the next second on, not from the one
+    // these two share.
+    expect(check.contextStartTime).toBe(timeOf(windowStart) + 1n);
+    expect(before.blockTime!).toBeLessThan(check.contextStartTime);
+    expect(first.blockTime!).toBeLessThan(check.contextStartTime);
+  });
+
   test("where blocks are slow, the window reaches back further than the 10 minutes: the context starts where it was asked to", async () => {
     // Ten seconds a slot: the window's 151 slots are 25 minutes.
     const { w } = launched({ timeOf: (slot) => 1_800_000_000n + slot * 10n });
@@ -2367,6 +2511,48 @@ describe("checkPull: the window, read block by block", () => {
     expect(await checkPull(w.deps, pull, { maxTransactions: 5 })).toEqual({
       checked: checkOf(pull, [blockOutflowOf(w, sell, 0, SOL, 4n * SOL)]),
     });
+  });
+
+  test("the context starts at the later of the two: the second after the window's first block, or where the 10 minutes reach", async () => {
+    // One second a slot, and slots without a block inside the window: its
+    // first block is 599, 600, 601 or 602 seconds before the pull's.
+    for (const [skipped, secondsOfContext] of [
+      [448n, 598n],
+      // In the very second the 10 minutes reach back to: the block before
+      // it may be of that second too.
+      [449n, 599n],
+      // One second before it: the next second is where they reach.
+      [450n, 600n],
+      // Earlier still: the context is as long as it was asked for.
+      [451n, 600n],
+    ]) {
+      const { w } = launched({ timeOf: (slot) => 1_800_000_000n + slot });
+      w.skip(PULL_SLOT - 51n - skipped, PULL_SLOT - 52n);
+      for (let i = 0; i < 20; i++) w.dust(PULL_SLOT - 50n + BigInt(i));
+      const pull = w.pull(PULL_SLOT);
+      const check = await checked(w, pull, { maxTransactions: 5 });
+      expect(check.windowStartSlot).toBe(PULL_SLOT - 151n - skipped);
+      expect(check.contextStartTime).toBe(pull.blockTime - secondsOfContext);
+    }
+  });
+
+  test("a window whose first block is of the pull's own second: no context at all, and never one that starts after the pull", async () => {
+    // A chain two blocks old when the pull lands: its two blocks and the
+    // pull's are of one second.
+    const w = world({ firstSlot: PULL_SLOT });
+    w.launch(PULL_SLOT);
+    const sell = w.sell(PULL_SLOT + 1n, SOL);
+    for (let i = 0; i < 20; i++) w.dust(PULL_SLOT + 1n);
+    const pull = w.pull(PULL_SLOT + 2n);
+    expect(timeOf(PULL_SLOT)).toBe(pull.blockTime);
+    expect(await checkPull(w.deps, pull, { maxTransactions: 5 })).toEqual({
+      checked: checkOf(pull, [blockOutflowOf(w, sell, 0, SOL, 4n * SOL)], {
+        windowStartSlot: PULL_SLOT,
+        contextStartTime: pull.blockTime,
+      }),
+    });
+    // The window's two blocks were read, after the pull's own.
+    expect(w.calls.block).toEqual([pull.slot, PULL_SLOT, PULL_SLOT + 1n]);
   });
 
   test("an outflow carries its block's time, and none where the node doesn't say it", async () => {
@@ -2393,7 +2579,7 @@ describe("checkPull: the window, read block by block", () => {
     expect(check).toEqual(
       checkOf(pull, [blockOutflowOf(w, sell, 0, SOL, 4n * SOL)], {
         windowStartSlot: 9_799n,
-        contextStartTime: timeOf(9_799n),
+        contextStartTime: timeOf(9_799n) + 1n,
       })
     );
     const blocks = w.calls.block.slice(1);
@@ -2437,7 +2623,7 @@ describe("checkPull: the window, read block by block", () => {
     expect(await checkPull(w.deps, pull, { maxTransactions: 5 })).toEqual({
       checked: checkOf(pull, [blockOutflowOf(w, sell, 0, SOL, 4n * SOL)], {
         windowStartSlot: 9_950n,
-        contextStartTime: timeOf(9_950n),
+        contextStartTime: timeOf(9_950n) + 1n,
       }),
     });
     expect(w.calls.block).toEqual([
