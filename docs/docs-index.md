@@ -233,6 +233,27 @@ Details and exact values live in the files above.
         - `npm run pull:devnet` reads the program's events from Bench's own call frame too.
         - Tests: 1,425 in the app (62 of them need a database), 51 in `packages/db`, and 37 end to end on Surfpool against the real DAMM v2 program, 5 of them new: the events read back amount for amount, every pull watched and a holder's sell before one found, the job, and one transaction that collects for two tokens. The watch's tests were also run against 64 copies of the watch with one defect each, and noticed every one.
         - An independent read-only review of the reader and the watch ran before the first commit. It found no way to store an event that didn't happen, and no path for the RPC URL or the Birdeye key into a log, an answer or a row. Its eleven findings are fixed: the rules above, and those in `creator-withdrawal-model.md` (Pull without warning 7), are as they are after it. The two that mattered most: one cheap transaction that names a pool's SOL vault could keep a pull unchecked for good, and a transaction with instructions for two tokens stored only the first token's event.
+    - **Verified on devnet 2026-11-11** (on the server's RPC, generated members; `npm run index-tokens`, `npm run pull:devnet`, `spike/scripts/19-check-market.ts`):
+        - **The events against steps 6 and 7.** The job read the 31 transactions that name the five live tokens' launch records and stored 21 events: 9 pulls, 1 restart, 7 fee claims and 4 collections. Each is a transaction named above, with the amounts recorded there (TT 10's pulls 2,972,994, 9,909,985 and 4,245,343,629 lamports, for example). Both checks passed for all five tokens. A second run read nothing.
+        - **The numbers.** For the five live tokens the routes' answer and Meteora's SDK agree: the pool's address, the market cap and "trusted with" to the lamport, the price to its 15 decimal places, the pull counts and both flags (`spike/results/19-check-market.json`: 40 checks passed). The same figures as `npm run pull:devnet`'s survey.
+        - **The watch over the nine pulls already made:** eight `clean` and one `noted` (`creator-withdrawal-model.md`, Pull without warning 7). No finding.
+        - **A staged case** (TT 12): a generated member bought for 0.5 SOL (`58HioFL3rjyfCYg6RAEbZgu3N7j7Mbu9Ubdi1bjgvQPy6411LCckng4Th35DWvGzHV1T9DPfDsm3KS6yUdT2t9mm`) and sold 42,000 tokens back (`2tkLBMoCUZ9RiQFqgns2jWXhn3wP2ij7hKPhiPFN37wqMUvHAzeWk5zUZ9ZXqzKU8qgJiDZQn9eGLg4u3DJfJcsR`), which took 0.10075617 SOL out of the pool. 25 slots later the owner pulled (`5zAriynNkbLkxiL7ewqnGEYJacAaexhggy4d3tMboL3rsikmieeHAFkjdvo4YLL8Gnof5URoPdHCPs4TjRZMxZ8U`, 0.521872435 SOL).
+            - The next run stored the pull and reported the sell: `leak suspected`, exit code 1, and `--report` named the pull, the sell and the validators of both slots.
+            - The pull is now listed as reviewed in `app/lib/server/validator-blocklist.ts`, as Bench's own test, and the job ends ok again.
+            - The token's route listed the new pull without the job being asked for it.
+        - **Two clocks.** For that pull the launch record's time (the program's clock) and the node's time for its block are one second apart. A token's row shows the first, its history the second.
+        - **Read again from an empty database, with the code as it is after its review:** 32 transactions and 22 events (the 21 above and the staged pull), each instruction with its event and the amounts above, none stored without amounts. Ten pulls checked, with the same outflows and verdicts. The node gave every transaction's instructions. The routes' numbers agree with Meteora's SDK again (40 checks).
+        - **The watch's other way through the window,** block by block (`creator-withdrawal-model.md`, Pull without warning 7), forced by a limit of one fetched transaction: for the staged pull it read the window's 151 blocks in about a minute and found the same sell, in the same validator's slot, with the same verdict.
+    - **Not verified yet:**
+        - The SOL/USD rate against Birdeye itself: there is no API key yet. It is tested against the answer Birdeye's documentation describes.
+        - On devnet, a transaction with instructions for two tokens and one whose logs are cut off. The first is covered end to end on Surfpool against the real program (one transaction that collects for two tokens), the second by unit tests.
+        - Birdeye's chart with Bench's own pools, which is first possible on mainnet, and what the embed offers (`decisions/charts-and-market-data.md`, section 7: the questions for Birdeye).
+    - **Deferred:**
+        - The pages that show all this to members, with holders, the trade list and profit and loss: step 9.
+        - Flagging wallets funded by the creator (`creator-withdrawal-model.md`, Known limit): before mainnet.
+        - Scheduling `index-tokens`, with the settle job (deferred since step 5). Until then the events other than pulls are read, and the pulls are checked, whenever the job is run.
+        - Pushing the numbers to the browser instead of asking every 5 seconds.
+    - **Open:** the question for Jito (`creator-withdrawal-model.md`, Pull without warning 7, marked [ASK JITO]), and whether a restart that is kept waiting is accepted (step 6, marked [DECIDE]). Step 8 touched neither: a token's row only shows that a restart is owed.
 9. **Frontend wiring.**
 10. **Tests and fuzzing**, then an independent audit before mainnet.
 

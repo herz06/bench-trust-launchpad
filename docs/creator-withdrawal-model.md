@@ -210,6 +210,12 @@ Holders want to see a pull coming: anyone who knew in advance could sell first a
         - **Stored** in `pull_checks` and `pull_check_outflows` (`connections-and-approvals.md`, Storage): signatures and validators' identities, and no wallet.
         - **Not scheduled yet,** like the settle job (`docs-index.md`, step 8): until it is, a front-run is noticed when someone runs the job.
         - **[ASK JITO]** whether a bundle that loses the auction reaches any validator. If it does, the validators of the slots before the pull's saw it too, and the context matters more.
+    - **[VERIFIED on devnet 2026-11-11** (`npm run index-tokens`, on the server's RPC; signatures in `docs-index.md`, step 8)**:**
+        - **The nine pulls of steps 6 and 7:** eight came out `clean`. Buys and an outsider's deposit sat within 62 slots before TT 15's two pulls, and none of them counted: they take no SOL out. TT 15's second pull came out `noted`: a holder's sell of 0.149279093 SOL 274 slots before it, outside the window and inside the 10 minutes.
+        - **A staged case** (TT 12, generated members): a holder sold 0.10075617 SOL of the token 25 slots before the owner's pull, which paid 0.521872435 SOL. The watch stored that sell as the pull's one outflow, in a slot of another validator than the pull's block: `leak suspected`, 16.2% of what there was to take. The job ended with exit code 1, and `--report` printed the pull, the sell and both validators. Once the pull was listed as reviewed, the next run ended ok.
+        - **The window** of 151 blocks reached back 151 to 155 slots for these ten pulls. The node named each pull's validator: four different ones.
+        - **Read again with the code as it is after its review** (2026-11-11): the same ten checks, outflows and verdicts.
+        - **The window read block by block,** forced by a limit of one fetched transaction: for the staged pull the 151 blocks were read in about a minute, and gave the same sell with its place in its block, the same validator and the same verdict. For TT 15's second pull, whose one outflow lies before the window, the window was clean: nothing before it is looked at on this path.**]**
 
 ## Fees (must implement)
 
@@ -252,6 +258,7 @@ Every buy and sell pays the pool's trading fee, set by DAMM v2's native **Fee Ma
     - **The formula (decided 2026-11-10):** `(unlocked + permanently locked liquidity) × (√P − √P_min)`, in lamports, rounded down. The locked anchor counts: a pull's price drop sells into it and pays its SOL to the owner too. It is 0.01% of the position.
     - **Not in it:** the position's unclaimed fees, what waits for the owner in the token's SOL vault, and anyone else's liquidity in the pool. Right after a pull it is 0.
     - **Read from the chain,** never from a third party: the pool and the position in one request, so both are from the same moment. It is given in dollars and in SOL, dollars by default (`docs-index.md`, step 8).
+    - **[VERIFIED on devnet 2026-11-11:** for the five live tokens Bench's figure is the one Meteora's SDK works out, to the lamport (`spike/scripts/19-check-market.ts`). Before a pull TT 12's position showed 0.518259471 SOL. The pull paid the owner that and their half of the fees it claimed, less 779 lamports: the trading fee on the pull's own price drop, which sells into the anchor.**]**
 - **Referral:** on trades made through Bench, pass Bench as the referral account; the referral share comes out of Meteora's protocol fee **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee (4% of each fee), paid in SOL into Bench's WSOL account]**.
 
 ## Who pays transaction fees and rent (must implement)

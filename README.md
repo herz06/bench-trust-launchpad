@@ -530,6 +530,8 @@ Bench keeps no candles and follows no swaps (`docs/docs-index.md`, step 8; `docs
 
 2. **The dev page.** `/dev/market` lists the live tokens with their numbers, a token's pulls, fees and checks, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
 
+3. **A second opinion on the numbers:** `spike/scripts/19-check-market.ts <mint> … [--expect <saved answer>]` works out the price, the market cap and "trusted with" with Meteora's own SDK, and compares them with a saved answer of `GET /api/market/tokens`. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key.
+
 The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above): it reads back what its pulls, restart, claims and collections left on the chain, watches every pull, and places a holder's sell just before one to see it found.
 
 ## Regenerating the Client
