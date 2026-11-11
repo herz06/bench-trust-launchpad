@@ -1,0 +1,530 @@
+/**
+ * invites.ts against a real Postgres, in its own database
+ * (bench_test_invites), created and dropped here. Everything the module
+ * does runs as the app's own role (bench_app), which may not change or
+ * remove a connection or an invite: what works here works in production.
+ * Needs a superuser URL, and skips without one:
+ *   TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres npm test
+ * Run it on Linux (WSL or CI): database tests hang under Bun on Windows.
+ */
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { connectionRequests, connections, users } from "@bench-network/db";
+import { and, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/postgres-js";
+import { migrate } from "drizzle-orm/postgres-js/migrator";
+import postgres from "postgres";
+import "./test-env";
+import type { Database } from "./db";
+import {
+  acceptInvite,
+  CONNECTIONS_PAGE,
+  connectionsOverview,
+  DAILY_INVITE_LIMIT,
+  InviteError,
+  sendInvite,
+  type Invitee,
+  type InviteMember,
+} from "./invites";
+
+const ADMIN_URL = process.env.TEST_DATABASE_URL;
+const DATABASE_NAME = "bench_test_invites";
+const MIGRATIONS = fileURLToPath(
+  new URL("../../../packages/db/migrations", import.meta.url)
+);
+const run = ADMIN_URL ? describe : describe.skip;
+
+run("invites: sending, accepting, and what the page lists", () => {
+  let admin: postgres.Sql;
+  let owner: postgres.Sql;
+  let ownerDb: Database;
+  /** Two connections of the app's role: two members acting at once. */
+  let app: postgres.Sql;
+  let appDb: Database;
+  let second: postgres.Sql;
+  let secondDb: Database;
+  const members: Record<string, InviteMember & { tokenNumber: number }> = {};
+
+  /** A member whose X account id is `x_<handle>`, unless `more` names another. */
+  async function addMember(
+    handle: string,
+    more: Partial<typeof users.$inferInsert> = {}
+  ) {
+    const xUserId = more.xUserId ?? `x_${handle}`;
+    const [row] = await ownerDb
+      .insert(users)
+      .values({ xHandle: handle, ...more, xUserId })
+      .returning({ id: users.id, tokenNumber: users.tokenNumber });
+    members[handle] = { id: row.id, xUserId, tokenNumber: row.tokenNumber };
+    return members[handle];
+  }
+  /** The X account a lookup of `handle` gives. */
+  const account = (handle: string, id = `x_${handle}`): Invitee => ({
+    id,
+    handle,
+    name: `The ${handle}`,
+    avatarUrl: `https://pbs.twimg.com/${handle}_normal.jpg`,
+  });
+  /** Why a call was refused. */
+  const refusal = async (call: Promise<unknown>) => {
+    const error = await call.then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(InviteError);
+    return [(error as InviteError).code, (error as InviteError).status];
+  };
+  const invitesBetween = (from: string, toXUserId: string) =>
+    ownerDb
+      .select()
+      .from(connectionRequests)
+      .where(
+        and(
+          eq(connectionRequests.fromUserId, members[from].id),
+          eq(connectionRequests.toXUserId, toXUserId)
+        )
+      );
+  const pairsOf = async (a: string, b: string) => {
+    const [userAId, userBId] =
+      members[a].id < members[b].id
+        ? [members[a].id, members[b].id]
+        : [members[b].id, members[a].id];
+    return ownerDb
+      .select()
+      .from(connections)
+      .where(
+        and(eq(connections.userAId, userAId), eq(connections.userBId, userBId))
+      );
+  };
+
+  beforeAll(async () => {
+    admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
+    await admin
+      .unsafe(`drop database if exists "${DATABASE_NAME}" with (force)`)
+      .simple();
+    await admin.unsafe(`create database "${DATABASE_NAME}"`).simple();
+    const url = new URL(ADMIN_URL!);
+    url.pathname = `/${DATABASE_NAME}`;
+    owner = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    ownerDb = drizzle(owner);
+    await migrate(ownerDb, { migrationsFolder: MIGRATIONS });
+    app = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    await app`set role bench_app`;
+    appDb = drizzle(app);
+    second = postgres(url.toString(), { max: 1, onnotice: () => {} });
+    await second`set role bench_app`;
+    secondDb = drizzle(second);
+
+    for (const handle of ["lena", "mira", "jonas", "kiko", "otto", "busy"])
+      await addMember(handle);
+  }, 60_000);
+
+  afterAll(async () => {
+    await app?.end();
+    await second?.end();
+    await owner?.end();
+    await admin
+      ?.unsafe(`drop database if exists "${DATABASE_NAME}" with (force)`)
+      .simple();
+    await admin?.end();
+  }, 60_000);
+
+  test("the module runs as the app's role, which is no superuser", async () => {
+    const [role] = await app`select current_user as name`;
+    expect(role.name).toBe("bench_app");
+  });
+
+  describe("sending", () => {
+    test("an invite is addressed to the X account's id, and keeps the account as it looked", async () => {
+      const sent = await sendInvite(members.lena, account("newcomer"), {
+        database: appDb,
+      });
+      const [row] = await invitesBetween("lena", "x_newcomer");
+      expect(row).toMatchObject({
+        id: sent.requestId,
+        fromUserId: members.lena.id,
+        toXUserId: "x_newcomer",
+        toXHandle: "newcomer",
+        toXName: "The newcomer",
+        toXAvatarUrl: "https://pbs.twimg.com/newcomer_normal.jpg",
+        status: "pending",
+        respondedAt: null,
+      });
+      // Nobody on Bench to mail.
+      expect(sent.mailTo).toBeNull();
+    });
+
+    test("a member with a confirmed email is mailed; one whose address is unconfirmed isn't", async () => {
+      await addMember("confirmed", {
+        email: "confirmed@example.com",
+        emailVerifiedAt: new Date(),
+      });
+      await addMember("unconfirmed", { pendingEmail: "typed@example.com" });
+      expect(
+        (
+          await sendInvite(members.lena, account("confirmed"), {
+            database: appDb,
+          })
+        ).mailTo
+      ).toBe("confirmed@example.com");
+      expect(
+        (
+          await sendInvite(members.lena, account("unconfirmed"), {
+            database: appDb,
+          })
+        ).mailTo
+      ).toBeNull();
+    });
+
+    test("not to oneself, not twice, and not to a connection", async () => {
+      expect(
+        await refusal(
+          sendInvite(members.lena, account("lena"), { database: appDb })
+        )
+      ).toEqual(["self", 400]);
+      expect(
+        await refusal(
+          sendInvite(members.lena, account("newcomer"), { database: appDb })
+        )
+      ).toEqual(["already_invited", 409]);
+      expect(await invitesBetween("lena", "x_newcomer")).toHaveLength(1);
+
+      const invite = await sendInvite(members.lena, account("mira"), {
+        database: appDb,
+      });
+      await acceptInvite(members.mira, invite.requestId, { database: appDb });
+      // Whoever of the two asks.
+      expect(
+        await refusal(
+          sendInvite(members.lena, account("mira"), { database: appDb })
+        )
+      ).toEqual(["already_connected", 409]);
+      expect(
+        await refusal(
+          sendInvite(members.mira, account("lena"), { database: appDb })
+        )
+      ).toEqual(["already_connected", 409]);
+    });
+
+    test("someone who has invited me is not invited back: their invite is the one to accept", async () => {
+      await sendInvite(members.jonas, account("kiko"), { database: appDb });
+      expect(
+        await refusal(
+          sendInvite(members.kiko, account("jonas"), { database: appDb })
+        )
+      ).toEqual(["they_invited_you", 409]);
+      expect(await invitesBetween("kiko", "x_jonas")).toHaveLength(0);
+    });
+
+    test("an invite I ignored in phase 1 is brought back when I invite its sender", async () => {
+      // As phase 1 left it: ignored, with the time it was answered.
+      const [ignored] = await ownerDb
+        .insert(connectionRequests)
+        .values({
+          fromUserId: members.otto.id,
+          toXUserId: "x_kiko",
+          toXHandle: "kiko",
+          status: "ignored",
+          respondedAt: new Date(),
+        })
+        .returning({ id: connectionRequests.id });
+      expect(
+        await refusal(
+          sendInvite(members.kiko, account("otto"), { database: appDb })
+        )
+      ).toEqual(["they_invited_you", 409]);
+      const [row] = await ownerDb
+        .select()
+        .from(connectionRequests)
+        .where(eq(connectionRequests.id, ignored.id));
+      expect([row.status, row.respondedAt]).toEqual(["pending", null]);
+    });
+
+    test("50 invites in 24 hours, and the 51st a day later", async () => {
+      const start = new Date("2026-11-01T12:00:00Z");
+      const at = (minutes: number) => () =>
+        new Date(start.getTime() + minutes * 60_000);
+      for (let n = 0; n < DAILY_INVITE_LIMIT; n++)
+        await sendInvite(members.busy, account(`guest${n}`), {
+          database: appDb,
+          now: at(n),
+        });
+      expect(
+        await refusal(
+          sendInvite(members.busy, account("guest50"), {
+            database: appDb,
+            now: at(DAILY_INVITE_LIMIT),
+          })
+        )
+      ).toEqual(["daily_limit", 429]);
+      // The first invite is 24 hours old, to the minute: one more may go.
+      await sendInvite(members.busy, account("guest50"), {
+        database: appDb,
+        now: at(24 * 60),
+      });
+      expect(
+        await refusal(
+          sendInvite(members.busy, account("guest51"), {
+            database: appDb,
+            now: at(24 * 60),
+          })
+        )
+      ).toEqual(["daily_limit", 429]);
+    });
+
+    test("a handle that changed owner: the old invite stays with the old account, a new one goes to the new", async () => {
+      // @moved belonged to X account 1001 when lena invited it.
+      await sendInvite(members.lena, account("moved", "1001"), {
+        database: appDb,
+      });
+      // The handle is another account's now: a lookup gives 2002.
+      await sendInvite(members.lena, account("moved", "2002"), {
+        database: appDb,
+      });
+      expect(await invitesBetween("lena", "1001")).toHaveLength(1);
+      expect(await invitesBetween("lena", "2002")).toHaveLength(1);
+      // Each account, once it joins, sees its own invite and not the other's.
+      const first = await addMember("moved_first", { xUserId: "1001" });
+      const later = await addMember("moved_later", { xUserId: "2002" });
+      for (const member of [first, later]) {
+        const page = await connectionsOverview(
+          member,
+          { received: 10, sent: 10, connected: 10 },
+          appDb
+        );
+        expect(page.received).toHaveLength(1);
+        expect(page.received[0].from.tokenNumber).toBe(
+          members.lena.tokenNumber
+        );
+      }
+      const mine = await ownerDb
+        .select({ id: connectionRequests.id })
+        .from(connectionRequests)
+        .where(eq(connectionRequests.toXUserId, "1001"));
+      // Only the account it was sent to can accept it.
+      expect(
+        await refusal(acceptInvite(later, mine[0].id, { database: appDb }))
+      ).toEqual(["not_found", 404]);
+      await acceptInvite(first, mine[0].id, { database: appDb });
+    });
+  });
+
+  describe("accepting", () => {
+    test("connects the two for good, and says who the other is", async () => {
+      const [invite] = await invitesBetween("jonas", "x_kiko");
+      const accepted = await acceptInvite(members.kiko, invite.id, {
+        database: appDb,
+        now: () => new Date("2026-11-02T08:00:00Z"),
+      });
+      expect(accepted).toEqual({ otherMemberId: members.jonas.id });
+      const pairs = await pairsOf("jonas", "kiko");
+      expect(pairs).toHaveLength(1);
+      expect(pairs[0].requestId).toBe(invite.id);
+      expect(pairs[0].createdAt.toISOString()).toBe("2026-11-02T08:00:00.000Z");
+      const [row] = await invitesBetween("jonas", "x_kiko");
+      expect(row.status).toBe("accepted");
+      expect(row.respondedAt?.toISOString()).toBe("2026-11-02T08:00:00.000Z");
+    });
+
+    test("an invite that is accepted, isn't mine, or isn't one: no longer available", async () => {
+      const [accepted] = await invitesBetween("jonas", "x_kiko");
+      const [toNewcomer] = await invitesBetween("lena", "x_newcomer");
+      for (const [member, id] of [
+        [members.kiko, accepted.id],
+        // Addressed to another X account: not even its sender can accept it.
+        [members.mira, toNewcomer.id],
+        [members.lena, toNewcomer.id],
+        [members.kiko, "00000000-0000-4000-8000-000000000000"],
+        [members.kiko, "not-an-id"],
+        [members.kiko, "'; drop table users; --"],
+        [members.kiko, ""],
+      ] as const)
+        expect(
+          await refusal(acceptInvite(member, id, { database: appDb }))
+        ).toEqual(["not_found", 404]);
+      expect(await pairsOf("jonas", "kiko")).toHaveLength(1);
+    });
+
+    test("two accepts of one invite at once leave one connection", async () => {
+      const invite = await sendInvite(members.otto, account("jonas"), {
+        database: appDb,
+      });
+      const results = await Promise.allSettled([
+        acceptInvite(members.jonas, invite.requestId, { database: appDb }),
+        acceptInvite(members.jonas, invite.requestId, {
+          database: secondDb,
+        }),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      const failed = results.find((result) => result.status === "rejected");
+      expect((failed as PromiseRejectedResult).reason).toBeInstanceOf(
+        InviteError
+      );
+      expect(await pairsOf("otto", "jonas")).toHaveLength(1);
+    });
+
+    test("two invites that crossed are both closed by one accept", async () => {
+      // As phase 1 could leave them: each invited the other.
+      const [fromOtto] = await ownerDb
+        .insert(connectionRequests)
+        .values({
+          fromUserId: members.otto.id,
+          toXUserId: "x_busy",
+          toXHandle: "busy",
+        })
+        .returning({ id: connectionRequests.id });
+      await ownerDb.insert(connectionRequests).values({
+        fromUserId: members.busy.id,
+        toXUserId: "x_otto",
+        toXHandle: "otto",
+      });
+      await acceptInvite(members.busy, fromOtto.id, { database: appDb });
+      expect(await pairsOf("otto", "busy")).toHaveLength(1);
+      const [theirs] = await invitesBetween("otto", "x_busy");
+      const [mine] = await invitesBetween("busy", "x_otto");
+      expect([theirs.status, mine.status]).toEqual(["accepted", "accepted"]);
+      // The other one can't make a second connection.
+      expect(
+        await refusal(acceptInvite(members.otto, mine.id, { database: appDb }))
+      ).toEqual(["not_found", 404]);
+    });
+
+    test("two invites sent to each other at once: one stands", async () => {
+      const a = await addMember("left");
+      const b = await addMember("right");
+      const results = await Promise.allSettled([
+        sendInvite(a, account("right"), { database: appDb }),
+        sendInvite(b, account("left"), { database: secondDb }),
+      ]);
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      const open = await ownerDb
+        .select({ id: connectionRequests.id })
+        .from(connectionRequests)
+        .where(eq(connectionRequests.status, "pending"));
+      const between = [
+        ...(await invitesBetween("left", "x_right")),
+        ...(await invitesBetween("right", "x_left")),
+      ];
+      expect(between).toHaveLength(1);
+      expect(open.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe("what the Connections page lists", () => {
+    const everything = { received: 1_000, sent: 1_000, connected: 1_000 };
+
+    test("invites received show who sent them, with their token number; nothing else of the sender", async () => {
+      await ownerDb
+        .update(users)
+        .set({
+          benchHandle: "lena.b",
+          name: "Lena B",
+          xName: "Lena on X",
+          xAvatarUrl: "https://pbs.twimg.com/lena_normal.jpg",
+          email: "lena@example.com",
+        })
+        .where(eq(users.id, members.lena.id));
+      const guest = await addMember("newcomer");
+      const page = await connectionsOverview(guest, everything, appDb);
+      expect(page.totals).toEqual({ received: 1, sent: 0, connected: 0 });
+      expect(page.received).toHaveLength(1);
+      expect(page.received[0].from).toEqual({
+        tokenNumber: members.lena.tokenNumber,
+        xHandle: "lena",
+        benchHandle: "lena.b",
+        name: "Lena B",
+        avatarUrl: "https://pbs.twimg.com/lena_200x200.jpg",
+      });
+      expect(Object.keys(page.received[0]).sort()).toEqual([
+        "at",
+        "from",
+        "requestId",
+      ]);
+      expect(JSON.stringify(page)).not.toContain("lena@example.com");
+      expect(JSON.stringify(page)).not.toContain(members.lena.id);
+    });
+
+    test("invites sent show the account as it was when invited, and nothing of who it is on Bench", async () => {
+      const page = await connectionsOverview(members.lena, everything, appDb);
+      const toNewcomer = page.sent.find((row) => row.to.xHandle === "newcomer");
+      expect(toNewcomer?.to).toEqual({
+        xHandle: "newcomer",
+        name: "The newcomer",
+        avatarUrl: "https://pbs.twimg.com/newcomer_200x200.jpg",
+      });
+      // The newcomer has joined since: their token number isn't the sender's to see.
+      expect(JSON.stringify(page.sent)).not.toContain("tokenNumber");
+      expect(JSON.stringify(page.sent)).not.toContain(members.newcomer.id);
+      // Accepted invites are no longer among them.
+      expect(page.sent.some((row) => row.to.xHandle === "mira")).toBe(false);
+      expect(page.totals.sent).toBe(page.sent.length);
+    });
+
+    test("connections show the other person, whoever invited whom, the newest first", async () => {
+      const lena = await connectionsOverview(members.lena, everything, appDb);
+      expect(lena.connected.map((row) => row.person.xHandle).sort()).toEqual([
+        "mira",
+        "moved_first",
+      ]);
+      const times = lena.connected.map((row) => row.at);
+      expect([...times].sort((a, b) => b - a)).toEqual(times);
+      const mira = await connectionsOverview(members.mira, everything, appDb);
+      expect(mira.connected.map((row) => row.person.tokenNumber)).toEqual([
+        members.lena.tokenNumber,
+      ]);
+      expect(mira.totals).toEqual({ received: 0, sent: 0, connected: 1 });
+    });
+
+    test("an invite ignored in phase 1 still waits for its sender, and shows nothing to the invited", async () => {
+      const sender = await addMember("patient");
+      const invited = await addMember("ignorer");
+      await ownerDb.insert(connectionRequests).values({
+        fromUserId: sender.id,
+        toXUserId: invited.xUserId,
+        toXHandle: "ignorer",
+        status: "ignored",
+        respondedAt: new Date(),
+      });
+      const theirs = await connectionsOverview(sender, everything, appDb);
+      expect(theirs.sent.map((row) => row.to.xHandle)).toEqual(["ignorer"]);
+      const mine = await connectionsOverview(invited, everything, appDb);
+      expect(mine.received).toEqual([]);
+      expect(mine.totals.received).toBe(0);
+    });
+
+    test("a list holds one page unless more is asked for, and its total says how many there are", async () => {
+      const first = await connectionsOverview(
+        members.busy,
+        { received: 0, sent: 0, connected: 0 },
+        appDb
+      );
+      expect(first.sent).toHaveLength(CONNECTIONS_PAGE);
+      expect(first.totals.sent).toBe(DAILY_INVITE_LIMIT + 1);
+      const more = await connectionsOverview(
+        members.busy,
+        { received: 10, sent: 30, connected: 10 },
+        appDb
+      );
+      expect(more.sent).toHaveLength(30);
+      // The same rows first, then the next ones: the newest first.
+      expect(more.sent.slice(0, CONNECTIONS_PAGE)).toEqual(first.sent);
+      expect(more.sent[0].to.xHandle).toBe("guest50");
+      // Whatever is asked for, a list has an upper bound.
+      for (const asked of [-5, 1.5, Number.NaN, 1e9]) {
+        const page = await connectionsOverview(
+          members.busy,
+          { received: asked, sent: asked, connected: asked },
+          appDb
+        );
+        expect(page.sent.length).toBeGreaterThanOrEqual(CONNECTIONS_PAGE);
+        expect(page.sent.length).toBeLessThanOrEqual(DAILY_INVITE_LIMIT + 1);
+      }
+    });
+  });
+});
