@@ -10,18 +10,23 @@ import {
 } from "bun:test";
 import { getBase58Encoder, type Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
+import type { KnownPerson } from "../identity/types";
 import type { MarketTokenPayload, MarketTokensPayload } from "../market/types";
 import { CLUSTERS } from "./env";
 import type { SaleSummary } from "./launch-chain";
 import {
   CHART_SOURCES,
   createMarketSnapshots,
+  createPublicPeople,
   createTokenPulls,
   LIVE_TOKENS_REFRESH_MS,
   MARKET_READ_TIMEOUT_MS,
   MARKET_REFRESH_MS,
   MARKET_STALE_MS,
   marketDependencies,
+  PUBLIC_PEOPLE_REFRESH_MS,
+  PUBLIC_PEOPLE_TIMEOUT_MS,
+  publicPeopleDependencies,
   PULLS_LISTED,
   READ_BEHIND_INTERVAL_MS,
   READ_BEHIND_LIMITS,
@@ -73,7 +78,7 @@ afterEach(() => {
   // Whatever a test did: every line is a code, and none names the RPC.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started))$/
+      /^\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable)$/
     );
   }
 });
@@ -118,7 +123,7 @@ function world() {
     lists: 0,
     listFails: false,
   };
-  const { snapshot } = createMarketSnapshots({
+  const { snapshot, liveTokens } = createMarketSnapshots({
     reader: chain.reader,
     listLiveTokens: async () => {
       state.lists += 1;
@@ -129,7 +134,7 @@ function world() {
   });
   const numbers = async () =>
     (await snapshot())?.tokens.map((token) => token.number) ?? null;
-  return { chain, state, snapshot, numbers };
+  return { chain, state, snapshot, liveTokens, numbers };
 }
 
 describe("the server's snapshot", () => {
@@ -547,6 +552,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
             sol: "10.000000000",
             lamports: "10000000000",
           },
+          launchedAt: 1_800_000_600,
+          // The test's settings name a database nobody answers at: who owns
+          // the tokens can't be looked up, so no owner is confirmed and
+          // there is no count.
+          ownerConfirmed: false,
+          connections: null,
           pulls: 1,
           lastPullAt: 1_762_800_000,
           restartPending: false,
@@ -563,12 +574,18 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
             lamports: "49999999999",
           },
           trustedWith: { usd: null, sol: "0.000000000", lamports: "0" },
+          launchedAt: 1_800_000_600,
+          ownerConfirmed: false,
+          connections: null,
           pulls: 0,
           lastPullAt: null,
           restartPending: false,
           atMinimum: true,
         },
       ]);
+      // Logged once, where the lookup failed: not per token or per visitor.
+      expect(errors).toEqual(["[market] owners: unreadable"]);
+      errors.length = 0;
       expect(methods(node.calls)).toEqual([
         "getProgramAccounts",
         "getMultipleAccounts",
@@ -636,9 +653,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(
         methods(node.calls).filter((method) => method === "getProgramAccounts")
       ).toHaveLength(2);
-      // Nothing failed but the list of pulls: once for TT 12, once for TT 31.
+      // Nothing failed but the database's reads: the list of pulls once for
+      // TT 12 and once for TT 31, and the lookup of the tokens' owners,
+      // which is tried again after a minute.
       expect(errors).toEqual([
         "[market] pulls: unreadable",
+        "[market] owners: unreadable",
         "[market] pulls: unreadable",
       ]);
       errors.length = 0;
@@ -1305,5 +1325,172 @@ describe("a token's pulls on this server", () => {
     deps.readBehind(MINT_A);
     await runLater();
     expect(state.synced).toEqual([MINT_A, MINT_A]);
+  });
+});
+
+describe("the live tokens with their owners, for the server alone", () => {
+  test("the list as the chain gives it, from the same read the snapshot uses", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [
+      await writeLiveToken(w.chain, { number: 7, sol: 10n * SOL }),
+      await writeLiveToken(w.chain, { number: 12 }),
+    ];
+    const listed = await w.liveTokens();
+    expect(
+      listed?.map(({ number, mint, owner }) => ({ number, mint, owner }))
+    ).toEqual(
+      w.state.live.map((token) => ({
+        number: token.number,
+        mint: token.mint,
+        owner: addressOf(5, token.number),
+      }))
+    );
+    expect(w.state.lists).toBe(1);
+    // The snapshot is read from that list: no second listing.
+    await w.snapshot();
+    for (let i = 0; i < 100; i++) await w.liveTokens();
+    expect(w.state.lists).toBe(1);
+    // And a snapshot's tokens carry no owner.
+    const text = JSON.stringify((await w.snapshot())?.tokens, (_, value) =>
+      typeof value === "bigint" ? value.toString() : value
+    );
+    for (const token of w.state.live)
+      expect(text).not.toContain(addressOf(5, token.number));
+
+    // The list is read again after a minute, whoever asks first.
+    w.state.live.push(await writeLiveToken(w.chain, { number: 31 }));
+    w.state.time = start + LIVE_TOKENS_REFRESH_MS - 1;
+    expect(await w.liveTokens()).toHaveLength(2);
+    w.state.time = start + LIVE_TOKENS_REFRESH_MS;
+    expect(await w.liveTokens()).toHaveLength(3);
+    expect(w.state.lists).toBe(2);
+    expect(await w.numbers()).toEqual([7, 12, 31]);
+    expect(w.state.lists).toBe(2);
+  });
+
+  test("without any list: null, and the list that was read last while it can't be read again", async () => {
+    const w = world();
+    w.state.listFails = true;
+    expect(await w.liveTokens()).toBeNull();
+    expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+    errors.length = 0;
+
+    w.state.listFails = false;
+    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.time += MARKET_REFRESH_MS;
+    expect(await w.liveTokens()).toHaveLength(1);
+    w.state.listFails = true;
+    w.state.time += 10 * LIVE_TOKENS_REFRESH_MS;
+    expect(await w.liveTokens()).toHaveLength(1);
+    expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+  });
+});
+
+describe("the public profiles the server keeps", () => {
+  const lena: KnownPerson = {
+    tokenNumber: 7,
+    xHandle: "lena",
+    benchHandle: "lena.bench",
+    name: "Lena",
+    avatarUrl: null,
+    relation: "pulled",
+  };
+  const mira: KnownPerson = { ...lena, tokenNumber: 12, xHandle: "mira" };
+
+  function profiles() {
+    const state = {
+      time: 1_762_810_830_000,
+      people: [lena] as KnownPerson[],
+      reads: 0,
+      fails: false,
+      hangs: false,
+    };
+    const kept = createPublicPeople({
+      read: async () => {
+        state.reads += 1;
+        if (state.hangs) return new Promise<KnownPerson[]>(() => {});
+        if (state.fails)
+          throw new Error("connect ECONNREFUSED database-secret");
+        return state.people;
+      },
+      now: () => state.time,
+      readTimeoutMs: 50,
+    });
+    return { state, kept };
+  }
+
+  test("the times: read at most every 15 seconds, and the database gets three", () => {
+    expect(PUBLIC_PEOPLE_REFRESH_MS).toBe(15_000);
+    expect(PUBLIC_PEOPLE_TIMEOUT_MS).toBe(3_000);
+  });
+
+  test("read at most every 15 seconds, however many ask", async () => {
+    const { state, kept } = profiles();
+    const start = state.time;
+    expect(state.reads).toBe(0);
+    const answers = await Promise.all(
+      Array.from({ length: 100 }, () => kept.people())
+    );
+    for (const answer of answers) expect(answer).toEqual([lena]);
+    expect(state.reads).toBe(1);
+
+    // mira publishes her profile: listed with the next read.
+    state.people = [lena, mira];
+    state.time = start + PUBLIC_PEOPLE_REFRESH_MS - 1;
+    for (let i = 0; i < 100; i++) expect(await kept.people()).toEqual([lena]);
+    expect(state.reads).toBe(1);
+    state.time = start + PUBLIC_PEOPLE_REFRESH_MS;
+    expect(await kept.people()).toEqual([lena, mira]);
+    expect(state.reads).toBe(2);
+  });
+
+  test("a read that fails: the last list for a minute, then none; logged once per read, as a code", async () => {
+    const { state, kept } = profiles();
+    const start = state.time;
+    await kept.people();
+    state.fails = true;
+    state.time = start + PUBLIC_PEOPLE_REFRESH_MS;
+    expect(await kept.people()).toEqual([lena]);
+    expect(errors).toEqual(["[market] people: unreadable"]);
+    for (let i = 0; i < 50; i++) await kept.people();
+    expect(errors).toHaveLength(1);
+    state.time = start + MARKET_STALE_MS - 1;
+    expect(await kept.people()).toEqual([lena]);
+    state.time = start + MARKET_STALE_MS;
+    expect(await kept.people()).toBeNull();
+    expect(errors.join("\n")).not.toContain("database-secret");
+    // And back.
+    state.fails = false;
+    state.time += PUBLIC_PEOPLE_REFRESH_MS;
+    expect(await kept.people()).toEqual([lena]);
+  });
+
+  test("a database that hangs counts as failed after the timeout", async () => {
+    const { state, kept } = profiles();
+    state.hangs = true;
+    const started = Date.now();
+    expect(await kept.people()).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(errors).toEqual(["[market] people: unreadable"]);
+  });
+
+  test("this server's own: neither a node nor a database in the tests, so no list, and only codes in the log", async () => {
+    // The server's RPC answers nothing here, and nothing else is asked.
+    const asked: string[] = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((
+      input: unknown
+    ) => {
+      asked.push(String(input));
+      return Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`));
+    }) as unknown as typeof fetch);
+    try {
+      expect(await publicPeopleDependencies.people()).toBeNull();
+      expect(new Set(asked)).toEqual(new Set([SECRET_RPC_URL]));
+      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.join("\n")).not.toContain("api-key");
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

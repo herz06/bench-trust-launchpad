@@ -1,0 +1,255 @@
+import "./test-env";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, test } from "bun:test";
+import { handleMe } from "./auth-handlers";
+import { handleMyPeople } from "./people-handlers";
+
+/**
+ * Two rules about where a route may live, checked against the sources
+ * (docs/docs-index.md, step 9: a person is never sent together with a
+ * wallet):
+ *
+ * - **Nothing under /api/market/ reads a session.** Those routes answer the
+ *   same to everyone and may be cached by anyone, so nothing they load, at
+ *   any depth, may be the session's code or read a request's cookies or
+ *   headers.
+ * - **Everything under /api/me/ is one member's own.** Each route there
+ *   returns what a handler listed here returns, and those answer
+ *   `private, no-store` whatever they say.
+ *
+ * A new route under either path fails here until it keeps to its rule.
+ */
+
+const ROOT = path.resolve(import.meta.dir, "../../..");
+const relative = (file: string) =>
+  path.relative(ROOT, file).split(path.sep).join("/");
+
+/** Every `route.ts` under `directory`, as paths from the repo's root. */
+function routeFiles(directory: string): string[] {
+  const found: string[] = [];
+  const walk = (current: string) => {
+    for (const name of readdirSync(current)) {
+      const file = path.join(current, name);
+      if (statSync(file).isDirectory()) walk(file);
+      else if (/^route\.tsx?$/.test(name)) found.push(relative(file));
+    }
+  };
+  walk(path.join(ROOT, directory));
+  return found.sort();
+}
+
+/** A source without its comments: what it does, not what it says about itself. */
+const codeOf = (source: string) =>
+  source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+/** What a source imports: every `from "…"`, bare `import "…"` and `import("…")`. */
+function importsOf(source: string): string[] {
+  const found = new Set<string>();
+  const patterns = [
+    /\b(?:import|export)\b[^;'"]*?\bfrom\s*["']([^"']+)["']/g,
+    /\bimport\s*["']([^"']+)["']/g,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+  ];
+  for (const pattern of patterns)
+    for (const match of source.matchAll(pattern)) found.add(match[1]);
+  return [...found];
+}
+
+/** The file an import of the app's own code names, from the repo's root; null for a package. */
+function resolve(from: string, specifier: string): string | null {
+  let base: string;
+  if (specifier.startsWith("@/")) base = path.join(ROOT, specifier.slice(2));
+  else if (specifier.startsWith("."))
+    base = path.resolve(path.dirname(path.join(ROOT, from)), specifier);
+  else return null;
+  for (const candidate of [
+    base,
+    `${base}.ts`,
+    `${base}.tsx`,
+    path.join(base, "index.ts"),
+    path.join(base, "index.tsx"),
+  ]) {
+    if (existsSync(candidate) && statSync(candidate).isFile())
+      return relative(candidate);
+  }
+  throw new Error(`${from} imports ${specifier}, which names no file`);
+}
+
+/**
+ * Everything `entry` loads, followed through the app's own code: the files,
+ * and the packages they import.
+ */
+function loadedBy(entry: string): {
+  files: Set<string>;
+  packages: Set<string>;
+} {
+  const files = new Set<string>();
+  const packages = new Set<string>();
+  const queue = [entry];
+  while (queue.length > 0) {
+    const file = queue.pop()!;
+    if (files.has(file)) continue;
+    files.add(file);
+    if (!/\.tsx?$/.test(file)) continue;
+    for (const specifier of importsOf(
+      readFileSync(path.join(ROOT, file), "utf8")
+    )) {
+      const resolved = resolve(file, specifier);
+      if (resolved === null) packages.add(specifier);
+      else queue.push(resolved);
+    }
+  }
+  return { files, packages };
+}
+
+describe("how this test reads sources", () => {
+  test("it finds every kind of import", () => {
+    expect(
+      importsOf(`
+        import "server-only";
+        import { a } from "./a";
+        import type { B } from "../b";
+        import c, {
+          d,
+        } from "@/app/c";
+        export { e } from './e';
+        export * from "./f";
+        const g = await import("./g");
+      `).sort()
+    ).toEqual(
+      ["server-only", "./a", "../b", "@/app/c", "./e", "./f", "./g"].sort()
+    );
+  });
+
+  test("it leaves comments out of what a source does", () => {
+    expect(
+      codeOf(`
+        /** Nothing is taken from the request. */
+        // request.headers
+        export async function GET() {
+          return handle(deps); // as it is
+        }
+      `).replace(/\s+/g, " ")
+    ).toBe(
+      " export async function GET() { return handle(deps); // as it is } "
+    );
+  });
+
+  test("it follows a route to the modules behind it", () => {
+    const { files, packages } = loadedBy("app/api/me/route.ts");
+    // The member's own route does reach the session, and through it the
+    // request's cookies: what the market's routes must not.
+    expect(files).toContain("app/lib/server/session.ts");
+    expect(packages).toContain("next/headers");
+  });
+});
+
+describe("the routes under /api/market/", () => {
+  const routes = routeFiles("app/api/market");
+
+  test("there are the three", () => {
+    expect(routes).toEqual([
+      "app/api/market/people/route.ts",
+      "app/api/market/tokens/[number]/route.ts",
+      "app/api/market/tokens/route.ts",
+    ]);
+  });
+
+  test("nothing they load is the session's code, or reads a request's cookies or headers", () => {
+    for (const route of routes) {
+      const { files, packages } = loadedBy(route);
+      const sessions = [...files].filter(
+        (file) =>
+          /(^|\/)session(\.|\/|-)/.test(file) ||
+          file.startsWith("app/lib/session/") ||
+          file === "app/lib/server/me.ts" ||
+          file === "app/lib/server/auth-handlers.ts" ||
+          file === "app/lib/server/people-runtime.ts"
+      );
+      expect({ route, sessions }).toEqual({ route, sessions: [] });
+      expect({ route, headers: packages.has("next/headers") }).toEqual({
+        route,
+        headers: false,
+      });
+      // And the modules they do load are the market's own.
+      expect(files).toContain("app/lib/server/market-runtime.ts");
+    }
+  });
+
+  test("a route takes nothing from the request but what its path names", () => {
+    for (const route of routes) {
+      const source = codeOf(readFileSync(path.join(ROOT, route), "utf8"));
+      // The request itself is never looked at: no cookie, header, query or body.
+      expect({ route, reads: /\brequest\s*\./.test(source) }).toEqual({
+        route,
+        reads: false,
+      });
+      expect({
+        route,
+        reads: /\b(cookies|headers|searchParams|nextUrl)\b/.test(source),
+      }).toEqual({ route, reads: false });
+    }
+  });
+});
+
+describe("the routes under /api/me/", () => {
+  /** Each route's handler, and that handler asked by nobody signed in. */
+  const ROUTES: Record<
+    string,
+    { handler: string; signedOut(): Promise<Response> }
+  > = {
+    "app/api/me/route.ts": {
+      handler: "handleMe",
+      signedOut: () =>
+        handleMe({
+          sessionUser: async () => null,
+          memberWallet: async () => null,
+          isNetworkMember: async () => false,
+        }),
+    },
+    "app/api/me/people/route.ts": {
+      handler: "handleMyPeople",
+      signedOut: () =>
+        handleMyPeople({
+          sessionUser: async () => null,
+          allow: () => true,
+          owners: async () => null,
+          knownPeople: async () => [],
+          sharedConnections: async () => new Map(),
+        }),
+    },
+  };
+
+  test("every route there is one of these", () => {
+    expect(routeFiles("app/api/me")).toEqual(Object.keys(ROUTES).sort());
+  });
+
+  test("a route returns what its handler returns, and nothing of its own", () => {
+    for (const [route, { handler }] of Object.entries(ROUTES)) {
+      const source = codeOf(readFileSync(path.join(ROOT, route), "utf8"));
+      const returns = [...source.matchAll(/\breturn\b[^;]*;/g)].map(
+        ([statement]) => statement.replace(/\s+/g, " ")
+      );
+      expect({ route, returns: returns.length }).toEqual({ route, returns: 1 });
+      expect(returns[0]).toStartWith(`return ${handler}(`);
+      expect({ route, own: /\bResponse\b/.test(source) }).toEqual({
+        route,
+        own: false,
+      });
+      // Answered on every request, never at build time.
+      expect(source).toContain('export const dynamic = "force-dynamic";');
+    }
+  });
+
+  test("without a session a handler answers 401, private and kept by nobody", async () => {
+    for (const [route, { signedOut }] of Object.entries(ROUTES)) {
+      const response = await signedOut();
+      expect({ route, status: response.status }).toEqual({
+        route,
+        status: 401,
+      });
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+    }
+  });
+});

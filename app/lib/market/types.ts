@@ -57,6 +57,26 @@ export type MarketToken = {
   marketCap: MarketAmount;
   /** "Trusted with": the SOL in the owner's position, which a pull would pay them. */
   trustedWith: MarketAmount;
+  /**
+   * Unix time, in seconds, of the token's launch, by the program's clock:
+   * since when it has been live.
+   */
+  launchedAt: number;
+  /**
+   * Whether Bench has confirmed who owns the token: the wallet its state
+   * names on the chain belongs to the member whose token number this is
+   * (app/lib/server/token-directory.ts). It names nobody. A page may put a
+   * person to this token's number only where this is true: the lists of
+   * people (app/lib/people/types.ts) go by number, and one that a page
+   * still holds from before the token was live can't know better.
+   */
+  ownerConfirmed: boolean;
+  /**
+   * How many people the token's owner is connected with; null while Bench
+   * can't tell. The one figure here that isn't on the chain: who they are
+   * stays private, how many they are is public (docs/README__Bench.md, Trade).
+   */
+  connections: number | null;
   /** The owner's pulls so far. */
   pulls: number;
   /** Unix time, in seconds, of the last pull; null before the first. */

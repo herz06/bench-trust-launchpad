@@ -91,6 +91,8 @@ export async function writeLiveToken(
     pulls?: number;
     lastPullAt?: bigint;
     restartPending?: boolean;
+    /** Unix time of the launch. Default: 1,800,000,600. */
+    launchedAt?: bigint;
     unlocked?: bigint;
     locked?: bigint;
     programAddress?: Address;
@@ -111,7 +113,7 @@ export async function writeLiveToken(
         mint,
         pool,
         position,
-        launchedAt: 1_800_000_600n,
+        launchedAt: fields.launchedAt ?? 1_800_000_600n,
         tokensBought: 796_036_174_716n,
         unpaidTickets: 0,
         bump: 255,

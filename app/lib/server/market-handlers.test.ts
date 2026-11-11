@@ -41,6 +41,10 @@ let trusted: MarketTestToken;
 let snapshot: ReadSnapshot | null;
 let solUsd: SolUsdRate | null;
 let chart: ChartSource;
+/** How many people each token's owner is connected with, by token number; null if Bench can't tell. */
+let connections: ReadonlyMap<number, number> | null;
+/** The numbers of the tokens whose owner is confirmed; null if Bench can't tell. */
+let confirmed: ReadonlySet<number> | null;
 /** What Bench has stored of each token, by mint; a missing mint has nothing stored. */
 let stored: Map<string, StoredTokenEvent[]>;
 /** The tokens whose new events the route had read after its answer. */
@@ -64,6 +68,8 @@ function deps(
       return solUsd;
     },
     chart: () => chart,
+    connections: async () => connections,
+    confirmedOwners: async () => confirmed,
     // As the store answers: the rows it holds, and how many of them are pulls.
     storedPulls: async (mint) => {
       const pulls = stored.get(mint) ?? [];
@@ -135,6 +141,12 @@ beforeEach(async () => {
   };
   solUsd = RATE;
   chart = "none";
+  // TT 7's owner has 12 connections, TT 12's has 3. Both owners are confirmed.
+  connections = new Map([
+    [7, 12],
+    [12, 3],
+  ]);
+  confirmed = new Set([7, 12]);
   // TT 7's one pull is stored; nothing of TT 12.
   stored = new Map([[trusted.mint, [storedPull(trusted.mint, 1)]]]);
   readBehind = [];
@@ -177,6 +189,9 @@ const trustedAnswer = () => ({
     sol: "10.000000000",
     lamports: "10000000000",
   },
+  launchedAt: 1_800_000_600,
+  ownerConfirmed: true,
+  connections: 12,
   pulls: 1,
   lastPullAt: 1_762_800_000,
   restartPending: false,
@@ -192,6 +207,9 @@ const freshAnswer = () => ({
   // The template's 50 SOL, to the lamport the square root rounds off.
   marketCap: { usd: "8171.00", sol: "49.999999999", lamports: "49999999999" },
   trustedWith: { usd: "0.00000", sol: "0.000000000", lamports: "0" },
+  launchedAt: 1_800_000_600,
+  ownerConfirmed: true,
+  connections: 3,
   pulls: 0,
   lastPullAt: null,
   restartPending: false,
@@ -382,10 +400,13 @@ describe("GET /api/market/tokens", () => {
     for (const token of body.tokens) {
       expect(Object.keys(token).sort()).toEqual([
         "atMinimum",
+        "connections",
         "lastPullAt",
+        "launchedAt",
         "marketCap",
         "mint",
         "number",
+        "ownerConfirmed",
         "pool",
         "price",
         "pulls",
@@ -401,6 +422,159 @@ describe("GET /api/market/tokens", () => {
       expect(text).not.toContain(token.position);
       expect(text).not.toContain(token.launchRecord);
     }
+  });
+
+  test("how many people a token's owner is connected with, where Bench can tell; null where it can't", async () => {
+    // TT 12's owner isn't confirmed: the directory has no count for it.
+    connections = new Map([[7, 12]]);
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(
+      body.tokens.map(({ number, connections }) => [number, connections])
+    ).toEqual([
+      [7, 12],
+      [12, null],
+    ]);
+    // A token's own route says the same.
+    for (const [number, count] of [
+      ["7", 12],
+      ["12", null],
+    ] as const) {
+      const one = (await (
+        await handleMarketToken(number, deps())
+      ).json()) as MarketTokenPayload;
+      expect(one.token.connections).toBe(count);
+    }
+    // An owner without a single connection has a count: 0.
+    connections = new Map([
+      [7, 0],
+      [12, 1],
+    ]);
+    const none = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(none.tokens.map((token) => token.connections)).toEqual([0, 1]);
+  });
+
+  test("whether a token's owner is confirmed: true only where the directory says so", async () => {
+    // TT 12's owner isn't confirmed: the wallet its state names is no
+    // member's, or a member's with another number.
+    confirmed = new Set([7]);
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(
+      body.tokens.map(({ number, ownerConfirmed }) => [number, ownerConfirmed])
+    ).toEqual([
+      [7, true],
+      [12, false],
+    ]);
+    for (const [number, expected] of [
+      ["7", true],
+      ["12", false],
+    ] as const) {
+      const one = (await (
+        await handleMarketToken(number, deps())
+      ).json()) as MarketTokenPayload;
+      expect(one.token.ownerConfirmed).toBe(expected);
+    }
+    // The flag says nothing of who: the answer holds no person and no wallet.
+    expect(JSON.stringify(body)).not.toMatch(/handle|name|wallet|owner"/i);
+  });
+
+  test("a directory that can't be asked confirms nobody, and the numbers come all the same", async () => {
+    const broken: Array<MarketTokenDependencies["confirmedOwners"]> = [
+      async () => null,
+      () => Promise.reject(new Error("connect ECONNREFUSED database-secret")),
+      () => {
+        throw new Error("DATABASE_URL");
+      },
+      // Not a set of numbers: nobody is confirmed by it.
+      async () => [7, 12] as unknown as ReadonlySet<number>,
+      async () => new Set(["7", "12"]) as unknown as ReadonlySet<number>,
+    ];
+    for (const confirmedOwners of broken) {
+      for (const response of [
+        await handleMarketTokens(deps({ confirmedOwners })),
+        await handleMarketToken("7", deps({ confirmedOwners })),
+      ]) {
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).not.toContain("database-secret");
+        const body = JSON.parse(text) as
+          MarketTokensPayload | MarketTokenPayload;
+        const tokens = "tokens" in body ? body.tokens : [body.token];
+        expect(tokens[0]).toEqual({
+          ...trustedAnswer(),
+          ownerConfirmed: false,
+        });
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("counts that can't be had only take themselves away, never the answer", async () => {
+    const broken: Array<MarketTokenDependencies["connections"]> = [
+      async () => null,
+      () => Promise.reject(new Error("connect ECONNREFUSED database-secret")),
+      () => {
+        throw new Error("DATABASE_URL");
+      },
+      // Not counts: nothing is shown as one.
+      async () =>
+        new Map([
+          [7, -1],
+          [12, 1.5],
+        ]),
+      async () =>
+        new Map([
+          [7, NaN],
+          [12, Infinity],
+        ]),
+      async () =>
+        new Map([
+          [7, "12"],
+          [12, null],
+        ]) as unknown as ReadonlyMap<number, number>,
+    ];
+    for (const counts of broken) {
+      for (const response of [
+        await handleMarketTokens(deps({ connections: counts })),
+        await handleMarketToken("7", deps({ connections: counts })),
+      ]) {
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).not.toContain("database-secret");
+        const body = JSON.parse(text) as
+          MarketTokensPayload | MarketTokenPayload;
+        const tokens = "tokens" in body ? body.tokens : [body.token];
+        for (const token of tokens) expect(token.connections).toBeNull();
+        expect(tokens[0]).toEqual({ ...trustedAnswer(), connections: null });
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("when a token launched, by the program's clock", async () => {
+    const chain = createFakeChain();
+    const early = await writeLiveToken(chain, {
+      number: 3,
+      launchedAt: 1_762_700_000n,
+    });
+    snapshot = {
+      ...(await readMarketSnapshot({
+        reader: chain.reader,
+        listLiveTokens: async () => [early],
+      })),
+      readAt: READ_AT,
+    };
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(body.tokens.map((token) => token.launchedAt)).toEqual([
+      1_762_700_000,
+    ]);
   });
 
   test("without a snapshot that is recent enough: 503 unavailable, and nothing is kept", async () => {

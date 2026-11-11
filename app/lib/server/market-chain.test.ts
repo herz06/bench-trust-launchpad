@@ -52,6 +52,7 @@ describe("readMarketSnapshot", () => {
       pulls: 2,
       lastPullAt: 1_762_810_830n,
       restartPending: true,
+      launchedAt: 1_762_700_000n,
       unlocked: 0n,
     });
 
@@ -68,6 +69,7 @@ describe("readMarketSnapshot", () => {
           // M0 * (1 + S / M0)^2 = 50 * 1.2^2 = 72 SOL, to the lamport.
           marketCapLamports: 72n * SOL - 1n,
           trustedWithLamports: 10n * SOL,
+          launchedAt: 1_800_000_600,
           pulls: 0,
           lastPullAt: null,
           restartPending: false,
@@ -81,6 +83,7 @@ describe("readMarketSnapshot", () => {
           marketCapLamports: 54_079_999_999n,
           // The anchor slice is a ten-thousandth of the launch liquidity.
           trustedWithLamports: (2n * SOL) / 10_000n,
+          launchedAt: 1_762_700_000,
           pulls: 2,
           lastPullAt: 1_762_810_830,
           restartPending: true,
@@ -94,6 +97,7 @@ describe("readMarketSnapshot", () => {
           // The template's 50 SOL, to the lamport the square root rounds off.
           marketCapLamports: M0 - 1n,
           trustedWithLamports: 0n,
+          launchedAt: 1_800_000_600,
           pulls: 0,
           lastPullAt: null,
           restartPending: false,
@@ -441,10 +445,22 @@ describe("readMarketSnapshot", () => {
   test("a snapshot names the token and its pool, and no owner, wallet or member", async () => {
     const chain = createFakeChain();
     const token = await writeLiveToken(chain, { number: 6, sol: SOL });
-    const [market] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
+    // The listing names each token's owner (launch-chain.ts), and the
+    // directory of owners is given that list (token-directory.ts). The
+    // snapshot, which the market routes answer from, takes none of it.
+    const owner = addressOf(5, 6);
+    const listed = [{ number: token.number, mint: token.mint, owner }];
+    const [market] = (
+      await readMarketSnapshot({
+        reader: chain.reader,
+        listLiveTokens: async () => listed,
+      })
+    ).tokens;
+    expect(Object.values(market)).not.toContain(owner);
     expect(Object.keys(market).sort()).toEqual([
       "atMinimum",
       "lastPullAt",
+      "launchedAt",
       "marketCapLamports",
       "mint",
       "number",

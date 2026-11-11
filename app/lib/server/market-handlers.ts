@@ -23,10 +23,12 @@ import type { StoredTokenEvent } from "./token-events-types";
  * GET /api/market/tokens and GET /api/market/tokens/<number> (the route
  * files pass the real dependencies; tests pass their own).
  *
- * - Public and read-only, for anyone, signed in or not: they answer only
- *   what the chain shows everybody about the live tokens. No session is
- *   read, and nothing is taken from the request but the token's number in
- *   the second route's path.
+ * - Public and read-only, for anyone, signed in or not: they answer what
+ *   the chain shows everybody about the live tokens, and one figure that is
+ *   Bench's own and public as well: how many people a token's owner is
+ *   connected with (docs/README__Bench.md, Trade). No session is read, and
+ *   nothing is taken from the request but the token's number in the second
+ *   route's path. No answer names a token's owner, by wallet or otherwise.
  * - Both answer from the one snapshot the server keeps (market-runtime.ts),
  *   so the chain is read as often with a thousand visitors as with one.
  * - tokens: `{ readAt, solUsd, chart, tokens }`, every live token by number.
@@ -43,6 +45,10 @@ import type { StoredTokenEvent } from "./token-events-types";
  *   rate, `solUsd` and every `usd` are null: nothing is ever shown as
  *   dollars that isn't. Amounts are decimal strings
  *   (app/lib/market/types.ts).
+ * - A token's `connections` is null where Bench can't tell: its owner isn't
+ *   confirmed, or the database can't be read (token-directory.ts). And its
+ *   `ownerConfirmed` is false then: no page puts a person to that token.
+ *   The chain's numbers are answered all the same.
  *
  * Errors answer `{ error: { code, message } }`. A request that is answered
  * or refused isn't logged: these routes are open to everyone, and a chain or
@@ -61,6 +67,18 @@ export type MarketHandlerDependencies = {
   solUsd(): Promise<SolUsdRate | null>;
   /** Where this cluster's charts come from. */
   chart(): ChartSource;
+  /**
+   * By a live token's number: how many people its owner is connected with
+   * (token-directory.ts); null if no count can be told. It may reject: the
+   * numbers are answered without the counts then.
+   */
+  connections(): Promise<ReadonlyMap<number, number> | null>;
+  /**
+   * The numbers of the live tokens whose owner is confirmed
+   * (token-directory.ts); null if that can't be told. It may reject: no
+   * token counts as confirmed then.
+   */
+  confirmedOwners(): Promise<ReadonlySet<number> | null>;
 };
 
 /**
@@ -94,8 +112,25 @@ function amount(lamports: bigint, solUsd: SolUsdRate | null): MarketAmount {
   };
 }
 
-/** One token's numbers as the routes answer them. */
-function tokenOf(token: TokenMarket, solUsd: SolUsdRate | null): MarketToken {
+/** What an answer is made from besides the snapshot. */
+type Extras = {
+  solUsd: SolUsdRate | null;
+  chart: ChartSource;
+  /** By token number: how many people its owner is connected with. */
+  connections: ReadonlyMap<number, number> | null;
+  /** The numbers of the tokens whose owner is confirmed. */
+  confirmed: ReadonlySet<number> | null;
+};
+
+/**
+ * One token's numbers as the routes answer them, written out field by
+ * field: whatever else a snapshot's token comes to hold doesn't follow.
+ */
+function tokenOf(
+  token: TokenMarket,
+  { solUsd, connections, confirmed }: Extras
+): MarketToken {
+  const count = connections?.get(token.number);
   return {
     number: token.number,
     mint: token.mint,
@@ -106,6 +141,12 @@ function tokenOf(token: TokenMarket, solUsd: SolUsdRate | null): MarketToken {
     },
     marketCap: amount(token.marketCapLamports, solUsd),
     trustedWith: amount(token.trustedWithLamports, solUsd),
+    launchedAt: token.launchedAt,
+    ownerConfirmed: confirmed?.has(token.number) === true,
+    connections:
+      typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+        ? count
+        : null,
     pulls: token.pulls,
     lastPullAt: token.lastPullAt,
     restartPending: token.restartPending,
@@ -114,27 +155,41 @@ function tokenOf(token: TokenMarket, solUsd: SolUsdRate | null): MarketToken {
 }
 
 /**
- * The snapshot and the rate, then `answer`'s response. The rate is asked for
- * while the snapshot is read, and a rate that can't be had only takes the
- * dollars away, never the answer.
+ * The snapshot, the rate and what the token directory knows, then
+ * `answer`'s response. The rate and the directory are asked while the
+ * snapshot is read. A rate that can't be had only takes the dollars away,
+ * and a directory that can't be asked only the counts and the
+ * confirmations, never the answer.
  */
 async function respond(
   deps: MarketHandlerDependencies,
   what: "tokens" | "token",
   answer: (
     snapshot: ReadSnapshot,
-    solUsd: SolUsdRate | null,
-    chart: ChartSource
+    extras: Extras
   ) => Response | Promise<Response>
 ): Promise<Response> {
   try {
-    const [snapshot, solUsd] = await Promise.all([
+    const [snapshot, solUsd, connections, confirmed] = await Promise.all([
       deps.snapshot(),
       Promise.resolve()
         .then(() => deps.solUsd())
         .catch(() => null),
+      Promise.resolve()
+        .then(() => deps.connections())
+        .catch(() => null),
+      Promise.resolve()
+        .then(() => deps.confirmedOwners())
+        .catch(() => null),
     ]);
-    if (snapshot) return await answer(snapshot, rateOf(solUsd), deps.chart());
+    if (snapshot)
+      return await answer(snapshot, {
+        solUsd: rateOf(solUsd),
+        chart: deps.chart(),
+        // Whatever isn't what it should be is nothing.
+        connections: connections instanceof Map ? connections : null,
+        confirmed: confirmed instanceof Set ? confirmed : null,
+      });
   } catch {
     // The server's settings, most likely: nothing a visitor did.
     console.error(`[market] ${what} failed`);
@@ -150,12 +205,12 @@ async function respond(
 export function handleMarketTokens(
   deps: MarketHandlerDependencies
 ): Promise<Response> {
-  return respond(deps, "tokens", (snapshot, solUsd, chart) => {
+  return respond(deps, "tokens", (snapshot, extras) => {
     const body: MarketTokensPayload = {
       readAt: snapshot.readAt,
-      solUsd,
-      chart,
-      tokens: snapshot.tokens.map((token) => tokenOf(token, solUsd)),
+      solUsd: extras.solUsd,
+      chart: extras.chart,
+      tokens: snapshot.tokens.map((token) => tokenOf(token, extras)),
     };
     return Response.json(body, { headers: CACHED });
   });
@@ -213,7 +268,8 @@ export async function handleMarketToken(
 ): Promise<Response> {
   if (typeof number !== "string" || !TOKEN_NUMBER.test(number))
     return errorResponse(400, "bad_request", "Name the token by its number");
-  return respond(deps, "token", async (snapshot, solUsd, chart) => {
+  return respond(deps, "token", async (snapshot, extras) => {
+    const { solUsd, chart } = extras;
     // Compared as text, so "007" and digits too many to be a number are
     // simply no token's number.
     const token = snapshot.tokens.find(
@@ -237,7 +293,7 @@ export async function handleMarketToken(
       readAt: snapshot.readAt,
       solUsd,
       chart,
-      token: tokenOf(token, solUsd),
+      token: tokenOf(token, extras),
       pullHistory,
     };
     return Response.json(body, { headers: CACHED });

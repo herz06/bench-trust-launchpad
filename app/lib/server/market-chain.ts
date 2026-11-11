@@ -50,6 +50,8 @@ export type TokenMarket = {
   marketCapLamports: bigint;
   /** The SOL in the owner's position (app/lib/market/numbers.ts). */
   trustedWithLamports: bigint;
+  /** Unix time of the launch, in seconds, by the program's clock. */
+  launchedAt: number;
   /** The owner's pulls so far. */
   pulls: number;
   /** Unix time of the last pull, in seconds; null before the first. */
@@ -182,6 +184,7 @@ function marketOf(
     sqrtPrice: pool.sqrtPrice,
     marketCapLamports: tokenMarketCapLamports(pool.sqrtPrice),
     trustedWithLamports: trustedWithLamports(pool, position),
+    launchedAt: Number(token.record.launchedAt),
     pulls: token.record.pulls,
     lastPullAt:
       token.record.pulls === 0 ? null : Number(token.record.lastPullAt),
