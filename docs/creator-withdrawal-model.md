@@ -215,6 +215,9 @@ Every buy and sell pays the pool's trading fee, set by DAMM v2's native **Fee Ma
         - **[VERIFIED on devnet 2026-11-10:** after a buy of 4.2 SOL the dry run listed one token with 0.025200011 SOL for Bench. The run collected it and forwarded 0.051915417 SOL, everything the account held above its rent minimum, to the treasury to the lamport, for 15,000 lamports (signatures in `docs-index.md`, step 7).**]**
 - **Fixed per pool:** the schedule is set at pool creation. Any change applies to new tokens only **[VERIFY whether fee parameters can be updated after creation]**.
 - **"Trusted with"** (display, leaderboard) is the SOL in the owner's position, computed from the position's liquidity and the pool price. It is not used for fees.
+    - **The formula (decided 2026-11-10):** `(unlocked + permanently locked liquidity) × (√P − √P_min)`, in lamports, rounded down. The locked anchor counts: a pull's price drop sells into it and pays its SOL to the owner too. It is 0.01% of the position.
+    - **Not in it:** the position's unclaimed fees, what waits for the owner in the token's SOL vault, and anyone else's liquidity in the pool. Right after a pull it is 0.
+    - **Read from the chain,** never from a third party: the pool and the position in one request, so both are from the same moment. It is given in dollars and in SOL, dollars by default (`docs-index.md`, step 8).
 - **Referral:** on trades made through Bench, pass Bench as the referral account; the referral share comes out of Meteora's protocol fee **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee (4% of each fee), paid in SOL into Bench's WSOL account]**.
 
 ## Who pays transaction fees and rent (must implement)
@@ -297,7 +300,8 @@ Before launch, the token can only be obtained through the trusted sale, and only
 4. **Only Bench's program can create the token's pool.** The pool is created through a Bench-dedicated DAMM v2 dynamic config whose `pool_creator_authority` is the program PDA, so nobody can create that pool beforehand.
 5. **No gap at launch.** Pool creation with the program-owned position, the anchor lock and the presale swap happen in one transaction. Public trading starts at the opening price set by the trusted sale.
 6. **Program upgrades.** The program's upgrade authority MUST be a multisig. Whoever can upgrade the program could add another mint path.
-7. **Copycat tokens.** Anyone can create a different token called "TT 31". The Bench UI and indexer MUST only show mints whose token state was created by Bench's program, and token pages show the mint address.
+7. **Copycat tokens.** Anyone can create a different token called "TT 31". The Bench UI and its market routes MUST only show mints whose token state was created by Bench's program, and token pages show the mint address.
+    - **Built 2026-11-11** for the market routes (`app/lib/server/market-chain.ts`; `docs-index.md`, step 8): they list the token states Bench's program owns and nothing else, and a token's chart is given the mint and the pool of its own launch record.
 8. **Other liquidity (accepted limit).** Nobody can be technically stopped from adding liquidity after launch, but the model makes it a losing bet:
     - **Liquidity added to the Bench pool by others** is taken at a pull: the price-drop swap sells vault tokens into it (up to half the unsold tokens), and that SOL goes to the owner. The conversion happens inside the pull transaction, so outside LPs have no window to withdraw first.
     - **Outside LPs share the LP fees.** Anyone can add liquidity to the Bench pool and earn a pro-rata share of the 80% LP fees, which otherwise go 50/50 to the owner and Bench. They also keep their share of the pool's liquidity in the next cycle, so they collect part of new buyers' SOL after a restart. What deters them is the pull: it converts their SOL into tokens at falling prices. Measured on devnet 2026-11-08 (`spike/scripts/09-outside-liquidity.ts`): the pull sent most of an outsider's SOL to the owner, and its holdings were worth 83–87% less at the bottom. It still held 27–67% of the next cycle's liquidity (100% without the drop cap).
@@ -467,7 +471,7 @@ Nothing on-chain can stop a creator from buying early with a second wallet, or j
 Required mitigations:
 
 - **Disclosure:** state the rule ("the creator receives only SOL, from a full withdrawal or from fees") and be honest that alt wallets can't be fully excluded.
-- **Monitoring:** the indexer flags wallets funded from the creator's wallet. Not proof, but it makes the pattern visible.
+- **Monitoring:** Bench flags wallets funded from the creator's wallet. Not proof, but it makes the pattern visible. **Not built yet** (decided 2026-11-10: not part of step 8, which follows no swaps; to do before mainnet, `docs-index.md`, step 8).
 - **Verified creators:** the platform knows who they are, which deters abuse.
 
 ## Consequences

@@ -1,6 +1,6 @@
 # Bench Design Docs: Index
 
-> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, and one design decision marked **[DECIDE]**: whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
+> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, the questions for Birdeye in `decisions/charts-and-market-data.md`, and one design decision marked **[DECIDE]**: whether a restart that is kept waiting is accepted (`creator-withdrawal-model.md`, Pull and restart 4).
 >
 > **Source of truth:** `creator-withdrawal-model.md`. If code and docs disagree, the docs win; ask before deviating.
 
@@ -15,7 +15,7 @@
 | `token-order-requirement.md` | Token A/B ordering against WSOL; mint address grinding | Decided |
 | `damm-v2.md` | How Bench uses Meteora DAMM v2: features, pull and restart mapping, custom logic list, devnet checklist | Decided |
 
-`decisions/` holds records of why things were chosen (e.g. `decisions/amm-options.md`). Don't build from them.
+`decisions/` holds records of why things were chosen (`decisions/amm-options.md`, `decisions/charts-and-market-data.md`). Don't build from them.
 
 ## Key decisions at a glance
 
@@ -38,7 +38,8 @@ Details and exact values live in the files above.
 | Sign-up | Open to any X account. Only network members (at least one invitation received, or founders by X account id) can use the Connections page: see, accept and send invitations |
 | Wallets | The Turnkey wallet each member gets at sign-up (phase-1 members already have one); X sign-in signs everything except the pull, through a 30-day signing session in the member's browser (one device at a time). The pull also needs a passkey, registered on-chain as the wallet's pull key (network members, at onboarding or the first phase-2 sign-in) and checked by the program |
 | Fee payer | Bench pays fees and rent wherever the member may hold no SOL or funding the wallet would warn others (token creation, pull keys, deposits and taking them back, close, launch, payouts, pull, claims); members pay for trades and sending SOL out (`creator-withdrawal-model.md`, Who pays) |
-| "Trusted with" | SOL in the owner's position (display only) |
+| "Trusted with" | SOL in the owner's position: its liquidity at the pool's price, measured from the pool's minimum. Display only |
+| Charts and market data | The chart is Birdeye's embedded widget, pinned to the token's own pool (mainnet only). Price, market cap and "trusted with" are read from the chain and given in dollars and in SOL, dollars by default; the SOL/USD rate comes from Birdeye's API. A pull is shown in lists, not on the chart. Bench follows no swaps and keeps no candles (`decisions/charts-and-market-data.md`) |
 
 ## Suggested build order
 
@@ -198,8 +199,21 @@ Details and exact values live in the files above.
         - Reading the live tokens' fees in batches, once there are more than tens of them (`creator-withdrawal-model.md`, Fees, Known limits).
     - **Noted in the relay's review, not checked or changed:** the comment above the re-encoding check in `decodeWireTransaction` (`app/lib/server/pull-key-relay.ts`, used by every relay) may not hold for version 1 transactions, where that check would always pass. The claim's relay doesn't rely on it: its byte comparison refuses a padded transaction.
     - **Open:** whether a restart that is kept waiting is accepted (step 6; `creator-withdrawal-model.md`, Pull and restart 4, marked [DECIDE]). Step 7 didn't touch it.
-8. **Indexer:** DAMM v2 swap events → candles; "trusted with" from the position. Never store wallet lookup hashes next to wallet addresses.
-    - Bench's own events are log lines, and `claim_fees` and `collect_fees` can run under another program: read an event only from Bench's own call frame (noted in review 2026-11-10).
+8. **Market data:** the numbers from the chain, the chart from Birdeye, a record of what Bench's program did on each token, and the watch after every pull. Never store wallet lookup hashes next to wallet addresses.
+    - **Decided 2026-11-10** (`decisions/charts-and-market-data.md`). This step was "Indexer: DAMM v2 swap events → candles":
+        - **No candles of our own, and no swap indexer.** The chart is Birdeye's embedded widget, pinned to the token's own pool. Devnet and localnet show a placeholder: Birdeye doesn't serve them.
+        - **A pull is shown in lists, not on the chart:** the number of pulls and the time of the last one on a token's row, and each pull with its time and the SOL paid in a token's history.
+        - **Price, market cap and "trusted with" come from the chain,** not from a third party: exact, right the moment a pull lands, and the same on devnet.
+        - **Dollars first.** Every figure is given in dollars and in SOL, and dollars are what is shown by default (`README__Bench.md`: balances are shown in dollars). The SOL/USD rate comes from Birdeye's API, refreshed every 15 seconds at most. Without a rate only the SOL figure is given, labelled as SOL.
+        - **"Trusted with" is the whole position** (`creator-withdrawal-model.md`, Fees): the pull's price drop pays the locked anchor's SOL to the owner too.
+        - **In this step besides:** the record of pulls, restarts, fee claims and collections (deferred from step 7), and the watch after every pull (deferred from step 6).
+        - **Not in this step:** holders, the trade list and profit and loss (step 9), and flagging wallets funded by the creator (before mainnet).
+    - **Built 2026-11-11, the numbers and the chart:**
+        - `GET /api/market/tokens` and `GET /api/market/tokens/<number>`: public and read-only, they say only what the chain shows anyone. Both are answered from one snapshot of every live token, which the server reads again every 5 seconds at most (the list of live tokens every 60), so the RPC is asked the same whether one person looks or a thousand. A read of the chain gets 10 seconds. If the chain can't be read, the last snapshot is served for up to a minute, with the time it was read; after that the routes answer 503.
+        - Per token: price, market cap and "trusted with" in dollars and in SOL, the number of pulls and the time of the last one, whether a restart is owed, and whether the price is the pool's minimum, where nobody can sell. Only token states of Bench's program are listed (`creator-withdrawal-model.md`, Access guarantees 7).
+        - The SOL/USD rate from Birdeye's API (`BIRDEYE_API_KEY`, required in production): one request every 15 seconds at most per server, and none while nobody looks. If Birdeye fails, or gives a price it set more than 10 minutes ago, the last good rate is served for up to 10 minutes, marked stale. After that the dollar figures are null and the SOL figures stand alone. The key goes to Birdeye in a header and appears nowhere else.
+        - The chart component: Birdeye's widget in a sandboxed frame that is sent no referrer, given the mint and the pool of the token's own launch record; on localnet and devnet a note in its place. Each cluster's chart source is named in code, so mainnet can't be added without one.
+        - Browser hooks that ask the routes every 5 seconds, and the dev page `/dev/market`.
 9. **Frontend wiring.**
 10. **Tests and fuzzing**, then an independent audit before mainnet.
 
