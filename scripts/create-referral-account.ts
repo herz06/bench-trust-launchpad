@@ -9,9 +9,9 @@
  *   bun scripts/create-referral-account.ts <rpc-url> <payer-keypair.json>
  *
  * The keypair file is the payer's (bench_payer): it is read, never printed.
- * The payer pays the account's rent (165 bytes, about 0.00204 SOL) and the
- * fee. The treasury's own key isn't needed: anyone may create a wallet's
- * associated token account.
+ * The payer pays the account's rent (165 bytes: what the cluster asks, on
+ * devnet 0.00148844 SOL in November 2026) and the fee. The treasury's own
+ * key isn't needed: anyone may create a wallet's associated token account.
  *
  * Safe to run again: an account that exists is left as it is.
  *
