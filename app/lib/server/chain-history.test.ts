@@ -1,0 +1,447 @@
+import "./test-env";
+import { describe, expect, test } from "bun:test";
+import {
+  getAddressDecoder,
+  getBase58Decoder,
+  SOLANA_ERROR__JSON_RPC__SERVER_ERROR_BLOCK_NOT_AVAILABLE,
+  SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR,
+  SolanaError,
+  type Address,
+  type Signature,
+} from "@solana/kit";
+import {
+  createPacedSender,
+  REQUEST_SPACING_MS,
+  TOO_MANY_REQUESTS_PAUSES_MS,
+  toWatchBlock,
+  toWatchTransaction,
+  type RpcBlock,
+  type RpcTransaction,
+} from "./chain-history";
+
+/** A distinct, valid address from a seed byte. */
+const address = (seed: number): Address =>
+  getAddressDecoder().decode(new Uint8Array(32).fill(seed));
+const signature = (name: string) => name as Signature;
+
+/** An instruction as the node gives it: accounts by index, data in base58. */
+const instruction = (
+  programIdIndex: number,
+  accounts: number[],
+  data: number[]
+) => ({
+  programIdIndex,
+  accounts,
+  data: getBase58Decoder().decode(Uint8Array.from(data)),
+  stackHeight: null,
+});
+
+const balance = (accountIndex: number, amount: string) => ({
+  accountIndex,
+  mint: address(90),
+  owner: address(91),
+  uiTokenAmount: { amount, decimals: 6, uiAmountString: "ignored" },
+});
+
+describe("a transaction as the node returns it", () => {
+  const found: RpcTransaction = {
+    slot: 520_880_858n,
+    blockTime: 1_794_346_830n,
+    meta: {
+      err: null,
+      preTokenBalances: [
+        balance(2, "4258319012"),
+        balance(4, "19351153569170"),
+      ],
+      postTokenBalances: [balance(2, "12975383"), balance(4, "19351153569170")],
+      logMessages: ["Program log: one", "Program log: two"],
+      loadedAddresses: {
+        writable: [address(11), address(12)],
+        readonly: [address(21)],
+      },
+      innerInstructions: [
+        // What the transaction's second instruction called, in order.
+        {
+          index: 1,
+          instructions: [
+            instruction(5, [4, 0], [7, 7]),
+            instruction(2, [], []),
+          ],
+        },
+      ],
+    },
+    transaction: {
+      message: {
+        accountKeys: [address(1), address(2), address(3)],
+        instructions: [
+          instruction(2, [0, 1], [1, 2, 3]),
+          instruction(1, [3], [9]),
+          instruction(2, [0], [0, 0, 255]),
+        ],
+      },
+    },
+  };
+
+  test("lists its accounts as the balances index them: static, loaded writable, loaded read-only", () => {
+    const transaction = toWatchTransaction(signature("pull"), found);
+    expect(transaction.accountKeys).toEqual([
+      address(1),
+      address(2),
+      address(3),
+      address(11),
+      address(12),
+      address(21),
+    ]);
+    // Index 4 is the second address loaded from a lookup table.
+    expect(
+      transaction.accountKeys[transaction.preTokenBalances![1].accountIndex]
+    ).toBe(address(12));
+  });
+
+  test("gives every instruction that ran: each of its own, followed by what that one called", () => {
+    expect(toWatchTransaction(signature("pull"), found).instructions).toEqual([
+      {
+        programAddress: address(3),
+        accounts: [address(1), address(2)],
+        data: Uint8Array.from([1, 2, 3]),
+      },
+      {
+        programAddress: address(2),
+        accounts: [address(11)],
+        data: Uint8Array.from([9]),
+      },
+      // Called by the second: a program and an account from a lookup table.
+      {
+        programAddress: address(21),
+        accounts: [address(12), address(1)],
+        data: Uint8Array.from([7, 7]),
+      },
+      { programAddress: address(3), accounts: [], data: new Uint8Array(0) },
+      {
+        programAddress: address(3),
+        accounts: [address(1)],
+        // Leading zero bytes survive the base58.
+        data: Uint8Array.from([0, 0, 255]),
+      },
+    ]);
+  });
+
+  test("a transaction that called nothing has an empty list of called instructions, and still its own", () => {
+    const transaction = toWatchTransaction(signature("plain"), {
+      ...found,
+      meta: { ...found.meta!, innerInstructions: [] },
+    });
+    expect(transaction.instructions).toHaveLength(3);
+  });
+
+  test("what ran can't be told without the called instructions, or from one that doesn't add up", () => {
+    const withMeta = (meta: Partial<NonNullable<RpcTransaction["meta"]>>) =>
+      toWatchTransaction(signature("thin"), {
+        ...found,
+        meta: { ...found.meta!, ...meta },
+      }).instructions;
+    // A node that kept none.
+    expect(withMeta({ innerInstructions: null })).toBeNull();
+    expect(withMeta({ innerInstructions: undefined })).toBeNull();
+    // An account the transaction doesn't have.
+    expect(
+      withMeta({
+        innerInstructions: [
+          { index: 0, instructions: [instruction(2, [6], [])] },
+        ],
+      })
+    ).toBeNull();
+    expect(
+      withMeta({
+        innerInstructions: [
+          { index: 0, instructions: [instruction(9, [], [])] },
+        ],
+      })
+    ).toBeNull();
+    // Data that isn't base58.
+    expect(
+      withMeta({
+        innerInstructions: [
+          {
+            index: 0,
+            instructions: [{ ...instruction(2, [], []), data: "0OIl" }],
+          },
+        ],
+      })
+    ).toBeNull();
+    // And a transaction whose own instructions the node didn't give.
+    expect(
+      toWatchTransaction(signature("thin"), {
+        ...found,
+        transaction: { message: { accountKeys: [address(1)] } },
+      }).instructions
+    ).toBeNull();
+  });
+
+  test("keeps its slot, time, logs, and every amount to the base unit", () => {
+    expect(toWatchTransaction(signature("pull"), found)).toMatchObject({
+      signature: "pull",
+      slot: 520_880_858n,
+      blockTime: 1_794_346_830n,
+      failed: false,
+      preTokenBalances: [
+        { accountIndex: 2, amount: 4_258_319_012n },
+        { accountIndex: 4, amount: 19_351_153_569_170n },
+      ],
+      postTokenBalances: [
+        { accountIndex: 2, amount: 12_975_383n },
+        { accountIndex: 4, amount: 19_351_153_569_170n },
+      ],
+      logMessages: ["Program log: one", "Program log: two"],
+    });
+  });
+
+  test("a transaction that failed says so", () => {
+    expect(
+      toWatchTransaction(signature("failed"), {
+        ...found,
+        meta: { ...found.meta!, err: { InstructionError: [1, "Custom"] } },
+      }).failed
+    ).toBe(true);
+  });
+
+  test("a legacy transaction has no loaded addresses", () => {
+    expect(
+      toWatchTransaction(signature("legacy"), {
+        ...found,
+        meta: { ...found.meta!, loadedAddresses: undefined },
+      }).accountKeys
+    ).toEqual([address(1), address(2), address(3)]);
+  });
+
+  test("without metadata nothing is claimed of it: no logs, no balances, not failed", () => {
+    expect(
+      toWatchTransaction(signature("bare"), { ...found, meta: null })
+    ).toEqual({
+      signature: signature("bare"),
+      slot: 520_880_858n,
+      blockTime: 1_794_346_830n,
+      failed: false,
+      accountKeys: [address(1), address(2), address(3)],
+      preTokenBalances: null,
+      postTokenBalances: null,
+      logMessages: null,
+      instructions: null,
+    });
+  });
+
+  test("a node that gives no logs or balances gives none here", () => {
+    const transaction = toWatchTransaction(signature("thin"), {
+      ...found,
+      meta: {
+        err: null,
+        preTokenBalances: null,
+        postTokenBalances: undefined,
+        logMessages: null,
+      },
+    });
+    expect(transaction.logMessages).toBeNull();
+    // Not empty lists: a list the node didn't give says nothing.
+    expect(transaction.preTokenBalances).toBeNull();
+    expect(transaction.postTokenBalances).toBeNull();
+    expect(transaction.instructions).toBeNull();
+  });
+
+  test("a transaction that names no token program has empty lists of balances, which says no amount moved", () => {
+    const transaction = toWatchTransaction(signature("transfer"), {
+      ...found,
+      meta: { ...found.meta!, preTokenBalances: [], postTokenBalances: [] },
+    });
+    expect(transaction.preTokenBalances).toEqual([]);
+    expect(transaction.postTokenBalances).toEqual([]);
+  });
+});
+
+describe("a block read with accounts only", () => {
+  const keys = (...seeds: number[]) =>
+    seeds.map((seed) => ({
+      pubkey: address(seed),
+      signer: seed === 1,
+      writable: true,
+      source: seed > 10 ? "lookupTable" : "transaction",
+    }));
+  const found: RpcBlock = {
+    blockTime: 1_794_346_830n,
+    rewards: [
+      { pubkey: address(70), rewardType: "Rent" },
+      { pubkey: address(71), rewardType: "Fee" },
+    ],
+    transactions: [
+      {
+        meta: {
+          err: null,
+          preTokenBalances: [balance(1, "10")],
+          postTokenBalances: [balance(1, "7")],
+        },
+        transaction: {
+          signatures: [signature("first"), signature("co-signer")],
+          accountKeys: keys(1, 2, 11),
+        },
+      },
+      {
+        meta: { err: { InstructionError: [0, "Custom"] } },
+        transaction: {
+          signatures: [signature("second")],
+          accountKeys: keys(3),
+        },
+      },
+    ],
+  };
+
+  test("keeps the block's own order, each transaction named by its first signature", () => {
+    const block = toWatchBlock(520_880_858n, found);
+    expect(
+      block.transactions.map((transaction) => transaction.signature)
+    ).toEqual([signature("first"), signature("second")]);
+    expect(block.transactions.map((transaction) => transaction.failed)).toEqual(
+      [false, true]
+    );
+  });
+
+  test("gives the slot and time for every transaction, and no logs", () => {
+    const block = toWatchBlock(520_880_858n, found);
+    expect(block.slot).toBe(520_880_858n);
+    expect(block.blockTime).toBe(1_794_346_830n);
+    expect(
+      toWatchBlock(520_880_858n, { ...found, blockTime: null }).blockTime
+    ).toBeNull();
+    expect(block.transactions[0]).toEqual({
+      signature: signature("first"),
+      slot: 520_880_858n,
+      blockTime: 1_794_346_830n,
+      failed: false,
+      // The node lists the loaded address after the static ones already.
+      accountKeys: [address(1), address(2), address(11)],
+      preTokenBalances: [{ accountIndex: 1, amount: 10n }],
+      postTokenBalances: [{ accountIndex: 1, amount: 7n }],
+      // A block read with accounts only carries neither.
+      logMessages: null,
+      instructions: null,
+    });
+  });
+
+  test("the validator is the one the block's fees were paid to", () => {
+    expect(toWatchBlock(1n, found).leader).toBe(address(71));
+    expect(toWatchBlock(1n, { ...found, rewards: [] }).leader).toBeNull();
+    expect(toWatchBlock(1n, { ...found, rewards: null }).leader).toBeNull();
+    expect(
+      toWatchBlock(1n, {
+        ...found,
+        rewards: [{ pubkey: address(70), rewardType: "Voting" }],
+      }).leader
+    ).toBeNull();
+  });
+});
+
+describe("spacing requests out, and asking again when told to wait", () => {
+  const tooMany = () =>
+    new SolanaError(SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR, {
+      headers: new Headers(),
+      message: "Too Many Requests",
+      statusCode: 429,
+    });
+
+  /** A clock that only moves when the sender sleeps. */
+  function clock() {
+    let time = 1_000_000;
+    const sleeps: number[] = [];
+    return {
+      sleeps,
+      now: () => time,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        time += ms;
+      },
+    };
+  }
+
+  test("requests leave one after the other, at least the spacing apart", async () => {
+    const { now, sleep, sleeps } = clock();
+    const send = createPacedSender({ now, sleep });
+    const left: number[] = [];
+    const results = await Promise.all(
+      [1, 2, 3].map((value) =>
+        send(async () => {
+          left.push(now());
+          return value;
+        })
+      )
+    );
+    expect(results).toEqual([1, 2, 3]);
+    expect(left).toEqual([
+      1_000_000,
+      1_000_000 + REQUEST_SPACING_MS,
+      1_000_000 + 2 * REQUEST_SPACING_MS,
+    ]);
+    expect(sleeps).toEqual([REQUEST_SPACING_MS, REQUEST_SPACING_MS]);
+  });
+
+  test("a request the node refused as one too many is sent again after a pause", async () => {
+    const { now, sleep, sleeps } = clock();
+    const send = createPacedSender({ now, sleep, spacingMs: 0 });
+    let attempts = 0;
+    const result = await send(async () => {
+      attempts += 1;
+      if (attempts < 3) throw tooMany();
+      return "answer";
+    });
+    expect(result).toBe("answer");
+    expect(attempts).toBe(3);
+    expect(sleeps).toEqual(TOO_MANY_REQUESTS_PAUSES_MS.slice(0, 2));
+  });
+
+  test("after the last pause the refusal is passed on", async () => {
+    const { now, sleep, sleeps } = clock();
+    const send = createPacedSender({ now, sleep, spacingMs: 0 });
+    let attempts = 0;
+    await expect(
+      send(async () => {
+        attempts += 1;
+        throw tooMany();
+      })
+    ).rejects.toThrow("Too Many Requests");
+    expect(attempts).toBe(TOO_MANY_REQUESTS_PAUSES_MS.length + 1);
+    expect(sleeps).toEqual([...TOO_MANY_REQUESTS_PAUSES_MS]);
+  });
+
+  test("any other error is passed on at once, and the next request still leaves", async () => {
+    const { now, sleep, sleeps } = clock();
+    const send = createPacedSender({ now, sleep, spacingMs: 0 });
+    let attempts = 0;
+    const noBlock = new SolanaError(
+      SOLANA_ERROR__JSON_RPC__SERVER_ERROR_BLOCK_NOT_AVAILABLE,
+      { __serverMessage: "Block not available for slot 9" }
+    );
+    await expect(
+      send(async () => {
+        attempts += 1;
+        throw noBlock;
+      })
+    ).rejects.toBe(noBlock);
+    expect(attempts).toBe(1);
+    expect(sleeps).toEqual([]);
+    expect(await send(async () => "next")).toBe("next");
+  });
+
+  test("another HTTP error isn't a reason to ask again", async () => {
+    const { now, sleep } = clock();
+    const send = createPacedSender({ now, sleep, spacingMs: 0 });
+    let attempts = 0;
+    await expect(
+      send(async () => {
+        attempts += 1;
+        throw new SolanaError(SOLANA_ERROR__RPC__TRANSPORT_HTTP_ERROR, {
+          headers: new Headers(),
+          message: "Bad Gateway",
+          statusCode: 502,
+        });
+      })
+    ).rejects.toThrow("Bad Gateway");
+    expect(attempts).toBe(1);
+  });
+});
