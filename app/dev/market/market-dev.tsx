@@ -3,6 +3,7 @@
 import { useState } from "react";
 import useSWR from "swr";
 import { TokenChart } from "../../components/token-chart";
+import type { BirdeyeChartTheme } from "../../lib/market/birdeye-chart";
 import { useMarketToken, useMarketTokens } from "../../lib/hooks/use-market";
 import type {
   MarketAmount,
@@ -338,6 +339,7 @@ export function MarketDev() {
   const [shown, setShown] = useState<{ mint: string; pool: string } | null>(
     null
   );
+  const [chartTheme, setChartTheme] = useState<BirdeyeChartTheme>("dark");
 
   return (
     <main className="mx-auto w-full max-w-4xl space-y-6 px-4 py-10 text-foreground">
@@ -457,19 +459,37 @@ export function MarketDev() {
             }
           />
         </div>
-        <button
-          className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
-          disabled={!preview.mint || !preview.pool}
-          onClick={() => setShown({ ...preview })}
-        >
-          Show the chart
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50"
+            disabled={!preview.mint || !preview.pool}
+            onClick={() => setShown({ ...preview })}
+          >
+            Show the chart
+          </button>
+          <span className="text-sm text-muted">Chart colours</span>
+          {(["dark", "light"] as const).map((theme) => (
+            <button
+              key={theme}
+              aria-pressed={chartTheme === theme}
+              className={`rounded-lg border px-3 py-2 text-sm ${
+                chartTheme === theme
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border"
+              }`}
+              onClick={() => setChartTheme(theme)}
+            >
+              {theme === "dark" ? "Dark" : "Light"}
+            </button>
+          ))}
+        </div>
         {shown && (
           <TokenChart
-            key={`${shown.mint}:${shown.pool}`}
+            key={`${shown.mint}:${shown.pool}:${chartTheme}`}
             source="birdeye"
             mint={shown.mint}
             pool={shown.pool}
+            theme={chartTheme}
           />
         )}
       </section>
