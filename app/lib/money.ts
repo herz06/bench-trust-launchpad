@@ -40,16 +40,38 @@ export function formatSol(lamports: bigint): string {
 }
 
 /**
+ * Lamports as SOL with up to six decimal places, cut off: what leaves or
+ * reaches a wallet in a trade, to the millionth of a SOL.
+ */
+export function formatSolPrecise(lamports: bigint): string {
+  const negative = lamports < 0n;
+  const abs = negative ? -lamports : lamports;
+  const millionths = abs / 1_000n;
+  if (abs > 0n && millionths === 0n) return "<0.000001 SOL";
+  const fraction = (millionths % 1_000_000n)
+    .toString()
+    .padStart(6, "0")
+    .replace(/0+$/, "");
+  return `${negative ? "-" : ""}${millionths / 1_000_000n}${fraction ? `.${fraction}` : ""} SOL`;
+}
+
+/**
  * Lamports that a member's own browser worked out, as a page shows them:
- * dollars at `solUsd` (dollars per SOL), SOL without a rate. Less than
- * half a cent is "<$0.01", never "$0.00": it is something.
+ * dollars at `solUsd` (dollars per SOL), always with their cents, or SOL
+ * to the millionth without a rate. These are amounts a member pays,
+ * receives or is short of, so they aren't rounded to whole dollars: "needs
+ * $500, and you have $500" says nothing. Less than half a cent is
+ * "<$0.01", never "$0.00": it is something.
  */
 export function lamportsLabel(lamports: bigint, solUsd: number | null): string {
   if (solUsd === null || !Number.isFinite(solUsd) || solUsd <= 0)
-    return formatSol(lamports);
+    return formatSolPrecise(lamports);
   const dollars = (Number(lamports) / 1e9) * solUsd;
   if (dollars > 0 && dollars < 0.005) return "<$0.01";
-  return formatUsd(dollars);
+  return `$${dollars.toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 /** A price in SOL per token, as the routes give it, cut to three significant digits. */
