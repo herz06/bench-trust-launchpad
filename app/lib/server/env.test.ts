@@ -19,6 +19,7 @@ const production = {
   TURNKEY_API_PRIVATE_KEY: "private-key",
   TURNKEY_X_OAUTH2_CREDENTIAL_ID: "credential-id",
   TURNKEY_X_CLIENT_ID: "client-id",
+  BIRDEYE_API_KEY: "birdeye-secret-key",
 };
 
 describe("server settings", () => {
@@ -29,7 +30,7 @@ describe("server settings", () => {
     expect(parseServerEnv(production).DEV_MOCKS).toBe(false);
   });
 
-  test("production names its RPC, passkey, app and Turnkey settings, and needs the encryption key", () => {
+  test("production names its RPC, passkey, app, Turnkey and Birdeye settings, and needs the encryption key", () => {
     for (const key of [
       "SOLANA_RPC_URL",
       "PASSKEY_RP_ID",
@@ -41,6 +42,7 @@ describe("server settings", () => {
       "TURNKEY_API_PRIVATE_KEY",
       "TURNKEY_X_OAUTH2_CREDENTIAL_ID",
       "TURNKEY_X_CLIENT_ID",
+      "BIRDEYE_API_KEY",
     ] as const) {
       expect(() => parseServerEnv({ ...production, [key]: "" })).toThrow(
         new RegExp(key)
@@ -173,6 +175,35 @@ describe("server settings", () => {
       /APPROVAL_SIGNER_KEYPAIR_PATH: a key file is refused in production/
     );
     expect(parseServerEnv(production).APPROVAL_SIGNER_KEYPAIR_PATH).toBe("");
+  });
+
+  test("the Birdeye key: optional locally (no rate, so no dollars), required in production, never in an error", () => {
+    expect(parseServerEnv(base).BIRDEYE_API_KEY).toBe("");
+    expect(
+      parseServerEnv({ ...base, BIRDEYE_API_KEY: "  " }).BIRDEYE_API_KEY
+    ).toBe("");
+    expect(
+      parseServerEnv({ ...base, BIRDEYE_API_KEY: " birdeye-secret-key " })
+        .BIRDEYE_API_KEY
+    ).toBe("birdeye-secret-key");
+    expect(parseServerEnv(production).BIRDEYE_API_KEY).toBe(
+      "birdeye-secret-key"
+    );
+
+    const settings: Record<string, string> = { ...production };
+    delete settings.BIRDEYE_API_KEY;
+    expect(() => parseServerEnv(settings)).toThrow(
+      /BIRDEYE_API_KEY: is required/
+    );
+    // Another setting's problem doesn't show the key either.
+    let message = "";
+    try {
+      parseServerEnv({ ...production, APP_URL: "not-a-url" });
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toContain("APP_URL");
+    expect(message).not.toContain("birdeye-secret-key");
   });
 
   test("founders by X account id", () => {
