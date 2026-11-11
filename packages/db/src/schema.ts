@@ -1,6 +1,9 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
+  boolean,
   check,
+  foreignKey,
   index,
   integer,
   pgEnum,
@@ -189,3 +192,142 @@ export const pendingCloses = pgTable("pending_closes", {
   transaction: text().notNull(),
   createdAt: createdAt(),
 });
+
+/**
+ * Phase 2: what Bench's own program did on live tokens, read from the chain: every pull, every
+ * restart finished by `reseed`, every fee claim and every collection. A copy of public chain
+ * data, kept so a token's history and Bench's accounting don't have to be read from the chain
+ * each time.
+ *
+ * A row's amounts come from the program's own event in the transaction's logs. Where the logs
+ * were cut off or don't say what the transaction's instructions did, the row is there without
+ * them (a pull without its number): that it happened is known from the instruction. A row of
+ * the kind `unreadable` marks a transaction whose logs show an event of the token that no
+ * instruction in it accounts for.
+ *
+ * Deliberately no wallet, no member and no lookup hash: a row names its transaction, and whoever
+ * signed it is found on the chain. Rows are only ever added.
+ */
+export const tokenEvents = pgTable(
+  "token_events",
+  {
+    /** The token's mint (a Solana address). One transaction can hold rows of several tokens. */
+    mint: text().notNull(),
+    /** The transaction's signature. */
+    signature: text().notNull(),
+    /** The row's place among the token's rows of its transaction, from 0. */
+    ordinal: integer().notNull(),
+    kind: text().notNull(),
+    slot: bigint({ mode: "bigint" }).notNull(),
+    /** The block's time. */
+    blockTime: timestamp("block_time", { withTimezone: true }).notNull(),
+    /** A pull: which pull of this token it was, from 1. */
+    pullNumber: integer("pull_number"),
+    /** A pull or a claim: lamports paid into the owner's wallet. */
+    paidLamports: bigint("paid_lamports", { mode: "bigint" }),
+    /** A pull or a collection: the owner's lamports left in the token's SOL vault. */
+    keptLamports: bigint("kept_lamports", { mode: "bigint" }),
+    /** A pull, a claim or a collection: the position's fees taken out of the pool, and Bench's half. */
+    feesLamports: bigint("fees_lamports", { mode: "bigint" }),
+    benchFeesLamports: bigint("bench_fees_lamports", { mode: "bigint" }),
+    /** A pull or a restart: vault tokens sold, in base units. */
+    tokensSold: bigint("tokens_sold", { mode: "bigint" }),
+    /** A restart: lamports its finishing sell brought. */
+    reseedLamports: bigint("reseed_lamports", { mode: "bigint" }),
+    /** A pull: whether its restart was left to `reseed`. */
+    restartPending: boolean("restart_pending"),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.mint, table.signature, table.ordinal] }),
+    check(
+      "token_events_kind",
+      sql`${table.kind} in ('pulled', 'reseeded', 'fees_claimed', 'fees_collected', 'unreadable')`,
+    ),
+    // A token's pulls are numbered by the program: each number once.
+    uniqueIndex("token_events_pull_number_unique").on(table.mint, table.pullNumber),
+    index("token_events_mint_slot_index").on(table.mint, table.slot),
+  ],
+);
+
+/** Phase 2: how far each token's own transactions have been read: the newest one processed. */
+export const tokenEventCursors = pgTable("token_event_cursors", {
+  /** The token's mint. */
+  mint: text().primaryKey(),
+  /** The newest transaction read, and its slot. */
+  signature: text().notNull(),
+  slot: bigint({ mode: "bigint" }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
+ * Phase 2: one row per pull that was checked for front-running (docs/creator-withdrawal-model.md,
+ * Pull without warning 7): the facts, from which the verdict is worked out when it is reported.
+ * A pull without a row hasn't been checked yet. Rows are only ever added.
+ *
+ * A check is of a pull's transaction and its token's pool: what left that pool before that
+ * transaction. So it is named by both, and pulls of two tokens in one transaction each have
+ * their own.
+ */
+export const pullChecks = pgTable(
+  "pull_checks",
+  {
+    /** The pull's signature. */
+    pullSignature: text("pull_signature").notNull(),
+    /** The pulled token's mint. */
+    mint: text().notNull(),
+    slot: bigint({ mode: "bigint" }).notNull(),
+    /** The pull's place in its block. */
+    txIndex: integer("tx_index").notNull(),
+    /** The validator that produced the pull's block, by identity; null if it can't be told. */
+    leader: text(),
+    /**
+     * The first slot of the 151 blocks before the pull, as long as its blockhash can have lived;
+     * null if the pull didn't come through Bench.
+     */
+    windowStartSlot: bigint("window_start_slot", { mode: "bigint" }),
+    /** From when on everything before the pull was read. */
+    contextStartTime: timestamp("context_start_time", { withTimezone: true }).notNull(),
+    checkedAt: timestamp("checked_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.pullSignature, table.mint] })],
+);
+
+/**
+ * Phase 2: the transactions that took SOL out of a pool before a checked pull. No wallet: who
+ * sent one is found from its signature on the chain.
+ */
+export const pullCheckOutflows = pgTable(
+  "pull_check_outflows",
+  {
+    /** The check it belongs to: the pull's signature and the pulled token's mint. */
+    pullSignature: text("pull_signature").notNull(),
+    mint: text().notNull(),
+    /** The transaction that took SOL out. */
+    signature: text().notNull(),
+    slot: bigint({ mode: "bigint" }).notNull(),
+    /** The block's time; null if the node didn't say. */
+    blockTime: timestamp("block_time", { withTimezone: true }),
+    /** Its place in its block, where the check read that block whole; null otherwise. */
+    txIndex: integer("tx_index"),
+    /** The validator that led its slot, by identity; null if it can't be told. */
+    leader: text(),
+    /** Lamports that left the pool's SOL vault, less what Bench's own events account for. */
+    solOutLamports: bigint("sol_out_lamports", { mode: "bigint" }).notNull(),
+    /** How the pool's token vault changed, in base units: up for a sell, down for a withdrawal. */
+    tokenDelta: bigint("token_delta", { mode: "bigint" }).notNull(),
+  },
+  (table) => [
+    // Named here, like the key below: the generated names are longer than Postgres keeps.
+    primaryKey({
+      name: "pull_check_outflows_pk",
+      columns: [table.pullSignature, table.mint, table.signature],
+    }),
+    // An outflow belongs to a pull's check.
+    foreignKey({
+      name: "pull_check_outflows_pull_fk",
+      columns: [table.pullSignature, table.mint],
+      foreignColumns: [pullChecks.pullSignature, pullChecks.mint],
+    }),
+  ],
+);

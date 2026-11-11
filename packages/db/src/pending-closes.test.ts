@@ -40,12 +40,12 @@ const NOT_NULL_VIOLATION = "23502";
 const NO_PRIVILEGE = "42501"; // insufficient_privilege
 
 describe("migration 0008", () => {
-  test("comes last, after every earlier migration, so a migrated database applies it", () => {
+  test("comes after every earlier migration, so a migrated database applies it", () => {
     const journal = JSON.parse(readFileSync(`${MIGRATIONS}/meta/_journal.json`, "utf8")) as Journal;
-    const last = journal.entries.at(-1)!;
-    expect({ idx: last.idx, tag: last.tag }).toEqual({ idx: 8, tag: "0008_pending_closes" });
+    const own = journal.entries[8];
+    expect({ idx: own.idx, tag: own.tag }).toEqual({ idx: 8, tag: "0008_pending_closes" });
     // Drizzle applies a migration only if it is newer than the last one the database recorded.
-    for (const entry of journal.entries.slice(0, -1)) expect(entry.when).toBeLessThan(last.when);
+    for (const entry of journal.entries.slice(0, 8)) expect(entry.when).toBeLessThan(own.when);
   });
 
   test("creates the table and grants the app's role, and touches nothing else", () => {
@@ -213,6 +213,8 @@ run("pending_closes", () => {
     });
 
     test("0007's grants on the other tables are as they were", async () => {
+      // Every table the app's role can reach, later migrations' tables included (0009's are
+      // checked in token-events.test.ts).
       const grants = await owner`
         select table_name, string_agg(privilege_type, ',' order by privilege_type) as privileges
         from information_schema.role_table_grants
@@ -223,7 +225,11 @@ run("pending_closes", () => {
         ["connection_requests", "INSERT,SELECT,UPDATE"],
         ["connections", "INSERT,SELECT"],
         ["pending_closes", "DELETE,INSERT,SELECT"],
+        ["pull_check_outflows", "INSERT,SELECT"],
+        ["pull_checks", "INSERT,SELECT"],
         ["sessions", "DELETE,INSERT,SELECT"],
+        ["token_event_cursors", "INSERT,SELECT,UPDATE"],
+        ["token_events", "INSERT,SELECT"],
         ["users", "INSERT,SELECT,UPDATE"],
         ["wallet_claims", "DELETE,INSERT,SELECT,UPDATE"],
       ]);
