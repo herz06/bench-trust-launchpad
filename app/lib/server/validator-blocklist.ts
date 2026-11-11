@@ -48,4 +48,13 @@ export type ReviewedTransaction = {
   since: string;
 };
 
-export const REVIEWED_TRANSACTIONS: readonly ReviewedTransaction[] = [];
+export const REVIEWED_TRANSACTIONS: readonly ReviewedTransaction[] = [
+  {
+    // Devnet, TT 12 (docs/docs-index.md, step 8): the watch's own test.
+    signature:
+      "5zAriynNkbLkxiL7ewqnGEYJacAaexhggy4d3tMboL3rsikmieeHAFkjdvo4YLL8Gnof5URoPdHCPs4TjRZMxZ8U",
+    reason:
+      "staged on devnet to check the watch: a generated member sold 0.1 SOL of the token 25 slots before the generated owner's pull",
+    since: "2026-11-11",
+  },
+];
