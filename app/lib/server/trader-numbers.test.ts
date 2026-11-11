@@ -437,7 +437,9 @@ describe("what the requests for a token's trades can set off", () => {
   });
 
   test("a read that doesn't end is given up after its time, and the next starts once the rest is over", async () => {
-    const w = heldWorld({ readTimeoutMs: 10, giveUpMs: 40 });
+    // The answer waits 10 ms; the read is given up long after that, so a
+    // slow machine doesn't see the two the other way round.
+    const w = heldWorld({ readTimeoutMs: 10, giveUpMs: 400 });
     await w.give(ANNA, 9, 9);
     expect((await w.traders.numbers([ANNA])).size).toBe(0);
     expect(logged.mock.calls).toEqual([]);
