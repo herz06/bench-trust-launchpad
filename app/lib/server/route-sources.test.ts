@@ -225,6 +225,7 @@ describe("the routes under /api/me/", () => {
           sessionUser: async () => null,
           memberWallet: async () => null,
           isNetworkMember: async () => false,
+          acceptedTerms: async () => false,
         }),
     },
     "app/api/me/people/route.ts": {

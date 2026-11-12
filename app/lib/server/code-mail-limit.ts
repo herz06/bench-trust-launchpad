@@ -1,0 +1,79 @@
+import "server-only";
+import { createRateLimiter } from "./rate-limit";
+
+/**
+ * How many mails with a sign-up code go out, per server instance (in
+ * memory, like every limit here).
+ *
+ * A member's own limit (onboarding-runtime.ts) bounds what one X account
+ * can ask for. It doesn't bound what many accounts can do together: aim
+ * their forms at one mailbox, or use up Bench's mail plan with made-up
+ * addresses, after which nobody could sign up. So two more counts stand in
+ * front of the mailer:
+ *
+ * - **per address** (compared without its case): 5 in an hour, whoever
+ *   asks;
+ * - **in all:** 1,000 in an hour.
+ *
+ * A mail that is held back counts as one that didn't go out: the member
+ * reads that it couldn't be sent, and the code is taken back
+ * (onboarding.ts: startSignUp). Only a mail that is about to be sent is
+ * counted: a form that was refused before that costs nothing here.
+ *
+ * Nothing of an address is logged or leaves this module: the counts are
+ * kept under the address itself, in memory, for an hour.
+ */
+
+const HOUR = 60 * 60_000;
+
+export const CODE_MAIL_LIMITS = {
+  perAddress: { limit: 5, windowMs: HOUR },
+  inAll: { limit: 1_000, windowMs: HOUR },
+};
+
+/** Whether a mail with a code may go out now, or which count holds it back. */
+export type CodeMailVerdict = "ok" | "address_limit" | "overall_limit";
+
+/**
+ * A counter of code mails. `allow(address)` counts one mail to `address`
+ * and says whether it may go.
+ */
+export function createCodeMailLimit(
+  limits: {
+    perAddress: { limit: number; windowMs: number };
+    inAll: { limit: number; windowMs: number };
+  } = CODE_MAIL_LIMITS,
+  now: () => number = Date.now
+): (address: string) => CodeMailVerdict {
+  const perAddress = createRateLimiter(
+    limits.perAddress.limit,
+    limits.perAddress.windowMs,
+    now
+  );
+  const inAll = createRateLimiter(
+    limits.inAll.limit,
+    limits.inAll.windowMs,
+    now
+  );
+  return (address) => {
+    // The address's own count first: a mailbox that is full for the hour
+    // takes nothing from what everyone shares.
+    if (!perAddress(address.trim().toLowerCase())) return "address_limit";
+    return inAll("all") ? "ok" : "overall_limit";
+  };
+}
+
+/** This server's count. */
+const count = createCodeMailLimit();
+
+/**
+ * Whether one more mail with a code may go to `address` now. Asking
+ * counts. A mail that is held back is logged as a fixed line that names
+ * the count and nothing else.
+ */
+export function allowCodeMail(address: string): boolean {
+  const verdict = count(address);
+  if (verdict === "ok") return true;
+  console.error(`[onboarding] code mail held back: ${verdict}`);
+  return false;
+}

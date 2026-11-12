@@ -92,6 +92,23 @@ const runtimeEnvSchema = z
      * into a response or a log. Without it the market data is in SOL alone.
      */
     BIRDEYE_API_KEY: optionalString,
+    /**
+     * Resend's API key: Bench's mails, which are the code that confirms an
+     * email address and the notice of a new invitation (mailer.ts). A secret:
+     * it goes into the request to Resend and never into a response or a log.
+     * Without it a dev build keeps its mails in an outbox and sends none.
+     */
+    RESEND_API_KEY: optionalString,
+    /** Who Bench's mails come from, as Resend takes it: `Bench <hello@bench.markets>`. */
+    MAIL_FROM: optionalString,
+    /**
+     * twitterapi.io's API key: finding an X account by its handle, so that an
+     * invite is addressed to the account's id (x-directory.ts;
+     * docs/connections-and-approvals.md, section 1). A secret, like the
+     * others. A dev build with the fake X login needs none: its accounts are
+     * made up.
+     */
+    TWITTERAPI_IO_KEY: optionalString,
     /** Founders by X account id (comma-separated): network members without an invitation. */
     FOUNDER_X_USER_IDS: optionalString.transform((value) =>
       (value ?? "")
@@ -161,6 +178,9 @@ const runtimeEnvSchema = z
         TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
         BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
+        RESEND_API_KEY: env.RESEND_API_KEY,
+        MAIL_FROM: env.MAIL_FROM,
+        TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY,
       };
       for (const [key, value] of Object.entries(required)) {
         if (!value) {
@@ -223,6 +243,11 @@ const runtimeEnvSchema = z
       APPROVAL_SIGNER_KEYPAIR_PATH: env.APPROVAL_SIGNER_KEYPAIR_PATH ?? "",
       /** Empty without a key: then there is no SOL/USD rate, and nothing is shown in dollars. */
       BIRDEYE_API_KEY: env.BIRDEYE_API_KEY ?? "",
+      /** Empty without a key: a dev build then keeps its mails in an outbox. */
+      RESEND_API_KEY: env.RESEND_API_KEY ?? "",
+      MAIL_FROM: env.MAIL_FROM ?? "",
+      /** Empty without a key: no X account can be looked up, except the fake login's. */
+      TWITTERAPI_IO_KEY: env.TWITTERAPI_IO_KEY ?? "",
       /** Token files go to the fake permanent storage (dev builds only), not Arweave. */
       PERMANENT_STORAGE_FAKE: Boolean(env.PERMANENT_STORAGE_FAKE && devMocks),
       PASSKEY_RP_ID: env.PASSKEY_RP_ID ?? "localhost",

@@ -20,4 +20,6 @@ export type MePayload = {
   network: boolean;
   /** Finished signing up: a Bench handle and a confirmed email. */
   onboarded: boolean;
+  /** Accepted the terms as they stand now (app/lib/onboarding/terms.ts). */
+  terms: boolean;
 };

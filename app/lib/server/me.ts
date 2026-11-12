@@ -1,8 +1,10 @@
 import "server-only";
 import { cookies } from "next/headers";
 import { cache } from "react";
+import { TERMS_VERSION } from "../onboarding/terms";
 import type { MePayload } from "../session/types";
 import { isNetworkMember } from "./network";
+import { hasAcceptedTerms } from "./onboarding";
 import { findSessionUser, getSessionUser, sessionCookieName } from "./session";
 import { memberWallet } from "./wallets";
 
@@ -23,6 +25,8 @@ export type MeDependencies = {
   sessionUser(): Promise<MeUser | null>;
   memberWallet(userId: string): Promise<string | null>;
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
+  /** Whether the member accepted the terms as they stand now. */
+  acceptedTerms(userId: string): Promise<boolean>;
 };
 
 /**
@@ -34,7 +38,7 @@ export type MeDependencies = {
  */
 export function mePayloadOf(
   user: MeUser,
-  extras: { wallet: string | null; network: boolean }
+  extras: { wallet: string | null; network: boolean; terms: boolean }
 ): MePayload {
   return {
     handle: user.benchHandle ?? user.xHandle,
@@ -46,6 +50,7 @@ export function mePayloadOf(
     tokenNumber: user.tokenNumber,
     network: extras.network,
     onboarded: user.onboardedAt !== null,
+    terms: extras.terms,
   };
 }
 
@@ -53,17 +58,19 @@ export function mePayloadOf(
 export async function readMe(deps: MeDependencies): Promise<MePayload | null> {
   const user = await deps.sessionUser();
   if (!user) return null;
-  const [wallet, network] = await Promise.all([
+  const [wallet, network, terms] = await Promise.all([
     deps.memberWallet(user.id),
     deps.isNetworkMember({ xUserId: user.xUserId }),
+    deps.acceptedTerms(user.id),
   ]);
-  return mePayloadOf(user, { wallet, network });
+  return mePayloadOf(user, { wallet, network, terms });
 }
 
 export const meDependencies: MeDependencies = {
   sessionUser: getSessionUser,
   memberWallet: (userId) => memberWallet(userId),
   isNetworkMember: (member) => isNetworkMember(member),
+  acceptedTerms: (userId) => hasAcceptedTerms(userId, TERMS_VERSION),
 };
 
 /**

@@ -12,6 +12,7 @@ const lena: MePayload = {
   tokenNumber: 7,
   network: true,
   onboarded: true,
+  terms: true,
 };
 
 /** A stand-in for `fetch` that answers every request the same way. */

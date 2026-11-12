@@ -11,6 +11,13 @@
 - Founders are listed by X account id, not by handle, because a handle can change owners.
 - An invite is addressed to the X account id that a lookup of the handle gives, never to an id the browser sends. The lookup goes to twitterapi.io (decided 2026-11-11).
 - People outside the network can still sign up, hold a balance and trade live tokens like anyone else. Without connections they have no trusted-sale access and no on-chain token.
+- **As built (2026-11-12):**
+    - An invite is sent, and accepted, in one database transaction each, with a lock per pair of people: two requests at once leave one invite and one connection.
+    - A member can send 50 invites in 24 hours.
+    - Someone who has already been invited by the other person is pointed to that invite instead of sending a second one.
+    - Only the invited X account can accept an invite.
+    - The browser sends a handle and nothing else, and never learns an X account's id. The suggestions shown while a handle is typed come from twitterapi.io too. They say nothing about Bench: not whether an account is a member.
+    - A handle is looked up for every invite and the answer is never kept, since a handle can change owners.
 
 A connection is a mutual statement of trust, made when one person accepts the other's invite. It's permanent, and it gives both people the same three things about each other:
 
@@ -30,7 +37,7 @@ A live token is public: anyone can trade it, and a connection needs no approval 
 | Close lapsed after 7 days (outage) | Same as open |
 | Live | Targeted buys and sells on the market, like any trader; tokens from an earlier deposit arrive automatically |
 
-On the Connections page, the Trade button on a connection's row follows this table: Deposit while the sale is open, Buy once the token is live, otherwise disabled with the reason.
+On the Connections page, the button on a connection's row is Buy once the token is live and Deposit while it isn't. Both lead to the token's page, which follows this table and says the reason where nothing can be done. (Changed 2026-11-12, step 9, part 4. Before: the row's button itself followed the table, "otherwise disabled with the reason". The Connections page knows which tokens are live, not where a sale stands; the token's page does.) A row says nothing about a token, and offers no button, while Bench hasn't confirmed that the live token with the person's number is theirs.
 
 **Connections can be made at any time.** Access is checked at each deposit, not fixed when a trusted sale opens:
 - **Both trusted sales open:** each can deposit into the other's sale right away.

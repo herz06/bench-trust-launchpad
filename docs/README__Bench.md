@@ -49,6 +49,8 @@ Signing up is required via X account and handled with Turnkey. Every account get
 
 After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed. No passkey is asked for at sign-up: it is set up in Settings and only ever asked for to pull liquidity.
 
+Before that, a new member accepts Bench's terms, which say that their trusted sale opens at their first connection. The email address is confirmed with a six-digit code that is sent to it. Until the terms are accepted and the address is confirmed, both steps stand in front of every page: the pages can be seen behind them, but not used.
+
 Any X account can sign up. Getting into the network takes an invitation (see Connections).
 
 ### 2. Connections

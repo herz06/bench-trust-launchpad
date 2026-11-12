@@ -2,7 +2,7 @@
 
 import { useSession } from "@/app/lib/session/session";
 import { AppShell } from "./app-shell";
-import { Building } from "./building";
+import { ConnectionsView } from "./connections-view";
 import { SignedOutHero } from "./signed-out-hero";
 
 /**
@@ -20,7 +20,7 @@ export function HomeView({
     <AppShell view="connect">
       <section role="tabpanel" aria-label="Connections">
         {me && !forceSignedOut ? (
-          <Building what="The Connections page" />
+          <ConnectionsView me={me} />
         ) : (
           <SignedOutHero />
         )}
