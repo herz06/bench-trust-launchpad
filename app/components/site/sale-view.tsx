@@ -687,12 +687,16 @@ export function SalePage({
         </div>
         <div>
           <small>Projected opening market cap</small>
-          <b className="num">{money(sale.projected.marketCap)}</b>
+          <b className="num">
+            {sale.projected ? money(sale.projected.marketCap) : "—"}
+          </b>
         </div>
         <div>
           <small>The sale would hold</small>
           <b className="num">
-            {supplyShareLabel(sale.projected.tokens)} of supply
+            {sale.projected
+              ? `${supplyShareLabel(sale.projected.tokens)} of supply`
+              : "—"}
           </b>
         </div>
       </div>
@@ -719,7 +723,7 @@ export function SalePage({
                   ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or taken back now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be taken back again.`
                   : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches: everything committed buys tokens at the opening, at the same price for every depositor, and each gets their share of them by what they deposited. The more is committed, the higher the opening price. A deposit can be taken back in full until the owner closes the sale.`}{" "}
                 With nothing committed a token opens at a market cap of{" "}
-                {money(sale.startingMarketCap)}.
+                {sale.startingMarketCap ? money(sale.startingMarketCap) : "—"}.
               </span>
             </p>
           </div>

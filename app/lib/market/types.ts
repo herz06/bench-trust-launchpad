@@ -154,12 +154,28 @@ export type MarketSale = {
   mint: string;
   /** "open": deposits and take-backs; "closed": the owner closed it and the launch is on its way, nothing moves; "lapsed": closed 7 days ago without a launch, so open again. */
   phase: "open" | "closed" | "lapsed";
+  /**
+   * The launch has happened: the token's own state says live, and the
+   * server's list doesn't have it as live yet (for up to a minute). `phase`
+   * is "closed" then: nothing can be deposited or taken back, and the
+   * depositors' tokens are being paid out.
+   */
+  launched: boolean;
   /** What is committed now. Frozen once the sale is closed. */
   committed: MarketAmount;
   /** How many depositors hold a deposit. */
   depositors: number;
   /** Unix time, in seconds, of the owner's close; null while the sale is open. */
   closedAt: number | null;
+  /** The template's starting market cap; null while the program's settings have no template: nothing can launch then, and nothing is projected. */
+  startingMarketCap: MarketAmount | null;
+  /** What the launch would give with what is committed now; null without a template. */
+  projected: {
+    /** The opening market cap. */
+    marketCap: MarketAmount;
+    /** The tokens the sale would buy, in base units (6 decimals), written out in full: its share of the fixed supply is what the page shows. */
+    tokens: string;
+  } | null;
   /**
    * Whether Bench has confirmed who owns the token: the wallet its state
    * names on the chain belongs to the member whose token number this is
@@ -169,15 +185,6 @@ export type MarketSale = {
    * still holds from before the token was opened can't know better.
    */
   ownerConfirmed: boolean;
-  /** The template's starting market cap: what a token opens at with nothing committed. */
-  startingMarketCap: MarketAmount;
-  /** What the launch would give with what is committed now (creator-withdrawal-model.md, Template, Transparency). */
-  projected: {
-    /** The opening market cap. */
-    marketCap: MarketAmount;
-    /** The tokens the sale would buy, in base units (6 decimals), written out in full: its share of the fixed supply is what the page shows. */
-    tokens: string;
-  };
 };
 
 /** What `GET /api/market/tokens/<number>` answers for a live token. */
@@ -222,6 +229,8 @@ export type MarketSaleTokenPayload = {
    * read.
    */
   readAt: number;
+  /** The read after `readAt` failed: these are the last figures that could be read, at most a minute old. */
+  stale: boolean;
   solUsd: SolUsdRate | null;
   chart: ChartSource;
   token: null;
@@ -255,6 +264,8 @@ export type MarketParticipant = {
 export type MarketParticipantsPayload = {
   /** Unix time, in seconds, when the server read these from the chain. */
   readAt: number;
+  /** The read after `readAt` failed, or a new one wasn't begun yet (the cap): these are the last participants read. */
+  stale: boolean;
   /** How many depositors hold a deposit. */
   total: number;
   /** The largest deposit first, 100 at the most. */

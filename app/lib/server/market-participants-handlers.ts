@@ -15,7 +15,7 @@ import {
   type MarketSaleDependencies,
   type ReadSnapshot,
 } from "./market-handlers";
-import type { SaleParticipantsRead } from "./sale-book";
+import type { SaleFigures, SaleParticipantsRead } from "./sale-book";
 
 /**
  * GET /api/market/tokens/<number>/participants (the route file passes the
@@ -26,6 +26,11 @@ import type { SaleParticipantsRead } from "./sale-book";
  *   tickets of its mint that hold a deposit, the largest first, 100 at the
  *   most, with how many there are in all. No session is read, and nothing
  *   is taken from the request but the token's number in the path.
+ * - `{ readAt, stale, total, participants }`. `readAt` is when the list was
+ *   read. It is read again only once the sale's figures have changed, so
+ *   it can be old and still the sale's as it is. `stale` says that a newer
+ *   list is due and isn't in: its read failed, or hasn't begun yet (the
+ *   server begins one such read a second, of all sales together).
  * - **A participant is a token number or a wallet, never a name.** A
  *   depositor whose wallet owns a Bench token, by the chain and by Bench's
  *   own record of whose wallet it is, is given as that token's number,
@@ -53,10 +58,14 @@ export type MarketParticipantsDependencies = MarketSaleDependencies & {
   /** The SOL/USD rate; null if there is none. It may reject: no dollars then. */
   solUsd(): Promise<SolUsdRate | null>;
   /**
-   * That sale's participants (sale-book.ts); null while they can't be
-   * read, and for a number the list has no sale for.
+   * That sale's participants as they stand at `figures`, the sale's figures
+   * this route was given (sale-book.ts); null while none can be served,
+   * and for a number the list has no sale for.
    */
-  saleParticipants(number: string): Promise<SaleParticipantsRead | null>;
+  saleParticipants(
+    number: string,
+    figures: SaleFigures
+  ): Promise<SaleParticipantsRead | null>;
   /**
    * By wallet: the number of the Bench token it owns, where that is
    * confirmed (trader-numbers.ts). It may reject: every participant is a
@@ -128,7 +137,9 @@ export async function handleMarketParticipants(
     if (!figures) return unavailable();
     if (figures.phase === SalePhase.Live) return notFound();
 
-    const read = await deps.saleParticipants(number);
+    // At the figures just read: the list is read again only where they
+    // have changed since it was.
+    const read = await deps.saleParticipants(number, figures);
     if (!read) return unavailable();
 
     const wallets = read.participants.map((participant) => participant.wallet);
@@ -153,6 +164,7 @@ export async function handleMarketParticipants(
     );
     const body: MarketParticipantsPayload = {
       readAt: read.readAt,
+      stale: read.stale === true,
       total: read.total,
       participants,
     };

@@ -30,7 +30,16 @@ import {
 } from "./people-handlers";
 import type { MarketTradesDependencies } from "./market-trades-handlers";
 import { createPoolTrades, type PoolTrades } from "./pool-trades";
-import { createSaleBook, createSaleRpc, type SaleBook } from "./sale-book";
+import {
+  createSaleBook,
+  createSaleRpc,
+  readSalesFigures,
+  SALE_FIGURES_REFRESH_MS,
+  SALE_STALE_MS,
+  type SaleBook,
+  type SaleFigures,
+  type SaleFiguresRead,
+} from "./sale-book";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
 import {
@@ -60,12 +69,16 @@ import { within } from "./within";
  *   live; it changes when a token is opened and when one launches;
  * - the live tokens' numbers at most every 5 seconds (a few requests per
  *   hundred tokens);
- * - one read is in flight at a time, and whoever asks meanwhile waits for it.
+ * - the figures of the tokens whose sale runs at most every 5 seconds, all
+ *   of them in one read, and only when a page asks for one of them;
+ * - one read of each is in flight at a time, and whoever asks meanwhile
+ *   waits for it.
  * In memory, so per server instance, like the rate limits.
  *
- * A token whose sale still runs has no numbers in the snapshot. What its
- * page shows is read when a page asks (sale-book.ts), for the token the
- * list names under that number.
+ * A token whose sale still runs has no numbers in the snapshot. Its figures
+ * come from that one read of every listed sale's token state; who has
+ * deposited is read when a page asks (sale-book.ts), for the token the list
+ * names under that number.
  *
  * The one figure that isn't the chain's, how many people a token's owner is
  * connected with, comes from the server's token directory
@@ -106,7 +119,8 @@ export type LiveToken = Pick<SaleSummary, "number" | "mint" | "owner">;
 /**
  * A token whose trusted sale isn't over, as the chain lists it: what never
  * changes of it, with the wallet its token state names as its owner. Where
- * its sale stands is read from its state when a page asks (sale-book.ts).
+ * its sale stands is read from its state when a page asks, with every
+ * listed sale's (`MarketSnapshots.saleFigures`).
  */
 export type ListedSale = Pick<SaleSummary, "number" | "mint" | "owner">;
 
@@ -145,9 +159,18 @@ export type MarketSnapshots = {
    * no ground to show a sale on.
    *
    * For the server alone, like `liveTokens`: it names the owner's wallet,
-   * which the sale's figures are found with (sale-book.ts).
+   * which the sale's token state is found with (sale-book.ts).
    */
   sale(number: string): Promise<ListedSale | null>;
+  /**
+   * The figures of the sale `sale(number)` names, as its token state has
+   * them, from the one read of every listed sale's token state: read again
+   * first if it is 5 seconds old, with the time its read began. If that
+   * read fails, the last one, marked stale, while it is younger than 60
+   * seconds. Null if the list has no such sale (nothing is read then), or
+   * there are no figures of it to serve. Never rejects.
+   */
+  saleFigures(number: string): Promise<SaleFiguresRead | null>;
 };
 
 /** The list as it is kept: the live tokens, and the others by their number as text. */
@@ -190,9 +213,18 @@ function listed(sales: readonly SaleOnChain[]): Listed {
  * - A token the list has as not live may have launched since, the sooner
  *   the older the list is. So nothing but its number, its mint and its
  *   owner's wallet is taken from the list: none of them ever changes.
+ * - The figures of the tokens the list has as not live come from their
+ *   token states, every one of the list's in one read, through the same
+ *   reader as the snapshot: a request per hundred
+ *   (sale-book.ts: readSalesFigures). However many visitors ask for
+ *   however many sales, that is one read per 5 seconds at the most, and
+ *   none while nobody asks for a sale. A number the list has no sale for
+ *   sets off nothing. A read gets 10 seconds, like the snapshot's; if it
+ *   fails, the last one is served, marked stale, while it is younger than
+ *   60 seconds.
  * - What fails is logged as a code, once per failed read, and tokens that a
- *   snapshot left out whenever their count changes. No error's text is
- *   logged: it could name the RPC URL.
+ *   snapshot or a read of the figures left out whenever their count
+ *   changes. No error's text is logged: it could name the RPC URL.
  */
 export function createMarketSnapshots(deps: {
   reader: Pick<AccountReader, "getAccounts">;
@@ -261,6 +293,43 @@ export function createMarketSnapshots(deps: {
     staleMs: MARKET_STALE_MS,
     now: deps.now,
   });
+  /** How many sales the last read of their figures left out. */
+  let salesLeftOut = 0;
+  const salesFigures = createCachedRead({
+    async read() {
+      const readAt = Math.floor(now() / 1000);
+      const tokens = await list.get();
+      // The list's own failure is logged above.
+      if (!tokens) throw new Error("The sales can't be listed");
+      let figures: Map<Address, SaleFigures | null>;
+      try {
+        figures = await within(
+          readSalesFigures(
+            deps.reader,
+            [...tokens.value.sales.values()],
+            deps.programAddress
+          ),
+          readTimeoutMs
+        );
+      } catch (error) {
+        console.error("[market] sales: unreadable");
+        throw error;
+      }
+      const leftOut = [...figures.values()].filter(
+        (one) => one === null
+      ).length;
+      if (leftOut !== salesLeftOut) {
+        salesLeftOut = leftOut;
+        if (leftOut > 0) console.error("[market] sales: tokens_left_out");
+      }
+      return { figures, readAt };
+    },
+    refreshMs: SALE_FIGURES_REFRESH_MS,
+    staleMs: SALE_STALE_MS,
+    now: deps.now,
+  });
+  const sale = async (number: string) =>
+    (await list.get())?.value.sales.get(number) ?? null;
   return {
     async snapshot() {
       return (await snapshots.get())?.value ?? null;
@@ -268,8 +337,19 @@ export function createMarketSnapshots(deps: {
     async liveTokens() {
       return (await list.get())?.value.live ?? null;
     },
-    async sale(number) {
-      return (await list.get())?.value.sales.get(number) ?? null;
+    sale,
+    async saleFigures(number) {
+      // What the list says, before anything is read: a number without a
+      // sale costs the chain nothing.
+      const listed = await sale(number);
+      if (!listed) return null;
+      const read = await salesFigures.get();
+      // None where the read left the sale out, and where the list that
+      // found it is newer than the last read.
+      const figures = read?.value.figures.get(listed.mint);
+      return read && figures
+        ? { ...figures, readAt: read.value.readAt, stale: read.stale }
+        : null;
     },
   };
 }
@@ -611,20 +691,23 @@ export function createHoldersCount(deps: {
  */
 export type SaleDependencies = Pick<
   MarketTokenDependencies,
-  "listedSale" | "saleFigures" | "startingMarketCap" | "saleOwnerConfirmed"
+  "listedSale" | "saleFigures" | "template" | "saleOwnerConfirmed"
 > &
   Pick<MarketParticipantsDependencies, "saleParticipants" | "partyNumbers">;
 
 /**
  * A sale as the routes ask for it, by its token's number: from the server's
- * list (`createMarketSnapshots`), its sale book (sale-book.ts) and the
- * token numbers of wallets (trader-numbers.ts).
+ * list and the one read of the sales' figures (`createMarketSnapshots`),
+ * its sale book (sale-book.ts) and the token numbers of wallets
+ * (trader-numbers.ts).
  *
- * - **The owner's wallet stays here.** The list names it, the book finds
- *   the token's state with it, and the handlers are given neither: a sale
- *   leaves as its token's number and mint, with the chain's figures.
+ * - **The owner's wallet stays here.** The list names it, the token's state
+ *   is found with it, and the handlers are given neither: a sale leaves as
+ *   its token's number and mint, with the chain's figures.
  * - **Nothing is read for a number the list has no sale for:** not the
  *   figures, not the participants, not the owner.
+ * - **A sale's participants are asked for at the figures the route was
+ *   given:** the book reads them again only where those have changed.
  * - **Whether the owner is confirmed** is told the way a trader's token
  *   number is, and a live token's owner (token-directory.ts): the wallet
  *   the chain names as the token's owner is the wallet of the member whose
@@ -639,6 +722,8 @@ export type SaleDependencies = Pick<
 export function createSaleDependencies(deps: {
   /** The token with this number whose sale the list has as not live (`MarketSnapshots.sale`). */
   sale(number: string): Promise<ListedSale | null>;
+  /** That sale's figures (`MarketSnapshots.saleFigures`). */
+  saleFigures(number: string): Promise<SaleFiguresRead | null>;
   book: SaleBook;
   /** By wallet: the number of the token it owns, where that is confirmed. */
   parties: TraderNumbers;
@@ -650,11 +735,8 @@ export function createSaleDependencies(deps: {
       // Written out: the owner's wallet doesn't follow.
       return sale && { number: sale.number, mint: sale.mint };
     },
-    async saleFigures(number) {
-      const sale = await deps.sale(number);
-      return sale ? book.figures(sale) : null;
-    },
-    startingMarketCap: () => book.startingMarketCap(),
+    saleFigures: (number) => deps.saleFigures(number),
+    template: () => book.template(),
     async saleOwnerConfirmed(number) {
       const sale = await deps.sale(number);
       if (!sale) return false;
@@ -662,9 +744,9 @@ export function createSaleDependencies(deps: {
       // The token that wallet is confirmed to own is this one.
       return numbers.get(sale.owner) === sale.number;
     },
-    async saleParticipants(number) {
+    async saleParticipants(number, figures) {
       const sale = await deps.sale(number);
-      return sale ? book.participants(sale) : null;
+      return sale ? book.participants(sale, figures) : null;
     },
     partyNumbers: (wallets) => parties.numbers(wallets),
   };
@@ -674,16 +756,17 @@ export function createSaleDependencies(deps: {
 let sales: SaleDependencies | undefined;
 
 /**
- * The sale's dependencies for this server. All that the two routes ask of
- * the node (a token's state, the program's settings, a sale's tickets and
- * the depositors' token states) goes through this server's one line for
- * its RPC (chain-history.ts), and waits in it as one reader: the routes are
+ * The sale's dependencies for this server. The sales' figures are read with
+ * the live tokens' snapshot's reader (`createMarketSnapshots`): every
+ * listed sale's at once, at most every 5 seconds. All else that the two
+ * routes ask of the node (the program's settings, a sale's tickets and the
+ * depositors' token states) goes through this server's one line for its
+ * RPC (chain-history.ts), and waits in it as one reader: the routes are
  * open to everyone, for every token. So however many sales are looked at,
  * Bench's own readings of its events and its pulls keep their turn in the
  * line, and the routes send no faster than the line does. It is a reader
  * of its own beside the trades': a token's trades can take dozens of
- * requests a read, and a sale's figures, which take one, don't wait behind
- * them.
+ * requests a read, and a sale's participants don't wait behind them.
  *
  * The token states are read at "confirmed", as the sale's own figures are:
  * a deposit shows once it is confirmed, and its depositor's token with it.
@@ -694,6 +777,7 @@ function serverSales(): SaleDependencies {
     const rpc = createSaleRpc(rpcUrl, asOneReader(sharedPacedSender(rpcUrl)));
     sales = createSaleDependencies({
       sale: (number) => serverMarket().sale(number),
+      saleFigures: (number) => serverMarket().saleFigures(number),
       book: createSaleBook({ rpc }),
       parties: createTraderNumbers({
         accounts: (addresses) => rpc.accounts(addresses),
@@ -733,7 +817,7 @@ export function marketTokenDependencies(
     holders: holdersCount,
     listedSale: sale.listedSale,
     saleFigures: sale.saleFigures,
-    startingMarketCap: sale.startingMarketCap,
+    template: sale.template,
     saleOwnerConfirmed: sale.saleOwnerConfirmed,
   };
 }

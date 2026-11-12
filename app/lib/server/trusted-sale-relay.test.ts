@@ -71,6 +71,7 @@ import {
   prepareTrustedSaleTransaction,
   relayTrustedSaleTransaction,
   TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  TRUSTED_SALE_STATUS,
   TrustedSaleError,
   WITHDRAW_COMPUTE_UNIT_LIMIT,
   type TrustedSaleDependencies,
@@ -113,8 +114,12 @@ type FakeRpc = TrustedSaleDependencies["rpc"] & {
   simulations: string[];
   sends: string[];
   confirmed: Signature[];
+  /** The RPC doesn't answer the simulation. */
+  simulateFails?: boolean;
   simulationError?: unknown;
   sendFails?: boolean;
+  /** The confirmation doesn't come in time. */
+  confirmFails?: boolean;
   confirmError?: unknown;
 };
 
@@ -128,6 +133,7 @@ function fakeRpc(): FakeRpc {
     },
     async simulate(transaction) {
       rpc.simulations.push(transaction);
+      if (rpc.simulateFails) throw new Error("fetch failed: rpc-secret");
       return rpc.simulationError
         ? { err: rpc.simulationError, logs: ["Program log: refused"] }
         : { err: null, logs: ["Program log: Instruction: PresaleDeposit"] };
@@ -138,6 +144,8 @@ function fakeRpc(): FakeRpc {
     },
     async confirm(signature) {
       rpc.confirmed.push(signature);
+      if (rpc.confirmFails)
+        throw new Error("The transaction wasn't confirmed in time");
       return { err: rpc.confirmError ?? null };
     },
   };
@@ -757,27 +765,104 @@ describe("relay", () => {
     expect(rpc.sends).toHaveLength(0);
   });
 
-  test("a failed simulation sends nothing; a failed send or landing is reported", async () => {
+  test("a failed simulation sends nothing, and says so with the program's logs", async () => {
     const signed = await signAs(await preparedDeposit(), buyer);
     rpc.simulationError = { InstructionError: [1, { Custom: 6036 }] };
     const error = await refused(
       relayTrustedSaleTransaction(buyerMember(), signed, deps()),
       "simulation_failed"
     );
+    expect(error.status).toBe(422);
     expect(error.logs).toEqual(["Program log: refused"]);
     expect(rpc.sends).toHaveLength(0);
+  });
 
-    rpc.simulationError = undefined;
+  test("after the checks, how far it got: no simulation, a send that failed, no confirmation in time, and a refusal on the chain each have their own code and status", async () => {
+    const signed = await signAs(await preparedDeposit(), buyer);
+    // The RPC doesn't answer the simulation: nothing was sent.
+    rpc.simulateFails = true;
+    let error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "simulation_unavailable"
+    );
+    expect(error.status).toBe(503);
+    // Nothing of what the RPC said.
+    expect(error.message).not.toContain("rpc-secret");
+    expect(rpc.simulations).toHaveLength(1);
+    expect(rpc.sends).toHaveLength(0);
+    expect(rpc.confirmed).toHaveLength(0);
+    rpc.simulateFails = false;
+
+    // Sending failed: it may have reached the node, and nothing is waited for.
     rpc.sendFails = true;
-    await refused(
+    error = await refused(
       relayTrustedSaleTransaction(buyerMember(), signed, deps()),
       "send_failed"
     );
+    expect(error.status).toBe(502);
+    expect(rpc.confirmed).toHaveLength(0);
     rpc.sendFails = false;
-    rpc.confirmError = { InstructionError: [1, { Custom: 6036 }] };
-    await refused(
+
+    // Sent, and not confirmed in time: it may still land.
+    rpc.confirmFails = true;
+    error = await refused(
       relayTrustedSaleTransaction(buyerMember(), signed, deps()),
-      "send_failed"
+      "not_confirmed"
     );
+    expect(error.status).toBe(504);
+    expect(rpc.sends).toHaveLength(1);
+    expect(rpc.confirmed).toHaveLength(1);
+    rpc.confirmFails = false;
+
+    // It landed, and the program refused it: nothing moved.
+    rpc.confirmError = { InstructionError: [1, { Custom: 6036 }] };
+    error = await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+      "failed_on_chain"
+    );
+    expect(error.status).toBe(422);
+    expect(rpc.sends).toHaveLength(2);
+    expect(rpc.confirmed).toHaveLength(2);
+  });
+
+  test("a withdrawal's failures are told apart the same way", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    const signed = await signAs(transaction, buyer);
+    const cases: Array<[keyof FakeRpc, unknown, string, number]> = [
+      ["simulateFails", true, "simulation_unavailable", 503],
+      ["sendFails", true, "send_failed", 502],
+      ["confirmFails", true, "not_confirmed", 504],
+      [
+        "confirmError",
+        { InstructionError: [0, { Custom: 6010 }] },
+        "failed_on_chain",
+        422,
+      ],
+    ];
+    for (const [flag, value, code, status] of cases) {
+      rpc = fakeRpc();
+      (rpc as Record<string, unknown>)[flag] = value;
+      const error = await refused(
+        relayTrustedSaleTransaction(buyerMember(), signed, deps()),
+        code
+      );
+      expect([code, error.status]).toEqual([code, status]);
+    }
+  });
+
+  test("each code's status", () => {
+    expect(TRUSTED_SALE_STATUS).toMatchObject({
+      simulation_unavailable: 503,
+      simulation_failed: 422,
+      send_failed: 502,
+      not_confirmed: 504,
+      failed_on_chain: 422,
+    });
+    expect(new TrustedSaleError("not_confirmed", "x").status).toBe(504);
   });
 });

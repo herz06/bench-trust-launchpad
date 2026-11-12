@@ -273,6 +273,97 @@ describe("POST /api/trusted-sale/relay", () => {
     expect(sends).toHaveLength(1);
   });
 
+  test("after the checks, the answer says how far the transaction got: each code with its status, and the log the code alone", async () => {
+    const failing: Array<
+      [Partial<TrustedSaleDependencies["rpc"]>, string, number]
+    > = [
+      [
+        {
+          simulate: () =>
+            Promise.reject(new Error("https://rpc.example.com/?api-key=x")),
+        },
+        "simulation_unavailable",
+        503,
+      ],
+      [
+        { simulate: async () => ({ err: "refused", logs: [] }) },
+        "simulation_failed",
+        422,
+      ],
+      [
+        {
+          send: () =>
+            Promise.reject(new Error("https://rpc.example.com/?api-key=x")),
+        },
+        "send_failed",
+        502,
+      ],
+      [
+        { confirm: () => Promise.reject(new Error("not in time")) },
+        "not_confirmed",
+        504,
+      ],
+      [
+        { confirm: async () => ({ err: { InstructionError: [1, "x"] } }) },
+        "failed_on_chain",
+        422,
+      ],
+    ];
+    for (const [rpc, code, status] of failing) {
+      const base = await tradeDeps();
+      const deps = { ...base, rpc: { ...base.rpc, ...rpc } };
+      const prepared = await handlePrepareRequest(
+        post({ action: "deposit", mint: MINT, lamports: "2000000" }),
+        handlerDeps(async () => deps)
+      );
+      const { transaction } = (await prepared.json()) as {
+        transaction: string;
+      };
+      const decoded = getTransactionDecoder().decode(
+        getBase64Encoder().encode(transaction)
+      );
+      const signed = getBase64EncodedWireTransaction({
+        ...decoded,
+        signatures: {
+          ...decoded.signatures,
+          [buyer.address]: await buyer.sign(
+            new Uint8Array(decoded.messageBytes)
+          ),
+        },
+      });
+      errors.length = 0;
+      const response = await handleRelayRequest(
+        post({ transaction: signed }),
+        handlerDeps(async () => deps)
+      );
+      expect([code, response.status]).toEqual([code, status]);
+      const text = await response.text();
+      expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe(
+        code
+      );
+      expect(text).not.toContain("api-key");
+      expect(errors).toEqual([`[trusted-sale] relay refused: ${code}`]);
+    }
+  });
+
+  test("anything unexpected at the relay still answers send_failed, 502, without its message", async () => {
+    const deps = await tradeDeps({
+      memberWallet: () =>
+        Promise.reject(new Error("https://rpc.example.com/?api-key=secret")),
+    });
+    const response = await handleRelayRequest(
+      post({ transaction: "AQID" }),
+      handlerDeps(async () => deps)
+    );
+    expect(response.status).toBe(502);
+    const text = await response.text();
+    expect((JSON.parse(text) as { error: { code: string } }).error.code).toBe(
+      "send_failed"
+    );
+    expect(text).not.toContain("api-key");
+    expect(errors).toEqual(["[trusted-sale] relay failed"]);
+  });
+
   test("refuses a body without a transaction, and an unsigned one", async () => {
     const deps = await tradeDeps();
     let response = await handleRelayRequest(

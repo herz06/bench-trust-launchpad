@@ -20,7 +20,7 @@ import type {
   SolUsdRate,
 } from "../market/types";
 import type { MarketSnapshot, TokenMarket } from "./market-chain";
-import type { SaleFiguresRead } from "./sale-book";
+import type { SaleFiguresRead, SaleTemplate } from "./sale-book";
 import type { StoredTokenEvent } from "./token-events-types";
 
 /**
@@ -39,9 +39,9 @@ import type { StoredTokenEvent } from "./token-events-types";
  * - tokens/<number>, for a live token: `{ readAt, solUsd, chart, token,
  *   sale: null, holders, pullHistory }`. The number is digits only, else
  *   400 `bad_request`.
- * - tokens/<number>, for a token whose trusted sale runs: `{ readAt, solUsd,
- *   chart, token: null, sale, holders: null, pullHistory: null }` (below:
- *   a token's trusted sale).
+ * - tokens/<number>, for a token whose trusted sale runs: `{ readAt, stale,
+ *   solUsd, chart, token: null, sale, holders: null, pullHistory: null }`
+ *   (below: a token's trusted sale).
  * - A number that no token on the chain has: 404 `not_found`, and nothing
  *   is read for it. Which numbers there are is what the server's list of
  *   every token says, which is read once a minute whoever asks: a token
@@ -67,9 +67,12 @@ import type { StoredTokenEvent } from "./token-events-types";
  * A token's trusted sale (docs/creator-withdrawal-model.md: Template,
  * Transparency; Presale and launch; Closing the trusted sale):
  * - `sale` is the sale as the token's own state has it, read again when a
- *   page asks and kept for everyone (sale-book.ts): what is committed, how
- *   many depositors hold a deposit, and when the owner closed it. Nothing
- *   of it comes from the list but the token's number and its mint.
+ *   page asks and kept for everyone (market-runtime.ts: every listed sale's
+ *   state in one read): what is committed, how many depositors hold a
+ *   deposit, and when the owner closed it. Nothing of it comes from the
+ *   list but the token's number and its mint. `readAt` is when those
+ *   figures were read, and `stale` says that the read after them failed:
+ *   they are the last that could be read, at most a minute old.
  * - `phase` is where the sale stands now (app/lib/market/sale.ts:
  *   salePhaseOf): "open", "closed" while the launch is on its way, and
  *   "lapsed" once a close is 7 days old without a launch, which is open
@@ -77,18 +80,21 @@ import type { StoredTokenEvent } from "./token-events-types";
  * - `startingMarketCap` is the launch template's, from the program's
  *   settings, and `projected` what the launch would open at with what is
  *   committed now: the opening market cap and the tokens the sale would buy
- *   (app/lib/market/sale.ts: projectedOpening).
+ *   (app/lib/market/sale.ts: projectedOpening). Both are null while the
+ *   settings have no template: nothing can launch then, and nothing is
+ *   projected. The sale's own figures are answered all the same.
  * - `ownerConfirmed` says whether the wallet the token's state names
  *   belongs to the member whose token number this is (market-runtime.ts,
  *   trader-numbers.ts), as it does for a live token. False where they don't
  *   agree or the database can't be read: the chain's figures are answered
  *   all the same.
- * - While the sale's figures, or the template, can't be read at all: 503
- *   `unavailable`.
+ * - While the sale's figures, or the program's settings, can't be read at
+ *   all: 503 `unavailable`.
  * - A token that launched since the server last read its list isn't among
  *   the live tokens yet, for up to a minute. Its state says that it is
- *   live, and its sale is still answered, as "closed": the launch has
- *   happened, its numbers are on their way, and nothing moves in the sale.
+ *   live, and its sale is still answered, as "closed" with `launched`: the
+ *   launch has happened, its numbers are on their way, and nothing moves in
+ *   the sale.
  *
  * Errors answer `{ error: { code, message } }`. A request that is answered
  * or refused isn't logged: these routes are open to everyone, and a chain or
@@ -315,10 +321,11 @@ export type MarketTokenDependencies = MarketHandlerDependencies &
      */
     holders(token: TokenMarket): Promise<number | null>;
     /**
-     * The launch template's starting market cap, in lamports
-     * (sale-book.ts); null while there is none to tell.
+     * The launch template as the program's settings have it (sale-book.ts):
+     * its starting market cap, null while the settings have no template.
+     * Null while the settings can't be read.
      */
-    startingMarketCap(): Promise<bigint | null>;
+    template(): Promise<SaleTemplate | null>;
     /**
      * Whether Bench has confirmed who owns that sale's token: the wallet
      * its state names is the wallet of the member whose token number this
@@ -354,6 +361,20 @@ function pullsOf(pulls: readonly StoredTokenEvent[]): MarketPull[] {
 }
 
 /**
+ * The starting market cap a template answer gives: its lamports, null for
+ * settings without a template, and undefined where what came is neither.
+ */
+function startingMarketCapOf(
+  template: SaleTemplate | null
+): bigint | null | undefined {
+  if (typeof template !== "object" || template === null) return undefined;
+  const { startingMarketCap } = template;
+  return typeof startingMarketCap === "bigint" || startingMarketCap === null
+    ? startingMarketCap
+    : undefined;
+}
+
+/**
  * The answer for a number that no live token of the snapshot has: the
  * token's trusted sale, if the server's list has one under that number
  * (see above).
@@ -368,16 +389,17 @@ async function saleResponse(
   const listed = await deps.listedSale(number);
   if (!listed)
     return errorResponse(404, "not_found", "No token has this number");
-  const [figures, startingMarketCap, ownerConfirmed] = await Promise.all([
+  const [figures, template, ownerConfirmed] = await Promise.all([
     deps.saleFigures(number),
-    deps.startingMarketCap(),
+    deps.template(),
     // Whose token it is comes from the database, the figures from the
     // chain: a database that can't be read only leaves the owner unconfirmed.
     Promise.resolve()
       .then(() => deps.saleOwnerConfirmed(number))
       .catch(() => false),
   ]);
-  if (!figures || typeof startingMarketCap !== "bigint")
+  const startingMarketCap = startingMarketCapOf(template);
+  if (!figures || startingMarketCap === undefined)
     return errorResponse(
       503,
       "unavailable",
@@ -385,15 +407,21 @@ async function saleResponse(
     );
   const now = BigInt(Math.floor((deps.now ?? Date.now)() / 1000));
   const phase = salePhaseOf(figures, now);
-  const projected = projectedOpening(startingMarketCap, figures.presaleTotal);
+  // Launched since the list was read: the token's numbers come once the
+  // list has it as live. Until then its sale is over and nothing moves.
+  const launched = phase === "live";
+  // Without a template nothing can launch, and nothing is projected.
+  const projected =
+    startingMarketCap === null
+      ? null
+      : projectedOpening(startingMarketCap, figures.presaleTotal);
   // Written out field by field: whatever else the server knows of the
   // token, its owner's wallet first of all, doesn't follow.
   const sale: MarketSale = {
     number: listed.number,
     mint: listed.mint,
-    // Launched since the list was read: the token's numbers come once the
-    // list has it as live. Until then its sale is over and nothing moves.
-    phase: phase === "live" ? "closed" : phase,
+    phase: launched ? "closed" : phase,
+    launched,
     committed: amountOf(figures.presaleTotal, solUsd),
     depositors: figures.depositors,
     // An open sale has no close: its state says 0.
@@ -401,15 +429,17 @@ async function saleResponse(
       phase === "open" || figures.closedAt <= 0n
         ? null
         : Number(figures.closedAt),
-    ownerConfirmed: ownerConfirmed === true,
-    startingMarketCap: amountOf(startingMarketCap, solUsd),
-    projected: {
+    startingMarketCap:
+      startingMarketCap === null ? null : amountOf(startingMarketCap, solUsd),
+    projected: projected && {
       marketCap: amountOf(projected.marketCapLamports, solUsd),
       tokens: projected.tokens.toString(),
     },
+    ownerConfirmed: ownerConfirmed === true,
   };
   const body: MarketSaleTokenPayload = {
     readAt: figures.readAt,
+    stale: figures.stale === true,
     solUsd,
     chart,
     token: null,
