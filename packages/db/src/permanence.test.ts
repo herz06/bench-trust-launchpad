@@ -349,6 +349,7 @@ run("Phase 2 database rules", () => {
         "0009_token_events",
         "0010_whole_slot_cursors",
         "0011_onboarding_and_publishing",
+        "0012_token_holders",
       ]);
     });
 

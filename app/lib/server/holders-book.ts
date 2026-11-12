@@ -17,14 +17,17 @@ import {
   PAYOUT_VAULT_SEED,
 } from "../../generated/bench";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
+import type { PacedSender } from "./chain-history";
 import { within } from "./within";
 
 /**
  * Who holds a live token: read from the chain when a page asks, and kept for
  * everyone who asks, so that the server's RPC is asked the same whether one
- * person looks at a token or a thousand. Bench stores no holders
- * (docs/docs-index.md, step 9: they are read from the chain on demand while
- * there are few live tokens).
+ * person looks at a token or a thousand. The book stores nothing
+ * (docs/docs-index.md, step 9: a token's page reads its holders from the
+ * chain on demand). The job that stores every live token's holders for the
+ * leaderboard reads each token with the book's own reader (`readHolders`;
+ * index-holders.ts), so both count the same holders.
  *
  * Wallets and amounts, as the chain shows them to anyone, and never a
  * member: nothing here knows who is behind a wallet, and nothing here is
@@ -150,6 +153,14 @@ const OWNER_AND_AMOUNT_SIZE =
   TOKEN_ACCOUNT_AMOUNT_END - TOKEN_ACCOUNT_OWNER_OFFSET;
 
 /**
+ * A request sent at once, straight to the node, with nothing that would end
+ * it early: how a page's read goes out. (The signal is one that is never
+ * aborted.)
+ */
+const sendAtOnce: PacedSender = (request) =>
+  request(new AbortController().signal);
+
+/**
  * The request above, on an RPC URL (which may carry an API key: never log it
  * or its errors).
  *
@@ -159,12 +170,21 @@ const OWNER_AND_AMOUNT_SIZE =
  * never changes its size or its mint, so the filter names nothing that
  * changes.
  *
+ * `send` is how the request goes out: at once by default, as a page's read
+ * sends it. The job that stores every live token's holders sends it through
+ * the process's paced line instead (index-holders-runtime.ts): the same
+ * request, spaced out among the job's others, and asked again after a pause
+ * when the node says too many.
+ *
  * An error it passes on is its own, with nothing of what the node or the
  * network said: that could repeat the URL. An answer that isn't what was
  * asked for is no answer: a node that didn't cut the data as asked would
  * have an account's mint read as its owner.
  */
-export function createHoldersRpc(rpcUrl: string): HoldersRpc {
+export function createHoldersRpc(
+  rpcUrl: string,
+  send: PacedSender = sendAtOnce
+): HoldersRpc {
   const rpc = createSolanaRpc(rpcUrl);
   const base64 = getBase64Encoder();
   const key = getAddressDecoder();
@@ -172,27 +192,29 @@ export function createHoldersRpc(rpcUrl: string): HoldersRpc {
   return {
     async tokenAccountsOfMint(mint) {
       try {
-        const found = await rpc
-          .getProgramAccounts(TOKEN_PROGRAM_ADDRESS, {
-            encoding: "base64",
-            commitment: "confirmed",
-            dataSlice: {
-              offset: TOKEN_ACCOUNT_OWNER_OFFSET,
-              length: OWNER_AND_AMOUNT_SIZE,
-            },
-            filters: [
-              { dataSize: BigInt(TOKEN_ACCOUNT_SIZE) },
-              {
-                memcmp: {
-                  offset: BigInt(TOKEN_ACCOUNT_MINT_OFFSET),
-                  // An address is the base58 of its 32 bytes.
-                  bytes: mint as string as Base58EncodedBytes,
-                  encoding: "base58",
-                },
+        const found = await send((abortSignal) =>
+          rpc
+            .getProgramAccounts(TOKEN_PROGRAM_ADDRESS, {
+              encoding: "base64",
+              commitment: "confirmed",
+              dataSlice: {
+                offset: TOKEN_ACCOUNT_OWNER_OFFSET,
+                length: OWNER_AND_AMOUNT_SIZE,
               },
-            ],
-          })
-          .send();
+              filters: [
+                { dataSize: BigInt(TOKEN_ACCOUNT_SIZE) },
+                {
+                  memcmp: {
+                    offset: BigInt(TOKEN_ACCOUNT_MINT_OFFSET),
+                    // An address is the base58 of its 32 bytes.
+                    bytes: mint as string as Base58EncodedBytes,
+                    encoding: "base58",
+                  },
+                },
+              ],
+            })
+            .send({ abortSignal })
+        );
         return found.map(({ pubkey, account }) => {
           const data = base64.encode(account.data[0]);
           if (data.length !== OWNER_AND_AMOUNT_SIZE)
@@ -312,6 +334,28 @@ export function holdersOf(
   };
 }
 
+/**
+ * One read of a token's holders: the token's own accounts, then every token
+ * account of its mint (the one request), and the holders from them
+ * (`holdersOf`). The book reads a token this way, and so does the job that
+ * stores every live token's holders (index-holders.ts): both count the same.
+ *
+ * No time limit of its own: whoever reads gives it one. May reject, with
+ * what `ownTokenAccounts` or `rpc` throws (`createHoldersRpc`'s errors say
+ * nothing of the node's).
+ */
+export async function readHolders(
+  rpc: HoldersRpc,
+  token: { mint: Address; pool: Address },
+  ownTokenAccounts: (token: {
+    mint: Address;
+    pool: Address;
+  }) => Promise<Address[]> = findOwnTokenAccounts
+): Promise<{ holders: Holder[]; count: number; cut: boolean }> {
+  const own = await ownTokenAccounts(token);
+  return holdersOf(await rpc.tokenAccountsOfMint(token.mint), new Set(own));
+}
+
 // ---------------------------------------------------------------- the book
 
 export type HoldersBook = {
@@ -393,14 +437,6 @@ export function createHoldersBook(deps: {
     return since >= HOLDERS_MIN_INTERVAL_MS || since < 0;
   }
 
-  /** A token's own accounts, and then every token account of its mint: the one request. */
-  async function ask(token: { mint: Address; pool: Address }) {
-    const own = await (deps.ownTokenAccounts
-      ? deps.ownTokenAccounts(token)
-      : findOwnTokenAccounts(token));
-    return { own, accounts: await deps.rpc.tokenAccountsOfMint(token.mint) };
-  }
-
   /** One read of a token's holders into `kept`. Never rejects. */
   async function read(
     kept: Kept,
@@ -409,13 +445,19 @@ export function createHoldersBook(deps: {
     const beganAt = now();
     kept.attemptedAt = beganAt;
     try {
-      const { own, accounts } = await within(
-        ask({ mint: token.mint, pool: token.pool }),
+      // The token's own accounts, and then every token account of its mint:
+      // the one request, within the read's time.
+      const found = await within(
+        readHolders(
+          deps.rpc,
+          { mint: token.mint, pool: token.pool },
+          deps.ownTokenAccounts
+        ),
         readTimeoutMs
       );
       kept.last = {
         read: {
-          ...holdersOf(accounts, new Set(own)),
+          ...found,
           readAt: Math.floor(beganAt / 1000),
           stale: false,
         },

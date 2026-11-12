@@ -361,3 +361,53 @@ export const termsAcceptances = pgTable(
   },
   (table) => [primaryKey({ columns: [table.userId, table.version] })],
 );
+
+/**
+ * Phase 2: when the job that keeps every live token's holders (app/lib/server/index-holders.ts)
+ * last read a token's holders, and what that read kept. One row per token read at least once; a
+ * token never read has none. Rewritten with the token's rows in token_holders, in one transaction.
+ */
+export const tokenHolderReads = pgTable("token_holder_reads", {
+  /** The token's mint (a Solana address). */
+  mint: text().primaryKey(),
+  /** When the read began. */
+  readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+  /** How many holders the read kept: the token's rows in token_holders. */
+  holders: integer().notNull(),
+  /** The token had more holders than a read keeps (the largest 10,000): the smallest are left out. */
+  cut: boolean().notNull(),
+});
+
+/**
+ * Phase 2: who holds each live token, as the job read it from the chain, for the leaderboard once
+ * there are more live tokens than it reads on demand. A wallet and the token's base units it holds
+ * across all its token accounts of the mint, counted as a token's page counts them
+ * (app/lib/server/holders-book.ts): the pool's and Bench's own token accounts left out, and a
+ * wallet that holds nothing is no holder.
+ *
+ * Chain data only: a mint, a wallet, an amount. Deliberately no member and no lookup hash next to a
+ * wallet (docs/connections-and-approvals.md, Storage 6). A token's rows are all of one read: each
+ * read replaces them whole, together with the token's row in token_holder_reads.
+ */
+export const tokenHolders = pgTable(
+  "token_holders",
+  {
+    /** The token's mint: its read in token_holder_reads. */
+    mint: text().notNull(),
+    /** The wallet: the owner of the token accounts. */
+    wallet: text().notNull(),
+    /** Base units of the token, summed over the wallet's token accounts of the mint. */
+    amount: bigint({ mode: "bigint" }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.mint, table.wallet] }),
+    // A wallet that holds nothing is no holder.
+    check("token_holders_amount_positive", sql`${table.amount} > 0`),
+    // A holder belongs to its token's read: no rows of a token that was never read.
+    foreignKey({
+      name: "token_holders_read_fk",
+      columns: [table.mint],
+      foreignColumns: [tokenHolderReads.mint],
+    }),
+  ],
+);

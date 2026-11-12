@@ -10,6 +10,8 @@ export {
   termsAcceptances,
   tokenEventCursors,
   tokenEvents,
+  tokenHolderReads,
+  tokenHolders,
   users,
   walletClaims,
 } from "./schema";
