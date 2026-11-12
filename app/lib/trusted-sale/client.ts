@@ -22,10 +22,15 @@ import {
 /** `fetch`, as far as these calls use it. */
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
+/** Where an action stands: Bench prepares it, the member's wallet signs it, Bench's relay sends it and waits for its confirmation. */
+export type TrustedSaleStage = "preparing" | "signing" | "confirming";
+
 export type TrustedSaleClientDeps = {
   fetch?: FetchLike;
   /** Default: the member's Turnkey session (signTurnkeySolanaTransaction). */
   signTransaction?: (wire: string) => Promise<string>;
+  /** Told as each stage begins: a page shows it, and knows how far a failed action got. */
+  onStage?: (stage: TrustedSaleStage) => void;
 };
 
 /** Bench refused or failed a request: the server's code and message. */
@@ -117,12 +122,16 @@ async function prepareSignRelay(
 ): Promise<{ signature: string }> {
   const fetchImpl = deps.fetch ?? defaultFetch;
   const sign = deps.signTransaction ?? signWithTurnkeySession;
+  deps.onStage?.("preparing");
   const { transaction } = await post<{ transaction: string }>(
     fetchImpl,
     "/api/trusted-sale/prepare",
     body
   );
+  deps.onStage?.("signing");
   const signed = await sign(transaction);
+  // From here on Bench's relay may have sent it, whatever comes back.
+  deps.onStage?.("confirming");
   const { signature } = await post<{ signature: string }>(
     fetchImpl,
     "/api/trusted-sale/relay",

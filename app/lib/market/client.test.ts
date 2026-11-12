@@ -2,10 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
   fetchMarketToken,
   fetchMarketTokens,
+  fetchSaleParticipants,
   MarketRequestError,
   type FetchLike,
 } from "./client";
 import type {
+  MarketParticipantsPayload,
+  MarketSale,
   MarketToken,
   MarketTokenPayload,
   MarketTokensPayload,
@@ -47,6 +50,26 @@ const TOKEN: MarketToken = {
   atMinimum: true,
 };
 
+/** TT 31's trusted sale, open with 2 SOL in it. */
+const SALE: MarketSale = {
+  number: 31,
+  mint: "849cCUWpMxtXhBiBCpUfCg1jV8wcQ8ocoaBWDPvsR4y",
+  phase: "open",
+  committed: { usd: null, sol: "2.000000000", lamports: "2000000000" },
+  depositors: 3,
+  closedAt: null,
+  ownerConfirmed: true,
+  startingMarketCap: {
+    usd: null,
+    sol: "50.000000000",
+    lamports: "50000000000",
+  },
+  projected: {
+    marketCap: { usd: null, sol: "54.017617999", lamports: "54017617999" },
+    tokens: "796036174716",
+  },
+};
+
 const failure = (work: Promise<unknown>) =>
   work.then(
     () => {
@@ -78,6 +101,7 @@ describe("the market's numbers in the browser", () => {
       solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
       chart: "birdeye",
       token: TOKEN,
+      sale: null,
       holders: 3,
       pullHistory: [
         {
@@ -103,34 +127,98 @@ describe("the market's numbers in the browser", () => {
     ]);
   });
 
+  test("a token whose trusted sale runs: the sale in the token's place, by the same request", async () => {
+    const answer: MarketTokenPayload = {
+      readAt: 1_762_810_835,
+      solUsd: null,
+      chart: "none",
+      token: null,
+      sale: SALE,
+      holders: null,
+      pullHistory: null,
+    };
+    const b = bench(() => json(answer));
+    const market = await fetchMarketToken(31, { fetch: b.fetch });
+    expect(market).toEqual(answer);
+    expect(b.calls).toEqual([
+      { path: "/api/market/tokens/31", init: { method: "GET" } },
+    ]);
+    // What a page tells the two apart by.
+    expect(market.token).toBeNull();
+    expect(market.sale?.phase).toBe("open");
+  });
+
+  test("a sale's participants, by the token's number: one plain GET", async () => {
+    const answer: MarketParticipantsPayload = {
+      readAt: 1_762_810_835,
+      total: 2,
+      participants: [
+        {
+          party: { tt: 9 },
+          amount: { usd: null, sol: "5.000000000", lamports: "5000000000" },
+        },
+        {
+          party: { wallet: "hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t" },
+          amount: {
+            usd: "163.420",
+            sol: "1.000000000",
+            lamports: "1000000000",
+          },
+        },
+      ],
+    };
+    const b = bench(() => json(answer));
+    expect(await fetchSaleParticipants(31, { fetch: b.fetch })).toEqual(answer);
+    expect(b.calls).toEqual([
+      { path: "/api/market/tokens/31/participants", init: { method: "GET" } },
+    ]);
+    await fetchSaleParticipants(0, { fetch: b.fetch });
+    await fetchSaleParticipants(4_294_967_295, { fetch: b.fetch });
+    expect(b.calls.slice(1).map((call) => call.path)).toEqual([
+      "/api/market/tokens/0/participants",
+      "/api/market/tokens/4294967295/participants",
+    ]);
+    // A sale nobody has deposited into is an answer like any other.
+    const empty = bench(() =>
+      json({ readAt: 1_762_810_835, total: 0, participants: [] })
+    );
+    expect(
+      (await fetchSaleParticipants(31, { fetch: empty.fetch })).participants
+    ).toEqual([]);
+  });
+
   test("what isn't a token number isn't asked for", async () => {
     const b = bench(() => json({ token: TOKEN }));
-    for (const bad of [-1, 1.5, NaN, Infinity, 2 ** 53, 1e21]) {
-      const error = await failure(fetchMarketToken(bad, { fetch: b.fetch }));
-      expect(error).toBeInstanceOf(MarketRequestError);
-      expect(error).toMatchObject({ code: "bad_request", status: 0 });
-    }
-    for (const bad of ["12", null, undefined]) {
-      const error = await failure(
-        fetchMarketToken(bad as unknown as number, { fetch: b.fetch })
-      );
-      expect(error).toMatchObject({ code: "bad_request", status: 0 });
+    for (const ask of [fetchMarketToken, fetchSaleParticipants]) {
+      for (const bad of [-1, 1.5, NaN, Infinity, 2 ** 53, 1e21]) {
+        const error = await failure(ask(bad, { fetch: b.fetch }));
+        expect(error).toBeInstanceOf(MarketRequestError);
+        expect(error).toMatchObject({ code: "bad_request", status: 0 });
+      }
+      for (const bad of ["12", null, undefined]) {
+        const error = await failure(
+          ask(bad as unknown as number, { fetch: b.fetch })
+        );
+        expect(error).toMatchObject({ code: "bad_request", status: 0 });
+      }
     }
     expect(b.calls).toHaveLength(0);
   });
 
   test("a refusal throws with the server's code, message and status", async () => {
     const refusals: Array<[number, string, string]> = [
-      [404, "not_found", "No live token has this number"],
+      [404, "not_found", "No token has this number"],
       [503, "unavailable", "Market data isn't available right now"],
       [400, "bad_request", "Name the token by its number"],
     ];
     for (const [status, code, message] of refusals) {
       const b = bench(() => json({ error: { code, message } }, status));
-      const error = await failure(fetchMarketToken(31, { fetch: b.fetch }));
-      expect(error).toBeInstanceOf(MarketRequestError);
-      expect(error).toMatchObject({ code, message, status });
-      expect(error.name).toBe("MarketRequestError");
+      for (const ask of [fetchMarketToken, fetchSaleParticipants]) {
+        const error = await failure(ask(31, { fetch: b.fetch }));
+        expect(error).toBeInstanceOf(MarketRequestError);
+        expect(error).toMatchObject({ code, message, status });
+        expect(error.name).toBe("MarketRequestError");
+      }
     }
     // An error that isn't Bench's own: a proxy's page.
     const proxy = bench(() => new Response("<html>", { status: 502 }));
@@ -176,9 +264,38 @@ describe("the market's numbers in the browser", () => {
       () => json({ tokens: [TOKEN] }),
       () => json({ token: null }),
       () => json({ token: "TT 12" }),
+      // Neither a live token nor a sale, and what claims to be both.
+      () => json({ token: null, sale: null }),
+      () => json({ token: null, sale: "open" }),
+      // A list is neither.
+      () => json({ sale: [] }),
+      () => json({ token: [TOKEN] }),
+      () => json({ token: TOKEN, sale: SALE }),
     ])
       expect(
         await failure(fetchMarketToken(12, { fetch: bench(answer).fetch }))
       ).toMatchObject({ code: "request_failed", status: 0 });
+    // A token alone is a live token, as it was before a sale had a place.
+    expect(
+      await fetchMarketToken(12, {
+        fetch: bench(() => json({ token: TOKEN })).fetch,
+      })
+    ).toEqual({ token: TOKEN } as never);
+    for (const answer of [
+      () => new Response("<html>", { status: 200 }),
+      () => json(null),
+      () => json({}),
+      () => json({ total: 2 }),
+      () => json({ participants: "none" }),
+      () => json({ participants: { tt: 9 } }),
+      () => json({ trades: [] }),
+    ])
+      expect(
+        await failure(fetchSaleParticipants(31, { fetch: bench(answer).fetch }))
+      ).toMatchObject({
+        code: "request_failed",
+        message: "Bench's answer can't be read",
+        status: 0,
+      });
   });
 });

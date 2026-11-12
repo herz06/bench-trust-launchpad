@@ -161,6 +161,14 @@ function TokenDetail({ number }: { number: number }) {
         {error ? `Couldn't load TT ${number}: ${error.message}` : "Loading…"}
       </p>
     );
+  // The numbers below are a live token's.
+  if (!market.token)
+    return (
+      <p className="text-sm text-muted">
+        TT {number} isn&apos;t live: its trusted sale{" "}
+        {market.sale.phase === "open" ? "is open" : `is ${market.sale.phase}`}.
+      </p>
+    );
   const { token, chart, pullHistory } = market;
   const fees = (stored.data?.events ?? []).reduce(
     (sum, event) => ({

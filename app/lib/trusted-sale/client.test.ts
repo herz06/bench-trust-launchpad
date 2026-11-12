@@ -171,12 +171,85 @@ describe("the trusted-sale client", () => {
 
   test("refuses an amount that isn't positive lamports, before any request", async () => {
     const { fetch, calls } = fakeFetch([]);
+    const stages: string[] = [];
     for (const lamports of [0n, -1n]) {
       await expect(
-        depositIntoTrustedSale(MINT, lamports, { fetch })
+        depositIntoTrustedSale(MINT, lamports, {
+          fetch,
+          onStage: (stage) => stages.push(stage),
+        })
       ).rejects.toMatchObject({ code: "bad_request" });
     }
     expect(calls).toHaveLength(0);
+    // No stage began.
+    expect(stages).toEqual([]);
+  });
+
+  test("says each stage as it begins: before Bench prepares, before the wallet signs, before the relay is asked", async () => {
+    const happened: string[] = [];
+    const { fetch } = fakeFetch([
+      { status: 200, body: { transaction: "unsigned" } },
+      { status: 200, body: { action: "deposit", signature: "sig1" } },
+    ]);
+    await depositIntoTrustedSale(MINT, 2_000_000n, {
+      fetch: (path, init) => {
+        happened.push(`asked ${path}`);
+        return fetch(path, init);
+      },
+      signTransaction: async () => {
+        happened.push("signed");
+        return "signed";
+      },
+      onStage: (stage) => happened.push(stage),
+    });
+    expect(happened).toEqual([
+      "preparing",
+      "asked /api/trusted-sale/prepare",
+      "signing",
+      "signed",
+      "confirming",
+      "asked /api/trusted-sale/relay",
+    ]);
+  });
+
+  test("a failed action's last stage is the one it failed in", async () => {
+    const refused = { error: { code: "not_connected", message: "No" } };
+    const stagesOf = async (
+      answers: Array<{ status: number; body: unknown }>,
+      signTransaction: (wire: string) => Promise<string>
+    ) => {
+      const stages: string[] = [];
+      await withdrawFromTrustedSale(MINT, {
+        fetch: fakeFetch(answers).fetch,
+        signTransaction,
+        onStage: (stage) => stages.push(stage),
+      }).catch(() => {});
+      return stages;
+    };
+    const sign = async (transaction: string) => transaction;
+    // Bench refuses to prepare it: nothing was signed.
+    expect(await stagesOf([{ status: 403, body: refused }], sign)).toEqual([
+      "preparing",
+    ]);
+    // The wallet doesn't sign: the relay is never asked.
+    expect(
+      await stagesOf(
+        [{ status: 200, body: { transaction: "unsigned" } }],
+        async () => {
+          throw new Error("no signing session");
+        }
+      )
+    ).toEqual(["preparing", "signing"]);
+    // The relay refuses it.
+    expect(
+      await stagesOf(
+        [
+          { status: 200, body: { transaction: "unsigned" } },
+          { status: 403, body: refused },
+        ],
+        sign
+      )
+    ).toEqual(["preparing", "signing", "confirming"]);
   });
 
   test("the member signs as the transaction's one signer besides Bench's payer", () => {

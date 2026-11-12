@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useState } from "react";
 import { useMarketToken, useMarketTrades } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
@@ -11,7 +10,7 @@ import {
 } from "@/app/lib/market/token-page";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { tradeKey } from "@/app/lib/market/trades-list";
-import type { MarketTokenPayload } from "@/app/lib/market/types";
+import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import { ago, agoLabel, formatSol, money, priceLabel } from "@/app/lib/money";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { shownConnections } from "@/app/lib/people/shown-connections";
@@ -21,40 +20,16 @@ import { AppShell } from "./app-shell";
 import {
   AnonAvatar,
   Avatar,
-  BackIcon,
   CopyAddress,
   Modal,
   XLink,
 } from "./bench-ui";
+import { SaleNotOpen, SalePage } from "./sale-view";
 import { TokenAvatar } from "./token-avatar";
+import { BackLink, type From } from "./token-back-link";
 import { TradeBox } from "./trade-box";
 
-/** The page a visitor came from, which the back link leads to. */
-export type From = "trade" | "connect" | "profile";
-const FROM_LABEL: Record<From, string> = {
-  trade: "Trade",
-  connect: "Connections",
-  profile: "Profile",
-};
-const FROM_HREF: Record<From, string> = {
-  trade: "/trade",
-  connect: "/",
-  profile: "/profile",
-};
-
-function BackLink({ from }: { from: From }) {
-  return (
-    <Link
-      className="back"
-      href={FROM_HREF[from]}
-      aria-label={`Back to ${FROM_LABEL[from]}`}
-      style={{ textDecoration: "none" }}
-    >
-      <BackIcon />
-      {FROM_LABEL[from]}
-    </Link>
-  );
-}
+export type { From };
 
 /**
  * The people the token's owner is connected with: how many, the viewer's
@@ -170,7 +145,7 @@ function ConnectionBox({
  * drawn on the chart). Amounts in SOL: the dollar rate of that moment isn't
  * kept.
  */
-function PullsList({ market }: { market: MarketTokenPayload }) {
+function PullsList({ market }: { market: MarketLiveTokenPayload }) {
   const { token, readAt } = market;
   const pulls = pullsNewestFirst(market.pullHistory);
   if (token.pulls === 0) return null;
@@ -346,7 +321,7 @@ function LivePage({
   people,
   from,
 }: {
-  market: MarketTokenPayload;
+  market: MarketLiveTokenPayload;
   /** Who is behind the token, where the viewer may see them. */
   owner: KnownPerson | null;
   /** The token numbers of the viewer's connections who are connected to the owner. */
@@ -441,7 +416,14 @@ function LivePage({
   );
 }
 
-/** A token's page, by its number: `TT 12` is /token/12. */
+/**
+ * A token's page, by its number: `TT 12` is /token/12. One address for the
+ * token's whole life (docs/docs-index.md, step 9, parts 3 and 5): the page
+ * of its trusted sale until it is live, the live token's page from then
+ * on, and before there is a token at all, what the viewer may know about
+ * one being on its way. The page follows the chain: a sale that launches
+ * while it is open turns into the live page by itself.
+ */
 export function TokenView({ number, from }: { number: number; from: From }) {
   const { market, error } = useMarketToken(number);
   const { people, mutual } = usePeople();
@@ -449,7 +431,7 @@ export function TokenView({ number, from }: { number: number; from: From }) {
   return (
     <AppShell view="token" tab={tab}>
       <section aria-label={`TT ${number}`}>
-        {market ? (
+        {market?.token ? (
           <LivePage
             market={market}
             // A person is put to the token only where its own answer
@@ -463,15 +445,22 @@ export function TokenView({ number, from }: { number: number; from: From }) {
             people={people}
             from={from}
           />
+        ) : market?.sale ? (
+          <SalePage
+            market={market}
+            // As for a live token: only where the sale's own answer
+            // confirms its owner.
+            owner={ownerOf(market.sale, people)}
+            people={people}
+            from={from}
+          />
+        ) : error?.code === "not_found" ? (
+          <SaleNotOpen number={number} people={people} from={from} />
         ) : (
           <div className="tp">
             <BackLink from={from} />
             <div className="empty">
-              {error?.code === "not_found"
-                ? `TT ${number} isn't live. A token's page before its launch is being built.`
-                : error
-                  ? "Could not load this token. Trying again."
-                  : "Loading…"}
+              {error ? "Could not load this token. Trying again." : "Loading…"}
             </div>
           </div>
         )}

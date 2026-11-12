@@ -1,0 +1,840 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { useSWRConfig } from "swr";
+import { useOwnPosition, useSaleParticipants } from "@/app/lib/hooks/use-sale";
+import type { KnownPerson } from "@/app/lib/identity/types";
+import { supplyShareLabel } from "@/app/lib/market/token-page";
+import type {
+  MarketParticipantsPayload,
+  MarketSaleTokenPayload,
+} from "@/app/lib/market/types";
+import {
+  agoLabel,
+  formatSol,
+  formatSolPrecise,
+  lamportsLabel,
+  money,
+} from "@/app/lib/money";
+import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
+import { useSession } from "@/app/lib/session/session";
+import { useLogin } from "@/app/lib/session/use-login";
+import { lamportsAsTyped, type AmountUnit } from "@/app/lib/trade/amounts";
+import {
+  depositIntoTrustedSale,
+  withdrawFromTrustedSale,
+} from "@/app/lib/trusted-sale/client";
+import {
+  DEPOSIT_DISCLOSURE,
+  depositPlan,
+  mayTakeBack,
+  MIN_DEPOSIT_LAMPORTS,
+  notOpenedOf,
+  saleViewerOf,
+  shareLabel,
+  type SaleViewer,
+} from "@/app/lib/trusted-sale/decisions";
+import {
+  runSaleAction,
+  saleErrorMessage,
+  saleMayBeRetried,
+  type SaleAction,
+} from "@/app/lib/trusted-sale/errors";
+import {
+  AnonAvatar,
+  Avatar,
+  CopyAddress,
+  Modal,
+  useToast,
+  XLink,
+} from "./bench-ui";
+import { TokenAvatar } from "./token-avatar";
+import { BackLink, type From } from "./token-back-link";
+import { AMOUNT_CHIPS } from "./trade-box";
+import { useTransactionPopup } from "./transaction-popup-provider";
+
+/** An amount as a route writes it, a whole number in full; 0 for anything else. */
+const units = (text: string): bigint =>
+  /^[0-9]+$/.test(text) ? BigInt(text) : 0n;
+
+/** A member's own side of a sale, as the page holds it (app/lib/hooks/use-sale.ts). */
+type Own = ReturnType<typeof useOwnPosition>;
+
+/**
+ * The pop-up before every deposit, with the wording the spec gives for
+ * depositors (docs/creator-withdrawal-model.md, Presale and launch 6).
+ * Nothing is asked of Bench until "I understand, deposit".
+ */
+function DepositConfirmation({
+  label,
+  amount,
+  onCancel,
+  onConfirm,
+}: {
+  label: string;
+  /** What this deposit moves, as the member reads it; null while none is asked for. */
+  amount: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <Modal
+      open={amount !== null}
+      onClose={onCancel}
+      title={`Deposit into ${label}'s trusted sale?`}
+    >
+      <div className="owner-warning" role="alert">
+        <span>{DEPOSIT_DISCLOSURE}</span>
+      </div>
+      <p>{amount === null ? "" : `You deposit ${amount}.`}</p>
+      <div className="modal-acts">
+        <button type="button" className="btn rd" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn primary rd" onClick={onConfirm}>
+          I understand, deposit
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+function SignInButton() {
+  const { login, pending } = useLogin();
+  return (
+    <button
+      type="button"
+      className="btn primary"
+      style={{ justifyContent: "center", height: 44 }}
+      disabled={pending}
+      onClick={() => void login()}
+    >
+      {pending ? "Connecting…" : "Sign in with X"}
+    </button>
+  );
+}
+
+/** A box's link in the look of its button. */
+function BoxLink({ href, children }: { href: string; children: string }) {
+  return (
+    <Link
+      className="btn primary"
+      href={href}
+      style={{ justifyContent: "center", height: 44, textDecoration: "none" }}
+    >
+      {children}
+    </Link>
+  );
+}
+
+/**
+ * Depositing into a trusted sale and taking the deposit back
+ * (docs/connections-and-approvals.md, section 1; docs/docs-index.md, step 9,
+ * part 5).
+ *
+ * - Only the owner's connections can deposit. Anyone else reads why not,
+ *   and what leads there.
+ * - A deposit is typed as an amount of money, at least 0.001 SOL, from the
+ *   member's own wallet as their own browser read it from the chain. The
+ *   spec's wording stands before every deposit, and what its pop-up names
+ *   is what is sent.
+ * - A take-back returns the whole deposit: the program knows no part of one.
+ * - Once the owner has closed the sale nothing moves.
+ *
+ * Bench prepares and relays both (app/lib/trusted-sale/client.ts), and pays
+ * their fees.
+ */
+function DepositBox({
+  market,
+  viewer,
+  owner,
+  label,
+  own,
+  onMoved,
+}: {
+  market: MarketSaleTokenPayload;
+  viewer: SaleViewer;
+  /** Who is behind the token, where the viewer may see them. */
+  owner: KnownPerson | null;
+  label: string;
+  own: Own;
+  /** Something of the sale may have changed: read it again. */
+  onMoved: () => void;
+}) {
+  const { sale } = market;
+  const { me } = useSession();
+  const toast = useToast();
+  const popup = useTransactionPopup();
+  const solUsd = market.solUsd?.usd ?? null;
+  const unit: AmountUnit = solUsd === null ? "sol" : "usd";
+  const [side, setSide] = useState<SaleAction>("deposit");
+  // What was typed counts only in the unit it was typed in: 100 dollars
+  // must never become 100 SOL because the rate went away.
+  const [typed, setTyped] = useState<{ text: string; unit: AmountUnit }>({
+    text: "",
+    unit,
+  });
+  const text = typed.unit === unit ? typed.text : "";
+  const [all, setAll] = useState(false);
+  /** The deposit its pop-up asks about, in lamports. */
+  const [asking, setAsking] = useState<bigint | null>(null);
+
+  const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
+  // The dollars are worked out with a rate that isn't the chain's, so the
+  // SOL that moves stands beside them.
+  const moved = (lamports: bigint) =>
+    solUsd === null
+      ? formatSolPrecise(lamports)
+      : `${lamportsLabel(lamports, solUsd)} (${formatSolPrecise(lamports)})`;
+
+  if (viewer.kind === "visitor")
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          Only the owner&apos;s connections can deposit into a trusted sale.
+        </p>
+        <SignInButton />
+      </div>
+    );
+  if (viewer.kind === "owner")
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          This is your own trusted sale. You close it on your profile, which
+          launches your token.
+        </p>
+        <BoxLink href="/profile">Go to Profile</BoxLink>
+      </div>
+    );
+  if (viewer.kind === "invited")
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          {owner ? `@${handleOf(owner)}` : "This token's owner"} has invited
+          you. Accept the invitation on the Connections page, and you can
+          deposit.
+        </p>
+        <BoxLink href="/">Go to Connections</BoxLink>
+      </div>
+    );
+  if (viewer.kind === "stranger")
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          {viewer.ownerKnown && owner
+            ? `Only @${handleOf(owner)}'s connections can deposit, and you aren't connected with them.`
+            : "Only the owner's connections can deposit. Who that is isn't public."}
+        </p>
+        {viewer.ownerKnown &&
+          owner &&
+          (me?.network ? (
+            <BoxLink href={`/?invite=${encodeURIComponent(owner.xHandle)}`}>
+              Invite them
+            </BoxLink>
+          ) : (
+            <p className="note" style={{ margin: 0 }}>
+              You can invite people once someone in the network has invited you.
+            </p>
+          ))}
+      </div>
+    );
+
+  // A connection of the owner's.
+  const { position, walletMinimum, failed } = own;
+  const ready = position !== null && walletMinimum !== null && !failed;
+  const deposit = position?.deposit ?? 0n;
+
+  if (sale.phase === "closed")
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          The owner has closed this sale, and the token is launching. Nothing
+          can be deposited or taken back now.
+        </p>
+        {deposit > 0n && (
+          <p className="note" style={{ margin: 0 }}>
+            Your deposit of {moved(deposit)} buys tokens at the launch. They
+            arrive in your wallet shortly after it.
+          </p>
+        )}
+      </div>
+    );
+  if (!me?.wallet)
+    return (
+      <div className="trade-box">
+        <p className="note" style={{ margin: 0 }}>
+          Your wallet is still being created. Try again in a moment.
+        </p>
+      </div>
+    );
+
+  const plan = ready
+    ? depositPlan({
+        phase: sale.phase,
+        form: { text, unit, all },
+        solUsd,
+        walletLamports: position.walletLamports,
+        walletMinimum,
+        money,
+      })
+    : null;
+  const refusal = plan?.refusal ?? null;
+  const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
+  // With Max the field shows the whole wallet, as it stands now.
+  const fieldValue =
+    all && position
+      ? lamportsAsTyped(position.walletLamports, unit, solUsd)
+      : text;
+
+  function type(next: string) {
+    setAll(false);
+    setTyped({ text: next, unit });
+  }
+
+  function act(action: SaleAction, lamports: bigint) {
+    const deposits = action === "deposit";
+    popup
+      .run({
+        label: deposits
+          ? `Deposit into ${label}'s trusted sale`
+          : `Take back from ${label}'s trusted sale`,
+        run: (reached) =>
+          runSaleAction(
+            action,
+            (onStage) =>
+              deposits
+                ? depositIntoTrustedSale(sale.mint, lamports, { onStage })
+                : withdrawFromTrustedSale(sale.mint, { onStage }),
+            reached
+          ),
+        explain: (error) => saleErrorMessage(action, error),
+        mayRetry: (error) => saleMayBeRetried(action, error),
+      })
+      .then(
+        () => {
+          toast(
+            deposits
+              ? `Deposited into ${label}'s trusted sale.`
+              : "Your deposit is back in your wallet."
+          );
+          setAll(false);
+          setTyped({ text: "", unit });
+        },
+        // The pop-up has said what went wrong.
+        () => {}
+      )
+      // Whatever became of it, the chain is read again.
+      .finally(onMoved);
+  }
+
+  function submit() {
+    if (!plan) return;
+    if (plan.refusal?.code === "no_amount") {
+      toast(`Enter an amount in ${unit === "usd" ? "dollars" : "SOL"}`);
+      return;
+    }
+    if (plan.refusal || plan.lamports === null) return;
+    // The deposit as it stands on the screen at this press.
+    setAsking(plan.lamports);
+  }
+
+  function confirmDeposit() {
+    const lamports = asking;
+    setAsking(null);
+    if (lamports !== null) act("deposit", lamports);
+  }
+
+  return (
+    <div className="trade-box">
+      <div className="seg" role="group" aria-label="Deposit or take back">
+        <button
+          type="button"
+          aria-pressed={side === "deposit"}
+          onClick={() => setSide("deposit")}
+        >
+          Deposit
+        </button>
+        <button
+          type="button"
+          aria-pressed={side === "withdraw"}
+          onClick={() => setSide("withdraw")}
+        >
+          Take back
+        </button>
+      </div>
+      {sale.phase === "lapsed" && (
+        <div className="note" role="status">
+          This sale was closed and didn&apos;t launch within 7 days, so it is
+          open again.
+        </div>
+      )}
+      {side === "deposit" ? (
+        <>
+          <label className="in">
+            {unit === "usd" && <span className="note">$</span>}
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={
+                unit === "usd"
+                  ? "Amount to deposit, in dollars"
+                  : "Amount to deposit, in SOL"
+              }
+              placeholder="0"
+              value={fieldValue}
+              onChange={(event) => type(event.target.value)}
+            />
+            <span className="note">{unit === "usd" ? "USD" : "SOL"}</span>
+          </label>
+          <div className="chips">
+            {AMOUNT_CHIPS[unit].map((chip) => (
+              <button
+                key={chip}
+                type="button"
+                className="chip"
+                onClick={() => type(String(chip))}
+              >
+                {unit === "usd" ? `$${chip}` : `${chip} SOL`}
+              </button>
+            ))}
+            {position !== null && position.walletLamports > 0n && (
+              <button
+                type="button"
+                className="chip"
+                aria-pressed={all}
+                onClick={() => setAll(true)}
+              >
+                Max
+              </button>
+            )}
+          </div>
+          <div className="note num" aria-live="polite">
+            {!plan
+              ? failed
+                ? "The network can't be read right now. Trying again."
+                : "Loading…"
+              : plan.lamports !== null && !refusal
+                ? `You deposit ${moved(plan.lamports)}.`
+                : ""}
+          </div>
+          {market.solUsd?.stale && (
+            <div className="note" role="status">
+              The live dollar rate is unavailable. Dollar amounts use the last
+              known rate and may be off: the SOL beside them is what the deposit
+              moves.
+            </div>
+          )}
+          {shownRefusal && (
+            <div
+              className="note"
+              role="status"
+              style={{ color: "var(--down)" }}
+            >
+              {shownRefusal.message}
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn primary"
+            style={{ justifyContent: "center", height: 44 }}
+            disabled={popup.busy || !plan || shownRefusal !== null}
+            onClick={submit}
+          >
+            Deposit
+          </button>
+          {position !== null && (
+            <div className="note num">
+              Your wallet holds {money(position.walletLamports)}
+              {deposit > 0n ? `, and ${money(deposit)} is in this sale` : ""}.
+            </div>
+          )}
+          <div className="note">
+            A deposit is at least {formatSol(MIN_DEPOSIT_LAMPORTS)}. Bench pays
+            the network fee.
+          </div>
+        </>
+      ) : (
+        <>
+          <p className="note" style={{ margin: 0 }} aria-live="polite">
+            {!ready
+              ? failed
+                ? "The network can't be read right now. Trying again."
+                : "Loading…"
+              : deposit > 0n
+                ? `You have ${moved(deposit)} in this sale. Taking it back returns all of it to your wallet, and you can deposit again afterwards.`
+                : "You have no deposit in this sale."}
+          </p>
+          <button
+            type="button"
+            className="btn primary sell"
+            style={{ justifyContent: "center", height: 44 }}
+            disabled={
+              popup.busy ||
+              !ready ||
+              !mayTakeBack({ phase: sale.phase, deposit })
+            }
+            onClick={() => act("withdraw", deposit)}
+          >
+            {deposit > 0n ? `Take back ${money(deposit)}` : "Take back"}
+          </button>
+          <div className="note">Bench pays the network fee.</div>
+        </>
+      )}
+      <DepositConfirmation
+        label={label}
+        amount={asking === null ? null : moved(asking)}
+        onCancel={() => setAsking(null)}
+        onConfirm={confirmDeposit}
+      />
+    </div>
+  );
+}
+
+/**
+ * Who has deposited, the largest deposit first, as the chain has it
+ * (GET /api/market/tokens/<number>/participants): each a token number, with
+ * the person behind it where the viewer may see them, or a bare wallet.
+ */
+function Participants({
+  list,
+  failed,
+  committed,
+  people,
+}: {
+  list: MarketParticipantsPayload | null;
+  /** The list couldn't be asked for: what is shown is the last answer, if any. */
+  failed: boolean;
+  /** What the sale holds in all, in lamports: what a share is a share of. */
+  committed: bigint;
+  people: People;
+}) {
+  const { me } = useSession();
+  return (
+    <div className="ts-parts">
+      <h2>Participants</h2>
+      <div className="tablewrap">
+        <table className="trades ts-part">
+          <thead>
+            <tr>
+              <th>Participant</th>
+              <th>Committed</th>
+              <th>Share</th>
+            </tr>
+          </thead>
+          <tbody>
+            {list?.participants.map((participant) => {
+              const { party } = participant;
+              const person = "tt" in party ? people.get(party.tt) : undefined;
+              const mine =
+                me !== null &&
+                ("tt" in party
+                  ? party.tt === me.tokenNumber
+                  : party.wallet === me.wallet);
+              return (
+                <tr key={"tt" in party ? `tt-${party.tt}` : party.wallet}>
+                  <td>
+                    <div className="tok">
+                      {person ? (
+                        <Avatar
+                          handle={`@${handleOf(person)}`}
+                          url={person.avatarUrl}
+                          size="sm"
+                        />
+                      ) : (
+                        <AnonAvatar size="sm" />
+                      )}
+                      <div>
+                        <b>
+                          {"tt" in party ? (
+                            tokenLabel(party.tt, person)
+                          ) : (
+                            <CopyAddress
+                              address={party.wallet}
+                              label="Wallet"
+                            />
+                          )}
+                          {(mine || person?.relation === "connection") && (
+                            <>
+                              {" "}
+                              <span
+                                className="pill live plain"
+                                style={{ fontSize: 10.5 }}
+                              >
+                                {mine ? "You" : "Connection"}
+                              </span>
+                            </>
+                          )}
+                        </b>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="num">{money(participant.amount)}</td>
+                  <td className="num">
+                    {shareLabel(units(participant.amount.lamports), committed)}
+                  </td>
+                </tr>
+              );
+            })}
+            {(list === null || list.participants.length === 0) && (
+              <tr>
+                <td
+                  colSpan={3}
+                  style={{
+                    textAlign: "center",
+                    color: "var(--muted)",
+                    padding: 28,
+                  }}
+                >
+                  {list
+                    ? "Nobody has deposited yet."
+                    : failed
+                      ? "The participants can't be read right now. Trying again."
+                      : "Loading…"}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {list !== null && list.total > list.participants.length && (
+        <span className="note">
+          The {list.participants.length} largest of{" "}
+          {list.total.toLocaleString("en-US")} deposits.
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A token's page while its trusted sale runs (docs/docs-index.md, step 9,
+ * part 5): what is committed, by how many, what the launch would open at
+ * with it and how much of the supply the sale would hold (the two figures
+ * the spec demands: creator-withdrawal-model.md, Template, Transparency),
+ * who has deposited, and the box to deposit and take back.
+ *
+ * The sale's figures are the chain's, the same for everyone. A member's
+ * own deposit is read by their own browser (app/lib/hooks/use-sale.ts).
+ */
+export function SalePage({
+  market,
+  owner,
+  people,
+  from,
+}: {
+  market: MarketSaleTokenPayload;
+  /** Who is behind the token, where the viewer may see them. */
+  owner: KnownPerson | null;
+  people: People;
+  from: From;
+}) {
+  const { sale } = market;
+  const { me } = useSession();
+  const { mutate } = useSWRConfig();
+  const own = useOwnPosition(sale.mint, me?.wallet ?? null);
+  const participants = useSaleParticipants(sale.number);
+  const solUsd = market.solUsd?.usd ?? null;
+  const label = tokenLabel(sale.number, owner ?? undefined);
+  const viewer = saleViewerOf({
+    myTokenNumber: me?.tokenNumber ?? null,
+    number: sale.number,
+    owner: owner ?? undefined,
+  });
+  const deposit = own.position?.deposit ?? null;
+  const closed = sale.phase === "closed";
+  const whose = owner ? `@${handleOf(owner)}'s` : "the owner's";
+
+  function readAgain() {
+    void own.refresh();
+    void participants.refresh();
+    void mutate(["market", "token", sale.number]);
+  }
+
+  return (
+    <div className="tp">
+      <BackLink from={from} />
+      <div className="tp-head">
+        <TokenAvatar owner={owner} pulled={false} size="lg" />
+        <div className="tp-id">
+          <h1>
+            {label}
+            {owner && <XLink handle={owner.xHandle} />}
+          </h1>
+          <div className="note">
+            {owner?.name ? `${owner.name} · ` : ""}
+            <CopyAddress address={sale.mint} label="Token address" /> ·{" "}
+            <span className="pill presale" style={{ fontSize: 11 }}>
+              {closed ? "Launching" : "Trusted sale"}
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="tp-strip five">
+        <div>
+          <small>Your deposit</small>
+          <b className="num">
+            {deposit === null ? "—" : lamportsLabel(deposit, solUsd)}
+          </b>
+        </div>
+        <div>
+          <small>Committed in total</small>
+          <b className="num">{money(sale.committed)}</b>
+        </div>
+        <div>
+          <small>Depositors</small>
+          <b className="num">{sale.depositors.toLocaleString("en-US")}</b>
+        </div>
+        <div>
+          <small>Projected opening market cap</small>
+          <b className="num">{money(sale.projected.marketCap)}</b>
+        </div>
+        <div>
+          <small>The sale would hold</small>
+          <b className="num">
+            {supplyShareLabel(sale.projected.tokens)} of supply
+          </b>
+        </div>
+      </div>
+      <div className="tp-grid">
+        <div className="ts-main">
+          <div className="panel ts-panel">
+            <h3>Trusted sale</h3>
+            <p className="note ts-info" style={{ margin: 0 }}>
+              <svg
+                viewBox="0 0 24 24"
+                width="18"
+                height="18"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9.5" />
+                <path d="M12 11v5.5M12 7.6h.01" />
+              </svg>
+              <span>
+                {closed
+                  ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or taken back now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be taken back again.`
+                  : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches: everything committed buys tokens at the opening, at the same price for every depositor, and each gets their share of them by what they deposited. The more is committed, the higher the opening price. A deposit can be taken back in full until the owner closes the sale.`}{" "}
+                With nothing committed a token opens at a market cap of{" "}
+                {money(sale.startingMarketCap)}.
+              </span>
+            </p>
+          </div>
+          <Participants
+            list={participants.list}
+            failed={participants.error !== undefined}
+            committed={units(sale.committed.lamports)}
+            people={people}
+          />
+        </div>
+        <aside className="tp-side">
+          <DepositBox
+            // A box per token and member: nothing typed for one stays for another.
+            key={`${sale.number}-${me?.tokenNumber ?? "visitor"}`}
+            market={market}
+            viewer={viewer}
+            owner={owner}
+            label={label}
+            own={own}
+            onMoved={readAgain}
+          />
+        </aside>
+      </div>
+      {market.solUsd === null && (
+        <span className="note">Amounts are shown in SOL for now.</span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A token's page for a number Bench's server knows no token of. A member's
+ * token is opened at their first connection, by Bench, within about a
+ * minute: the page says so where the viewer can know that one is on its
+ * way (their own, or a connection's), and otherwise that there is none.
+ */
+export function SaleNotOpen({
+  number,
+  people,
+  from,
+}: {
+  number: number;
+  people: People;
+  from: From;
+}) {
+  const { me } = useSession();
+  const person = people.get(number);
+  const mine = me !== null && me.tokenNumber === number;
+  const state = notOpenedOf({
+    myTokenNumber: me?.tokenNumber ?? null,
+    number,
+    person,
+    haveConnection: [...people.values()].some(
+      (known) => known.relation === "connection"
+    ),
+  });
+  if (state === "none")
+    return (
+      <div className="tp">
+        <BackLink from={from} />
+        <div className="empty">
+          There is no TT {number} yet. A member&apos;s token is opened at their
+          first connection.
+        </div>
+      </div>
+    );
+  const shown = person ?? null;
+  return (
+    <div className="tp">
+      <BackLink from={from} />
+      <div className="tp-head">
+        <TokenAvatar owner={shown} pulled={false} size="lg" />
+        <div className="tp-id">
+          <h1>
+            {tokenLabel(number, person)}
+            {person && <XLink handle={person.xHandle} />}
+          </h1>
+          <div className="note">
+            {person?.name ? `${person.name} · ` : ""}
+            <span className="pill off" style={{ fontSize: 11 }}>
+              {state === "opening" ? "Being opened" : "Not open yet"}
+            </span>
+          </div>
+        </div>
+      </div>
+      <div className="tp-grid">
+        <div className="panel ts-panel">
+          <h3>Trusted sale</h3>
+          <p className="note" style={{ margin: 0 }} role="status">
+            {state === "opening"
+              ? `Bench is opening ${mine ? "your token" : "this token"} and its trusted sale. That usually takes about a minute: this page shows the sale as soon as it is on the chain.`
+              : "Your token isn't open yet. A member's token is opened at their first connection, and its trusted sale with it."}
+          </p>
+        </div>
+        <aside className="tp-side">
+          <div className="trade-box">
+            {state === "own_unopened" ? (
+              <>
+                <p className="note" style={{ margin: 0 }}>
+                  {me?.network
+                    ? "Invite someone on the Connections page, or accept an invitation."
+                    : "The network is invite-only: someone in it has to invite you first. Your token opens once you are connected with them."}
+                </p>
+                <BoxLink href="/">Go to Connections</BoxLink>
+              </>
+            ) : (
+              <p className="note" style={{ margin: 0 }}>
+                {mine
+                  ? "Your connections can deposit as soon as your sale is open."
+                  : "You can deposit as soon as the sale is open."}
+              </p>
+            )}
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

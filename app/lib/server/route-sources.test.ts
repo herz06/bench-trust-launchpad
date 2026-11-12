@@ -148,9 +148,10 @@ describe("how this test reads sources", () => {
 describe("the routes under /api/market/", () => {
   const routes = routeFiles("app/api/market");
 
-  test("there are the four", () => {
+  test("there are the five", () => {
     expect(routes).toEqual([
       "app/api/market/people/route.ts",
+      "app/api/market/tokens/[number]/participants/route.ts",
       "app/api/market/tokens/[number]/route.ts",
       "app/api/market/tokens/[number]/trades/route.ts",
       "app/api/market/tokens/route.ts",
