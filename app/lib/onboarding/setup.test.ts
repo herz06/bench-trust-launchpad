@@ -244,6 +244,12 @@ describe("what the form says about a code that just went out", () => {
     );
   });
 
+  test("names the form's own button where it isn't Continue", () => {
+    expect(justSentOnForm(30, "Send code")).toBe(
+      "A code went out less than a minute ago, so nothing was changed. Press Send code again in 30 seconds."
+    );
+  });
+
   test("without a number of seconds: in a minute", () => {
     for (const seconds of [null, 0, -3, Number.NaN, Infinity])
       expect(justSentOnForm(seconds)).toBe(

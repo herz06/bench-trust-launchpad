@@ -183,7 +183,7 @@ export function EmailPanel() {
       // On the form: nothing of what was typed was saved.
       refused: (cause) =>
         cause instanceof SettingsRequestError && cause.code === "code_just_sent"
-          ? justSentOnForm(cause.retryAfterSeconds)
+          ? justSentOnForm(cause.retryAfterSeconds, "Send code")
           : sentenceOf(cause, "Could not send a code. Try again."),
     });
   }

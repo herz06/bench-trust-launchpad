@@ -117,9 +117,12 @@ export function setupStep(dialog: SetupDialog): "profile" | "code" {
 /**
  * What the form says when Bench refused it because a code went out less
  * than a minute ago: nothing of what the form holds was saved, and when it
- * can be sent again.
+ * can be sent again with `button`, the form's own button.
  */
-export function justSentOnForm(retryAfterSeconds: number | null): string {
+export function justSentOnForm(
+  retryAfterSeconds: number | null,
+  button = "Continue"
+): string {
   const seconds =
     retryAfterSeconds !== null &&
     Number.isFinite(retryAfterSeconds) &&
@@ -130,5 +133,5 @@ export function justSentOnForm(retryAfterSeconds: number | null): string {
     seconds === null
       ? "in a minute"
       : `in ${seconds} ${seconds === 1 ? "second" : "seconds"}`;
-  return `A code went out less than a minute ago, so nothing was changed. Press Continue again ${when}.`;
+  return `A code went out less than a minute ago, so nothing was changed. Press ${button} again ${when}.`;
 }
