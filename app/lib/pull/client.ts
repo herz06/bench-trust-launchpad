@@ -86,8 +86,22 @@ export type PullInput = {
   lifetime: { blockhash: Blockhash; lastValidBlockHeight: bigint };
 };
 
+/** Where a pull stands: the passkey and the transaction, the wallet's signature, Bench's relay. */
+export type PullStage = "preparing" | "signing" | "confirming";
+
+/**
+ * How long Bench's relay gets to answer: it submits the pull for up to
+ * three minutes (pull-submitter.ts) before it answers. Past this the page
+ * gives up waiting; the pull may still land.
+ */
+export const PULL_RELAY_TIMEOUT_MS = 240_000;
+
 export type PullClientDeps = {
   fetch?: FetchLike;
+  /** Told as each stage begins, for the page's pop-up. Nothing is asked of anyone before "confirming". */
+  onStage?: (stage: PullStage) => void;
+  /** Default: PULL_RELAY_TIMEOUT_MS. */
+  timeouts?: { relayMs?: number };
   /** Default: this browser's passkeys (WebAuthn), for Bench's relying party. */
   approve?: (request: {
     rpId: string;
@@ -160,14 +174,25 @@ const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 /** Relays the signed pull and reads Bench's answer. */
 async function relay(
   fetchImpl: FetchLike,
-  transaction: string
+  transaction: string,
+  timeoutMs: number
 ): Promise<PullOutcome> {
-  const response = await fetchImpl("/api/pull/relay", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transaction }),
-    cache: "no-store",
-  });
+  let response;
+  try {
+    response = await fetchImpl("/api/pull/relay", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ transaction }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch {
+    throw new PullRequestError(
+      "request_failed",
+      "Bench didn't answer, so the pull may still land",
+      0
+    );
+  }
   const json = (await response.json().catch(() => null)) as {
     status?: string;
     signature?: string;
@@ -207,6 +232,7 @@ export async function pullLiquidity(
   const { config } = input;
 
   // 1. The passkey, over this pull's challenge.
+  deps.onStage?.("preparing");
   const expiresAt = approvalExpiry(nowMs);
   const challenge = pullChallenge(
     config.programId,
@@ -257,9 +283,15 @@ export async function pullLiquidity(
     approval
   );
 
-  // 3. The wallet; 4. Bench.
+  // 3. The wallet; 4. Bench, the first request this pull makes.
+  deps.onStage?.("signing");
   const signed = await (deps.signTransaction ?? signWithTurnkeySession)(
     unsigned
   );
-  return relay(deps.fetch ?? defaultFetch, signed);
+  deps.onStage?.("confirming");
+  return relay(
+    deps.fetch ?? defaultFetch,
+    signed,
+    deps.timeouts?.relayMs ?? PULL_RELAY_TIMEOUT_MS
+  );
 }

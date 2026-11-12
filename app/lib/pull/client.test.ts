@@ -36,6 +36,7 @@ import {
 } from "../pull-keys/encoding";
 import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
 import {
+  PULL_RELAY_TIMEOUT_MS,
   pullLiquidity,
   PullRequestError,
   usablePullKeys,
@@ -336,6 +337,52 @@ describe("what Bench answers", () => {
       expect(error).toBeInstanceOf(PullRequestError);
       expect((error as PullRequestError).code).toBe("request_failed");
     }
+  });
+});
+
+describe("the pop-up's stages and the relay's time", () => {
+  test("each stage is told as it begins, and the relay is the first request, after both signatures", async () => {
+    const b = browser();
+    const seen: string[] = [];
+    await pullLiquidity(b.input, {
+      ...b.deps,
+      onStage: (stage) => seen.push(`stage:${stage}`),
+      approve: async (request) => {
+        seen.push("passkey");
+        return b.deps.approve(request);
+      },
+      signTransaction: async (wire) => {
+        seen.push("wallet");
+        return b.deps.signTransaction(wire);
+      },
+    });
+    expect(seen).toEqual([
+      "stage:preparing",
+      "passkey",
+      "stage:signing",
+      "wallet",
+      "stage:confirming",
+    ]);
+    expect(b.order).toEqual(["passkey", "wallet", "bench"]);
+  });
+
+  test("a relay that doesn't answer in its time ends: the pull may still land", async () => {
+    const b = browser();
+    const silent: FetchLike = (_path, init) =>
+      new Promise<Response>((_resolve, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal!.reason)
+        )
+      );
+    const error = await pullLiquidity(b.input, {
+      ...b.deps,
+      fetch: silent,
+      timeouts: { relayMs: 10 },
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PullRequestError);
+    expect(error).toMatchObject({ code: "request_failed", status: 0 });
+    expect((error as Error).message).toContain("may still land");
+    expect(PULL_RELAY_TIMEOUT_MS).toBe(240_000);
   });
 });
 

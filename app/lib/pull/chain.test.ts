@@ -233,6 +233,14 @@ describe("loadPullInput", () => {
       expect(await loadPullInput(c.reader, config, owner)).toEqual({
         status: "not-live",
         mint,
+        // The sale as the state has it, for the owner's page.
+        sale: {
+          number: 10,
+          phase,
+          closedAt: 1_794_100_000n,
+          presaleTotal: 30_000_001n,
+          depositors: 2,
+        },
       });
       expect(c.blockhashes()).toBe(0);
     }
@@ -245,6 +253,7 @@ describe("loadPullInput", () => {
     expect(await loadPullInput(c.reader, config, owner)).toEqual({
       status: "not-live",
       mint,
+      sale: null,
     });
   });
 
@@ -265,11 +274,12 @@ describe("loadPullInput", () => {
   test("without a registered key there is nothing to approve with", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
-    await c.record();
+    await c.record({ pulls: 2 });
     expect(await loadPullInput(c.reader, config, owner)).toEqual({
       status: "no-pull-keys",
       mint,
       pool,
+      pulls: 2,
     });
 
     // An account with no key in use counts the same.
