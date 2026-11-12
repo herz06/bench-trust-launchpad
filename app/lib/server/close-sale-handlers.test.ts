@@ -55,7 +55,8 @@ const MINT = addressOf(44);
 const OWNER_ID = "11111111-1111-4111-8111-111111111111";
 const SOL = 1_000_000_000n;
 
-type SessionUser = { id: string; xUserId: string };
+type SessionUser = { id: string; xUserId: string; onboardedAt: Date | null };
+const SIGNED_UP = new Date("2026-11-01T00:00:00Z");
 
 let chain: FakeChain;
 let owner: MessageSigner;
@@ -66,6 +67,10 @@ let lands: boolean;
 let launch: () => Promise<LaunchOutcome>;
 let member: SessionUser | null;
 let inNetwork: boolean;
+/** Whether the member accepted the terms as they stand now. */
+let accepted: boolean;
+/** Whose acceptance of the terms was asked for. */
+let termsAsked: string[];
 let errors: string[];
 let errorSpy: ReturnType<typeof spyOn>;
 
@@ -171,6 +176,10 @@ function handlerDeps(
     sameOrigin: (request) => request.headers.get("origin") === ORIGIN,
     sessionUser: async () => member,
     isNetworkMember: async () => inNetwork,
+    acceptedTerms: async (memberId) => {
+      termsAsked.push(memberId);
+      return accepted;
+    },
     dependencies,
     ...overrides,
   };
@@ -214,8 +223,10 @@ beforeEach(async () => {
   sends = [];
   lands = true;
   launch = async () => "launched";
-  member = { id: OWNER_ID, xUserId: "x_owner" };
+  member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
   inNetwork = true;
+  accepted = true;
+  termsAsked = [];
 
   // The owner's token: its sale open, holding deposits, with a pull key.
   await writeToken(chain, {
@@ -309,7 +320,7 @@ describe("POST /api/close-sale/prepare", () => {
     expect(response.status).toBe(401);
     expect(await errorOf(response)).toBe("signed_out");
 
-    member = { id: OWNER_ID, xUserId: "x_owner" };
+    member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
     inNetwork = false;
     response = await handleCloseSalePrepare(post({}), deps);
     expect(response.status).toBe(403);
@@ -317,6 +328,40 @@ describe("POST /api/close-sale/prepare", () => {
     // None of them got as far as Bench's payer or the chain.
     expect(created).toBe(0);
     expect(chain.reads).toEqual([]);
+  });
+
+  test("asks for both steps of the sign-up, on the server too: before prepare and before the relay", async () => {
+    let created = 0;
+    const deps = handlerDeps(async () => {
+      created += 1;
+      return closeDeps();
+    });
+    // Signed in but never finished signing up: the terms aren't even asked.
+    member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: null };
+    let response = await handleCloseSalePrepare(post({}), deps);
+    expect(response.status).toBe(403);
+    expect(await errorOf(response)).toBe("not_set_up");
+    expect(termsAsked).toEqual([]);
+
+    // Signed up, but the terms changed since they were accepted.
+    member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
+    accepted = false;
+    response = await handleCloseSalePrepare(post({}), deps);
+    expect(response.status).toBe(403);
+    expect(await errorOf(response)).toBe("not_set_up");
+    expect(termsAsked).toEqual([OWNER_ID]);
+    response = await handleCloseSaleRelay(post({ transaction: "AAAA" }), deps);
+    expect(response.status).toBe(403);
+    expect(await errorOf(response)).toBe("not_set_up");
+    // Nothing got as far as Bench's payer, the chain or a send.
+    expect(created).toBe(0);
+    expect(chain.reads).toEqual([]);
+    expect(sends).toEqual([]);
+
+    // Accepted: the close is prepared.
+    accepted = true;
+    response = await handleCloseSalePrepare(post({}), deps);
+    expect(response.status).toBe(200);
   });
 
   test("refuses a body that names anything: the sale is the member's own", async () => {
@@ -364,7 +409,11 @@ describe("POST /api/close-sale/prepare", () => {
   });
 
   test("the member is the session's: a member without a token is told so", async () => {
-    member = { id: "22222222-2222-4222-8222-222222222222", xUserId: "x_other" };
+    member = {
+      id: "22222222-2222-4222-8222-222222222222",
+      xUserId: "x_other",
+      onboardedAt: SIGNED_UP,
+    };
     const other = await wallet();
     const response = await handleCloseSalePrepare(
       post({}),
@@ -484,7 +533,7 @@ describe("POST /api/close-sale/relay", () => {
     expect(response.status).toBe(401);
     expect(await errorOf(response)).toBe("signed_out");
 
-    member = { id: OWNER_ID, xUserId: "x_owner" };
+    member = { id: OWNER_ID, xUserId: "x_owner", onboardedAt: SIGNED_UP };
     inNetwork = false;
     response = await handleCloseSaleRelay(post({ transaction }), handler);
     expect(response.status).toBe(403);
@@ -522,7 +571,11 @@ describe("POST /api/close-sale/relay", () => {
     // The owner's signed close, sent from another member's session.
     const signed = await signedClose(deps);
     const other = await wallet();
-    member = { id: "22222222-2222-4222-8222-222222222222", xUserId: "x_other" };
+    member = {
+      id: "22222222-2222-4222-8222-222222222222",
+      xUserId: "x_other",
+      onboardedAt: SIGNED_UP,
+    };
     response = await handleCloseSaleRelay(
       post({ transaction: signed }),
       handlerDeps(async () => ({

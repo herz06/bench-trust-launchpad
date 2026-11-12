@@ -681,3 +681,5 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .st-link{background:none;border:0;padding:0;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .st-link:disabled{opacity:.5;cursor:default}
 .st form{display:flex;flex-direction:column;gap:12px}
+/* A pull under way: the page under the transaction pop-up can't be used (profile-view.tsx). */
+.pull-veil{position:fixed;inset:0;z-index:99;background:rgba(0,43,47,.06);cursor:wait}

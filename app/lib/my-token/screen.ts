@@ -1,0 +1,249 @@
+/**
+ * What the owner's My Token page shows, as plain functions
+ * (app/components/site/profile-view.tsx draws it; docs/docs-index.md, step
+ * 9, part 7). Everything here is worked out from what the owner's own
+ * browser read from the chain: their token's state, its launch record and
+ * pool (app/lib/pull/chain.ts: loadPullInput, read when the page opens and
+ * every 20 seconds), their pull keys, and what a fee claim would pay
+ * (app/lib/claim-fees/chain.ts: loadClaimable). No server-only code.
+ *
+ * The four controls:
+ * - **Close trusted sale**: offered while the sale is open (or open again
+ *   after a lapse) and holds SOL, once launches are open on Bench, and only
+ *   with a passkey set up: the program refuses `close_sale` without a pull
+ *   key, so the page sends the owner to Settings instead and sends nothing.
+ *   Closing itself never asks for the passkey.
+ * - **Claim fees**: on a live token, with the backend's own reason where no
+ *   claim is offered (claim-fees/preview.ts: claimRefusal).
+ * - **Publish profile**: permanent, asked twice by the page.
+ * - **Pull liquidity**: the one place the passkey is asked for. Not while a
+ *   restart is owed (the program refuses), not without a passkey (Settings),
+ *   not where no SOL is behind the token, not before the code a pull needs
+ *   is loaded, and only from what was read less than 45 seconds before it
+ *   starts (a blockhash lasts about a minute): a pull that would start from
+ *   an older read starts nothing, and the page reads again.
+ */
+import type { Claimable } from "../claim-fees/chain";
+import { salePhaseOf } from "../market/sale";
+import type { OwnSale, PullReadiness } from "../pull/chain";
+
+/** The owner's token as the page shows it. */
+export type MyTokenView =
+  /** No token yet: it opens with the owner's first connection. */
+  | { kind: "none" }
+  /** Its trusted sale runs: open, closed while the launch is on its way, or open again after a close lapsed. */
+  | {
+      kind: "sale";
+      mint: string;
+      sale: OwnSale;
+      phase: "open" | "closed" | "lapsed";
+    }
+  /** Its state says live, and its launch record isn't readable yet: the launch is just landing. */
+  | { kind: "launching"; mint: string }
+  | {
+      kind: "live";
+      mint: string;
+      pool: string;
+      pulls: number;
+      restartPending: boolean;
+    };
+
+export function myTokenOf(
+  readiness: PullReadiness,
+  nowSeconds: number
+): MyTokenView {
+  switch (readiness.status) {
+    case "no-token":
+      return { kind: "none" };
+    case "not-live": {
+      if (!readiness.sale) return { kind: "launching", mint: readiness.mint };
+      const phase = salePhaseOf(readiness.sale, BigInt(nowSeconds));
+      // The state may say live in between two reads: the launch is landing.
+      if (phase === "live") return { kind: "launching", mint: readiness.mint };
+      return {
+        kind: "sale",
+        mint: readiness.mint,
+        sale: readiness.sale,
+        phase,
+      };
+    }
+    case "restart-pending":
+      return {
+        kind: "live",
+        mint: readiness.mint,
+        pool: readiness.pool,
+        pulls: readiness.pulls,
+        restartPending: true,
+      };
+    case "no-pull-keys":
+      return {
+        kind: "live",
+        mint: readiness.mint,
+        pool: readiness.pool,
+        pulls: readiness.pulls,
+        restartPending: false,
+      };
+    case "ready":
+      return {
+        kind: "live",
+        mint: readiness.input.mint,
+        pool: readiness.input.pool,
+        pulls: readiness.pulls,
+        restartPending: false,
+      };
+  }
+}
+
+/** What the close's control offers. */
+export type CloseBox =
+  | { kind: "offer"; committed: bigint }
+  /** A signed close of the owner's is on its way: the page asks about it again, with no new signature. */
+  | { kind: "pending" }
+  /** Closed: the launch is on its way, nothing moves. */
+  | { kind: "closed" }
+  /** Bench hasn't opened launches yet. */
+  | { kind: "launches_closed" }
+  /** Nothing committed yet: there is nothing to launch with. */
+  | { kind: "empty" }
+  /** No passkey set up: the program refuses a close without one. */
+  | { kind: "no_passkey" };
+
+export function closeBoxOf(input: {
+  view: MyTokenView;
+  /** Whether Bench's settings have launches open; null while not known. */
+  launchesOpen: boolean | null;
+  /** Whether the owner has a passkey (a pull key) set up; null while not known. */
+  hasPasskey: boolean | null;
+  /** A signed close of this page's that is still on its way. */
+  pendingClose: boolean;
+}): CloseBox | null {
+  const { view } = input;
+  if (view.kind !== "sale") return null;
+  if (view.phase === "closed") return { kind: "closed" };
+  if (input.pendingClose) return { kind: "pending" };
+  if (input.launchesOpen === false) return { kind: "launches_closed" };
+  if (view.sale.presaleTotal === 0n) return { kind: "empty" };
+  if (input.hasPasskey === false) return { kind: "no_passkey" };
+  return { kind: "offer", committed: view.sale.presaleTotal };
+}
+
+/** What the claim's control offers. */
+export type ClaimBox =
+  | { kind: "offer"; payout: bigint }
+  | { kind: "refused"; why: string }
+  | { kind: "loading" };
+
+/** The backend's reason a claim isn't offered, in plain words (claim-fees/preview.ts: claimRefusal). */
+export function claimRefusalText(
+  refusal: NonNullable<Claimable["refusal"]>,
+  money: (lamports: bigint) => string,
+  claimable: Pick<Claimable, "owner" | "walletLamports" | "rentMinimum">
+): string {
+  switch (refusal) {
+    case "nothing_to_claim":
+      return "No fees to claim right now.";
+    case "owner_below_rent":
+      return `A claim of ${money(claimable.owner)} would leave your wallet below the minimum the network asks a wallet to hold. Add some SOL to your wallet first, or wait until more fees have come in.`;
+    case "below_minimum":
+      return `${money(claimable.owner)} is waiting: a claim is made from 0.00001 SOL on.`;
+  }
+}
+
+export function claimBoxOf(
+  view: MyTokenView,
+  claimable: Claimable | null | undefined,
+  money: (lamports: bigint) => string
+): ClaimBox | null {
+  if (view.kind !== "live") return null;
+  if (!claimable) return { kind: "loading" };
+  if (claimable.payable) return { kind: "offer", payout: claimable.owner };
+  return {
+    kind: "refused",
+    why: claimable.refusal
+      ? claimRefusalText(claimable.refusal, money, claimable)
+      : "No fees to claim right now.",
+  };
+}
+
+/** What the pull's control offers. */
+export type PullBox =
+  | { kind: "offer" }
+  /** An earlier pull's restart is still owed: the program refuses another pull until it has run. */
+  | { kind: "restart_owed" }
+  | { kind: "no_passkey" }
+  /** What a pull is built from is being loaded again (older than 45 seconds). */
+  | { kind: "loading" }
+  /** No SOL behind the token right now (after a pull, until someone buys): nothing to pull. */
+  | { kind: "nothing" };
+
+/** How old what a pull is built from may be: a blockhash lasts about a minute, and the relay needs the rest. */
+export const PULL_INPUT_MAX_AGE_MS = 45_000;
+
+export function pullBoxOf(input: {
+  view: MyTokenView;
+  readiness: PullReadiness;
+  /** When `readiness` was read, in milliseconds. */
+  loadedAt: number;
+  /**
+   * The page's clock, which moves every few seconds: a read that came in
+   * since its last tick is as fresh as can be. Pressing Pull checks again
+   * with the exact time (pullMayStart).
+   */
+  nowMs: number;
+  /** The SOL behind the token (the market's "trusted with"), in lamports; null while not known. */
+  trustedLamports: bigint | null;
+  /** Whether the code a pull needs (the passkey's, the wallet's and its settings) is loaded. */
+  prepared: boolean;
+}): PullBox | null {
+  if (input.view.kind !== "live") return null;
+  switch (input.readiness.status) {
+    case "restart-pending":
+      return { kind: "restart_owed" };
+    case "no-pull-keys":
+      return { kind: "no_passkey" };
+    case "ready":
+      if (input.trustedLamports === 0n) return { kind: "nothing" };
+      return !input.prepared ||
+        !pullMayStart({
+          loadedAt: input.loadedAt,
+          nowMs: Math.max(input.nowMs, input.loadedAt),
+        })
+        ? { kind: "loading" }
+        : { kind: "offer" };
+    default:
+      return null;
+  }
+}
+
+/** Whether a pull may start now from what was read at `loadedAt`. */
+export function pullMayStart(input: {
+  loadedAt: number;
+  nowMs: number;
+}): boolean {
+  const age = input.nowMs - input.loadedAt;
+  return age >= 0 && age <= PULL_INPUT_MAX_AGE_MS;
+}
+
+/** Until when a pull started from what was read at `loadedAt` may go on before it reaches Bench. */
+export function pullDeadline(loadedAt: number): number {
+  return loadedAt + PULL_INPUT_MAX_AGE_MS;
+}
+
+/** What the publish control offers. */
+export type PublishBox =
+  | { kind: "offer" }
+  /** Published: for good. */
+  | { kind: "published" }
+  /** Not published, but public anyway: the owner has pulled. */
+  | { kind: "public_by_pull" };
+
+export function publishBoxOf(published: boolean, pulls: number): PublishBox {
+  if (published) return { kind: "published" };
+  if (pulls > 0) return { kind: "public_by_pull" };
+  return { kind: "offer" };
+}
+
+/** Whether everyone may see who is behind the token: published, or pulled (app/lib/server/visibility.ts). */
+export function profileIsPublic(published: boolean, pulls: number): boolean {
+  return published || pulls > 0;
+}

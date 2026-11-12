@@ -3,7 +3,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, test } from "bun:test";
 import { handleMe } from "./auth-handlers";
+import { handleMyTokenHolders } from "./my-token-handlers";
 import { handleMyPeople } from "./people-handlers";
+import { handlePublishProfile } from "./profile-handlers";
+import { TEST_APP_ORIGIN } from "./test-env";
 
 /**
  * Two rules about where a route may live, checked against the sources
@@ -16,9 +19,12 @@ import { handleMyPeople } from "./people-handlers";
  *   headers.
  * - **Everything under /api/me/ is one member's own.** Each route there
  *   returns what a handler listed here returns, and those answer
- *   `private, no-store` whatever they say.
+ *   `private, no-store` whatever they say. So does everything under
+ *   /api/profile/ and /api/my-token/, the owner's own routes of their
+ *   profile page.
  *
- * A new route under either path fails here until it keeps to its rule.
+ * A new route under any of these paths fails here until it keeps to its
+ * rule.
  */
 
 const ROOT = path.resolve(import.meta.dir, "../../..");
@@ -260,6 +266,88 @@ describe("the routes under /api/me/", () => {
       });
       // Answered on every request, never at build time.
       expect(source).toContain('export const dynamic = "force-dynamic";');
+    }
+  });
+
+  test("without a session a handler answers 401, private and kept by nobody", async () => {
+    for (const [route, { signedOut }] of Object.entries(ROUTES)) {
+      const response = await signedOut();
+      expect({ route, status: response.status }).toEqual({
+        route,
+        status: 401,
+      });
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+    }
+  });
+});
+
+describe("the routes under /api/profile/ and /api/my-token/", () => {
+  /** Each route's handler, and that handler asked by nobody signed in. */
+  const ROUTES: Record<
+    string,
+    { handler: string; signedOut(): Promise<Response> }
+  > = {
+    "app/api/my-token/holders/route.ts": {
+      handler: "handleMyTokenHolders",
+      signedOut: () =>
+        handleMyTokenHolders({
+          member: async () => null,
+          isNetworkMember: async () => true,
+          allow: () => true,
+          memberWallet: async () => null,
+          ownToken: async () => null,
+          holders: async () => null,
+          depositors: async () => ({ wallets: new Set(), settled: false }),
+          partyNumbers: async () => new Map(),
+        }),
+    },
+    "app/api/profile/publish/route.ts": {
+      handler: "handlePublishProfile",
+      signedOut: () =>
+        handlePublishProfile(
+          new Request(`${TEST_APP_ORIGIN}/api/profile/publish`, {
+            method: "POST",
+            headers: { origin: TEST_APP_ORIGIN },
+            body: "{}",
+          }),
+          {
+            sameOrigin: () => true,
+            member: async () => null,
+            isNetworkMember: async () => true,
+            allow: () => true,
+            publish: async () => new Date(),
+          }
+        ),
+    },
+  };
+
+  test("every route there is one of these", () => {
+    expect([
+      ...routeFiles("app/api/my-token"),
+      ...routeFiles("app/api/profile"),
+    ]).toEqual(Object.keys(ROUTES).sort());
+  });
+
+  test("a route returns what its handler returns, and nothing of its own", () => {
+    for (const [route, { handler }] of Object.entries(ROUTES)) {
+      const source = codeOf(readFileSync(path.join(ROOT, route), "utf8"));
+      const returns = [...source.matchAll(/\breturn\b[^;]*;/g)].map(
+        ([statement]) => statement.replace(/\s+/g, " ")
+      );
+      expect({ route, returns: returns.length }).toEqual({ route, returns: 1 });
+      expect(returns[0]).toStartWith(`return ${handler}(`);
+      expect({ route, own: /\bResponse\b/.test(source) }).toEqual({
+        route,
+        own: false,
+      });
+      expect(source).toContain('export const dynamic = "force-dynamic";');
+    }
+  });
+
+  test("they read the session, as a member's own route does: none of them is a market route", () => {
+    for (const route of Object.keys(ROUTES)) {
+      expect(route.startsWith("app/api/market/")).toBe(false);
+      expect(loadedBy(route).files).toContain("app/lib/server/session.ts");
     }
   });
 

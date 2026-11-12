@@ -14,6 +14,7 @@ import {
   createHoldersBook,
   createHoldersRpc,
   type HoldersBook,
+  type HoldersRead,
 } from "./holders-book";
 import { serverEnv, type Cluster } from "./env";
 import { listSales, type SaleSummary } from "./launch-chain";
@@ -683,6 +684,42 @@ export function createHoldersCount(deps: {
   };
 }
 
+/**
+ * A live token's holders for its owner's list (my-token-handlers.ts): from
+ * the same book and with the same mark as a token's route counts them, so
+ * the owner's page and the token's page set off each read once between
+ * them. The token is found in the server's snapshot by its mint, which
+ * names its pool and what its mark is made of. Null where the snapshot
+ * doesn't have it (a token launched within the last minute isn't listed as
+ * live yet), or the book has nothing to serve. The book gets as long as it
+ * takes for its read, 10 seconds at the most: the holders are what this
+ * answer is about. Never rejects.
+ */
+export function createOwnerHolders(deps: {
+  snapshot(): Promise<ReadSnapshot | null>;
+  book: HoldersBook;
+  /** Default: the wall clock. */
+  now?: () => number;
+}): (mint: Address) => Promise<HoldersRead | null> {
+  const now = deps.now ?? Date.now;
+  return async (mint) => {
+    try {
+      const snapshot = await deps.snapshot();
+      const token = snapshot?.tokens.find(
+        (candidate) => candidate.mint === mint
+      );
+      if (!token) return null;
+      return await deps.book.holders({
+        mint,
+        pool: token.pool,
+        moved: holdersMark(token, now()),
+      });
+    } catch {
+      return null;
+    }
+  };
+}
+
 // ---------------------------------------------------------------- a token's trusted sale
 
 /**
@@ -790,8 +827,20 @@ function serverSales(): SaleDependencies {
 
 /** This server's stored events and readings: made on first use. */
 let tokenPulls: ReturnType<typeof createTokenPulls> | undefined;
-/** This server's holders: made on first use. */
+/** This server's holders book: made on first use, one for a token's route and its owner's list. */
+let holdersBook: HoldersBook | undefined;
+/** This server's holders' count, for a token's route: made on first use. */
 let holdersCount: MarketTokenDependencies["holders"] | undefined;
+/** This server's holders for an owner's list: made on first use. */
+let ownerHolders: ((mint: Address) => Promise<HoldersRead | null>) | undefined;
+
+/** The one holders book this server has (holders-book.ts). */
+function serverHoldersBook(): HoldersBook {
+  holdersBook ??= createHoldersBook({
+    rpc: createHoldersRpc(serverEnv.SOLANA_RPC_URL),
+  });
+  return holdersBook;
+}
 
 /**
  * A token's route's dependencies for this server. `after` is Next's, from
@@ -805,11 +854,7 @@ export function marketTokenDependencies(
     syncToken: (mint) => syncLiveToken(mint, READ_BEHIND_LIMITS),
     runAfter: after,
   });
-  holdersCount ??= createHoldersCount({
-    book: createHoldersBook({
-      rpc: createHoldersRpc(serverEnv.SOLANA_RPC_URL),
-    }),
-  });
+  holdersCount ??= createHoldersCount({ book: serverHoldersBook() });
   const sale = serverSales();
   return {
     ...marketDependencies,
@@ -835,6 +880,30 @@ export function marketParticipantsDependencies(): MarketParticipantsDependencies
     saleFigures: sale.saleFigures,
     saleParticipants: sale.saleParticipants,
     partyNumbers: sale.partyNumbers,
+  };
+}
+
+/**
+ * What an owner's list of holders takes from the market's side
+ * (my-token-runtime.ts), for this server: a live token's holders from the
+ * server's one holders book, as a token's route reads them, and the token
+ * numbers of wallets from the same reading as a sale's participants'
+ * (trader-numbers.ts), so a depositor told there is told here too. Neither
+ * reads a session or knows whose token it is: the owner's route says that.
+ */
+export function ownerHoldersDependencies(): {
+  holders(mint: Address): Promise<HoldersRead | null>;
+  partyNumbers(
+    wallets: readonly Address[]
+  ): Promise<ReadonlyMap<string, number>>;
+} {
+  ownerHolders ??= createOwnerHolders({
+    snapshot: marketDependencies.snapshot,
+    book: serverHoldersBook(),
+  });
+  return {
+    holders: ownerHolders,
+    partyNumbers: serverSales().partyNumbers,
   };
 }
 

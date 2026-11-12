@@ -56,7 +56,7 @@ export function ConnectionLoader() {
 
 export function Logo() {
   return (
-    <Link href="/" className="logo" aria-label="Bench home">
+    <Link prefetch={false} href="/" className="logo" aria-label="Bench home">
       <Image src={logoText} alt="Bench" width={112} height={24} preload />
     </Link>
   );

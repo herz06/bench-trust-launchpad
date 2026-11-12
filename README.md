@@ -169,6 +169,15 @@ The Settings page (`/settings`, from the account menu) holds a member's passkeys
 - **Email and name:** `GET /api/settings`, `POST /api/settings/name`, `/email`, `/email/confirm` and `/email/cancel` (`app/lib/server/account-settings*.ts`), each the signed-in member's own. A new address is confirmed with a code as at sign-up; without Resend's key the code is in the dev outbox (`http://localhost:3002/api/dev/mail`).
 - Passkeys only work where the page's origin is the one in the program's settings (`PASSKEY_ORIGIN`, `http://localhost:3002` locally and on devnet). In a driven Edge a test authenticator stands in for the device (`WebAuthn.addVirtualAuthenticator`).
 
+## My Token (the profile page)
+
+`/profile` is the member's own page (`docs/README__Bench.md`, Profile; `docs/docs-index.md`, step 9, part 7). My Token reads everything a pull is built from in the member's browser when the page opens and every 20 seconds (`app/lib/my-token/load.ts`), and offers the close, the fee claim, publishing and the pull (`app/lib/my-token/screen.ts`).
+
+- **Close and claim:** the browser builds the transaction Bench prepared again and signs only the same bytes (`checkPreparedClose`, `checkPreparedClaim`). The close's routes ask for the finished sign-up and the accepted terms.
+- **Publish:** `POST /api/profile/publish` sets `users.profile_published_at` once (`app/lib/server/profile*.ts`); `GET /api/me` says `published`.
+- **Holders:** `GET /api/my-token/holders`, the signed-in owner's own: the holders book's holders, each a token number or a wallet, with `via` read from the payouts' transfers out of the sale's payout vault (`app/lib/server/sale-payouts.ts`).
+- **The pull:** while it is being confirmed the site starts no request (`app/lib/quiet.ts` pauses every SWR read until the pull has ended; Pull is offered only once the passkey's and the wallet's code are loaded; a veil covers the page while it runs). It starts only from what was read at most 45 seconds earlier, and its first request to Bench is `POST /api/pull/relay`.
+
 ## Pull keys (dev page)
 
 `/dev/pull-keys` registers and changes pull keys, the passkeys Bench's program checks before a pull (`docs/connections-and-approvals.md`, Wallet authority). It uses real platform passkeys (Windows Hello). The browser builds each transaction (`app/lib/pull-keys/`) and sends it to `POST /api/pull-keys/relay`, which adds `bench_payer`'s signature. Two kinds of member:

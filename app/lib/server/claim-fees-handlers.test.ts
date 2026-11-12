@@ -436,6 +436,13 @@ describe("POST /api/claim-fees/relay", () => {
 });
 
 describe("the browser's helper against these handlers", () => {
+  /** What the member's page has read: their wallet, their token and its pool. */
+  const asked = () => ({
+    wallet: s.member.address,
+    mint: s.mint,
+    pool: s.pool,
+  });
+
   /** `fetch` as the member's browser on Bench's page: straight into the handlers. */
   const browserFetch: FetchLike = (path, init) => {
     const request = new Request(`${ORIGIN}${path}`, {
@@ -451,7 +458,7 @@ describe("the browser's helper against these handlers", () => {
 
   test("prepare, the member's signature, relay: claimed, with the payout prepare answered", async () => {
     const signed: string[] = [];
-    const outcome = await claimFees({
+    const outcome = await claimFees(asked(), {
       fetch: browserFetch,
       signTransaction: async (wire) => {
         signed.push(wire);
@@ -473,7 +480,7 @@ describe("the browser's helper against these handlers", () => {
 
   test("a refusal reaches the page as the helper's error, with the server's code and status", async () => {
     s.owe(0n);
-    const refusal = await claimFees({
+    const refusal = await claimFees(asked(), {
       fetch: browserFetch,
       signTransaction: () => Promise.reject(new Error("Nothing to sign")),
     }).catch((caught: unknown) => caught);
@@ -483,7 +490,7 @@ describe("the browser's helper against these handlers", () => {
     // And one of the relay's: the claim landed and the program refused it.
     s.owe(12_000_001n);
     s.state.landing = { err: "refused on-chain" };
-    const failed = await claimFees({
+    const failed = await claimFees(asked(), {
       fetch: browserFetch,
       signTransaction: (wire) => signAs(s.member, wire),
     }).catch((caught: unknown) => caught);

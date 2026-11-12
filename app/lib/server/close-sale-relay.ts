@@ -1,9 +1,5 @@
 import "server-only";
 import {
-  appendTransactionMessageInstruction,
-  compileTransaction,
-  createNoopSigner,
-  createTransactionMessage,
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
   getCompiledTransactionMessageDecoder,
@@ -11,10 +7,6 @@ import {
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   isAdvanceNonceAccountInstruction,
-  pipe,
-  setTransactionMessageConfig,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingDurableNonce,
   verifySignature,
   type Address,
   type Base64EncodedWireTransaction,
@@ -43,6 +35,12 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
   type TokenState,
 } from "../../generated/bench";
+import {
+  buildCloseSaleTransaction,
+  CLOSE_SALE_BUDGET,
+  CLOSE_SALE_COMPUTE_UNIT_LIMIT,
+  CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../close-sale/transactions";
 import type { MessageSigner } from "./bench-payer";
 import {
   closeNonceAddresses,
@@ -52,11 +50,7 @@ import {
   type AccountsReader,
   type NonceAccount,
 } from "./close-nonces";
-import {
-  buildCloseSaleInstruction,
-  effectivePhase,
-  LAUNCH_MIN_PAYER_LAMPORTS,
-} from "./launch-chain";
+import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
 import type {
   PendingClose,
   PendingCloseClaim,
@@ -84,7 +78,9 @@ import {
  *   unsigned version 1 transaction `[AdvanceNonceAccount, close_sale]`:
  *   bench_payer is the fee payer and the nonce's authority, the owner's
  *   wallet the other signer, and the durable nonce stands where a blockhash
- *   would. It reserves nothing.
+ *   would. It reserves nothing. The builder is browser-safe
+ *   (../close-sale/transactions.ts): the owner's browser builds the same
+ *   close from their own wallet and signs only that.
  * - The owner signs it in their browser with their Turnkey wallet.
  * - `relayCloseSale` trusts nothing from prepare. It checks the exact
  *   message, for the member's own wallet, on one of Bench's nonce accounts at
@@ -105,15 +101,11 @@ import {
  * Nothing here logs, and refusals name no wallet, member or token.
  */
 
-/**
- * The close's budget, stated in its v1 message config (on v1 an unset limit
- * means zero). `close_sale` used 9,006 compute units in the program's tests
- * (LiteSVM, 2026-11-09) and AdvanceNonceAccount adds the System Program's
- * 150; the limit leaves about three times that. Loaded account data is
- * Bench's program (about 0.65 MB after step 5) and a few small accounts.
- */
-export const CLOSE_SALE_COMPUTE_UNIT_LIMIT = 30_000;
-export const CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+/** The close's budget (../close-sale/transactions.ts), as the relay's caps. */
+export {
+  CLOSE_SALE_COMPUTE_UNIT_LIMIT,
+  CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+};
 
 /** The close's fee: two signatures, bench_payer's and the owner's. Prepare sets no priority fee. */
 export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
@@ -475,47 +467,6 @@ async function checkClosePreconditions(
 }
 
 // ---------------------------------------------------------------- the transaction
-
-/**
- * The close as a compiled version 1 transaction, without signatures:
- * `[AdvanceNonceAccount, close_sale]`, bench_payer the fee payer and the
- * nonce's authority, `nonce` in the lifetime field, the budget in the config.
- * Prepare builds it; the relay builds it again to compare.
- */
-async function buildCloseSaleTransaction(input: {
-  benchPayer: Address;
-  owner: Address;
-  nonceAccount: Address;
-  nonce: Nonce;
-  config: V1TransactionConfig;
-  programAddress: Address;
-}): Promise<Transaction> {
-  const close = await buildCloseSaleInstruction(
-    input.owner,
-    input.programAddress
-  );
-  const message = pipe(
-    createTransactionMessage({ version: 1 }),
-    (m) =>
-      setTransactionMessageFeePayerSigner(
-        createNoopSigner(input.benchPayer),
-        m
-      ),
-    (m) => appendTransactionMessageInstruction(close, m),
-    // Puts AdvanceNonceAccount first and the nonce where a blockhash would go.
-    (m) =>
-      setTransactionMessageLifetimeUsingDurableNonce(
-        {
-          nonce: input.nonce,
-          nonceAccountAddress: input.nonceAccount,
-          nonceAuthorityAddress: input.benchPayer,
-        },
-        m
-      ),
-    (m) => setTransactionMessageConfig(input.config, m)
-  );
-  return compileTransaction(message);
-}
 
 /** A signed close as its row and the relay's memory hold it. */
 type SignedClose = {
@@ -886,10 +837,7 @@ export async function prepareCloseSale(
       owner: wallet,
       nonceAccount: chosen.address,
       nonce: chosen.nonce,
-      config: {
-        computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT,
-        loadedAccountsDataSizeLimit: CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-      },
+      config: CLOSE_SALE_BUDGET,
       programAddress,
     })
   );

@@ -144,6 +144,7 @@ describe("POST /api/auth/logout and GET /api/me", () => {
         name: null,
         tokenNumber: 7,
         onboardedAt: new Date("2026-11-01T00:00:00Z"),
+        profilePublishedAt: null,
       }),
       memberWallet: async (userId) =>
         userId === "user-1" ? "So1Address" : null,

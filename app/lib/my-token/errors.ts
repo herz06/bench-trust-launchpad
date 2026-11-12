@@ -1,0 +1,368 @@
+/**
+ * What My Token's pop-up tells the owner when a close, a fee claim or a
+ * pull didn't go through, in plain words, and whether it may offer to try
+ * again (app/components/site/profile-view.tsx). Never an error's own text:
+ * a node's, a browser's or a device's words can hold anything.
+ *
+ * Each action runs in three stages, as the transaction pop-up shows them:
+ * "preparing" (Bench prepares the close or the claim and the browser checks
+ * it; for a pull, the passkey and the transaction, built in the browser),
+ * "signing" (the owner's wallet) and "confirming" (Bench's relay). What a
+ * failure means follows from the stage it came in:
+ * - while preparing or signing, nothing was sent;
+ * - at the relay, Bench either refused before sending, which its codes say,
+ *   the transaction landed and the program refused it (nothing moved), or
+ *   it may have been sent and may still land. That last is never offered
+ *   again: a second close, claim or pull beside it isn't what was asked.
+ *
+ * A pull's relay answers how it ended (app/lib/pull/client.ts: PullOutcome);
+ * the page turns every end but "landed" into a `PullEndedError`, so the
+ * pop-up says it here too.
+ */
+import type { PullOutcome } from "../pull/client";
+
+export type MyTokenAction = "close" | "claim" | "pull";
+export type MyTokenStage = "preparing" | "signing" | "confirming";
+
+/** An action that failed, with the stage it had reached. */
+export class MyTokenActionError extends Error {
+  constructor(
+    readonly action: MyTokenAction,
+    /** The stage that was under way; null if none had begun. */
+    readonly stage: MyTokenStage | null,
+    readonly cause: unknown
+  ) {
+    super(`The ${action} failed${stage ? ` while ${stage}` : ""}`);
+    this.name = "MyTokenActionError";
+  }
+}
+
+/** A pull that the relay answered, and that didn't land. */
+export class PullEndedError extends Error {
+  constructor(readonly outcome: Exclude<PullOutcome, { status: "landed" }>) {
+    super(`The pull ended ${outcome.status}`);
+    this.name = "PullEndedError";
+  }
+}
+
+/**
+ * Runs an action: `act` is given what to pass to the client as `onStage`.
+ * A failure comes out as a `MyTokenActionError` that says how far it got.
+ */
+export async function runMyTokenAction<T>(
+  action: MyTokenAction,
+  act: (onStage: (stage: MyTokenStage) => void) => Promise<T>,
+  reached?: (stage: MyTokenStage) => void
+): Promise<T> {
+  let stage: MyTokenStage | null = null;
+  try {
+    return await act((next) => {
+      stage = next;
+      reached?.(next);
+    });
+  } catch (cause) {
+    throw new MyTokenActionError(action, stage, cause);
+  }
+}
+
+/** The code of an error the clients throw (CloseSaleRequestError, ClaimFeesRequestError, PullRequestError); null for anything else. */
+function codeOf(cause: unknown): string | null {
+  const code = (cause as { code?: unknown } | null)?.code;
+  const name = (cause as { name?: unknown } | null)?.name;
+  return typeof code === "string" &&
+    (name === "CloseSaleRequestError" ||
+      name === "ClaimFeesRequestError" ||
+      name === "PullRequestError")
+    ? code
+    : null;
+}
+
+/**
+ * How a failed action ended:
+ * - `refused`: nothing was sent: Bench refused, or the browser refused what
+ *   Bench prepared; `code` says why;
+ * - `device`: the passkey prompt ended without an approval this page can
+ *   use (a pull only); `sentence` is what to say;
+ * - `not_signed`: the owner's wallet didn't sign;
+ * - `unreachable`: Bench or the network couldn't be asked, before anything
+ *   was signed;
+ * - `landed_refused`: it landed, and the program refused it: nothing moved;
+ * - `expired`: a pull no block took before its blockhash ran out: nothing
+ *   happened;
+ * - `maybe_sent`: it was handed to Bench's relay, and what became of it
+ *   isn't known.
+ */
+export type MyTokenFailure =
+  | { kind: "refused"; code: string }
+  | { kind: "device"; sentence: string }
+  | { kind: "not_signed" }
+  | { kind: "unreachable" }
+  | { kind: "landed_refused" }
+  | { kind: "expired" }
+  | { kind: "maybe_sent" };
+
+/** At the relay, the answers that say nothing was sent, by action. */
+const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
+  close: new Set([
+    "forbidden",
+    "bad_request",
+    "signed_out",
+    "not_in_network",
+    "not_set_up",
+    "unavailable",
+    "rate_limited",
+    "no_wallet",
+    "no_token",
+    "launches_not_open",
+    "sale_not_open",
+    "empty_sale",
+    "no_pull_key",
+    "close_pending",
+    "payer_low",
+    "no_free_nonce",
+    "bad_transaction",
+    "not_own_wallet",
+    "nonce_taken",
+    "stale_nonce",
+    "simulation_failed",
+  ]),
+  claim: new Set([
+    "forbidden",
+    "bad_request",
+    "signed_out",
+    "not_in_network",
+    "unavailable",
+    "rate_limited",
+    "claim_pending",
+    "no_wallet",
+    "no_token",
+    "not_live",
+    "nothing_to_claim",
+    "owner_below_rent",
+    "below_minimum",
+    "payer_low",
+    "bad_transaction",
+    "not_own_wallet",
+    "simulation_failed",
+  ]),
+  pull: new Set([
+    "forbidden",
+    "bad_request",
+    "signed_out",
+    "not_in_network",
+    "unavailable",
+    "rate_limited",
+    "no_wallet",
+    "no_token",
+    "not_live",
+    "restart_pending",
+    "bad_transaction",
+    "not_own_wallet",
+    "simulation_failed",
+    "not_sent",
+  ]),
+};
+
+/** At the relay, the answers that say it landed and the program refused it. */
+const LANDED_REFUSED: ReadonlySet<string> = new Set([
+  "close_failed",
+  "claim_failed",
+]);
+
+/** The device's refusals as webauthn.ts words them, in this page's words. */
+const DEVICE_REFUSALS: Readonly<Record<string, string>> = {
+  "The passkey prompt was cancelled or timed out":
+    "The passkey prompt was closed or ran out of time.",
+  "Passkeys don't work on this address (check the origin)":
+    "Passkeys don't work on this address.",
+  "This browser doesn't support passkeys":
+    "This browser doesn't support passkeys.",
+};
+
+/** What a failure was, from the error and the stage it came in. */
+export function myTokenFailureOf(error: unknown): MyTokenFailure {
+  const action = error instanceof MyTokenActionError ? error.action : null;
+  const stage = error instanceof MyTokenActionError ? error.stage : null;
+  const cause = error instanceof MyTokenActionError ? error.cause : error;
+  if (cause instanceof PullEndedError) {
+    switch (cause.outcome.status) {
+      case "failed":
+        return { kind: "landed_refused" };
+      case "expired":
+        return { kind: "expired" };
+      case "unknown":
+        return { kind: "maybe_sent" };
+    }
+  }
+  const code = codeOf(cause);
+  // Stopped before the relay: what it was built from had run out.
+  if (code === "too_slow") return { kind: "refused", code };
+  if (stage === "confirming") {
+    if (code !== null && LANDED_REFUSED.has(code))
+      return { kind: "landed_refused" };
+    if (code !== null && action && REFUSED_AT_RELAY[action].has(code))
+      return { kind: "refused", code };
+    return { kind: "maybe_sent" };
+  }
+  if (stage === "signing") return { kind: "not_signed" };
+  // Before any stage, or while preparing: nothing was signed or sent.
+  if (code === "unknown_passkey")
+    return {
+      kind: "device",
+      sentence: "That passkey isn't one of yours: pick another one.",
+    };
+  if (code === "request_failed") return { kind: "unreachable" };
+  if (code !== null) return { kind: "refused", code };
+  const said = cause instanceof Error ? cause.message : "";
+  if (Object.hasOwn(DEVICE_REFUSALS, said))
+    return { kind: "device", sentence: DEVICE_REFUSALS[said] };
+  if (action === "pull" && stage === "preparing")
+    return {
+      kind: "device",
+      sentence: "The passkey's answer couldn't be used.",
+    };
+  return { kind: "unreachable" };
+}
+
+const NOTHING: Record<MyTokenAction, string> = {
+  close: "Nothing was sent.",
+  claim: "Nothing was claimed.",
+  pull: "Nothing was pulled.",
+};
+
+/** Bench's refusals, by action, in plain words. */
+function refusalText(action: MyTokenAction, code: string): string {
+  switch (code) {
+    case "signed_out":
+      return "You aren't signed in any more. Sign in with X again.";
+    case "not_in_network":
+      return "Only network members have a token: you need an invitation first.";
+    case "not_set_up":
+      return "Finish signing up first: accept the terms and confirm your email address.";
+    case "rate_limited":
+      return "Too many requests. Try again in a few minutes.";
+    case "no_wallet":
+      return "Your wallet can't be read right now.";
+    case "no_token":
+      return "You have no token yet: it opens with your first connection.";
+    case "unavailable":
+      return "This isn't available right now. Try again in a moment.";
+    case "wrong_transaction":
+      return action === "close"
+        ? "Bench prepared a transaction that isn't the close of your sale, so it wasn't signed."
+        : "Bench prepared a transaction that isn't the claim of your fees, so it wasn't signed.";
+    case "bad_transaction":
+      return "The transaction couldn't be read, so it wasn't signed.";
+    case "not_own_wallet":
+      return "Only your own wallet can do this.";
+    case "simulation_failed":
+      return "The network refused this before it was sent.";
+    // The close.
+    case "launches_not_open":
+      return "Bench hasn't opened launches yet.";
+    case "sale_not_open":
+      return "Your trusted sale is closed already: the token is launching.";
+    case "empty_sale":
+      return "Nothing is committed in your trusted sale yet.";
+    case "no_pull_key":
+      return "Set up a passkey in Settings first: a sale can't be closed without one.";
+    case "close_pending":
+      return "Your close is already on its way and can still land.";
+    case "payer_low":
+      return action === "close"
+        ? "Bench can't pay for launches right now. Try again later."
+        : "Bench can't pay for claims right now. Try again later.";
+    case "no_free_nonce":
+      return "Bench is busy with other closes right now. Try again in a moment.";
+    case "nonce_taken":
+    case "stale_nonce":
+      return "Another close took Bench's turn. Try again.";
+    // The claim.
+    case "claim_pending":
+      return "Your last claim is still on its way.";
+    case "not_live":
+      return action === "pull"
+        ? "Your token isn't live: there is nothing to pull."
+        : "Your token isn't live yet: there are no fees.";
+    case "nothing_to_claim":
+      return "No fees to claim right now.";
+    case "owner_below_rent":
+      return "A claim would leave your wallet below the minimum the network asks a wallet to hold.";
+    case "below_minimum":
+      return "What is waiting is below the 0.00001 SOL a claim is made from.";
+    // The pull.
+    case "restart_pending":
+      return "Your last pull's restart is still owed: no pull until it has run.";
+    case "not_sent":
+      return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
+    case "too_slow":
+      return "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again.";
+    default:
+      return "Bench couldn't take this.";
+  }
+}
+
+/** What to tell the owner about an action that failed. */
+export function myTokenErrorMessage(error: unknown): string {
+  const action: MyTokenAction =
+    error instanceof MyTokenActionError ? error.action : "close";
+  const failure = myTokenFailureOf(error);
+  switch (failure.kind) {
+    case "refused":
+      return `${refusalText(action, failure.code)} ${NOTHING[action]}`;
+    case "device":
+      return `${failure.sentence} ${NOTHING[action]}`;
+    case "not_signed":
+      return `Your wallet didn't sign. If you signed in a while ago, sign in with X again. ${NOTHING[action]}`;
+    case "unreachable":
+      return `Bench couldn't be reached. ${NOTHING[action]}`;
+    case "landed_refused":
+      return action === "close"
+        ? "The close landed, and the program refused it: your sale is still open."
+        : action === "claim"
+          ? "The claim landed, and the program refused it: nothing was paid."
+          : "The pull landed, and the program refused it: nothing was pulled.";
+    case "expired":
+      return "No block took the pull before it ran out, so nothing happened. You can pull again.";
+    case "maybe_sent":
+      return action === "close"
+        ? "Your close was handed to Bench, but its answer didn't come back. It may still land: this page asks Bench about it again."
+        : action === "claim"
+          ? "The claim was handed to Bench, but its confirmation didn't come back. It may still land: look at what is left to claim before you claim again."
+          : "The pull was handed to Bench, but whether it landed isn't known. Reload the page before you pull again.";
+  }
+}
+
+/** Refusals another try may get past: nothing was sent, and the next try is prepared anew. */
+const PASSING: ReadonlySet<string> = new Set([
+  "unavailable",
+  "no_free_nonce",
+  "nonce_taken",
+  "stale_nonce",
+  "not_sent",
+  "payer_low",
+]);
+
+/**
+ * Whether the pop-up may offer to try the same action again: never one
+ * that may have landed or did land, not after a refusal that stands, and
+ * never a pull: a pull is only ever started anew from the page, which reads
+ * again what it is built from first.
+ */
+export function myTokenMayBeRetried(error: unknown): boolean {
+  if (error instanceof MyTokenActionError && error.action === "pull")
+    return false;
+  const failure = myTokenFailureOf(error);
+  switch (failure.kind) {
+    case "maybe_sent":
+    case "landed_refused":
+      return false;
+    case "refused":
+      return PASSING.has(failure.code);
+    case "device":
+    case "not_signed":
+    case "unreachable":
+    case "expired":
+      return true;
+  }
+}

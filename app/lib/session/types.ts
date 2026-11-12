@@ -22,4 +22,10 @@ export type MePayload = {
   onboarded: boolean;
   /** Accepted the terms as they stand now (app/lib/onboarding/terms.ts). */
   terms: boolean;
+  /**
+   * Published their own profile (`users.profile_published_at`, set once and
+   * for good): everyone sees who is behind their token. Not whether they
+   * have pulled, which makes a profile public too: that is the chain's to say.
+   */
+  published: boolean;
 };

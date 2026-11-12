@@ -87,6 +87,9 @@ export function createPullChainReader(rpcUrl: string): PullChainReader {
  *
  * - "no-token": the wallet has no token on Bench.
  * - "not-live": its token hasn't launched yet, so there is nothing to pull.
+ *   `sale` is its trusted sale as the token's state has it (the owner's
+ *   page shows it); null where the state says live but its launch record
+ *   can't be read yet.
  * - "restart-pending": an earlier pull's restart is still owed (`reseed`);
  *   the program refuses another pull until then.
  * - "no-pull-keys": no passkey is registered for the wallet.
@@ -94,9 +97,23 @@ export function createPullChainReader(rpcUrl: string): PullChainReader {
 export type PullReadiness =
   | { status: "ready"; input: PullInput; pulls: number }
   | { status: "no-token" }
-  | { status: "not-live"; mint: Address }
+  | { status: "not-live"; mint: Address; sale: OwnSale | null }
   | { status: "restart-pending"; mint: Address; pool: Address; pulls: number }
-  | { status: "no-pull-keys"; mint: Address; pool: Address };
+  | { status: "no-pull-keys"; mint: Address; pool: Address; pulls: number };
+
+/** The owner's trusted sale as their token's state has it, before the launch. */
+export type OwnSale = {
+  /** The token's number, as its state names it. */
+  number: number;
+  /** As stored: a close that lapsed after 7 days is still stored as closed (app/lib/market/sale.ts: salePhaseOf). */
+  phase: SalePhase;
+  /** Unix time of the owner's close; 0 while the sale is open. */
+  closedAt: bigint;
+  /** Lamports committed: frozen once the sale is closed. */
+  presaleTotal: bigint;
+  /** Tickets holding a deposit. */
+  depositors: number;
+};
 
 /** The account's data if it is the program's own, with this size and discriminator; else null. */
 async function programAccount(
@@ -168,7 +185,19 @@ export async function loadPullInput(
   const token = getTokenStateDecoder().decode(tokenData);
   if (token.owner !== owner) return { status: "no-token" };
   const mint = token.mint;
-  if (token.phase !== SalePhase.Live) return { status: "not-live", mint };
+  if (token.phase !== SalePhase.Live)
+    return {
+      status: "not-live",
+      mint,
+      // Written out field by field: nothing else of the state is kept.
+      sale: {
+        number: token.number,
+        phase: token.phase,
+        closedAt: token.closedAt,
+        presaleTotal: token.presaleTotal,
+        depositors: token.depositors,
+      },
+    };
 
   // The pool is the one in the launch record: its address depends on the
   // DAMM v2 config the token was launched through.
@@ -183,9 +212,9 @@ export async function loadPullInput(
     getLaunchRecordSize(),
     LAUNCH_RECORD_DISCRIMINATOR
   );
-  if (!recordData) return { status: "not-live", mint };
+  if (!recordData) return { status: "not-live", mint, sale: null };
   const record = getLaunchRecordDecoder().decode(recordData);
-  if (record.mint !== mint) return { status: "not-live", mint };
+  if (record.mint !== mint) return { status: "not-live", mint, sale: null };
   const pool = record.pool;
   if (record.restartPending)
     return { status: "restart-pending", mint, pool, pulls: record.pulls };
@@ -194,7 +223,8 @@ export async function loadPullInput(
     readPullKeysState(reader, programId, owner),
     reader.latestBlockhash(),
   ]);
-  if (!pullKeys) return { status: "no-pull-keys", mint, pool };
+  if (!pullKeys)
+    return { status: "no-pull-keys", mint, pool, pulls: record.pulls };
   return {
     status: "ready",
     input: { config, owner, mint, pool, pullKeys, lifetime },
