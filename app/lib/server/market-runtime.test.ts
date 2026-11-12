@@ -45,6 +45,7 @@ import {
   MARKET_STALE_MS,
   marketDependencies,
   marketTradesDependencies,
+  ownersOf,
   PUBLIC_PEOPLE_REFRESH_MS,
   PUBLIC_PEOPLE_TIMEOUT_MS,
   publicPeopleDependencies,
@@ -181,6 +182,7 @@ function world() {
     snapshot,
     liveTokens,
     numbers,
+    owners: snapshots.owners,
     sale: snapshots.sale,
     saleFigures: snapshots.saleFigures,
   };
@@ -1951,6 +1953,44 @@ const selling = (
   closedAt: phase === SalePhase.Open ? 0n : 1_800_000_500n,
   presaleTotal: 2n * SOL,
   depositors: 1,
+});
+
+describe("every token's owner with its number, for the leaderboard", () => {
+  test("from the same list the snapshot reads: the live tokens and those whose sale isn't over", async () => {
+    const w = world();
+    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
+    expect(await w.owners()).toEqual(
+      new Map([
+        [addressOf(5, 7), 7],
+        [saleOwner(31), 31],
+        [saleOwner(32), 32],
+      ])
+    );
+    await w.snapshot();
+    expect(w.state.lists).toBe(1);
+  });
+
+  test("without any list: null", async () => {
+    const w = world();
+    w.state.listFails = true;
+    expect(await w.owners()).toBeNull();
+    errors.length = 0;
+  });
+
+  test("a wallet named as the owner of two tokens, or a number listed twice, gets no number: none that could be another's", () => {
+    const [a, b, c, d] = [1, 2, 3, 4].map((seed) => addressOf(9, seed));
+    expect(
+      ownersOf([
+        { owner: a, number: 1 },
+        { owner: b, number: 2 },
+        { owner: a, number: 3 },
+        { owner: c, number: 4 },
+        { owner: d, number: 4 },
+      ])
+    ).toEqual(new Map([[b, 2]]));
+    expect(ownersOf([])).toEqual(new Map());
+  });
 });
 
 describe("the tokens whose sale isn't over, for the server alone", () => {

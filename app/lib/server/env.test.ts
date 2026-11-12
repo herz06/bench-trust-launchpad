@@ -154,6 +154,26 @@ describe("server settings", () => {
     expect(parseServerEnv(production).PERMANENT_STORAGE_FAKE).toBe(false);
   });
 
+  test("the leaderboard's live tokens: 50 by default, a whole number from 0, refused otherwise without its value", () => {
+    expect(parseServerEnv(base).LEADERBOARD_LIVE_TOKENS).toBe(50);
+    expect(
+      parseServerEnv({ ...base, LEADERBOARD_LIVE_TOKENS: "" })
+        .LEADERBOARD_LIVE_TOKENS
+    ).toBe(50);
+    expect(
+      parseServerEnv({ ...base, LEADERBOARD_LIVE_TOKENS: " 0 " })
+        .LEADERBOARD_LIVE_TOKENS
+    ).toBe(0);
+    expect(
+      parseServerEnv({ ...production, LEADERBOARD_LIVE_TOKENS: "200" })
+        .LEADERBOARD_LIVE_TOKENS
+    ).toBe(200);
+    for (const value of ["-1", "2.5", "many"])
+      expect(() =>
+        parseServerEnv({ ...base, LEADERBOARD_LIVE_TOKENS: value })
+      ).toThrow(/LEADERBOARD_LIVE_TOKENS/);
+  });
+
   test("the uploader key: a file path, optional (token creation refuses without it)", () => {
     expect(parseServerEnv(base).METADATA_UPLOADER_KEYPAIR_PATH).toBe("");
     expect(

@@ -45,6 +45,18 @@ const runtimeEnvSchema = z
     SOLANA_RPC_URL: optionalString.pipe(z.url().optional()),
     /** The RPC the browser reads blockhashes and accounts from. Must not carry a secret. */
     PUBLIC_SOLANA_RPC_URL: optionalString.pipe(z.url().optional()),
+    /**
+     * Up to this many live tokens, the leaderboard reads their holders from
+     * the chain on demand; above it, it takes what `npm run index-holders`
+     * stored (leaderboard-runtime.ts). 0 always takes what was stored.
+     */
+    LEADERBOARD_LIVE_TOKENS: optionalString.pipe(
+      z
+        .string()
+        .regex(/^(0|[1-9][0-9]{0,8})$/, "a whole number from 0")
+        .transform(Number)
+        .optional()
+    ),
     /** Bench's payer for local and devnet: a Solana CLI keypair file, outside git. */
     BENCH_PAYER_KEYPAIR_PATH: optionalString,
     /** The passkeys' relying party: Bench's top-level domain (localhost locally). */
@@ -238,6 +250,7 @@ const runtimeEnvSchema = z
       SOLANA_CLUSTER: env.SOLANA_CLUSTER,
       SOLANA_RPC_URL: env.SOLANA_RPC_URL ?? publicRpcUrl,
       PUBLIC_SOLANA_RPC_URL: env.PUBLIC_SOLANA_RPC_URL ?? publicRpcUrl,
+      LEADERBOARD_LIVE_TOKENS: env.LEADERBOARD_LIVE_TOKENS ?? 50,
       BENCH_PAYER_KEYPAIR_PATH: env.BENCH_PAYER_KEYPAIR_PATH ?? "",
       METADATA_UPLOADER_KEYPAIR_PATH: env.METADATA_UPLOADER_KEYPAIR_PATH ?? "",
       APPROVAL_SIGNER_KEYPAIR_PATH: env.APPROVAL_SIGNER_KEYPAIR_PATH ?? "",

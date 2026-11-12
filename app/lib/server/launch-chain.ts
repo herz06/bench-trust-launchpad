@@ -665,3 +665,38 @@ export async function listEmptyTickets(
     }))
     .sort((a, b) => (a.address < b.address ? -1 : 1));
 }
+
+/** One depositor's lamports in one token's trusted sale. */
+export type Deposit = { mint: Address; depositor: Address; amount: bigint };
+
+/**
+ * Every deposit above 0, of any token, in address order of its ticket: the
+ * leaderboard counts a wallet's trusted-sale deposits at what was deposited
+ * (docs/docs-index.md, step 9, part 9). Found and read again like the empty
+ * tickets (`readAccountsOfKind`); a ticket of a sale that launched and isn't
+ * paid out yet still holds its deposit, as it does on My Portfolio.
+ */
+export async function listDeposits(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS,
+  send: PacedSender = sendDirectly
+): Promise<Deposit[]> {
+  const tickets = await readAccountsOfKind(
+    rpcUrl,
+    programAddress,
+    getTicketSize(),
+    TICKET_DISCRIMINATOR,
+    undefined,
+    send
+  );
+  const decoder = getTicketDecoder();
+  return tickets
+    .map(({ address, data }) => ({ address, ticket: decoder.decode(data) }))
+    .filter(({ ticket }) => ticket.amount > 0n)
+    .sort((a, b) => (a.address < b.address ? -1 : 1))
+    .map(({ ticket }) => ({
+      mint: ticket.mint,
+      depositor: ticket.depositor,
+      amount: ticket.amount,
+    }));
+}
