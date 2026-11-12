@@ -118,6 +118,23 @@ export function ProfileMenu({
             </DropdownMenu.Item>
           )}
 
+          <DropdownMenu.Item asChild className="pmenu-row">
+            <Link href="/settings">
+              <svg
+                className="pmenu-start"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="2.25" />
+                <path d="M8 1.75v1.6M8 12.65v1.6M1.75 8h1.6M12.65 8h1.6M3.6 3.6l1.13 1.13M11.27 11.27l1.13 1.13M3.6 12.4l1.13-1.13M11.27 4.73l1.13-1.13" />
+              </svg>
+              <b>Settings</b>
+              <svg className="pmenu-end" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6 3.5 10.5 8 6 12.5" />
+              </svg>
+            </Link>
+          </DropdownMenu.Item>
+
           <DropdownMenu.Item
             className="pmenu-row"
             disabled={signingOut}
