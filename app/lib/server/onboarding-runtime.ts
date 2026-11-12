@@ -1,4 +1,5 @@
 import "server-only";
+import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import {
   acceptTerms,
@@ -41,6 +42,9 @@ const MINUTE = 60_000;
  *   number leaves room for a few tries at a free handle and a new code.
  * - `confirm`: 30 in 10 minutes. A code takes five wrong guesses anyway
  *   (onboarding.ts); this bounds the requests.
+ *
+ * Besides these, the mails with a code are counted per address and in all
+ * (code-mail-limit.ts): what many accounts ask for together.
  */
 export const ONBOARDING_LIMITS: Record<
   OnboardingAction,
@@ -101,7 +105,9 @@ export function onboardingDependencies(
         {
           now,
           newCode: newEmailCode,
-          send: async (mail) => (await serverMailer()).send(mail),
+          // Held back by the counts per address and in all: not sent.
+          send: async (mail) =>
+            allowCodeMail(mail.to) && (await serverMailer()).send(mail),
         },
         database
       ),

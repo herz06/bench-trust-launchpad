@@ -83,22 +83,26 @@ describe("a code, and a refusal, without a database", () => {
     expect(new Set(codes).size).toBeGreaterThan(1_950);
   });
 
-  test("a code comes from the system's random numbers, not from Math.random", () => {
-    const source = readFileSync(
+  /** The module as it runs: without its comments, which could say anything. */
+  const moduleCode = () =>
+    readFileSync(
       fileURLToPath(new URL("./onboarding.ts", import.meta.url)),
       "utf8"
-    );
-    expect(source).toContain("randomInt(0, 1_000_000)");
-    expect(source).not.toContain("Math.random");
+    )
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "");
+
+  test("a code comes from the system's random numbers, not from Math.random", () => {
+    const code = moduleCode();
+    expect(code).toContain("randomInt(0, 1_000_000)");
+    expect(code).not.toContain("Math.random");
   });
 
   test("a typed code is held against the stored hash in constant time", () => {
     // Not something a test can time: the comparison is node's own.
-    const source = readFileSync(
-      fileURLToPath(new URL("./onboarding.ts", import.meta.url)),
-      "utf8"
+    expect(moduleCode()).toContain(
+      "a.length === b.length && timingSafeEqual(a, b)"
     );
-    expect(source).toContain("a.length === b.length && timingSafeEqual(a, b)");
   });
 
   test("what is stored of a code is its SHA-256, in hex", () => {
@@ -589,6 +593,28 @@ run("signing up: the terms, a handle and a confirmed email", () => {
           startSignUp(member.id, typed("phase_one"), deps(T0), appDb)
         )
       ).toEqual(["already_set_up", 409]);
+    });
+
+    test("one of Bench's own words is nobody's: refused as taken, before the database is asked", async () => {
+      const member = await ready("wordless");
+      const before = await rowOf(member);
+      outbox.length = 0;
+      for (const handle of ["admin", "Support", " @BENCH ", "settings"]) {
+        statements.length = 0;
+        expect(
+          await refusal(
+            startSignUp(
+              member.id,
+              { ...typed("wordless"), benchHandle: handle },
+              deps(T0),
+              appDb
+            )
+          )
+        ).toEqual(["handle_taken", 409]);
+        expect(statements).toEqual([]);
+      }
+      expect(await rowOf(member)).toEqual(before);
+      expect(outbox).toEqual([]);
     });
 
     test("a handle that is another member's is taken, however it is capitalized; nothing is saved", async () => {
@@ -2486,6 +2512,53 @@ run("signing up: the terms, a handle and a confirmed email", () => {
         });
       });
       expect(lines).toEqual(["[onboarding] confirm refused: email_taken"]);
+    });
+
+    test("the sixth mail to one address within the hour is held back, whoever asks: answered as a mail that couldn't be sent, and no code waits", async () => {
+      const address = "Aimed.At@routes.example";
+      const form = (asker: number) =>
+        post("profile", {
+          benchHandle: `aimer_${asker}`,
+          name: "An Aimer",
+          // The same mailbox, however it is capitalized.
+          email: asker % 2 ? address.toUpperCase() : address,
+        });
+      const lines = await logged(async () => {
+        // Five accounts, each with its own limits, aim at one mailbox.
+        for (let asker = 0; asker < 5; asker++) {
+          const deps = await routesFor(await ready(`aimer_${asker}`));
+          const [status] = await answer(
+            await handleSignUpProfile(form(asker), deps)
+          );
+          expect(status).toBe(200);
+        }
+        const deps = await routesFor(await ready("aimer_5"));
+        const [status, body] = await answer(
+          await handleSignUpProfile(form(5), deps)
+        );
+        expect([status, body.error.code]).toEqual([503, "mail_unavailable"]);
+        // The handle and the name are kept; no code waits for an address.
+        const [, state] = await answer(
+          await handleOnboardingState(get(), deps)
+        );
+        expect(state).toMatchObject({
+          onboarded: false,
+          profile: { benchHandle: "aimer_5", name: "An Aimer" },
+          pendingEmail: null,
+          codeExpiresAt: null,
+          resendAt: null,
+        });
+      });
+      expect(
+        devMailOutbox
+          .newest()
+          .filter((mail) => mail.to.toLowerCase() === address.toLowerCase())
+      ).toHaveLength(5);
+      // Fixed lines: the count that held it back, never the address.
+      expect(lines).toEqual([
+        "[onboarding] code mail held back: address_limit",
+        "[onboarding] profile refused: mail_unavailable",
+      ]);
     });
 
     test("the server's codes are not one and the same", () => {
