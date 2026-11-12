@@ -14,6 +14,10 @@ import "server-only";
  *   it should show.
  * - **The key goes into the request's header and nowhere else, and a mail
  *   to Resend and nowhere else:** the request follows no redirect.
+ * - **After a 429 the mail is tried once more,** after the wait Resend asks
+ *   for, two seconds at the most: its limit counts requests per second, and
+ *   a notice must not be lost because two mails went out together. A
+ *   second 429 is a mail that wasn't sent.
  * - **The log says that a mail wasn't sent and why, never which mail.** One
  *   fixed line per failure (`[mail] not sent: rejected 422`): a word of this
  *   module's and, where Resend answered, its status as a number. What Resend
@@ -26,6 +30,10 @@ export const RESEND_EMAILS_URL = "https://api.resend.com/emails";
 
 /** How long Resend gets to take a mail. */
 export const MAIL_TIMEOUT_MS = 5_000;
+/** The wait after a 429 that names no usable one. */
+export const MAIL_RETRY_WAIT_MS = 1_000;
+/** The longest wait after a 429, whatever it asks for: someone is waiting for the answer. */
+export const MAIL_RETRY_MAX_WAIT_MS = 2_000;
 
 export type Mail = { to: string; subject: string; text: string; html: string };
 
@@ -50,6 +58,18 @@ const timedOut = (error: unknown) =>
 const statusOf = (response: Response) =>
   Number.isInteger(response.status) ? response.status : 0;
 
+/** How long to wait after a 429: what it asks for if that is a time, two seconds at the most. */
+function retryWaitMs(response: Response): number {
+  const seconds = Number(response.headers?.get("retry-after"));
+  return Number.isFinite(seconds) && seconds > 0
+    ? Math.min(Math.ceil(seconds * 1000), MAIL_RETRY_MAX_WAIT_MS)
+    : MAIL_RETRY_WAIT_MS;
+}
+
+/** Unread, an answer would keep its connection busy. */
+const drop = (response: Response) =>
+  void response.body?.cancel().catch(() => {});
+
 /** Notes that a mail wasn't sent, and answers so. */
 function notSent(failure: Failure): false {
   console.error(`[mail] not sent: ${failure}`);
@@ -67,10 +87,37 @@ export function createMailer(deps: {
   fetch?: typeof fetch;
   /** Default: `MAIL_TIMEOUT_MS`. */
   timeoutMs?: number;
+  /** Default: a timer. */
+  sleep?: (ms: number) => Promise<void>;
 }): Mailer {
   const { apiKey, from, outbox } = deps;
   const fetchImpl = deps.fetch ?? fetch;
   const timeoutMs = deps.timeoutMs ?? MAIL_TIMEOUT_MS;
+  const sleep =
+    deps.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  /** One request to Resend for one mail. */
+  const post = (mail: Mail) =>
+    fetchImpl(RESEND_EMAILS_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      // Field by field: nothing else an object passed as a mail holds.
+      body: JSON.stringify({
+        from,
+        to: [mail.to],
+        subject: mail.subject,
+        text: mail.text,
+        html: mail.html,
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+      // A redirect would carry the mail, and the key, to wherever it points.
+      redirect: "error",
+    });
+
   return {
     async send(mail) {
       try {
@@ -80,26 +127,15 @@ export function createMailer(deps: {
           return true;
         }
         if (!from) return notSent("not_configured");
-        const response = await fetchImpl(RESEND_EMAILS_URL, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-          },
-          // Field by field: nothing else an object passed as a mail holds.
-          body: JSON.stringify({
-            from,
-            to: [mail.to],
-            subject: mail.subject,
-            text: mail.text,
-            html: mail.html,
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-          // A redirect would carry the mail, and the key, to wherever it points.
-          redirect: "error",
-        });
-        // Unread, the answer would keep its connection busy.
-        void response.body?.cancel().catch(() => {});
+        let response = await post(mail);
+        if (statusOf(response) === 429) {
+          // Too many requests in this second: once more, a little later.
+          const wait = retryWaitMs(response);
+          drop(response);
+          await sleep(wait);
+          response = await post(mail);
+        }
+        drop(response);
         if (!response.ok) return notSent(`rejected ${statusOf(response)}`);
         return true;
       } catch (error) {
