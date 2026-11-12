@@ -105,5 +105,5 @@ The portfolio shows the number of open positions, how much was invested, the cur
 The Settings page is reached from the drop down menu. It holds three things:
 
 - **Passkeys.** Setting up the passkey that pulling liquidity asks for, adding a second one, removing one, and replacing them if every passkey is lost. A replacement takes effect after 7 days, and Bench emails the member when one starts.
-- **Email.** Changing the email address. The new address must be confirmed.
+- **Email.** Changing the email address. A six-digit code goes to the new address, and the old address stays the member's until the code is entered; a change that waits can be dropped. Once the new address is confirmed, the old one is told that the account's address was changed.
 - **Name.** Choosing a new display name. The Bench handle stays as it was chosen at sign-up.
