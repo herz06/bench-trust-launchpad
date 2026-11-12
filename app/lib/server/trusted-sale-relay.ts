@@ -6,11 +6,9 @@ import {
   createTransactionMessage,
   decompileTransactionMessage,
   getAddressDecoder,
-  getAddressEncoder,
   getBase64EncodedWireTransaction,
   getCompiledTransactionMessageDecoder,
   getCompiledTransactionMessageEncoder,
-  getProgramDerivedAddress,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   isAddress,
@@ -42,7 +40,6 @@ import {
   PRESALE_DEPOSIT_DISCRIMINATOR,
   PRESALE_WITHDRAW_DISCRIMINATOR,
   TICKET_DISCRIMINATOR,
-  TICKET_SEED,
   TOKEN_STATE_DISCRIMINATOR,
   type Ticket,
 } from "../../generated/bench";
@@ -56,6 +53,7 @@ import {
   readApprovalMessage,
   signApproval,
 } from "./approval-signer";
+import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
 import {
   decodeWireTransaction,
@@ -174,19 +172,9 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
 
 // ---------------------------------------------------------------- tickets
 
-/** A depositor's ticket in a mint's trusted sale: `["ticket", mint, depositor]`. */
-export async function findTicketAddress(
-  mint: Address,
-  depositor: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<Address> {
-  const encoder = getAddressEncoder();
-  const [ticket] = await getProgramDerivedAddress({
-    programAddress,
-    seeds: [TICKET_SEED, encoder.encode(mint), encoder.encode(depositor)],
-  });
-  return ticket;
-}
+// Where a depositor's ticket lives is worked out in one place, which a
+// member's own browser uses too (app/lib/trusted-sale/ticket.ts).
+export { findTicketAddress };
 
 /** The ticket at `address`, if it is our program's ticket account; else null. */
 export async function readTicket(
