@@ -325,14 +325,81 @@ describe("another passkey", () => {
     expect(w.r.calls[0].body).toEqual({ transaction: `signed:${expected}` });
   });
 
-  test("a passkey that isn't one of the wallet's can't approve: nothing is sent", async () => {
+  test("a passkey that isn't one of the wallet's can't approve: nothing is sent, and the new passkey isn't remembered", async () => {
     const stranger = await hold();
     const w = world([stranger], []);
     await expect(
       addPasskey(input(state([first])), w.deps)
-    ).rejects.toMatchObject({ code: "not_registered" });
+    ).rejects.toMatchObject({ code: "unknown_passkey" });
     expect(w.r.calls).toEqual([]);
     expect(w.signed).toEqual([]);
+    expect(w.m.entries).toEqual([]);
+  });
+
+  test("picking the passkey the device made a moment ago, which isn't registered yet: refused as the device's answer, and nothing kept", async () => {
+    // No note in this browser, so the prompt offers the device's own list,
+    // the new passkey among them.
+    const w = world([first], []);
+    const picked = new Promise<void>((resolve) => {
+      const create = w.d.impl.create;
+      w.d.impl.create = async (options) => {
+        const made = await create(options);
+        w.d.state.choice = w.d.state.created[0];
+        resolve();
+        return made;
+      };
+    });
+    await expect(
+      addPasskey(input(state([first])), w.deps)
+    ).rejects.toMatchObject({ code: "unknown_passkey" });
+    await picked;
+    expect(w.r.calls).toEqual([]);
+    expect(w.m.entries).toEqual([]);
+  });
+
+  test("the prompt names passkeys only where this browser remembers every registered one: a remembered one that is lost leaves the synced one to pick", async () => {
+    // `first` was made in this browser, on a phone that is gone; `second`
+    // is registered too and synced to this device.
+    const w = world([second], [first]);
+    w.d.state.choice = second;
+    await addPasskey(input(state([first, second])), w.deps);
+    const [approval] = w.d.state.approved;
+    expect(approval.allowed).toBeNull();
+    expect(approval.by).toBe(second);
+    expect(w.r.calls).toHaveLength(1);
+    // Where every registered passkey is remembered, the prompt names them.
+    const all = world([first, second], [first, second]);
+    await addPasskey(input(state([first, second])), all.deps);
+    expect(all.d.state.approved[0].allowed?.sort()).toEqual(
+      [base64url(first.credentialId), base64url(second.credentialId)].sort()
+    );
+  });
+
+  test("a new passkey is remembered only once Bench says its change landed", async () => {
+    for (const answer of [
+      { status: 422, body: { error: { code: "simulation_failed" } } },
+      { status: 504, body: { error: { code: "not_confirmed" } } },
+    ]) {
+      const w = world([first], [first], answer);
+      await expect(
+        addPasskey(input(state([first])), w.deps)
+      ).rejects.toBeInstanceOf(PasskeyChangeError);
+      expect(w.m.entries).toHaveLength(1);
+      const s = world([], [], answer);
+      await expect(setUpPasskey(input(null), s.deps)).rejects.toBeInstanceOf(
+        PasskeyChangeError
+      );
+      expect(s.m.entries).toEqual([]);
+      const r = world([first], [first], answer);
+      await expect(
+        startReplacement(input(state([first])), r.deps)
+      ).rejects.toBeInstanceOf(PasskeyChangeError);
+      expect(r.m.entries).toHaveLength(1);
+    }
+    // Landed: remembered, for the replacement too.
+    const r = world([first], [first]);
+    await startReplacement(input(state([first])), r.deps);
+    expect(r.m.entries).toHaveLength(2);
   });
 
   test("not a fifth, and none where none is set up: the device is never asked", async () => {
@@ -485,7 +552,7 @@ describe("a replacement, for someone who lost every passkey", () => {
     const old = world([first], [first]);
     old.d.state.choice = first;
     await expect(addPasskey(input(matured), old.deps)).rejects.toMatchObject({
-      code: "not_registered",
+      code: "unknown_passkey",
     });
     expect(old.r.calls).toEqual([]);
     // The replacement can.

@@ -85,6 +85,27 @@ describe("how a failed action ended", () => {
     ).toEqual({ kind: "unreadable" });
   });
 
+  test("at the relay: a transaction that landed and was refused moved nothing, and is a refusal too", () => {
+    expect(
+      saleFailureOf(
+        failed("deposit", "confirming", answered("failed_on_chain", 422))
+      )
+    ).toEqual({ kind: "refused", code: "failed_on_chain" });
+    expect(
+      saleFailureOf(
+        failed("deposit", "confirming", answered("simulation_unavailable", 503))
+      )
+    ).toEqual({ kind: "refused", code: "simulation_unavailable" });
+  });
+
+  test("while preparing: a transaction that isn't the action asked for is refused by this page", () => {
+    expect(
+      saleFailureOf(
+        failed("deposit", "preparing", answered("wrong_transaction", 0))
+      )
+    ).toEqual({ kind: "refused", code: "wrong_transaction" });
+  });
+
   test("at the relay: a refusal before sending is one, by its code", () => {
     for (const code of [
       "forbidden",
@@ -94,6 +115,7 @@ describe("how a failed action ended", () => {
       "not_onboarded",
       "no_wallet",
       "rate_limited",
+      "terms_not_accepted",
       "not_a_bench_token",
       "sale_not_open",
       "owner_unknown",
@@ -112,8 +134,9 @@ describe("how a failed action ended", () => {
 
   test("at the relay: anything else leaves open whether it was sent", () => {
     for (const cause of [
-      // A send that timed out, a confirmation that didn't come in time.
+      // A send that failed, a confirmation that didn't come in time.
       answered("send_failed", 502),
+      answered("not_confirmed", 504),
       // An answer that can't be read: a gateway's page, say.
       answered("request_failed", 504),
       // No answer at all.
@@ -251,6 +274,42 @@ describe("what the member is told", () => {
     ).toBe("Bench's answer couldn't be read. Nothing was deposited.");
   });
 
+  test("the new answers in words: nothing moved, and what Bench prepared that wasn't asked for", () => {
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "confirming", answered("failed_on_chain", 422))
+      )
+    ).toBe("The network refused this deposit. Nothing was deposited.");
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed(
+          "withdraw",
+          "confirming",
+          answered("simulation_unavailable", 503)
+        )
+      )
+    ).toBe(
+      "The network couldn't be asked to check this take-back, so it wasn't sent. Nothing was taken back."
+    );
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("wrong_transaction", 0))
+      )
+    ).toBe(
+      "What Bench prepared isn't this deposit, so it wasn't signed. Nothing was deposited."
+    );
+    // A request whose time ran out at the relay may still land.
+    const timedOut = Object.assign(new Error("timed out"), {
+      name: "TimeoutError",
+    });
+    expect(saleFailureOf(failed("deposit", "confirming", timedOut))).toEqual({
+      kind: "maybe_sent",
+    });
+  });
+
   test("a code this page doesn't know is named by the action, not guessed at", () => {
     expect(
       saleErrorMessage(
@@ -280,7 +339,7 @@ describe("what the member is told", () => {
       failed("withdraw", "confirming", unreached())
     );
     expect(takeBack).toBe(
-      "The take-back was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page."
+      "The take-back was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page before you take it back again."
     );
     expect(takeBack).not.toContain("Nothing was taken back");
   });
@@ -294,13 +353,23 @@ describe("whether the pop-up offers to try again", () => {
       ).toBe(false);
   });
 
-  test("a take-back that may have been sent can: a second one finds nothing left", () => {
-    expect(
-      saleMayBeRetried(
-        "withdraw",
-        failed("withdraw", "confirming", answered("send_failed", 502))
-      )
-    ).toBe(true);
+  test("never a take-back that may have been sent either: the page reads the position again instead", () => {
+    for (const cause of [
+      answered("send_failed", 502),
+      answered("not_confirmed", 504),
+      unreached(),
+    ])
+      expect(
+        saleMayBeRetried("withdraw", failed("withdraw", "confirming", cause))
+      ).toBe(false);
+  });
+
+  test("the new answers: a check the network couldn't make may be tried again; one it refused, or a transaction that isn't the action, not", () => {
+    const may = (code: string, stage: TrustedSaleStage) =>
+      saleMayBeRetried("deposit", failed("deposit", stage, answered(code)));
+    expect(may("simulation_unavailable", "confirming")).toBe(true);
+    expect(may("failed_on_chain", "confirming")).toBe(false);
+    expect(may("wrong_transaction", "preparing")).toBe(false);
   });
 
   test("after a refusal only where another try can get past it", () => {

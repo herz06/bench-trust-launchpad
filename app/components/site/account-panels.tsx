@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useAccountSettings } from "@/app/lib/hooks/use-account-settings";
 import {
   DISPLAY_NAME_RULE,
@@ -19,11 +19,27 @@ import {
   startEmailChange,
 } from "@/app/lib/settings/client";
 import {
+  codeNote,
   emailStep,
+  expiredNote,
+  formNote,
   nameChanged,
   readAgainAfter,
 } from "@/app/lib/settings/screen";
 import { useToast } from "./bench-ui";
+
+/** The clock in Unix seconds, read again every 10 seconds: a code's time runs out while the page is open. */
+function useNowSeconds(): number {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
+  useEffect(() => {
+    const timer = window.setInterval(
+      () => setNow(Math.floor(Date.now() / 1000)),
+      10_000
+    );
+    return () => window.clearInterval(timer);
+  }, []);
+  return now;
+}
 
 /** What a failed request is told as: Bench's own sentence, or a general one. */
 const sentenceOf = (cause: unknown, fallback: string) =>
@@ -130,6 +146,7 @@ export function EmailPanel() {
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
   const [pending, setPending] = useState(false);
+  const now = useNowSeconds();
 
   if (!settings)
     return (
@@ -142,7 +159,14 @@ export function EmailPanel() {
         </p>
       </div>
     );
-  const step = emailStep(settings, editing);
+  const step = emailStep(settings, editing, now);
+  // Whatever went wrong last, in whichever step the panel is on now: a
+  // refusal that reads the settings again can move it to another one.
+  const shownProblem = problem && (
+    <p className="err" role="alert">
+      {problem}
+    </p>
+  );
 
   /** Runs one request; its answer is the settings as they stand. */
   async function ask(
@@ -235,6 +259,12 @@ export function EmailPanel() {
               ? `Your address: ${step.email}. It is never shown to others.`
               : "No email address is confirmed for your account."}
           </p>
+          {step.expiredFor !== null && !problem && (
+            <p className="note" style={{ margin: 0 }} role="status">
+              {expiredNote(step.expiredFor, step.email)}
+            </p>
+          )}
+          {shownProblem}
           <div className="st-acts">
             <button
               type="button"
@@ -264,16 +294,9 @@ export function EmailPanel() {
                 onChange={(event) => setAddress(event.target.value)}
               />
             </span>
-            <small>
-              We send a code to it. {step.email ?? "Your address"} stays your
-              address until you enter that code.
-            </small>
+            <small>{formNote(step.email)}</small>
           </label>
-          {problem && (
-            <p className="err" role="alert">
-              {problem}
-            </p>
-          )}
+          {shownProblem}
           <div className="st-acts">
             <button
               type="button"
@@ -295,9 +318,7 @@ export function EmailPanel() {
       {step.kind === "code" && (
         <form onSubmit={confirm} noValidate>
           <p className="note" style={{ margin: 0 }}>
-            Enter the six-digit code we sent to {step.sentTo}. It expires in 10
-            minutes. Until then {step.email ?? "your account"} stays your
-            address.
+            {codeNote(step, now)}
           </p>
           <label className="si-f">
             <span>Code</span>
@@ -325,11 +346,7 @@ export function EmailPanel() {
             </small>
           </label>
           {note && !problem && <p role="status">{note}</p>}
-          {problem && (
-            <p className="err" role="alert">
-              {problem}
-            </p>
-          )}
+          {shownProblem}
           <div className="st-acts">
             <button
               type="button"

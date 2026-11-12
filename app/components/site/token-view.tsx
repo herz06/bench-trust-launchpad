@@ -411,6 +411,19 @@ function LivePage({
 }
 
 /**
+ * Whether the owner under `key` was confirmed by any answer this visit:
+ * true from the first answer that confirmed them, for as long as the key
+ * stays the same.
+ */
+function useConfirmedOnce(key: string | null, confirmed: boolean): boolean {
+  const [seen, setSeen] = useState<string | null>(null);
+  // Kept from an earlier answer: set while rendering, as React allows for
+  // what follows from the answers themselves.
+  if (key !== null && confirmed && seen !== key) setSeen(key);
+  return confirmed || (key !== null && seen === key);
+}
+
+/**
  * A token's page, by its number: `TT 12` is /token/12. One address for the
  * token's whole life (docs/docs-index.md, step 9, parts 3 and 5): the page
  * of its trusted sale until it is live, the live token's page from then
@@ -420,8 +433,18 @@ function LivePage({
  */
 export function TokenView({ number, from }: { number: number; from: From }) {
   const { market, error } = useMarketToken(number);
-  const { people, mutual } = usePeople();
+  const { people, mutual, mineLoaded } = usePeople();
   const tab = from === "connect" || from === "profile" ? from : "trade";
+  // A token's number and mint never change hands: once an answer confirmed
+  // whose this sale is, a later answer that can't tell (Bench's database out
+  // of reach) doesn't take the name away.
+  const saleKey = market?.sale
+    ? `${market.sale.number}:${market.sale.mint}`
+    : null;
+  const saleConfirmed = useConfirmedOnce(
+    saleKey,
+    market?.sale?.ownerConfirmed === true
+  );
   return (
     <AppShell view="token" tab={tab}>
       <section aria-label={`TT ${number}`}>
@@ -442,14 +465,24 @@ export function TokenView({ number, from }: { number: number; from: From }) {
         ) : market?.sale ? (
           <SalePage
             market={market}
-            // As for a live token: only where the sale's own answer
-            // confirms its owner.
-            owner={ownerOf(market.sale, people)}
+            // As for a live token: only where an answer confirmed its owner.
+            owner={ownerOf(
+              { number: market.sale.number, ownerConfirmed: saleConfirmed },
+              people
+            )}
             people={people}
+            mineLoaded={mineLoaded}
+            // A request that failed leaves the answer before it on the page.
+            failing={error !== undefined}
             from={from}
           />
         ) : error?.code === "not_found" ? (
-          <SaleNotOpen number={number} people={people} from={from} />
+          <SaleNotOpen
+            number={number}
+            people={people}
+            mineLoaded={mineLoaded}
+            from={from}
+          />
         ) : (
           <div className="tp">
             <BackLink from={from} />

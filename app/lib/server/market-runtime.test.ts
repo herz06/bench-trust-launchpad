@@ -58,9 +58,17 @@ import {
   STORED_PULLS_TIMEOUT_MS,
   tradesMark,
 } from "./market-runtime";
-import { createSaleBook, createSaleRpc } from "./sale-book";
+import {
+  createSaleBook,
+  createSaleRpc,
+  SALE_FIGURES_REFRESH_MS,
+  SALE_STALE_MS,
+  SALE_TOKENS_KEPT,
+  type SaleRpc,
+} from "./sale-book";
 import {
   addressOf,
+  M0,
   marketPoolData,
   saleMint,
   saleOwner,
@@ -108,7 +116,7 @@ afterEach(() => {
   // Whatever a test did: every line is a code, and none names the RPC.
   for (const line of errors) {
     expect(line).toMatch(
-      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable|traders: unreadable|sale: unreadable|participants: unreadable|template: unreadable)|\[trades\] unreadable)$/
+      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|sales: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable|traders: unreadable|participants: unreadable|template: unreadable)|\[trades\] unreadable)$/
     );
   }
 });
@@ -167,7 +175,15 @@ function world() {
   const { snapshot, liveTokens } = snapshots;
   const numbers = async () =>
     (await snapshot())?.tokens.map((token) => token.number) ?? null;
-  return { chain, state, snapshot, liveTokens, numbers, sale: snapshots.sale };
+  return {
+    chain,
+    state,
+    snapshot,
+    liveTokens,
+    numbers,
+    sale: snapshots.sale,
+    saleFigures: snapshots.saleFigures,
+  };
 }
 
 describe("the server's snapshot", () => {
@@ -680,6 +696,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         number: 31,
         mint: selling.mint,
         phase: "open",
+        launched: false,
         committed: { usd: null, sol: "2.000000000", lamports: "2000000000" },
         depositors: 1,
         closedAt: null,
@@ -709,6 +726,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(JSON.parse(selling31)).toEqual({
         // The sale's figures were read for this answer.
         readAt: body.readAt + 3,
+        stale: false,
         solUsd: null,
         chart: "none",
         token: null,
@@ -719,12 +737,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // Nothing of the owner's wallet, or of the node, is in the answer.
       expect(selling31).not.toContain(selling.owner);
       expect(selling31).not.toContain("api-key");
-      // Three requests for it: the token's state and the program's
-      // settings, each read by itself, and the owner's token state for
-      // whoever tells whose wallet that is. No holders: it has none yet.
+      // Three requests for it: every listed sale's token state in one, the
+      // program's settings, and the owner's token state for whoever tells
+      // whose wallet that is. No holders: it has none yet.
       expect(methods(node.calls).slice(5).sort()).toEqual([
         "getAccountInfo",
-        "getAccountInfo",
+        "getMultipleAccounts",
         "getMultipleAccounts",
       ]);
       expect(errors).toEqual(["[market] traders: unreadable"]);
@@ -773,18 +791,24 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({
         readAt: body.readAt + 55,
+        stale: false,
         solUsd: null,
         chart: "none",
         token: null,
-        sale: { ...TT31_SALE, phase: "closed", closedAt: 1_800_000_500 },
+        sale: {
+          ...TT31_SALE,
+          phase: "closed",
+          launched: true,
+          closedAt: 1_800_000_500,
+        },
         holders: null,
         pullHistory: null,
       });
       // The live tokens' numbers, which are five seconds old (two
-      // requests), then its state again and its owner's token state. The
-      // settings aren't a minute old.
+      // requests), then the sales' token states again and its owner's
+      // token state. The settings aren't a minute old.
       expect(methods(node.calls).slice(11).sort()).toEqual([
-        "getAccountInfo",
+        "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -863,8 +887,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       new Promise<void>((resolve) => setTimeout(resolve, ms));
     const chain = createFakeChain();
     const node = fakeNode(chain);
-    /** What the node was asked, in the order the requests left. */
+    /** What the node was asked, in the order the requests left, but the sales' figures. */
     const asked: string[] = [];
+    /** How often the sales' token states were read: every listed sale's in one request, beside the line. */
+    let figuresReads = 0;
+    /** The token state of TT 42, which only the read of every sale's figures names. */
+    let otherState: Address | undefined;
     let answerFirst = () => {};
     /** The node takes its time over the first request while this is set. */
     let firstAnswered: Promise<void> | null = null;
@@ -875,6 +903,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       const call = JSON.parse(String(init?.body)) as {
         id: unknown;
         method: string;
+        params: unknown[];
       };
       // A reading that isn't the sale's: an address's transactions.
       if (call.method === "getSignaturesForAddress") {
@@ -883,6 +912,15 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           JSON.stringify({ jsonrpc: "2.0", id: call.id, result: [] }),
           { status: 200, headers: { "content-type": "application/json" } }
         );
+      }
+      // The sales' figures, read with the live tokens' reader: straight
+      // from the node, as the list of every token is.
+      if (
+        call.method === "getMultipleAccounts" &&
+        (call.params[0] as Address[]).includes(otherState!)
+      ) {
+        figuresReads += 1;
+        return node.impl(input, init);
       }
       asked.push(call.method);
       if (firstAnswered && asked.length === 1) await firstAnswered;
@@ -898,7 +936,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         presaleTotal: 8n * SOL + 1_000_000n,
         depositors: 3,
       });
-      await writeSale(chain, { number: 42, presaleTotal: SOL, depositors: 1 });
+      const other = await writeSale(chain, {
+        number: 42,
+        presaleTotal: SOL,
+        depositors: 1,
+      });
       // Another template than the chain above had: 1,000 SOL.
       await writeSettings(chain, { startingMarketCap: 1_000n * SOL });
       const deposits: [Address, bigint][] = [
@@ -919,6 +961,9 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(asked).toEqual(["getProgramAccounts", "getMultipleAccounts"]);
       expect(errors).toEqual([]);
       asked.length = 0;
+      // From here on, a read that names TT 42's token state is the sales'
+      // figures: nothing else asks for it.
+      otherState = other.state;
 
       // A hundred requests at once, for the sale and for who is in it.
       firstAnswered = new Promise<void>((resolve) => {
@@ -930,9 +975,9 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       ]).flat();
       for (let tries = 0; tries < 500 && asked.length === 0; tries++)
         await pause(2);
-      // While the sale's first request is with the node, something else is
-      // asked of the server's line.
-      const other = createChainHistory(SECRET_RPC_URL).signatures(
+      // While the sale's first request in the line is with the node,
+      // something else is asked of the server's line.
+      const another = createChainHistory(SECRET_RPC_URL).signatures(
         addressOf(4, 43),
         null,
         5
@@ -948,19 +993,21 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           text: await answer.text(),
         }))
       );
-      await other;
+      await another;
 
       // The other reading went out second: the sale's remaining requests
       // entered the line one at a time, each once the one before it had
       // been answered, though all of them were asked for before it.
       expect(asked[1]).toBe("another reading");
-      // One read of the token's state and one of the settings, one search
-      // for the sale's tickets and one read of what it found, and the
-      // owner's token state once: for a hundred requests.
-      expect(count("getAccountInfo")).toBe(2);
+      // Beside the line, one read of every sale's token state. In it, one
+      // read of the settings, one search for the sale's tickets and one
+      // read of what it found, and the owner's token state once: for a
+      // hundred requests.
+      expect(figuresReads).toBe(1);
+      expect(count("getAccountInfo")).toBe(1);
       expect(count("getProgramAccounts")).toBe(1);
       expect(count("getMultipleAccounts")).toBe(2);
-      expect(asked).toHaveLength(6);
+      expect(asked).toHaveLength(5);
       // Asked of the server's RPC, and of nothing else.
       expect(new Set(node.calls.map((call) => call.url))).toEqual(
         new Set([SECRET_RPC_URL])
@@ -976,6 +1023,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       const read = Math.floor((START + LATER) / 1000);
       expect(JSON.parse(saleText)).toEqual({
         readAt: read,
+        stale: false,
         solUsd: null,
         chart: "none",
         token: null,
@@ -983,6 +1031,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           number: 41,
           mint: sale.mint,
           phase: "open",
+          launched: false,
           committed: { usd: null, sol: "8.001000000", lamports: "8001000000" },
           depositors: 3,
           closedAt: null,
@@ -1011,6 +1060,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // depositor's token number is confirmed, so each is a wallet.
       expect(JSON.parse(participantsText)).toEqual({
         readAt: read,
+        stale: false,
         total: 3,
         participants: [
           {
@@ -1047,7 +1097,8 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           participantsRoute("41"),
         ]).flat()
       );
-      expect(asked).toHaveLength(6);
+      expect(asked).toHaveLength(5);
+      expect(figuresReads).toBe(1);
       // A live token's participants, and a number without a token, are the
       // list's to refuse: nothing is read for them either.
       response = await participantsRoute("43");
@@ -1059,10 +1110,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         },
       });
       expect((await participantsRoute("abc")).status).toBe(400);
-      expect(asked).toHaveLength(6);
+      expect(asked).toHaveLength(5);
+      expect(figuresReads).toBe(1);
 
-      // Five seconds on a deposit has landed: the sale's figures are read
-      // again, its participants not yet.
+      // Five seconds on a deposit has landed: the sales' figures are read
+      // again, the participants not yet: their last read began five seconds
+      // ago. The list read then is served, marked stale.
       await writeSale(chain, {
         number: 41,
         presaleTotal: 10n * SOL + 1_000_000n,
@@ -1078,26 +1131,24 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         await tokenRoute("41")
       ).json()) as MarketSaleTokenPayload;
       expect(deposited.readAt).toBe(read + 5);
+      expect(deposited.stale).toBe(false);
       expect(deposited.sale.committed.lamports).toBe("10001000000");
       expect(deposited.sale.depositors).toBe(4);
       expect(
-        (
-          (await (
-            await participantsRoute("41")
-          ).json()) as MarketParticipantsPayload
-        ).total
-      ).toBe(3);
-      // The token's state, and its owner's once more.
-      expect(asked.slice(6).sort()).toEqual([
-        "getAccountInfo",
-        "getMultipleAccounts",
-      ]);
+        (await (
+          await participantsRoute("41")
+        ).json()) as MarketParticipantsPayload
+      ).toMatchObject({ readAt: read, stale: true, total: 3 });
+      // The sales' token states, and the owner's once more.
+      expect(figuresReads).toBe(2);
+      expect(asked.slice(5)).toEqual(["getMultipleAccounts"]);
       // Ten seconds after their last read, the participants too.
       at(LATER + 10_000);
       const joined = (await (
         await participantsRoute("41")
       ).json()) as MarketParticipantsPayload;
       expect(joined.readAt).toBe(read + 10);
+      expect(joined.stale).toBe(false);
       expect(joined.total).toBe(4);
       expect(joined.participants.map((one) => one.party)).toEqual([
         { wallet: addressOf(7, 2) },
@@ -1105,42 +1156,63 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         { wallet: addressOf(7, 4) },
         { wallet: addressOf(7, 1) },
       ]);
-      // The token's state, the search for the tickets and the read of what
-      // it found, and the four depositors' token states in one request, for
-      // whoever tells which Bench token each of their wallets owns: none.
-      expect(asked.slice(8).sort()).toEqual([
-        "getAccountInfo",
+      // The sales' token states, the search for the tickets and the read of
+      // what it found, and the four depositors' token states in one
+      // request, for whoever tells which Bench token each of their wallets
+      // owns: none.
+      expect(figuresReads).toBe(3);
+      expect(asked.slice(6).sort()).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getProgramAccounts",
       ]);
       expect(count("getProgramAccounts")).toBe(2);
+      // Asked again, at the figures it was read at: not read again.
+      at(LATER + 25_000);
+      expect(
+        (await (
+          await participantsRoute("41")
+        ).json()) as MarketParticipantsPayload
+      ).toMatchObject({ readAt: read + 10, stale: false, total: 4 });
+      expect(count("getProgramAccounts")).toBe(2);
 
-      // The node goes down. A sale that was never read has nothing to
-      // serve; one that was is served as it was last read, for a minute.
+      // The node goes down. Every sale's figures were read together, so a
+      // sale nobody asked for before is served as it was last read, like
+      // the one that was, for a minute; a sale whose participants were
+      // never read has none to serve.
       node.state.down = true;
       errors.length = 0;
-      at(LATER + 20_000);
-      for (const route of [tokenRoute, participantsRoute]) {
-        response = await route("42");
-        expect(response.status).toBe(503);
-        expect(response.headers.get("cache-control")).toBe("no-store");
-        const unavailable = await response.text();
-        expect(
-          (JSON.parse(unavailable) as { error: { code: string } }).error.code
-        ).toBe("unavailable");
-        expect(unavailable).not.toContain("api-key");
-      }
+      at(LATER + 30_000);
+      response = await tokenRoute("42");
+      expect(response.status).toBe(200);
+      expect((await response.json()) as MarketSaleTokenPayload).toMatchObject({
+        readAt: read + 25,
+        stale: true,
+        sale: { number: 42, committed: { lamports: "1000000000" } },
+      });
+      response = await participantsRoute("42");
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const unavailable = await response.text();
+      expect(
+        (JSON.parse(unavailable) as { error: { code: string } }).error.code
+      ).toBe("unavailable");
+      expect(unavailable).not.toContain("api-key");
       response = await tokenRoute("41");
       expect(response.status).toBe(200);
-      expect(((await response.json()) as MarketSaleTokenPayload).readAt).toBe(
-        read + 10
-      );
+      expect((await response.json()) as MarketSaleTokenPayload).toMatchObject({
+        readAt: read + 25,
+        stale: true,
+      });
+      // Its participants stand for the figures last read: not stale.
       response = await participantsRoute("41");
       expect(response.status).toBe(200);
-      at(LATER + 69_999);
+      expect(
+        (await response.json()) as MarketParticipantsPayload
+      ).toMatchObject({ readAt: read + 10, stale: false, total: 4 });
+      at(LATER + 84_999);
       expect((await tokenRoute("41")).status).toBe(200);
-      at(LATER + 70_000);
+      at(LATER + 85_000);
       expect((await tokenRoute("41")).status).toBe(503);
       expect((await participantsRoute("41")).status).toBe(503);
       // What failed is logged as a code, once per read, never per visitor.
@@ -1211,6 +1283,36 @@ describe("a hung node", () => {
     });
     expect(await snapshot()).toBeNull();
     expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+  });
+
+  test("a read of the sales' figures that doesn't come back in time is a failed read too: nobody waits past it, and five seconds on they are read again", async () => {
+    const chain = createFakeChain();
+    await writeSale(chain, { number: 31, presaleTotal: SOL });
+    const state = { time: 1_762_810_830_000, hangs: true };
+    const { saleFigures } = createMarketSnapshots({
+      reader: {
+        getAccounts: (addresses) =>
+          state.hangs
+            ? new Promise(() => {})
+            : chain.reader.getAccounts(addresses),
+      },
+      listSales: async () => [selling(31)],
+      now: () => state.time,
+      readTimeoutMs: 20,
+    });
+    const started = Date.now();
+    expect(await saleFigures("31")).toBeNull();
+    expect(Date.now() - started).toBeLessThan(2_000);
+    expect(errors).toEqual(["[market] sales: unreadable"]);
+    state.hangs = false;
+    state.time += SALE_FIGURES_REFRESH_MS;
+    expect((await saleFigures("31"))?.presaleTotal).toBe(SOL);
+  });
+
+  test("the figures' read gets the ten seconds the snapshot gets", () => {
+    expect(MARKET_READ_TIMEOUT_MS).toBe(10_000);
+    expect(SALE_STALE_MS).toBe(MARKET_STALE_MS);
+    expect(SALE_FIGURES_REFRESH_MS).toBe(MARKET_REFRESH_MS);
   });
 });
 
@@ -1977,6 +2079,296 @@ describe("the tokens whose sale isn't over, for the server alone", () => {
   });
 });
 
+describe("the sales' figures, for the server alone", () => {
+  test("every listed sale's in one read, with the snapshot's reader, at most every 5 seconds, however many ask for however many sales", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
+    const open = await writeSale(w.chain, {
+      number: 31,
+      presaleTotal: 2n * SOL,
+      depositors: 1,
+    });
+    const closed = await writeSale(w.chain, {
+      number: 32,
+      phase: SalePhase.Closed,
+      presaleTotal: 5n * SOL,
+      depositors: 2,
+      closedAt: 1_762_800_000n,
+    });
+    // The snapshot reads the live tokens; nothing of a sale until a page
+    // asks for one.
+    await w.snapshot();
+    const before = w.chain.requests.length;
+    const answers = await Promise.all(
+      Array.from({ length: 1_000 }, (_, at) =>
+        w.saleFigures(at % 2 === 0 ? "31" : "32")
+      )
+    );
+    for (const answer of answers) expect(answer?.stale).toBe(false);
+    // One request, for both states, in the list's order.
+    expect(w.chain.requests.slice(before)).toEqual([
+      [open.state, closed.state],
+    ]);
+    expect(await w.saleFigures("31")).toEqual({
+      phase: SalePhase.Open,
+      closedAt: 0n,
+      presaleTotal: 2n * SOL,
+      depositors: 1,
+      readAt: start / 1000,
+      stale: false,
+    });
+    expect(await w.saleFigures("32")).toEqual({
+      phase: SalePhase.Closed,
+      closedAt: 1_762_800_000n,
+      presaleTotal: 5n * SOL,
+      depositors: 2,
+      readAt: start / 1000,
+      stale: false,
+    });
+
+    // A deposit lands: it shows with the next read, five seconds after the
+    // last one began, not before.
+    await writeSale(w.chain, {
+      number: 31,
+      presaleTotal: 3n * SOL,
+      depositors: 2,
+    });
+    w.state.time = start + SALE_FIGURES_REFRESH_MS - 1;
+    for (let i = 0; i < 100; i++)
+      expect((await w.saleFigures("31"))?.presaleTotal).toBe(2n * SOL);
+    expect(w.chain.requests).toHaveLength(before + 1);
+    w.state.time = start + SALE_FIGURES_REFRESH_MS;
+    expect(await w.saleFigures("31")).toMatchObject({
+      presaleTotal: 3n * SOL,
+      depositors: 2,
+      readAt: (start + SALE_FIGURES_REFRESH_MS) / 1000,
+      stale: false,
+    });
+    expect(w.chain.requests).toHaveLength(before + 2);
+    // One list for all of it, the snapshot's.
+    expect(w.state.lists).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("a number the list has no sale for sets off nothing: no token, a live token, another spelling", async () => {
+    const w = world();
+    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.selling = [selling(31)];
+    await writeSale(w.chain, { number: 31 });
+    for (const number of ["99", "7", "031", "", "4294967327", "__proto__"])
+      expect(await w.saleFigures(number)).toBeNull();
+    expect(w.chain.requests).toEqual([]);
+    expect(w.state.lists).toBe(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("a read that fails: the last figures, marked stale, for a minute from when their read began, then none; one line per failed read, never its text", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31)];
+    await writeSale(w.chain, { number: 31, presaleTotal: SOL, depositors: 1 });
+    const good = await w.saleFigures("31");
+    expect(good?.stale).toBe(false);
+
+    w.chain.failReads = true;
+    w.state.time = start + SALE_FIGURES_REFRESH_MS;
+    expect(await w.saleFigures("31")).toEqual({ ...good!, stale: true });
+    expect(errors).toEqual(["[market] sales: unreadable"]);
+    // A node that is down isn't asked again by every visitor.
+    const requests = w.chain.requests.length;
+    for (let i = 0; i < 100; i++) await w.saleFigures("31");
+    expect(w.chain.requests).toHaveLength(requests);
+    expect(errors).toHaveLength(1);
+
+    w.state.time = start + SALE_STALE_MS - 1;
+    expect(await w.saleFigures("31")).toEqual({ ...good!, stale: true });
+    w.state.time = start + SALE_STALE_MS;
+    expect(await w.saleFigures("31")).toBeNull();
+    w.state.time = start + 10 * SALE_STALE_MS;
+    expect(await w.saleFigures("31")).toBeNull();
+    for (const line of errors) expect(line).toBe("[market] sales: unreadable");
+
+    // The chain is back.
+    w.chain.failReads = false;
+    w.state.time += SALE_FIGURES_REFRESH_MS;
+    expect(await w.saleFigures("31")).toMatchObject({
+      presaleTotal: SOL,
+      stale: false,
+    });
+  });
+
+  test("figures that could never be read: none, and the read is tried again five seconds later", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31)];
+    await writeSale(w.chain, { number: 31 });
+    w.chain.failReads = true;
+    expect(await w.saleFigures("31")).toBeNull();
+    w.chain.failReads = false;
+    w.state.time = start + SALE_FIGURES_REFRESH_MS - 1;
+    expect(await w.saleFigures("31")).toBeNull();
+    expect(w.chain.requests).toHaveLength(1);
+    w.state.time = start + SALE_FIGURES_REFRESH_MS;
+    expect((await w.saleFigures("31"))?.depositors).toBe(0);
+    expect(errors).toEqual(["[market] sales: unreadable"]);
+  });
+
+  test("only the token's own state counts: a sale whose state isn't its token's has no figures, the others are read all the same, and sales left out are noted when their count changes", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31), selling(32), selling(33)];
+    await writeSale(w.chain, { number: 31, presaleTotal: SOL });
+    // TT 32's owner holds TT 99's state; TT 33 has none.
+    await writeSale(w.chain, { number: 99, owner: saleOwner(32) });
+    expect((await w.saleFigures("31"))?.presaleTotal).toBe(SOL);
+    expect(await w.saleFigures("32")).toBeNull();
+    expect(await w.saleFigures("33")).toBeNull();
+    expect(w.chain.requests).toHaveLength(1);
+    expect(errors).toEqual(["[market] sales: tokens_left_out"]);
+    // The same two again: nothing new to note.
+    w.state.time = start + SALE_FIGURES_REFRESH_MS;
+    await w.saleFigures("31");
+    expect(errors).toHaveLength(1);
+    // TT 32's own state: one is left out, which is noted.
+    await writeSale(w.chain, { number: 32 });
+    w.state.time = start + 2 * SALE_FIGURES_REFRESH_MS;
+    expect((await w.saleFigures("32"))?.presaleTotal).toBe(0n);
+    expect(errors).toEqual([
+      "[market] sales: tokens_left_out",
+      "[market] sales: tokens_left_out",
+    ]);
+    // None left out: nothing to note.
+    await writeSale(w.chain, { number: 33 });
+    w.state.time = start + 3 * SALE_FIGURES_REFRESH_MS;
+    expect(await w.saleFigures("33")).not.toBeNull();
+    expect(errors).toHaveLength(2);
+  });
+
+  test("a token the list finds between two reads of the figures has none until the next read, five seconds at the most", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31)];
+    await writeSale(w.chain, { number: 31 });
+    await w.saleFigures("31");
+    // TT 32 is opened. The figures are read once more from the list as it
+    // was, a second before the list is a minute old.
+    w.state.selling = [selling(31), selling(32)];
+    await writeSale(w.chain, { number: 32, presaleTotal: SOL });
+    w.state.time = start + LIVE_TOKENS_REFRESH_MS - 1_000;
+    await w.saleFigures("31");
+    // The list is read again, and finds TT 32; its figures come with the
+    // next read.
+    w.state.time = start + LIVE_TOKENS_REFRESH_MS;
+    expect(await w.sale("32")).not.toBeNull();
+    expect(await w.saleFigures("32")).toBeNull();
+    w.state.time =
+      start + LIVE_TOKENS_REFRESH_MS + SALE_FIGURES_REFRESH_MS - 1_001;
+    expect(await w.saleFigures("32")).toBeNull();
+    w.state.time =
+      start + LIVE_TOKENS_REFRESH_MS + SALE_FIGURES_REFRESH_MS - 1_000;
+    expect((await w.saleFigures("32"))?.presaleTotal).toBe(SOL);
+    expect(w.state.lists).toBe(2);
+    expect(errors).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------- what one visitor can set off
+
+describe("what one visitor can set off, asking for every sale in turn", () => {
+  /**
+   * 201 sales on a fake chain, more than the book keeps, with the server's
+   * list of them, its figures and its book put together as on the server;
+   * what the chain was asked is counted.
+   */
+  async function many() {
+    const chain = createFakeChain();
+    const listed: SaleSummary[] = [];
+    for (let number = 1; number <= SALE_TOKENS_KEPT + 1; number++) {
+      await writeSale(chain, { number, presaleTotal: SOL, depositors: 1 });
+      listed.push(selling(number));
+    }
+    const state = { time: 1_762_810_830_000 };
+    const asked = {
+      /** Requests for token states, and how many each named. */
+      states: [] as number[],
+      /** Participants reads, by mint, and when each began. */
+      searches: [] as { mint: Address; at: number }[],
+    };
+    const now = () => state.time;
+    const snapshots = createMarketSnapshots({
+      reader: {
+        getAccounts: (addresses) => {
+          asked.states.push(addresses.length);
+          return chain.reader.getAccounts(addresses);
+        },
+      },
+      listSales: async () => listed,
+      now,
+    });
+    const rpc: SaleRpc = {
+      async tickets(mint) {
+        asked.searches.push({ mint, at: state.time });
+        return [];
+      },
+      startingMarketCap: async () => M0,
+    };
+    const sale = createSaleDependencies({
+      sale: snapshots.sale,
+      saleFigures: snapshots.saleFigures,
+      book: createSaleBook({ rpc, now }),
+      parties: { numbers: async () => new Map() },
+    });
+    /** What a sale's page asks for: its figures, and who is in it. */
+    const look = async (number: number) => {
+      const figures = await sale.saleFigures(String(number));
+      if (figures) await sale.saleParticipants(String(number), figures);
+      return figures;
+    };
+    return { state, asked, look };
+  }
+
+  test("201 sales asked for in turn, ten rounds, the clock standing still: three requests for every sale's figures, and one participants read", async () => {
+    const m = await many();
+    for (let round = 0; round < 10; round++)
+      for (let number = 1; number <= SALE_TOKENS_KEPT + 1; number++)
+        expect((await m.look(number))?.presaleTotal).toBe(SOL);
+    // One read of the figures: 100 token states, 100 and 1.
+    expect(m.asked.states).toEqual([100, 100, 1]);
+    // Within that one second, one participants read began in all.
+    expect(m.asked.searches).toHaveLength(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("the same over a minute and a half: three requests per five seconds for the figures, one participants read a second at the most, and none twice for a sale whose figures stay as they are", async () => {
+    const m = await many();
+    const start = m.state.time;
+    // An ask every 50 milliseconds: 2,010 of them.
+    for (let round = 0; round < 10; round++)
+      for (let number = 1; number <= SALE_TOKENS_KEPT + 1; number++) {
+        m.state.time += 50;
+        await m.look(number);
+      }
+    const elapsed = m.state.time - start;
+    expect(elapsed).toBe(100_500);
+    // A read of the figures every five seconds at the most, three requests each.
+    const reads = Math.floor(elapsed / SALE_FIGURES_REFRESH_MS) + 1;
+    expect(m.asked.states.length).toBeLessThanOrEqual(3 * reads);
+    expect(m.asked.states.length % 3).toBe(0);
+    // At most one participants read began in any second.
+    for (let i = 1; i < m.asked.searches.length; i++)
+      expect(
+        m.asked.searches[i].at - m.asked.searches[i - 1].at
+      ).toBeGreaterThanOrEqual(1_000);
+    expect(m.asked.searches.length).toBeLessThanOrEqual(elapsed / 1_000 + 1);
+    // Nobody deposited: no sale's list was read twice.
+    const mints = m.asked.searches.map((one) => one.mint);
+    expect(new Set(mints).size).toBe(mints.length);
+    expect(errors).toEqual([]);
+  });
+});
+
 // ---------------------------------------------------------------- a token's trusted sale, for its routes
 
 describe("a token's trusted sale, for its routes", () => {
@@ -1986,8 +2378,10 @@ describe("a token's trusted sale, for its routes", () => {
 
   /**
    * A server's sales over a node behind `fetch` and a database a test
-   * fills: its list, its sale book and the wallets' token numbers, put
-   * together as on the server, and the two routes' handlers on top.
+   * fills: its list and the sales' figures, read with the snapshot's
+   * reader (the fake chain's own, as on the server it isn't the line), its
+   * sale book and the wallets' token numbers on the node, put together as
+   * on the server, and the two routes' handlers on top.
    */
   function sales() {
     const chain = createFakeChain();
@@ -2015,6 +2409,7 @@ describe("a token's trusted sale, for its routes", () => {
     );
     const sale = createSaleDependencies({
       sale: snapshots.sale,
+      saleFigures: snapshots.saleFigures,
       book: createSaleBook({ rpc, now }),
       parties: createTraderNumbers({
         accounts: (addresses) => rpc.accounts(addresses),
@@ -2044,7 +2439,7 @@ describe("a token's trusted sale, for its routes", () => {
       holders: async () => null,
       listedSale: sale.listedSale,
       saleFigures: sale.saleFigures,
-      startingMarketCap: sale.startingMarketCap,
+      template: sale.template,
       saleOwnerConfirmed: sale.saleOwnerConfirmed,
       now,
     };
@@ -2111,38 +2506,54 @@ describe("a token's trusted sale, for its routes", () => {
     });
     // The list says so by itself: nothing was read.
     expect(s.node.calls).toEqual([]);
+    expect(s.chain.requests).toEqual([]);
     expect(await s.saleOf(31)).toMatchObject({
       number: 31,
       mint: written.mint,
       phase: "open",
+      launched: false,
       // The chain's 2 SOL, not what the list had when it was read.
       committed: { sol: "2.000000000" },
       depositors: 1,
       projected: { tokens: "796036174716" },
     });
-    // The token's state and the settings, each read by itself, and the
-    // owner's token state for whoever tells whose wallet that is.
+    // The token's state, with every listed sale's in one request, beside
+    // the line; in it, the settings, and the owner's token state for
+    // whoever tells whose wallet that is.
+    expect(s.chain.requests).toEqual([[written.state]]);
     expect(s.methods().sort()).toEqual([
-      "getAccountInfo",
       "getAccountInfo",
       "getMultipleAccounts",
     ]);
     expect(errors).toEqual([]);
   });
 
-  test("the template is the settings' own: without one a sale isn't answered, and another one gives another projection", async () => {
+  test("the template is the settings' own: without one the sale is answered without a projection, and another one gives another projection", async () => {
     const s = sales();
     await s.open(31);
-    // No settings on this chain at all, then settings without a template.
-    expect(await s.saleOf(31)).toBe(503);
+    // No settings on this chain at all, then settings without a template:
+    // nothing can launch, and nothing is projected. The sale's own figures
+    // are answered all the same.
+    expect(await s.saleOf(31)).toMatchObject({
+      committed: { sol: "2.000000000" },
+      depositors: 1,
+      startingMarketCap: null,
+      projected: null,
+    });
     await writeSettings(s.chain, { startingMarketCap: 0n });
-    s.state.time += 5_000;
-    expect(await s.saleOf(31)).toBe(503);
-    expect(await s.sale.startingMarketCap()).toBeNull();
+    s.state.time += 60_000;
+    expect(await s.saleOf(31)).toMatchObject({
+      committed: { sol: "2.000000000" },
+      startingMarketCap: null,
+      projected: null,
+    });
+    expect(await s.sale.template()).toEqual({ startingMarketCap: null });
     // The admin sets one: TT 15's on devnet, 0.5 SOL.
     await writeSettings(s.chain, { startingMarketCap: SOL / 2n });
     s.state.time += 60_000;
-    expect(await s.sale.startingMarketCap()).toBe(500_000_000n);
+    expect(await s.sale.template()).toEqual({
+      startingMarketCap: 500_000_000n,
+    });
     expect(await s.saleOf(31)).toMatchObject({
       startingMarketCap: { sol: "0.500000000" },
       // (0.5 + 1.97)^2 / 0.5 SOL, and 1.97 / 2.47 of the supply.
@@ -2276,6 +2687,7 @@ describe("a token's trusted sale, for its routes", () => {
     // Then the node goes down: the figures in hand are served, and the
     // owner stays unconfirmed, though the database would agree.
     s.node.state.down = true;
+    s.chain.failReads = true;
     s.state.time += 5_000;
     expect(await s.saleOf(31)).toMatchObject({
       ownerConfirmed: false,
@@ -2289,19 +2701,28 @@ describe("a token's trusted sale, for its routes", () => {
   test("nothing is read, of the node or of the database, for a number the list has no sale for", async () => {
     const s = sales();
     await writeSettings(s.chain);
-    await s.open(31);
+    const open = await s.open(31);
     // TT 7 is live: its sale is over.
     await writeLiveToken(s.chain, { number: 7 });
     s.state.listed.push(selling(7, SalePhase.Live));
     for (const number of ["99", "031", "7", "", "4294967327"]) {
       expect(await s.sale.listedSale(number)).toBeNull();
       expect(await s.sale.saleFigures(number)).toBeNull();
-      expect(await s.sale.saleParticipants(number)).toBeNull();
+      expect(
+        await s.sale.saleParticipants(number, {
+          phase: SalePhase.Open,
+          closedAt: 0n,
+          presaleTotal: 2n * SOL,
+          depositors: 1,
+        })
+      ).toBeNull();
       expect(await s.sale.saleOwnerConfirmed(number)).toBe(false);
     }
     expect(await s.saleOf(99)).toBe(404);
     expect((await s.participantsOf(99)).status).toBe(404);
     expect(s.node.calls).toEqual([]);
+    // The snapshot reads the live token; no sale's state is read.
+    expect(s.chain.requests.flat()).not.toContain(open.state);
     expect(s.state.memberReads).toEqual([]);
     // Nothing was begun, so nothing failed.
     expect(errors).toEqual([]);
@@ -2339,6 +2760,7 @@ describe("a token's trusted sale, for its routes", () => {
     const text = await response.text();
     expect(JSON.parse(text)).toEqual({
       readAt: START / 1000,
+      stale: false,
       total: 4,
       participants: [
         {
@@ -2370,11 +2792,17 @@ describe("a token's trusted sale, for its routes", () => {
     expect(errors).toEqual([]);
 
     // With the database down a new depositor's number can't be told: that
-    // one is a wallet, and the list stands.
+    // one is a wallet, and the list stands. Their deposit changes the
+    // sale's figures, so its list is read again.
     await writeTicket(s.chain, {
       mint: sale.mint,
       depositor: depositor(5),
       amount: 4n * SOL,
+    });
+    await writeSale(s.chain, {
+      number: 31,
+      presaleTotal: 6n * SOL,
+      depositors: 2,
     });
     await writeSale(s.chain, { number: 14, owner: depositor(5) });
     s.state.members.set(depositor(5), { tokenNumber: 14 });
@@ -2411,14 +2839,16 @@ describe("a token's trusted sale, for its routes", () => {
     for (const answer of answers) expect(answer.status).toBe(200);
     const count = (method: string) =>
       s.methods().filter((one) => one === method).length;
-    // The token's state once and the settings once.
-    expect(count("getAccountInfo")).toBe(2);
+    // The sales' token states once, beside the line.
+    expect(s.chain.requests).toEqual([[sale.state]]);
+    // The settings once.
+    expect(count("getAccountInfo")).toBe(1);
     // The search for the sale's tickets once.
     expect(count("getProgramAccounts")).toBe(1);
     // The read of the tickets it found, the owner's token state, and the
     // depositors' token states: once each.
     expect(count("getMultipleAccounts")).toBe(3);
-    expect(s.node.calls).toHaveLength(6);
+    expect(s.node.calls).toHaveLength(5);
     // None of the four wallets owns a token the chain shows for it but the
     // owner's own: the database was asked once, about that one.
     expect(s.state.memberReads).toEqual([[sale.owner]]);
@@ -2449,6 +2879,7 @@ describe("a token's trusted sale, for its routes", () => {
       .filter((method) => method === "getProgramAccounts").length;
     expect(await s.saleOf(31)).toMatchObject({
       phase: "closed",
+      launched: true,
       closedAt: 1_762_810_840,
       committed: { sol: "2.000000000" },
     });

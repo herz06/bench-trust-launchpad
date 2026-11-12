@@ -60,22 +60,33 @@ export async function runPasskeyAction(
 }
 
 /**
- * The relay's answers that say it refused before it sent anything
- * (app/lib/server/relay-handler.ts, pull-key-relay.ts). Any other answer at
- * that stage, and no answer at all, leaves open whether the change was
- * sent: `send_failed` covers a send that timed out and a confirmation that
- * didn't come in time.
+ * The relay's answers that say nothing changed: it refused before it sent
+ * anything (app/lib/server/relay-handler.ts, pull-key-relay.ts), its RPC
+ * didn't answer the simulation (`simulation_unavailable`), or the change
+ * landed and the program refused it (`failed_on_chain`). Any other answer
+ * at that stage, and no answer at all, leaves open whether the change was
+ * sent and may still land: `send_failed` (sending failed, it may have
+ * reached the network) and `not_confirmed` (it was sent, and its
+ * confirmation didn't come in time).
  */
 const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "bad_request",
   "forbidden",
   "signed_out",
   "not_in_network",
+  "not_set_up",
   "unknown_member",
   "bad_transaction",
   "wrong_wallet",
   "rate_limited",
   "simulation_failed",
+  "simulation_unavailable",
+  "failed_on_chain",
+]);
+/** Of those, the ones another try may get past: nothing was changed, and a new try is built from a fresh read. */
+const PASSING_REFUSALS: ReadonlySet<string> = new Set([
+  "simulation_unavailable",
+  "failed_on_chain",
 ]);
 
 /** The program's refusals a member can do something about, by the name its log gives them. */
@@ -91,12 +102,15 @@ const PROGRAM_REFUSALS: Readonly<Record<string, string>> = {
   NoRecoveryPending: "No replacement is waiting.",
   PasskeyNotVerified:
     "The device didn't confirm that it was you, with a PIN, a fingerprint or a face.",
+  ApprovalTooLong:
+    "This device's clock is ahead of the network's, so the passkey's approval would last too long. Set the clock right, then try again.",
 };
 /** The refusals of the program that another try, with a new approval, gets past. */
 const PASSING_PROGRAM_REFUSALS: ReadonlySet<string> = new Set([
   "WrongPasskeyChallenge",
   "ApprovalExpired",
   "PasskeyNotVerified",
+  "ApprovalTooLong",
 ]);
 
 /** The device's refusals as webauthn.ts words them: fixed sentences of this repo's own. */
@@ -127,8 +141,9 @@ function programRefusalIn(logs: readonly string[] | undefined): string | null {
  * - `program`: the program would refuse the transaction (found while its
  *   budget was measured, or by Bench's relay): `name` is the program's own
  *   name for the reason, null if it gave none;
- * - `device`: the passkey prompt ended without a signature; `sentence` is
- *   what to say, null for a reason this page doesn't know;
+ * - `device`: the passkey prompt ended without an approval this page can
+ *   use (closed, or signed with a passkey this wallet doesn't have);
+ *   `sentence` is what to say, null for a reason this page doesn't know;
  * - `too_large`: the passkey's answer didn't fit into one transaction;
  * - `not_signed`: the member's wallet didn't sign;
  * - `unreachable`: the network or Bench couldn't be asked while preparing;
@@ -155,11 +170,18 @@ const OWN: ReadonlySet<string> = new Set([
   "no_replacement",
 ]);
 
+/** What the device's answer was where it signed with a passkey this wallet doesn't have. */
+const UNKNOWN_PASSKEY =
+  "That passkey isn't one of this wallet's: pick one of your passkeys.";
+
 /** What a failure was, from the error and the stage it came in. */
 export function passkeyFailureOf(error: unknown): PasskeyFailure {
   const stage = error instanceof PasskeyActionError ? error.stage : null;
   const cause = error instanceof PasskeyActionError ? error.cause : error;
   const code = cause instanceof PasskeyChangeError ? cause.code : null;
+  // The device answered, with a passkey that isn't one of this wallet's.
+  if (code === "unknown_passkey")
+    return { kind: "device", sentence: UNKNOWN_PASSKEY };
   if (stage === "confirming") {
     if (code === "simulation_failed")
       return {
@@ -174,8 +196,12 @@ export function passkeyFailureOf(error: unknown): PasskeyFailure {
   // Before any stage, or while preparing.
   if (code !== null)
     return OWN.has(code) ? { kind: "own", code } : { kind: "unreachable" };
+  // Only a simulation that ran and failed is the program's refusal; a
+  // measuring that got no answer says nothing about the change.
   if (cause instanceof TransactionSimulationError)
-    return { kind: "program", name: programRefusalIn(cause.logs) };
+    return cause.simulated
+      ? { kind: "program", name: programRefusalIn(cause.logs) }
+      : { kind: "unreachable" };
   if (cause instanceof TransactionTooLargeError) return { kind: "too_large" };
   if (stage === null) return { kind: "unreachable" };
   // While preparing, what is left is the device, or the chain's reads.
@@ -225,6 +251,12 @@ function refusalText(code: string): string {
       return "Passkeys are changed only with your own wallet.";
     case "rate_limited":
       return "Too many changes. Try again in a few minutes.";
+    case "not_set_up":
+      return "Finish signing up first: accept the terms and confirm your email address.";
+    case "simulation_unavailable":
+      return "The network didn't answer, so the change wasn't sent.";
+    case "failed_on_chain":
+      return "The network refused the change when it arrived.";
     default:
       return "Bench couldn't take this change.";
   }
@@ -241,10 +273,10 @@ export function passkeyErrorMessage(error: unknown): string {
     case "program":
       return `${
         (failure.name !== null && PROGRAM_REFUSALS[failure.name]) ||
-        "The network would refuse this change, so it wasn't sent."
+        "The network refused this change before it was sent."
       } ${NOTHING}`;
     case "device":
-      return `${failure.sentence ?? "The passkey didn't sign."} ${NOTHING}`;
+      return `${failure.sentence ?? "The passkey's answer couldn't be used."} ${NOTHING}`;
     case "too_large":
       return `The passkey's answer didn't fit into one transaction. Approve with the passkey again. ${NOTHING}`;
     case "not_signed":
@@ -261,20 +293,25 @@ export function passkeyErrorMessage(error: unknown): string {
  * - Never one that may have been sent: it may still land, and a second try
  *   would set up another passkey beside it.
  * - Not after a refusal that another try can't get past.
- * - After a closed prompt, a wallet that didn't sign, a network that
- *   couldn't be reached, and an approval that no longer fitted: yes. A try
- *   that makes a new passkey makes another one on the device each time.
+ * - After a closed prompt, a passkey that isn't this wallet's, a wallet
+ *   that didn't sign, a network that couldn't be reached, an approval that
+ *   no longer fitted, and a refusal that changed nothing and may pass on a
+ *   fresh read: yes. A try that makes a new passkey makes another one on
+ *   the device each time.
  */
 export function passkeyMayBeRetried(error: unknown): boolean {
   const failure = passkeyFailureOf(error);
   switch (failure.kind) {
     case "maybe_sent":
     case "own":
-    case "refused":
       return false;
+    case "refused":
+      return PASSING_REFUSALS.has(failure.code);
     case "program":
+      // A refusal the program didn't name (the network's own, such as a
+      // blockhash that ran out): nothing was sent, so another try may pass.
       return (
-        failure.name !== null && PASSING_PROGRAM_REFUSALS.has(failure.name)
+        failure.name === null || PASSING_PROGRAM_REFUSALS.has(failure.name)
       );
     case "device":
     case "too_large":

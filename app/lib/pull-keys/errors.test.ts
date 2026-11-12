@@ -1,4 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import {
+  SOLANA_ERROR__TRANSACTION__FAILED_TO_ESTIMATE_COMPUTE_LIMIT,
+  SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
+  SolanaError,
+} from "@solana/kit";
 import { PasskeyChangeError, type PasskeyStage } from "./client";
 import {
   PasskeyActionError,
@@ -26,11 +31,28 @@ const programLogs = (name: string) => [
   "Program log: Instruction: AddPullKey",
   `Program log: AnchorError occurred. Error Code: ${name}. Error Number: 6009. Error Message: ${SECRET}.`,
 ];
-/** A simulation that failed while the budget was measured, with these logs. */
+/**
+ * The simulation kit ran to measure the budget, which the transaction
+ * failed with these logs: what kit itself throws then.
+ */
 function simulation(logs: string[]): TransactionSimulationError {
-  const error = new TransactionSimulationError(new Error(SECRET));
-  Object.defineProperty(error, "logs", { value: logs });
-  return error;
+  return new TransactionSimulationError(
+    new SolanaError(
+      SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
+      { logs, unitsConsumed: 5_000n, cause: new Error(SECRET) } as never
+    )
+  );
+}
+/** What kit throws where measuring the budget got no answer: says nothing about the change. */
+function measuringFailed(): TransactionSimulationError {
+  return new TransactionSimulationError(
+    new SolanaError(
+      SOLANA_ERROR__TRANSACTION__FAILED_TO_ESTIMATE_COMPUTE_LIMIT,
+      {
+        cause: new TypeError("Failed to fetch"),
+      }
+    )
+  );
 }
 
 describe("running a change", () => {
@@ -120,6 +142,20 @@ describe("how a failed change ended", () => {
     expect(passkeyFailureOf(failed("preparing", rpc))).toEqual({
       kind: "unreachable",
     });
+    // Measuring the budget got no answer: the network, not the program.
+    expect(passkeyFailureOf(failed("preparing", measuringFailed()))).toEqual({
+      kind: "unreachable",
+    });
+    expect(measuringFailed().simulated).toBe(false);
+    expect(simulation([]).simulated).toBe(true);
+    // The device answered with a passkey this wallet doesn't have.
+    expect(
+      passkeyFailureOf(failed("preparing", own("unknown_passkey")))
+    ).toEqual({
+      kind: "device",
+      sentence:
+        "That passkey isn't one of this wallet's: pick one of your passkeys.",
+    });
   });
 
   test("while signing: the wallet didn't sign, whatever it said", () => {
@@ -139,6 +175,10 @@ describe("how a failed change ended", () => {
       "bad_transaction",
       "wrong_wallet",
       "rate_limited",
+      "not_set_up",
+      // Nothing was sent, or it landed and was refused: nothing changed.
+      "simulation_unavailable",
+      "failed_on_chain",
     ])
       expect(passkeyFailureOf(failed("confirming", answered(code)))).toEqual({
         kind: "refused",
@@ -161,6 +201,7 @@ describe("how a failed change ended", () => {
   test("at the relay: anything else leaves open whether it was sent", () => {
     for (const cause of [
       answered("send_failed", 502),
+      answered("not_confirmed", 504),
       answered("request_failed", 504),
       answered("something_new", 500),
       unreached(),
@@ -232,7 +273,40 @@ describe("what the member is told", () => {
         failed("preparing", simulation(programLogs("Unheard")))
       )
     ).toBe(
-      "The network would refuse this change, so it wasn't sent. Nothing was changed."
+      "The network refused this change before it was sent. Nothing was changed."
+    );
+    expect(
+      passkeyErrorMessage(
+        failed("preparing", simulation(programLogs("ApprovalTooLong")))
+      )
+    ).toBe(
+      "This device's clock is ahead of the network's, so the passkey's approval would last too long. Set the clock right, then try again. Nothing was changed."
+    );
+  });
+
+  test("the relay's own words for what it couldn't send or what landed refused, and for a member who hasn't finished signing up", () => {
+    expect(
+      passkeyErrorMessage(
+        failed("confirming", answered("simulation_unavailable", 503))
+      )
+    ).toBe(
+      "The network didn't answer, so the change wasn't sent. Nothing was changed."
+    );
+    expect(
+      passkeyErrorMessage(
+        failed("confirming", answered("failed_on_chain", 422))
+      )
+    ).toBe(
+      "The network refused the change when it arrived. Nothing was changed."
+    );
+    expect(
+      passkeyErrorMessage(failed("confirming", answered("not_set_up", 403)))
+    ).toBe(
+      "Finish signing up first: accept the terms and confirm your email address. Nothing was changed."
+    );
+    // And measuring that got no answer, while preparing.
+    expect(passkeyErrorMessage(failed("preparing", measuringFailed()))).toBe(
+      "The network couldn't be reached. Nothing was changed."
     );
   });
 
@@ -248,7 +322,7 @@ describe("what the member is told", () => {
       "The passkey prompt was closed or ran out of time. Nothing was changed."
     );
     expect(passkeyErrorMessage(failed("preparing", new Error(SECRET)))).toBe(
-      "The passkey didn't sign. Nothing was changed."
+      "The passkey's answer couldn't be used. Nothing was changed."
     );
     expect(passkeyErrorMessage(failed("signing", new Error(SECRET)))).toBe(
       "Your wallet didn't sign. If you signed in a while ago, sign in with X again. Nothing was changed."
@@ -282,6 +356,7 @@ describe("whether the pop-up offers to try again", () => {
 
   test("never a change that may have been sent: a second try would set up another passkey", () => {
     expect(may("confirming", answered("send_failed", 502))).toBe(false);
+    expect(may("confirming", answered("not_confirmed", 504))).toBe(false);
     expect(may("confirming", unreached())).toBe(false);
   });
 
@@ -294,7 +369,17 @@ describe("whether the pop-up offers to try again", () => {
       false
     );
     expect(may("preparing", simulation(programLogs("Unheard")))).toBe(false);
-    expect(may("preparing", simulation(["Program log: no"]))).toBe(false);
+    expect(may("confirming", answered("not_set_up", 403))).toBe(false);
+  });
+
+  test("after what changed nothing and may pass on a fresh read: the relay's RPC that didn't answer its simulation, a change that landed refused, the network's own refusal", () => {
+    expect(may("confirming", answered("simulation_unavailable", 503))).toBe(
+      true
+    );
+    expect(may("confirming", answered("failed_on_chain", 422))).toBe(true);
+    // A refusal the program didn't name, such as a blockhash that ran out.
+    expect(may("preparing", simulation(["Program log: no"]))).toBe(true);
+    expect(may("confirming", answered("simulation_failed", 422))).toBe(true);
   });
 
   test("after an approval that no longer fitted or ran out, with a new one", () => {
@@ -302,6 +387,7 @@ describe("whether the pop-up offers to try again", () => {
       "WrongPasskeyChallenge",
       "ApprovalExpired",
       "PasskeyNotVerified",
+      "ApprovalTooLong",
     ]) {
       expect(may("preparing", simulation(programLogs(name)))).toBe(true);
       expect(
@@ -323,5 +409,8 @@ describe("whether the pop-up offers to try again", () => {
       true
     );
     expect(may("preparing", unreached())).toBe(true);
+    expect(may("preparing", measuringFailed())).toBe(true);
+    // A passkey that isn't this wallet's: another can be picked.
+    expect(may("preparing", own("unknown_passkey"))).toBe(true);
   });
 });

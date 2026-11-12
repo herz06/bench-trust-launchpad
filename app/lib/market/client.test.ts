@@ -55,6 +55,7 @@ const SALE: MarketSale = {
   number: 31,
   mint: "849cCUWpMxtXhBiBCpUfCg1jV8wcQ8ocoaBWDPvsR4y",
   phase: "open",
+  launched: false,
   committed: { usd: null, sol: "2.000000000", lamports: "2000000000" },
   depositors: 3,
   closedAt: null,
@@ -130,6 +131,7 @@ describe("the market's numbers in the browser", () => {
   test("a token whose trusted sale runs: the sale in the token's place, by the same request", async () => {
     const answer: MarketTokenPayload = {
       readAt: 1_762_810_835,
+      stale: false,
       solUsd: null,
       chart: "none",
       token: null,
@@ -151,6 +153,7 @@ describe("the market's numbers in the browser", () => {
   test("a sale's participants, by the token's number: one plain GET", async () => {
     const answer: MarketParticipantsPayload = {
       readAt: 1_762_810_835,
+      stale: false,
       total: 2,
       participants: [
         {

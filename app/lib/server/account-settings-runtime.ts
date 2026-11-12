@@ -131,7 +131,8 @@ export function accountSettingsDependencies(
           newCode: newEmailCode,
           // Held back by the counts per address and in all: not sent.
           send: async (mail) =>
-            allowCodeMail(mail.to) && (await serverMailer()).send(mail),
+            allowCodeMail(mail.to, "settings") &&
+            (await serverMailer()).send(mail),
         },
         database
       ),

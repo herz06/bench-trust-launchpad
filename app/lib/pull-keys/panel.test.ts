@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { PullKeysState } from "../pull/client";
 import type { RememberedPasskey } from "./client";
 import { bytesToHex, RECOVERY_DELAY } from "./encoding";
-import { passkeyMark, passkeysPanel } from "./panel";
+import { passkeyMark, passkeysPanel, removalWarning } from "./panel";
 
 const key = (fill: number) => Uint8Array.from({ length: 33 }, () => fill);
 const NOW = 1_762_900_000_000;
@@ -52,6 +52,24 @@ describe("what the Settings page shows of the passkeys", () => {
       replacement: null,
       replacedAt: null,
     });
+  });
+
+  test("removing the only passkey this browser made warns that the device may hold none of the others", () => {
+    const set = (remembered: RememberedPasskey[]) => {
+      const panel = passkeysPanel(state([key(2), key(3)]), remembered, NOW);
+      if (panel.kind !== "set_up") throw new Error("not set up");
+      return panel;
+    };
+    const one = set(note(key(3)));
+    expect(removalWarning(one, one.rows[1])).toBe(
+      "This is the only passkey this browser made. If you can't use any of your other passkeys, you can't pull until a replacement takes effect, 7 days after you start one."
+    );
+    // Not for a passkey made elsewhere, nor where this browser made two.
+    expect(removalWarning(one, one.rows[0])).toBeNull();
+    const both = set(note(key(2), key(3)));
+    expect(removalWarning(both, both.rows[1])).toBeNull();
+    const none = set([]);
+    expect(removalWarning(none, none.rows[0])).toBeNull();
   });
 
   test("the only passkey can't be removed, and a fifth can't be added", () => {

@@ -20,7 +20,11 @@ import {
   runPasskeyAction,
   type PasskeyAction,
 } from "@/app/lib/pull-keys/errors";
-import { passkeysPanel, type PasskeyRow } from "@/app/lib/pull-keys/panel";
+import {
+  passkeysPanel,
+  removalWarning,
+  type PasskeyRow,
+} from "@/app/lib/pull-keys/panel";
 import type { MePayload } from "@/app/lib/session/types";
 import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
@@ -113,9 +117,9 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
         <h3>Passkeys</h3>
       </div>
       <p className="note" style={{ margin: 0 }}>
-        A passkey is what pulling liquidity asks for, and nothing else on Bench
-        does. Closing your trusted sale needs one to be set up, though closing
-        itself doesn&apos;t ask for it.
+        A passkey is what pulling liquidity asks for. Changing your passkeys
+        here asks for one of them too. Closing your trusted sale needs one to be
+        set up, though closing itself doesn&apos;t ask for it.
       </p>
     </>
   );
@@ -272,8 +276,8 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
           </div>
           <p className="note" style={{ margin: 0 }}>
             Lost every passkey? You can replace them with a new one, with your
-            wallet alone. It takes effect after 7 days, and Bench mails you when
-            a replacement starts.{" "}
+            wallet alone. It takes effect after 7 days. Bench mails your
+            confirmed address when a replacement is started from this page.{" "}
             <button
               type="button"
               className="st-link"
@@ -297,6 +301,13 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
           It can no longer approve a pull afterwards. One of your passkeys has
           to approve the removal, the one you remove included.
         </p>
+        {asking?.kind === "remove" &&
+          panel.kind === "set_up" &&
+          removalWarning(panel, asking.row) && (
+            <p className="callout bad" role="note">
+              {removalWarning(panel, asking.row)}
+            </p>
+          )}
         <div className="modal-acts">
           <button
             type="button"
@@ -333,7 +344,7 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
           This is for when you have lost every passkey. A new passkey is made on
           this device. In 7 days it becomes your only passkey. Until then your
           old passkeys keep working, and any of them can stop the replacement.
-          Bench mails you that it has started.
+          Bench mails your confirmed address that it has started.
         </p>
         <div className="modal-acts">
           <button

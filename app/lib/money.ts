@@ -55,6 +55,42 @@ export function formatSolPrecise(lamports: bigint): string {
   return `${negative ? "-" : ""}${millionths / 1_000_000n}${fraction ? `.${fraction}` : ""} SOL`;
 }
 
+/** Lamports as SOL to the lamport: all nine decimal places, without trailing zeros. What a transaction moves, exactly. */
+export function formatSolExact(lamports: bigint): string {
+  const negative = lamports < 0n;
+  const abs = negative ? -lamports : lamports;
+  const fraction = (abs % 1_000_000_000n)
+    .toString()
+    .padStart(9, "0")
+    .replace(/0+$/, "");
+  return `${negative ? "-" : ""}${abs / 1_000_000_000n}${fraction ? `.${fraction}` : ""} SOL`;
+}
+
+/**
+ * Lamports as a sentence that names a least or a most amount writes them:
+ * dollars at `solUsd` rounded to the cent upwards (`up`) or downwards
+ * (`down`), so that typing what the sentence names keeps it true; SOL to
+ * the lamport without a rate.
+ */
+export function lamportsRounded(
+  lamports: bigint,
+  solUsd: number | null,
+  direction: "up" | "down"
+): string {
+  if (solUsd === null || !Number.isFinite(solUsd) || solUsd <= 0)
+    return formatSolExact(lamports);
+  // In millionths of a dollar per SOL, rounded to the nearest, as typed amounts are turned into lamports (trade/amounts.ts).
+  const rate = BigInt(Math.round(solUsd * 1_000_000));
+  // Cents: lamports × rate / 10^9 SOL / 10^4 millionths of a cent.
+  const scaled = lamports * rate;
+  const per = 1_000_000_000n * 10_000n;
+  const cents = direction === "up" ? (scaled + per - 1n) / per : scaled / per;
+  return `$${(Number(cents) / 100).toLocaleString("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
 /**
  * Lamports that a member's own browser worked out, as a page shows them:
  * dollars at `solUsd` (dollars per SOL), always with their cents, or SOL

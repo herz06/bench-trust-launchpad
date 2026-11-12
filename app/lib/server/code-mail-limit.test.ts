@@ -1,4 +1,6 @@
 import "./test-env";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   allowCodeMail,
@@ -98,9 +100,41 @@ describe("this server's count", () => {
   test("lets five mails to an address through, and logs the sixth as a fixed line without the address", () => {
     const address = "Held.Back@code-mail-limit.example";
     for (let sent = 0; sent < 5; sent++)
-      expect(allowCodeMail(address)).toBe(true);
+      expect(allowCodeMail(address, "onboarding")).toBe(true);
     expect(errors).toEqual([]);
-    expect(allowCodeMail(address.toLowerCase())).toBe(false);
+    expect(allowCodeMail(address.toLowerCase(), "onboarding")).toBe(false);
     expect(errors).toEqual(["[onboarding] code mail held back: address_limit"]);
+  });
+
+  test("the line names its caller: a change of address on the Settings page logs as the settings, counted with the sign-up's mails", () => {
+    const address = "Changed.To@code-mail-limit.example";
+    // The sign-up's and the settings' mails to one address are one count.
+    for (let sent = 0; sent < 3; sent++)
+      expect(allowCodeMail(address, "onboarding")).toBe(true);
+    for (let sent = 0; sent < 2; sent++)
+      expect(allowCodeMail(address, "settings")).toBe(true);
+    expect(allowCodeMail(address, "settings")).toBe(false);
+    expect(allowCodeMail(address, "onboarding")).toBe(false);
+    expect(errors).toEqual([
+      "[settings] code mail held back: address_limit",
+      "[onboarding] code mail held back: address_limit",
+    ]);
+    for (const line of errors) {
+      expect(line).not.toContain(address);
+      expect(line).not.toContain(address.toLowerCase());
+    }
+  });
+
+  test("each caller passes its own word: the sign-up's runtime the sign-up's, the settings' runtime the settings'", () => {
+    const callsIn = (file: string) =>
+      [
+        ...readFileSync(path.join(import.meta.dir, file), "utf8")
+          .replace(/\s+/g, " ")
+          .matchAll(/allowCodeMail\(([^)]*)\)/g),
+      ].map(([, args]) => args.trim());
+    expect(callsIn("onboarding-runtime.ts")).toEqual(['mail.to, "onboarding"']);
+    expect(callsIn("account-settings-runtime.ts")).toEqual([
+      'mail.to, "settings"',
+    ]);
   });
 });

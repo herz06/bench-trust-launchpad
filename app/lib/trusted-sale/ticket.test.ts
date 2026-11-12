@@ -6,7 +6,9 @@ import {
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  findTokenNumberPda,
   getTicketEncoder,
+  getTokenNumberEncoder,
   TICKET_SEED,
 } from "../../generated/bench";
 import {
@@ -106,8 +108,27 @@ describe("what a ticket holds", () => {
   });
 });
 
+/** The program's record of token number 12, naming `mint`. */
+function numberRecord(
+  mint: Address = MINT,
+  owner: Address = BENCH_PROGRAM_ADDRESS
+) {
+  return {
+    owner,
+    lamports: 1_000_000n,
+    data: Uint8Array.from(getTokenNumberEncoder().encode({ mint, bump: 255 })),
+  };
+}
+
 describe("a member's own side of a sale", () => {
-  test("their wallet's SOL and their deposit, in one request for the two accounts", async () => {
+  const asking = {
+    programId: BENCH_PROGRAM_ADDRESS,
+    mint: MINT,
+    wallet: WALLET,
+    number: 12,
+  };
+
+  test("their wallet's SOL, their deposit and the token's number record, in one request for the three accounts", async () => {
     const asked: Address[][] = [];
     const position = await loadOwnPosition(
       {
@@ -120,34 +141,75 @@ describe("a member's own side of a sale", () => {
               data: new Uint8Array(0),
             },
             { ...ticket(10_000_000n), lamports: 1_733_040n },
+            numberRecord(),
           ];
         },
       },
-      { programId: BENCH_PROGRAM_ADDRESS, mint: MINT, wallet: WALLET }
+      asking
     );
     expect(position).toEqual({
       walletLamports: 2_500_000_000n,
       deposit: 10_000_000n,
+      mintConfirmed: true,
     });
-    expect(asked).toEqual([[WALLET, await findTicketAddress(MINT, WALLET)]]);
+    const [record] = await findTokenNumberPda({ number: 12 });
+    expect(asked).toEqual([
+      [WALLET, await findTicketAddress(MINT, WALLET), record],
+    ]);
+  });
+
+  test("the mint is confirmed only where the program's record of the number names it", async () => {
+    const withRecord = (record: ReturnType<typeof numberRecord> | null) =>
+      loadOwnPosition({ accounts: async () => [null, null, record] }, asking);
+    expect((await withRecord(numberRecord(OTHER_MINT))).mintConfirmed).toBe(
+      false
+    );
+    expect((await withRecord(null)).mintConfirmed).toBe(false);
+    // Another program's account with the same bytes, or bytes that aren't a record.
+    expect(
+      (await withRecord(numberRecord(MINT, SYSTEM_PROGRAM))).mintConfirmed
+    ).toBe(false);
+    const short = numberRecord();
+    expect(
+      (await withRecord({ ...short, data: short.data.slice(1) })).mintConfirmed
+    ).toBe(false);
+    expect(
+      (await withRecord({ ...short, data: new Uint8Array(short.data.length) }))
+        .mintConfirmed
+    ).toBe(false);
+    expect((await withRecord(numberRecord())).mintConfirmed).toBe(true);
   });
 
   test("a wallet that isn't on the chain holds nothing, and no ticket is no deposit", async () => {
     expect(
       await loadOwnPosition(
-        { accounts: async () => [null, null] },
-        { programId: BENCH_PROGRAM_ADDRESS, mint: MINT, wallet: WALLET }
+        { accounts: async () => [null, null, numberRecord()] },
+        asking
       )
-    ).toEqual({ walletLamports: 0n, deposit: 0n });
+    ).toEqual({ walletLamports: 0n, deposit: 0n, mintConfirmed: true });
   });
 
   test("an answer that doesn't line up with the question is no answer", async () => {
     await expect(
-      loadOwnPosition(
-        { accounts: async () => [null] },
-        { programId: BENCH_PROGRAM_ADDRESS, mint: MINT, wallet: WALLET }
-      )
+      loadOwnPosition({ accounts: async () => [null, null] }, asking)
     ).rejects.toThrow("don't match");
+  });
+
+  test("a number that can't be a token's is asked about nowhere", async () => {
+    let asked = 0;
+    for (const number of [-1, 1.5, 2 ** 32, Number.NaN])
+      await expect(
+        loadOwnPosition(
+          {
+            accounts: async () => {
+              asked++;
+              return [];
+            },
+          },
+          { ...asking, number }
+        )
+      ).rejects.toThrow("Not a token number");
+    expect(asked).toBe(0);
   });
 
   test("a failed read is a failure, never an empty position", async () => {
@@ -158,7 +220,7 @@ describe("a member's own side of a sale", () => {
             throw new Error("fetch failed");
           },
         },
-        { programId: BENCH_PROGRAM_ADDRESS, mint: MINT, wallet: WALLET }
+        asking
       )
     ).rejects.toThrow("fetch failed");
   });

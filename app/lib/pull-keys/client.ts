@@ -367,17 +367,35 @@ function registeredKeys(w: Working): readonly Uint8Array[] {
   return usablePullKeys(state, BigInt(Math.floor(w.now() / 1000)));
 }
 
-/** A new passkey on this device, remembered, with its proof: its signature over its own challenge. */
-async function newKeyWithProof(
-  w: Working
-): Promise<{ key: Uint8Array; proof: SignedPasskeyApproval }> {
-  const { config, wallet, userName } = w.input;
+/**
+ * A new passkey on this device, with its proof: its signature over its own
+ * challenge. It is remembered (`rememberOnceLanded`) only once the change
+ * that registers it has landed: one that registers nothing isn't kept in
+ * the browser's note.
+ */
+async function newKeyWithProof(w: Working): Promise<{
+  created: NewPasskey;
+  key: Uint8Array;
+  proof: SignedPasskeyApproval;
+}> {
+  const { config, userName } = w.input;
   const created = await w.device.create({ rpId: config.rpId, userName });
-  w.memory.remember(wallet, created);
   return {
+    created,
     key: created.publicKey,
     proof: await proofOf(w, created),
   };
+}
+
+/** Sends a change that registers `created`, and remembers it once Bench says it has landed. */
+async function rememberOnceLanded(
+  w: Working,
+  created: NewPasskey,
+  sent: Promise<{ signature: string }>
+): Promise<{ signature: string }> {
+  const result = await sent;
+  w.memory.remember(w.input.wallet, created);
+  return result;
 }
 
 async function proofOf(
@@ -434,10 +452,18 @@ async function approvalByRegisteredKey(
   const offered = remembered.filter((entry) =>
     registered.some((candidate) => isRemembered([entry], candidate))
   );
+  // The prompt names passkeys only where this browser remembers every
+  // registered one. Where it remembers some, one of those may be lost (a
+  // phone that is gone) while another, synced here, isn't remembered:
+  // naming the remembered ones alone would leave the member no passkey to
+  // pick in this browser.
+  const everyOneRemembered = registered.every((candidate) =>
+    isRemembered(offered, candidate)
+  );
   const assertion = await w.device.approve({
     rpId: config.rpId,
     challenge,
-    allowCredentialIds: offered.length
+    allowCredentialIds: everyOneRemembered
       ? offered.map((entry) => fromBase64url(entry.credentialId))
       : undefined,
   });
@@ -454,9 +480,11 @@ async function approvalByRegisteredKey(
       derToLowS(assertion.signatureDer),
       signedMessage(assertion.authenticatorData, assertion.clientDataJSON)
     );
+  // The device answered with a passkey this wallet doesn't have (one the
+  // prompt offered among the device's own): another can be picked.
   if (!publicKey)
     throw new PasskeyChangeError(
-      "not_registered",
+      "unknown_passkey",
       "That passkey isn't one of this wallet's"
     );
   return toSignedApproval({
@@ -515,11 +543,15 @@ export async function setUpPasskey(
     );
   const w = await working(input, deps);
   w.stage("preparing");
-  const { key, proof } = await newKeyWithProof(w);
-  return send(
+  const { created, key, proof } = await newKeyWithProof(w);
+  return rememberOnceLanded(
     w,
-    await buildRegisterPullKeyTransaction(await contextOf(w), { key, proof }),
-    true
+    created,
+    send(
+      w,
+      await buildRegisterPullKeyTransaction(await contextOf(w), { key, proof }),
+      true
+    )
   );
 }
 
@@ -539,23 +571,26 @@ export async function addPasskey(
     );
   w.stage("preparing");
   // The approval names the new key, so the new passkey comes first.
-  const { config, wallet, userName } = input;
+  const { config, userName } = input;
   const created = await w.device.create({ rpId: config.rpId, userName });
-  w.memory.remember(wallet, created);
   const approval = await approvalByRegisteredKey(
     w,
     KeyChangeAction.Add,
     created.publicKey
   );
   const proof = await proofOf(w, created);
-  return send(
+  return rememberOnceLanded(
     w,
-    await buildAddPullKeyTransaction(await contextOf(w), {
-      newKey: created.publicKey,
-      approval,
-      proof,
-    }),
-    true
+    created,
+    send(
+      w,
+      await buildAddPullKeyTransaction(await contextOf(w), {
+        newKey: created.publicKey,
+        approval,
+        proof,
+      }),
+      true
+    )
   );
 }
 
@@ -603,14 +638,18 @@ export async function startReplacement(
     throw new PasskeyChangeError("not_set_up", "No passkey is set up yet");
   const w = await working(input, deps);
   w.stage("preparing");
-  const { key, proof } = await newKeyWithProof(w);
-  return send(
+  const { created, key, proof } = await newKeyWithProof(w);
+  return rememberOnceLanded(
     w,
-    await buildStartPullKeyRecoveryTransaction(await contextOf(w), {
-      newKey: key,
-      proof,
-    }),
-    true
+    created,
+    send(
+      w,
+      await buildStartPullKeyRecoveryTransaction(await contextOf(w), {
+        newKey: key,
+        proof,
+      }),
+      true
+    )
   );
 }
 

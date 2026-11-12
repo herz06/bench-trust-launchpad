@@ -10,6 +10,7 @@ import {
 } from "../market/client";
 import type {
   ChartSource,
+  MarketAmount,
   MarketLiveTokenPayload,
   MarketSale,
   MarketSaleTokenPayload,
@@ -27,7 +28,7 @@ import {
   type ReadSnapshot,
   type SaleToken,
 } from "./market-handlers";
-import type { SaleFiguresRead } from "./sale-book";
+import type { SaleFiguresRead, SaleTemplate } from "./sale-book";
 import {
   M0,
   saleMint,
@@ -68,8 +69,8 @@ let asked: { snapshot: number; solUsd: number };
 let listed: Map<string, SaleToken>;
 /** Each of those sales' figures, by the same; a missing one can't be read. */
 let figures: Map<string, SaleFiguresRead>;
-/** The launch template's starting market cap; null while there is none to tell. */
-let startingMarketCap: bigint | null;
+/** The launch template as the program's settings have it; null while they can't be read. */
+let template: SaleTemplate | null;
 /** The sales whose owner is confirmed, by number as text. */
 let confirmedSales: Set<string>;
 /** What was asked about a sale, in order. */
@@ -118,9 +119,9 @@ function deps(
       saleAsked.push(`figures ${number}`);
       return figures.get(number) ?? null;
     },
-    startingMarketCap: async () => {
+    template: async () => {
       saleAsked.push("template");
-      return startingMarketCap;
+      return template;
     },
     saleOwnerConfirmed: async (number) => {
       saleAsked.push(`owner ${number}`);
@@ -206,7 +207,7 @@ beforeEach(async () => {
   // No token's sale runs, unless a test opens one.
   listed = new Map();
   figures = new Map();
-  startingMarketCap = M0;
+  template = { startingMarketCap: M0 };
   confirmedSales = new Set();
   saleAsked = [];
   clock = READ_AT * 1000;
@@ -1172,11 +1173,18 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     });
   }
 
+  /** A sale as the route answers it under a template: with its starting market cap and its projection. */
+  type WithTemplate = MarketSale & {
+    startingMarketCap: MarketAmount;
+    projected: NonNullable<MarketSale["projected"]>;
+  };
+
   /** TT 31's open sale with 2 SOL in it, as the route answers it at 163.42 dollars a SOL. */
-  const openAnswer = (): MarketSale => ({
+  const openAnswer = (): WithTemplate => ({
     number: 31,
     mint: saleMint(31),
     phase: "open",
+    launched: false,
     committed: { usd: "326.840", sol: "2.000000000", lamports: "2000000000" },
     depositors: 3,
     closedAt: null,
@@ -1217,6 +1225,7 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     expect(await response.json()).toEqual({
       // When the sale's own figures were read, not the live tokens' numbers.
       readAt: FIGURES_AT,
+      stale: false,
       solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
       chart: "none",
       token: null,
@@ -1267,10 +1276,10 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     expect(sale.depositors).toBe(0);
     // The template's 50 SOL itself, not a lamport less.
     expect(sale.projected).toEqual({
-      marketCap: sale.startingMarketCap,
+      marketCap: sale.startingMarketCap!,
       tokens: "0",
     });
-    expect(sale.startingMarketCap.lamports).toBe("50000000000");
+    expect(sale.startingMarketCap?.lamports).toBe("50000000000");
   });
 
   test("the projection follows what is committed and the template that is set", async () => {
@@ -1285,10 +1294,10 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       tokens: "413691850",
     });
     // TT 15's template on devnet: 0.5 SOL, and a sale of 0.02 SOL.
-    startingMarketCap = SOL / 2n;
+    template = { startingMarketCap: SOL / 2n };
     sell({ presaleTotal: SOL / 50n });
     const small = await saleOf();
-    expect(small.startingMarketCap.lamports).toBe("500000000");
+    expect(small.startingMarketCap?.lamports).toBe("500000000");
     expect(small.projected).toEqual({
       marketCap: {
         usd: "88.2756",
@@ -1330,7 +1339,7 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     expect((await saleOf()).phase).toBe("closed");
   });
 
-  test("launched since the list was read: still answered as its sale, closed, until the list has it as live", async () => {
+  test("launched since the list was read: still answered as its sale, closed and launched, until the list has it as live", async () => {
     sell({ phase: SalePhase.Live, closedAt: CLOSED_AT });
     // However long ago the close was: a launched sale never lapses.
     for (const after of [30n, CLOSE_LAPSE, 10n * CLOSE_LAPSE]) {
@@ -1342,8 +1351,19 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       expect(body.sale).toEqual({
         ...openAnswer(),
         phase: "closed",
+        launched: true,
         closedAt: Number(CLOSED_AT),
       });
+    }
+    // Closed, lapsed and open sales haven't launched.
+    for (const [phase, closedAt] of [
+      [SalePhase.Open, 0n],
+      [SalePhase.Closed, CLOSED_AT],
+      [SalePhase.Closed, CLOSED_AT - 2n * CLOSE_LAPSE],
+    ] as const) {
+      sell({ phase, closedAt });
+      clock = Number(CLOSED_AT + 30n) * 1000;
+      expect((await saleOf()).launched).toBe(false);
     }
   });
 
@@ -1406,17 +1426,17 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     expect(errors).toEqual([]);
   });
 
-  test("while the sale's figures, or the template, can't be read at all: 503 unavailable, kept by nobody", async () => {
+  test("while the sale's figures, or the program's settings, can't be read at all: 503 unavailable, kept by nobody", async () => {
     sell();
     const unreadable: Array<() => void> = [
       () => figures.delete("31"),
       () => {
-        startingMarketCap = null;
+        template = null;
       },
     ];
     for (const breakIt of unreadable) {
       sell();
-      startingMarketCap = M0;
+      template = { startingMarketCap: M0 };
       breakIt();
       const response = await handleMarketToken("31", deps());
       expect(response.status).toBe(503);
@@ -1428,11 +1448,20 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
         },
       });
     }
-    // What isn't a starting market cap is none.
-    for (const not of [undefined, 50_000_000_000, "50000000000"]) {
+    // What isn't a template, or a starting market cap, is no reading of the settings.
+    for (const not of [
+      undefined,
+      50_000_000_000,
+      "template",
+      [M0],
+      {},
+      { startingMarketCap: undefined },
+      { startingMarketCap: 50_000_000_000 },
+      { startingMarketCap: "50000000000" },
+    ]) {
       const response = await handleMarketToken(
         "31",
-        deps({ startingMarketCap: async () => not as unknown as bigint })
+        deps({ template: async () => not as unknown as SaleTemplate })
       );
       expect(response.status).toBe(503);
     }
@@ -1440,15 +1469,54 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     expect(errors).toEqual([]);
   });
 
-  test("figures the read after them failed are still the sale's: answered, with the time they were read", async () => {
+  test("settings without a template: the sale is answered, with no starting market cap and nothing projected", async () => {
+    sell();
+    template = { startingMarketCap: null };
+    const response = await handleMarketToken("31", deps());
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe(
+      "public, max-age=5, s-maxage=5"
+    );
+    const body = (await response.json()) as MarketSaleTokenPayload;
+    expect(body).toMatchObject({ readAt: FIGURES_AT, stale: false });
+    expect(body.sale).toEqual({
+      ...openAnswer(),
+      startingMarketCap: null,
+      projected: null,
+    });
+    // Whatever the figures: with nothing committed, and launched too.
+    for (const more of [
+      { presaleTotal: 0n, depositors: 0 },
+      { phase: SalePhase.Live, closedAt: CLOSED_AT },
+    ]) {
+      sell(more);
+      expect(await saleOf()).toMatchObject({
+        startingMarketCap: null,
+        projected: null,
+      });
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("figures the read after them failed are still the sale's: answered, with the time they were read, and said to be stale", async () => {
     sell({ stale: true, readAt: READ_AT - 45 });
     const body = (await (
       await handleMarketToken("31", deps())
     ).json()) as MarketSaleTokenPayload;
     expect(body.readAt).toBe(READ_AT - 45);
+    expect(body.stale).toBe(true);
     expect(body.sale).toEqual(openAnswer());
-    // The time says how old they are: the sale itself carries no flag.
-    expect(JSON.stringify(body.sale)).not.toContain("stale");
+    // Only a yes is a yes.
+    for (const not of [undefined, "true", 1, null]) {
+      sell({ stale: not as unknown as boolean });
+      expect(
+        (
+          (await (await handleMarketToken("31", deps())).json()) as {
+            stale: unknown;
+          }
+        ).stale
+      ).toBe(false);
+    }
   });
 
   test("whether the owner is confirmed: true only where Bench says so; the chain's figures come all the same", async () => {
@@ -1521,12 +1589,14 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       "readAt",
       "sale",
       "solUsd",
+      "stale",
       "token",
     ]);
     expect(Object.keys(body.sale).sort()).toEqual([
       "closedAt",
       "committed",
       "depositors",
+      "launched",
       "mint",
       "number",
       "ownerConfirmed",
@@ -1534,14 +1604,12 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       "projected",
       "startingMarketCap",
     ]);
-    expect(Object.keys(body.sale.projected).sort()).toEqual([
-      "marketCap",
-      "tokens",
-    ]);
+    const { startingMarketCap, projected } = body.sale as WithTemplate;
+    expect(Object.keys(projected).sort()).toEqual(["marketCap", "tokens"]);
     for (const amount of [
       body.sale.committed,
-      body.sale.startingMarketCap,
-      body.sale.projected.marketCap,
+      startingMarketCap,
+      projected.marketCap,
     ])
       expect(Object.keys(amount).sort()).toEqual(["lamports", "sol", "usd"]);
     // The flag says nothing of who.
@@ -1553,7 +1621,8 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     sell({ presaleTotal: (1n << 64n) - 1n, depositors: 4_294_967_295 });
     const response = await handleMarketToken("31", deps());
     const text = await response.text();
-    const { sale } = JSON.parse(text) as MarketSaleTokenPayload;
+    const sale = (JSON.parse(text) as MarketSaleTokenPayload)
+      .sale as WithTemplate;
     expect(sale.committed).toEqual({
       usd: "3014570000000",
       sol: "18446744073.709551615",
@@ -1586,12 +1655,12 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
         },
       },
       {
-        startingMarketCap: () =>
+        template: () =>
           Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
       },
       // A starting market cap no template can have: no projection is made up.
-      { startingMarketCap: async () => 98_240n * SOL },
-      { startingMarketCap: async () => 0n },
+      { template: async () => ({ startingMarketCap: 98_240n * SOL }) },
+      { template: async () => ({ startingMarketCap: 0n }) },
     ];
     for (const overrides of failing) {
       errors.length = 0;

@@ -12,7 +12,9 @@
  *   findTicketAddress(mint, depositor)  → where the ticket lives
  *   depositOf(account, expected)        → the lamports it holds, 0 without one
  *   loadOwnPosition(reader, …)          → the wallet's SOL and the deposit,
- *                                         as they were at one moment
+ *                                         as they were at one moment, and
+ *                                         whether the chain keeps this mint
+ *                                         under the token's number
  *
  * The reader is a parameter, so tests pass their own. No server-only code:
  * the server's relay derives the same address from here
@@ -25,10 +27,14 @@ import {
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  findTokenNumberPda,
   getTicketDecoder,
   getTicketSize,
+  getTokenNumberDecoder,
+  getTokenNumberSize,
   TICKET_DISCRIMINATOR,
   TICKET_SEED,
+  TOKEN_NUMBER_DISCRIMINATOR,
 } from "../../generated/bench";
 
 /** A depositor's ticket in a mint's trusted sale: `["ticket", mint, depositor]`. */
@@ -91,26 +97,65 @@ export type OwnPosition = {
   walletLamports: bigint;
   /** What they have deposited and not taken back. */
   deposit: bigint;
+  /**
+   * Whether the program keeps this mint under the token's number
+   * (`["token_number", n]`): the page's own check that the sale it shows,
+   * whose mint Bench's server named, is the token with that number. A
+   * deposit is offered only where it is.
+   */
+  mintConfirmed: boolean;
 };
 
 /**
- * The member's wallet and their ticket in `mint`'s sale, in one request: so
- * what they can still deposit and what they have deposited are one moment
- * of the chain.
+ * The mint the program keeps under a token's number, from `account`; null
+ * if the account isn't the program's record of a number.
+ */
+function numberedMint(
+  account: TicketAccount | null,
+  programAddress: Address
+): Address | null {
+  if (
+    !account ||
+    account.owner !== programAddress ||
+    account.data.length !== getTokenNumberSize() ||
+    !TOKEN_NUMBER_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
+  )
+    return null;
+  try {
+    return getTokenNumberDecoder().decode(account.data).mint;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The member's wallet, their ticket in `mint`'s sale and the program's
+ * record of the token's number, in one request: so what they can still
+ * deposit, what they have deposited and which token the sale is, are one
+ * moment of the chain.
  */
 export async function loadOwnPosition(
   reader: PositionReader,
-  input: { programId: Address; mint: Address; wallet: Address }
+  input: { programId: Address; mint: Address; wallet: Address; number: number }
 ): Promise<OwnPosition> {
-  const ticket = await findTicketAddress(
-    input.mint,
-    input.wallet,
-    input.programId
-  );
-  const accounts = await reader.accounts([input.wallet, ticket]);
-  if (accounts.length !== 2)
+  // A number that can't be a token's is no token's.
+  if (
+    !Number.isInteger(input.number) ||
+    input.number < 0 ||
+    input.number > 0xffff_ffff
+  )
+    throw new Error("Not a token number");
+  const [ticket, [numberRecord]] = await Promise.all([
+    findTicketAddress(input.mint, input.wallet, input.programId),
+    findTokenNumberPda(
+      { number: input.number },
+      { programAddress: input.programId }
+    ),
+  ]);
+  const accounts = await reader.accounts([input.wallet, ticket, numberRecord]);
+  if (accounts.length !== 3)
     throw new Error("The accounts read don't match the ones asked for");
-  const [wallet, held] = accounts;
+  const [wallet, held, numbered] = accounts;
   return {
     walletLamports: wallet?.lamports ?? 0n,
     deposit: depositOf(held, {
@@ -118,5 +163,6 @@ export async function loadOwnPosition(
       depositor: input.wallet,
       programAddress: input.programId,
     }),
+    mintConfirmed: numberedMint(numbered, input.programId) === input.mint,
   };
 }

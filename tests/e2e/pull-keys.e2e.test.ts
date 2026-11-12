@@ -537,6 +537,8 @@ suite("pull keys end to end (version 1, through the relay)", () => {
       const stages: string[] = [];
       /** The members Bench's route would mail that a replacement started. */
       const told: string[] = [];
+      /** The replacements Bench's route would follow after its answer: none, since each lands in the relay's time here. */
+      const followed: string[] = [];
       const deps: PasskeyClientDeps = {
         device,
         memory: {
@@ -568,10 +570,19 @@ suite("pull keys end to end (version 1, through the relay)", () => {
             }),
             {
               sameOrigin: () => true,
-              sessionUser: async () => ({ id: "e2e-member-2", xUserId: "x2" }),
+              // Signed up, with the terms accepted: a first passkey is theirs
+              // to set up.
+              sessionUser: async () => ({
+                id: "e2e-member-2",
+                xUserId: "x2",
+                onboardedAt: new Date(),
+              }),
+              acceptedTerms: async () => true,
               isNetworkMember: async () => true,
               devMembers: async () => null,
               replacementStarted: (memberId) => void told.push(memberId),
+              replacementUnconfirmed: (memberId) =>
+                void followed.push(memberId),
               relay: async () => ({
                 memberWallet: async () => wallet,
                 benchPayer: payer,
@@ -694,6 +705,8 @@ suite("pull keys end to end (version 1, through the relay)", () => {
         recovery: null,
       });
       expect(told).toEqual(["e2e-member-2"]);
+      // Every change landed in the relay's time: nothing was left to follow.
+      expect(followed).toEqual([]);
     },
     TIMEOUT_MS
   );
