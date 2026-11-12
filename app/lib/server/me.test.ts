@@ -13,6 +13,7 @@ const row = {
   name: "Lena",
   tokenNumber: 7,
   onboardedAt: new Date("2026-11-01T00:00:00Z"),
+  profilePublishedAt: null,
   // What a real row carries besides, and what must never leave the server.
   email: "lena@example.com",
   pendingEmail: "new@example.com",
@@ -39,6 +40,7 @@ describe("what a member's browser is told about them", () => {
       network: true,
       onboarded: true,
       terms: true,
+      published: false,
     });
     const sent = JSON.stringify(payload);
     for (const secret of [
@@ -51,6 +53,37 @@ describe("what a member's browser is told about them", () => {
       row.walletLookupHash,
     ])
       expect(sent).not.toContain(secret);
+  });
+
+  test("a published profile is said to be published, and when it was is not sent", () => {
+    const at = new Date("2026-11-12T09:30:15.123Z");
+    const payload = mePayloadOf(
+      { ...row, profilePublishedAt: at },
+      { wallet: "So1Address", network: true, terms: true }
+    );
+    expect(payload.published).toBe(true);
+    // Every other field is as it was for the private profile.
+    expect({ ...payload, published: false }).toEqual(
+      mePayloadOf(row, { wallet: "So1Address", network: true, terms: true })
+    );
+    const sent = JSON.stringify(payload);
+    for (const time of [
+      at.toISOString(),
+      String(at.getTime()),
+      String(Math.floor(at.getTime() / 1000)),
+      "2026-11-12",
+    ])
+      expect(sent).not.toContain(time);
+  });
+
+  test("a profile is private until it is published, whatever else is true of the member", () => {
+    for (const extras of [
+      { wallet: null, network: false, terms: false },
+      { wallet: "So1Address", network: true, terms: true },
+    ])
+      expect(mePayloadOf({ ...row, onboardedAt: null }, extras).published).toBe(
+        false
+      );
   });
 
   test("before a Bench handle and a name are chosen, X's stand in", () => {
@@ -117,5 +150,39 @@ describe("what a member's browser is told about them", () => {
       acceptedTerms: async () => false,
     });
     expect(me).toMatchObject({ onboarded: true, network: true, terms: false });
+  });
+
+  test("whether the profile is published is read from the session's own row, and nothing more is asked for it", async () => {
+    const asked: string[] = [];
+    const deps = (profilePublishedAt: Date | null) => ({
+      sessionUser: async () => ({ ...row, profilePublishedAt }),
+      memberWallet: async (userId: string) => {
+        asked.push(`wallet ${userId}`);
+        return "So1Address";
+      },
+      isNetworkMember: async (member: { xUserId: string }) => {
+        asked.push(`network ${member.xUserId}`);
+        return true;
+      },
+      acceptedTerms: async (userId: string) => {
+        asked.push(`terms ${userId}`);
+        return true;
+      },
+    });
+    expect(await readMe(deps(new Date("2026-11-12T00:00:00Z")))).toMatchObject({
+      published: true,
+    });
+    expect(await readMe(deps(null))).toMatchObject({ published: false });
+    // The same three questions for each, as before there was a `published`.
+    expect(asked.sort()).toEqual(
+      [
+        `network ${row.xUserId}`,
+        `network ${row.xUserId}`,
+        `terms ${row.id}`,
+        `terms ${row.id}`,
+        `wallet ${row.id}`,
+        `wallet ${row.id}`,
+      ].sort()
+    );
   });
 });

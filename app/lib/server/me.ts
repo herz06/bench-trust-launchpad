@@ -19,6 +19,8 @@ export type MeUser = {
   name: string | null;
   tokenNumber: number;
   onboardedAt: Date | null;
+  /** When the member published their profile; null while it is private. Only whether it is set is sent. */
+  profilePublishedAt: Date | null;
 };
 
 export type MeDependencies = {
@@ -51,6 +53,8 @@ export function mePayloadOf(
     network: extras.network,
     onboarded: user.onboardedAt !== null,
     terms: extras.terms,
+    // Whether, not when: the time says nothing the page needs.
+    published: user.profilePublishedAt !== null,
   };
 }
 
