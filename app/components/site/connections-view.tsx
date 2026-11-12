@@ -237,8 +237,10 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   );
 
   // A link from a token's page names who to invite: the field starts with
-  // them. Nothing is sent until the member presses Invite and confirms.
+  // them. Nothing is sent until the member presses Invite and confirms, and
+  // nothing is searched for until the member types.
   const [query, setQuery] = useState(invite);
+  const [typedByMember, setTypedByMember] = useState(false);
   const [suggestions, setSuggestions] = useState<XSuggestion[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [inviteTarget, setInviteTarget] = useState<ConnectConfirmTarget | null>(
@@ -254,7 +256,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
 
   const typed = query.trim().replace(/^@/, "");
   useEffect(() => {
-    if (typed.length < 2) return;
+    if (!typedByMember || typed.length < 2) return;
     let active = true;
     const timer = window.setTimeout(async () => {
       try {
@@ -269,7 +271,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [typed]);
+  }, [typed, typedByMember]);
 
   /** Opens the pop-up. Nothing is sent until the member confirms there. */
   function askToInvite(event: FormEvent) {
@@ -383,6 +385,7 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
+                setTypedByMember(true);
                 setMenuOpen(true);
               }}
               onBlur={() => window.setTimeout(() => setMenuOpen(false), 150)}
