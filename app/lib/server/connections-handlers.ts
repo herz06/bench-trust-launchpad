@@ -5,6 +5,7 @@ import type {
   ConnectionsErrorPayload,
   ConnectionsLimits,
   ConnectionsOverview,
+  ConnectionsOverviewPayload,
   ConnectionsSearchPayload,
   InviteAcceptedPayload,
   InviteSentPayload,
@@ -24,7 +25,10 @@ import { InviteError, type Invitee, type InviteMember } from "./invites";
  *   (docs/connections-and-approvals.md, section 1): the signed-in member,
  *   who has finished signing up (the terms, a Bench handle, a confirmed
  *   email) and is in the network (a founder, or invited at least once).
- *   Hiding the page isn't the check. Same-origin requests only.
+ *   Hiding the page isn't the check.
+ * - **The two POSTs come from Bench's own pages:** a request without
+ *   Bench's origin is refused before the session is read. The GETs change
+ *   nothing, and a browser sends no origin with its own page's GET.
  * - **An invite goes to the X account that a lookup of the handle gives,**
  *   by its id: a browser sends a handle and nothing else, and never learns
  *   the id. Whether that account is on Bench is not said, here or in the
@@ -80,9 +84,14 @@ export type ConnectionsHandlerDependencies = {
   mailInvitation(to: string): void;
   /** Opens the two members' tokens once the answer is out (token-opening.ts). Never throws, and nothing waits for it. */
   openTokens(memberA: string, memberB: string): void;
+  /** The server's clock, in milliseconds. */
+  now(): number;
 };
 
 export type ConnectionsAction = "list" | "search" | "invite" | "accept";
+
+/** The actions that change something: the two POSTs. */
+const CHANGES: ReadonlySet<ConnectionsAction> = new Set(["invite", "accept"]);
 
 const PRIVATE = { "cache-control": "private, no-store" };
 
@@ -110,7 +119,9 @@ async function memberOf(
   deps: ConnectionsHandlerDependencies,
   what: ConnectionsAction
 ): Promise<ConnectionsMember | Response> {
-  if (!deps.sameOrigin(request))
+  // What changes something must come from Bench's own page. A read needn't
+  // say where it comes from, and a browser doesn't say it for its own page.
+  if (CHANGES.has(what) && !deps.sameOrigin(request))
     return errorResponse(
       403,
       "forbidden",
@@ -173,7 +184,7 @@ export function handleConnectionsOverview(
 ): Promise<Response> {
   return handle(request, deps, "list", async (member) => {
     const query = new URL(request.url).searchParams;
-    const body: ConnectionsOverview = await deps.overview(
+    const overview = await deps.overview(
       { id: member.id, xUserId: member.xUserId },
       {
         received: limitOf(query.get("received")),
@@ -181,6 +192,10 @@ export function handleConnectionsOverview(
         connected: limitOf(query.get("connected")),
       }
     );
+    const body: ConnectionsOverviewPayload = {
+      ...overview,
+      readAt: Math.floor(deps.now() / 1000),
+    };
     return Response.json(body, { headers: PRIVATE });
   });
 }

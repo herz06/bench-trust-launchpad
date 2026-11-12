@@ -431,8 +431,14 @@ async function uploadWorker(
       "Bun has no --permission sandbox: give the upload worker a node binary (worker.nodePath)"
     );
   }
-  const workerPath = resolve(options.workerPath ?? UPLOAD_WORKER_PATH);
-  if (!existsSync(workerPath)) {
+  // Found when it runs, from the project root (UPLOAD_WORKER_PATH), and not
+  // for the bundler to follow: a route reaches this since the Connections
+  // page opens tokens after an accept, and a path the bundler can't pin
+  // down would make it take the whole project into the server's files.
+  const workerPath = resolve(
+    /*turbopackIgnore: true*/ options.workerPath ?? UPLOAD_WORKER_PATH
+  );
+  if (!existsSync(/*turbopackIgnore: true*/ workerPath)) {
     throw new Error(
       "The upload worker script is missing (run from the project root)"
     );

@@ -2,7 +2,7 @@
  * What the Connections page asks Bench and what Bench answers
  * (app/lib/server/connections-handlers.ts):
  *
- *   GET  /api/connections          → ConnectionsOverview
+ *   GET  /api/connections          → ConnectionsOverviewPayload
  *   GET  /api/connections/search   → ConnectionsSearchPayload
  *   POST /api/connections/invites  → InviteSentPayload
  *   POST /api/connections/accept   → InviteAcceptedPayload
@@ -55,6 +55,12 @@ export type ConnectionsOverview = {
   }>;
   /** This member's connections, the newest first. */
   connected: Array<{ at: number; person: ConnectionsPerson }>;
+};
+
+/** What `GET /api/connections` answers: the lists, and when Bench read them. */
+export type ConnectionsOverviewPayload = ConnectionsOverview & {
+  /** Unix time, in seconds, by the server's clock: what "3d ago" is counted from. */
+  readAt: number;
 };
 
 /** An X account suggested while a member types a handle. It says nothing about Bench: not whether the account is a member. */

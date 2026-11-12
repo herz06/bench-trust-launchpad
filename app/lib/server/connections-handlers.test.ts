@@ -23,6 +23,8 @@ const ME: ConnectionsMember = {
 };
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const INVITE = "33333333-3333-4333-8333-333333333333";
+/** The server's clock, in milliseconds. */
+const NOW = 1_762_900_123_456;
 const OVERVIEW: ConnectionsOverview = {
   totals: { received: 0, sent: 1, connected: 0 },
   received: [],
@@ -96,6 +98,7 @@ function deps(
     openTokens: (a, b) => {
       asked.push(`openTokens ${a} ${b}`);
     },
+    now: () => NOW,
     ...overrides,
   };
 }
@@ -135,11 +138,85 @@ const ROUTES: Array<
 ];
 
 describe("who may ask the connections routes", () => {
-  test("every route refuses a request from elsewhere, nobody, a member who hasn't finished signing up, one outside the network, and one over their limit: in that order, before anything is done", async () => {
-    for (const [name, route] of ROUTES) {
+  test("the two POSTs must come from Bench's own page; the two GETs needn't say where they come from, as a browser's own page's GET doesn't", async () => {
+    // A check that takes a request for Bench's own only with Bench's
+    // origin on it, as the server's does (same-origin.ts).
+    const sameOrigin = (request: Request) =>
+      request.headers.get("origin") === "http://localhost:3002";
+    const from = (origin: string | null, path: string, body?: unknown) =>
+      new Request(`http://localhost:3002${path}`, {
+        method: body === undefined ? "GET" : "POST",
+        headers: {
+          ...(origin === null ? {} : { origin }),
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+    // A browser's GET of its own page's data carries no origin: answered.
+    for (const origin of [null, "http://localhost:3002"]) {
       expect(
-        await refused(await route(deps({ sameOrigin: () => false })))
+        (
+          await handleConnectionsOverview(
+            from(origin, "/api/connections"),
+            deps({ sameOrigin })
+          )
+        ).status
+      ).toBe(200);
+      expect(
+        (
+          await handleConnectionsSearch(
+            from(origin, "/api/connections/search?q=mi"),
+            deps({ sameOrigin })
+          )
+        ).status
+      ).toBe(200);
+    }
+    // A POST without Bench's origin, or with another: refused, and nothing done.
+    asked = [];
+    for (const origin of [null, "https://elsewhere.example"]) {
+      expect(
+        await refused(
+          await handleInvite(
+            from(origin, "/api/connections/invites", { handle: "mira" }),
+            deps({ sameOrigin })
+          )
+        )
       ).toEqual([403, "forbidden"]);
+      expect(
+        await refused(
+          await handleAccept(
+            from(origin, "/api/connections/accept", { requestId: INVITE }),
+            deps({ sameOrigin })
+          )
+        )
+      ).toEqual([403, "forbidden"]);
+    }
+    expect(asked).toEqual([]);
+    // With Bench's origin they go through.
+    expect(
+      (
+        await handleInvite(
+          from("http://localhost:3002", "/api/connections/invites", {
+            handle: "mira",
+          }),
+          deps({ sameOrigin })
+        )
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await handleAccept(
+          from("http://localhost:3002", "/api/connections/accept", {
+            requestId: INVITE,
+          }),
+          deps({ sameOrigin })
+        )
+      ).status
+    ).toBe(200);
+  });
+
+  test("every route refuses nobody, a member who hasn't finished signing up, one outside the network, and one over their limit: in that order, before anything is done", async () => {
+    for (const [name, route] of ROUTES) {
       expect(
         await refused(await route(deps({ member: async () => null })))
       ).toEqual([401, "signed_out"]);
@@ -198,7 +275,11 @@ describe("GET /api/connections", () => {
     );
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("private, no-store");
-    expect(await response.json()).toEqual(OVERVIEW);
+    // The lists, and when the server read them: what "3d ago" counts from.
+    expect(await response.json()).toEqual({
+      ...OVERVIEW,
+      readAt: 1_762_900_123,
+    });
     expect(asked).toEqual([
       "allow list",
       `overview ${ME.id} 1001 {"received":20,"sent":30,"connected":10}`,
