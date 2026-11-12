@@ -16,19 +16,21 @@ import {
   type HoldersBook,
 } from "./holders-book";
 import { serverEnv, type Cluster } from "./env";
-import { listSalesInPhase, type SaleSummary } from "./launch-chain";
+import { listSales, type SaleSummary } from "./launch-chain";
 import { readMarketSnapshot, type TokenMarket } from "./market-chain";
 import type {
   MarketHandlerDependencies,
   MarketTokenDependencies,
   ReadSnapshot,
 } from "./market-handlers";
+import type { MarketParticipantsDependencies } from "./market-participants-handlers";
 import {
   readPublicPeople,
   type PublicPeopleDependencies,
 } from "./people-handlers";
 import type { MarketTradesDependencies } from "./market-trades-handlers";
 import { createPoolTrades, type PoolTrades } from "./pool-trades";
+import { createSaleBook, createSaleRpc, type SaleBook } from "./sale-book";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
 import {
@@ -52,13 +54,18 @@ import { within } from "./within";
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
- * - the list of live tokens is read again at most every 60 seconds (a search
- *   through the program's accounts, the costly part; it changes only when a
- *   token launches);
- * - their numbers at most every 5 seconds (a few requests per hundred
- *   tokens);
+ * - the list of every token, with the phase its trusted sale is in, is read
+ *   again at most every 60 seconds (a search through the program's
+ *   accounts, the costly part). The live tokens are the ones it has as
+ *   live; it changes when a token is opened and when one launches;
+ * - the live tokens' numbers at most every 5 seconds (a few requests per
+ *   hundred tokens);
  * - one read is in flight at a time, and whoever asks meanwhile waits for it.
  * In memory, so per server instance, like the rate limits.
+ *
+ * A token whose sale still runs has no numbers in the snapshot. What its
+ * page shows is read when a page asks (sale-book.ts), for the token the
+ * list names under that number.
  *
  * The one figure that isn't the chain's, how many people a token's owner is
  * connected with, comes from the server's token directory
@@ -77,7 +84,7 @@ export const CHART_SOURCES: Record<Cluster, ChartSource> = {
   devnet: "none",
 };
 
-/** The least time between two reads of the list of live tokens. */
+/** The least time between two reads of the list of every token, which says which are live. */
 export const LIVE_TOKENS_REFRESH_MS = 60_000;
 /** The least time between two reads of the tokens' numbers. */
 export const MARKET_REFRESH_MS = 5_000;
@@ -96,6 +103,19 @@ export const MARKET_READ_TIMEOUT_MS = 10_000;
  */
 export type LiveToken = Pick<SaleSummary, "number" | "mint" | "owner">;
 
+/**
+ * A token whose trusted sale isn't over, as the chain lists it: what never
+ * changes of it, with the wallet its token state names as its owner. Where
+ * its sale stands is read from its state when a page asks (sale-book.ts).
+ */
+export type ListedSale = Pick<SaleSummary, "number" | "mint" | "owner">;
+
+/** A token's sale as the list is made from it (launch-chain.ts: listSales). */
+export type SaleOnChain = Pick<
+  SaleSummary,
+  "number" | "mint" | "owner" | "phase"
+>;
+
 export type MarketSnapshots = {
   /**
    * The snapshot of every live token, read again first if it is 5 seconds
@@ -113,11 +133,53 @@ export type MarketSnapshots = {
    * token, and only the token directory follows it (token-directory.ts).
    */
   liveTokens(): Promise<readonly LiveToken[] | null>;
+  /**
+   * The token with this number whose sale the list has as not live, from
+   * the same list, read again first if it is 60 seconds old; null if the
+   * list has no such token, or there is no list. Never rejects.
+   *
+   * `number` is the number as text, written the one way there is: "007"
+   * and digits too many to be a number are nobody's. A number that more
+   * than one token state of the list claims is nobody's either: the
+   * program gives each number one token, and a list that says otherwise is
+   * no ground to show a sale on.
+   *
+   * For the server alone, like `liveTokens`: it names the owner's wallet,
+   * which the sale's figures are found with (sale-book.ts).
+   */
+  sale(number: string): Promise<ListedSale | null>;
 };
 
+/** The list as it is kept: the live tokens, and the others by their number as text. */
+type Listed = {
+  live: LiveToken[];
+  sales: ReadonlyMap<string, ListedSale>;
+};
+
+/** One read of the list, as it is kept. */
+function listed(sales: readonly SaleOnChain[]): Listed {
+  const timesListed = new Map<number, number>();
+  for (const { number } of sales)
+    timesListed.set(number, (timesListed.get(number) ?? 0) + 1);
+  const live: LiveToken[] = [];
+  const others = new Map<string, ListedSale>();
+  for (const sale of sales) {
+    if (sale.phase === SalePhase.Live) live.push(sale);
+    else if (timesListed.get(sale.number) === 1)
+      // Written out: the phase isn't kept. It is a minute old at the most
+      // here, and a page is told what the token's own state says now.
+      others.set(sale.number.toString(), {
+        number: sale.number,
+        mint: sale.mint,
+        owner: sale.owner,
+      });
+  }
+  return { live, sales: others };
+}
+
 /**
- * The server's snapshot over a chain reader and a lister of the live tokens
- * (launch-chain.ts: listSalesInPhase); tests pass their own.
+ * The server's snapshot over a chain reader and a lister of every token's
+ * sale (launch-chain.ts: listSales); tests pass their own.
  *
  * - A list that can't be read again doesn't stop the numbers: the tokens
  *   listed last are read on, however old that list is. A token never stops
@@ -125,13 +187,17 @@ export type MarketSnapshots = {
  *   token's own accounts are read each time anyway. Without any list there
  *   is no snapshot, and the list is tried again with the next one, 5
  *   seconds later.
+ * - A token the list has as not live may have launched since, the sooner
+ *   the older the list is. So nothing but its number, its mint and its
+ *   owner's wallet is taken from the list: none of them ever changes.
  * - What fails is logged as a code, once per failed read, and tokens that a
  *   snapshot left out whenever their count changes. No error's text is
  *   logged: it could name the RPC URL.
  */
 export function createMarketSnapshots(deps: {
   reader: Pick<AccountReader, "getAccounts">;
-  listLiveTokens(): Promise<LiveToken[]>;
+  /** Every token's sale, in whatever phase it is. */
+  listSales(): Promise<readonly SaleOnChain[]>;
   /** Default: the wall clock. */
   now?: () => number;
   /** Default: Bench's program. */
@@ -141,11 +207,13 @@ export function createMarketSnapshots(deps: {
 }): MarketSnapshots {
   const now = deps.now ?? Date.now;
   const readTimeoutMs = deps.readTimeoutMs ?? MARKET_READ_TIMEOUT_MS;
-  const liveTokens = createCachedRead({
+  const list = createCachedRead({
     async read() {
       try {
-        return await within(deps.listLiveTokens(), readTimeoutMs);
+        return listed(await within(deps.listSales(), readTimeoutMs));
       } catch (error) {
+        // The line this list had as the list of live tokens: without it
+        // there are none.
         console.error("[market] live-tokens: unreadable");
         throw error;
       }
@@ -162,16 +230,17 @@ export function createMarketSnapshots(deps: {
   const snapshots = createCachedRead({
     async read() {
       const readAt = Math.floor(now() / 1000);
-      const live = await liveTokens.get();
+      const tokens = await list.get();
       // The list's own failure is logged above.
-      if (!live) throw new Error("The live tokens can't be listed");
+      if (!tokens) throw new Error("The live tokens can't be listed");
+      const { live } = tokens.value;
       let snapshot: ReadSnapshot;
       try {
         snapshot = {
           ...(await within(
             readMarketSnapshot({
               reader: deps.reader,
-              listLiveTokens: async () => live.value,
+              listLiveTokens: async () => live,
               programAddress: deps.programAddress,
             }),
             readTimeoutMs
@@ -197,7 +266,10 @@ export function createMarketSnapshots(deps: {
       return (await snapshots.get())?.value ?? null;
     },
     async liveTokens() {
-      return (await liveTokens.get())?.value ?? null;
+      return (await list.get())?.value.live ?? null;
+    },
+    async sale(number) {
+      return (await list.get())?.value.sales.get(number) ?? null;
     },
   };
 }
@@ -215,7 +287,7 @@ function serverMarket() {
     const rpcUrl = serverEnv.SOLANA_RPC_URL;
     const snapshots = createMarketSnapshots({
       reader: createAccountReader(rpcUrl),
-      listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
+      listSales: () => listSales(rpcUrl),
     });
     market = {
       ...snapshots,
@@ -531,6 +603,107 @@ export function createHoldersCount(deps: {
   };
 }
 
+// ---------------------------------------------------------------- a token's trusted sale
+
+/**
+ * What a token's route and its participants' route ask about a token whose
+ * trusted sale runs (market-handlers.ts, market-participants-handlers.ts).
+ */
+export type SaleDependencies = Pick<
+  MarketTokenDependencies,
+  "listedSale" | "saleFigures" | "startingMarketCap" | "saleOwnerConfirmed"
+> &
+  Pick<MarketParticipantsDependencies, "saleParticipants" | "partyNumbers">;
+
+/**
+ * A sale as the routes ask for it, by its token's number: from the server's
+ * list (`createMarketSnapshots`), its sale book (sale-book.ts) and the
+ * token numbers of wallets (trader-numbers.ts).
+ *
+ * - **The owner's wallet stays here.** The list names it, the book finds
+ *   the token's state with it, and the handlers are given neither: a sale
+ *   leaves as its token's number and mint, with the chain's figures.
+ * - **Nothing is read for a number the list has no sale for:** not the
+ *   figures, not the participants, not the owner.
+ * - **Whether the owner is confirmed** is told the way a trader's token
+ *   number is, and a live token's owner (token-directory.ts): the wallet
+ *   the chain names as the token's owner is the wallet of the member whose
+ *   token number that is. False where the two don't agree, where the
+ *   wallet is no member's, and while the node or the database can't be
+ *   asked. Kept as trader-numbers.ts keeps a number: confirmed for good,
+ *   unconfirmed for a minute, at most one read at a time, and an answer
+ *   waits three seconds for it at the most.
+ *
+ * Nothing here rejects, as nothing it asks does.
+ */
+export function createSaleDependencies(deps: {
+  /** The token with this number whose sale the list has as not live (`MarketSnapshots.sale`). */
+  sale(number: string): Promise<ListedSale | null>;
+  book: SaleBook;
+  /** By wallet: the number of the token it owns, where that is confirmed. */
+  parties: TraderNumbers;
+}): SaleDependencies {
+  const { book, parties } = deps;
+  return {
+    async listedSale(number) {
+      const sale = await deps.sale(number);
+      // Written out: the owner's wallet doesn't follow.
+      return sale && { number: sale.number, mint: sale.mint };
+    },
+    async saleFigures(number) {
+      const sale = await deps.sale(number);
+      return sale ? book.figures(sale) : null;
+    },
+    startingMarketCap: () => book.startingMarketCap(),
+    async saleOwnerConfirmed(number) {
+      const sale = await deps.sale(number);
+      if (!sale) return false;
+      const numbers = await parties.numbers([sale.owner]);
+      // The token that wallet is confirmed to own is this one.
+      return numbers.get(sale.owner) === sale.number;
+    },
+    async saleParticipants(number) {
+      const sale = await deps.sale(number);
+      return sale ? book.participants(sale) : null;
+    },
+    partyNumbers: (wallets) => parties.numbers(wallets),
+  };
+}
+
+/** This server's sales: made on first use. */
+let sales: SaleDependencies | undefined;
+
+/**
+ * The sale's dependencies for this server. All that the two routes ask of
+ * the node (a token's state, the program's settings, a sale's tickets and
+ * the depositors' token states) goes through this server's one line for
+ * its RPC (chain-history.ts), and waits in it as one reader: the routes are
+ * open to everyone, for every token. So however many sales are looked at,
+ * Bench's own readings of its events and its pulls keep their turn in the
+ * line, and the routes send no faster than the line does. It is a reader
+ * of its own beside the trades': a token's trades can take dozens of
+ * requests a read, and a sale's figures, which take one, don't wait behind
+ * them.
+ *
+ * The token states are read at "confirmed", as the sale's own figures are:
+ * a deposit shows once it is confirmed, and its depositor's token with it.
+ */
+function serverSales(): SaleDependencies {
+  if (!sales) {
+    const rpcUrl = serverEnv.SOLANA_RPC_URL;
+    const rpc = createSaleRpc(rpcUrl, asOneReader(sharedPacedSender(rpcUrl)));
+    sales = createSaleDependencies({
+      sale: (number) => serverMarket().sale(number),
+      book: createSaleBook({ rpc }),
+      parties: createTraderNumbers({
+        accounts: (addresses) => rpc.accounts(addresses),
+        membersForWallets: (wallets) => membersForWallets(wallets),
+      }),
+    });
+  }
+  return sales;
+}
+
 /** This server's stored events and readings: made on first use. */
 let tokenPulls: ReturnType<typeof createTokenPulls> | undefined;
 /** This server's holders: made on first use. */
@@ -553,7 +726,32 @@ export function marketTokenDependencies(
       rpc: createHoldersRpc(serverEnv.SOLANA_RPC_URL),
     }),
   });
-  return { ...marketDependencies, ...tokenPulls, holders: holdersCount };
+  const sale = serverSales();
+  return {
+    ...marketDependencies,
+    ...tokenPulls,
+    holders: holdersCount,
+    listedSale: sale.listedSale,
+    saleFigures: sale.saleFigures,
+    startingMarketCap: sale.startingMarketCap,
+    saleOwnerConfirmed: sale.saleOwnerConfirmed,
+  };
+}
+
+/**
+ * The participants route's dependencies for this server: the same sales as
+ * a token's route asks, so a page that asks both sets off each read once.
+ */
+export function marketParticipantsDependencies(): MarketParticipantsDependencies {
+  const sale = serverSales();
+  return {
+    snapshot: marketDependencies.snapshot,
+    solUsd: marketDependencies.solUsd,
+    listedSale: sale.listedSale,
+    saleFigures: sale.saleFigures,
+    saleParticipants: sale.saleParticipants,
+    partyNumbers: sale.partyNumbers,
+  };
 }
 
 // ---------------------------------------------------------------- a token's trades

@@ -11,7 +11,7 @@ import {
 } from "@/app/lib/market/token-page";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { tradeKey } from "@/app/lib/market/trades-list";
-import type { MarketTokenPayload } from "@/app/lib/market/types";
+import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import { ago, agoLabel, formatSol, money, priceLabel } from "@/app/lib/money";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { shownConnections } from "@/app/lib/people/shown-connections";
@@ -170,7 +170,7 @@ function ConnectionBox({
  * drawn on the chart). Amounts in SOL: the dollar rate of that moment isn't
  * kept.
  */
-function PullsList({ market }: { market: MarketTokenPayload }) {
+function PullsList({ market }: { market: MarketLiveTokenPayload }) {
   const { token, readAt } = market;
   const pulls = pullsNewestFirst(market.pullHistory);
   if (token.pulls === 0) return null;
@@ -346,7 +346,7 @@ function LivePage({
   people,
   from,
 }: {
-  market: MarketTokenPayload;
+  market: MarketLiveTokenPayload;
   /** Who is behind the token, where the viewer may see them. */
   owner: KnownPerson | null;
   /** The token numbers of the viewer's connections who are connected to the owner. */
@@ -449,7 +449,7 @@ export function TokenView({ number, from }: { number: number; from: From }) {
   return (
     <AppShell view="token" tab={tab}>
       <section aria-label={`TT ${number}`}>
-        {market ? (
+        {market?.token ? (
           <LivePage
             market={market}
             // A person is put to the token only where its own answer
@@ -467,7 +467,7 @@ export function TokenView({ number, from }: { number: number; from: From }) {
           <div className="tp">
             <BackLink from={from} />
             <div className="empty">
-              {error?.code === "not_found"
+              {market || error?.code === "not_found"
                 ? `TT ${number} isn't live. A token's page before its launch is being built.`
                 : error
                   ? "Could not load this token. Trying again."

@@ -92,7 +92,7 @@ export type MarketSnapshot = {
 export type MarketChainDependencies = {
   /** The chain's accounts (token-chain.ts: createAccountReader). */
   reader: Pick<AccountReader, "getAccounts">;
-  /** Every token whose sale is stored as live (launch-chain.ts: listSalesInPhase). */
+  /** Every token whose sale is stored as live: the live ones of the server's list of every token (market-runtime.ts; launch-chain.ts: listSales). */
   listLiveTokens(): Promise<Pick<SaleSummary, "number" | "mint">[]>;
   /** Default: Bench's program. */
   programAddress?: Address;

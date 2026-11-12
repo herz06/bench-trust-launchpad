@@ -11,10 +11,24 @@ import {
 import { getBase58Encoder, type Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
-import type { MarketTokenPayload, MarketTokensPayload } from "../market/types";
+import type {
+  MarketLiveTokenPayload,
+  MarketParticipantsPayload,
+  MarketSale,
+  MarketSaleTokenPayload,
+  MarketTokensPayload,
+} from "../market/types";
 import { CLUSTERS } from "./env";
 import type { HoldersRead } from "./holders-book";
 import type { SaleSummary } from "./launch-chain";
+import {
+  handleMarketToken,
+  type MarketTokenDependencies,
+} from "./market-handlers";
+import {
+  handleMarketParticipants,
+  type MarketParticipantsDependencies,
+} from "./market-participants-handlers";
 import {
   CHART_SOURCES,
   HOLDERS_STEP_MS,
@@ -23,6 +37,7 @@ import {
   createHoldersCount,
   createMarketSnapshots,
   createPublicPeople,
+  createSaleDependencies,
   createTokenPulls,
   LIVE_TOKENS_REFRESH_MS,
   MARKET_READ_TIMEOUT_MS,
@@ -43,12 +58,18 @@ import {
   STORED_PULLS_TIMEOUT_MS,
   tradesMark,
 } from "./market-runtime";
+import { createSaleBook, createSaleRpc } from "./sale-book";
 import {
   addressOf,
   marketPoolData,
+  saleMint,
+  saleOwner,
   SOL,
   sqrtPriceWith,
   writeLiveToken,
+  writeSale,
+  writeSettings,
+  writeTicket,
   writeTokenState,
   type MarketTestToken,
 } from "./test-market";
@@ -56,6 +77,7 @@ import { landed, ranPull, type Ran } from "./test-bench-actions";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import { createChainHistory } from "./chain-history";
 import type { ChainAccount } from "./token-chain";
+import { createTraderNumbers } from "./trader-numbers";
 import { syncTokenEvents, type TokenEventsRpc } from "./token-events";
 import { syncLiveToken } from "./token-events-runtime";
 import { createMemoryTokenEventStore } from "./token-events-store";
@@ -86,7 +108,7 @@ afterEach(() => {
   // Whatever a test did: every line is a code, and none names the RPC.
   for (const line of errors) {
     expect(line).toMatch(
-      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable|traders: unreadable)|\[trades\] unreadable)$/
+      /^(\[market\] (live-tokens: unreadable|snapshot: (unreadable|tokens_left_out)|pulls: (unreadable|reading failed|reading not started)|owners: unreadable|connections: unreadable|people: unreadable|traders: unreadable|sale: unreadable|participants: unreadable|template: unreadable)|\[trades\] unreadable)$/
     );
   }
 });
@@ -128,21 +150,24 @@ function world() {
     time: 1_762_810_830_000,
     /** The live tokens, as the listing answers them. */
     live: [] as MarketTestToken[],
+    /** The tokens whose sale isn't over, as the listing answers them. */
+    selling: [] as SaleSummary[],
     lists: 0,
     listFails: false,
   };
-  const { snapshot, liveTokens } = createMarketSnapshots({
+  const snapshots = createMarketSnapshots({
     reader: chain.reader,
-    listLiveTokens: async () => {
+    listSales: async () => {
       state.lists += 1;
       if (state.listFails) throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
-      return state.live.map(sale);
+      return [...state.live.map(sale), ...state.selling];
     },
     now: () => state.time,
   });
+  const { snapshot, liveTokens } = snapshots;
   const numbers = async () =>
     (await snapshot())?.tokens.map((token) => token.number) ?? null;
-  return { chain, state, snapshot, liveTokens, numbers };
+  return { chain, state, snapshot, liveTokens, numbers, sale: snapshots.sale };
 }
 
 describe("the server's snapshot", () => {
@@ -239,7 +264,7 @@ describe("the server's snapshot", () => {
           return chain.reader.getAccounts(addresses);
         },
       },
-      listLiveTokens: async () => {
+      listSales: async () => {
         lists += 1;
         return [sale(token)];
       },
@@ -457,6 +482,10 @@ function fakeNode(chain: FakeChain) {
         }),
       };
     }
+    if (method === "getAccountInfo") {
+      const account = chain.accounts.get(params[0] as Address);
+      return { context: { slot: 1 }, value: account ? json(account) : null };
+    }
     throw new Error(`The market asked the node for ${method}`);
   };
   const impl = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -501,6 +530,16 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
     const { GET } = await import("@/app/api/market/tokens/route");
     return GET();
   };
+  const participantsRoute = async (number: string) => {
+    const { GET } =
+      await import("@/app/api/market/tokens/[number]/participants/route");
+    return GET(
+      new Request(
+        `http://localhost:3002/api/market/tokens/${number}/participants`
+      ),
+      { params: Promise.resolve({ number }) }
+    );
+  };
 
   test("from the node's accounts to the routes' answers, with the reads the server allows itself", async () => {
     const chain = createFakeChain();
@@ -508,7 +547,8 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(node.impl);
     try {
       at(0);
-      // TT 7 holds 10 SOL, TT 12 was never bought, TT 31's sale is still open.
+      // TT 7 holds 10 SOL, TT 12 was never bought, TT 31's sale is still
+      // open with 2 SOL in it, under the docs' template of 50 SOL.
       const trusted = await writeLiveToken(chain, {
         number: 7,
         sol: 10n * SOL,
@@ -518,7 +558,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       const fresh = await writeLiveToken(chain, { number: 12 });
       writeTokenState(chain, { number: 7 });
       writeTokenState(chain, { number: 12 });
-      writeTokenState(chain, { number: 31, phase: SalePhase.Open });
+      const selling = await writeSale(chain, {
+        number: 31,
+        presaleTotal: 2n * SOL,
+        depositors: 1,
+      });
+      await writeSettings(chain);
 
       // A path that names no number is refused before anything is read.
       let response = await tokenRoute("abc");
@@ -618,6 +663,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         solUsd: null,
         chart: "none",
         token: body.tokens[0],
+        sale: null,
         // Nobody holds the token on this chain: its holders were read, in
         // one request for every token account of its mint.
         holders: 0,
@@ -628,17 +674,72 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(methods(node.calls).slice(4)).toEqual(["getProgramAccounts"]);
       expect(errors).toEqual(["[market] pulls: unreadable"]);
       errors.length = 0;
-      // A token whose sale is still open isn't live, and has no numbers.
+      // A token whose sale is still open isn't live, and has no numbers:
+      // its route answers the sale, as the token's own state has it now.
+      const TT31_SALE = {
+        number: 31,
+        mint: selling.mint,
+        phase: "open",
+        committed: { usd: null, sol: "2.000000000", lamports: "2000000000" },
+        depositors: 1,
+        closedAt: null,
+        // The database nobody answers at: whose wallet the owner's is
+        // can't be told, so the owner isn't confirmed.
+        ownerConfirmed: false,
+        startingMarketCap: {
+          usd: null,
+          sol: "50.000000000",
+          lamports: "50000000000",
+        },
+        projected: {
+          marketCap: {
+            usd: null,
+            sol: "54.017617999",
+            lamports: "54017617999",
+          },
+          tokens: "796036174716",
+        },
+      };
       response = await tokenRoute("31");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe(
+        "public, max-age=5, s-maxage=5"
+      );
+      const selling31 = await response.text();
+      expect(JSON.parse(selling31)).toEqual({
+        // The sale's figures were read for this answer.
+        readAt: body.readAt + 3,
+        solUsd: null,
+        chart: "none",
+        token: null,
+        sale: TT31_SALE,
+        holders: null,
+        pullHistory: null,
+      });
+      // Nothing of the owner's wallet, or of the node, is in the answer.
+      expect(selling31).not.toContain(selling.owner);
+      expect(selling31).not.toContain("api-key");
+      // Three requests for it: the token's state and the program's
+      // settings, each read by itself, and the owner's token state for
+      // whoever tells whose wallet that is. No holders: it has none yet.
+      expect(methods(node.calls).slice(5).sort()).toEqual([
+        "getAccountInfo",
+        "getAccountInfo",
+        "getMultipleAccounts",
+      ]);
+      expect(errors).toEqual(["[market] traders: unreadable"]);
+      errors.length = 0;
+      // Asked again within its five seconds, by however many: nothing is read.
+      for (let i = 0; i < 20; i++)
+        expect((await tokenRoute("31")).status).toBe(200);
+      expect(node.calls).toHaveLength(8);
+      // A number without a token is the list's to refuse: nothing is read.
+      response = await tokenRoute("32");
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({
-        error: {
-          code: "not_found",
-          message: "No live token has this number",
-        },
+        error: { code: "not_found", message: "No token has this number" },
       });
-      // A token that isn't live has no holders to read.
-      expect(node.calls).toHaveLength(5);
+      expect(node.calls).toHaveLength(8);
 
       // Five seconds on, after a buy of TT 12: the numbers are read again
       // (two requests), the list isn't; and TT 12's holders are read.
@@ -646,37 +747,65 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       at(5_000);
       const bought = (await (
         await tokenRoute("12")
-      ).json()) as MarketTokenPayload;
+      ).json()) as MarketLiveTokenPayload;
       expect(bought.token.trustedWith.lamports).toBe("1000000000");
       expect(bought.token.atMinimum).toBe(false);
       expect(bought.holders).toBe(0);
-      expect(methods(node.calls).slice(5)).toEqual([
+      expect(methods(node.calls).slice(8)).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getProgramAccounts",
       ]);
 
-      // TT 31 launches: it is live from the minute's next list on.
+      // TT 31 is closed and launches. Until the minute's next list it isn't
+      // among the live tokens: its own state says that it launched, and its
+      // route still answers its sale, closed.
       const launched = await writeLiveToken(chain, { number: 31, sol: SOL });
-      writeTokenState(chain, { number: 31 });
+      await writeSale(chain, {
+        number: 31,
+        phase: SalePhase.Live,
+        presaleTotal: 2n * SOL,
+        depositors: 1,
+        closedAt: 1_800_000_500n,
+      });
       at(55_000);
-      expect((await tokenRoute("31")).status).toBe(404);
+      response = await tokenRoute("31");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        readAt: body.readAt + 55,
+        solUsd: null,
+        chart: "none",
+        token: null,
+        sale: { ...TT31_SALE, phase: "closed", closedAt: 1_800_000_500 },
+        holders: null,
+        pullHistory: null,
+      });
+      // The live tokens' numbers, which are five seconds old (two
+      // requests), then its state again and its owner's token state. The
+      // settings aren't a minute old.
+      expect(methods(node.calls).slice(11).sort()).toEqual([
+        "getAccountInfo",
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+      ]);
       at(60_000);
       response = await tokenRoute("31");
       expect(response.status).toBe(200);
-      expect(((await response.json()) as MarketTokenPayload).token.mint).toBe(
-        launched.mint
-      );
-      // The list of live tokens twice, and the holders of TT 7, TT 12 and
+      const live31 = (await response.json()) as MarketLiveTokenPayload;
+      expect(live31.token.mint).toBe(launched.mint);
+      expect(live31.sale).toBeNull();
+      // The list of every token twice, and the holders of TT 7, TT 12 and
       // TT 31 once each.
       expect(
         methods(node.calls).filter((method) => method === "getProgramAccounts")
       ).toHaveLength(5);
       // Nothing failed but the database's reads: the list of pulls once for
-      // TT 12 and once for TT 31, and the lookup of the tokens' owners,
-      // which is tried again after a minute.
+      // TT 12 and once for TT 31, whose wallet TT 31's owner's is, and the
+      // lookup of the tokens' owners, which is tried again after a minute.
       expect(errors).toEqual([
         "[market] pulls: unreadable",
+        "[market] traders: unreadable",
         "[market] owners: unreadable",
         "[market] pulls: unreadable",
       ]);
@@ -727,6 +856,308 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
     }
   });
 
+  test("a token's sale and who is in it, on this server's settings: a flood makes one read of each, and every request waits in the server's line as one reader", async () => {
+    // The same server an hour later, with another chain behind its RPC.
+    const LATER = 3_600_000;
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const chain = createFakeChain();
+    const node = fakeNode(chain);
+    /** What the node was asked, in the order the requests left. */
+    const asked: string[] = [];
+    let answerFirst = () => {};
+    /** The node takes its time over the first request while this is set. */
+    let firstAnswered: Promise<void> | null = null;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const call = JSON.parse(String(init?.body)) as {
+        id: unknown;
+        method: string;
+      };
+      // A reading that isn't the sale's: an address's transactions.
+      if (call.method === "getSignaturesForAddress") {
+        asked.push("another reading");
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: call.id, result: [] }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      asked.push(call.method);
+      if (firstAnswered && asked.length === 1) await firstAnswered;
+      return node.impl(input, init);
+    }) as typeof fetch);
+    const count = (method: string) =>
+      asked.filter((one) => one === method).length;
+    try {
+      at(LATER);
+      // TT 41's sale holds three deposits, TT 42's one. No token is live.
+      const sale = await writeSale(chain, {
+        number: 41,
+        presaleTotal: 8n * SOL + 1_000_000n,
+        depositors: 3,
+      });
+      await writeSale(chain, { number: 42, presaleTotal: SOL, depositors: 1 });
+      // Another template than the chain above had: 1,000 SOL.
+      await writeSettings(chain, { startingMarketCap: 1_000n * SOL });
+      const deposits: [Address, bigint][] = [
+        [addressOf(7, 1), 1_000_000n],
+        [addressOf(7, 2), 5n * SOL],
+        [addressOf(7, 3), 3n * SOL],
+      ];
+      for (const [depositor, amount] of deposits)
+        await writeTicket(chain, { mint: sale.mint, depositor, amount });
+
+      // The list of every token, read as it always was: one search and one
+      // read, straight from the node.
+      let response = await tokensRoute();
+      expect(response.status).toBe(200);
+      expect(((await response.json()) as MarketTokensPayload).tokens).toEqual(
+        []
+      );
+      expect(asked).toEqual(["getProgramAccounts", "getMultipleAccounts"]);
+      expect(errors).toEqual([]);
+      asked.length = 0;
+
+      // A hundred requests at once, for the sale and for who is in it.
+      firstAnswered = new Promise<void>((resolve) => {
+        answerFirst = resolve;
+      });
+      const flood = Array.from({ length: 50 }, () => [
+        tokenRoute("41"),
+        participantsRoute("41"),
+      ]).flat();
+      for (let tries = 0; tries < 500 && asked.length === 0; tries++)
+        await pause(2);
+      // While the sale's first request is with the node, something else is
+      // asked of the server's line.
+      const other = createChainHistory(SECRET_RPC_URL).signatures(
+        addressOf(4, 43),
+        null,
+        5
+      );
+      await pause(50);
+      // Nothing else has left: the line sends one request at a time.
+      expect(asked).toHaveLength(1);
+      answerFirst();
+      firstAnswered = null;
+      const answers = await Promise.all(
+        (await Promise.all(flood)).map(async (answer) => ({
+          status: answer.status,
+          text: await answer.text(),
+        }))
+      );
+      await other;
+
+      // The other reading went out second: the sale's remaining requests
+      // entered the line one at a time, each once the one before it had
+      // been answered, though all of them were asked for before it.
+      expect(asked[1]).toBe("another reading");
+      // One read of the token's state and one of the settings, one search
+      // for the sale's tickets and one read of what it found, and the
+      // owner's token state once: for a hundred requests.
+      expect(count("getAccountInfo")).toBe(2);
+      expect(count("getProgramAccounts")).toBe(1);
+      expect(count("getMultipleAccounts")).toBe(2);
+      expect(asked).toHaveLength(6);
+      // Asked of the server's RPC, and of nothing else.
+      expect(new Set(node.calls.map((call) => call.url))).toEqual(
+        new Set([SECRET_RPC_URL])
+      );
+
+      // Every one of the hundred was answered, each route the same to all.
+      for (const answer of answers) expect(answer.status).toBe(200);
+      const [saleText, participantsText] = [answers[0].text, answers[1].text];
+      for (let at = 0; at < answers.length; at += 2) {
+        expect(answers[at].text).toBe(saleText);
+        expect(answers[at + 1].text).toBe(participantsText);
+      }
+      const read = Math.floor((START + LATER) / 1000);
+      expect(JSON.parse(saleText)).toEqual({
+        readAt: read,
+        solUsd: null,
+        chart: "none",
+        token: null,
+        sale: {
+          number: 41,
+          mint: sale.mint,
+          phase: "open",
+          committed: { usd: null, sol: "8.001000000", lamports: "8001000000" },
+          depositors: 3,
+          closedAt: null,
+          ownerConfirmed: false,
+          // The settings' template as they are now, read for this answer.
+          startingMarketCap: {
+            usd: null,
+            sol: "1000.000000000",
+            lamports: "1000000000000",
+          },
+          // (1,000 + 7.880985)^2 / 1,000 SOL, and 7.880985 / 1,007.880985
+          // of the supply: the 8.001 SOL after the pool's 1.5% fee.
+          projected: {
+            marketCap: {
+              usd: null,
+              sol: "1015.824079923",
+              lamports: "1015824079923",
+            },
+            tokens: "164206575442",
+          },
+        },
+        holders: null,
+        pullHistory: null,
+      });
+      // The largest deposit first. The database nobody answers at: no
+      // depositor's token number is confirmed, so each is a wallet.
+      expect(JSON.parse(participantsText)).toEqual({
+        readAt: read,
+        total: 3,
+        participants: [
+          {
+            party: { wallet: addressOf(7, 2) },
+            amount: { usd: null, sol: "5.000000000", lamports: "5000000000" },
+          },
+          {
+            party: { wallet: addressOf(7, 3) },
+            amount: { usd: null, sol: "3.000000000", lamports: "3000000000" },
+          },
+          {
+            party: { wallet: addressOf(7, 1) },
+            amount: { usd: null, sol: "0.001000000", lamports: "1000000" },
+          },
+        ],
+      });
+      for (const text of [saleText, participantsText]) {
+        expect(text).not.toContain(sale.owner);
+        expect(text).not.toContain("api-key");
+        expect(text).not.toContain("rpc.example.com");
+      }
+      for (const route of [tokenRoute, participantsRoute])
+        expect((await route("41")).headers.get("cache-control")).toBe(
+          "public, max-age=5, s-maxage=5"
+        );
+      // Whose wallet the owner's is couldn't be asked of the database.
+      expect(errors).toEqual(["[market] traders: unreadable"]);
+      errors.length = 0;
+
+      // Asked again at once, by however many: nothing is read.
+      await Promise.all(
+        Array.from({ length: 50 }, () => [
+          tokenRoute("41"),
+          participantsRoute("41"),
+        ]).flat()
+      );
+      expect(asked).toHaveLength(6);
+      // A live token's participants, and a number without a token, are the
+      // list's to refuse: nothing is read for them either.
+      response = await participantsRoute("43");
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({
+        error: {
+          code: "not_found",
+          message: "No token with this number has a trusted sale that runs",
+        },
+      });
+      expect((await participantsRoute("abc")).status).toBe(400);
+      expect(asked).toHaveLength(6);
+
+      // Five seconds on a deposit has landed: the sale's figures are read
+      // again, its participants not yet.
+      await writeSale(chain, {
+        number: 41,
+        presaleTotal: 10n * SOL + 1_000_000n,
+        depositors: 4,
+      });
+      await writeTicket(chain, {
+        mint: sale.mint,
+        depositor: addressOf(7, 4),
+        amount: 2n * SOL,
+      });
+      at(LATER + 5_000);
+      const deposited = (await (
+        await tokenRoute("41")
+      ).json()) as MarketSaleTokenPayload;
+      expect(deposited.readAt).toBe(read + 5);
+      expect(deposited.sale.committed.lamports).toBe("10001000000");
+      expect(deposited.sale.depositors).toBe(4);
+      expect(
+        (
+          (await (
+            await participantsRoute("41")
+          ).json()) as MarketParticipantsPayload
+        ).total
+      ).toBe(3);
+      // The token's state, and its owner's once more.
+      expect(asked.slice(6).sort()).toEqual([
+        "getAccountInfo",
+        "getMultipleAccounts",
+      ]);
+      // Ten seconds after their last read, the participants too.
+      at(LATER + 10_000);
+      const joined = (await (
+        await participantsRoute("41")
+      ).json()) as MarketParticipantsPayload;
+      expect(joined.readAt).toBe(read + 10);
+      expect(joined.total).toBe(4);
+      expect(joined.participants.map((one) => one.party)).toEqual([
+        { wallet: addressOf(7, 2) },
+        { wallet: addressOf(7, 3) },
+        { wallet: addressOf(7, 4) },
+        { wallet: addressOf(7, 1) },
+      ]);
+      // The token's state, the search for the tickets and the read of what
+      // it found, and the four depositors' token states in one request, for
+      // whoever tells which Bench token each of their wallets owns: none.
+      expect(asked.slice(8).sort()).toEqual([
+        "getAccountInfo",
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+        "getProgramAccounts",
+      ]);
+      expect(count("getProgramAccounts")).toBe(2);
+
+      // The node goes down. A sale that was never read has nothing to
+      // serve; one that was is served as it was last read, for a minute.
+      node.state.down = true;
+      errors.length = 0;
+      at(LATER + 20_000);
+      for (const route of [tokenRoute, participantsRoute]) {
+        response = await route("42");
+        expect(response.status).toBe(503);
+        expect(response.headers.get("cache-control")).toBe("no-store");
+        const unavailable = await response.text();
+        expect(
+          (JSON.parse(unavailable) as { error: { code: string } }).error.code
+        ).toBe("unavailable");
+        expect(unavailable).not.toContain("api-key");
+      }
+      response = await tokenRoute("41");
+      expect(response.status).toBe(200);
+      expect(((await response.json()) as MarketSaleTokenPayload).readAt).toBe(
+        read + 10
+      );
+      response = await participantsRoute("41");
+      expect(response.status).toBe(200);
+      at(LATER + 69_999);
+      expect((await tokenRoute("41")).status).toBe(200);
+      at(LATER + 70_000);
+      expect((await tokenRoute("41")).status).toBe(503);
+      expect((await participantsRoute("41")).status).toBe(503);
+      // What failed is logged as a code, once per read, never per visitor.
+      expect(errors.length).toBeGreaterThan(0);
+      expect(errors.join("\n")).not.toContain("api-key");
+      const logged = errors.length;
+      for (let i = 0; i < 20; i++) {
+        await tokenRoute("41");
+        await participantsRoute("41");
+      }
+      expect(errors).toHaveLength(logged);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+    // A dozen requests through the server's line, an eighth of a second apart.
+  }, 30_000);
+
   test("this server's dependencies: no Birdeye key in the tests, so no rate and nobody asked", async () => {
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
       throw new Error("The market fetched something");
@@ -757,7 +1188,7 @@ describe("a hung node", () => {
             ? new Promise(() => {})
             : chain.reader.getAccounts(addresses),
       },
-      listLiveTokens: async () => [sale(token)],
+      listSales: async () => [sale(token)],
       now: () => state.time,
       readTimeoutMs: 20,
     });
@@ -774,7 +1205,7 @@ describe("a hung node", () => {
     const state = { time: 1_762_810_830_000 };
     const { snapshot } = createMarketSnapshots({
       reader: createFakeChain().reader,
-      listLiveTokens: () => new Promise(() => {}),
+      listSales: () => new Promise(() => {}),
       now: () => state.time,
       readTimeoutMs: 20,
     });
@@ -1403,6 +1834,629 @@ describe("the live tokens with their owners, for the server alone", () => {
     w.state.time += 10 * LIVE_TOKENS_REFRESH_MS;
     expect(await w.liveTokens()).toHaveLength(1);
     expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+  });
+});
+
+/** A token whose sale isn't over, as the listing names it. */
+const selling = (
+  number: number,
+  phase: SalePhase = SalePhase.Open
+): SaleSummary => ({
+  owner: saleOwner(number),
+  mint: saleMint(number),
+  number,
+  phase,
+  closedAt: phase === SalePhase.Open ? 0n : 1_800_000_500n,
+  presaleTotal: 2n * SOL,
+  depositors: 1,
+});
+
+describe("the tokens whose sale isn't over, for the server alone", () => {
+  test("by its number: the token's number, its mint and its owner's wallet, from the same read the snapshot uses", async () => {
+    const w = world();
+    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
+    for (const number of [31, 32]) {
+      const listed = await w.sale(String(number));
+      expect(listed).toEqual({
+        number,
+        mint: saleMint(number),
+        owner: saleOwner(number),
+      });
+      // Nothing that changes: no phase, no amount, no count. What the
+      // sale holds is asked of the token's own state.
+      expect(Object.keys(listed!).sort()).toEqual(["mint", "number", "owner"]);
+    }
+    // A live token's sale is over, and a number without a token has none.
+    expect(await w.sale("7")).toBeNull();
+    expect(await w.sale("8")).toBeNull();
+    // One listing for all of it, with the snapshot and the live tokens.
+    await w.snapshot();
+    for (let i = 0; i < 100; i++) await w.sale("31");
+    expect(w.state.lists).toBe(1);
+    // The live tokens are the ones the list has as live, and no other.
+    expect((await w.liveTokens())?.map(({ number }) => number)).toEqual([7]);
+    expect(await w.numbers()).toEqual([7]);
+    expect(w.chain.requests).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  test("only a number's own spelling names its token", async () => {
+    const w = world();
+    w.state.selling = [selling(31), selling(0)];
+    expect((await w.sale("31"))?.number).toBe(31);
+    expect((await w.sale("0"))?.number).toBe(0);
+    for (const not of [
+      "031",
+      "0031",
+      "00",
+      " 31",
+      "31 ",
+      "31\n",
+      "+31",
+      "31.0",
+      "3e1",
+      "0x1f",
+      "３１",
+      "",
+      "4294967327",
+      "31".repeat(200),
+      "number",
+      "__proto__",
+      "constructor",
+    ])
+      expect([not, await w.sale(not)]).toEqual([not, null]);
+    // What isn't even text.
+    for (const not of [31, null, undefined, ["31"]])
+      expect(await w.sale(not as unknown as string)).toBeNull();
+  });
+
+  test("the list is read again after a minute: a token that was opened shows, one that launched is live", async () => {
+    const w = world();
+    const start = w.state.time;
+    w.state.selling = [selling(31)];
+    expect((await w.sale("31"))?.mint).toBe(saleMint(31));
+    // TT 32 is opened and TT 31 launches, a few seconds later.
+    w.state.selling = [selling(32)];
+    w.state.live = [await writeLiveToken(w.chain, { number: 31 })];
+    w.state.time = start + LIVE_TOKENS_REFRESH_MS - 1;
+    expect(await w.sale("32")).toBeNull();
+    expect((await w.sale("31"))?.mint).toBe(saleMint(31));
+    expect(await w.liveTokens()).toEqual([]);
+    expect(w.state.lists).toBe(1);
+    w.state.time = start + LIVE_TOKENS_REFRESH_MS;
+    expect((await w.sale("32"))?.owner).toBe(saleOwner(32));
+    expect(await w.sale("31")).toBeNull();
+    expect((await w.liveTokens())?.map(({ number }) => number)).toEqual([31]);
+    expect(await w.numbers()).toEqual([31]);
+    expect(w.state.lists).toBe(2);
+  });
+
+  test("without any list: none; a list that can't be read again answers on, however old", async () => {
+    const w = world();
+    w.state.listFails = true;
+    expect(await w.sale("31")).toBeNull();
+    expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+    errors.length = 0;
+
+    w.state.listFails = false;
+    w.state.selling = [selling(31)];
+    w.state.time += MARKET_REFRESH_MS;
+    expect((await w.sale("31"))?.number).toBe(31);
+    w.state.listFails = true;
+    w.state.time += 10 * LIVE_TOKENS_REFRESH_MS;
+    // A token's number, mint and owner never change: what is asked of the
+    // token's own state says where its sale stands by now.
+    expect(await w.sale("31")).toEqual({
+      number: 31,
+      mint: saleMint(31),
+      owner: saleOwner(31),
+    });
+    expect(errors).toEqual(["[market] live-tokens: unreadable"]);
+  });
+
+  test("a number that two token states of the list claim is nobody's", async () => {
+    const w = world();
+    // The program gives each number one token: a list that says otherwise
+    // is no ground to show a sale on.
+    w.state.selling = [
+      selling(31),
+      { ...selling(31), mint: saleMint(77), owner: saleOwner(77) },
+      selling(32),
+    ];
+    expect(await w.sale("31")).toBeNull();
+    expect((await w.sale("32"))?.number).toBe(32);
+    // A live token's number, claimed by a token whose sale isn't over.
+    const both = world();
+    both.state.live = [await writeLiveToken(both.chain, { number: 7 })];
+    both.state.selling = [
+      { ...selling(7), mint: saleMint(78), owner: saleOwner(78) },
+    ];
+    expect(await both.sale("7")).toBeNull();
+    expect(await both.numbers()).toEqual([7]);
+  });
+});
+
+// ---------------------------------------------------------------- a token's trusted sale, for its routes
+
+describe("a token's trusted sale, for its routes", () => {
+  const START = 1_762_810_830_000;
+  /** The nth depositor's wallet. */
+  const depositor = (n: number) => addressOf(7, n);
+
+  /**
+   * A server's sales over a node behind `fetch` and a database a test
+   * fills: its list, its sale book and the wallets' token numbers, put
+   * together as on the server, and the two routes' handlers on top.
+   */
+  function sales() {
+    const chain = createFakeChain();
+    const node = fakeNode(chain);
+    spies.push(spyOn(globalThis, "fetch").mockImplementation(node.impl));
+    const state = {
+      time: START,
+      /** The tokens as the server's list names them. */
+      listed: [] as SaleSummary[],
+      /** Bench's members, by wallet: the token number in their own row. */
+      members: new Map<string, { tokenNumber: number }>(),
+      membersFail: false,
+      /** The wallets the database was asked about, one entry per read. */
+      memberReads: [] as string[][],
+    };
+    const now = () => state.time;
+    const snapshots = createMarketSnapshots({
+      reader: chain.reader,
+      listSales: async () => state.listed,
+      now,
+    });
+    // Sent at once: what waits where is the server's wiring to say.
+    const rpc = createSaleRpc(SECRET_RPC_URL, (request) =>
+      request(new AbortController().signal)
+    );
+    const sale = createSaleDependencies({
+      sale: snapshots.sale,
+      book: createSaleBook({ rpc, now }),
+      parties: createTraderNumbers({
+        accounts: (addresses) => rpc.accounts(addresses),
+        async membersForWallets(wallets) {
+          state.memberReads.push([...wallets]);
+          if (state.membersFail)
+            throw new Error("connect ECONNREFUSED database-secret");
+          return new Map(
+            wallets.flatMap((wallet) =>
+              state.members.has(wallet)
+                ? [[wallet, state.members.get(wallet)!] as const]
+                : []
+            )
+          );
+        },
+        now,
+      }),
+    });
+    const tokenDeps: MarketTokenDependencies = {
+      snapshot: snapshots.snapshot,
+      solUsd: async () => null,
+      chart: () => "none",
+      connections: async () => null,
+      confirmedOwners: async () => null,
+      storedPulls: async () => ({ pulls: [], stored: 0 }),
+      readBehind: () => {},
+      holders: async () => null,
+      listedSale: sale.listedSale,
+      saleFigures: sale.saleFigures,
+      startingMarketCap: sale.startingMarketCap,
+      saleOwnerConfirmed: sale.saleOwnerConfirmed,
+      now,
+    };
+    const participantsDeps: MarketParticipantsDependencies = {
+      snapshot: snapshots.snapshot,
+      solUsd: async () => null,
+      listedSale: sale.listedSale,
+      saleFigures: sale.saleFigures,
+      saleParticipants: sale.saleParticipants,
+      partyNumbers: sale.partyNumbers,
+    };
+    /**
+     * Opens token `number`'s sale: its state on the chain, with 2 SOL in
+     * it, and its entry in the list, which knows nothing of the 2 SOL.
+     */
+    const open = async (number: number) => {
+      const written = await writeSale(chain, {
+        number,
+        presaleTotal: 2n * SOL,
+        depositors: 1,
+      });
+      state.listed.push({
+        ...selling(number),
+        presaleTotal: 0n,
+        depositors: 0,
+      });
+      return written;
+    };
+    const tokenOf = (number: number) =>
+      handleMarketToken(String(number), tokenDeps);
+    /** The token route's answer for `number`: the sale, or the status it refused with. */
+    const saleOf = async (number: number) => {
+      const response = await tokenOf(number);
+      const text = await response.text();
+      // Whatever it answers: nothing of the owner's wallet.
+      expect(text).not.toContain(saleOwner(number));
+      return response.status === 200
+        ? (JSON.parse(text) as MarketSaleTokenPayload).sale
+        : response.status;
+    };
+    const participantsOf = (number: number) =>
+      handleMarketParticipants(String(number), participantsDeps);
+    const methods = () => node.calls.map((call) => call.method);
+    return {
+      chain,
+      node,
+      state,
+      sale,
+      open,
+      tokenOf,
+      saleOf,
+      participantsOf,
+      methods,
+    };
+  }
+
+  test("a sale is the token's own state's, found by the wallet the list names; a handler is given the number and the mint", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    const written = await s.open(31);
+    expect(await s.sale.listedSale("31")).toEqual({
+      number: 31,
+      mint: written.mint,
+    });
+    // The list says so by itself: nothing was read.
+    expect(s.node.calls).toEqual([]);
+    expect(await s.saleOf(31)).toMatchObject({
+      number: 31,
+      mint: written.mint,
+      phase: "open",
+      // The chain's 2 SOL, not what the list had when it was read.
+      committed: { sol: "2.000000000" },
+      depositors: 1,
+      projected: { tokens: "796036174716" },
+    });
+    // The token's state and the settings, each read by itself, and the
+    // owner's token state for whoever tells whose wallet that is.
+    expect(s.methods().sort()).toEqual([
+      "getAccountInfo",
+      "getAccountInfo",
+      "getMultipleAccounts",
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  test("the template is the settings' own: without one a sale isn't answered, and another one gives another projection", async () => {
+    const s = sales();
+    await s.open(31);
+    // No settings on this chain at all, then settings without a template.
+    expect(await s.saleOf(31)).toBe(503);
+    await writeSettings(s.chain, { startingMarketCap: 0n });
+    s.state.time += 5_000;
+    expect(await s.saleOf(31)).toBe(503);
+    expect(await s.sale.startingMarketCap()).toBeNull();
+    // The admin sets one: TT 15's on devnet, 0.5 SOL.
+    await writeSettings(s.chain, { startingMarketCap: SOL / 2n });
+    s.state.time += 60_000;
+    expect(await s.sale.startingMarketCap()).toBe(500_000_000n);
+    expect(await s.saleOf(31)).toMatchObject({
+      startingMarketCap: { sol: "0.500000000" },
+      // (0.5 + 1.97)^2 / 0.5 SOL, and 1.97 / 2.47 of the supply.
+      projected: {
+        marketCap: { lamports: "12201799999" },
+        tokens: "16748987854266",
+      },
+    });
+    // Settings that were never there aren't a failed read: nothing to log.
+    expect(errors).toEqual([]);
+  });
+
+  test("the owner is confirmed where the wallet the chain names is the wallet of the member whose token number that is", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    await s.open(31);
+    s.state.members.set(saleOwner(31), { tokenNumber: 31 });
+    expect(await s.saleOf(31)).toMatchObject({ ownerConfirmed: true });
+    // Asked of the database for the owner's wallet, and for nothing else.
+    expect(s.state.memberReads).toEqual([[saleOwner(31)]]);
+    // Confirmed for good: neither the node nor the database is asked for
+    // it again, an hour and a hundred answers later.
+    const asked = s
+      .methods()
+      .filter((method) => method === "getMultipleAccounts").length;
+    for (let i = 0; i < 100; i++) {
+      s.state.time += 36_000;
+      expect(await s.saleOf(31)).toMatchObject({ ownerConfirmed: true });
+    }
+    expect(s.state.memberReads).toHaveLength(1);
+    expect(
+      s.methods().filter((method) => method === "getMultipleAccounts")
+    ).toHaveLength(asked);
+    expect(errors).toEqual([]);
+  });
+
+  test("a wallet that is no member's confirms nobody; it is looked up again a minute later", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    await s.open(31);
+    expect(await s.saleOf(31)).toMatchObject({
+      ownerConfirmed: false,
+      committed: { sol: "2.000000000" },
+    });
+    expect(s.state.memberReads).toEqual([[saleOwner(31)]]);
+    // Within the minute, however many ask: not again.
+    s.state.time += 59_999;
+    expect(await s.saleOf(31)).toMatchObject({ ownerConfirmed: false });
+    expect(s.state.memberReads).toHaveLength(1);
+    // The wallet turns out to be a member's, with this token's number.
+    s.state.members.set(saleOwner(31), { tokenNumber: 31 });
+    s.state.time += 1;
+    expect(await s.saleOf(31)).toMatchObject({ ownerConfirmed: true });
+    expect(s.state.memberReads).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  test("a member with another token number confirms nobody", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    await s.open(31);
+    await s.open(32);
+    // The wallet TT 31's state names belongs to the member whose number is 32.
+    s.state.members.set(saleOwner(31), { tokenNumber: 32 });
+    // And TT 32's wallet to a member whose number is 31.
+    s.state.members.set(saleOwner(32), { tokenNumber: 31 });
+    expect(await s.saleOf(31)).toMatchObject({
+      ownerConfirmed: false,
+      committed: { sol: "2.000000000" },
+    });
+    expect(await s.saleOf(32)).toMatchObject({ ownerConfirmed: false });
+    expect(errors).toEqual([]);
+  });
+
+  test("a wallet confirmed to own another token than the list names confirms nobody", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    // The list names TT 31 as this wallet's. The chain has TT 99 at the
+    // wallet's own address, and Bench's database agrees that it is theirs.
+    await writeSale(s.chain, { number: 99, owner: saleOwner(31) });
+    s.state.listed.push(selling(31));
+    s.state.members.set(saleOwner(31), { tokenNumber: 99 });
+    expect(await s.sale.saleOwnerConfirmed("31")).toBe(false);
+    // The wallet's token was looked up, and found: it just isn't this one.
+    expect(s.state.memberReads).toEqual([[saleOwner(31)]]);
+    // Nor is such a state a reading of TT 31's sale.
+    expect(await s.saleOf(31)).toBe(503);
+    errors.length = 0;
+  });
+
+  test("a database that can't be read confirms nobody, and the chain's figures are answered all the same", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    await s.open(31);
+    s.state.members.set(saleOwner(31), { tokenNumber: 31 });
+    s.state.membersFail = true;
+    const unconfirmed = await s.saleOf(31);
+    expect(unconfirmed).toMatchObject({
+      ownerConfirmed: false,
+      phase: "open",
+      committed: { sol: "2.000000000", lamports: "2000000000" },
+      depositors: 1,
+      startingMarketCap: { lamports: "50000000000" },
+      projected: { tokens: "796036174716" },
+    });
+    // One line, a code: never the error's text.
+    expect(errors).toEqual(["[market] traders: unreadable"]);
+    // Not asked again for five seconds, whoever asks.
+    for (let i = 0; i < 50; i++) await s.saleOf(31);
+    expect(s.state.memberReads).toHaveLength(1);
+    // The database is back: confirmed with the next read.
+    s.state.membersFail = false;
+    s.state.time += 5_000;
+    // The same figures, read again; only the owner's flag has changed.
+    expect(await s.saleOf(31)).toEqual({
+      ...(unconfirmed as MarketSale),
+      ownerConfirmed: true,
+    });
+    expect(errors).toHaveLength(1);
+  });
+
+  test("a node that can't be asked whose token the wallet owns confirms nobody either", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    await s.open(31);
+    // The figures are read; the database fails, so nothing is kept of the owner.
+    s.state.membersFail = true;
+    expect(await s.saleOf(31)).toMatchObject({ ownerConfirmed: false });
+    s.state.membersFail = false;
+    s.state.members.set(saleOwner(31), { tokenNumber: 31 });
+    // Then the node goes down: the figures in hand are served, and the
+    // owner stays unconfirmed, though the database would agree.
+    s.node.state.down = true;
+    s.state.time += 5_000;
+    expect(await s.saleOf(31)).toMatchObject({
+      ownerConfirmed: false,
+      committed: { sol: "2.000000000" },
+    });
+    expect(s.state.memberReads).toHaveLength(1);
+    expect(errors.join("\n")).not.toContain("api-key");
+    errors.length = 0;
+  });
+
+  test("nothing is read, of the node or of the database, for a number the list has no sale for", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    await s.open(31);
+    // TT 7 is live: its sale is over.
+    await writeLiveToken(s.chain, { number: 7 });
+    s.state.listed.push(selling(7, SalePhase.Live));
+    for (const number of ["99", "031", "7", "", "4294967327"]) {
+      expect(await s.sale.listedSale(number)).toBeNull();
+      expect(await s.sale.saleFigures(number)).toBeNull();
+      expect(await s.sale.saleParticipants(number)).toBeNull();
+      expect(await s.sale.saleOwnerConfirmed(number)).toBe(false);
+    }
+    expect(await s.saleOf(99)).toBe(404);
+    expect((await s.participantsOf(99)).status).toBe(404);
+    expect(s.node.calls).toEqual([]);
+    expect(s.state.memberReads).toEqual([]);
+    // Nothing was begun, so nothing failed.
+    expect(errors).toEqual([]);
+  });
+
+  test("a participant is a token number where the chain and the database agree, and the bare wallet otherwise; a number never comes with its wallet", async () => {
+    const s = sales();
+    const sale = await s.open(31);
+    const deposits: [number, bigint][] = [
+      [1, 5n * SOL],
+      [2, 3n * SOL],
+      [3, 2n * SOL],
+      [4, SOL],
+    ];
+    for (const [n, amount] of deposits)
+      await writeTicket(s.chain, {
+        mint: sale.mint,
+        depositor: depositor(n),
+        amount,
+      });
+    // The first depositor owns TT 9, by the chain and by Bench's database.
+    await writeSale(s.chain, { number: 9, owner: depositor(1) });
+    s.state.members.set(depositor(1), { tokenNumber: 9 });
+    // The second owns TT 10 on the chain; the database has that wallet's
+    // member under another number.
+    await writeSale(s.chain, { number: 10, owner: depositor(2) });
+    s.state.members.set(depositor(2), { tokenNumber: 11 });
+    // The third owns TT 12 on the chain, and is no member.
+    await writeSale(s.chain, { number: 12, owner: depositor(3) });
+    // The fourth is a member, with a number, and owns no token on the chain.
+    s.state.members.set(depositor(4), { tokenNumber: 13 });
+
+    const response = await s.participantsOf(31);
+    expect(response.status).toBe(200);
+    const text = await response.text();
+    expect(JSON.parse(text)).toEqual({
+      readAt: START / 1000,
+      total: 4,
+      participants: [
+        {
+          party: { tt: 9 },
+          amount: { usd: null, sol: "5.000000000", lamports: "5000000000" },
+        },
+        {
+          party: { wallet: depositor(2) },
+          amount: { usd: null, sol: "3.000000000", lamports: "3000000000" },
+        },
+        {
+          party: { wallet: depositor(3) },
+          amount: { usd: null, sol: "2.000000000", lamports: "2000000000" },
+        },
+        {
+          party: { wallet: depositor(4) },
+          amount: { usd: null, sol: "1.000000000", lamports: "1000000000" },
+        },
+      ],
+    });
+    // The number in the wallet's place, never beside it; and nothing of
+    // the sale's owner.
+    expect(text).not.toContain(depositor(1));
+    expect(text).not.toContain(sale.owner);
+    // Whose wallets these are was asked only for the ones the chain names.
+    expect(s.state.memberReads).toEqual([
+      [depositor(1), depositor(2), depositor(3)],
+    ]);
+    expect(errors).toEqual([]);
+
+    // With the database down a new depositor's number can't be told: that
+    // one is a wallet, and the list stands.
+    await writeTicket(s.chain, {
+      mint: sale.mint,
+      depositor: depositor(5),
+      amount: 4n * SOL,
+    });
+    await writeSale(s.chain, { number: 14, owner: depositor(5) });
+    s.state.members.set(depositor(5), { tokenNumber: 14 });
+    s.state.membersFail = true;
+    s.state.time += 60_000;
+    const later = (await (
+      await s.participantsOf(31)
+    ).json()) as MarketParticipantsPayload;
+    expect(later.participants.map((one) => one.party)).toEqual([
+      { tt: 9 },
+      { wallet: depositor(5) },
+      { wallet: depositor(2) },
+      { wallet: depositor(3) },
+      { wallet: depositor(4) },
+    ]);
+    expect(errors).toEqual(["[market] traders: unreadable"]);
+  });
+
+  test("a flood of requests for a sale and for who is in it makes one read of each", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    const sale = await s.open(31);
+    for (const n of [1, 2, 3])
+      await writeTicket(s.chain, {
+        mint: sale.mint,
+        depositor: depositor(n),
+        amount: BigInt(n) * SOL,
+      });
+    const answers = await Promise.all(
+      Array.from({ length: 200 }, (_, at) =>
+        at % 2 === 0 ? s.tokenOf(31) : s.participantsOf(31)
+      )
+    );
+    for (const answer of answers) expect(answer.status).toBe(200);
+    const count = (method: string) =>
+      s.methods().filter((one) => one === method).length;
+    // The token's state once and the settings once.
+    expect(count("getAccountInfo")).toBe(2);
+    // The search for the sale's tickets once.
+    expect(count("getProgramAccounts")).toBe(1);
+    // The read of the tickets it found, the owner's token state, and the
+    // depositors' token states: once each.
+    expect(count("getMultipleAccounts")).toBe(3);
+    expect(s.node.calls).toHaveLength(6);
+    // None of the four wallets owns a token the chain shows for it but the
+    // owner's own: the database was asked once, about that one.
+    expect(s.state.memberReads).toEqual([[sale.owner]]);
+  });
+
+  test("launched since the list was read: the route still answers the sale, closed, and its participants are refused without their tickets being read", async () => {
+    const s = sales();
+    await writeSettings(s.chain);
+    const sale = await s.open(31);
+    await writeTicket(s.chain, {
+      mint: sale.mint,
+      depositor: depositor(1),
+      amount: 2n * SOL,
+    });
+    expect((await s.participantsOf(31)).status).toBe(200);
+    // The owner closes, the launch lands, and the first payouts close
+    // their tickets: the list is still the one from before.
+    await writeSale(s.chain, {
+      number: 31,
+      phase: SalePhase.Live,
+      presaleTotal: 2n * SOL,
+      depositors: 1,
+      closedAt: 1_762_810_840n,
+    });
+    s.state.time += 10_000;
+    const searches = s
+      .methods()
+      .filter((method) => method === "getProgramAccounts").length;
+    expect(await s.saleOf(31)).toMatchObject({
+      phase: "closed",
+      closedAt: 1_762_810_840,
+      committed: { sol: "2.000000000" },
+    });
+    const refused = await s.participantsOf(31);
+    expect(refused.status).toBe(404);
+    expect(
+      s.methods().filter((method) => method === "getProgramAccounts")
+    ).toHaveLength(searches);
   });
 });
 

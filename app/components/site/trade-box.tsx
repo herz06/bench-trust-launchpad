@@ -4,7 +4,7 @@ import { address } from "@solana/kit";
 import { useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
 import { useTrade } from "@/app/lib/hooks/use-trade";
-import type { MarketTokenPayload } from "@/app/lib/market/types";
+import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import { formatSolPrecise, lamportsLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
@@ -128,7 +128,7 @@ function SignInButton() {
  * than that quote (app/lib/trade/client.ts): built, signed and sent in
  * this browser, with no server of Bench's in its path.
  */
-export function TradeBox({ market }: { market: MarketTokenPayload }) {
+export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const { token } = market;
   const { me } = useSession();
   const wallet = me?.wallet ?? null;

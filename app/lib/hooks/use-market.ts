@@ -70,11 +70,15 @@ export function useMarketTokens() {
 }
 
 /**
- * One live token's numbers, by its number (the n in "TT n"), kept up to
- * date. Nothing is asked while `number` isn't a token number.
+ * One token, by its number (the n in "TT n"), kept up to date: a live
+ * token's numbers (`market.token`), or, while its trusted sale runs, that
+ * sale (`market.sale`). Nothing is asked while `number` isn't a token
+ * number.
  *
- * `market` is null until the first answer. For a token that isn't live it
- * stays null, and `error.code` is "not_found".
+ * `market` is null until the first answer. For a number Bench's server
+ * knows no token of it stays null, and `error.code` is "not_found": the
+ * server's list of tokens is up to a minute old, so a token that was just
+ * opened isn't found yet.
  */
 export function useMarketToken(number?: number | null) {
   const tokenNumber =
