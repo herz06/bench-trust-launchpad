@@ -112,10 +112,6 @@ export function ProfileView() {
   );
 }
 
-/** Whether the member's own profile is published (GET /api/me). */
-const publishedOf = (me: MePayload) =>
-  (me as MePayload & { published?: boolean }).published === true;
-
 /** The clock in milliseconds, read again every five seconds. */
 function useNow(): number {
   const [now, setNow] = useState(() => Date.now());
@@ -132,7 +128,7 @@ function SignedInProfile({ me }: { me: MePayload }) {
   const now = useNow();
   const view = read ? myTokenOf(read.readiness, Math.floor(now / 1000)) : null;
   const pulls = view?.kind === "live" ? view.pulls : 0;
-  const isPublic = profileIsPublic(publishedOf(me), pulls);
+  const isPublic = profileIsPublic(me.published, pulls);
 
   return (
     <>
@@ -289,7 +285,7 @@ function MyTokenSection({
       ? BigInt(market.token.trustedWith.lamports)
       : null,
   });
-  const publish = publishBoxOf(publishedOf(me), live?.pulls ?? 0);
+  const publish = publishBoxOf(me.published, live?.pulls ?? 0);
 
   if (view.kind === "none")
     return (
@@ -748,10 +744,13 @@ function MyTokenSection({
   );
 }
 
-/** "Through your trusted sale", "Bought on the market". */
+/**
+ * How a holder came by their tokens: paid out by the trusted sale, or not
+ * (bought on the market, or sent to them by someone).
+ */
 const VIA: Record<NonNullable<MyHolder["via"]>, string> = {
   trusted_sale: "Through your trusted sale",
-  market: "Bought on the market",
+  market: "Bought or received outside the sale",
 };
 
 function HoldersList({ wallet }: { wallet: string }) {
@@ -790,7 +789,7 @@ function HoldersList({ wallet }: { wallet: string }) {
             aria-pressed={group === "market"}
             onClick={() => setGroup("market")}
           >
-            Market ({count("market")})
+            Others ({count("market")})
           </button>
         </div>
       </div>
