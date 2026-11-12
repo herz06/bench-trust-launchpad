@@ -420,6 +420,7 @@ Details and exact values live in the files above.
                 - `smoke3` signed in for the first time: the terms, then the account's step with the handle and the name X gave filled in, then the code. A wrong code was refused, the right one from the dev outbox was taken. The invite was waiting with its sender's `TT 17`, "Liquidity pulled" and what it is trusted with. After the pop-up and the accept the two were connected.
                 - `smoke3` invited `smoke4`, who signed up and accepted the same way. Both new members' tokens (TT 19 and TT 20) were opened on devnet by the accept's follow-up, 0.0192302 SOL each from `bench_payer`, the second about eleven minutes after the accept: that long the read-back from Arweave took.
                 - The suggestions while typing, the three lists, "How it works", and the page at a phone's width (no page wider than the screen).
+                - `outsider5`, whom nobody had invited, signed up the same way and read why the page is closed to them, with the way to Trade.
             - **Found by the browser check:** the two GET routes refused every request of a real browser, since they asked for an origin (fixed, with a test).
             - **Not seen:** a real mail through Resend and a real lookup at twitterapi.io. This machine has neither key yet, so the dev outbox and the fake accounts stood in. What the two clients assume about the services' answers is listed in their files' tests; one mail and one lookup with real keys are still to do.
         - **Known limits:**
