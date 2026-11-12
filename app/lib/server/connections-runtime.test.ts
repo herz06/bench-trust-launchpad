@@ -1,11 +1,24 @@
 import "./test-env";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import type { ConnectionsAction } from "./connections-handlers";
+import {
+  connectionsDependencies,
   createConnectionsDependencies,
   TokenOpenerNotConfiguredError,
   type ConnectionsRuntimeParts,
 } from "./connections-runtime";
 import { invitationMail, type Mail } from "./mailer";
+import { TEST_APP_ORIGIN } from "./test-env";
 import type { OpenOutcome } from "./token-opening";
 import { XDirectoryError, type XAccount, type XDirectory } from "./x-directory";
 
@@ -27,7 +40,10 @@ beforeEach(() => {
     errors.push(line.join(" "));
   });
 });
-afterEach(() => spy.mockRestore());
+afterEach(() => {
+  spy.mockRestore();
+  setSystemTime();
+});
 
 /** The runtime over parts a test steers; what was asked of them, and the tasks left for after the answer. */
 function runtime(overrides: Partial<ConnectionsRuntimeParts> = {}) {
@@ -73,6 +89,9 @@ function runtime(overrides: Partial<ConnectionsRuntimeParts> = {}) {
     sameOrigin: () => true,
     isNetworkMember: async () => true,
     overview: async () => {
+      throw new Error("not asked for here");
+    },
+    assertInvitesLeft: async () => {
       throw new Error("not asked for here");
     },
     sendInvite: async () => {
@@ -311,5 +330,171 @@ describe("the rest is passed through", () => {
         new Request("http://localhost/x", { headers: { origin: "ok" } })
       )
     ).toBe(true);
+  });
+});
+
+describe("this server's own dependencies: what the route files pass", () => {
+  const MINUTE = 60_000;
+
+  test("each route's limit per member and ten minutes: 300 lists, 120 searches, 20 invites, 20 accepts", () => {
+    const deps = connectionsDependencies(() => {});
+    const limits: Record<ConnectionsAction, number> = {
+      list: 300,
+      search: 120,
+      invite: 20,
+      accept: 20,
+    };
+    const start = new Date("2026-11-12T12:00:00Z");
+    for (const [what, limit] of Object.entries(limits) as Array<
+      [ConnectionsAction, number]
+    >) {
+      // A member nobody has counted yet: the limiters live as long as the process.
+      const member = crypto.randomUUID();
+      setSystemTime(start);
+      for (let asked = 0; asked < limit; asked++)
+        expect(deps.allow(member, what)).toBe(true);
+      expect(deps.allow(member, what)).toBe(false);
+      // Another member, and the same member's other routes, are untouched.
+      expect(deps.allow(crypto.randomUUID(), what)).toBe(true);
+      setSystemTime(new Date(start.getTime() + 10 * MINUTE - 1));
+      expect(deps.allow(member, what)).toBe(false);
+      setSystemTime(new Date(start.getTime() + 10 * MINUTE));
+      expect(deps.allow(member, what)).toBe(true);
+    }
+  });
+
+  test("Bench's own origin for a POST and no other", () => {
+    const { sameOrigin } = connectionsDependencies(() => {});
+    const from = (origin?: string) =>
+      new Request(`${TEST_APP_ORIGIN}/api/connections/accept`, {
+        method: "POST",
+        headers: origin === undefined ? {} : { origin },
+      });
+    expect(sameOrigin(from(TEST_APP_ORIGIN))).toBe(true);
+    for (const origin of [
+      undefined,
+      "null",
+      "https://evil.example",
+      `${TEST_APP_ORIGIN}.evil.example`,
+    ])
+      expect(sameOrigin(from(origin))).toBe(false);
+  });
+
+  test("a server that can't open tokens says so in one fixed line, once the answer is out", async () => {
+    const later: Array<() => Promise<void>> = [];
+    const deps = connectionsDependencies((task) => void later.push(task));
+    deps.openTokens(ME, OTHER);
+    // Nothing ran yet: it is left for after the answer.
+    expect(later).toHaveLength(1);
+    expect(errors).toEqual([]);
+    for (const task of later) await task();
+    // The tests' settings name no key to open tokens with.
+    expect(errors).toEqual(["[connections] token not opened: not_configured"]);
+  });
+});
+
+describe("the connections routes", () => {
+  const ROOT = path.resolve(import.meta.dir, "../../..");
+  /** Each route file, what it answers, and the handler it hands the request to. */
+  const ROUTES: Array<[string, "GET" | "POST", string]> = [
+    ["app/api/connections/route.ts", "GET", "handleConnectionsOverview"],
+    ["app/api/connections/search/route.ts", "GET", "handleConnectionsSearch"],
+    ["app/api/connections/invites/route.ts", "POST", "handleInvite"],
+    ["app/api/connections/accept/route.ts", "POST", "handleAccept"],
+  ];
+  /** A source without its comments: what it does, not what it says about itself. */
+  const codeOf = (source: string) =>
+    source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+  test("each hands the request to its handler with this server's dependencies and Next's `after`, and answers nothing of its own", () => {
+    for (const [file, method, handler] of ROUTES) {
+      const source = codeOf(readFileSync(path.join(ROOT, file), "utf8"));
+      const returns = [...source.matchAll(/\breturn\b[^;]*;/g)].map(
+        ([statement]) => statement.replace(/\s+/g, " ")
+      );
+      expect({ file, returns }).toEqual({
+        file,
+        returns: [
+          `return ${handler}(request, connectionsDependencies(after));`,
+        ],
+      });
+      // What follows an answer is kept alive by Next's own `after`.
+      expect(source).toContain('import { after } from "next/server";');
+      // One method, and no answer made in the route itself.
+      expect({
+        file,
+        methods: [
+          ...source.matchAll(/export (?:async )?function ([A-Z]+)\b/g),
+        ].map(([, name]) => name),
+      }).toEqual({ file, methods: [method] });
+      expect({ file, own: /\bResponse\b/.test(source) }).toEqual({
+        file,
+        own: false,
+      });
+      // Answered on every request, never at build time.
+      expect(source).toContain('export const dynamic = "force-dynamic";');
+    }
+  });
+
+  test("a POST from another origin is refused before any session or database", async () => {
+    const modules = await Promise.all([
+      import("@/app/api/connections/invites/route"),
+      import("@/app/api/connections/accept/route"),
+    ]);
+    for (const { POST, dynamic } of modules) {
+      expect(dynamic).toBe("force-dynamic");
+      for (const origin of ["https://evil.example", undefined]) {
+        const response = await POST(
+          new Request(`${TEST_APP_ORIGIN}/api/connections/x`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              ...(origin === undefined ? {} : { origin }),
+            },
+            body: JSON.stringify({ handle: "lena", requestId: ME }),
+          })
+        );
+        expect(response.status).toBe(403);
+        expect(response.headers.get("cache-control")).toBe("private, no-store");
+        expect(await response.json()).toEqual({
+          error: {
+            code: "forbidden",
+            message: "Send connections requests from Bench's own page",
+          },
+        });
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("a GET names no origin and is not refused for it; without a session to read, it answers that connections are unavailable, never anyone's lists", async () => {
+    // Outside a request there are no cookies to read: the session's code
+    // fails, and the routes answer 503 with a fixed line.
+    const routes = await Promise.all([
+      import("@/app/api/connections/route"),
+      import("@/app/api/connections/search/route"),
+    ]);
+    const lines: string[] = [];
+    for (const [index, { GET, dynamic }] of routes.entries()) {
+      expect(dynamic).toBe("force-dynamic");
+      const response = await GET(
+        new Request(
+          `${TEST_APP_ORIGIN}/api/connections${index === 0 ? "" : "/search?q=lena"}`
+        )
+      );
+      expect(response.status).toBe(503);
+      expect(response.headers.get("cache-control")).toBe("private, no-store");
+      expect(await response.json()).toEqual({
+        error: {
+          code: "unavailable",
+          message: "Connections aren't available right now",
+        },
+      });
+      lines.push(...errors.splice(0));
+    }
+    expect(lines).toEqual([
+      "[connections] list failed",
+      "[connections] search failed",
+    ]);
   });
 });

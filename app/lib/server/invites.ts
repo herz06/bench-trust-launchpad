@@ -35,7 +35,11 @@ import { MEMBER_ID } from "./member-sql";
  *   thing that can be done with an invite. Invites and connections are
  *   permanent: the database refuses to change or remove them
  *   (migrations 0006 and 0007), so nothing here tries.
- * - **A member sends at most 50 invites in 24 hours.**
+ * - **A member sends at most 50 invites in 24 hours.** The count and the
+ *   invite that follows it are one step per sender (a lock on the sender,
+ *   taken after the pair's), so invites sent at once can't pass it.
+ *   `assertInvitesLeft` says the same before an X account is looked up, so
+ *   a member past the limit costs no lookup.
  *
  * What leaves this module names members by their internal id only where
  * the caller needs it for the next step (opening tokens, a mail); the rows
@@ -91,6 +95,64 @@ async function lockPair(tx: Transaction, xUserIdA: string, xUserIdB: string) {
   await tx.execute(
     sql`select pg_advisory_xact_lock(hashtextextended(${`pair:${key}`}, 0))`
   );
+}
+
+/**
+ * Serializes one member's invites, so the day's count and the invite that
+ * follows it are one step. Always taken after the pair's lock, and by
+ * nothing that takes a pair's lock afterwards: no two transactions can wait
+ * for each other over these.
+ */
+async function lockSender(tx: Transaction, memberId: string) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`sender:${memberId}`}, 0))`
+  );
+}
+
+/** How many invites a member has sent in the 24 hours before `now`. */
+async function sentInLastDay(
+  reader: Pick<Database, "select">,
+  memberId: string,
+  now: Date
+): Promise<number> {
+  const [{ sentToday }] = await reader
+    .select({ sentToday: count() })
+    .from(connectionRequests)
+    .where(
+      and(
+        eq(connectionRequests.fromUserId, memberId),
+        gt(
+          connectionRequests.createdAt,
+          new Date(now.getTime() - 24 * 60 * 60 * 1000)
+        )
+      )
+    );
+  return sentToday;
+}
+
+const dailyLimitReached = () =>
+  new InviteError(
+    "daily_limit",
+    429,
+    `You can send up to ${DAILY_INVITE_LIMIT} invites a day. Try again tomorrow.`
+  );
+
+/**
+ * Rejects with the day's refusal if `memberId` has no invite left today.
+ * For the caller to ask before it looks an X account up: someone past the
+ * limit then costs no lookup. It decides nothing: `sendInvite` counts again
+ * under its lock.
+ */
+export async function assertInvitesLeft(
+  memberId: string,
+  deps: { database?: Database; now?: () => Date } = {}
+): Promise<void> {
+  const now = deps.now ?? (() => new Date());
+  if (
+    (await sentInLastDay(deps.database ?? db, memberId, now())) >=
+    DAILY_INVITE_LIMIT
+  )
+    throw dailyLimitReached();
 }
 
 /** A pair as `connections` stores it: the smaller member id first. */
@@ -189,19 +251,9 @@ export async function sendInvite(
       .limit(1);
     if (existing) return { kind: "already_invited" as const };
 
-    const [{ sentToday }] = await tx
-      .select({ sentToday: count() })
-      .from(connectionRequests)
-      .where(
-        and(
-          eq(connectionRequests.fromUserId, me.id),
-          gt(
-            connectionRequests.createdAt,
-            new Date(now().getTime() - 24 * 60 * 60 * 1000)
-          )
-        )
-      );
-    if (sentToday >= DAILY_INVITE_LIMIT)
+    // From here to the insert, one of this sender's invites at a time.
+    await lockSender(tx, me.id);
+    if ((await sentInLastDay(tx, me.id, now())) >= DAILY_INVITE_LIMIT)
       return { kind: "daily_limit" as const };
 
     const [created] = await tx
@@ -245,11 +297,7 @@ export async function sendInvite(
         `You have already invited @${invitee.handle}`
       );
     case "daily_limit":
-      throw new InviteError(
-        "daily_limit",
-        429,
-        `You can send up to ${DAILY_INVITE_LIMIT} invites a day. Try again tomorrow.`
-      );
+      throw dailyLimitReached();
   }
 }
 

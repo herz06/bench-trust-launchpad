@@ -68,6 +68,8 @@ export type ConnectionsHandlerDependencies = {
   ): Promise<ConnectionsOverview>;
   /** A handle as a member typed it, as X writes it; null if it is none. */
   normalizeHandle(typed: string): string | null;
+  /** Rejects with the day's `InviteError` if the member has no invite left today (invites.ts). Asked before the lookup. */
+  assertInvitesLeft(memberId: string): Promise<void>;
   /** The X account that holds a handle now (x-directory.ts). Never rejects. */
   lookUp(handle: string): Promise<XLookup>;
   /** X accounts that match what a member typed; null if the search failed. Never rejects. */
@@ -250,6 +252,8 @@ export function handleInvite(
         "bad_request",
         "X handles use 1 to 15 letters, numbers or underscores"
       );
+    // Before the lookup: someone past the day's limit costs none.
+    await deps.assertInvitesLeft(member.id);
     const found = await deps.lookUp(handleText);
     if (found.kind === "none")
       return errorResponse(
