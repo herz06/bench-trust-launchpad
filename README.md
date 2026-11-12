@@ -176,7 +176,7 @@ The Settings page (`/settings`, from the account menu) holds a member's passkeys
 - **Close and claim:** the browser builds the transaction Bench prepared again and signs only the same bytes (`checkPreparedClose`, `checkPreparedClaim`). The close's routes ask for the finished sign-up and the accepted terms.
 - **Publish:** `POST /api/profile/publish` sets `users.profile_published_at` once (`app/lib/server/profile*.ts`); `GET /api/me` says `published`.
 - **Holders:** `GET /api/my-token/holders`, the signed-in owner's own: the holders book's holders, each a token number or a wallet, with `via` read from the payouts' transfers out of the sale's payout vault (`app/lib/server/sale-payouts.ts`).
-- **The pull:** while it is being confirmed the site sends no request (`app/lib/quiet.ts` pauses every SWR read; the passkey's and the wallet's code are loaded with the page). Its first request to Bench is `POST /api/pull/relay`.
+- **The pull:** while it is being confirmed the site starts no request (`app/lib/quiet.ts` pauses every SWR read until the pull has ended; Pull is offered only once the passkey's and the wallet's code are loaded; a veil covers the page while it runs). It starts only from what was read at most 45 seconds earlier, and its first request to Bench is `POST /api/pull/relay`.
 
 ## Pull keys (dev page)
 
