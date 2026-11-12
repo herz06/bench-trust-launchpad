@@ -42,6 +42,7 @@ import {
   findLaunchRecordAddress,
   LAUNCH_RENT_BUDGET_LAMPORTS,
   listEmptyTickets,
+  listSales,
   listSalesInPhase,
   listPendingRestarts,
   listUnpaidLaunches,
@@ -52,6 +53,7 @@ import {
   readTokenState,
   TOKEN_STATE_PHASE_OFFSET,
 } from "./launch-chain";
+import type { PacedSender } from "./chain-history";
 import {
   createFakeChain,
   deployPrograms,
@@ -671,6 +673,88 @@ describe("what the catch-up job lists", () => {
     }
   });
 
+  test("every token's sale, whatever its phase: the open ones first, then by the time of the close; a sale in a phase this client doesn't know is left out", async () => {
+    const sale = (
+      seed: number,
+      phase: SalePhase,
+      closedAt: bigint,
+      mintSeed = seed + 100
+    ) => ({
+      owner: addressOf(seed),
+      mint: addressOf(mintSeed),
+      number: seed,
+      phase,
+      closedAt,
+      presaleTotal: BigInt(seed) * 1_000_000n,
+      depositors: seed,
+    });
+    const openLate = sale(1, SalePhase.Open, 0n, 150);
+    const liveOld = sale(2, SalePhase.Live, 1_700_000_000n);
+    const closed = sale(3, SalePhase.Closed, 1_800_000_500n);
+    const openEarly = sale(4, SalePhase.Open, 0n, 110);
+    const liveNew = sale(5, SalePhase.Live, 1_800_000_900n);
+    // Closed in the same second as `closed`: in mint order.
+    const closedToo = sale(6, SalePhase.Closed, 1_800_000_500n, 101);
+    // A state whose phase byte is none this client has a name for.
+    const future = tokenStateData(sale(7, SalePhase.Open, 0n));
+    future[TOKEN_STATE_PHASE_OFFSET] = 3;
+    const stub = await rpcStub([
+      ...[openLate, liveOld, closed, openEarly, liveNew, closedToo].map(
+        (one, at) => benchAccount(at + 1, tokenStateData(one))
+      ),
+      benchAccount(7, future),
+      // Not a token state, and one that another program owns.
+      benchAccount(8, ticketData({ depositor: OWNER, mint: MINT, amount: 1n })),
+      {
+        address: addressOf(9),
+        owner: OTHER_PROGRAM,
+        data: tokenStateData(sale(9, SalePhase.Open, 0n)),
+      },
+    ]);
+    try {
+      const all = await listSales(stub.url);
+      expect(all).toEqual([
+        openEarly,
+        openLate,
+        liveOld,
+        closedToo,
+        closed,
+        liveNew,
+      ]);
+      // One search for addresses and one direct read of them, as for a phase.
+      expect(stub.calls.map((call) => call.method)).toEqual([
+        "getProgramAccounts",
+        "getMultipleAccounts",
+      ]);
+      const [search] = stub.callsOf("getProgramAccounts");
+      expect(search.params[1].filters).toEqual([
+        { dataSize: 152 },
+        {
+          memcmp: {
+            offset: 0,
+            bytes: base58Of(future.subarray(0, 8)),
+            encoding: "base58",
+          },
+        },
+      ]);
+      // The sales in a phase are those of them, in the same order.
+      for (const phase of [SalePhase.Open, SalePhase.Closed, SalePhase.Live])
+        expect(await listSalesInPhase(stub.url, phase)).toEqual(
+          all.filter((one) => one.phase === phase)
+        );
+      expect(await listSalesInPhase(stub.url, SalePhase.Closed)).toEqual([
+        closedToo,
+        closed,
+      ]);
+      // Another program's accounts only when asked for that program.
+      expect(await listSales(stub.url, OTHER_PROGRAM)).toEqual([
+        sale(9, SalePhase.Open, 0n),
+      ]);
+    } finally {
+      stub.close();
+    }
+  });
+
   test("an index that trails its accounts: only what the account itself says now counts", async () => {
     const sale = (seed: number, phase: SalePhase) => ({
       owner: addressOf(seed),
@@ -998,6 +1082,114 @@ describe("what the catch-up job lists", () => {
     }
   });
 
+  test("a mint's unpaid tickets through a sender: the search and every read of what it found go out through it, one after the other", async () => {
+    /** 130 tickets of the mint, every second one holding a deposit. */
+    const many = Array.from({ length: 130 }, (_, i) => {
+      const bytes = new Uint8Array(32).fill(9);
+      bytes[0] = i >> 8;
+      bytes[1] = i & 0xff;
+      return getAddressDecoder().decode(bytes);
+    });
+    const stub = await rpcStub(
+      many.map((ticket, i) => ({
+        address: ticket,
+        owner: BENCH_PROGRAM_ADDRESS,
+        data: ticketData({
+          depositor: addressOf(41),
+          mint: MINT,
+          amount: i % 2 === 0 ? 1_000_000n : 0n,
+        }),
+      }))
+    );
+    try {
+      /** What the node had been asked when each request was handed over. */
+      const handedOver: number[] = [];
+      const signals: AbortSignal[] = [];
+      let underWay = 0;
+      const send: PacedSender = async (request) => {
+        // One at a time: the next is handed over once the last was answered.
+        expect(underWay).toBe(0);
+        underWay += 1;
+        handedOver.push(stub.calls.length);
+        const controller = new AbortController();
+        signals.push(controller.signal);
+        try {
+          return await request(controller.signal);
+        } finally {
+          underWay -= 1;
+        }
+      };
+      const tickets = await listUnpaidTickets(
+        stub.url,
+        MINT,
+        BENCH_PROGRAM_ADDRESS,
+        send
+      );
+      expect(tickets).toHaveLength(65);
+      // The search, then 100 and 30 of what it found: three requests, each
+      // through the sender, and none past it.
+      expect(stub.calls.map((call) => call.method)).toEqual([
+        "getProgramAccounts",
+        "getMultipleAccounts",
+        "getMultipleAccounts",
+      ]);
+      expect(handedOver).toEqual([0, 1, 2]);
+      expect(signals).toHaveLength(3);
+      // The same list as without one.
+      expect(await listUnpaidTickets(stub.url, MINT)).toEqual(tickets);
+      expect(handedOver).toHaveLength(3);
+
+      // A sender that sends nothing: nothing is asked, and no list comes back.
+      const before = stub.calls.length;
+      await expect(
+        listUnpaidTickets(stub.url, MINT, BENCH_PROGRAM_ADDRESS, () =>
+          Promise.reject(new Error("The line is closed"))
+        )
+      ).rejects.toThrow("The line is closed");
+      expect(stub.calls).toHaveLength(before);
+      // One that gives up after the search: the reads aren't sent.
+      let sent = 0;
+      await expect(
+        listUnpaidTickets(stub.url, MINT, BENCH_PROGRAM_ADDRESS, (request) =>
+          sent++ === 0
+            ? request(new AbortController().signal)
+            : Promise.reject(new Error("The read's time is up"))
+        )
+      ).rejects.toThrow("The read's time is up");
+      expect(stub.calls.slice(before).map((call) => call.method)).toEqual([
+        "getProgramAccounts",
+      ]);
+    } finally {
+      stub.close();
+    }
+  });
+
+  test("a request the sender gives up is ended: its signal reaches the node's connection", async () => {
+    // A node that never answers.
+    const server = createServer(() => {});
+    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const controller = new AbortController();
+      const read = listUnpaidTickets(
+        `http://127.0.0.1:${port}`,
+        MINT,
+        BENCH_PROGRAM_ADDRESS,
+        (request) => request(controller.signal)
+      );
+      const outcome = read.then(
+        () => "answered",
+        () => "given up"
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      controller.abort();
+      expect(await outcome).toBe("given up");
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   test("a node that refuses the search or the read: the lists reject rather than come back short", async () => {
     const some = [
       benchAccount(
@@ -1015,6 +1207,8 @@ describe("what the catch-up job lists", () => {
         await expect(
           listSalesInPhase(stub.url, SalePhase.Closed)
         ).rejects.toThrow();
+        await expect(listSales(stub.url)).rejects.toThrow();
+        await expect(listUnpaidTickets(stub.url, MINT)).rejects.toThrow();
       } finally {
         stub.close();
       }

@@ -38,6 +38,7 @@ import {
   type TokenState,
 } from "../../generated/bench";
 import { findLaunchAddresses } from "../launch-addresses";
+import type { PacedSender } from "./chain-history";
 import type { AccountReader } from "./token-chain";
 
 /**
@@ -217,23 +218,30 @@ export type UnpaidTicket = {
 
 /**
  * The tickets of `mint`'s trusted sale that still hold a deposit, in address
- * order: after the launch, the tickets not paid out yet.
+ * order: before the launch, the sale's depositors; after it, the tickets
+ * not paid out yet.
  *
  * A ticket never changes its mint, so the node's index is asked for that mint
  * (it sits at offset 40 of a ticket). Its amount does change, so that is
  * taken from the account itself, read again directly (`readAccountsOfKind`).
+ *
+ * `send` is how the requests go out: straight to the node, or, for a read
+ * that a visitor's request sets off, through the server's line for its RPC
+ * (chain-history.ts).
  */
 export async function listUnpaidTickets(
   rpcUrl: string,
   mint: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
+  programAddress: Address = BENCH_PROGRAM_ADDRESS,
+  send: PacedSender = sendDirectly
 ): Promise<UnpaidTicket[]> {
   const tickets = await readAccountsOfKind(
     rpcUrl,
     programAddress,
     getTicketSize(),
     TICKET_DISCRIMINATOR,
-    { offset: 40n, address: mint }
+    { offset: 40n, address: mint },
+    send
   );
   const decoder = getTicketDecoder();
   return tickets
@@ -254,7 +262,7 @@ const UNSET_ADDRESS = "11111111111111111111111111111111" as Address;
 
 /** The data of `address`'s account if it is the program's own, with this size and discriminator; else null. */
 async function readProgramAccount(
-  reader: AccountReader,
+  reader: Pick<AccountReader, "getAccount">,
   address: Address,
   programAddress: Address,
   size: number,
@@ -285,7 +293,7 @@ export async function findLaunchRecordAddress(
 
 /** `owner`'s token state, read at "confirmed"; null if the wallet has no token. */
 export async function readTokenState(
-  reader: AccountReader,
+  reader: Pick<AccountReader, "getAccount">,
   owner: Address,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<TokenState | null> {
@@ -329,7 +337,7 @@ export type LaunchSettings = {
 
 /** The launch settings, read at "confirmed"; null if the global settings don't exist. */
 export async function readLaunchSettings(
-  reader: AccountReader,
+  reader: Pick<AccountReader, "getAccount">,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<LaunchSettings | null> {
   const [address] = await findGlobalPda({ programAddress });
@@ -377,6 +385,14 @@ export async function readTreasury(
 /** How many addresses one `getMultipleAccounts` call may name. */
 const ACCOUNTS_PER_READ = 100;
 
+/**
+ * A request sent at once, straight to the node, with nothing that would end
+ * it early: how the jobs' listings go out. (The signal is one that is never
+ * aborted.)
+ */
+const sendDirectly: PacedSender = (request) =>
+  request(new AbortController().signal);
+
 /** Where a token state's sale phase sits: after the discriminator (8), the owner (32), the mint (32) and the number (4). */
 export const TOKEN_STATE_PHASE_OFFSET = 76;
 
@@ -395,59 +411,67 @@ export const TOKEN_STATE_PHASE_OFFSET = 76;
  * Surfpool). So nothing that changes (a sale's phase, a ticket's amount, a
  * record's count) is ever part of the filter: the callers decide from the
  * data returned here.
+ *
+ * Every request goes out through `send`, one after the other: the search,
+ * then a read per hundred candidates.
  */
 async function readAccountsOfKind(
   rpcUrl: string,
   programAddress: Address,
   size: number,
   discriminator: ReadonlyUint8Array,
-  naming?: { offset: bigint; address: Address }
+  naming?: { offset: bigint; address: Address },
+  send: PacedSender = sendDirectly
 ): Promise<{ address: Address; data: Uint8Array }[]> {
   const rpc = createSolanaRpc(rpcUrl);
-  const found = await rpc
-    .getProgramAccounts(programAddress, {
-      encoding: "base64",
-      commitment: "confirmed",
-      // The addresses are all this call is for.
-      dataSlice: { offset: 0, length: 0 },
-      filters: [
-        { dataSize: BigInt(size) },
-        {
-          memcmp: {
-            offset: 0n,
-            bytes: getBase58Decoder().decode(
-              discriminator
-            ) as Base58EncodedBytes,
-            encoding: "base58",
+  const found = await send((abortSignal) =>
+    rpc
+      .getProgramAccounts(programAddress, {
+        encoding: "base64",
+        commitment: "confirmed",
+        // The addresses are all this call is for.
+        dataSlice: { offset: 0, length: 0 },
+        filters: [
+          { dataSize: BigInt(size) },
+          {
+            memcmp: {
+              offset: 0n,
+              bytes: getBase58Decoder().decode(
+                discriminator
+              ) as Base58EncodedBytes,
+              encoding: "base58",
+            },
           },
-        },
-        // An address is the base58 of its 32 bytes.
-        ...(naming
-          ? [
-              {
-                memcmp: {
-                  offset: naming.offset,
-                  bytes: naming.address as string as Base58EncodedBytes,
-                  encoding: "base58" as const,
+          // An address is the base58 of its 32 bytes.
+          ...(naming
+            ? [
+                {
+                  memcmp: {
+                    offset: naming.offset,
+                    bytes: naming.address as string as Base58EncodedBytes,
+                    encoding: "base58" as const,
+                  },
                 },
-              },
-            ]
-          : []),
-      ],
-    })
-    .send();
+              ]
+            : []),
+        ],
+      })
+      .send({ abortSignal })
+  );
   const candidates = found.map(({ pubkey }) => pubkey);
 
   const base64 = getBase64Encoder();
   const accounts: { address: Address; data: Uint8Array }[] = [];
   for (let i = 0; i < candidates.length; i += ACCOUNTS_PER_READ) {
     const addresses = candidates.slice(i, i + ACCOUNTS_PER_READ);
-    const { value } = await rpc
-      .getMultipleAccounts(addresses, {
-        encoding: "base64",
-        commitment: "confirmed",
-      })
-      .send();
+    const { value } = await send((abortSignal) =>
+      rpc
+        .getMultipleAccounts(addresses, {
+          encoding: "base64",
+          commitment: "confirmed",
+        })
+        .send({ abortSignal })
+    );
     value.forEach((account, index) => {
       if (!account || account.owner !== programAddress) return;
       const data = new Uint8Array(base64.encode(account.data[0]));
@@ -464,7 +488,9 @@ async function readAccountsOfKind(
 
 /**
  * A token and its trusted sale, as the catch-up job needs them, and the
- * market snapshot for the live ones (market-chain.ts).
+ * market's list of every token (market-runtime.ts): the live ones for its
+ * snapshot (market-chain.ts), the others for a token's page while its sale
+ * runs.
  */
 export type SaleSummary = {
   owner: Address;
@@ -481,17 +507,19 @@ export type SaleSummary = {
 };
 
 /**
- * Every token whose sale is in `phase` as its token state stores it now (a
- * lapsed close is still stored as closed: see `effectivePhase`), the oldest
- * close first.
+ * Every token with its trusted sale, in whatever phase its token state
+ * stores now (a lapsed close is still stored as closed: see
+ * `effectivePhase`). In the order of their closes, the oldest first, and in
+ * mint order where that is the same: a sale that is open has no close, so
+ * the open ones come first.
  *
  * The phase changes, so it isn't filtered for: every token state is found by
  * its size and discriminator and read again, directly, and the phase is taken
- * from that (see `readAccountsOfKind`).
+ * from that (see `readAccountsOfKind`). A token state in a phase this client
+ * doesn't know is left out: what such a sale allows isn't known here.
  */
-export async function listSalesInPhase(
+export async function listSales(
   rpcUrl: string,
-  phase: SalePhase,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<SaleSummary[]> {
   const states = await readAccountsOfKind(
@@ -504,7 +532,7 @@ export async function listSalesInPhase(
   return (
     states
       // The byte first: a phase this client doesn't know is another phase, not an error.
-      .filter(({ data }) => data[TOKEN_STATE_PHASE_OFFSET] === phase)
+      .filter(({ data }) => data[TOKEN_STATE_PHASE_OFFSET] in SalePhase)
       .map(({ data }) => {
         const state = decoder.decode(data);
         return {
@@ -526,6 +554,21 @@ export async function listSalesInPhase(
             ? -1
             : 1
       )
+  );
+}
+
+/**
+ * Every token whose sale is in `phase` as its token state stores it now (a
+ * lapsed close is still stored as closed: see `effectivePhase`), the oldest
+ * close first: `listSales`, and of it the sales in that phase.
+ */
+export async function listSalesInPhase(
+  rpcUrl: string,
+  phase: SalePhase,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<SaleSummary[]> {
+  return (await listSales(rpcUrl, programAddress)).filter(
+    (sale) => sale.phase === phase
   );
 }
 
