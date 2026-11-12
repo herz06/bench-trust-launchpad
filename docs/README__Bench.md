@@ -111,3 +111,13 @@ The Settings page is reached from the drop down menu. It holds three things:
 - **Passkeys.** Setting up the passkey that pulling liquidity asks for, adding a second one, removing one, and replacing them if every passkey is lost. A replacement takes effect after 7 days, and Bench emails the member's confirmed address when one started on Bench lands. Any passkey still held stops it, on the Settings page.
 - **Email.** Changing the email address. A six-digit code goes to the new address, and the old address stays the member's until the code is entered; a change that waits can be dropped. Once the new address is confirmed, the old one is told that the account's address was changed, and warned that whoever changed it may also start replacing the passkeys.
 - **Name.** Choosing a new display name. The Bench handle stays as it was chosen at sign-up.
+
+### 6. Leaderboard
+
+The leaderboard ranks everyone who holds live Bench tokens or has a deposit in a trusted sale by their portfolio value, the highest first: the tokens at the market's price, and a deposit at what was deposited, as My Portfolio counts them, in dollars. Each row shows the rank, who it is, the portfolio value, the number of the wallet's own token, and how much that token is trusted with. It shows 25 rows at a time, and more on request.
+
+Who is behind a row shows as on the Trade page: only to their connections, to people they invited, to themselves, or to everyone once their profile is public or they have pulled liquidity. Otherwise the row shows the wallet's address, with its token number where it owns a Bench token: anyone can read that link from the chain, and it doesn't say who the person is. Bench never sends a name with a wallet or a token number; the viewer's browser puts it there, from what that viewer may see.
+
+A signed-in member's own row is pinned on top, also while they hold nothing that counts. Their own browser works it out: what they hold is worth what My Portfolio says, and their place is where that stands among the values of the ranking, which every visitor gets alike. No request names their wallet, so Bench isn't told which row is theirs.
+
+The ranking is worked out from the chain at most once a minute. While there are few live tokens (up to 50), each one's holders are read from the chain when someone looks; beyond that, a job reads and stores them, and the page says when they were read.
