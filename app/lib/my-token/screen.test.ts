@@ -231,9 +231,36 @@ describe("the pull's control", () => {
   const live = myTokenOf(ready, NOW);
   const at = 1_000_000;
 
+  test("nothing to pull where no SOL is behind the token; what isn't known yet doesn't stop the offer", () => {
+    expect(
+      pullBoxOf({
+        view: live,
+        readiness: ready,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 0n,
+      })
+    ).toEqual({ kind: "nothing" });
+    expect(
+      pullBoxOf({
+        view: live,
+        readiness: ready,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: null,
+      })
+    ).toEqual({ kind: "offer" });
+  });
+
   test("offered with what was loaded less than 45 seconds ago; older, it is loaded again first", () => {
     expect(
-      pullBoxOf({ view: live, readiness: ready, loadedAt: at, nowMs: at })
+      pullBoxOf({
+        view: live,
+        readiness: ready,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 1n,
+      })
     ).toEqual({ kind: "offer" });
     expect(
       pullBoxOf({
@@ -241,6 +268,7 @@ describe("the pull's control", () => {
         readiness: ready,
         loadedAt: at,
         nowMs: at + PULL_INPUT_MAX_AGE_MS,
+        trustedLamports: 1n,
       })
     ).toEqual({ kind: "offer" });
     expect(
@@ -249,6 +277,7 @@ describe("the pull's control", () => {
         readiness: ready,
         loadedAt: at,
         nowMs: at + PULL_INPUT_MAX_AGE_MS + 1,
+        trustedLamports: 1n,
       })
     ).toEqual({ kind: "loading" });
   });
@@ -266,6 +295,7 @@ describe("the pull's control", () => {
         readiness: owed,
         loadedAt: at,
         nowMs: at,
+        trustedLamports: 1n,
       })
     ).toEqual({ kind: "restart_owed" });
     const keyless: PullReadiness = {
@@ -280,6 +310,7 @@ describe("the pull's control", () => {
         readiness: keyless,
         loadedAt: at,
         nowMs: at,
+        trustedLamports: 1n,
       })
     ).toEqual({ kind: "no_passkey" });
     const before = notLive(sale());
@@ -289,6 +320,7 @@ describe("the pull's control", () => {
         readiness: before,
         loadedAt: at,
         nowMs: at,
+        trustedLamports: 1n,
       })
     ).toBeNull();
   });

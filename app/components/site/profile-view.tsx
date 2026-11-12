@@ -286,6 +286,9 @@ function MyTokenSection({
     readiness: read.readiness,
     loadedAt: read.loadedAt,
     nowMs: now,
+    trustedLamports: market?.token
+      ? BigInt(market.token.trustedWith.lamports)
+      : null,
   });
   const publish = publishBoxOf(publishedOf(me), live?.pulls ?? 0);
 
@@ -481,6 +484,14 @@ function MyTokenSection({
                 : "—"}
             </b>
           </div>
+          <div className="stat">
+            <small>The sale would hold</small>
+            <b className="num">
+              {market?.sale?.projected
+                ? `${supplyShareLabel(market.sale.projected.tokens)} of supply`
+                : "—"}
+            </b>
+          </div>
         </div>
       ) : (
         <div className="stats">
@@ -595,7 +606,9 @@ function MyTokenSection({
                   ? "Your last pull's restart is still owed: there is nothing to pull until holders' selling has brought the price to its start."
                   : pull.kind === "no_passkey"
                     ? "A pull is approved with your passkey: set one up first."
-                    : "Getting the pull ready…"}
+                    : pull.kind === "nothing"
+                      ? "There is no SOL behind your token right now, so there is nothing to pull."
+                      : "Getting the pull ready…"}
             </p>
             {pull.kind === "no_passkey" ? (
               <Link className="btn danger" href="/settings">

@@ -170,7 +170,9 @@ export type PullBox =
   | { kind: "restart_owed" }
   | { kind: "no_passkey" }
   /** What a pull is built from is being loaded again (older than 45 seconds). */
-  | { kind: "loading" };
+  | { kind: "loading" }
+  /** No SOL behind the token right now (after a pull, until someone buys): nothing to pull. */
+  | { kind: "nothing" };
 
 /** How old what a pull is built from may be: a blockhash lasts about a minute, and the relay needs the rest. */
 export const PULL_INPUT_MAX_AGE_MS = 45_000;
@@ -181,6 +183,8 @@ export function pullBoxOf(input: {
   /** When `readiness` was read, in milliseconds. */
   loadedAt: number;
   nowMs: number;
+  /** The SOL behind the token (the market's "trusted with"), in lamports; null while not known. */
+  trustedLamports: bigint | null;
 }): PullBox | null {
   if (input.view.kind !== "live") return null;
   switch (input.readiness.status) {
@@ -189,6 +193,7 @@ export function pullBoxOf(input: {
     case "no-pull-keys":
       return { kind: "no_passkey" };
     case "ready":
+      if (input.trustedLamports === 0n) return { kind: "nothing" };
       return input.nowMs - input.loadedAt > PULL_INPUT_MAX_AGE_MS
         ? { kind: "loading" }
         : { kind: "offer" };
