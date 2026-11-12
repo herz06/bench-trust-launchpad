@@ -86,7 +86,8 @@ export function stageOf(
 /**
  * The button on a connection's row (docs/connections-and-approvals.md,
  * section 1): Buy once the token is live, Deposit while it isn't. Both lead
- * to the token's page, which knows the sale's state and says so.
+ * to the token's page, which knows the sale's state and says so, and whose
+ * back link then leads here again.
  */
 export function rowAction(
   tokenNumber: number,
@@ -95,7 +96,7 @@ export function rowAction(
   if (stage.kind === "unknown") return null;
   return {
     label: stage.kind === "live" ? "Buy" : "Deposit",
-    href: `/token/${tokenNumber}`,
+    href: `/token/${tokenNumber}?from=connect`,
   };
 }
 
