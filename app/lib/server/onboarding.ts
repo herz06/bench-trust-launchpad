@@ -1,0 +1,639 @@
+import "server-only";
+import { createHash, randomInt, timingSafeEqual } from "node:crypto";
+import { termsAcceptances, users } from "@bench-network/db";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import {
+  BENCH_HANDLE_RULE,
+  benchHandleOf,
+  DISPLAY_NAME_RULE,
+  displayNameOf,
+  EMAIL_RULE,
+  emailCodeOf,
+  emailOf,
+} from "../onboarding/rules";
+import { TERMS_VERSION } from "../onboarding/terms";
+import type { OnboardingErrorCode, OnboardingState } from "../onboarding/types";
+import { db, type Database } from "./db";
+import { confirmationCodeMail, type Mail } from "./mailer";
+import { MEMBER_ID } from "./member-sql";
+
+/**
+ * Signing up after the first X sign-in, in Bench's database
+ * (docs/README__Bench.md, "1. Signing Up"; docs/connections-and-approvals.md,
+ * sections 2 and 3.7): a member accepts Bench's terms, chooses a Bench
+ * handle and a display name, and confirms an email address with a six-digit
+ * code sent to it. No passkey is asked for (section 7.3).
+ *
+ * - **Phase 1's statements, kept.** The handle and the name, a new code, a
+ *   wrong guess and the confirmation are written with the four statements
+ *   phase 1 used (packages/db/src/permanence.test.ts, `onboard`): the same
+ *   columns, and the same `where` (`id = ? and onboarded_at is null`; the
+ *   count of a wrong guess goes by the id alone). No table and no column is
+ *   added, and the app's role (bench_app) is granted what they need.
+ * - **The terms come first.** A handle is only taken from a member who
+ *   accepted the current terms. An acceptance is one row per member and
+ *   version, only ever added: the database refuses to change or remove one
+ *   (migration 0011), so nothing here tries. Only the current version can
+ *   be accepted.
+ * - **A code is six digits, lasts 10 minutes and takes five wrong guesses.**
+ *   Only its SHA-256 is stored. After the fifth wrong guess the right code
+ *   no longer counts: a new one has to be asked for. One code a minute at
+ *   the most.
+ * - **One member's sign-up goes one step at a time.** Every step locks the
+ *   member's row for its transaction. So five wrong guesses are five,
+ *   however many arrive at once; a right code is never counted as a wrong
+ *   one; and two confirmations at once finish the sign-up once.
+ * - **A refusal changes nothing.** What can be checked is checked before
+ *   anything is written. Three refusals come after a write, and say so
+ *   below: a wrong guess is counted; an address that turns out to be
+ *   another member's ends its code; and when a mail didn't go out, the
+ *   handle and the name stay saved and only the code is taken back.
+ * - **Whether an address is another member's is not looked at when a code
+ *   is asked for,** and so not said: the answer, the mail and what is
+ *   written are the same either way. Only whoever reads that mailbox learns
+ *   it, after entering the right code: the unique index on the confirmed
+ *   addresses refuses then (`users_email_lower_unique`, which takes
+ *   addresses that differ only in their case for one).
+ * - **A mail that didn't go out leaves no code behind,** so the member can
+ *   ask again at once.
+ * - **No wallet is read here,** and nothing leaves this module that names
+ *   another member.
+ *
+ * A refusal is an `OnboardingError`: a code for the page, a status, and a
+ * sentence for the member. Whatever else fails is passed on without the
+ * database's own words: drizzle writes a failed statement's parameters into
+ * its message, and here those are an email address, a handle, a code's hash
+ * and the member's id, which must not travel into a log.
+ */
+
+/** How long a code can be entered. The mail says "expires in 10 minutes". */
+export const EMAIL_CODE_TTL_MS = 10 * 60_000;
+/** One code a minute at the most. */
+export const EMAIL_CODE_RESEND_MS = 60_000;
+/** Wrong guesses per code. */
+export const EMAIL_CODE_MAX_ATTEMPTS = 5;
+
+/** Why a step of signing up was refused: a code for the page, and a sentence for the member. */
+export class OnboardingError extends Error {
+  constructor(
+    readonly code: OnboardingErrorCode,
+    readonly status: number,
+    message: string,
+    readonly retryAfterSeconds?: number
+  ) {
+    super(message);
+    this.name = "OnboardingError";
+  }
+}
+
+/** Every refusal of this module, each made in one place. */
+const refusal = {
+  /** The session names a member the database doesn't have. */
+  signedOut: () => new OnboardingError("signed_out", 401, "Sign in first"),
+  termsChanged: () =>
+    new OnboardingError(
+      "terms_changed",
+      409,
+      "Bench's terms have changed. Read them again before you accept."
+    ),
+  termsNotAccepted: () =>
+    new OnboardingError(
+      "terms_not_accepted",
+      403,
+      "Accept Bench's terms first"
+    ),
+  alreadySetUp: () =>
+    new OnboardingError(
+      "already_set_up",
+      409,
+      "You have already finished signing up"
+    ),
+  invalidHandle: () =>
+    new OnboardingError("invalid_handle", 400, BENCH_HANDLE_RULE),
+  invalidName: () =>
+    new OnboardingError("invalid_name", 400, DISPLAY_NAME_RULE),
+  invalidEmail: () => new OnboardingError("invalid_email", 400, EMAIL_RULE),
+  handleTaken: () =>
+    new OnboardingError(
+      "handle_taken",
+      409,
+      "That handle is taken. Choose another."
+    ),
+  codeJustSent: (retryAfterSeconds: number) =>
+    new OnboardingError(
+      "code_just_sent",
+      429,
+      `A code was just sent. You can ask for another in ${retryAfterSeconds} ${
+        retryAfterSeconds === 1 ? "second" : "seconds"
+      }.`,
+      retryAfterSeconds
+    ),
+  mailUnavailable: () =>
+    new OnboardingError(
+      "mail_unavailable",
+      503,
+      "The mail with your code couldn't be sent. Please try again."
+    ),
+  notACode: () =>
+    new OnboardingError(
+      "bad_request",
+      400,
+      "Enter the six-digit code from the mail"
+    ),
+  noCode: () =>
+    new OnboardingError(
+      "no_code",
+      409,
+      "There is no code waiting. Ask for a new one."
+    ),
+  codeExpired: () =>
+    new OnboardingError(
+      "code_expired",
+      410,
+      "That code has expired. Ask for a new one."
+    ),
+  tooManyAttempts: () =>
+    new OnboardingError(
+      "too_many_attempts",
+      429,
+      "Too many wrong tries. Ask for a new code."
+    ),
+  wrongCode: () =>
+    new OnboardingError(
+      "wrong_code",
+      400,
+      "That code isn't right. Check the mail and try again."
+    ),
+  emailTaken: () =>
+    new OnboardingError(
+      "email_taken",
+      409,
+      "That email address is already used on Bench. Use another one."
+    ),
+};
+
+/** A new code: six digits, each as likely as any other, leading zeros kept. */
+export function newEmailCode(): string {
+  return randomInt(0, 1_000_000).toString().padStart(6, "0");
+}
+
+/** What is stored of a code: its SHA-256, in hex. The code itself never is. */
+export function emailCodeHash(code: string): string {
+  return createHash("sha256").update(code).digest("hex");
+}
+
+/**
+ * Whether the stored hash is the typed code's, in the same time whether or
+ * not it is. What is stored is compared as the bytes its hex stands for; a
+ * stored text that isn't a hash is nobody's code.
+ */
+function sameHash(stored: string, typed: string): boolean {
+  const a = Buffer.from(stored, "hex");
+  const b = Buffer.from(typed, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** users.id is a uuid: anything else names no member, and never reaches Postgres as one. */
+const isMemberId = (memberId: unknown): memberId is string =>
+  typeof memberId === "string" && MEMBER_ID.test(memberId);
+
+type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+/** The database, or a transaction on it: whichever a read goes through. */
+type Reader = Pick<Database, "select">;
+
+/** What Postgres says of a statement it refused, as postgres.js names it. */
+type Refused = { code?: unknown; constraint_name?: unknown };
+
+/**
+ * Whether an error is Postgres refusing a statement over the constraint (or
+ * the unique index) `constraint`, with the error code `code`: the error
+ * itself, or the one behind it (drizzle wraps what postgres.js throws).
+ */
+function refusedOver(
+  error: unknown,
+  code: string,
+  constraint: string
+): boolean {
+  for (let at = error, depth = 0; at && depth < 5; depth++) {
+    const refused = at as Refused;
+    if (refused.code === code && refused.constraint_name === constraint)
+      return true;
+    at = (at as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/** Postgres' code for a second row with a unique value, and for a row that points at none. */
+const UNIQUE = "23505";
+const FOREIGN_KEY = "23503";
+
+/**
+ * Runs what a step does in the database. A refusal passes as it is.
+ * Whatever else fails is passed on as a short error with Postgres' or the
+ * driver's error code alone: the database's own message would carry the
+ * statement's parameters (see above).
+ */
+async function inDatabase<Result>(run: () => Promise<Result>): Promise<Result> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof OnboardingError) throw error;
+    const failed = error as { code?: unknown; cause?: { code?: unknown } };
+    const code = failed?.cause?.code ?? failed?.code;
+    throw new Error(
+      typeof code === "string" && /^[0-9A-Z_]{1,40}$/.test(code)
+        ? `onboarding: the database failed (${code})`
+        : "onboarding: the database failed"
+    );
+  }
+}
+
+/** Whether `memberId` accepted `version` of the terms, read through `reader`. */
+async function accepted(
+  reader: Reader,
+  memberId: string,
+  version: string
+): Promise<boolean> {
+  const [row] = await reader
+    .select({ version: termsAcceptances.version })
+    .from(termsAcceptances)
+    .where(
+      and(
+        eq(termsAcceptances.userId, memberId),
+        eq(termsAcceptances.version, version)
+      )
+    )
+    .limit(1);
+  return Boolean(row);
+}
+
+/** Whether a member accepted this version of Bench's terms. */
+export async function hasAcceptedTerms(
+  memberId: string,
+  version: string,
+  database: Database = db
+): Promise<boolean> {
+  if (!isMemberId(memberId)) return false;
+  return inDatabase(() => accepted(database, memberId, version));
+}
+
+/**
+ * Records that a member accepted the terms: one row per member and version.
+ * Accepting twice is not an error and changes nothing: the first
+ * acceptance, with its time, stays.
+ *
+ * Only the current version can be accepted (`terms_changed` otherwise): a
+ * row is never removed, so none is written for a text the member wasn't
+ * shown.
+ */
+export async function acceptTerms(
+  memberId: string,
+  version: string,
+  database: Database = db
+): Promise<void> {
+  if (version !== TERMS_VERSION) throw refusal.termsChanged();
+  if (!isMemberId(memberId)) throw refusal.signedOut();
+  await inDatabase(async () => {
+    try {
+      await database
+        .insert(termsAcceptances)
+        .values({ userId: memberId, version })
+        .onConflictDoNothing();
+    } catch (error) {
+      if (
+        refusedOver(error, FOREIGN_KEY, "terms_acceptances_user_id_users_id_fk")
+      )
+        throw refusal.signedOut();
+      throw error;
+    }
+  });
+}
+
+/** The columns of a member's row that say whether a code is waiting. */
+type CodeColumns = {
+  pendingEmail: string | null;
+  emailCodeExpiresAt: Date | null;
+  emailCodeSentAt: Date | null;
+};
+
+/**
+ * The code a member's row holds: the address it went to, when it expires
+ * and from when another may be asked for. null if the row holds none.
+ * `hasHash` says whether the row has a code's hash, which a reader that
+ * only reports doesn't need to see.
+ */
+function codeOf(
+  row: CodeColumns,
+  hasHash: boolean
+): { email: string; expiresAt: number; resendAt: number } | null {
+  if (row.pendingEmail === null || !hasHash || row.emailCodeExpiresAt === null)
+    return null;
+  return {
+    email: row.pendingEmail,
+    expiresAt: row.emailCodeExpiresAt.getTime(),
+    // A code without the time it was sent holds nobody up.
+    resendAt: (row.emailCodeSentAt?.getTime() ?? 0) + EMAIL_CODE_RESEND_MS,
+  };
+}
+
+/**
+ * Where a member stands with signing up, for their own browser: written out
+ * field by field, so nothing else of their row can follow. null if there is
+ * no such member. A code that has expired is no code.
+ */
+export async function onboardingState(
+  memberId: string,
+  now: Date,
+  database: Database = db
+): Promise<OnboardingState | null> {
+  if (!isMemberId(memberId)) return null;
+  const row = await inDatabase(async () => {
+    const [found] = await database
+      .select({
+        onboardedAt: users.onboardedAt,
+        benchHandle: users.benchHandle,
+        name: users.name,
+        xHandle: users.xHandle,
+        xName: users.xName,
+        pendingEmail: users.pendingEmail,
+        // Whether there is a hash, not the hash: this answer is for a page.
+        hasCodeHash: sql<boolean>`${users.emailCodeHash} is not null`,
+        emailCodeExpiresAt: users.emailCodeExpiresAt,
+        emailCodeSentAt: users.emailCodeSentAt,
+        // The member's acceptance of the current terms, if there is one: at
+        // most one row, since a member accepts a version once.
+        termsAcceptedAt: termsAcceptances.acceptedAt,
+      })
+      .from(users)
+      .leftJoin(
+        termsAcceptances,
+        and(
+          eq(termsAcceptances.userId, users.id),
+          eq(termsAcceptances.version, TERMS_VERSION)
+        )
+      )
+      .where(eq(users.id, memberId))
+      .limit(1);
+    return found;
+  });
+  if (!row) return null;
+
+  const onboarded = row.onboardedAt !== null;
+  const code = onboarded ? null : codeOf(row, row.hasCodeHash === true);
+  const waiting = code !== null && code.expiresAt > now.getTime() ? code : null;
+  return {
+    terms: { version: TERMS_VERSION, accepted: row.termsAcceptedAt !== null },
+    onboarded,
+    profile: {
+      benchHandle: row.benchHandle,
+      name: row.name,
+      xHandle: row.xHandle,
+      xName: row.xName,
+    },
+    pendingEmail: waiting ? waiting.email : null,
+    // Rounded to the safe side: a page stops taking the code no later than
+    // Bench does, and offers another no earlier than Bench sends one.
+    codeExpiresAt: waiting ? Math.floor(waiting.expiresAt / 1000) : null,
+    resendAt: waiting ? Math.ceil(waiting.resendAt / 1000) : null,
+  };
+}
+
+/**
+ * The member's row, locked until the transaction ends: whatever else is
+ * signing this member up waits here, and then reads what this step left.
+ */
+async function lockedMember(tx: Transaction, memberId: string) {
+  const [member] = await tx
+    .select({
+      onboardedAt: users.onboardedAt,
+      pendingEmail: users.pendingEmail,
+      emailCodeHash: users.emailCodeHash,
+      emailCodeExpiresAt: users.emailCodeExpiresAt,
+      emailCodeSentAt: users.emailCodeSentAt,
+      emailCodeAttempts: users.emailCodeAttempts,
+    })
+    .from(users)
+    .where(eq(users.id, memberId))
+    .for("update")
+    .limit(1);
+  return member;
+}
+
+/** A member's row without a code: what a mail that didn't go out, and an address that is taken, leave. */
+const withoutCode = (now: Date) => ({
+  pendingEmail: null,
+  emailCodeHash: null,
+  emailCodeExpiresAt: null,
+  emailCodeSentAt: null,
+  emailCodeAttempts: 0,
+  updatedAt: now,
+});
+
+/**
+ * Saves the member's Bench handle and display name, and mails a new code to
+ * `input.email`.
+ *
+ * Rejects with an `OnboardingError`, and then nothing was written: for a
+ * field that isn't one (`invalid_handle`, `invalid_name`, `invalid_email`),
+ * a member who hasn't accepted the current terms (`terms_not_accepted`) or
+ * has finished signing up (`already_set_up`), a handle that is another
+ * member's (`handle_taken`: one's own, sent again, is fine), and a code
+ * that went out less than a minute ago and hasn't expired
+ * (`code_just_sent`, with the seconds left). If the mail doesn't go out the
+ * code is taken back and the refusal is `mail_unavailable`: the handle and
+ * the name stay saved, and another code can be asked for at once.
+ *
+ * Whether the address is another member's is not looked at (see above).
+ */
+export async function startSignUp(
+  memberId: string,
+  input: { benchHandle: string; name: string; email: string },
+  deps: {
+    now(): Date;
+    newCode(): string;
+    send(mail: Mail): Promise<boolean>;
+  },
+  database: Database = db
+): Promise<void> {
+  // The caller has checked these: checked again, and kept as the rules give them.
+  const benchHandle = benchHandleOf(input.benchHandle);
+  if (benchHandle === null) throw refusal.invalidHandle();
+  const name = displayNameOf(input.name);
+  if (name === null) throw refusal.invalidName();
+  const email = emailOf(input.email);
+  if (email === null) throw refusal.invalidEmail();
+  if (!isMemberId(memberId)) throw refusal.signedOut();
+
+  const now = deps.now();
+  const code = deps.newCode();
+  // A code that couldn't be typed in must never be mailed.
+  if (emailCodeOf(code) !== code)
+    throw new Error("onboarding: a code is six digits");
+  const hash = emailCodeHash(code);
+
+  await inDatabase(() =>
+    database.transaction(async (tx) => {
+      const member = await lockedMember(tx, memberId);
+      if (!member) throw refusal.signedOut();
+      if (!(await accepted(tx, memberId, TERMS_VERSION)))
+        throw refusal.termsNotAccepted();
+      if (member.onboardedAt) throw refusal.alreadySetUp();
+
+      // Handles are stored lowercase; compared without their case all the same.
+      const [holder] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            sql`lower(${users.benchHandle}) = ${benchHandle}`,
+            ne(users.id, memberId)
+          )
+        )
+        .limit(1);
+      if (holder) throw refusal.handleTaken();
+
+      const last = codeOf(member, member.emailCodeHash !== null);
+      if (last && last.expiresAt > now.getTime()) {
+        const wait = last.resendAt - now.getTime();
+        if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
+      }
+
+      try {
+        await tx
+          .update(users)
+          .set({ benchHandle, name, updatedAt: now })
+          .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+      } catch (error) {
+        // Someone took the handle between the look above and here.
+        if (refusedOver(error, UNIQUE, "users_bench_handle_unique"))
+          throw refusal.handleTaken();
+        throw error;
+      }
+      await tx
+        .update(users)
+        .set({
+          pendingEmail: email,
+          emailCodeHash: hash,
+          emailCodeExpiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
+          emailCodeSentAt: now,
+          emailCodeAttempts: 0,
+          updatedAt: now,
+        })
+        .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+    })
+  );
+
+  // After the transaction: a slow mail must not hold a database connection,
+  // or the member's row.
+  let sent = false;
+  try {
+    sent =
+      (await deps.send(confirmationCodeMail({ to: email, code }))) === true;
+  } catch {
+    // A mailer never throws (mailer.ts). One that did sent nothing.
+  }
+  if (!sent) {
+    // Only the code this call wrote: never a newer one, whose mail went out.
+    await inDatabase(() =>
+      database
+        .update(users)
+        .set(withoutCode(now))
+        .where(
+          and(
+            eq(users.id, memberId),
+            isNull(users.onboardedAt),
+            eq(users.emailCodeHash, hash)
+          )
+        )
+    );
+    throw refusal.mailUnavailable();
+  }
+}
+
+/** How a confirmation ended, as its transaction hands it out: only then is a refusal thrown, so a wrong guess stays counted. */
+type Confirmation =
+  | "confirmed"
+  | "signedOut"
+  | "alreadySetUp"
+  | "noCode"
+  | "codeExpired"
+  | "tooManyAttempts"
+  | "wrongCode"
+  | "emailTaken";
+
+/**
+ * Confirms the member's email address with the code from the mail, which
+ * finishes signing up: the address is theirs, and they are onboarded.
+ *
+ * Rejects with an `OnboardingError`: for text that can't be a code
+ * (`bad_request`, not counted), a member who has finished (`already_set_up`),
+ * no code waiting (`no_code`), an expired one (`code_expired`), a code with
+ * five wrong guesses against it (`too_many_attempts`: the right code no
+ * longer counts), a wrong code (`wrong_code`, counted), and, after the
+ * right code only, an address that is another member's (`email_taken`: the
+ * code is ended, so another address can be entered at once).
+ */
+export async function confirmSignUp(
+  memberId: string,
+  code: string,
+  deps: { now(): Date },
+  database: Database = db
+): Promise<void> {
+  const digits = emailCodeOf(code);
+  if (digits === null) throw refusal.notACode();
+  if (!isMemberId(memberId)) throw refusal.signedOut();
+  const now = deps.now();
+  const typedHash = emailCodeHash(digits);
+
+  const outcome = await inDatabase(() =>
+    database.transaction(async (tx): Promise<Confirmation> => {
+      const member = await lockedMember(tx, memberId);
+      if (!member) return "signedOut";
+      if (member.onboardedAt) return "alreadySetUp";
+      const waiting = codeOf(member, member.emailCodeHash !== null);
+      if (!waiting || member.emailCodeHash === null) return "noCode";
+      if (waiting.expiresAt <= now.getTime()) return "codeExpired";
+      if (member.emailCodeAttempts >= EMAIL_CODE_MAX_ATTEMPTS)
+        return "tooManyAttempts";
+      if (!sameHash(member.emailCodeHash, typedHash)) {
+        await tx
+          .update(users)
+          .set({ emailCodeAttempts: sql`${users.emailCodeAttempts} + 1` })
+          .where(eq(users.id, memberId));
+        return "wrongCode";
+      }
+
+      try {
+        // In a transaction of its own inside this one (a savepoint): if the
+        // unique index refuses the address, this one goes on and ends the code.
+        const confirmed = await tx.transaction((attempt) =>
+          attempt
+            .update(users)
+            .set({
+              email: waiting.email,
+              emailVerifiedAt: now,
+              onboardedAt: now,
+              pendingEmail: null,
+              emailCodeHash: null,
+              emailCodeExpiresAt: null,
+              emailCodeAttempts: 0,
+              updatedAt: now,
+            })
+            .where(and(eq(users.id, memberId), isNull(users.onboardedAt)))
+            .returning({ id: users.id })
+        );
+        // No row: someone else finished it meanwhile.
+        return confirmed.length === 1 ? "confirmed" : "alreadySetUp";
+      } catch (error) {
+        if (!refusedOver(error, UNIQUE, "users_email_lower_unique"))
+          throw error;
+        await tx
+          .update(users)
+          .set(withoutCode(now))
+          .where(and(eq(users.id, memberId), isNull(users.onboardedAt)));
+        return "emailTaken";
+      }
+    })
+  );
+  if (outcome !== "confirmed") throw refusal[outcome]();
+}
