@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type MutableRefObject } from "react";
-import useSWR, { SWRConfig } from "swr";
+import { useEffect, useState } from "react";
+import useSWR from "swr";
 import { address } from "@solana/kit";
 import { claimFees } from "@/app/lib/claim-fees/client";
 import {
@@ -40,6 +40,7 @@ import {
 } from "@/app/lib/my-token/screen";
 import { handleOf, tokenLabel } from "@/app/lib/people/join";
 import { pullLiquidity } from "@/app/lib/pull/client";
+import { setQuiet } from "@/app/lib/quiet";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { useLogin } from "@/app/lib/session/use-login";
@@ -63,17 +64,16 @@ import { useTransactionPopup } from "./transaction-popup-provider";
  *
  * Everything a pull is built from is read by the owner's own browser when
  * the page opens and every 20 seconds (app/lib/hooks/use-my-token.ts). While
- * a pull is being confirmed the page asks nobody anything: every read of the
- * page waits (`quietRef`, SWR's `isPaused`), and the first request the pull
- * makes is Bench's relay (docs/creator-withdrawal-model.md, Pull without
- * warning 2 and 3). What the controls offer is worked out in
+ * a pull is being confirmed the site asks nobody anything: every SWR read
+ * waits (app/lib/quiet.ts), the code a pull needs (the passkey's, the
+ * wallet's and its settings) is loaded when the page opens, and the first
+ * request the pull makes to Bench is its relay
+ * (docs/creator-withdrawal-model.md, Pull without warning 2 and 3). What the controls offer is worked out in
  * app/lib/my-token/screen.ts, what a failure says in errors.ts.
  */
 export function ProfileView() {
   const { me } = useSession();
   const { login, pending } = useLogin();
-  // While a pull is being confirmed: no read of this page goes out.
-  const quietRef = useRef(false);
   return (
     <AppShell view="profile">
       <section role="tabpanel" aria-label="Profile">
@@ -105,9 +105,7 @@ export function ProfileView() {
             </div>
           </>
         ) : (
-          <SWRConfig value={{ isPaused: () => quietRef.current }}>
-            <SignedInProfile me={me} quietRef={quietRef} />
-          </SWRConfig>
+          <SignedInProfile me={me} />
         )}
       </section>
     </AppShell>
@@ -128,13 +126,7 @@ function useNow(): number {
   return now;
 }
 
-function SignedInProfile({
-  me,
-  quietRef,
-}: {
-  me: MePayload;
-  quietRef: MutableRefObject<boolean>;
-}) {
+function SignedInProfile({ me }: { me: MePayload }) {
   const [tab, setTab] = useState<"token" | "portfolio">("token");
   const { read, config, failed, refresh } = useMyToken(me.wallet);
   const now = useNow();
@@ -206,7 +198,6 @@ function SignedInProfile({
           failed={failed}
           refresh={refresh}
           now={now}
-          quietRef={quietRef}
         />
       )}
     </>
@@ -242,7 +233,6 @@ function MyTokenSection({
   failed,
   refresh,
   now,
-  quietRef,
 }: {
   me: MePayload;
   wallet: string;
@@ -252,9 +242,18 @@ function MyTokenSection({
   failed: boolean;
   refresh: () => Promise<void>;
   now: number;
-  quietRef: MutableRefObject<boolean>;
 }) {
   const popup = useTransactionPopup();
+  // What a pull needs, loaded now: pressing Pull loads nothing from Bench.
+  // The passkey's code; the wallet's, with its settings and its session.
+  useEffect(() => {
+    void import("@/app/lib/pull-keys/webauthn").catch(() => {});
+    void import("@/app/lib/turnkey/client")
+      .then((turnkey) => turnkey.signingSession())
+      .catch(() => {});
+    // Leaving the page ends any quiet it began.
+    return () => setQuiet(false);
+  }, []);
   const toast = useToast();
   const { market } = useMarketToken(
     view.kind === "none" ? null : me.tokenNumber
@@ -415,8 +414,8 @@ function MyTokenSection({
         () => {}
       )
       .finally(() => {
-        // The page reads again only once the pull has ended.
-        quietRef.current = false;
+        // The site reads again only once the pull has ended.
+        setQuiet(false);
         void refresh();
       });
   }
@@ -620,8 +619,8 @@ function MyTokenSection({
                 className="btn danger"
                 disabled={busy || pull.kind !== "offer"}
                 onClick={() => {
-                  // From here until the pull has ended, the page reads nothing.
-                  quietRef.current = true;
+                  // From here until the pull has ended, the site reads nothing.
+                  setQuiet(true);
                   setAsking("pull");
                 }}
               >
@@ -718,7 +717,7 @@ function MyTokenSection({
       <Modal
         open={asking === "pull"}
         onClose={() => {
-          quietRef.current = false;
+          setQuiet(false);
           setAsking(null);
         }}
         title="Pull liquidity?"
@@ -734,7 +733,7 @@ function MyTokenSection({
             type="button"
             className="btn rd"
             onClick={() => {
-              quietRef.current = false;
+              setQuiet(false);
               setAsking(null);
             }}
           >
