@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { benchPayer } from "@/app/lib/server/bench-payer";
 import { serverEnv } from "@/app/lib/server/env";
 import { isNetworkMember } from "@/app/lib/server/network";
@@ -6,6 +7,7 @@ import { handleRelayRequest } from "@/app/lib/server/relay-handler";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
 import { getSessionUser } from "@/app/lib/server/session";
+import { passkeyReplacementNotice } from "@/app/lib/server/passkey-notice";
 import { memberWallet } from "@/app/lib/server/wallets";
 
 /**
@@ -35,5 +37,6 @@ export async function POST(request: Request) {
       rpc: createRelayRpc(serverEnv.SOLANA_RPC_URL),
       allow: allowPullKeyRelay,
     }),
+    replacementStarted: passkeyReplacementNotice(after),
   });
 }

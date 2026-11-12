@@ -32,6 +32,13 @@ export type RelayHandlerDependencies = {
   } | null>;
   /** Everything the relay needs except a member signer. */
   relay(): Promise<Omit<RelayDependencies, "signAsMember">>;
+  /**
+   * A replacement of a signed-in member's passkeys has landed: Bench tells
+   * them by mail, so a replacement someone else started doesn't go unseen
+   * (docs/connections-and-approvals.md, Wallet authority 4). Never throws,
+   * and nothing waits for it: the answer is out by then.
+   */
+  replacementStarted(memberId: string): void;
 };
 
 const requestSchema = z.object({
@@ -92,6 +99,9 @@ export async function handleRelayRequest(
       { memberId, transaction: parsed.data.transaction },
       { ...(await deps.relay()), signAsMember }
     );
+    // A member's own keys, not a dev member's: only they have an address.
+    if (result.action === "startPullKeyRecovery" && !parsed.data.memberId)
+      deps.replacementStarted(memberId);
     return Response.json({ signature: result.signature });
   } catch (error) {
     if (error instanceof RelayError) {

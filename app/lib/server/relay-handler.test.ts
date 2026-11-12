@@ -56,10 +56,18 @@ function post(body: unknown, origin = ORIGIN) {
   });
 }
 
+const replacing = await pullKeyTransaction(
+  "replace",
+  memberAddress,
+  payerAddress
+);
+
 function deps(overrides: Partial<RelayHandlerDependencies> = {}) {
   const sent: string[] = [];
   const devSigned: string[] = [];
+  const told: string[] = [];
   const value: RelayHandlerDependencies = {
+    replacementStarted: (memberId) => void told.push(memberId),
     sameOrigin: (request) => request.headers.get("origin") === ORIGIN,
     sessionUser: async () => ({ id: "member-1", xUserId: "x-member-1" }),
     isNetworkMember: async () => true,
@@ -87,7 +95,7 @@ function deps(overrides: Partial<RelayHandlerDependencies> = {}) {
     }),
     ...overrides,
   };
-  return { value, sent, devSigned };
+  return { value, sent, devSigned, told };
 }
 
 async function errorCode(response: Response) {
@@ -106,6 +114,86 @@ describe("POST /api/pull-keys/relay", () => {
       ((await response.json()) as { signature: string }).signature
     ).toBeTruthy();
     expect(sent).toHaveLength(1);
+  });
+
+  test("a replacement that landed is told to the member; no other change is", async () => {
+    const replaced = deps();
+    const response = await handleRelayRequest(
+      post({ transaction: base64(await signedByMember(replacing)) }),
+      replaced.value
+    );
+    expect(response.status).toBe(200);
+    expect(replaced.sent).toHaveLength(1);
+    expect(replaced.told).toEqual(["member-1"]);
+
+    // Setting up a first passkey is no replacement.
+    const registered = deps();
+    await handleRelayRequest(
+      post({ transaction: base64(await signedByMember(unsigned)) }),
+      registered.value
+    );
+    expect(registered.sent).toHaveLength(1);
+    expect(registered.told).toEqual([]);
+  });
+
+  test("a replacement that didn't land is told to nobody", async () => {
+    for (const rpc of [
+      // The program would refuse it.
+      {
+        simulate: async () => ({ err: "refused", logs: ["Program log: no"] }),
+        send: async () => {},
+        confirm: async () => ({ err: null }),
+      },
+      // It was sent and landed with an error.
+      {
+        simulate: async () => ({ err: null, logs: [] }),
+        send: async () => {},
+        confirm: async () => ({ err: "failed" }),
+      },
+      // It couldn't be sent.
+      {
+        simulate: async () => ({ err: null, logs: [] }),
+        send: async () => {
+          throw new Error("no connection");
+        },
+        confirm: async () => ({ err: null }),
+      },
+    ]) {
+      const base = deps();
+      const failing = deps({
+        relay: async () => ({ ...(await base.value.relay()), rpc }),
+      });
+      const response = await handleRelayRequest(
+        post({ transaction: base64(await signedByMember(replacing)) }),
+        failing.value
+      );
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(failing.told).toEqual([]);
+    }
+    // And one from another site, or without a session, never gets that far.
+    const elsewhere = deps();
+    await handleRelayRequest(
+      post(
+        { transaction: base64(await signedByMember(replacing)) },
+        "https://evil.example"
+      ),
+      elsewhere.value
+    );
+    expect(elsewhere.told).toEqual([]);
+  });
+
+  test("a dev member's replacement is told to nobody: they have no address", async () => {
+    const dev = deps({ sessionUser: async () => null });
+    const response = await handleRelayRequest(
+      post({
+        memberId: "00000000-0000-4000-8000-000000000001",
+        transaction: base64(replacing),
+      }),
+      dev.value
+    );
+    expect(response.status).toBe(200);
+    expect(dev.sent).toHaveLength(1);
+    expect(dev.told).toEqual([]);
   });
 
   test("a signed-in member's unsigned transaction is refused: no server-side signer for them", async () => {

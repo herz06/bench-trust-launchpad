@@ -10,6 +10,7 @@ import { hexToBytes, type SignedPasskeyApproval } from "../pull-keys/encoding";
 import {
   buildCancelPullKeyRecoveryTransaction,
   buildRegisterPullKeyTransaction,
+  buildStartPullKeyRecoveryTransaction,
   type EstimateResourceLimits,
 } from "../pull-keys/transactions";
 
@@ -32,9 +33,9 @@ function approval(publicKey: Uint8Array): SignedPasskeyApproval {
   };
 }
 
-/** Wire bytes of a register (the owner signs) or cancel (only bench_payer signs) transaction. */
+/** Wire bytes of a register or replace (the owner signs) or cancel (only bench_payer signs) transaction. */
 export async function pullKeyTransaction(
-  kind: "register" | "cancel",
+  kind: "register" | "replace" | "cancel",
   owner: Address,
   benchPayer: Address
 ): Promise<Uint8Array> {
@@ -55,8 +56,13 @@ export async function pullKeyTransaction(
           key,
           proof: approval(key),
         })
-      : await buildCancelPullKeyRecoveryTransaction(context, {
-          approval: approval(key),
-        });
+      : kind === "replace"
+        ? await buildStartPullKeyRecoveryTransaction(context, {
+            newKey: key,
+            proof: approval(key),
+          })
+        : await buildCancelPullKeyRecoveryTransaction(context, {
+            approval: approval(key),
+          });
   return new Uint8Array(getBase64Encoder().encode(wire));
 }

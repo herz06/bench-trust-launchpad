@@ -535,6 +535,8 @@ suite("pull keys end to end (version 1, through the relay)", () => {
       };
       const remembered: RememberedPasskey[] = [];
       const stages: string[] = [];
+      /** The members Bench's route would mail that a replacement started. */
+      const told: string[] = [];
       const deps: PasskeyClientDeps = {
         device,
         memory: {
@@ -569,6 +571,7 @@ suite("pull keys end to end (version 1, through the relay)", () => {
               sessionUser: async () => ({ id: "e2e-member-2", xUserId: "x2" }),
               isNetworkMember: async () => true,
               devMembers: async () => null,
+              replacementStarted: (memberId) => void told.push(memberId),
               relay: async () => ({
                 memberWallet: async () => wallet,
                 benchPayer: payer,
@@ -661,7 +664,11 @@ suite("pull keys end to end (version 1, through the relay)", () => {
       ).rejects.toMatchObject({ code: "last_passkey" });
       expect((await keysNow())?.counter).toBe(2n);
 
+      // Nothing so far was a replacement.
+      expect(told).toEqual([]);
       await landed(await startReplacement(await input(), deps));
+      // Once it has landed, the route has the member told, once.
+      expect(told).toEqual(["e2e-member-2"]);
       const replacement = held[held.length - 1];
       expect(await keysNow()).toEqual({
         keys: [hex(secondKey.passkey.publicKey)],
@@ -686,6 +693,7 @@ suite("pull keys end to end (version 1, through the relay)", () => {
         counter: 4n,
         recovery: null,
       });
+      expect(told).toEqual(["e2e-member-2"]);
     },
     TIMEOUT_MS
   );
