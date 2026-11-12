@@ -178,6 +178,16 @@ The Settings page (`/settings`, from the account menu) holds a member's passkeys
 - **Holders:** `GET /api/my-token/holders`, the signed-in owner's own: the holders book's holders, each a token number or a wallet, with `via` read from the payouts' transfers out of the sale's payout vault (`app/lib/server/sale-payouts.ts`).
 - **The pull:** while it is being confirmed the site starts no request (`app/lib/quiet.ts` pauses every SWR read until the pull has ended; Pull is offered only once the passkey's and the wallet's code are loaded; a veil covers the page while it runs). It starts only from what was read at most 45 seconds earlier, and its first request to Bench is `POST /api/pull/relay`.
 
+## My Portfolio, deposit and withdraw
+
+What a member holds is read by their own browser through the browser's RPC, never through Bench (`docs/docs-index.md`, step 9, part 8).
+
+- **Holdings** (`app/lib/portfolio/holdings.ts`, `app/lib/hooks/use-portfolio.ts`): the wallet's SOL, its token accounts (`getTokenAccountsByOwner`) and its trusted-sale tickets (`getProgramAccounts` by depositor, each read again), every 10 seconds and after a trade, a deposit, a withdrawal, a claim or a pull. They feed the header's balance and portfolio, "You hold" and the profile.
+- **Positions** (`app/lib/portfolio/positions.ts`): the live Bench tokens held, at the market's price, and the open deposits.
+- **Invested** (`app/lib/portfolio/load-costs.ts`): the average cost of the tokens held now, from the history of their accounts, kept in the browser between visits. Only My Portfolio asks for it.
+- **Deposit** shows the wallet's address with a QR code. **Withdraw** (`app/lib/withdraw/`) is one System Program transfer built, simulated, signed through the Turnkey session and sent from the browser like a trade; it goes only to a wallet or to an address nothing lives at yet.
+- `npm run portfolio:devnet -- <handle>` holds the page's figures for a generated member against a second opinion worked out from balances alone (read-only).
+
 ## Pull keys (dev page)
 
 `/dev/pull-keys` registers and changes pull keys, the passkeys Bench's program checks before a pull (`docs/connections-and-approvals.md`, Wallet authority). It uses real platform passkeys (Windows Hello). The browser builds each transaction (`app/lib/pull-keys/`) and sends it to `POST /api/pull-keys/relay`, which adds `bench_payer`'s signature. Two kinds of member:
