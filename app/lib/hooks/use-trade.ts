@@ -70,10 +70,11 @@ function refOf(token: { mint: string; pool: string }): PoolRef | null {
  * trade box, and a member's own position in a trusted sale.
  *
  * `setup` is null until it is there. `failed` says the last read didn't
- * come through; it is tried again.
+ * come through; it is tried again. With `enabled` false nothing is read:
+ * what only a member needs isn't loaded for a visitor.
  */
-export function useTradeSetup() {
-  const setup = useSWR("trade-setup", loadSetup, {
+export function useTradeSetup(enabled: boolean = true) {
+  const setup = useSWR(enabled ? "trade-setup" : null, loadSetup, {
     revalidateOnFocus: false,
     revalidateIfStale: false,
     onErrorRetry: retryWithNextPoll,
