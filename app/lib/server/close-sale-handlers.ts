@@ -15,6 +15,11 @@ import {
  * - The member is the signed-in one (Bench's session) and must be a network
  *   member: Bench pays these transactions, and only network members have a
  *   token to close. Same-origin requests only.
+ * - The member must have finished signing up and accepted Bench's terms as
+ *   they stand now (`not_set_up` otherwise): the server asks for both steps
+ *   of the sign-up before a close, not only the pages (decided 2026-11-12,
+ *   docs/docs-index.md, step 9, part 4, Known limits). Asked before prepare
+ *   and before the relay.
  * - prepare: `{}`. The sale is the member's own, so the request names
  *   nothing. Answers `{ transaction }`, the unsigned v1 transaction for the
  *   member to sign with their Turnkey wallet.
@@ -30,8 +35,15 @@ import {
 
 export type CloseSaleHandlerDependencies = {
   sameOrigin(request: Request): boolean;
-  sessionUser(): Promise<{ id: string; xUserId: string } | null>;
+  sessionUser(): Promise<{
+    id: string;
+    xUserId: string;
+    /** Set when the member finished signing up. */
+    onboardedAt: Date | null;
+  } | null>;
   isNetworkMember(member: { xUserId: string }): Promise<boolean>;
+  /** Whether the member accepted Bench's terms as they stand now (onboarding.ts: hasAcceptedTerms with TERMS_VERSION). */
+  acceptedTerms(memberId: string): Promise<boolean>;
   /** prepare's or relay's dependencies (their rate limit included). */
   dependencies(): Promise<CloseSaleDependencies>;
 };
@@ -80,6 +92,12 @@ async function handle(
         403,
         "not_in_network",
         "Only network members have a token: you need an invitation first"
+      );
+    if (member.onboardedAt === null || !(await deps.acceptedTerms(member.id)))
+      return errorResponse(
+        403,
+        "not_set_up",
+        "Finish signing up first: accept the terms and confirm your email address"
       );
     let dependencies: CloseSaleDependencies;
     try {

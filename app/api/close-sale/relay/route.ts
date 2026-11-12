@@ -5,7 +5,9 @@ import {
   createCloseFollowUp,
   createCloseSaleDependencies,
 } from "@/app/lib/server/close-sale-runtime";
+import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
 import { isNetworkMember } from "@/app/lib/server/network";
+import { hasAcceptedTerms } from "@/app/lib/server/onboarding";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
 import { getSessionUser } from "@/app/lib/server/session";
 
@@ -22,6 +24,7 @@ export async function POST(request: Request) {
     sameOrigin: isSameOrigin,
     sessionUser: getSessionUser,
     isNetworkMember: (member) => isNetworkMember(member),
+    acceptedTerms: (memberId) => hasAcceptedTerms(memberId, TERMS_VERSION),
     dependencies: () =>
       createCloseSaleDependencies(
         allowCloseSaleRelay,
