@@ -18,10 +18,12 @@ import "./test-env";
 import type { Database } from "./db";
 import {
   acceptInvite,
+  CONNECTIONS_MAX_ROWS,
   CONNECTIONS_PAGE,
   connectionsOverview,
   DAILY_INVITE_LIMIT,
   InviteError,
+  listSize,
   sendInvite,
   type Invitee,
   type InviteMember,
@@ -170,6 +172,15 @@ run("invites: sending, accepting, and what the page lists", () => {
       expect(
         (
           await sendInvite(members.lena, account("unconfirmed"), {
+            database: appDb,
+          })
+        ).mailTo
+      ).toBeNull();
+      // An address on the row that its owner never confirmed gets no mail either.
+      await addMember("neverconfirmed", { email: "never@example.com" });
+      expect(
+        (
+          await sendInvite(members.lena, account("neverconfirmed"), {
             database: appDb,
           })
         ).mailTo
@@ -392,6 +403,57 @@ run("invites: sending, accepting, and what the page lists", () => {
       ).toEqual(["not_found", 404]);
     });
 
+    test("two invites that crossed, accepted from both sides at once: one connection, and neither accept is left hanging on the other", async () => {
+      // Each accept locks its own invite and then closes the other one. In
+      // the wrong order the two would wait for each other until the
+      // database ends one of them: the lock on the pair comes first.
+      for (const round of [1, 2, 3]) {
+        const a = await addMember(`cross_a${round}`);
+        const b = await addMember(`cross_b${round}`);
+        const [fromA] = await ownerDb
+          .insert(connectionRequests)
+          .values({
+            fromUserId: a.id,
+            toXUserId: b.xUserId,
+            toXHandle: `cross_b${round}`,
+          })
+          .returning({ id: connectionRequests.id });
+        const [fromB] = await ownerDb
+          .insert(connectionRequests)
+          .values({
+            fromUserId: b.id,
+            toXUserId: a.xUserId,
+            toXHandle: `cross_a${round}`,
+          })
+          .returning({ id: connectionRequests.id });
+        const results = await Promise.allSettled([
+          acceptInvite(a, fromB.id, { database: appDb }),
+          acceptInvite(b, fromA.id, { database: secondDb }),
+        ]);
+        // One goes through. The other does too, or finds its invite closed
+        // by the first: never anything else.
+        expect(
+          results.filter((result) => result.status === "fulfilled").length
+        ).toBeGreaterThanOrEqual(1);
+        for (const result of results)
+          if (result.status === "rejected") {
+            expect(result.reason).toBeInstanceOf(InviteError);
+            expect((result.reason as InviteError).code).toBe("not_found");
+          }
+        expect(
+          await pairsOf(`cross_a${round}`, `cross_b${round}`)
+        ).toHaveLength(1);
+        const both = [
+          ...(await invitesBetween(`cross_a${round}`, b.xUserId)),
+          ...(await invitesBetween(`cross_b${round}`, a.xUserId)),
+        ];
+        expect(both.map((invite) => invite.status)).toEqual([
+          "accepted",
+          "accepted",
+        ]);
+      }
+    });
+
     test("two invites sent to each other at once: one stands", async () => {
       const a = await addMember("left");
       const b = await addMember("right");
@@ -498,6 +560,27 @@ run("invites: sending, accepting, and what the page lists", () => {
       expect(mine.totals.received).toBe(0);
     });
 
+    test("a person is shown by the name they chose, or by the one X gave where they chose none", async () => {
+      const reader = await addMember("reader");
+      await addMember("chose", { name: "Chosen Name", xName: "X Name" });
+      await addMember("didnt", { xName: "Only X Name" });
+      await addMember("nameless");
+      for (const sender of ["chose", "didnt", "nameless"])
+        await sendInvite(members[sender], account("reader"), {
+          database: appDb,
+        });
+      const overview = await connectionsOverview(reader, everything, appDb);
+      expect(
+        Object.fromEntries(
+          overview.received.map((row) => [row.from.xHandle, row.from.name])
+        )
+      ).toEqual({
+        chose: "Chosen Name",
+        didnt: "Only X Name",
+        nameless: null,
+      });
+    });
+
     test("a list holds one page unless more is asked for, and its total says how many there are", async () => {
       const first = await connectionsOverview(
         members.busy,
@@ -526,5 +609,19 @@ run("invites: sending, accepting, and what the page lists", () => {
         expect(page.sent.length).toBeLessThanOrEqual(DAILY_INVITE_LIMIT + 1);
       }
     });
+  });
+});
+
+describe("how many rows of a list are read", () => {
+  test("what was asked for, between one page and the most rows; anything that is no count is one page", () => {
+    expect(listSize(CONNECTIONS_PAGE)).toBe(CONNECTIONS_PAGE);
+    expect(listSize(30)).toBe(30);
+    expect(listSize(CONNECTIONS_MAX_ROWS)).toBe(CONNECTIONS_MAX_ROWS);
+    // No request reads more than this, whatever it asks for.
+    expect(listSize(CONNECTIONS_MAX_ROWS + 1)).toBe(CONNECTIONS_MAX_ROWS);
+    expect(listSize(1e9)).toBe(CONNECTIONS_MAX_ROWS);
+    for (const asked of [0, 1, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(listSize(asked)).toBe(CONNECTIONS_PAGE);
+    expect(CONNECTIONS_MAX_ROWS).toBe(1_000);
   });
 });

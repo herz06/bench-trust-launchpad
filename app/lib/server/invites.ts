@@ -349,7 +349,7 @@ export async function acceptInvite(
 const seconds = (date: Date) => Math.floor(date.getTime() / 1000);
 
 /** A list's size as asked for: a whole number between one page and the most rows. */
-function rows(asked: number): number {
+export function listSize(asked: number): number {
   if (!Number.isSafeInteger(asked) || asked < CONNECTIONS_PAGE)
     return CONNECTIONS_PAGE;
   return Math.min(asked, CONNECTIONS_MAX_ROWS);
@@ -434,7 +434,7 @@ export async function connectionsOverview(
       .innerJoin(sender, eq(sender.id, connectionRequests.fromUserId))
       .where(receivedWhere)
       .orderBy(desc(connectionRequests.createdAt), desc(connectionRequests.id))
-      .limit(rows(limits.received)),
+      .limit(listSize(limits.received)),
     database
       .select({
         requestId: connectionRequests.id,
@@ -446,7 +446,7 @@ export async function connectionsOverview(
       .from(connectionRequests)
       .where(sentWhere)
       .orderBy(desc(connectionRequests.createdAt), desc(connectionRequests.id))
-      .limit(rows(limits.sent)),
+      .limit(listSize(limits.sent)),
     database
       .select({ createdAt: connections.createdAt, person: person(other) })
       .from(connections)
@@ -462,7 +462,7 @@ export async function connectionsOverview(
       )
       .where(connectedWhere)
       .orderBy(desc(connections.createdAt), desc(connections.requestId))
-      .limit(rows(limits.connected)),
+      .limit(listSize(limits.connected)),
     database
       .select({ total: count() })
       .from(connectionRequests)
