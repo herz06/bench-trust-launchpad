@@ -66,6 +66,8 @@ async function tradeDeps(
           ? BUYER_ID
           : null,
     areConnected: async () => true,
+    // The members have accepted the terms.
+    acceptedTerms: async () => true,
     memberWallet: async (id) =>
       id === BUYER_ID ? buyer.address : id === OWNER_ID ? OWNER : null,
     allow: () => true,

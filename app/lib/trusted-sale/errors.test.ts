@@ -115,6 +115,7 @@ describe("how a failed action ended", () => {
       "not_onboarded",
       "no_wallet",
       "rate_limited",
+      "terms_not_accepted",
       "not_a_bench_token",
       "sale_not_open",
       "owner_unknown",

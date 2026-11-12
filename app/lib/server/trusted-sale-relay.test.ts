@@ -179,6 +179,8 @@ function deps(
     memberIdForWallet: async (address) =>
       Object.entries(wallets).find(([, w]) => w === address)?.[0] ?? null,
     areConnected: async (a, b) => connected.has(pair(a, b)),
+    // The members have accepted the terms.
+    acceptedTerms: async () => true,
     memberWallet: async (id) => wallets[id] ?? null,
     allow: () => true,
     benchPayer: payer,
@@ -562,6 +564,45 @@ describe("relay", () => {
     );
     expect(result.action).toBe("withdraw");
     await expectSentWithBothSignatures(rpc.sends[0]);
+  });
+
+  test("the terms: a deposit asks for them when it is prepared and again at the relay; a take-back never does", async () => {
+    const asked: string[] = [];
+    const notAccepted = deps({
+      acceptedTerms: async (id) => (asked.push(id), false),
+    });
+    await refused(
+      prepareTrustedSaleTransaction(
+        buyerMember(),
+        { action: "deposit", mint: MINT, lamports: 10_000_000n },
+        notAccepted
+      ),
+      "terms_not_accepted"
+    );
+    // Prepared while they were accepted, relayed after they changed.
+    const signed = await signAs(await preparedDeposit(), buyer);
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, notAccepted),
+      "terms_not_accepted"
+    );
+    expect(asked).toEqual([BUYER_ID, BUYER_ID]);
+    expect(rpc.sends).toHaveLength(0);
+
+    // Taking a deposit back: Bench doesn't stand in the way.
+    asked.length = 0;
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      notAccepted
+    );
+    const result = await relayTrustedSaleTransaction(
+      buyerMember(),
+      await signAs(transaction, buyer),
+      notAccepted
+    );
+    expect(result.action).toBe("withdraw");
+    expect(asked).toEqual([]);
   });
 
   test("refuses who isn't signed in, a flood, and what isn't a transaction", async () => {

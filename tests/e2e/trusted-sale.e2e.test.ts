@@ -308,6 +308,8 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
         [...members.values()].find((m) => m.wallet.walletAddress === wallet)
           ?.id ?? null,
       areConnected: async (a, b) => pairs.has(pairKey(a, b)),
+      // Generated members have accepted the terms.
+      acceptedTerms: async () => true,
       memberWallet: async (id) =>
         (members.get(id)?.wallet.walletAddress as Address | undefined) ?? null,
       allow: () => true,

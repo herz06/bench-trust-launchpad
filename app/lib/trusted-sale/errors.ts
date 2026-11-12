@@ -72,6 +72,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "not_onboarded",
   "no_wallet",
   "rate_limited",
+  "terms_not_accepted",
   "not_a_bench_token",
   "sale_not_open",
   "owner_unknown",
@@ -135,6 +136,8 @@ function refusalText(action: SaleAction, code: string): string {
       return "You aren't signed in any more. Sign in with X again.";
     case "not_onboarded":
       return "Finish signing up first.";
+    case "terms_not_accepted":
+      return "Bench's terms have changed since you accepted them. Reload the page to read and accept them, then try again.";
     case "no_wallet":
       return "Your wallet can't be read right now.";
     case "rate_limited":
