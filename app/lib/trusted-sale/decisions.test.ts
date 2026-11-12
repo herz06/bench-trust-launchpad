@@ -6,9 +6,11 @@ import type { KnownPerson, Relation } from "../identity/types";
 import { MIN_DEPOSIT_LAMPORTS as SERVER_MINIMUM } from "../server/trusted-sale-access";
 import {
   DEPOSIT_DISCLOSURE,
+  depositPlan,
   depositRefusal,
   mayTakeBack,
   MIN_DEPOSIT_LAMPORTS,
+  notOpenedOf,
   saleViewerOf,
   shareLabel,
 } from "./decisions";
@@ -79,6 +81,54 @@ describe("who looks at a sale", () => {
     expect(
       saleViewerOf({ myTokenNumber: 9, number: 12, owner: undefined })
     ).toEqual({ kind: "stranger", ownerKnown: false });
+  });
+});
+
+describe("a number Bench knows no token of", () => {
+  const at = (input: Partial<Parameters<typeof notOpenedOf>[0]>) =>
+    notOpenedOf({
+      myTokenNumber: 9,
+      number: 12,
+      person: undefined,
+      haveConnection: true,
+      ...input,
+    });
+
+  test("the viewer's own: being opened once they have a connection, not open before their first", () => {
+    expect(at({ number: 9 })).toBe("opening");
+    expect(at({ number: 9, haveConnection: false })).toBe("own_unopened");
+    // Whatever a list says of their own number.
+    expect(at({ number: 9, person: person(9, "self") })).toBe("opening");
+    expect(
+      at({ number: 9, person: person(9, "published"), haveConnection: false })
+    ).toBe("own_unopened");
+  });
+
+  test("a connection's: being opened, since they have a connection", () => {
+    expect(at({ person: person(12, "connection") })).toBe("opening");
+    // The viewer's own connections don't matter for someone else's token.
+    expect(
+      at({ person: person(12, "connection"), haveConnection: false })
+    ).toBe("opening");
+  });
+
+  test("anyone else's: nothing says a token is on its way", () => {
+    for (const relation of ["invited_you", "published", "pulled"] as const)
+      expect(at({ person: person(12, relation) })).toBe("none");
+    expect(at({})).toBe("none");
+  });
+
+  test("nobody signed in knows of nobody's token", () => {
+    for (const number of [9, 12])
+      for (const relation of ["published", "connection", "self"] as const)
+        expect(
+          at({
+            myTokenNumber: null,
+            number,
+            // Whatever a list that is still on the page from before says.
+            person: person(number, relation),
+          })
+        ).toBe("none");
   });
 });
 
@@ -154,6 +204,93 @@ describe("why a deposit can't be made", () => {
       "That would leave 500000 lamports in your wallet, less than the 890880 lamports the network asks a wallet to hold. Deposit everything, or less."
     );
     expect(depositRefusal({ ...small, lamports: 1_500_000n })).toBeNull();
+  });
+});
+
+describe("what the deposit box works out from its form", () => {
+  const plan = (
+    form: Partial<Parameters<typeof depositPlan>[0]["form"]>,
+    more: Partial<Parameters<typeof depositPlan>[0]> = {}
+  ) =>
+    depositPlan({
+      phase: "open",
+      form: { text: "", unit: "usd", all: false, ...form },
+      solUsd: 100,
+      walletLamports: 2_000_000_000n,
+      walletMinimum: 890_880n,
+      money,
+      ...more,
+    });
+
+  test("dollars at the rate, and SOL as typed, to the lamport", () => {
+    // $10 at $100 a SOL is 0.1 SOL.
+    expect(plan({ text: "10" })).toEqual({
+      lamports: 100_000_000n,
+      refusal: null,
+    });
+    expect(plan({ text: "0.25", unit: "sol" }, { solUsd: null })).toEqual({
+      lamports: 250_000_000n,
+      refusal: null,
+    });
+  });
+
+  test("nothing typed, and what is no amount, are said as such", () => {
+    expect(plan({ text: "  " })).toMatchObject({
+      lamports: null,
+      refusal: { code: "no_amount" },
+    });
+    expect(plan({ text: "ten" })).toMatchObject({
+      lamports: null,
+      refusal: { code: "not_an_amount" },
+    });
+    // Dollars can't be turned into SOL without a rate.
+    expect(plan({ text: "10" }, { solUsd: null })).toMatchObject({
+      lamports: null,
+      refusal: { code: "not_an_amount" },
+    });
+  });
+
+  test("an amount is held against the wallet and the minimum", () => {
+    expect(plan({ text: "0.05" })).toMatchObject({
+      lamports: 500_000n,
+      refusal: { code: "below_minimum" },
+    });
+    expect(plan({ text: "201" })).toMatchObject({
+      refusal: { code: "more_than_wallet" },
+    });
+    // $199.99999 leaves 100 lamports: less than a wallet may hold.
+    expect(plan({ text: "199.99999" })).toMatchObject({
+      lamports: 1_999_999_900n,
+      refusal: { code: "leaves_too_little" },
+    });
+  });
+
+  test("everything is the wallet to the lamport, whatever stands in the field", () => {
+    expect(plan({ all: true })).toEqual({
+      lamports: 2_000_000_000n,
+      refusal: null,
+    });
+    expect(plan({ all: true, text: "ten" })).toEqual({
+      lamports: 2_000_000_000n,
+      refusal: null,
+    });
+    // An odd number of lamports, which no typed amount of dollars hits.
+    expect(plan({ all: true }, { walletLamports: 1_234_567_891n })).toEqual({
+      lamports: 1_234_567_891n,
+      refusal: null,
+    });
+    // An empty wallet has nothing to deposit.
+    expect(plan({ all: true }, { walletLamports: 0n })).toMatchObject({
+      lamports: 0n,
+      refusal: { code: "below_minimum" },
+    });
+  });
+
+  test("a closed sale takes nothing, whatever the form holds", () => {
+    for (const form of [{ text: "10" }, { all: true }, {}])
+      expect(plan(form, { phase: "closed" })).toMatchObject({
+        refusal: { code: "sale_closed" },
+      });
   });
 });
 

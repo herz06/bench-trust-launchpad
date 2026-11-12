@@ -85,6 +85,14 @@ describe("what a ticket holds", () => {
       { ...good, data: good.data.slice(0, good.data.length - 1) },
       { ...good, data: Uint8Array.from([...good.data, 0]) },
       { ...good, data: new Uint8Array(good.data.length) },
+      // Another kind of account of the program's that holds the same fields
+      // in the same places: its first eight bytes say it is no ticket.
+      {
+        ...good,
+        data: Uint8Array.from(good.data, (byte, i) =>
+          i === 0 ? byte ^ 1 : byte
+        ),
+      },
       // A ticket of someone else, and one for another token.
       ticket(10_000_000n, { depositor: OTHER }),
       ticket(10_000_000n, { mint: OTHER_MINT }),

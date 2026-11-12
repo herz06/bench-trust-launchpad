@@ -1,12 +1,13 @@
 /**
  * The decisions of a trusted sale's page, as plain functions (the page
  * itself is in app/components/site/): who is looking, as far as depositing
- * goes, and why a deposit or a take-back can't be made, said before
- * anything is asked of Bench. Bench's server decides all of it again
+ * goes, why a deposit or a take-back can't be made, said before anything
+ * is asked of Bench, and what a number without a token is. Bench's server decides all of it again
  * before it approves a deposit (app/lib/server/trusted-sale-access.ts).
  * No server-only code.
  */
 import type { KnownPerson } from "../identity/types";
+import { typedLamports, type AmountUnit } from "../trade/amounts";
 
 /** The technical minimum per deposit: 0.001 SOL (docs/creator-withdrawal-model.md, Launch reliability 7). The server's own is the one that counts; a test holds the two together. */
 export const MIN_DEPOSIT_LAMPORTS = 1_000_000n;
@@ -111,6 +112,68 @@ export function depositRefusal(input: {
     };
   }
   return null;
+}
+
+/**
+ * What the deposit box works out from its form: the lamports a deposit
+ * would move, and why it can't be made (`depositRefusal`); null where it
+ * can. Amounts are typed in dollars where Bench has a rate and in SOL
+ * where it hasn't, as in the trade box (app/lib/trade/amounts.ts). `all`
+ * stands for the whole wallet, to the lamport: typed, it couldn't be hit.
+ */
+export function depositPlan(input: {
+  phase: SalePhaseName;
+  form: { text: string; unit: AmountUnit; all: boolean };
+  /** Dollars per SOL; null without a rate. */
+  solUsd: number | null;
+  walletLamports: bigint;
+  walletMinimum: bigint;
+  money(lamports: bigint): string;
+}): { lamports: bigint | null; refusal: DepositRefusal | null } {
+  const { phase, form, solUsd, walletLamports, walletMinimum, money } = input;
+  const lamports = form.all
+    ? walletLamports
+    : typedLamports(form.text, form.unit, solUsd);
+  return {
+    lamports,
+    refusal: depositRefusal({
+      phase,
+      typed: form.all || form.text.trim() !== "",
+      lamports,
+      walletLamports,
+      walletMinimum,
+      money,
+    }),
+  };
+}
+
+/**
+ * What a token's page says for a number Bench's server knows no token of:
+ * the chain has none, or had none when the server last read its list (a
+ * minute ago at the most).
+ * - `opening`: a token is being opened for this number: its owner has a
+ *   connection, and a member's token is opened at their first one. A
+ *   viewer can know that of themselves and of their own connections.
+ * - `own_unopened`: the viewer's own number, before their first connection.
+ * - `none`: nothing the viewer may know says that a token is on its way.
+ */
+export type NotOpened = "opening" | "own_unopened" | "none";
+
+export function notOpenedOf(input: {
+  /** The signed-in member's own token number; null if nobody is signed in. */
+  myTokenNumber: number | null;
+  /** The number the page was asked for. */
+  number: number;
+  /** The person with this number as the lists of people give them to this viewer; undefined if they may not see who it is. */
+  person: KnownPerson | undefined;
+  /** Whether the viewer is connected with anyone. */
+  haveConnection: boolean;
+}): NotOpened {
+  const { myTokenNumber, number, person, haveConnection } = input;
+  if (myTokenNumber === null) return "none";
+  if (myTokenNumber === number)
+    return haveConnection ? "opening" : "own_unopened";
+  return person?.relation === "connection" ? "opening" : "none";
 }
 
 /** Whether a member can take their deposit back now: there is one, and the sale isn't closed for its launch. */
