@@ -17,13 +17,7 @@ import { shownConnections } from "@/app/lib/people/shown-connections";
 import { formatTokens } from "@/app/lib/trade/amounts";
 import { TokenChart } from "../token-chart";
 import { AppShell } from "./app-shell";
-import {
-  AnonAvatar,
-  Avatar,
-  CopyAddress,
-  Modal,
-  XLink,
-} from "./bench-ui";
+import { AnonAvatar, Avatar, CopyAddress, Modal, XLink } from "./bench-ui";
 import { SaleNotOpen, SalePage } from "./sale-view";
 import { TokenAvatar } from "./token-avatar";
 import { BackLink, type From } from "./token-back-link";
