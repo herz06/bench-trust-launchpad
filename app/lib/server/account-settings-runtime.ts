@@ -1,0 +1,147 @@
+import "server-only";
+import { TERMS_VERSION } from "../onboarding/terms";
+import {
+  accountSettings,
+  cancelEmailChange,
+  changeDisplayName,
+  confirmEmailChange,
+  startEmailChange,
+} from "./account-settings";
+import type {
+  SettingsAction,
+  SettingsHandlerDependencies,
+} from "./account-settings-handlers";
+import { allowCodeMail } from "./code-mail-limit";
+import { db, type Database } from "./db";
+import { serverEnv } from "./env";
+import { emailChangedMail } from "./mailer";
+import { hasAcceptedTerms, newEmailCode } from "./onboarding";
+import { serverMailer } from "./outside-runtime";
+import { createRateLimiter } from "./rate-limit";
+import { isSameOrigin } from "./same-origin";
+import { getSessionUser } from "./session";
+
+/**
+ * The settings routes' dependencies for this server: the member from their
+ * session, Bench's database (account-settings.ts), the server's mailer
+ * (outside-runtime.ts: Resend, or a dev build's outbox), the server's
+ * clock, and each route's rate limit.
+ *
+ * - **Who asks** is the session's member. They count as set up once they
+ *   have finished signing up and accepted the terms as they stand now, as
+ *   on the Connections page (connections-runtime.ts). Of their row only the
+ *   id and that go any further from here: nothing else, and nothing of a
+ *   wallet.
+ * - **A mail with a code is counted like the sign-up's** (code-mail-limit.ts:
+ *   per address and in all, together with the sign-up's mails): one that is
+ *   held back counts as one that couldn't be sent.
+ * - **The notice to the address that was replaced** leads to Bench's own
+ *   address, and is not counted: it carries no code, and goes only to an
+ *   address the member had confirmed.
+ */
+
+const MINUTE = 60_000;
+
+/**
+ * How often one member may ask each route, per server instance (in memory,
+ * like every limit here):
+ *
+ * - `state`: 120 in 10 minutes. A page asks when it loads, so this only
+ *   stops a loop.
+ * - `name`: 20 in an hour.
+ * - `email`: 10 in an hour. Each can send a mail to an address the member
+ *   typed, which may be someone else's, and a code goes out once a minute
+ *   at the most anyway (account-settings.ts). Refused requests count too.
+ * - `confirm`: 30 in 10 minutes. A code takes five wrong guesses anyway
+ *   (account-settings.ts); this bounds the requests.
+ * - `cancel`: 20 in 10 minutes.
+ *
+ * Besides these, the mails with a code are counted per address and in all
+ * (code-mail-limit.ts): what many accounts ask for together.
+ */
+export const SETTINGS_LIMITS: Record<
+  SettingsAction,
+  { limit: number; windowMs: number }
+> = {
+  state: { limit: 120, windowMs: 10 * MINUTE },
+  name: { limit: 20, windowMs: 60 * MINUTE },
+  email: { limit: 10, windowMs: 60 * MINUTE },
+  confirm: { limit: 30, windowMs: 10 * MINUTE },
+  cancel: { limit: 20, windowMs: 10 * MINUTE },
+};
+
+const limiter = ({ limit, windowMs }: { limit: number; windowMs: number }) =>
+  createRateLimiter(limit, windowMs);
+
+/** One limiter per route, each counting members on its own. */
+const limiters: Record<SettingsAction, (memberId: string) => boolean> = {
+  state: limiter(SETTINGS_LIMITS.state),
+  name: limiter(SETTINGS_LIMITS.name),
+  email: limiter(SETTINGS_LIMITS.email),
+  confirm: limiter(SETTINGS_LIMITS.confirm),
+  cancel: limiter(SETTINGS_LIMITS.cancel),
+};
+
+/** Whether this member may ask this route once more now. Asking counts. */
+export function allowSettings(memberId: string, what: SettingsAction): boolean {
+  return limiters[what](memberId);
+}
+
+const now = () => new Date();
+
+/**
+ * The settings routes' dependencies for this server (see above). The route
+ * files pass nothing. A test passes its own database, and its own way to
+ * the session's member in place of the request's cookie, and so runs these
+ * very dependencies.
+ */
+export function accountSettingsDependencies(
+  on: {
+    database?: Database;
+    sessionUser?: () => Promise<{
+      id: string;
+      onboardedAt: Date | null;
+    } | null>;
+  } = {}
+): SettingsHandlerDependencies {
+  const database = on.database ?? db;
+  const sessionUser = on.sessionUser ?? getSessionUser;
+  return {
+    sameOrigin: isSameOrigin,
+    member: async () => {
+      const user = await sessionUser();
+      if (!user) return null;
+      return {
+        id: user.id,
+        setUp:
+          user.onboardedAt !== null &&
+          (await hasAcceptedTerms(user.id, TERMS_VERSION, database)),
+      };
+    },
+    allow: allowSettings,
+    settings: (memberId) => accountSettings(memberId, now(), database),
+    changeDisplayName: (memberId, name) =>
+      changeDisplayName(memberId, name, { now }, database),
+    startEmailChange: (memberId, email) =>
+      startEmailChange(
+        memberId,
+        email,
+        {
+          now,
+          newCode: newEmailCode,
+          // Held back by the counts per address and in all: not sent.
+          send: async (mail) =>
+            allowCodeMail(mail.to) && (await serverMailer()).send(mail),
+        },
+        database
+      ),
+    confirmEmailChange: (memberId, code) =>
+      confirmEmailChange(memberId, code, { now }, database),
+    cancelEmailChange: (memberId) =>
+      cancelEmailChange(memberId, { now }, database),
+    mailEmailChanged: async (to) =>
+      (await serverMailer()).send(
+        emailChangedMail({ to, appUrl: serverEnv.APP_ORIGIN })
+      ),
+  };
+}
