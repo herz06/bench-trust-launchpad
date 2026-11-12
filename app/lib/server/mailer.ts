@@ -2,7 +2,8 @@ import "server-only";
 
 /**
  * Bench's mails, sent through Resend: the code that confirms an email
- * address, and the notice that an invitation is waiting.
+ * address, and the notices that an invitation is waiting, that an account's
+ * email address was changed, and that a replacement of passkeys was started.
  *
  * - **`send` never throws.** A mail that didn't go out must not undo what
  *   led to it: the answer is true or false, and the caller decides what to
@@ -220,6 +221,87 @@ export function invitationMail(input: { to: string; appUrl: string }): Mail {
         <a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">See invitation</a>
       </div>
       <p style="${FOOTER_STYLE}">You get this email because you are a member of Bench.</p>
+    </div>
+  </body>
+</html>`;
+  return { to, subject, text, html };
+}
+
+/**
+ * Tells the address a member's account had until now that the account's
+ * email address was changed, and what to do if that wasn't them. It names
+ * neither the new address nor the member.
+ */
+export function emailChangedMail(input: { to: string; appUrl: string }): Mail {
+  const { to, appUrl } = input;
+  const subject = "The email address of your Bench account was changed";
+  const text = [
+    "The email address of your Bench account was changed. This is the address it had before.",
+    "",
+    `If that wasn't you, sign in to Bench and look at your settings: ${appUrl}`,
+    "",
+    "If you changed it yourself, there is nothing you need to do.",
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="${PAGE_STYLE}">
+    <!-- What an inbox shows beside the subject; hidden in the mail itself. -->
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0">If that wasn&#39;t you, sign in to Bench and look at your settings.</div>
+    <div style="max-width:480px;margin:0 auto;padding:40px 24px">
+      <div style="${CARD_STYLE}">
+        <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">Your email address was changed</h1>
+        <p style="margin:0 0 12px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
+          The email address of your Bench account was changed. This is the address it had before.
+        </p>
+        <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
+          If that wasn&#39;t you, sign in to Bench and look at your settings.
+        </p>
+        <a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">Open Bench</a>
+      </div>
+      <p style="${FOOTER_STYLE}">If you changed it yourself, there is nothing you need to do.</p>
+    </div>
+  </body>
+</html>`;
+  return { to, subject, text, html };
+}
+
+/**
+ * Tells a member that a replacement of their passkeys was started
+ * (docs/connections-and-approvals.md, Wallet authority, item 4): that it
+ * takes effect 7 days after it started, and that until then every passkey
+ * they still have keeps working and can cancel it on the Settings page. It
+ * names nobody, and holds no key and no wallet.
+ */
+export function passkeyReplacementMail(input: {
+  to: string;
+  appUrl: string;
+}): Mail {
+  const { to, appUrl } = input;
+  const subject = "A replacement of your Bench passkeys was started";
+  const text = [
+    "A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started.",
+    "",
+    `Until then, every passkey you still have keeps working, and each of them can cancel the replacement on the Settings page: ${appUrl}`,
+    "",
+    "If you started the replacement yourself, there is nothing you need to do.",
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="${PAGE_STYLE}">
+    <!-- What an inbox shows beside the subject; hidden in the mail itself. -->
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0">It takes effect 7 days after it was started. Until then your passkeys keep working and can cancel it.</div>
+    <div style="max-width:480px;margin:0 auto;padding:40px 24px">
+      <div style="${CARD_STYLE}">
+        <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">A replacement of your passkeys was started</h1>
+        <p style="margin:0 0 12px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
+          A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started.
+        </p>
+        <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
+          Until then, every passkey you still have keeps working, and each of them can cancel the replacement on the Settings page.
+        </p>
+        <a href="${escapeHtml(appUrl)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">Open Bench</a>
+      </div>
+      <p style="${FOOTER_STYLE}">If you started the replacement yourself, there is nothing you need to do.</p>
     </div>
   </body>
 </html>`;
