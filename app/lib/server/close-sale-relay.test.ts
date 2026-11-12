@@ -33,6 +33,7 @@ import {
   type Transaction,
   type V1TransactionConfig,
 } from "@solana/kit";
+import { checkPreparedClose } from "../close-sale/client";
 import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
@@ -635,6 +636,16 @@ describe("prepare", () => {
     expect(rpc.simulations).toEqual([transaction]);
     expectNothingSent();
     expect(await pending.list()).toEqual([]);
+  });
+
+  test("the owner's browser builds the same close from their own wallet, so it signs it; another member's browser doesn't", async () => {
+    const { transaction } = await prepareCloseSale(ownerMember(), deps());
+    expect(
+      await checkPreparedClose(transaction, { wallet: owner.address })
+    ).toBe(owner.address);
+    await expect(
+      checkPreparedClose(transaction, { wallet: other.address })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
   });
 
   test("only for the member's own token: the wallet comes from their session, never from a request", async () => {

@@ -288,10 +288,14 @@ export function PullDev() {
 
   /** The claim: Bench prepares it, the wallet signs it, Bench relays it. No passkey. */
   async function claim() {
-    if (!claimable?.payable) return;
+    if (!token || !claimable?.payable) return;
     setBusy(true);
     try {
-      const outcome = await claimFees();
+      // Only the claim of this token's fees, from its pool, is signed.
+      const outcome = await claimFees(
+        { wallet: token.owner, mint: token.mint, pool: token.pool },
+        { programAddress: config?.programId }
+      );
       addLog({
         outcome: `Claimed: ${sol(outcome.payout.owner)} to your wallet, ${sol(outcome.payout.bench)} to Bench`,
         signature: outcome.signature,

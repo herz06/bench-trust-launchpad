@@ -126,6 +126,7 @@ import {
 import {
   claimFees,
   ClaimFeesRequestError,
+  type AskedClaim,
   type ClaimFeesOutcome,
 } from "@/app/lib/claim-fees/client";
 import { decodeDammPool, decodeDammPosition } from "@/app/lib/damm-pool";
@@ -991,12 +992,29 @@ suite(
       };
 
     /**
-     * The member claims as their browser does: Bench prepares the claim,
-     * their wallet signs it, Bench relays it. `signed` collects what they
-     * signed.
+     * What the member's page has read before a claim: their wallet, their
+     * token and the pool in its launch record. A member without a launched
+     * token has neither; Bench refuses their claim before anything is
+     * checked, so their wallet stands in.
      */
-    const claimFrom = (memberId: string, signed: string[] = []) =>
-      claimFees({
+    async function askedClaim(memberId: string): Promise<AskedClaim> {
+      const wallet = walletOf(memberId);
+      const mint = mints.get(memberId);
+      const record = mint
+        ? await launchRecord(memberId).catch(() => null)
+        : null;
+      return mint && record
+        ? { wallet, mint, pool: record.pool }
+        : { wallet, mint: wallet, pool: wallet };
+    }
+
+    /**
+     * The member claims as their browser does: Bench prepares the claim,
+     * their browser holds it to what they asked for, their wallet signs it,
+     * Bench relays it. `signed` collects what they signed.
+     */
+    const claimFrom = async (memberId: string, signed: string[] = []) =>
+      claimFees(await askedClaim(memberId), {
         fetch: benchClaims(memberId),
         signTransaction: async (wire) => {
           const wireSigned = await signAsMember(memberId, wire);

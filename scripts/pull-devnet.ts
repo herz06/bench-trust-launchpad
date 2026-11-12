@@ -1587,8 +1587,15 @@ async function expectCollectRefusal(owner: GeneratedMember) {
   );
 }
 
-/** The owner's claim as their browser makes it, answered by the routes' own handlers with the server's own wiring. */
-async function claimAs(owner: GeneratedMember): Promise<ClaimFeesOutcome> {
+/**
+ * The owner's claim as their browser makes it, held to their own token's
+ * claim before they sign, answered by the routes' own handlers with the
+ * server's own wiring.
+ */
+async function claimAs(
+  owner: GeneratedMember,
+  token: LiveToken
+): Promise<ClaimFeesOutcome> {
   const origin = (await pageConfig()).origin;
   const handlerDeps = (allow: (memberId: string) => boolean) => ({
     sameOrigin: () => true,
@@ -1597,7 +1604,7 @@ async function claimAs(owner: GeneratedMember): Promise<ClaimFeesOutcome> {
     isNetworkMember: async () => true,
     dependencies: () => createClaimFeesDependencies(allow),
   });
-  return claimFees({
+  return claimFees(askedClaimOf(token), {
     signTransaction: (wire) => signAsMember(owner, wire),
     fetch: (path, init) => {
       const request = new Request(new URL(String(path), origin), init);
@@ -1607,6 +1614,13 @@ async function claimAs(owner: GeneratedMember): Promise<ClaimFeesOutcome> {
     },
   });
 }
+
+/** What the owner's page has read for a claim: their wallet, their token and its pool. */
+const askedClaimOf = (token: LiveToken) => ({
+  wallet: token.wallet,
+  mint: token.mint,
+  pool: token.ref.pool,
+});
 
 /** What the owner's page shows before they claim, read from the browser's RPC. */
 async function shownTo(token: LiveToken) {
@@ -1641,7 +1655,7 @@ async function claim(owner: GeneratedMember) {
 
   let outcome: ClaimFeesOutcome;
   try {
-    outcome = await claimAs(owner);
+    outcome = await claimAs(owner, token);
   } catch (error) {
     say(`claim: FAILED (${reasonOf(error)})`);
     if (error instanceof ClaimFeesRequestError)
@@ -1723,7 +1737,7 @@ async function expectClaimRefusal(owner: GeneratedMember) {
   let signed = 0;
   let code = "accepted";
   try {
-    await claimFees({
+    await claimFees(askedClaimOf(token), {
       signTransaction: (wire) => {
         signed += 1;
         return signAsMember(owner, wire);
