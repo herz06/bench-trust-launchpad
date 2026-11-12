@@ -3363,9 +3363,10 @@ run(
             .newest()
             .filter((mail) => mail.to.toLowerCase() === address.toLowerCase())
         ).toHaveLength(5);
-        // Fixed lines: the count that held it back, never the address.
+        // Fixed lines, the settings' own: the count that held it back, never
+        // the address.
         expect(lines).toEqual([
-          "[onboarding] code mail held back: address_limit",
+          "[settings] code mail held back: address_limit",
           "[settings] email refused: mail_unavailable",
         ]);
       });

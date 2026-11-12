@@ -107,7 +107,8 @@ export function onboardingDependencies(
           newCode: newEmailCode,
           // Held back by the counts per address and in all: not sent.
           send: async (mail) =>
-            allowCodeMail(mail.to) && (await serverMailer()).send(mail),
+            allowCodeMail(mail.to, "onboarding") &&
+            (await serverMailer()).send(mail),
         },
         database
       ),

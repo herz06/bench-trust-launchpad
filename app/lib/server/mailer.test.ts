@@ -839,19 +839,27 @@ describe("the mail that an account's email address was changed", () => {
     "The email address of your Bench account was changed. This is the address it had before.";
   const NOT_YOU =
     "If that wasn't you, sign in to Bench and look at your settings";
+  const WARNING =
+    "Someone who holds your X account may also start replacing your passkeys. A replacement takes effect 7 days after it was started, and any passkey you still have stops it on the Settings page once you are signed in.";
   const YOURSELF =
     "If you changed it yourself, there is nothing you need to do.";
 
-  test("says that the address was changed and what to do if that wasn't its owner, and links to Bench", () => {
+  test("says that the address was changed, what to do if that wasn't its owner, warns about the passkeys, and links to the Settings page", () => {
     const sent = emailChangedMail({ to: TO, appUrl });
     expect(sent.to).toBe(TO);
     expect(sent.subject).toBe(
       "The email address of your Bench account was changed"
     );
     expect(sent.text).toBe(
-      [CHANGED, "", `${NOT_YOU}: https://bench.example`, "", YOURSELF].join(
-        "\n"
-      )
+      [
+        CHANGED,
+        "",
+        `${NOT_YOU}: https://bench.example/settings`,
+        "",
+        WARNING,
+        "",
+        YOURSELF,
+      ].join("\n")
     );
     expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
     expect(sent.html).toEndWith("</html>");
@@ -859,18 +867,34 @@ describe("the mail that an account's email address was changed", () => {
     // time, where an inbox shows it beside the subject.
     const times = (sentence: string) =>
       sent.html.split(inHtml(sentence)).length - 1;
-    expect([times(CHANGED), times(`${NOT_YOU}.`), times(YOURSELF)]).toEqual([
-      1, 2, 1,
-    ]);
+    expect([
+      times(CHANGED),
+      times(`${NOT_YOU}.`),
+      times(WARNING),
+      times(YOURSELF),
+    ]).toEqual([1, 2, 1, 1]);
     expect(sent.html).toContain(`opacity:0">${inHtml(NOT_YOU)}.</div>`);
     expect(sent.html).toContain(">Your email address was changed</h1>");
-    // The link is a button.
-    expect(sent.html).toContain('<a href="https://bench.example" ');
-    expect(sent.html).toContain(">Open Bench</a>");
+    // The link is a button, to the Settings page.
+    expect(sent.html).toContain('<a href="https://bench.example/settings" ');
+    expect(sent.html).toContain(">Open Settings</a>");
     // One link, and no other address of any kind.
     expect(sent.html.split("href=")).toHaveLength(2);
     expect(sent.html.split("://")).toHaveLength(2);
     expect(sent.text.split("://")).toHaveLength(2);
+  });
+
+  test("its warning: a replacement takes effect 7 days after it was started, and a passkey stops it once its owner is signed in", () => {
+    const sent = emailChangedMail({ to: TO, appUrl });
+    for (const part of [sent.text, sent.html]) {
+      expect(part).toContain("may also start replacing your passkeys");
+      expect(part).toContain("7 days after it was started");
+      // Never "in 7 days": a mail can arrive late.
+      expect(part).not.toMatch(/\bin 7 days\b/);
+      expect(part).toContain(
+        "any passkey you still have stops it on the Settings page once you are signed in"
+      );
+    }
   });
 
   test("names neither the new address nor the member: it is the same mail for everyone", () => {
@@ -895,72 +919,85 @@ describe("the mail that an account's email address was changed", () => {
     }
   });
 
-  test("links to whatever address it is given", () => {
-    const sent = emailChangedMail({
-      to: TO,
-      appUrl: "http://localhost:3002/settings",
-    });
-    expect(sent.text).toContain(
-      "look at your settings: http://localhost:3002/settings\n"
-    );
-    expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
-    expect(sent.html).not.toContain("bench.example");
+  test("links to the Settings page of whatever address it is given, with or without its last slash", () => {
+    for (const given of ["http://localhost:3002", "http://localhost:3002/"]) {
+      const sent = emailChangedMail({ to: TO, appUrl: given });
+      expect(sent.text).toContain(
+        "look at your settings: http://localhost:3002/settings\n"
+      );
+      expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
+      expect(sent.html).not.toContain("bench.example");
+    }
   });
 
   test("its HTML escapes the address", () => {
     const sent = emailChangedMail({ to: TO, appUrl: HOSTILE_URL });
-    expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}" `);
+    expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}/settings" `);
     expect(sent.html).not.toContain("<script>");
     expect(sent.html).not.toContain('2">');
     // The attribute is still the one link.
     expect(sent.html.split("href=")).toHaveLength(2);
     // Plain text is plain text: nothing to escape there.
-    expect(sent.text).toContain(`look at your settings: ${HOSTILE_URL}\n`);
+    expect(sent.text).toContain(
+      `look at your settings: ${HOSTILE_URL}/settings\n`
+    );
   });
 });
 
 describe("the mail that a replacement of passkeys was started", () => {
   const appUrl = "https://bench.example";
   const STARTED =
-    "A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started.";
-  const UNTIL_THEN =
-    "Until then, every passkey you still have keeps working, and each of them can cancel the replacement on the Settings page";
+    "A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started. Until then, every passkey you still have keeps working.";
+  const STOP_IT =
+    "If you didn't start it, sign in to Bench and stop it on the Settings page with any passkey you still have";
   const YOURSELF =
     "If you started the replacement yourself, there is nothing you need to do.";
 
-  test("says that it was started, when it takes effect, that every passkey still works and can cancel it until then, and that whoever started it has nothing to do", () => {
+  test("says that it was started, when it takes effect, that every passkey still works until then, how to stop it, and that whoever started it has nothing to do", () => {
     const sent = passkeyReplacementMail({ to: TO, appUrl });
     expect(sent.to).toBe(TO);
     expect(sent.subject).toBe(
       "A replacement of your Bench passkeys was started"
     );
     expect(sent.text).toBe(
-      [STARTED, "", `${UNTIL_THEN}: https://bench.example`, "", YOURSELF].join(
-        "\n"
-      )
+      [
+        STARTED,
+        "",
+        `${STOP_IT}: https://bench.example/settings`,
+        "",
+        YOURSELF,
+      ].join("\n")
     );
     expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
     expect(sent.html).toEndWith("</html>");
     // The same sentences as the text, each once.
     const times = (sentence: string) =>
       sent.html.split(inHtml(sentence)).length - 1;
-    expect([times(STARTED), times(`${UNTIL_THEN}.`), times(YOURSELF)]).toEqual([
+    expect([times(STARTED), times(`${STOP_IT}.`), times(YOURSELF)]).toEqual([
       1, 1, 1,
     ]);
     // What an inbox shows beside the subject says the same, shorter.
     expect(sent.html).toContain(
-      'opacity:0">It takes effect 7 days after it was started. Until then your passkeys keep working and can cancel it.</div>'
+      'opacity:0">It takes effect 7 days after it was started. If you didn&#39;t start it, sign in to Bench and stop it with a passkey you still have.</div>'
     );
     expect(sent.html).toContain(
       ">A replacement of your passkeys was started</h1>"
     );
-    // The link is a button.
-    expect(sent.html).toContain('<a href="https://bench.example" ');
-    expect(sent.html).toContain(">Open Bench</a>");
+    // The link is a button, to the Settings page.
+    expect(sent.html).toContain('<a href="https://bench.example/settings" ');
+    expect(sent.html).toContain(">Open Settings</a>");
     // One link, and no other address of any kind.
     expect(sent.html.split("href=")).toHaveLength(2);
     expect(sent.html.split("://")).toHaveLength(2);
     expect(sent.text.split("://")).toHaveLength(2);
+  });
+
+  test("stopping it takes being signed in: the mail never says that a passkey can cancel it by itself", () => {
+    const sent = passkeyReplacementMail({ to: TO, appUrl });
+    for (const part of [sent.text, sent.html]) {
+      expect(part).toContain("sign in to Bench and stop it");
+      expect(part).not.toContain("can cancel");
+    }
   });
 
   test("its 7 days are the program's, counted from the start and not from the mail", () => {
@@ -1001,27 +1038,28 @@ describe("the mail that a replacement of passkeys was started", () => {
     }
   });
 
-  test("links to whatever address it is given", () => {
-    const sent = passkeyReplacementMail({
-      to: TO,
-      appUrl: "http://localhost:3002/settings",
-    });
-    expect(sent.text).toContain(
-      "on the Settings page: http://localhost:3002/settings\n"
-    );
-    expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
-    expect(sent.html).not.toContain("bench.example");
+  test("links to the Settings page of whatever address it is given, with or without its last slash", () => {
+    for (const given of ["http://localhost:3002", "http://localhost:3002/"]) {
+      const sent = passkeyReplacementMail({ to: TO, appUrl: given });
+      expect(sent.text).toContain(
+        "any passkey you still have: http://localhost:3002/settings\n"
+      );
+      expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
+      expect(sent.html).not.toContain("bench.example");
+    }
   });
 
   test("its HTML escapes the address", () => {
     const sent = passkeyReplacementMail({ to: TO, appUrl: HOSTILE_URL });
-    expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}" `);
+    expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}/settings" `);
     expect(sent.html).not.toContain("<script>");
     expect(sent.html).not.toContain('2">');
     // The attribute is still the one link.
     expect(sent.html.split("href=")).toHaveLength(2);
     // Plain text is plain text: nothing to escape there.
-    expect(sent.text).toContain(`on the Settings page: ${HOSTILE_URL}\n`);
+    expect(sent.text).toContain(
+      `any passkey you still have: ${HOSTILE_URL}/settings\n`
+    );
   });
 });
 
