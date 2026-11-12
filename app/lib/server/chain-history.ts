@@ -1,7 +1,6 @@
 import "server-only";
 import {
   createSolanaRpc,
-  getBase58Encoder,
   getBase64Encoder,
   isSolanaError,
   SOLANA_ERROR__JSON_RPC__SERVER_ERROR_BLOCK_CLEANED_UP,
@@ -12,13 +11,17 @@ import {
   type Address,
   type Signature,
 } from "@solana/kit";
+import {
+  toWatchTransaction,
+  watchTransaction,
+  type RpcMeta,
+  type RpcTransaction,
+} from "../chain/transactions";
 import type { TokenEventsRpc } from "./token-events";
 import type {
   PullWatchRpc,
   WatchBlock,
-  WatchInstruction,
   WatchSignature,
-  WatchTokenBalance,
   WatchTransaction,
 } from "./token-events-types";
 
@@ -60,48 +63,6 @@ import type {
 
 // ---------------------------------------------------------------- what the node returns
 
-/** A token account's amount in a transaction's metadata. */
-type RpcTokenBalance = {
-  accountIndex: number;
-  uiTokenAmount: { amount: string };
-};
-
-/** An instruction as the "json" encoding gives it: its accounts by index, its data in base58. */
-type RpcInstruction = {
-  programIdIndex: number;
-  accounts: readonly number[];
-  data: string;
-};
-
-/** A transaction's metadata, as far as it is read here. */
-type RpcMeta = {
-  err: unknown;
-  preTokenBalances?: readonly RpcTokenBalance[] | null;
-  postTokenBalances?: readonly RpcTokenBalance[] | null;
-  logMessages?: readonly string[] | null;
-  loadedAddresses?: {
-    writable: readonly Address[];
-    readonly: readonly Address[];
-  } | null;
-  /** The instructions other programs called, under the index of the transaction's own instruction they ran in. */
-  innerInstructions?:
-    | readonly { index: number; instructions: readonly RpcInstruction[] }[]
-    | null;
-};
-
-/** `getTransaction` with the "json" encoding. */
-export type RpcTransaction = {
-  slot: bigint;
-  blockTime: bigint | null;
-  meta: RpcMeta | null;
-  transaction: {
-    message: {
-      accountKeys: readonly Address[];
-      instructions?: readonly RpcInstruction[] | null;
-    };
-  };
-};
-
 /** `getBlock` with `transactionDetails: "full"` and the "json" encoding: every transaction as `getTransaction` gives it. */
 export type RpcFullBlock = {
   blockTime: bigint | null;
@@ -126,103 +87,9 @@ export type RpcBlock = {
   }[];
 };
 
-/** A list the node didn't give stays null: it says nothing, where an empty one says there was nothing. */
-const balances = (
-  list: readonly RpcTokenBalance[] | null | undefined
-): WatchTokenBalance[] | null =>
-  list
-    ? list.map((balance) => ({
-        accountIndex: balance.accountIndex,
-        amount: BigInt(balance.uiTokenAmount.amount),
-      }))
-    : null;
-
-const base58 = getBase58Encoder();
-
-/**
- * Every instruction that ran: each of the transaction's own, followed by
- * the ones called inside it. null if the node gave no list of the called
- * ones, or an instruction names an account the transaction doesn't have:
- * then what ran can't be told.
- */
-function instructionsOf(
-  accountKeys: readonly Address[],
-  own: readonly RpcInstruction[] | null | undefined,
-  inner: RpcMeta["innerInstructions"]
-): WatchInstruction[] | null {
-  if (!own || !inner) return null;
-  const all: WatchInstruction[] = [];
-  const add = (instruction: RpcInstruction): boolean => {
-    const programAddress = accountKeys[instruction.programIdIndex];
-    const accounts = instruction.accounts.map((index) => accountKeys[index]);
-    if (!programAddress || accounts.some((account) => !account)) return false;
-    let data: Uint8Array;
-    try {
-      data = new Uint8Array(base58.encode(instruction.data));
-    } catch {
-      return false;
-    }
-    all.push({ programAddress, accounts, data });
-    return true;
-  };
-  for (let index = 0; index < own.length; index++) {
-    if (!add(own[index])) return null;
-    for (const group of inner)
-      if (group.index === index)
-        for (const called of group.instructions) if (!add(called)) return null;
-  }
-  return all;
-}
-
-function watchTransaction(
-  signature: Signature,
-  slot: bigint,
-  blockTime: bigint | null,
-  accountKeys: readonly Address[],
-  meta: RpcMeta | null,
-  instructions: WatchInstruction[] | null
-): WatchTransaction {
-  return {
-    signature,
-    slot,
-    blockTime,
-    // Without its metadata nothing can be said of it: not that it failed,
-    // and nothing of its logs, balances or instructions either.
-    failed: meta !== null && meta.err !== null,
-    accountKeys,
-    preTokenBalances: balances(meta?.preTokenBalances),
-    postTokenBalances: balances(meta?.postTokenBalances),
-    logMessages: meta?.logMessages ?? null,
-    instructions,
-  };
-}
-
-/** A transaction as `getTransaction` returned it, in the watch's and the reader's form. */
-export function toWatchTransaction(
-  signature: Signature,
-  found: RpcTransaction
-): WatchTransaction {
-  const loaded = found.meta?.loadedAddresses;
-  const accountKeys = [
-    ...found.transaction.message.accountKeys,
-    ...(loaded?.writable ?? []),
-    ...(loaded?.readonly ?? []),
-  ];
-  return watchTransaction(
-    signature,
-    found.slot,
-    found.blockTime,
-    accountKeys,
-    found.meta,
-    found.meta
-      ? instructionsOf(
-          accountKeys,
-          found.transaction.message.instructions,
-          found.meta.innerInstructions
-        )
-      : null
-  );
-}
+// A transaction as `getTransaction` returned it, and its conversion, are
+// the browser's too: app/lib/chain/transactions.ts.
+export { toWatchTransaction, type RpcTransaction };
 
 /**
  * Every transaction of a block as `getBlock` returned it whole, in the
