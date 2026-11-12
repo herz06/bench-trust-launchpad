@@ -5,6 +5,7 @@ import { useMemo, useState } from "react";
 import { Tooltip } from "radix-ui";
 import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
+import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import {
   totalLabel,
   tradeRows,
@@ -13,6 +14,8 @@ import {
 } from "@/app/lib/market/trade-rows";
 import { ago, money, priceLabel } from "@/app/lib/money";
 import { handleOf, tokenLabel } from "@/app/lib/people/join";
+import { holdsToken } from "@/app/lib/portfolio/positions";
+import { useSession } from "@/app/lib/session/session";
 import {
   CONNECTIONS_SHOWN,
   shownDots,
@@ -81,6 +84,9 @@ export function TradeView() {
   const router = useRouter();
   const { market, error } = useMarketTokens();
   const { people, publicNumbers, mutual } = usePeople();
+  // What the member holds, read by their own browser: "You hold".
+  const { me } = useSession();
+  const { holdings } = useHoldings(me?.wallet ?? null);
   const [filter, setFilter] = useState<TradeFilter>("mcap");
   const [search, setSearch] = useState("");
 
@@ -185,6 +191,17 @@ export function TradeView() {
                           <div>
                             <b>{row.label}</b>
                             {row.owner && <XLink handle={row.owner.xHandle} />}
+                            {holdings && holdsToken(holdings, token.mint) && (
+                              <>
+                                {" "}
+                                <span
+                                  className="pill live plain"
+                                  style={{ fontSize: 10.5 }}
+                                >
+                                  You hold
+                                </span>
+                              </>
+                            )}
                             <small>
                               <CopyAddress
                                 address={token.mint}

@@ -3,6 +3,7 @@
 import { address } from "@solana/kit";
 import { useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
+import { refreshHoldings } from "@/app/lib/hooks/use-portfolio";
 import { useTrade } from "@/app/lib/hooks/use-trade";
 import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import { formatSolPrecise, lamportsLabel } from "@/app/lib/money";
@@ -229,6 +230,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       .finally(() => {
         // Whatever became of it, the chain is read again.
         void refresh();
+        void refreshHoldings();
         void mutate(["market", "token", token.number]);
       });
   }

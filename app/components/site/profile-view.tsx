@@ -19,9 +19,10 @@ import {
   MY_TOKEN_POLL_MS,
 } from "@/app/lib/hooks/use-my-token";
 import { usePeople } from "@/app/lib/hooks/use-people";
+import { refreshHoldings, usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { fetchSaleParticipants } from "@/app/lib/market/client";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
-import { lamportsLabel, money } from "@/app/lib/money";
+import { formatSolPrecise, lamportsLabel, money } from "@/app/lib/money";
 import {
   myTokenErrorMessage,
   myTokenMayBeRetried,
@@ -55,7 +56,7 @@ import {
   useToast,
   XLink,
 } from "./bench-ui";
-import { Building } from "./building";
+import { PortfolioSection } from "./portfolio-section";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
 /**
@@ -135,9 +136,40 @@ function useNow(): number {
   return now;
 }
 
+/**
+ * One of the profile's two figures (docs/README__Bench.md, Profile): in
+ * dollars, with the SOL underneath; in SOL alone without a rate.
+ */
+function ProfileFigure({
+  label,
+  lamports,
+  solUsd,
+}: {
+  label: string;
+  /** Null while it isn't read yet. */
+  lamports: bigint | null;
+  solUsd: number | null;
+}) {
+  return (
+    <div className="ph-fig">
+      <small>{label}</small>
+      <b className="num">
+        {lamports === null ? "…" : lamportsLabel(lamports, solUsd)}
+      </b>
+      {lamports !== null && solUsd !== null && (
+        <span className="note num">{formatSolPrecise(lamports)}</span>
+      )}
+    </div>
+  );
+}
+
 function SignedInProfile({ me }: { me: MePayload }) {
-  const [tab, setTab] = useState<"token" | "portfolio">("token");
+  // Someone without a token yet starts on what they hold.
+  const [tab, setTab] = useState<"token" | "portfolio">(
+    me.network ? "token" : "portfolio"
+  );
   const { read, config, failed, refresh } = useMyToken(me.wallet);
+  const { holdings, worth, solUsd } = usePortfolio(me.wallet);
   const now = useNow();
   const view = read ? myTokenOf(read.readiness, Math.floor(now / 1000)) : null;
   const pulls = view?.kind === "live" ? view.pulls : 0;
@@ -157,6 +189,16 @@ function SignedInProfile({ me }: { me: MePayload }) {
             {view && <TokenPill view={view} />}
           </div>
         </div>
+        {me.wallet && (
+          <div className="ph-figs">
+            <ProfileFigure
+              label="Balance"
+              lamports={holdings?.lamports ?? null}
+              solUsd={solUsd}
+            />
+            <ProfileFigure label="Portfolio" lamports={worth} solUsd={solUsd} />
+          </div>
+        )}
       </div>
       <nav className="subnav" role="tablist" aria-label="Profile sections">
         <button
@@ -177,7 +219,11 @@ function SignedInProfile({ me }: { me: MePayload }) {
         </button>
       </nav>
       {tab === "portfolio" ? (
-        <Building what="My Portfolio" />
+        me.wallet ? (
+          <PortfolioSection wallet={me.wallet} />
+        ) : (
+          <div className="empty">Your wallet is still being created.</div>
+        )
       ) : !me.network ? (
         <div className="lock">
           <h2>Your token opens with your first connection</h2>
@@ -467,7 +513,11 @@ function MyTokenSection({
         () => {},
         () => {}
       )
-      .finally(() => void refreshClaimable());
+      .finally(() => {
+        void refreshClaimable();
+        // A claim pays into the wallet: the balance is read again.
+        void refreshHoldings();
+      });
   }
 
   function runPull() {
@@ -517,6 +567,7 @@ function MyTokenSection({
         setPulling(false);
         setQuiet(false);
         void refresh();
+        void refreshHoldings();
       });
   }
 
