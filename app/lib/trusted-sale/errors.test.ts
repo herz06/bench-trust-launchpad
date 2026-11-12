@@ -1,0 +1,343 @@
+import { describe, expect, test } from "bun:test";
+import { TrustedSaleRequestError, type TrustedSaleStage } from "./client";
+import {
+  runSaleAction,
+  SaleActionError,
+  saleErrorMessage,
+  saleFailureOf,
+  saleMayBeRetried,
+  type SaleAction,
+} from "./errors";
+
+/** Bench's answer with a code, as client.ts throws it. */
+const answered = (code: string, status = 400) =>
+  new TrustedSaleRequestError(code, "the server's own words", status);
+/** What `fetch` throws when Bench can't be reached. */
+const unreached = () => new TypeError("Failed to fetch");
+
+const failed = (
+  action: SaleAction,
+  stage: TrustedSaleStage | null,
+  cause: unknown
+) => new SaleActionError(action, stage, cause);
+
+describe("running an action", () => {
+  test("passes each stage on as it begins, and resolves when the action does", async () => {
+    const seen: TrustedSaleStage[] = [];
+    await runSaleAction(
+      "deposit",
+      async (onStage) => {
+        onStage("preparing");
+        onStage("signing");
+        onStage("confirming");
+        return { signature: "sig" };
+      },
+      (stage) => seen.push(stage)
+    );
+    expect(seen).toEqual(["preparing", "signing", "confirming"]);
+  });
+
+  test("a failure says which action it was and the stage it had reached", async () => {
+    const cause = unreached();
+    const error = await runSaleAction("withdraw", async (onStage) => {
+      onStage("preparing");
+      onStage("signing");
+      throw cause;
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SaleActionError);
+    expect(error).toMatchObject({ action: "withdraw", stage: "signing" });
+    expect((error as SaleActionError).cause).toBe(cause);
+  });
+
+  test("a failure before any stage began has none", async () => {
+    const error = await runSaleAction("deposit", async () => {
+      throw answered("bad_request", 0);
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ action: "deposit", stage: null });
+  });
+});
+
+describe("how a failed action ended", () => {
+  test("while preparing: Bench's refusal by its code, or Bench couldn't be asked", () => {
+    expect(
+      saleFailureOf(failed("deposit", "preparing", answered("not_connected")))
+    ).toEqual({ kind: "refused", code: "not_connected" });
+    // The route's own word for anything that went wrong in it.
+    expect(
+      saleFailureOf(failed("deposit", "preparing", answered("send_failed")))
+    ).toEqual({ kind: "refused", code: "send_failed" });
+    expect(saleFailureOf(failed("deposit", "preparing", unreached()))).toEqual({
+      kind: "unreachable",
+    });
+    expect(saleFailureOf(failed("deposit", null, unreached()))).toEqual({
+      kind: "unreachable",
+    });
+  });
+
+  test("while signing: the wallet didn't sign, or what Bench prepared couldn't be read", () => {
+    expect(
+      saleFailureOf(failed("deposit", "signing", new Error("session expired")))
+    ).toEqual({ kind: "not_signed" });
+    expect(
+      saleFailureOf(
+        failed("deposit", "signing", answered("bad_transaction", 0))
+      )
+    ).toEqual({ kind: "unreadable" });
+  });
+
+  test("at the relay: a refusal before sending is one, by its code", () => {
+    for (const code of [
+      "forbidden",
+      "unavailable",
+      "bad_request",
+      "signed_out",
+      "not_onboarded",
+      "no_wallet",
+      "rate_limited",
+      "not_a_bench_token",
+      "sale_not_open",
+      "owner_unknown",
+      "own_token",
+      "not_connected",
+      "not_own_wallet",
+      "below_minimum",
+      "bad_transaction",
+      "no_ticket",
+      "simulation_failed",
+    ])
+      expect(
+        saleFailureOf(failed("deposit", "confirming", answered(code)))
+      ).toEqual({ kind: "refused", code });
+  });
+
+  test("at the relay: anything else leaves open whether it was sent", () => {
+    for (const cause of [
+      // A send that timed out, a confirmation that didn't come in time.
+      answered("send_failed", 502),
+      // An answer that can't be read: a gateway's page, say.
+      answered("request_failed", 504),
+      // No answer at all.
+      unreached(),
+      // A code this page doesn't know.
+      answered("something_new", 500),
+      "not even an error",
+    ])
+      expect(saleFailureOf(failed("deposit", "confirming", cause))).toEqual({
+        kind: "maybe_sent",
+      });
+  });
+
+  test("an error that didn't come through runSaleAction counts as before any stage", () => {
+    expect(saleFailureOf(answered("rate_limited", 429))).toEqual({
+      kind: "refused",
+      code: "rate_limited",
+    });
+    expect(saleFailureOf(new Error("anything"))).toEqual({
+      kind: "unreachable",
+    });
+  });
+});
+
+describe("what the member is told", () => {
+  test("never the error's own text", () => {
+    const stages: (TrustedSaleStage | null)[] = [
+      null,
+      "preparing",
+      "signing",
+      "confirming",
+    ];
+    const causes = [
+      answered("not_connected"),
+      answered("send_failed", 502),
+      answered("simulation_failed", 422),
+      answered("something_new", 500),
+      new Error("the server's own words"),
+    ];
+    for (const action of ["deposit", "withdraw"] as const)
+      for (const stage of stages)
+        for (const cause of causes)
+          expect(
+            saleErrorMessage(action, failed(action, stage, cause))
+          ).not.toContain("the server's own words");
+  });
+
+  test("a refusal says why, and that nothing moved", () => {
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("not_connected", 403))
+      )
+    ).toBe(
+      "Only the owner's connections can deposit into this trusted sale. Nothing was deposited."
+    );
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed("withdraw", "preparing", answered("no_ticket", 404))
+      )
+    ).toBe("You have no deposit in this trusted sale. Nothing was taken back.");
+    // The same refusal at the relay: it checks everything again.
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "confirming", answered("below_minimum"))
+      )
+    ).toBe("A deposit is at least 0.001 SOL. Nothing was deposited.");
+  });
+
+  test("a closed sale is said for the action it stopped", () => {
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("sale_not_open", 409))
+      )
+    ).toBe(
+      "The owner has closed this trusted sale, and the token is launching: nothing can be deposited now. Nothing was deposited."
+    );
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed("withdraw", "preparing", answered("sale_not_open", 409))
+      )
+    ).toBe(
+      "The owner has closed this trusted sale, and the token is launching: deposits can't be taken back now. Nothing was taken back."
+    );
+  });
+
+  test("a transaction the network would refuse wasn't sent", () => {
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "confirming", answered("simulation_failed", 422))
+      )
+    ).toBe(
+      "The network would refuse this deposit, so it wasn't sent. Nothing was deposited."
+    );
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed("withdraw", "confirming", answered("simulation_failed", 422))
+      )
+    ).toBe(
+      "The network would refuse this take-back, so it wasn't sent. Nothing was taken back."
+    );
+  });
+
+  test("Bench out of reach, a wallet that didn't sign, and something unreadable", () => {
+    expect(
+      saleErrorMessage("deposit", failed("deposit", "preparing", unreached()))
+    ).toBe("Bench couldn't be reached. Nothing was deposited.");
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed("withdraw", "signing", new Error("no session"))
+      )
+    ).toBe(
+      "Your wallet didn't sign. If you signed in a while ago, sign in with X again. Nothing was taken back."
+    );
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "signing", answered("bad_transaction", 0))
+      )
+    ).toBe(
+      "What Bench prepared couldn't be read here, so it wasn't signed. Nothing was deposited."
+    );
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("request_failed", 500))
+      )
+    ).toBe("Bench's answer couldn't be read. Nothing was deposited.");
+  });
+
+  test("a code this page doesn't know is named by the action, not guessed at", () => {
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "preparing", answered("something_new", 500))
+      )
+    ).toBe("Bench couldn't prepare this deposit. Nothing was deposited.");
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed("withdraw", "preparing", answered("send_failed", 502))
+      )
+    ).toBe("Bench couldn't prepare this take-back. Nothing was taken back.");
+  });
+
+  test("an action that may have been sent is never said to have failed", () => {
+    const deposit = saleErrorMessage(
+      "deposit",
+      failed("deposit", "confirming", answered("send_failed", 502))
+    );
+    expect(deposit).toBe(
+      "The deposit was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page before you deposit again."
+    );
+    expect(deposit).not.toContain("Nothing was deposited");
+    const takeBack = saleErrorMessage(
+      "withdraw",
+      failed("withdraw", "confirming", unreached())
+    );
+    expect(takeBack).toBe(
+      "The take-back was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page."
+    );
+    expect(takeBack).not.toContain("Nothing was taken back");
+  });
+});
+
+describe("whether the pop-up offers to try again", () => {
+  test("never a deposit that may have been sent: it could deposit twice", () => {
+    for (const cause of [answered("send_failed", 502), unreached()])
+      expect(
+        saleMayBeRetried("deposit", failed("deposit", "confirming", cause))
+      ).toBe(false);
+  });
+
+  test("a take-back that may have been sent can: a second one finds nothing left", () => {
+    expect(
+      saleMayBeRetried(
+        "withdraw",
+        failed("withdraw", "confirming", answered("send_failed", 502))
+      )
+    ).toBe(true);
+  });
+
+  test("after a refusal only where another try can get past it", () => {
+    const may = (code: string, stage: TrustedSaleStage = "preparing") =>
+      saleMayBeRetried("deposit", failed("deposit", stage, answered(code)));
+    for (const code of ["unavailable", "send_failed", "request_failed"])
+      expect(may(code)).toBe(true);
+    expect(may("simulation_failed", "confirming")).toBe(true);
+    for (const code of [
+      "not_connected",
+      "own_token",
+      "sale_not_open",
+      "below_minimum",
+      "signed_out",
+      "rate_limited",
+      "no_ticket",
+      "something_new",
+    ])
+      expect(may(code)).toBe(false);
+    expect(may("not_connected", "confirming")).toBe(false);
+  });
+
+  test("when Bench couldn't be reached, and when the wallet didn't sign", () => {
+    expect(
+      saleMayBeRetried("deposit", failed("deposit", "preparing", unreached()))
+    ).toBe(true);
+    expect(
+      saleMayBeRetried(
+        "deposit",
+        failed("deposit", "signing", new Error("no session"))
+      )
+    ).toBe(true);
+    expect(
+      saleMayBeRetried(
+        "deposit",
+        failed("deposit", "signing", answered("bad_transaction", 0))
+      )
+    ).toBe(true);
+  });
+});
