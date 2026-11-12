@@ -65,6 +65,23 @@ function refOf(token: { mint: string; pool: string }): PoolRef | null {
 }
 
 /**
+ * What reading the chain from this browser needs (`TradeSetup`), read once
+ * per visit and shared by everything on the page that reads the chain: the
+ * trade box, and a member's own position in a trusted sale.
+ *
+ * `setup` is null until it is there. `failed` says the last read didn't
+ * come through; it is tried again.
+ */
+export function useTradeSetup() {
+  const setup = useSWR("trade-setup", loadSetup, {
+    revalidateOnFocus: false,
+    revalidateIfStale: false,
+    onErrorRetry: retryWithNextPoll,
+  });
+  return { setup: setup.data ?? null, failed: Boolean(setup.error) };
+}
+
+/**
  * What the trade box works from, kept up to date: the pool, and for a
  * signed-in member their wallet, their tokens and their accounts, read by
  * their own browser from the chain (app/lib/trade/chain.ts). Bench's
@@ -84,12 +101,7 @@ export function useTrade(
     () => refOf({ mint: token.mint, pool: token.pool }),
     [token.mint, token.pool]
   );
-  const setup = useSWR("trade-setup", loadSetup, {
-    revalidateOnFocus: false,
-    revalidateIfStale: false,
-    onErrorRetry: retryWithNextPoll,
-  });
-  const ready = setup.data;
+  const { setup: ready, failed: setupFailed } = useTradeSetup();
   const state = useSWR<TradeState | null>(
     ready && ref
       ? ["trade-state", token.number, ref.mint, ref.pool, wallet]
@@ -117,9 +129,9 @@ export function useTrade(
   );
   return {
     ref,
-    setup: ready ?? null,
+    setup: ready,
     state: state.data,
-    failed: Boolean(setup.error || state.error),
+    failed: setupFailed || Boolean(state.error),
     /** Reads the chain again now: after a trade. */
     refresh: state.mutate,
   };

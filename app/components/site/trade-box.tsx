@@ -28,7 +28,7 @@ import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
 /** The amounts one press fills in: dollars with a rate, SOL without. */
-const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
+export const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
   usd: [50, 100, 500, 1000],
   sol: [0.1, 0.5, 1, 5],
 };
