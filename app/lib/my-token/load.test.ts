@@ -174,6 +174,21 @@ describe("the pull's public config", () => {
     });
   });
 
+  test("a config that names another program than this page's is refused: the browser's checks don't take their program from Bench", async () => {
+    await expect(
+      fetchMyTokenConfig(
+        answering(200, {
+          rpcUrl: "https://api.devnet.solana.com",
+          programId: "11111111111111111111111111111111",
+          benchPayer: CONFIG.benchPayer,
+          rpId: "localhost",
+          origin: "http://localhost:3002",
+          tip: null,
+        })
+      )
+    ).rejects.toThrow("another program");
+  });
+
   test("an answer that isn't one is an error", async () => {
     await expect(fetchMyTokenConfig(answering(503, {}))).rejects.toThrow();
     await expect(

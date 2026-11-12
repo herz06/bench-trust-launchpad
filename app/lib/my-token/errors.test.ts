@@ -276,22 +276,35 @@ describe("whether the pop-up offers to try again", () => {
     );
     expect(may("close", "preparing", close("no_free_nonce"))).toBe(true);
     expect(may("close", "confirming", close("stale_nonce"))).toBe(true);
-    expect(may("pull", "confirming", pull("not_sent", 503))).toBe(true);
   });
 
-  test("after a closed prompt, a wallet that didn't sign, Bench out of reach, a pull no block took", () => {
-    expect(
-      may(
-        "pull",
-        "preparing",
-        new Error("The passkey prompt was cancelled or timed out")
-      )
-    ).toBe(true);
-    expect(may("pull", "preparing", pull("unknown_passkey", 0))).toBe(true);
+  test("never a pull: it starts anew from the page, which reads again first", () => {
+    for (const [stage, cause] of [
+      ["confirming", pull("not_sent", 503)],
+      ["preparing", new Error("The passkey prompt was cancelled or timed out")],
+      ["preparing", pull("unknown_passkey", 0)],
+      ["preparing", pull("too_slow", 0)],
+      ["signing", new Error(SECRET)],
+      ["confirming", new PullEndedError({ status: "expired" })],
+    ] as const)
+      expect(may("pull", stage, cause)).toBe(false);
+  });
+
+  test("a pull that took longer than what it is built from lasts: stopped before Bench, at either stage", () => {
+    for (const stage of ["preparing", "signing"] as const) {
+      expect(
+        myTokenFailureOf(failed("pull", stage, pull("too_slow", 0)))
+      ).toEqual({ kind: "refused", code: "too_slow" });
+      expect(
+        myTokenErrorMessage(failed("pull", stage, pull("too_slow", 0)))
+      ).toBe(
+        "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again. Nothing was pulled."
+      );
+    }
+  });
+
+  test("after a wallet that didn't sign, or Bench out of reach before anything was sent", () => {
     expect(may("claim", "signing", new Error(SECRET))).toBe(true);
     expect(may("close", "preparing", close("request_failed", 0))).toBe(true);
-    expect(
-      may("pull", "confirming", new PullEndedError({ status: "expired" }))
-    ).toBe(true);
   });
 });

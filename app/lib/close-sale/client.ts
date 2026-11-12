@@ -157,7 +157,10 @@ async function post<T>(
       json?.error?.message ?? `Bench answered ${response.status}`,
       response.status,
       json?.error?.logs,
-      code === "request_failed" ? signedClose : undefined
+      // No answer that says otherwise: the close may be on its way.
+      code === "request_failed" || code === "send_failed"
+        ? signedClose
+        : undefined
     );
   }
   return json as T;

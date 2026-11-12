@@ -195,6 +195,8 @@ export function myTokenFailureOf(error: unknown): MyTokenFailure {
     }
   }
   const code = codeOf(cause);
+  // Stopped before the relay: what it was built from had run out.
+  if (code === "too_slow") return { kind: "refused", code };
   if (stage === "confirming") {
     if (code !== null && LANDED_REFUSED.has(code))
       return { kind: "landed_refused" };
@@ -265,7 +267,7 @@ function refusalText(action: MyTokenAction, code: string): string {
     case "no_pull_key":
       return "Set up a passkey in Settings first: a sale can't be closed without one.";
     case "close_pending":
-      return "Your close is already on its way. Bench keeps sending it until it lands.";
+      return "Your close is already on its way and can still land.";
     case "payer_low":
       return action === "close"
         ? "Bench can't pay for launches right now. Try again later."
@@ -292,7 +294,9 @@ function refusalText(action: MyTokenAction, code: string): string {
     case "restart_pending":
       return "Your last pull's restart is still owed: no pull until it has run.";
     case "not_sent":
-      return "Bench couldn't hand the pull over, so nothing happened. Try again.";
+      return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
+    case "too_slow":
+      return "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again.";
     default:
       return "Bench couldn't take this.";
   }
@@ -341,9 +345,13 @@ const PASSING: ReadonlySet<string> = new Set([
 
 /**
  * Whether the pop-up may offer to try the same action again: never one
- * that may have landed or did land, and not after a refusal that stands.
+ * that may have landed or did land, not after a refusal that stands, and
+ * never a pull: a pull is only ever started anew from the page, which reads
+ * again what it is built from first.
  */
 export function myTokenMayBeRetried(error: unknown): boolean {
+  if (error instanceof MyTokenActionError && error.action === "pull")
+    return false;
   const failure = myTokenFailureOf(error);
   switch (failure.kind) {
     case "maybe_sent":

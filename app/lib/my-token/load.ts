@@ -16,6 +16,7 @@
  */
 import { address, type Address } from "@solana/kit";
 import {
+  BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   getGlobalDecoder,
   getGlobalSize,
@@ -34,7 +35,12 @@ export type MyTokenConfig = PullPageConfig & { rpcUrl: string };
 
 type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
-/** Reads `GET /api/pull/config`; throws where its answer can't be read. */
+/**
+ * Reads `GET /api/pull/config`; throws where its answer can't be read, and
+ * where it names another program than the one this page was built for: the
+ * browser's checks of what Bench prepares must not take their program from
+ * Bench.
+ */
 export async function fetchMyTokenConfig(
   fetchImpl: FetchLike = (input, init) => fetch(input, init)
 ): Promise<MyTokenConfig> {
@@ -53,9 +59,12 @@ export async function fetchMyTokenConfig(
     return value;
   };
   const tip = body?.tip as { lamports?: unknown } | null | undefined;
+  const programId = address(text(body?.programId, "program id"));
+  if (programId !== BENCH_PROGRAM_ADDRESS)
+    throw new Error("The config names another program than this page's");
   return {
     rpcUrl: text(body?.rpcUrl, "RPC URL"),
-    programId: address(text(body?.programId, "program id")),
+    programId,
     benchPayer: address(text(body?.benchPayer, "bench_payer")),
     rpId: text(body?.rpId, "RP ID"),
     origin: text(body?.origin, "origin"),
@@ -70,7 +79,7 @@ export type MyTokenRead = {
   hasPasskey: boolean;
   /** Whether Bench's settings have launches open; null where they can't be read. */
   launchesOpen: boolean | null;
-  /** When it was read, in milliseconds: a pull isn't built from a read older than 45 seconds. */
+  /** When it was read, in milliseconds: a pull starts only from a read younger than 45 seconds, and stops if that passes before it reaches Bench. */
   loadedAt: number;
 };
 

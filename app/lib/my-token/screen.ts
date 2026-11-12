@@ -18,8 +18,10 @@
  * - **Publish profile**: permanent, asked twice by the page.
  * - **Pull liquidity**: the one place the passkey is asked for. Not while a
  *   restart is owed (the program refuses), not without a passkey (Settings),
- *   and not with what was loaded more than 45 seconds ago (a blockhash lasts
- *   about a minute): the page loads it again in the background.
+ *   not where no SOL is behind the token, not before the code a pull needs
+ *   is loaded, and only from what was read less than 45 seconds before it
+ *   starts (a blockhash lasts about a minute): a pull that would start from
+ *   an older read starts nothing, and the page reads again.
  */
 import type { Claimable } from "../claim-fees/chain";
 import { salePhaseOf } from "../market/sale";
@@ -182,9 +184,16 @@ export function pullBoxOf(input: {
   readiness: PullReadiness;
   /** When `readiness` was read, in milliseconds. */
   loadedAt: number;
+  /**
+   * The page's clock, which moves every few seconds: a read that came in
+   * since its last tick is as fresh as can be. Pressing Pull checks again
+   * with the exact time (pullMayStart).
+   */
   nowMs: number;
   /** The SOL behind the token (the market's "trusted with"), in lamports; null while not known. */
   trustedLamports: bigint | null;
+  /** Whether the code a pull needs (the passkey's, the wallet's and its settings) is loaded. */
+  prepared: boolean;
 }): PullBox | null {
   if (input.view.kind !== "live") return null;
   switch (input.readiness.status) {
@@ -194,12 +203,30 @@ export function pullBoxOf(input: {
       return { kind: "no_passkey" };
     case "ready":
       if (input.trustedLamports === 0n) return { kind: "nothing" };
-      return input.nowMs - input.loadedAt > PULL_INPUT_MAX_AGE_MS
+      return !input.prepared ||
+        !pullMayStart({
+          loadedAt: input.loadedAt,
+          nowMs: Math.max(input.nowMs, input.loadedAt),
+        })
         ? { kind: "loading" }
         : { kind: "offer" };
     default:
       return null;
   }
+}
+
+/** Whether a pull may start now from what was read at `loadedAt`. */
+export function pullMayStart(input: {
+  loadedAt: number;
+  nowMs: number;
+}): boolean {
+  const age = input.nowMs - input.loadedAt;
+  return age >= 0 && age <= PULL_INPUT_MAX_AGE_MS;
+}
+
+/** Until when a pull started from what was read at `loadedAt` may go on before it reaches Bench. */
+export function pullDeadline(loadedAt: number): number {
+  return loadedAt + PULL_INPUT_MAX_AGE_MS;
 }
 
 /** What the publish control offers. */

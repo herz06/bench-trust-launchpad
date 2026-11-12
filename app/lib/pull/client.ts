@@ -15,9 +15,10 @@
  * 4. Only then does it leave for Bench: `POST /api/pull/relay`, which checks
  *    it, adds bench_payer's signature and submits it privately.
  *
- * Until step 3 nothing is asked of anyone, and until step 4 nothing of
- * Bench: the page loaded everything a pull needs (`input`) before the owner
- * decided, as it does for every visitor. So this function takes no RPC.
+ * Until step 3 nothing is asked of anyone but the passkey, and until step 4
+ * nothing of Bench (the wallet's signature is Turnkey's): the owner's page
+ * loaded everything a pull needs (`input`) before the owner decided, so
+ * this function takes no RPC. Past `deadline` it stops before step 4.
  *
  * - "landed": the pull is on-chain.
  * - "failed": it landed and the program refused it; nothing was pulled.
@@ -102,6 +103,12 @@ export type PullClientDeps = {
   onStage?: (stage: PullStage) => void;
   /** Default: PULL_RELAY_TIMEOUT_MS. */
   timeouts?: { relayMs?: number };
+  /**
+   * Milliseconds: what the pull is built from (its blockhash above all) is
+   * good until then. Past it, after the passkey or after the wallet's
+   * signature, the pull stops before anything reaches Bench (`too_slow`).
+   */
+  deadline?: number;
   /** Default: this browser's passkeys (WebAuthn), for Bench's relying party. */
   approve?: (request: {
     rpId: string;
@@ -283,11 +290,23 @@ export async function pullLiquidity(
     approval
   );
 
+  // What it is built from must still be fresh: nothing has reached Bench yet.
+  const inTime = () => {
+    if (deps.deadline !== undefined && (deps.now ?? Date.now)() > deps.deadline)
+      throw new PullRequestError(
+        "too_slow",
+        "The pull took longer to approve than what it is built from lasts, so nothing was sent",
+        0
+      );
+  };
+  inTime();
+
   // 3. The wallet; 4. Bench, the first request this pull makes.
   deps.onStage?.("signing");
   const signed = await (deps.signTransaction ?? signWithTurnkeySession)(
     unsigned
   );
+  inTime();
   deps.onStage?.("confirming");
   return relay(
     deps.fetch ?? defaultFetch,

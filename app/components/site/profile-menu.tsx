@@ -72,7 +72,11 @@ export function ProfileMenu({
           collisionPadding={12}
         >
           <DropdownMenu.Item asChild className="pmenu-row">
-            <Link href="/profile" aria-current={active ? "page" : undefined}>
+            <Link
+              prefetch={false}
+              href="/profile"
+              aria-current={active ? "page" : undefined}
+            >
               <svg
                 className="pmenu-start"
                 viewBox="0 0 16 16"
@@ -119,7 +123,7 @@ export function ProfileMenu({
           )}
 
           <DropdownMenu.Item asChild className="pmenu-row">
-            <Link href="/settings">
+            <Link prefetch={false} href="/settings">
               <svg
                 className="pmenu-start"
                 viewBox="0 0 16 16"

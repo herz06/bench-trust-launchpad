@@ -572,6 +572,13 @@ describe("the close-sale client", () => {
         signedClose: "signed",
       });
     }
+    // A relay that failed in a way it didn't expect may have sent it.
+    const unexpected = fakeFetch([
+      { status: 502, body: { error: { code: "send_failed", message: "x" } } },
+    ]);
+    await expect(
+      resumeCloseSale("signed", { fetch: unexpected.fetch })
+    ).rejects.toMatchObject({ code: "send_failed", signedClose: "signed" });
     // An error without a body still names its status, and the close may
     // be on its way.
     const { fetch } = fakeFetch([{ status: 502, body: "Bad Gateway" }]);

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { address } from "@solana/kit";
 import { claimFees } from "@/app/lib/claim-fees/client";
@@ -36,11 +36,13 @@ import {
   profileIsPublic,
   publishBoxOf,
   pullBoxOf,
+  pullDeadline,
+  pullMayStart,
   type MyTokenView,
 } from "@/app/lib/my-token/screen";
 import { handleOf, tokenLabel } from "@/app/lib/people/join";
 import { pullLiquidity } from "@/app/lib/pull/client";
-import { setQuiet } from "@/app/lib/quiet";
+import { isQuiet, setQuiet } from "@/app/lib/quiet";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { useLogin } from "@/app/lib/session/use-login";
@@ -63,12 +65,15 @@ import { useTransactionPopup } from "./transaction-popup-provider";
  * (or the sale's participants).
  *
  * Everything a pull is built from is read by the owner's own browser when
- * the page opens and every 20 seconds (app/lib/hooks/use-my-token.ts). While
- * a pull is being confirmed the site asks nobody anything: every SWR read
- * waits (app/lib/quiet.ts), the code a pull needs (the passkey's, the
- * wallet's and its settings) is loaded when the page opens, and the first
- * request the pull makes to Bench is its relay
- * (docs/creator-withdrawal-model.md, Pull without warning 2 and 3). What the controls offer is worked out in
+ * the page opens and every 20 seconds (app/lib/hooks/use-my-token.ts). From
+ * the press of Pull until the confirmation is cancelled or the pull has
+ * ended, the site asks nobody anything (docs/creator-withdrawal-model.md,
+ * Pull without warning 2 and 3): every SWR read waits (app/lib/quiet.ts),
+ * whatever page the owner is on by then; a veil keeps the page from being
+ * used while the pull runs; the code a pull needs (the passkey's, the
+ * wallet's and its settings) is loaded before Pull is offered; and the
+ * first request the pull makes to Bench is its relay. A pull is never tried
+ * again from the pop-up. What the controls offer is worked out in
  * app/lib/my-token/screen.ts, what a failure says in errors.ts.
  */
 export function ProfileView() {
@@ -111,6 +116,14 @@ export function ProfileView() {
     </AppShell>
   );
 }
+
+/** What a relay answers about a close that can't land any more, or that landed and was refused: it is let go. */
+const CANT_LAND: ReadonlySet<string> = new Set([
+  "stale_nonce",
+  "nonce_taken",
+  "close_failed",
+  "sale_not_open",
+]);
 
 /** The clock in milliseconds, read again every five seconds. */
 function useNow(): number {
@@ -240,29 +253,93 @@ function MyTokenSection({
   now: number;
 }) {
   const popup = useTransactionPopup();
-  // What a pull needs, loaded now: pressing Pull loads nothing from Bench.
-  // The passkey's code; the wallet's, with its settings and its session.
+  // What a pull needs, loaded while the page is open, so that pressing Pull
+  // loads nothing from Bench: the passkey's code, the wallet's, with its
+  // settings and its session. Tried again every 5 seconds (never while the
+  // site is quiet) until it works; until then no pull is offered.
+  const [prepared, setPrepared] = useState(false);
   useEffect(() => {
-    void import("@/app/lib/pull-keys/webauthn").catch(() => {});
-    void import("@/app/lib/turnkey/client")
-      .then((turnkey) => turnkey.signingSession())
-      .catch(() => {});
-    // Leaving the page ends any quiet it began.
-    return () => setQuiet(false);
+    let stopped = false;
+    let timer: number | undefined;
+    const attempt = async () => {
+      if (stopped) return;
+      if (!isQuiet())
+        try {
+          await import("@/app/lib/pull-keys/webauthn");
+          const turnkey = await import("@/app/lib/turnkey/client");
+          await turnkey.signingSession();
+          if (!stopped) setPrepared(true);
+          return;
+        } catch {
+          // Tried again below.
+        }
+      if (!stopped) timer = window.setTimeout(attempt, 5_000);
+    };
+    void attempt();
+    return () => {
+      stopped = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, []);
+  // A pull under way keeps the site quiet until it has ended, even where
+  // this page goes away meanwhile; a confirmation left open doesn't.
+  const pullingRef = useRef(false);
+  const [pulling, setPulling] = useState(false);
+  useEffect(
+    () => () => {
+      if (!pullingRef.current) setQuiet(false);
+    },
+    []
+  );
   const toast = useToast();
   const { market } = useMarketToken(
     view.kind === "none" ? null : me.tokenNumber
   );
   const solUsd = market?.solUsd?.usd ?? null;
   const lamports = (value: bigint) => lamportsLabel(value, solUsd);
+  // Bench's figures count only where they are of the token the browser read.
+  const viewMint = view.kind === "none" ? null : view.mint;
+  const marketToken =
+    market?.token && market.token.mint === viewMint ? market.token : null;
+  const marketSale =
+    market?.sale && market.sale.mint === viewMint ? market.sale : null;
   const live = view.kind === "live" ? view : null;
   const { claimable, refresh: refreshClaimable } = useClaimable(
     config,
     wallet,
     live ? { mint: live.mint, pool: live.pool } : null
   );
-  const [pendingClose, setPendingClose] = useState<string | null>(null);
+  // A signed close that may be on its way, kept for this tab across a
+  // reload, per wallet: it is asked about again without a second signature.
+  const closeKey = `bench-close:${wallet}`;
+  const [pendingClose, setPendingCloseState] = useState<string | null>(() => {
+    try {
+      return window.sessionStorage.getItem(closeKey);
+    } catch {
+      return null;
+    }
+  });
+  const setPendingClose = (value: string | null) => {
+    setPendingCloseState(value);
+    try {
+      if (value === null) window.sessionStorage.removeItem(closeKey);
+      else window.sessionStorage.setItem(closeKey, value);
+    } catch {
+      // Kept for this page only.
+    }
+  };
+  // Once the sale is closed or live, there is no close to ask about: what
+  // was kept is let go.
+  const saleOpen = view.kind === "sale" && view.phase !== "closed";
+  const openClose = saleOpen ? pendingClose : null;
+  useEffect(() => {
+    if (saleOpen) return;
+    try {
+      window.sessionStorage.removeItem(closeKey);
+    } catch {
+      // Nothing kept.
+    }
+  }, [saleOpen, closeKey]);
   const [asking, setAsking] = useState<
     "close" | "publish" | "publish_again" | "pull" | null
   >(null);
@@ -273,7 +350,7 @@ function MyTokenSection({
     view,
     launchesOpen: read.launchesOpen,
     hasPasskey: read.hasPasskey,
-    pendingClose: pendingClose !== null,
+    pendingClose: openClose !== null,
   });
   const claim = claimBoxOf(view, claimable, lamports);
   const pull = pullBoxOf({
@@ -281,9 +358,10 @@ function MyTokenSection({
     readiness: read.readiness,
     loadedAt: read.loadedAt,
     nowMs: now,
-    trustedLamports: market?.token
-      ? BigInt(market.token.trustedWith.lamports)
+    trustedLamports: marketToken
+      ? BigInt(marketToken.trustedWith.lamports)
       : null,
+    prepared,
   });
   const publish = publishBoxOf(me.published, live?.pulls ?? 0);
 
@@ -302,7 +380,9 @@ function MyTokenSection({
   function closed(outcome: CloseSaleOutcome) {
     if (outcome.status === "pending") {
       setPendingClose(outcome.transaction);
-      toast("Your close is on its way. This page asks Bench about it again.");
+      toast(
+        "Your close is on its way. Press Ask again to see where it stands."
+      );
       return;
     }
     setPendingClose(null);
@@ -315,7 +395,7 @@ function MyTokenSection({
 
   function runClose() {
     setAsking(null);
-    const resume = pendingClose;
+    const resume = openClose;
     popup
       .run({
         label: resume ? "Ask about your close" : "Close your trusted sale",
@@ -328,22 +408,27 @@ function MyTokenSection({
                 return closed(await resumeCloseSale(resume));
               }
               closed(
-                await closeTrustedSale(
-                  { wallet: address(wallet) },
-                  { onStage, programAddress: config.programId }
-                )
+                await closeTrustedSale({ wallet: address(wallet) }, { onStage })
               );
             },
             reached
           ).catch((error: unknown) => {
-            // A close that may be on its way is asked about again, never signed twice.
             const cause = (error as { cause?: unknown }).cause;
+            // A close that may be on its way is asked about again, never signed twice.
             if (cause instanceof CloseSaleRequestError && cause.signedClose)
               setPendingClose(cause.signedClose);
+            // One that can't land any more is let go: a new close is offered.
+            else if (
+              resume &&
+              cause instanceof CloseSaleRequestError &&
+              CANT_LAND.has(cause.code)
+            )
+              setPendingClose(null);
             throw error;
           }),
         explain: myTokenErrorMessage,
-        mayRetry: myTokenMayBeRetried,
+        // Asking about a close again is the same close again: not from the pop-up.
+        mayRetry: resume ? () => false : myTokenMayBeRetried,
       })
       .then(
         () => {},
@@ -367,7 +452,7 @@ function MyTokenSection({
                   mint: address(live.mint),
                   pool: address(live.pool),
                 },
-                { onStage, programAddress: config.programId }
+                { onStage }
               );
               toast(
                 `Claimed ${lamports(outcome.payout.owner)} to your wallet.`
@@ -387,8 +472,24 @@ function MyTokenSection({
 
   function runPull() {
     setAsking(null);
-    if (read.readiness.status !== "ready") return;
+    // Only from what is still fresh: otherwise nothing starts, and the page
+    // reads again.
+    if (
+      read.readiness.status !== "ready" ||
+      !pullMayStart({ loadedAt: read.loadedAt, nowMs: Date.now() })
+    ) {
+      setQuiet(false);
+      void refresh();
+      if (read.readiness.status === "ready")
+        toast(
+          "What the pull is built from is being read again. Press Pull once more."
+        );
+      return;
+    }
     const input = read.readiness.input;
+    const deadline = pullDeadline(read.loadedAt);
+    pullingRef.current = true;
+    setPulling(true);
     popup
       .run({
         label: "Pull liquidity",
@@ -396,14 +497,15 @@ function MyTokenSection({
           runMyTokenAction(
             "pull",
             async (onStage) => {
-              const outcome = await pullLiquidity(input, { onStage });
+              const outcome = await pullLiquidity(input, { onStage, deadline });
               if (outcome.status !== "landed")
                 throw new PullEndedError(outcome);
             },
             reached
           ),
         explain: myTokenErrorMessage,
-        mayRetry: myTokenMayBeRetried,
+        // Never from the pop-up: a pull starts anew from the page.
+        mayRetry: () => false,
       })
       .then(
         () => toast("Liquidity pulled. Your profile is now public."),
@@ -411,6 +513,8 @@ function MyTokenSection({
       )
       .finally(() => {
         // The site reads again only once the pull has ended.
+        pullingRef.current = false;
+        setPulling(false);
         setQuiet(false);
         void refresh();
       });
@@ -440,13 +544,14 @@ function MyTokenSection({
   }
 
   const trustedWith =
-    market?.token && view.kind === "live"
-      ? money(market.token.trustedWith)
-      : "—";
-  const marketCap = market?.token ? money(market.token.marketCap) : "—";
+    marketToken && view.kind === "live" ? money(marketToken.trustedWith) : "—";
+  const marketCap = marketToken ? money(marketToken.marketCap) : "—";
 
   return (
     <>
+      {/* While a pull runs, the page can't be used: nothing is clicked or
+          hovered that would ask anyone anything before the pull has ended. */}
+      {pulling && <div className="pull-veil" aria-hidden="true" />}
       <div className="note">
         <span className="num">TT {me.tokenNumber}</span> · Token address{" "}
         <CopyAddress address={view.mint} label="Token address" />
@@ -474,16 +579,16 @@ function MyTokenSection({
           <div className="stat">
             <small>Projected opening market cap</small>
             <b className="num">
-              {market?.sale?.projected
-                ? money(market.sale.projected.marketCap)
+              {marketSale?.projected
+                ? money(marketSale.projected.marketCap)
                 : "—"}
             </b>
           </div>
           <div className="stat">
             <small>The sale would hold</small>
             <b className="num">
-              {market?.sale?.projected
-                ? `${supplyShareLabel(market.sale.projected.tokens)} of supply`
+              {marketSale?.projected
+                ? `${supplyShareLabel(marketSale.projected.tokens)} of supply`
                 : "—"}
             </b>
           </div>
@@ -504,7 +609,9 @@ function MyTokenSection({
           </div>
           <div className="stat">
             <small>Holders</small>
-            <b className="num">{market?.holders ?? "—"}</b>
+            <b className="num">
+              {marketToken ? (market?.holders ?? "—") : "—"}
+            </b>
           </div>
         </div>
       )}
@@ -522,7 +629,7 @@ function MyTokenSection({
               {close.kind === "offer"
                 ? `Launch your token: everything committed, ${lamports(close.committed)} now, buys tokens at the opening. Nothing can be deposited or taken back after this. One signature, no passkey.`
                 : close.kind === "pending"
-                  ? "Your close is on its way. Bench keeps sending it until it lands."
+                  ? "Your close was sent and may land at any moment. Ask again to see where it stands."
                   : close.kind === "closed"
                     ? "Your trusted sale is closed. Your token is launching."
                     : close.kind === "launches_closed"
@@ -719,10 +826,10 @@ function MyTokenSection({
         title="Pull liquidity?"
       >
         <p>
-          You withdraw all {trustedWith} behind your token. Holders keep their
-          tokens, and your profile becomes public after the pull. The price
-          drops to the token&apos;s starting price, and holders can only sell
-          into SOL from new buys.
+          You take the SOL behind your token, about {trustedWith}. Holders keep
+          their tokens, and your profile becomes public after the pull. The
+          price falls back towards where it started, and holders can sell again
+          as new buys come in.
         </p>
         <div className="modal-acts">
           <button
@@ -775,7 +882,7 @@ function HoldersList({ wallet }: { wallet: string }) {
             aria-pressed={group === "all"}
             onClick={() => setGroup("all")}
           >
-            All ({holders?.total ?? 0})
+            All ({rows.length})
           </button>
           <button
             type="button"

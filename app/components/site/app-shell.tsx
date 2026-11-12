@@ -83,6 +83,7 @@ export function AppShell({
           <nav className="tabs" aria-label="Main navigation">
             {TABS.map((item) => (
               <Link
+                prefetch={false}
                 key={item.key}
                 href={item.href}
                 className="tab"

@@ -9,6 +9,8 @@ import {
   myTokenOf,
   profileIsPublic,
   PULL_INPUT_MAX_AGE_MS,
+  pullDeadline,
+  pullMayStart,
   publishBoxOf,
   pullBoxOf,
   type MyTokenView,
@@ -231,6 +233,43 @@ describe("the pull's control", () => {
   const live = myTokenOf(ready, NOW);
   const at = 1_000_000;
 
+  test("not offered before the code a pull needs is loaded; it may start only from a read at most 45 seconds old", () => {
+    expect(
+      pullBoxOf({
+        view: live,
+        readiness: ready,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 1n,
+        prepared: false,
+      })
+    ).toEqual({ kind: "loading" });
+    expect(
+      pullMayStart({ loadedAt: at, nowMs: at + PULL_INPUT_MAX_AGE_MS })
+    ).toBe(true);
+    expect(
+      pullMayStart({ loadedAt: at, nowMs: at + PULL_INPUT_MAX_AGE_MS + 1 })
+    ).toBe(false);
+    // A read "from the future" (a clock set back) is of no known age.
+    expect(pullMayStart({ loadedAt: at, nowMs: at - 1 })).toBe(false);
+    expect(pullDeadline(at)).toBe(at + PULL_INPUT_MAX_AGE_MS);
+  });
+
+  test("a read newer than the page's clock, which moves every 5 seconds, is as fresh as can be: the pull stays offered", () => {
+    const box = (nowMs: number) =>
+      pullBoxOf({
+        view: live,
+        readiness: ready,
+        loadedAt: at,
+        nowMs,
+        trustedLamports: 1n,
+        prepared: true,
+      });
+    expect(box(at - 4_999)).toEqual({ kind: "offer" });
+    expect(box(at + PULL_INPUT_MAX_AGE_MS)).toEqual({ kind: "offer" });
+    expect(box(at + PULL_INPUT_MAX_AGE_MS + 1)).toEqual({ kind: "loading" });
+  });
+
   test("nothing to pull where no SOL is behind the token; what isn't known yet doesn't stop the offer", () => {
     expect(
       pullBoxOf({
@@ -239,6 +278,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 0n,
+        prepared: true,
       })
     ).toEqual({ kind: "nothing" });
     expect(
@@ -248,6 +288,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: null,
+        prepared: true,
       })
     ).toEqual({ kind: "offer" });
   });
@@ -260,6 +301,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        prepared: true,
       })
     ).toEqual({ kind: "offer" });
     expect(
@@ -269,6 +311,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at + PULL_INPUT_MAX_AGE_MS,
         trustedLamports: 1n,
+        prepared: true,
       })
     ).toEqual({ kind: "offer" });
     expect(
@@ -278,6 +321,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at + PULL_INPUT_MAX_AGE_MS + 1,
         trustedLamports: 1n,
+        prepared: true,
       })
     ).toEqual({ kind: "loading" });
   });
@@ -296,6 +340,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        prepared: true,
       })
     ).toEqual({ kind: "restart_owed" });
     const keyless: PullReadiness = {
@@ -311,6 +356,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        prepared: true,
       })
     ).toEqual({ kind: "no_passkey" });
     const before = notLive(sale());
@@ -321,6 +367,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        prepared: true,
       })
     ).toBeNull();
   });
