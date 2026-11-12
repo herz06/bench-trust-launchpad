@@ -1,0 +1,186 @@
+import { formatTokens } from "./amounts";
+import { TRADE_FEE_LAMPORTS } from "./instructions";
+import type { TradeQuote } from "./quote";
+
+/**
+ * Why the trade box won't send a trade, worked out before anything is
+ * built or signed: one function, so the button and the note beside it can't
+ * disagree (app/components/site/trade-box.tsx). What it lets through is
+ * still simulated before the member signs, and the program has the last
+ * word.
+ */
+
+export type TradeRefusalCode =
+  | "own_token"
+  | "not_traded_here"
+  | "not_an_amount"
+  | "no_amount"
+  | "nothing_held"
+  | "nobody_can_sell"
+  | "more_than_it_brings"
+  | "more_than_held"
+  | "more_than_the_pool_pays"
+  | "too_small"
+  | "not_enough_sol";
+
+export type TradeRefusal = { code: TradeRefusalCode; message: string };
+
+/**
+ * The token's pool isn't one Bench trades on: not the pool the program
+ * recorded at the token's launch (chain.ts), or one whose fee Bench can't
+ * quote (quote.ts: feeNumerator).
+ */
+export const NOT_TRADED_HERE: TradeRefusal = {
+  code: "not_traded_here",
+  message: "This token can't be traded on Bench right now.",
+};
+
+/** What was typed into the amount field isn't an amount (plan.ts). */
+export const NOT_AN_AMOUNT: TradeRefusal = {
+  code: "not_an_amount",
+  message: "Write the amount with digits and a point, like 12.50.",
+};
+
+/** A trade the page refused: nothing was built, signed or sent. */
+export class TradeRefusedError extends Error {
+  constructor(readonly refusal: TradeRefusal) {
+    super(`The trade was refused: ${refusal.code}`);
+    this.name = "TradeRefusedError";
+  }
+}
+
+export type TradeAttempt = {
+  side: "buy" | "sell";
+  /** The token is the member's own. */
+  ownToken: boolean;
+  /**
+   * What the member typed came to: lamports to pay for a buy, base units to
+   * sell for a sale. Null if nothing was typed, or what was typed is no
+   * amount.
+   */
+  amountIn: bigint | null;
+  /** The quote for `amountIn` (quote.ts); null if there is none. */
+  quote: TradeQuote | null;
+  /**
+   * For a sale typed as what it should bring: the most a sale of the
+   * member's brings right now, in lamports, where that is less than what
+   * they typed (plan.ts). Null otherwise.
+   */
+  sellsForAtMost: bigint | null;
+  /** The most tokens one sale can be filled for (quote.ts: maxSellTokens). */
+  maxSell: bigint;
+  /** The member's tokens, in base units. */
+  holding: bigint;
+  /** The SOL in the member's wallet, in lamports. */
+  walletLamports: bigint;
+  /**
+   * What the trade needs in the wallet besides what it trades with, and how
+   * much of that comes back with the trade (instructions.ts: tradeCosts).
+   */
+  costs: { needed: bigint; returned: bigint };
+  /**
+   * What a wallet must hold to exist: the cluster's rent minimum for an
+   * account without data. A trade that would leave less in it, and not
+   * nothing, fails.
+   */
+  walletMinimum: bigint;
+  /** How the box writes an amount of SOL: in dollars with a rate, in SOL without. */
+  money(lamports: bigint): string;
+};
+
+/**
+ * The first reason not to send `attempt`, or null if there is none.
+ *
+ * - **The token's own owner doesn't trade it.** An owner must never hold
+ *   tokens they could sell: their income is the token's fees and what a
+ *   pull pays (docs/creator-withdrawal-model.md, Rule). The program can't
+ *   tell an owner's wallet from another, so the page refuses.
+ * - **A sale the pool can't pay for.** At its lowest price a pool holds no
+ *   SOL: nobody can sell until someone has bought. Above it a sale is filled
+ *   whole or not at all, up to what the pool can pay.
+ * - **An amount without a quote is too small,** once the wallet has been
+ *   looked at: an amount beyond every wallet has no quote either, and what
+ *   is wrong with it is the wallet.
+ * - **Not enough SOL.** A buy needs what it pays, the network fee and the
+ *   rent of the accounts it creates, part of which comes back with the
+ *   trade; a sale needs the fee and the rent it gets back. And never less
+ *   than the fee and the wallet's own rent minimum: the chain takes a fee
+ *   only from a wallet that keeps that minimum. This matters only to a
+ *   small trade that creates no account: every trade ends by closing the
+ *   wrapped-SOL account, whose rent is in the wallet again by then.
+ */
+export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
+  const { side, amountIn, quote, holding, maxSell, costs, money } = attempt;
+  if (attempt.ownToken)
+    return {
+      code: "own_token",
+      message:
+        "You can't trade your own token. What it earns you is its fees, and what a pull pays.",
+    };
+
+  if (side === "sell") {
+    if (holding === 0n)
+      return { code: "nothing_held", message: "You don't hold this token." };
+    if (maxSell === 0n)
+      return {
+        code: "nobody_can_sell",
+        message:
+          "Nobody can sell this token right now. At its lowest price the pool holds no SOL to pay a seller with: that changes with the next buy.",
+      };
+    if (attempt.sellsForAtMost !== null)
+      return attempt.sellsForAtMost === 0n
+        ? {
+            code: "too_small",
+            message: "Your tokens are too few to sell for anything right now.",
+          }
+        : {
+            code: "more_than_it_brings",
+            message: `You can sell for ${money(attempt.sellsForAtMost)} at the most right now. Max sells that much.`,
+          };
+  }
+  if (amountIn === null || amountIn === 0n)
+    return { code: "no_amount", message: "Enter an amount." };
+
+  if (side === "sell") {
+    if (amountIn > holding)
+      return {
+        code: "more_than_held",
+        message: `You hold ${formatTokens(holding)} tokens.`,
+      };
+    if (amountIn > maxSell)
+      return {
+        code: "more_than_the_pool_pays",
+        message: `The pool can pay for ${formatTokens(maxSell)} tokens at the most right now.`,
+      };
+  }
+  // What the trade itself takes out of the wallet, and what the chain asks
+  // of a wallet that pays a fee: the larger of the two.
+  const { walletMinimum } = attempt;
+  const forTheTrade = (side === "buy" ? amountIn : 0n) + costs.needed;
+  const toPayAFee = TRADE_FEE_LAMPORTS + walletMinimum;
+  const needed = forTheTrade > toPayAFee ? forTheTrade : toPayAFee;
+  const have = attempt.walletLamports;
+  if (have < needed) {
+    const note =
+      forTheTrade < toPayAFee
+        ? ` ${money(walletMinimum)} of it has to stay in the wallet.`
+        : costs.returned > 0n
+          ? ` ${money(costs.returned)} of it comes back with the trade.`
+          : money(needed) === money(have)
+            ? " The network fee comes on top of the amount."
+            : "";
+    return {
+      code: "not_enough_sol",
+      message:
+        side === "buy"
+          ? `Not enough SOL. This buy needs ${money(needed)} in your wallet, and you have ${money(have)}.${note}`
+          : `Not enough SOL for the network fee. This sale needs ${money(needed)} in your wallet, and you have ${money(have)}.${note}`,
+    };
+  }
+  if (quote === null)
+    return {
+      code: "too_small",
+      message: "This amount is too small to trade.",
+    };
+  return null;
+}

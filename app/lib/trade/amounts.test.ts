@@ -1,0 +1,169 @@
+import { describe, expect, test } from "bun:test";
+import { getBase64Encoder } from "@solana/kit";
+import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
+import { decodeDammPool } from "../damm-pool";
+import {
+  formatFee,
+  formatTokens,
+  lamportsAsTyped,
+  tokensForProceeds,
+  typedLamports,
+} from "./amounts";
+import { maxSellTokens, quoteSell } from "./quote";
+
+const SOL = 1_000_000_000n;
+
+describe("a typed amount, in lamports", () => {
+  test("in SOL: to the lamport, rounded down", () => {
+    expect(typedLamports("1", "sol", null)).toBe(SOL);
+    expect(typedLamports("0.5", "sol", null)).toBe(SOL / 2n);
+    expect(typedLamports(".25", "sol", null)).toBe(SOL / 4n);
+    expect(typedLamports("2.", "sol", null)).toBe(2n * SOL);
+    expect(typedLamports(" 0.001 ", "sol", null)).toBe(1_000_000n);
+    expect(typedLamports("0.000000001", "sol", null)).toBe(1n);
+    // More digits than a lamport has are cut off, not rounded up.
+    expect(typedLamports("0.0000000019", "sol", null)).toBe(1n);
+    expect(typedLamports("0", "sol", null)).toBe(0n);
+    // A rate doesn't matter to an amount in SOL.
+    expect(typedLamports("1", "sol", 163.42)).toBe(SOL);
+  });
+
+  test("in dollars: divided by the rate, rounded down", () => {
+    // 100 dollars at 200 dollars a SOL is half a SOL.
+    expect(typedLamports("100", "usd", 200)).toBe(SOL / 2n);
+    expect(typedLamports("163.42", "usd", 163.42)).toBe(SOL);
+    expect(typedLamports("0.01", "usd", 100)).toBe(100_000n);
+    // 1 dollar at 3 dollars a SOL: a third, cut off.
+    expect(typedLamports("1", "usd", 3)).toBe(333_333_333n);
+    // Dollars have six decimals here; more are cut off.
+    expect(typedLamports("0.0000019", "usd", 1)).toBe(1_000n);
+  });
+
+  test("what isn't an amount is none", () => {
+    for (const not of [
+      "",
+      " ",
+      "abc",
+      "1,5",
+      "1.2.3",
+      "-1",
+      "+1",
+      "1e3",
+      "$5",
+      ".",
+    ])
+      for (const unit of ["usd", "sol"] as const)
+        expect(typedLamports(not, unit, 100)).toBeNull();
+  });
+
+  test("dollars without a rate are no amount: nothing is guessed", () => {
+    for (const rate of [null, 0, -5, NaN, Infinity])
+      expect(typedLamports("100", "usd", rate)).toBeNull();
+  });
+});
+
+describe("lamports as a member would type them", () => {
+  test("in SOL, with up to four decimals, cut off", () => {
+    expect(lamportsAsTyped(SOL, "sol", null)).toBe("1");
+    expect(lamportsAsTyped(1_500_000_000n, "sol", null)).toBe("1.5");
+    expect(lamportsAsTyped(123_456_789n, "sol", null)).toBe("0.1234");
+    expect(lamportsAsTyped(99_999n, "sol", null)).toBe("0");
+    expect(lamportsAsTyped(0n, "sol", null)).toBe("0");
+  });
+
+  test("in dollars, with two decimals, cut off; nothing without a rate", () => {
+    expect(lamportsAsTyped(SOL, "usd", 163.42)).toBe("163.42");
+    expect(lamportsAsTyped(SOL / 2n, "usd", 200)).toBe("100.00");
+    expect(lamportsAsTyped(333_333_333n, "usd", 3)).toBe("0.99");
+    expect(lamportsAsTyped(SOL, "usd", null)).toBe("");
+    expect(lamportsAsTyped(SOL, "usd", 0)).toBe("");
+  });
+
+  test("what was typed for an amount never comes to more than the amount", () => {
+    for (const lamports of [1n, 999n, 123_456_789n, 3n * SOL + 7n]) {
+      const sol = typedLamports(
+        lamportsAsTyped(lamports, "sol", null),
+        "sol",
+        null
+      );
+      expect(sol !== null && sol <= lamports).toBe(true);
+      const usd = typedLamports(
+        lamportsAsTyped(lamports, "usd", 163.42),
+        "usd",
+        163.42
+      );
+      expect(usd !== null && usd <= lamports).toBe(true);
+    }
+  });
+});
+
+describe("the tokens to sell for what a member wants to receive", () => {
+  /** A pool at an ordinary price, as the Rust test recorded it before a sale. */
+  const vector = golden.vectors.find(
+    (one) => one.note === "3.25 SOL in: the most the pool can pay for"
+  )!;
+  const pool = decodeDammPool(
+    new Uint8Array(getBase64Encoder().encode(vector.pool))
+  );
+  const most = maxSellTokens(pool);
+
+  test("the fewest that bring at least that much", () => {
+    for (const wanted of [1n, 1_000n, 1_000_000n, SOL / 10n, SOL, 3n * SOL]) {
+      const tokens = tokensForProceeds(pool, wanted, most)!;
+      expect(tokens > 0n).toBe(true);
+      expect(quoteSell(pool, tokens)!.amountOut >= wanted).toBe(true);
+      // One base unit fewer brings less than was wanted, or nothing.
+      const fewer = tokens > 1n ? quoteSell(pool, tokens - 1n) : null;
+      expect((fewer?.amountOut ?? 0n) < wanted).toBe(true);
+    }
+  });
+
+  test("never more than the member holds or the pool can pay for", () => {
+    const all = quoteSell(pool, most)!.amountOut;
+    // Exactly what the largest sale brings: that sale.
+    expect(tokensForProceeds(pool, all, most)).toBe(
+      tokensForProceeds(pool, all, most * 2n)
+    );
+    // More than the pool can pay: no sale.
+    expect(tokensForProceeds(pool, all + 1n, most * 2n)).toBeNull();
+    // A member who holds a thousand tokens can't get a SOL out of them here.
+    const holding = 1_000n * 1_000_000n;
+    const theirs = quoteSell(pool, holding)!.amountOut;
+    expect(tokensForProceeds(pool, theirs, holding)! <= holding).toBe(true);
+    expect(tokensForProceeds(pool, theirs + 1n, holding)).toBeNull();
+    // Nothing held, nothing wanted.
+    expect(tokensForProceeds(pool, 1n, 0n)).toBeNull();
+    expect(tokensForProceeds(pool, 0n, most)).toBeNull();
+  });
+
+  test("where nobody can sell, there is no sale", () => {
+    const bottom = golden.vectors.find(
+      (one) => one.note === "at the minimum: sell 1 base units"
+    )!;
+    const empty = decodeDammPool(
+      new Uint8Array(getBase64Encoder().encode(bottom.pool))
+    );
+    expect(tokensForProceeds(empty, 1n, 10n ** 12n)).toBeNull();
+  });
+});
+
+describe("how the box writes tokens and fees", () => {
+  test("tokens: whole above a thousand, two decimals below", () => {
+    expect(formatTokens(1_234_567_890_123n)).toBe("1,234,567");
+    expect(formatTokens(1_000_000_000n)).toBe("1,000");
+    expect(formatTokens(999_990_000n)).toBe("999.99");
+    expect(formatTokens(1_500_000n)).toBe("1.5");
+    expect(formatTokens(1_000_000n)).toBe("1");
+    expect(formatTokens(10_000n)).toBe("0.01");
+    expect(formatTokens(9_999n)).toBe("<0.01");
+    expect(formatTokens(0n)).toBe("0");
+  });
+
+  test("a fee as a percentage, as the pool charges it", () => {
+    expect(formatFee(15_000_000n)).toBe("1.5%");
+    expect(formatFee(14_400_000n)).toBe("1.44%");
+    expect(formatFee(3_600_000n)).toBe("0.36%");
+    expect(formatFee(10_000_000n)).toBe("1%");
+    expect(formatFee(0n)).toBe("0%");
+  });
+});

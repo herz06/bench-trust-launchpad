@@ -1,8 +1,9 @@
 /**
  * What Bench's market routes answer (app/lib/server/market-handlers.ts):
  *
- *   GET /api/market/tokens          → MarketTokensPayload
- *   GET /api/market/tokens/<number> → MarketTokenPayload
+ *   GET /api/market/tokens                 → MarketTokensPayload
+ *   GET /api/market/tokens/<number>        → MarketTokenPayload
+ *   GET /api/market/tokens/<number>/trades → MarketTradesPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -72,6 +73,13 @@ export type MarketToken = {
    */
   ownerConfirmed: boolean;
   /**
+   * The tokens the trusted sale bought at the launch, in base units (6
+   * decimals), written out in full: its share of the fixed supply is what a
+   * token's page must show (docs/creator-withdrawal-model.md, Template,
+   * Transparency).
+   */
+  presaleTokens: string;
+  /**
    * How many people the token's owner is connected with; null while Bench
    * can't tell. The one figure here that isn't on the chain: who they are
    * stays private, how many they are is public (docs/README__Bench.md, Trade).
@@ -84,8 +92,9 @@ export type MarketToken = {
   /** The last pull's restart is still owed, so the owner can't pull again yet. */
   restartPending: boolean;
   /**
-   * The price is the pool's minimum. Nobody can sell there: at its minimum
-   * the pool has no SOL to pay a seller with. A page must say so.
+   * Nobody can sell right now: the price is the pool's minimum, or so close
+   * above it that no sale would bring a lamport. The pool then has no SOL to
+   * pay a seller with. A page must say so.
    */
   atMinimum: boolean;
 };
@@ -145,6 +154,14 @@ export type MarketTokenPayload = {
   chart: ChartSource;
   token: MarketToken;
   /**
+   * How many wallets hold the token, read from the chain
+   * (app/lib/server/holders-book.ts); null while that can't be told. The
+   * token's own vaults and its pool aren't holders. Read again when the
+   * token has traded, been pulled or paid out, and every five minutes
+   * besides, so it can trail by that much.
+   */
+  holders: number | null;
+  /**
    * The token's newest pulls, oldest first, at most 50 of them; null while
    * Bench's record of them can't be read. A pull is stored once it is
    * final, so for some seconds after one `token.pulls` (from the chain
@@ -154,13 +171,63 @@ export type MarketTokenPayload = {
 };
 
 /**
+ * One trade of a token, as the chain has it (app/lib/server/pool-trades.ts):
+ * a swap on the token's pool that wasn't Bench's own. A trade is listed
+ * once it is final, some seconds after it landed.
+ */
+export type MarketTrade = {
+  /**
+   * The trade's transaction, and its place among the pool's trades in that
+   * transaction, from 0: the two together name the trade.
+   */
+  signature: string;
+  ordinal: number;
+  /** Unix time, in seconds, of the trade's block; null if the node didn't say. */
+  at: number | null;
+  side: "buy" | "sell";
+  /**
+   * What the trader paid (a buy, the trading fee included) or received (a
+   * sale, the fee taken off).
+   */
+  amount: MarketPastAmount;
+  /** The tokens bought or sold, in base units (6 decimals), written out in full. */
+  tokens: string;
+  /**
+   * Who traded: the number of the Bench token their wallet owns, where the
+   * chain shows one and Bench has confirmed whose it is
+   * (app/lib/server/trader-numbers.ts); else the wallet. Never a name: who
+   * is behind a number is for the lists of people to say
+   * (app/lib/people/types.ts).
+   */
+  trader: { tt: number } | { wallet: string };
+};
+
+/** What `GET /api/market/tokens/<number>/trades` answers: one page of a token's trades. */
+export type MarketTradesPayload = {
+  /** Unix time, in seconds, when the server read the newest of these from the chain. */
+  readAt: number;
+  /** The read after that failed: these are the last trades that could be read. */
+  stale: boolean;
+  /** The newest first, 25 at the most. */
+  trades: MarketTrade[];
+  /**
+   * What to ask the trades before these with (`?before=`); null if there
+   * are none, or none within the route's reach.
+   */
+  older: string | null;
+};
+
+/**
  * Why a market route gave no numbers:
  * - `bad_request` (400): the path doesn't name a token by its number;
  * - `not_found` (404): no live token has that number;
+ * - `gone` (410): the page of trades asked for can't be told from where it
+ *   was left off any more: ask for the newest again;
  * - `unavailable` (503): the server couldn't read the chain, and holds
  *   nothing recent enough to answer with.
  */
-export type MarketErrorCode = "bad_request" | "not_found" | "unavailable";
+export type MarketErrorCode =
+  "bad_request" | "not_found" | "gone" | "unavailable";
 
 /** What a market route answers instead, as every Bench route does. */
 export type MarketErrorPayload = {

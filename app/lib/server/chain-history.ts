@@ -409,6 +409,31 @@ export function sharedPacedSender(rpcUrl: string): PacedSender {
   return sender;
 }
 
+/**
+ * A sender that waits in `line` as one reader, however many readings use
+ * it: its requests enter the line one at a time, each once the one before
+ * it has been answered. So all that is read through it takes no more of the
+ * line than any single other reading does.
+ *
+ * For readings that anyone can set off and make long: a token's trades are
+ * read when a page asks, and every transaction that names a pool costs a
+ * request (pool-trades.ts). Without this, many of them at once would leave
+ * the line's other readings, Bench's own events and its pulls, a share
+ * that shrinks with every token being read.
+ */
+export function asOneReader(line: PacedSender): PacedSender {
+  /** One request of this reader's in the line at a time, in the order asked for. */
+  let queue: Promise<unknown> = Promise.resolve();
+  return function send<T>(
+    request: (abortSignal: AbortSignal) => Promise<T>
+  ): Promise<T> {
+    const result = queue.then(() => line(request));
+    // The next one waits for this one, whether it worked or not.
+    queue = result.catch(() => {});
+    return result;
+  };
+}
+
 const FINALIZED = { commitment: "finalized" } as const;
 const VERSIONS = { maxSupportedTransactionVersion: 1 } as const;
 
@@ -424,6 +449,13 @@ export type ChainHistory = TokenEventsRpc &
      * "confirmed", which can be a few seconds ahead.
      */
     account(address: Address): Promise<FinalizedAccount | null>;
+    /**
+     * Several accounts at "finalized" in one request, in the order asked:
+     * null where none exists. At most 100, the node's own limit.
+     */
+    accounts(
+      addresses: readonly Address[]
+    ): Promise<(FinalizedAccount | null)[]>;
   };
 
 /**
@@ -518,6 +550,26 @@ export function createChainHistory(
             data: new Uint8Array(base64.encode(value.data[0])),
           }
         : null;
+    },
+
+    async accounts(addresses) {
+      if (addresses.length === 0) return [];
+      const { value } = await send((abortSignal) =>
+        rpc
+          .getMultipleAccounts([...addresses], {
+            ...FINALIZED,
+            encoding: "base64",
+          })
+          .send({ abortSignal })
+      );
+      return value.map((account) =>
+        account
+          ? {
+              owner: account.owner,
+              data: new Uint8Array(base64.encode(account.data[0])),
+            }
+          : null
+      );
     },
 
     async transaction(signature) {

@@ -148,10 +148,11 @@ describe("how this test reads sources", () => {
 describe("the routes under /api/market/", () => {
   const routes = routeFiles("app/api/market");
 
-  test("there are the three", () => {
+  test("there are the four", () => {
     expect(routes).toEqual([
       "app/api/market/people/route.ts",
       "app/api/market/tokens/[number]/route.ts",
+      "app/api/market/tokens/[number]/trades/route.ts",
       "app/api/market/tokens/route.ts",
     ]);
   });
@@ -177,9 +178,27 @@ describe("the routes under /api/market/", () => {
     }
   });
 
-  test("a route takes nothing from the request but what its path names", () => {
+  /**
+   * The one thing a market route reads of a request besides its path: the
+   * trades route's cursor, which says which page of trades is asked for.
+   */
+  const QUERY: Record<string, string> = {
+    "app/api/market/tokens/[number]/trades/route.ts": "before",
+  };
+
+  test("a route takes nothing from the request but what its path names, and the trades route its page's cursor", () => {
     for (const route of routes) {
-      const source = codeOf(readFileSync(path.join(ROOT, route), "utf8"));
+      let source = codeOf(readFileSync(path.join(ROOT, route), "utf8"));
+      const query = QUERY[route];
+      if (query) {
+        // Read once, by its name, and nothing else of the URL.
+        const read = `new URL(request.url).searchParams.get("${query}")`;
+        expect({ route, reads: source.split(read).length - 1 }).toEqual({
+          route,
+          reads: 1,
+        });
+        source = source.replace(read, "");
+      }
       // The request itself is never looked at: no cookie, header, query or body.
       expect({ route, reads: /\brequest\s*\./.test(source) }).toEqual({
         route,

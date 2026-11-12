@@ -1,0 +1,560 @@
+import { describe, expect, spyOn, test } from "bun:test";
+import {
+  getAddressEncoder,
+  getBase64Encoder,
+  getProgramDerivedAddress,
+  type Address,
+} from "@solana/kit";
+import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findGlobalPda,
+  findTokenNumberPda,
+  findTokenStatePda,
+  getGlobalEncoder,
+  getLaunchRecordEncoder,
+  getTokenNumberEncoder,
+  getTokenStateEncoder,
+  LAUNCH_SEED,
+  SalePhase,
+} from "../../generated/bench";
+import { decodeDammPool } from "../damm-pool";
+import {
+  DAMM_V2_PROGRAM_ADDRESS,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
+  WSOL_MINT_ADDRESS,
+} from "../launch-addresses";
+import {
+  createTradeChainReader,
+  loadTradeState,
+  loadTreasury,
+  TRADE_READ_TIMEOUT_MS,
+  type TradeChainAccount,
+  type TradeChainReader,
+} from "./chain";
+import { findReferralAccount } from "./referral";
+
+const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
+const TREASURY = "EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR" as Address;
+const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
+const OTHER = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
+/** The member's two token accounts: any two addresses do, the reader is asked for exactly these. */
+const TOKENS = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
+const WSOL = "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck" as Address;
+const POOL = "KQZ5a3Uqi1YGv5TQuc3iP4FPnX1qTUZUvPosQuesVPv" as Address;
+
+/** A real pool account, as the Rust test recorded it before a trade. */
+const poolBytes = new Uint8Array(
+  getBase64Encoder().encode(
+    golden.vectors.find(
+      (one) => one.note === "3.25 SOL in: the most the pool can pay for"
+    )!.pool
+  )
+);
+const MINT = decodeDammPool(poolBytes).tokenAMint;
+
+function tokenAccount(fields: {
+  mint: Address;
+  owner: Address;
+  amount?: bigint;
+  state?: number;
+  size?: number;
+  program?: Address;
+}): TradeChainAccount {
+  const data = new Uint8Array(fields.size ?? 165);
+  const key = getAddressEncoder();
+  data.set(key.encode(fields.mint), 0);
+  data.set(key.encode(fields.owner), 32);
+  new DataView(data.buffer).setBigUint64(64, fields.amount ?? 0n, true);
+  if (data.length > 108) data[108] = fields.state ?? 1;
+  return {
+    owner: fields.program ?? TOKEN_PROGRAM_ADDRESS,
+    lamports: 2_039_280n,
+    data,
+  };
+}
+
+/** A reader over a map of accounts, which writes down what it was asked. */
+function chain(accounts: Record<string, TradeChainAccount | null>) {
+  const asked: Address[][] = [];
+  const reader: TradeChainReader = {
+    async accounts(addresses) {
+      asked.push([...addresses]);
+      return addresses.map((address) => accounts[address] ?? null);
+    },
+    async latestBlockhash() {
+      throw new Error("not asked for here");
+    },
+    async minimumBalance() {
+      throw new Error("not asked for here");
+    },
+  };
+  return { reader, asked };
+}
+
+const poolAccount: TradeChainAccount = {
+  owner: DAMM_V2_PROGRAM_ADDRESS,
+  lamports: 8_630_400n,
+  data: poolBytes,
+};
+const walletAccount: TradeChainAccount = {
+  owner: SYSTEM_PROGRAM,
+  lamports: 1_500_000_000n,
+  data: new Uint8Array(0),
+};
+const member = { wallet: WALLET, tokens: TOKENS, wsol: WSOL };
+
+/** The token's number, and the account the program keeps under it: where it lives, and the account. */
+const NUMBER = 12;
+const [NUMBER_RECORD] = await findTokenNumberPda(
+  { number: NUMBER },
+  { programAddress: BENCH_PROGRAM_ADDRESS }
+);
+function numberRecord(mint: Address = MINT): TradeChainAccount {
+  return {
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: 1_180_000n,
+    data: Uint8Array.from(getTokenNumberEncoder().encode({ mint, bump: 255 })),
+  };
+}
+const numberAccount = numberRecord();
+
+/** The launch record Bench's program wrote for `mint`: where it lives, and the account. */
+const [RECORD] = await getProgramDerivedAddress({
+  programAddress: BENCH_PROGRAM_ADDRESS,
+  seeds: [LAUNCH_SEED, getAddressEncoder().encode(MINT)],
+});
+function launchRecord(
+  fields: { mint?: Address; pool?: Address } = {}
+): TradeChainAccount {
+  return {
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: 2_018_400n,
+    data: Uint8Array.from(
+      getLaunchRecordEncoder().encode({
+        mint: fields.mint ?? MINT,
+        pool: fields.pool ?? POOL,
+        position: OTHER,
+        launchedAt: 1_762_800_000n,
+        tokensBought: 795_000_000_000n,
+        unpaidTickets: 0,
+        bump: 255,
+        payoutVaultBump: 254,
+        positionNftMintBump: 253,
+        restartPending: false,
+        pulls: 0,
+        lastPullAt: 0n,
+        reserved: new Uint8Array(51),
+      })
+    ),
+  };
+}
+const recordAccount = launchRecord();
+
+/** The token state of the member's wallet: where it lives, and the account. */
+const [OWN_STATE] = await findTokenStatePda(
+  { owner: WALLET },
+  { programAddress: BENCH_PROGRAM_ADDRESS }
+);
+function tokenState(fields: { owner: Address; mint: Address }) {
+  return {
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: 1_600_000n,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({
+        owner: fields.owner,
+        mint: fields.mint,
+        number: 9,
+        phase: SalePhase.Live,
+        createdAt: 1_762_700_000n,
+        bump: 255,
+        tokenVaultBump: 254,
+        saleVaultBump: 253,
+        presaleTotal: 0n,
+        depositors: 0,
+        closedAt: 0n,
+        reserved: new Uint8Array(44),
+      })
+    ),
+  } satisfies TradeChainAccount;
+}
+
+/** The state for a chain that holds the pool, its launch record and the number's record besides `accounts`. */
+function load(
+  accounts: Record<string, TradeChainAccount | null>,
+  input: Partial<Parameters<typeof loadTradeState>[1]> = {}
+) {
+  const { reader, asked } = chain({
+    [POOL]: poolAccount,
+    [NUMBER_RECORD]: numberAccount,
+    [RECORD]: recordAccount,
+    ...accounts,
+  });
+  const state = loadTradeState(reader, {
+    programId: BENCH_PROGRAM_ADDRESS,
+    number: NUMBER,
+    mint: MINT,
+    pool: POOL,
+    member,
+    treasury: null,
+    ...input,
+  });
+  return { state, asked };
+}
+
+describe("the treasury in Bench's settings", () => {
+  const settings = async (treasury: Address) => {
+    const [address] = await findGlobalPda({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+    });
+    const data = Uint8Array.from(
+      getGlobalEncoder().encode({
+        admin: OTHER,
+        passkeyOriginLen: 0,
+        passkeyOrigin: new Uint8Array(64),
+        bump: 255,
+        benchPayer: OTHER,
+        approvalSigner: OTHER,
+        launchesOpen: true,
+        templateFrozen: false,
+        dammConfig: OTHER,
+        startingMarketCap: 50_000_000_000n,
+        sqrtMinPrice: 1n,
+        launchLiquidity: 1n,
+        feeSqrtPriceStepBps: 22_803,
+        treasury,
+        benchFeesBump: 254,
+        reserved: new Uint8Array(81),
+      })
+    );
+    return { address, data };
+  };
+
+  test("the one the admin set; none while it is unset", async () => {
+    const set = await settings(TREASURY);
+    const { reader, asked } = chain({
+      [set.address]: {
+        owner: BENCH_PROGRAM_ADDRESS,
+        lamports: 1n,
+        data: set.data,
+      },
+    });
+    expect(await loadTreasury(reader, BENCH_PROGRAM_ADDRESS)).toBe(TREASURY);
+    // One request, for the settings account alone.
+    expect(asked).toEqual([[set.address]]);
+
+    const unset = await settings(SYSTEM_PROGRAM);
+    expect(
+      await loadTreasury(
+        chain({
+          [unset.address]: {
+            owner: BENCH_PROGRAM_ADDRESS,
+            lamports: 1n,
+            data: unset.data,
+          },
+        }).reader,
+        BENCH_PROGRAM_ADDRESS
+      )
+    ).toBeNull();
+  });
+
+  test("none if the settings aren't there or aren't the program's own", async () => {
+    const { address, data } = await settings(TREASURY);
+    const broken: Array<TradeChainAccount | null> = [
+      null,
+      { owner: OTHER, lamports: 1n, data },
+      { owner: BENCH_PROGRAM_ADDRESS, lamports: 1n, data: data.slice(1) },
+      {
+        owner: BENCH_PROGRAM_ADDRESS,
+        lamports: 1n,
+        data: Uint8Array.from(data, (byte, i) => (i === 0 ? byte ^ 1 : byte)),
+      },
+    ];
+    for (const account of broken)
+      expect(
+        await loadTreasury(
+          chain({ [address]: account }).reader,
+          BENCH_PROGRAM_ADDRESS
+        )
+      ).toBeNull();
+  });
+});
+
+describe("what a trade is worked out from", () => {
+  test("the pool with the program's two records of the token, the wallet, the member's accounts and the referral account, in one request", async () => {
+    const referral = await findReferralAccount(TREASURY);
+    const { state, asked } = load(
+      {
+        [WALLET]: walletAccount,
+        [TOKENS]: tokenAccount({ mint: MINT, owner: WALLET, amount: 123_456n }),
+        [referral]: tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: TREASURY }),
+      },
+      { treasury: TREASURY }
+    );
+    const loaded = await state;
+    expect(asked).toEqual([
+      [POOL, NUMBER_RECORD, RECORD, WALLET, TOKENS, WSOL, OWN_STATE, referral],
+    ]);
+    expect(loaded?.pool).toEqual(decodeDammPool(poolBytes));
+    expect(loaded?.member).toEqual({
+      walletLamports: 1_500_000_000n,
+      holding: 123_456n,
+      hasTokenAccount: true,
+      // A trade creates the wrapped-SOL account and closes it again.
+      hasWsolAccount: false,
+      ownsToken: false,
+    });
+    expect(loaded?.referralAccount).toBe(referral);
+  });
+
+  test("a visitor: the pool and the program's two records alone", async () => {
+    const { state, asked } = load({}, { member: null });
+    expect(await state).toEqual({
+      pool: decodeDammPool(poolBytes),
+      member: null,
+      referralAccount: null,
+    });
+    expect(asked).toEqual([[POOL, NUMBER_RECORD, RECORD]]);
+  });
+
+  test("a member who has never traded: no accounts, nothing held, an empty wallet", async () => {
+    expect((await load({}).state)?.member).toEqual({
+      walletLamports: 0n,
+      holding: 0n,
+      hasTokenAccount: false,
+      hasWsolAccount: false,
+      ownsToken: false,
+    });
+  });
+
+  test("an account at the member's address counts only if it is their token account for this mint", async () => {
+    const not: TradeChainAccount[] = [
+      tokenAccount({ mint: OTHER, owner: WALLET, amount: 5n }),
+      tokenAccount({ mint: MINT, owner: OTHER, amount: 5n }),
+      tokenAccount({ mint: MINT, owner: WALLET, amount: 5n, state: 0 }),
+      tokenAccount({ mint: MINT, owner: WALLET, amount: 5n, state: 2 }),
+      tokenAccount({ mint: MINT, owner: WALLET, amount: 5n, size: 170 }),
+      tokenAccount({
+        mint: MINT,
+        owner: WALLET,
+        amount: 5n,
+        program: TOKEN_2022_PROGRAM_ADDRESS,
+      }),
+      walletAccount,
+    ];
+    for (const account of not) {
+      const loaded = await load({ [TOKENS]: account }).state;
+      expect(loaded?.member?.holding).toBe(0n);
+      expect(loaded?.member?.hasTokenAccount).toBe(false);
+    }
+    // The wrapped-SOL account, where it exists and is theirs.
+    const wrapped = await load({
+      [WSOL]: tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: WALLET }),
+    }).state;
+    expect(wrapped?.member?.hasWsolAccount).toBe(true);
+  });
+
+  test("the token is the member's own where the program's token state of their wallet is this token's", async () => {
+    const owns = async (account: TradeChainAccount | null) =>
+      (await load({ [OWN_STATE]: account }).state)?.member?.ownsToken;
+    const own = tokenState({ owner: WALLET, mint: MINT });
+    expect(await owns(own)).toBe(true);
+    // No token, or another one.
+    expect(await owns(null)).toBe(false);
+    expect(await owns(tokenState({ owner: WALLET, mint: OTHER }))).toBe(false);
+    // Not the program's own account, or not a token state.
+    expect(await owns({ ...own, owner: OTHER })).toBe(false);
+    expect(await owns({ ...own, data: own.data.slice(0, 100) })).toBe(false);
+    expect(await owns({ ...own, data: new Uint8Array(own.data.length) })).toBe(
+      false
+    );
+    expect(await owns(recordAccount)).toBe(false);
+    // A state that names another owner than the wallet it was looked up for.
+    expect(await owns(tokenState({ owner: OTHER, mint: MINT }))).toBe(false);
+  });
+
+  test("the referral account is named only if it is there and is the treasury's wrapped SOL", async () => {
+    const referral = await findReferralAccount(TREASURY);
+    const cases: Array<[TradeChainAccount | null, Address | null, boolean]> = [
+      [
+        tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: TREASURY }),
+        TREASURY,
+        true,
+      ],
+      // Not created yet.
+      [null, TREASURY, false],
+      // Somebody else's, another token's, or not usable.
+      [
+        tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: OTHER }),
+        TREASURY,
+        false,
+      ],
+      [tokenAccount({ mint: MINT, owner: TREASURY }), TREASURY, false],
+      [
+        tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: TREASURY, state: 2 }),
+        TREASURY,
+        false,
+      ],
+      // No treasury in the settings: nothing is asked about, and none named.
+      [tokenAccount({ mint: WSOL_MINT_ADDRESS, owner: TREASURY }), null, false],
+    ];
+    for (const [account, treasury, named] of cases) {
+      const { state, asked } = load(
+        { [referral]: account },
+        { member: null, treasury }
+      );
+      expect((await state)?.referralAccount).toBe(named ? referral : null);
+      expect(asked[0]).toEqual(
+        treasury
+          ? [POOL, NUMBER_RECORD, RECORD, referral]
+          : [POOL, NUMBER_RECORD, RECORD]
+      );
+    }
+  });
+
+  test("no state where the mint isn't the one the program keeps under the token's number", async () => {
+    // A route that names a real Bench token under another token's number
+    // would have a member buy something else than the page says.
+    const notThisNumber: Array<TradeChainAccount | null> = [
+      // No such number.
+      null,
+      // The number is another token's.
+      numberRecord(OTHER),
+      // Not the program's own account, or not a number's record.
+      { ...numberAccount, owner: OTHER },
+      { ...numberAccount, data: numberAccount.data.slice(0, 20) },
+      { ...numberAccount, data: new Uint8Array(numberAccount.data.length) },
+      recordAccount,
+    ];
+    for (const account of notThisNumber)
+      expect(await load({ [NUMBER_RECORD]: account }).state).toBeNull();
+    // Another number than the one the record is kept under.
+    expect(await load({}, { number: NUMBER + 1 }).state).toBeNull();
+    // What can't be a token's number asks the chain nothing.
+    for (const number of [-1, 1.5, Number.NaN, 2 ** 32]) {
+      const { state, asked } = load({}, { number });
+      expect(await state).toBeNull();
+      expect(asked).toEqual([]);
+    }
+    // The largest number there is is one.
+    const [last] = await findTokenNumberPda(
+      { number: 0xffff_ffff },
+      { programAddress: BENCH_PROGRAM_ADDRESS }
+    );
+    expect(
+      (await load({ [last]: numberAccount }, { number: 0xffff_ffff }).state)
+        ?.pool
+    ).toEqual(decodeDammPool(poolBytes));
+  });
+
+  test("no state where the pool isn't the one Bench's program recorded for the token", async () => {
+    // A real DAMM v2 pool of the token and wrapped SOL, which anyone can
+    // create: it is the token's pool only if the launch record names it.
+    const notRecorded: Array<TradeChainAccount | null> = [
+      // No launch record: the token isn't live.
+      null,
+      // The record names another pool, or is another token's.
+      launchRecord({ pool: OTHER }),
+      launchRecord({ mint: OTHER }),
+      // Not the program's own account, or not a launch record.
+      { ...recordAccount, owner: OTHER },
+      { ...recordAccount, data: recordAccount.data.slice(0, 120) },
+      { ...recordAccount, data: new Uint8Array(recordAccount.data.length) },
+      tokenState({ owner: WALLET, mint: MINT }),
+    ];
+    for (const account of notRecorded)
+      expect(await load({ [RECORD]: account }).state).toBeNull();
+    // The record is read for the program the page was given, not another.
+    expect(await load({}, { programId: OTHER }).state).toBeNull();
+  });
+
+  test("no state where the pool isn't a pool as a quote needs it", async () => {
+    const notThePool: Array<TradeChainAccount | null> = [
+      null,
+      // Not DAMM v2's.
+      { ...poolAccount, owner: OTHER },
+      // Not a pool account.
+      { ...poolAccount, data: poolBytes.slice(0, 500) },
+      { ...poolAccount, data: new Uint8Array(poolBytes.length) },
+    ];
+    for (const account of notThePool)
+      expect(await load({ [POOL]: account }).state).toBeNull();
+    // A real pool, recorded for a token it doesn't trade.
+    const [otherRecord] = await getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [LAUNCH_SEED, getAddressEncoder().encode(OTHER)],
+    });
+    expect(
+      await load(
+        {
+          [NUMBER_RECORD]: numberRecord(OTHER),
+          [otherRecord]: launchRecord({ mint: OTHER }),
+        },
+        { mint: OTHER }
+      ).state
+    ).toBeNull();
+  });
+
+  test("an answer that doesn't line up with the question is no answer", async () => {
+    const short: TradeChainReader = {
+      accounts: async () => [poolAccount],
+      latestBlockhash: async () => {
+        throw new Error("not asked for here");
+      },
+      minimumBalance: async () => {
+        throw new Error("not asked for here");
+      },
+    };
+    await expect(
+      loadTradeState(short, {
+        programId: BENCH_PROGRAM_ADDRESS,
+        number: NUMBER,
+        mint: MINT,
+        pool: POOL,
+        member,
+        treasury: null,
+      })
+    ).rejects.toThrow("don't match");
+  });
+});
+
+describe("the browser's own reader", () => {
+  test("a node that doesn't answer is given up after the read's time, whatever was asked of it", async () => {
+    let asked = 0;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      asked += 1;
+      // A node that never answers: only the read's own time ends it.
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(init.signal?.reason)
+        );
+      });
+    }) as unknown as typeof fetch);
+    try {
+      const reader = createTradeChainReader("https://rpc.example", 20);
+      const reads: Array<() => Promise<unknown>> = [
+        () => reader.accounts([POOL]),
+        () => reader.latestBlockhash(),
+        () => reader.minimumBalance(165),
+      ];
+      const started = Date.now();
+      for (const read of reads)
+        expect(
+          await read().then(
+            () => "answered",
+            () => "given up"
+          )
+        ).toBe("given up");
+      expect(asked).toBe(reads.length);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      // What a browser's read gets.
+      expect(TRADE_READ_TIMEOUT_MS).toBe(15_000);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

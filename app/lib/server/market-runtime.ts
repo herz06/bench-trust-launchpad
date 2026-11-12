@@ -4,10 +4,20 @@ import { SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createCachedRead, type CachedRead } from "./cached-read";
+import {
+  asOneReader,
+  createChainHistory,
+  sharedPacedSender,
+} from "./chain-history";
 import { connectionCounts } from "./connections";
+import {
+  createHoldersBook,
+  createHoldersRpc,
+  type HoldersBook,
+} from "./holders-book";
 import { serverEnv, type Cluster } from "./env";
 import { listSalesInPhase, type SaleSummary } from "./launch-chain";
-import { readMarketSnapshot } from "./market-chain";
+import { readMarketSnapshot, type TokenMarket } from "./market-chain";
 import type {
   MarketHandlerDependencies,
   MarketTokenDependencies,
@@ -17,6 +27,8 @@ import {
   readPublicPeople,
   type PublicPeopleDependencies,
 } from "./people-handlers";
+import type { MarketTradesDependencies } from "./market-trades-handlers";
+import { createPoolTrades, type PoolTrades } from "./pool-trades";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
 import {
@@ -25,6 +37,7 @@ import {
   type TokenOwners,
 } from "./token-directory";
 import { syncLiveToken } from "./token-events-runtime";
+import { createTraderNumbers, type TraderNumbers } from "./trader-numbers";
 import { createTokenEventStore } from "./token-events-store";
 import type { StoredTokenEvent } from "./token-events-types";
 import { publicPeople } from "./visibility";
@@ -453,8 +466,75 @@ export function createTokenPulls(deps: {
   };
 }
 
+// ---------------------------------------------------------------- a token's holders
+
+/**
+ * How long a token's route waits for its holders. Past this the numbers go
+ * out without the count; the read goes on, and the next answer has it.
+ */
+export const HOLDERS_WAIT_MS = 2_000;
+/**
+ * The step in which time enters a token's mark: holders that nothing else
+ * has given a reason to read again are read again after this long.
+ */
+export const HOLDERS_STEP_MS = 5 * 60_000;
+
+/**
+ * A token's mark for its holders (holders-book.ts): a value that changes
+ * whenever the holders may have. Its pool's price changes with every
+ * trade; the pulls count each pull, which can end at the very price the
+ * last read saw; the payouts still owed fall as the depositors get their
+ * tokens after the launch; and the time, in steps of five minutes, stands
+ * for what none of these shows: tokens sent from one wallet to another.
+ */
+export function holdersMark(
+  token: Pick<TokenMarket, "sqrtPrice" | "pulls" | "unpaidTickets">,
+  nowMs: number
+): bigint {
+  const step = BigInt(Math.max(0, Math.floor(nowMs / HOLDERS_STEP_MS)));
+  return (
+    (token.sqrtPrice << 96n) |
+    (BigInt(token.pulls) << 64n) |
+    (BigInt(token.unpaidTickets) << 32n) |
+    (step & 0xffff_ffffn)
+  );
+}
+
+/**
+ * How many wallets hold a token, for its route: from the server's holders
+ * book, asked with the token's mark. Null if the book has nothing to
+ * serve, or doesn't answer within two seconds: a visitor's numbers don't
+ * wait for a slow node. Never rejects.
+ */
+export function createHoldersCount(deps: {
+  book: HoldersBook;
+  /** Default: the wall clock. */
+  now?: () => number;
+  /** Default: HOLDERS_WAIT_MS. */
+  waitMs?: number;
+}): MarketTokenDependencies["holders"] {
+  const now = deps.now ?? Date.now;
+  return async (token) => {
+    try {
+      const read = await within(
+        deps.book.holders({
+          mint: token.mint,
+          pool: token.pool,
+          moved: holdersMark(token, now()),
+        }),
+        deps.waitMs ?? HOLDERS_WAIT_MS
+      );
+      return read ? read.count : null;
+    } catch {
+      return null;
+    }
+  };
+}
+
 /** This server's stored events and readings: made on first use. */
 let tokenPulls: ReturnType<typeof createTokenPulls> | undefined;
+/** This server's holders: made on first use. */
+let holdersCount: MarketTokenDependencies["holders"] | undefined;
 
 /**
  * A token's route's dependencies for this server. `after` is Next's, from
@@ -468,5 +548,80 @@ export function marketTokenDependencies(
     syncToken: (mint) => syncLiveToken(mint, READ_BEHIND_LIMITS),
     runAfter: after,
   });
-  return { ...marketDependencies, ...tokenPulls };
+  holdersCount ??= createHoldersCount({
+    book: createHoldersBook({
+      rpc: createHoldersRpc(serverEnv.SOLANA_RPC_URL),
+    }),
+  });
+  return { ...marketDependencies, ...tokenPulls, holders: holdersCount };
+}
+
+// ---------------------------------------------------------------- a token's trades
+
+/**
+ * A token's mark for its trades (pool-trades.ts): a value that changes
+ * whenever its pool has been traded on, and never comes back to one it had.
+ * - The pool's count of the fees it has taken only grows, with every trade
+ *   that pays a fee. Held against the recorded trades of the real DAMM v2
+ *   (quote.vectors.json): it grew with each of the 233 that brought the
+ *   trader anything.
+ * - The price and the pulls stand beside it: a price can come back to
+ *   where it was (a buy and a sale of what it brought; a buy and the
+ *   owner's pull), which is why they alone wouldn't do.
+ * No time enters it: the reader reads a token again and again for a while
+ * after its mark has changed, and a mark that changed by the clock would
+ * keep it reading for good.
+ */
+export function tradesMark(
+  token: Pick<TokenMarket, "feesTaken" | "sqrtPrice" | "pulls">
+): bigint {
+  // The price is a u128 and the pulls a u32: each has its own bits.
+  return (
+    (token.feesTaken << 160n) | (token.sqrtPrice << 32n) | BigInt(token.pulls)
+  );
+}
+
+/** This server's trades and its traders' token numbers: made on first use. */
+let tradesReading: { trades: PoolTrades; traders: TraderNumbers } | undefined;
+
+/**
+ * The trades route's dependencies for this server. All that the route asks
+ * of the node, the trades and the traders' token states, goes through this
+ * server's one line for its RPC (chain-history.ts), and waits in it as one
+ * reader: the route is open to everyone, and what it reads grows with what
+ * anyone puts on a pool's list. So however many tokens' trades are being
+ * read, Bench's own readings of its events and its pulls keep their turn
+ * in the line, and the route sends no faster than the line does.
+ */
+export function marketTradesDependencies(): MarketTradesDependencies {
+  if (!tradesReading) {
+    const rpcUrl = serverEnv.SOLANA_RPC_URL;
+    const history = createChainHistory(
+      rpcUrl,
+      asOneReader(sharedPacedSender(rpcUrl))
+    );
+    tradesReading = {
+      trades: createPoolTrades({ history }),
+      // The token states are read as final, as the trades are: a trade is
+      // listed once it is final, and whatever its trader owned by then is
+      // final too.
+      traders: createTraderNumbers({
+        accounts: (addresses) => history.accounts(addresses),
+        membersForWallets: (wallets) => membersForWallets(wallets),
+      }),
+    };
+  }
+  const { trades, traders } = tradesReading;
+  return {
+    snapshot: marketDependencies.snapshot,
+    newest: (token) =>
+      trades.newest({
+        mint: token.mint,
+        pool: token.pool,
+        moved: tradesMark(token),
+      }),
+    before: (token, cursor) =>
+      trades.before({ mint: token.mint, pool: token.pool }, cursor),
+    traderNumbers: (wallets) => traders.numbers(wallets),
+  };
 }

@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import {
   ago,
+  agoLabel,
   formatSol,
+  formatSolPrecise,
   formatSolPrice,
   formatUsd,
   formatUsdPrice,
+  lamportsLabel,
   money,
   priceLabel,
 } from "./money";
@@ -61,5 +64,57 @@ describe("how the pages write money", () => {
     expect(ago(now - 3 * 86_400 - 5, now)).toBe("3d");
     // A moment a clock put slightly ahead is "now", not a negative time.
     expect(ago(now + 2, now)).toBe("now");
+  });
+});
+
+describe("lamports a member's own browser worked out", () => {
+  test("in dollars at the rate, always with their cents: never rounded to whole dollars", () => {
+    expect(lamportsLabel(1_000_000_000n, 84.62)).toBe("$84.62");
+    expect(lamportsLabel(5_909_950_366n, 84.62)).toBe("$500.10");
+    // What a page would otherwise write as "$500" twice.
+    expect(lamportsLabel(5_908_768_612n, 84.62)).toBe("$500.00");
+    expect(lamportsLabel(5_911_723_000n, 84.62)).toBe("$500.25");
+    expect(lamportsLabel(150_000_000_000n, 84.62)).toBe("$12,693.00");
+    expect(lamportsLabel(0n, 84.62)).toBe("$0.00");
+  });
+
+  test("less than half a cent is something", () => {
+    expect(lamportsLabel(5_000n, 84.62)).toBe("<$0.01");
+    expect(lamportsLabel(59_087n, 84.62)).toBe("<$0.01");
+    expect(lamportsLabel(59_089n, 84.62)).toBe("$0.01");
+  });
+
+  test("in SOL to the millionth where there is no rate", () => {
+    for (const none of [null, 0, -3, Number.NaN, Number.POSITIVE_INFINITY])
+      expect(lamportsLabel(11_817_359n, none)).toBe("0.011817 SOL");
+  });
+});
+
+describe("SOL to the millionth", () => {
+  test("cut off, without trailing zeros", () => {
+    expect(formatSolPrecise(1_000_000_000n)).toBe("1 SOL");
+    expect(formatSolPrecise(11_817_359n)).toBe("0.011817 SOL");
+    expect(formatSolPrecise(1_500_000_000n)).toBe("1.5 SOL");
+    expect(formatSolPrecise(999_999_999n)).toBe("0.999999 SOL");
+    expect(formatSolPrecise(0n)).toBe("0 SOL");
+    expect(formatSolPrecise(1_488_440n)).toBe("0.001488 SOL");
+    expect(formatSolPrecise(-2_500_000n)).toBe("-0.0025 SOL");
+  });
+
+  test("less than a millionth is something", () => {
+    expect(formatSolPrecise(999n)).toBe("<0.000001 SOL");
+    expect(formatSolPrecise(1_000n)).toBe("0.000001 SOL");
+  });
+});
+
+describe("how long ago, as a list says it", () => {
+  test("just now within the minute, then the largest unit that fits", () => {
+    expect(agoLabel(1_000, 1_000)).toBe("just now");
+    expect(agoLabel(1_000, 1_059)).toBe("just now");
+    expect(agoLabel(1_000, 1_060)).toBe("1m ago");
+    expect(agoLabel(1_000, 1_000 + 3 * 3_600)).toBe("3h ago");
+    expect(agoLabel(1_000, 1_000 + 2 * 86_400)).toBe("2d ago");
+    // A clock that is a little behind the chain's.
+    expect(agoLabel(1_000, 990)).toBe("just now");
   });
 });

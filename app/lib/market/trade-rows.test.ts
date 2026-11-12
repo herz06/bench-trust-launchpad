@@ -27,6 +27,7 @@ const token = (
   atMinimum: false,
   launchedAt: 1_000 + number,
   ownerConfirmed: true,
+  presaleTokens: "796036174716",
   connections: 3,
   ...more,
 });

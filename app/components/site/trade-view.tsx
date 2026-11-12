@@ -13,6 +13,10 @@ import {
 } from "@/app/lib/market/trade-rows";
 import { ago, money, priceLabel } from "@/app/lib/money";
 import { handleOf, tokenLabel } from "@/app/lib/people/join";
+import {
+  CONNECTIONS_SHOWN,
+  shownDots,
+} from "@/app/lib/people/shown-connections";
 import { AppShell } from "./app-shell";
 import { Avatar, CopyAddress, XLink } from "./bench-ui";
 import { TokenAvatar } from "./token-avatar";
@@ -24,8 +28,6 @@ const FILTERS: Array<[TradeFilter, string]> = [
   ["anon", "Anonymous"],
 ];
 
-/** How many of an owner's connections a row draws. */
-const CONNECTIONS_SHOWN = 5;
 const COLUMNS = 5;
 
 /**
@@ -37,7 +39,7 @@ function ConnectionsCell({ row }: { row: TradeRow }) {
   const count = row.token.connections;
   if (count === null) return <span className="note">—</span>;
   const named = row.mutual.slice(0, CONNECTIONS_SHOWN);
-  const dots = Math.max(0, Math.min(CONNECTIONS_SHOWN, count) - named.length);
+  const dots = shownDots(count, named.length);
   return (
     <div className="backers">
       <Tooltip.Provider delayDuration={100}>

@@ -39,6 +39,7 @@ const TOKEN: MarketToken = {
   trustedWith: { usd: null, sol: "0.000000000", lamports: "0" },
   launchedAt: 1_800_000_600,
   ownerConfirmed: true,
+  presaleTokens: "796036174716",
   connections: 3,
   pulls: 0,
   lastPullAt: null,
@@ -77,6 +78,7 @@ describe("the market's numbers in the browser", () => {
       solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
       chart: "birdeye",
       token: TOKEN,
+      holders: 3,
       pullHistory: [
         {
           number: 1,

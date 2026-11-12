@@ -1,0 +1,227 @@
+import { describe, expect, test } from "bun:test";
+import type { TradeQuote } from "./quote";
+import { tradeRefusal, type TradeAttempt } from "./refusal";
+
+const SOL = 1_000_000_000n;
+const TOKEN = 1_000_000n;
+
+const quote = (side: "buy" | "sell", amountIn: bigint): TradeQuote => ({
+  side,
+  amountIn,
+  amountOut: 1n,
+  feeLamports: 1n,
+  feeNumerator: 15_000_000n,
+  nextSqrtPrice: 1n,
+});
+
+/** A buy of 1 SOL by a member with 2 SOL who holds nothing yet. */
+const buy = (more: Partial<TradeAttempt> = {}): TradeAttempt => ({
+  side: "buy",
+  ownToken: false,
+  amountIn: SOL,
+  quote: quote("buy", SOL),
+  sellsForAtMost: null,
+  maxSell: 5_000n * TOKEN,
+  holding: 0n,
+  walletLamports: 2n * SOL,
+  // Two accounts' rent and the fee; one account's rent comes back.
+  costs: { needed: 4_083_560n, returned: 2_039_280n },
+  walletMinimum: 890_880n,
+  money: (lamports) => `${lamports} lamports`,
+  ...more,
+});
+
+/** A sale of 100 tokens by a member who holds 1,000. */
+const sell = (more: Partial<TradeAttempt> = {}): TradeAttempt =>
+  buy({
+    side: "sell",
+    amountIn: 100n * TOKEN,
+    quote: quote("sell", 100n * TOKEN),
+    holding: 1_000n * TOKEN,
+    costs: { needed: 2_044_280n, returned: 2_039_280n },
+    ...more,
+  });
+
+const code = (attempt: TradeAttempt) => tradeRefusal(attempt)?.code ?? null;
+
+describe("why the trade box won't send a trade", () => {
+  test("a trade with nothing against it goes through", () => {
+    expect(tradeRefusal(buy())).toBeNull();
+    expect(tradeRefusal(sell())).toBeNull();
+    // Everything the member holds, and everything the pool can pay for.
+    expect(tradeRefusal(sell({ amountIn: 1_000n * TOKEN }))).toBeNull();
+    expect(
+      tradeRefusal(sell({ amountIn: 1_000n * TOKEN, maxSell: 1_000n * TOKEN }))
+    ).toBeNull();
+  });
+
+  test("the token's own owner trades neither way, whatever else holds", () => {
+    expect(code(buy({ ownToken: true }))).toBe("own_token");
+    expect(code(sell({ ownToken: true }))).toBe("own_token");
+    expect(code(buy({ ownToken: true, amountIn: null, quote: null }))).toBe(
+      "own_token"
+    );
+  });
+
+  test("nothing typed, or no amount", () => {
+    expect(code(buy({ amountIn: null, quote: null }))).toBe("no_amount");
+    expect(code(buy({ amountIn: 0n, quote: null }))).toBe("no_amount");
+    expect(code(sell({ amountIn: null, quote: null }))).toBe("no_amount");
+  });
+
+  test("a sale by someone who holds nothing, before anything else about it", () => {
+    expect(code(sell({ holding: 0n }))).toBe("nothing_held");
+    expect(code(sell({ holding: 0n, amountIn: null, quote: null }))).toBe(
+      "nothing_held"
+    );
+  });
+
+  test("a sale where nobody can sell says so, even before an amount is typed", () => {
+    const refusal = tradeRefusal(
+      sell({ maxSell: 0n, amountIn: null, quote: null })
+    );
+    expect(refusal?.code).toBe("nobody_can_sell");
+    expect(refusal?.message).toContain("Nobody can sell this token right now");
+    // A buy there is fine: it is what changes it.
+    expect(tradeRefusal(buy({ maxSell: 0n }))).toBeNull();
+  });
+
+  test("a sale of more than the member holds, or more than the pool can pay for", () => {
+    const over = tradeRefusal(sell({ amountIn: 1_000n * TOKEN + 1n }));
+    expect(over).toEqual({
+      code: "more_than_held",
+      message: "You hold 1,000 tokens.",
+    });
+    const pool = tradeRefusal(
+      sell({ amountIn: 600n * TOKEN, maxSell: 500n * TOKEN, quote: null })
+    );
+    expect(pool).toEqual({
+      code: "more_than_the_pool_pays",
+      message: "The pool can pay for 500 tokens at the most right now.",
+    });
+    // To the base unit: what the pool can pay for is sold, one more isn't.
+    expect(
+      tradeRefusal(sell({ amountIn: 500n * TOKEN, maxSell: 500n * TOKEN }))
+    ).toBeNull();
+    expect(
+      code(sell({ amountIn: 500n * TOKEN + 1n, maxSell: 500n * TOKEN }))
+    ).toBe("more_than_the_pool_pays");
+    expect(code(sell({ amountIn: 1_000n * TOKEN + 1n, maxSell: 0n }))).toBe(
+      "nobody_can_sell"
+    );
+  });
+
+  test("an amount with no quote is too small, unless the wallet can't pay for it anyway", () => {
+    expect(code(buy({ amountIn: 1n, quote: null }))).toBe("too_small");
+    expect(code(sell({ amountIn: 1n, quote: null }))).toBe("too_small");
+    // More than a token account can hold has no quote either: what is
+    // wrong with it is the wallet.
+    expect(code(buy({ amountIn: 1n << 70n, quote: null }))).toBe(
+      "not_enough_sol"
+    );
+  });
+
+  test("a buy needs what it pays and what the trade costs in the wallet, to the lamport", () => {
+    const needed = SOL + 4_083_560n;
+    expect(tradeRefusal(buy({ walletLamports: needed }))).toBeNull();
+    const short = tradeRefusal(buy({ walletLamports: needed - 1n }));
+    expect(short?.code).toBe("not_enough_sol");
+    expect(short?.message).toBe(
+      `Not enough SOL. This buy needs ${needed} lamports in your wallet, and you have ${needed - 1n} lamports. 2039280 lamports of it comes back with the trade.`
+    );
+  });
+
+  test("a trade that creates no account needs what it pays and the fee, and never less than a wallet needs to pay a fee at all", () => {
+    // Both of the member's accounts are there: the trade costs its fee,
+    // and the wrapped-SOL account it closes pays its rent into the wallet.
+    const costs = { needed: 5_000n, returned: 0n };
+    expect(
+      tradeRefusal(buy({ costs, walletLamports: SOL + 5_000n }))
+    ).toBeNull();
+    const short = tradeRefusal(buy({ costs, walletLamports: SOL + 4_999n }));
+    expect(short?.message).toBe(
+      `Not enough SOL. This buy needs ${SOL + 5_000n} lamports in your wallet, and you have ${SOL + 4_999n} lamports.`
+    );
+    // A small buy from a small wallet: the chain takes a fee only from a
+    // wallet that keeps its own minimum.
+    const small = { costs, amountIn: 1_000n, quote: quote("buy", 1_000n) };
+    expect(
+      tradeRefusal(buy({ ...small, walletLamports: 895_880n }))
+    ).toBeNull();
+    expect(
+      tradeRefusal(buy({ ...small, walletLamports: 895_879n }))?.message
+    ).toBe(
+      "Not enough SOL. This buy needs 895880 lamports in your wallet, and you have 895879 lamports. 890880 lamports of it has to stay in the wallet."
+    );
+    // A sale, the same.
+    expect(tradeRefusal(sell({ costs, walletLamports: 895_880n }))).toBeNull();
+    expect(code(sell({ costs, walletLamports: 895_879n }))).toBe(
+      "not_enough_sol"
+    );
+    // Where the trade creates the wrapped-SOL account, its rent is more
+    // than that minimum: what the trade needs is all there is to it.
+    expect(tradeRefusal(buy({ walletLamports: SOL + 4_083_560n }))).toBeNull();
+  });
+
+  test("figures that read the same are told apart", () => {
+    // Dollars, as the page writes them: the fee is too small to show.
+    const dollars = (lamports: bigint) =>
+      `$${(Number(lamports) / 2_000_000).toFixed(2)}`;
+    const refusal = tradeRefusal(
+      buy({
+        costs: { needed: 5_000n, returned: 0n },
+        walletLamports: SOL,
+        money: dollars,
+      })
+    );
+    expect(refusal?.message).toBe(
+      "Not enough SOL. This buy needs $500.00 in your wallet, and you have $500.00. The network fee comes on top of the amount."
+    );
+  });
+
+  test("a sale typed for more than the member's tokens bring", () => {
+    const more = tradeRefusal(
+      sell({ amountIn: null, quote: null, sellsForAtMost: 70_000_000n })
+    );
+    expect(more).toEqual({
+      code: "more_than_it_brings",
+      message:
+        "You can sell for 70000000 lamports at the most right now. Max sells that much.",
+    });
+    // Tokens that bring nothing at all.
+    expect(
+      code(sell({ amountIn: null, quote: null, sellsForAtMost: 0n }))
+    ).toBe("too_small");
+    // Nothing held, or nobody can sell, comes first.
+    expect(
+      code(
+        sell({ amountIn: null, quote: null, sellsForAtMost: 5n, holding: 0n })
+      )
+    ).toBe("nothing_held");
+  });
+
+  test("a sale needs only what the trade costs", () => {
+    expect(tradeRefusal(sell({ walletLamports: 2_044_280n }))).toBeNull();
+    const short = tradeRefusal(sell({ walletLamports: 2_044_279n }));
+    expect(short?.code).toBe("not_enough_sol");
+    expect(short?.message).toContain("Not enough SOL for the network fee");
+    expect(short?.message).toContain("2044280 lamports");
+  });
+
+  test("the first reason is the one given", () => {
+    // Own token before everything; nothing held before the amount; the
+    // amount before the wallet.
+    expect(
+      code(sell({ ownToken: true, holding: 0n, walletLamports: 0n }))
+    ).toBe("own_token");
+    expect(code(sell({ holding: 0n, walletLamports: 0n }))).toBe(
+      "nothing_held"
+    );
+    expect(code(buy({ amountIn: null, quote: null, walletLamports: 0n }))).toBe(
+      "no_amount"
+    );
+    expect(code(buy({ quote: null, walletLamports: 0n }))).toBe(
+      "not_enough_sol"
+    );
+  });
+});

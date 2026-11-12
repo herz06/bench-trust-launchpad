@@ -10,6 +10,7 @@ import {
   type Signature,
 } from "@solana/kit";
 import {
+  asOneReader,
   createPacedSender,
   REQUEST_SPACING_MS,
   RequestTimeoutError,
@@ -448,6 +449,93 @@ describe("spacing requests out, and asking again when told to wait", () => {
       })
     ).rejects.toThrow("Bad Gateway");
     expect(attempts).toBe(1);
+  });
+});
+
+describe("many readings that wait in the line as one", () => {
+  /** A line whose requests a test answers by hand, in the order they entered it. */
+  function line() {
+    const entered: string[] = [];
+    const waiting: Array<() => void> = [];
+    const send = createPacedSender({ spacingMs: 0 });
+    /** A request named `name`, which is answered when the test says so. */
+    const request = (name: string) => () =>
+      new Promise<string>((resolve) => {
+        entered.push(name);
+        waiting.push(() => resolve(name));
+      });
+    const answerNext = async () => {
+      // Let what was asked for reach the line first.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      waiting.shift()?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { send, entered, request, answerNext };
+  }
+
+  test("its requests enter the line one at a time, so another reading's request is never more than one behind", async () => {
+    const { send, entered, request, answerNext } = line();
+    const trades = asOneReader(send);
+    // Five requests of the trades' reader, then one of another reading.
+    const asked = ["t1", "t2", "t3", "t4", "t5"].map((name) =>
+      trades(request(name))
+    );
+    const other = send(request("events"));
+    for (let answered = 0; answered < 6; answered++) await answerNext();
+    expect(await Promise.all([...asked, other])).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+      "events",
+    ]);
+    // The other reading's request left first or second, not sixth, and the
+    // trades' own left in the order they were asked for.
+    expect(entered.indexOf("events")).toBeLessThanOrEqual(1);
+    expect(entered.filter((name) => name !== "events")).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "t5",
+    ]);
+  });
+
+  test("without it, the same requests leave in the order they were asked for", async () => {
+    const { send, entered, request, answerNext } = line();
+    const asked = ["t1", "t2", "t3"].map((name) => send(request(name)));
+    const other = send(request("events"));
+    for (let answered = 0; answered < 4; answered++) await answerNext();
+    await Promise.all([...asked, other]);
+    expect(entered).toEqual(["t1", "t2", "t3", "events"]);
+  });
+
+  test("a request that fails doesn't hold up the ones behind it, and its error is its own", async () => {
+    const trades = asOneReader(createPacedSender({ spacingMs: 0 }));
+    const failed = trades(async () => {
+      throw new Error("the node said no");
+    });
+    const next = trades(async () => "answer");
+    await expect(failed).rejects.toThrow("the node said no");
+    expect(await next).toBe("answer");
+  });
+
+  test("the answer and the abort signal are the line's own", async () => {
+    const trades = asOneReader(
+      createPacedSender({ spacingMs: 0, timeoutMs: 20 })
+    );
+    let aborted = false;
+    const hung = trades(
+      (signal) =>
+        new Promise<never>(() => {
+          signal.addEventListener("abort", () => (aborted = true));
+        })
+    );
+    await expect(hung).rejects.toBeInstanceOf(RequestTimeoutError);
+    expect(aborted).toBe(true);
+    // And the reader goes on.
+    expect(await trades(async () => 7)).toBe(7);
   });
 });
 

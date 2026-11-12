@@ -229,6 +229,7 @@ function encodePool(pool: DammPool): Uint8Array {
   u64(32, pool.fee.reductionFactor);
   data[48] = pool.protocolFeePercent;
   data[50] = pool.referralFeePercent;
+  data[56] = pool.dynamicFee ? 1 : 0;
   u128(152, pool.initSqrtPrice);
   key(168, pool.tokenAMint);
   key(200, pool.tokenBMint);
@@ -691,6 +692,7 @@ async function runLaunch(
       },
       protocolFeePercent: 20,
       referralFeePercent: 20,
+      dynamicFee: false,
       initSqrtPrice: template.sqrtMinPrice,
       tokenAMint: state.mint,
       tokenBMint: WSOL_MINT_ADDRESS,
@@ -1429,6 +1431,7 @@ describe("the test's own stand-ins", () => {
       },
       protocolFeePercent: 20,
       referralFeePercent: 21,
+      dynamicFee: false,
       initSqrtPrice: TEMPLATE.sqrtMinPrice,
       tokenAMint: CONFIG,
       tokenBMint: WSOL_MINT_ADDRESS,

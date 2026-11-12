@@ -45,6 +45,10 @@ let chart: ChartSource;
 let connections: ReadonlyMap<number, number> | null;
 /** The numbers of the tokens whose owner is confirmed; null if Bench can't tell. */
 let confirmed: ReadonlySet<number> | null;
+/** How many wallets hold each token, by token number; a missing number can't be told. */
+let holders: Map<number, number>;
+/** The tokens whose holders were asked for. */
+let holdersAsked: number[];
 /** What Bench has stored of each token, by mint; a missing mint has nothing stored. */
 let stored: Map<string, StoredTokenEvent[]>;
 /** The tokens whose new events the route had read after its answer. */
@@ -80,6 +84,10 @@ function deps(
     },
     readBehind: (mint) => {
       readBehind.push(mint);
+    },
+    holders: async (token) => {
+      holdersAsked.push(token.number);
+      return holders.get(token.number) ?? null;
     },
     ...overrides,
   };
@@ -147,6 +155,12 @@ beforeEach(async () => {
     [12, 3],
   ]);
   confirmed = new Set([7, 12]);
+  // Four wallets hold TT 7, nobody holds TT 12 yet.
+  holders = new Map([
+    [7, 4],
+    [12, 0],
+  ]);
+  holdersAsked = [];
   // TT 7's one pull is stored; nothing of TT 12.
   stored = new Map([[trusted.mint, [storedPull(trusted.mint, 1)]]]);
   readBehind = [];
@@ -191,6 +205,7 @@ const trustedAnswer = () => ({
   },
   launchedAt: 1_800_000_600,
   ownerConfirmed: true,
+  presaleTokens: "796036174716",
   connections: 12,
   pulls: 1,
   lastPullAt: 1_762_800_000,
@@ -209,6 +224,7 @@ const freshAnswer = () => ({
   trustedWith: { usd: "0.00000", sol: "0.000000000", lamports: "0" },
   launchedAt: 1_800_000_600,
   ownerConfirmed: true,
+  presaleTokens: "796036174716",
   connections: 3,
   pulls: 0,
   lastPullAt: null,
@@ -408,6 +424,7 @@ describe("GET /api/market/tokens", () => {
         "number",
         "ownerConfirmed",
         "pool",
+        "presaleTokens",
         "price",
         "pulls",
         "restartPending",
@@ -639,6 +656,7 @@ describe("GET /api/market/tokens/<number>", () => {
       solUsd: { usd: 163.42, asOf: 1_762_810_830, stale: false },
       chart: "none",
       token: trustedAnswer(),
+      holders: 4,
       pullHistory: trustedPulls(),
     });
 
@@ -652,9 +670,66 @@ describe("GET /api/market/tokens/<number>", () => {
       solUsd: null,
       chart: "birdeye",
       token: withoutDollars(freshAnswer()),
+      holders: 0,
       pullHistory: [],
     });
+    // Each token's holders were asked for once, with that token.
+    expect(holdersAsked).toEqual([7, 12]);
     expect(errors).toEqual([]);
+  });
+
+  test("how many wallets hold the token; nothing where that can't be told, and the numbers come all the same", async () => {
+    const one = async (overrides: Partial<MarketTokenDependencies> = {}) => {
+      const response = await handleMarketToken("7", deps(overrides));
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      expect(text).not.toContain("rpc-secret");
+      return JSON.parse(text) as MarketTokenPayload;
+    };
+    expect((await one()).holders).toBe(4);
+    // The holders are asked for with the token as the snapshot has it.
+    const seen: unknown[] = [];
+    await one({
+      holders: async (token) => {
+        seen.push([token.number, token.mint, token.pool, token.pulls]);
+        return 4;
+      },
+    });
+    expect(seen).toEqual([[7, trusted.mint, trusted.pool, 1]]);
+
+    const untold: Array<MarketTokenDependencies["holders"]> = [
+      async () => null,
+      () => Promise.reject(new Error("fetch failed: rpc-secret")),
+      () => {
+        throw new Error("rpc-secret");
+      },
+      // Not a count: nothing is shown as one.
+      async () => -1,
+      async () => 2.5,
+      async () => NaN,
+      async () => "4" as unknown as number,
+    ];
+    for (const count of untold) {
+      const body = await one({ holders: count });
+      expect(body.holders).toBeNull();
+      expect(body.token).toEqual(trustedAnswer());
+      expect(body.pullHistory).toEqual(trustedPulls());
+    }
+    expect(errors).toEqual([]);
+  });
+
+  test("the holders aren't asked for where there is no token to ask about, and the list of every token asks for none", async () => {
+    await handleMarketToken("31", deps());
+    await handleMarketToken("abc", deps());
+    snapshot = null;
+    await handleMarketToken("7", deps());
+    expect(holdersAsked).toEqual([]);
+    snapshot = { tokens: [], leftOut: 0, readAt: READ_AT };
+    const body = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    expect(JSON.stringify(body)).not.toContain("holders");
+    expect(holdersAsked).toEqual([]);
   });
 
   test("the number is digits only: anything else is refused before the snapshot is asked for", async () => {
@@ -918,6 +993,7 @@ describe("a token's pulls, in its own route", () => {
       solUsd: RATE,
       chart: "none",
       token: trustedAnswer(),
+      holders: 4,
       pullHistory: null,
     });
     // Nothing is read behind an answer that couldn't compare, and the
@@ -999,6 +1075,7 @@ describe("the browser's helper against these handlers", () => {
       solUsd: RATE,
       chart: "none",
       token: freshAnswer(),
+      holders: 0,
       pullHistory: [],
     });
     // The same token, from the same snapshot, either way.
