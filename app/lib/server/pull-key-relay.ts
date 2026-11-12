@@ -14,6 +14,7 @@ import {
   verifySignature,
   type Address,
   type Base64EncodedWireTransaction,
+  type Blockhash,
   type Decoder,
   type ReadonlyUint8Array,
   type Signature,
@@ -43,7 +44,9 @@ import type { MessageSigner } from "./bench-payer";
  * Wallet authority): the browser builds it, Bench checks that it's exactly one
  * pull-key change for the member's own wallet, adds bench_payer's signature,
  * then simulates, sends and confirms it. Bench pays the fee and rent, so the
- * check is strict: nothing else can ride along on Bench's payer.
+ * check is strict: nothing else can ride along on Bench's payer. A change it
+ * handed on without seeing it land can be followed afterwards
+ * (`followSentChange`).
  */
 
 export const SECP256R1_PROGRAM_ADDRESS = address(
@@ -86,29 +89,70 @@ export type PullKeyAction =
   | "startPullKeyRecovery"
   | "cancelPullKeyRecovery";
 
+/**
+ * Why a pull-key change didn't go through. Once a transaction is signed and
+ * checked, where it failed says whether it can still land, so a page can
+ * tell a change that may yet arrive from one that certainly won't:
+ * - `simulation_unavailable`: the RPC didn't answer the simulation. Nothing
+ *   was sent;
+ * - `simulation_failed`: the simulation refused it. Nothing was sent;
+ * - `send_failed`: sending it failed. It may have reached the node, and may
+ *   still land;
+ * - `not_confirmed`: it was sent, and its confirmation didn't come in
+ *   time. It may still land;
+ * - `failed_on_chain`: it landed, and the program refused it. Nothing
+ *   changed; Bench's payer paid the fee.
+ * `send_failed` is also what the route answers for a failure it didn't
+ * expect (relay-handler.ts). `not_set_up` refuses a first passkey to a
+ * member who hasn't finished signing up or hasn't accepted the terms as they
+ * stand now, before anything is signed or sent.
+ */
 export type RelayErrorCode =
   | "bad_request"
   | "forbidden"
   | "signed_out"
   | "not_in_network"
+  | "not_set_up"
   | "unknown_member"
   | "bad_transaction"
   | "wrong_wallet"
   | "rate_limited"
   | "simulation_failed"
-  | "send_failed";
+  | "simulation_unavailable"
+  | "send_failed"
+  | "not_confirmed"
+  | "failed_on_chain";
 
 export const STATUS: Record<RelayErrorCode, number> = {
   bad_request: 400,
   forbidden: 403,
   signed_out: 401,
   not_in_network: 403,
+  not_set_up: 403,
   unknown_member: 404,
   bad_transaction: 400,
   wrong_wallet: 403,
   rate_limited: 429,
   simulation_failed: 422,
+  simulation_unavailable: 503,
   send_failed: 502,
+  not_confirmed: 504,
+  failed_on_chain: 422,
+};
+
+/**
+ * A pull-key change the relay handed to the RPC: what it was, and what it
+ * takes to follow it on the chain. Nothing of the member or their wallet.
+ */
+export type SentPullKeyChange = {
+  action: PullKeyAction;
+  signature: Signature;
+  /**
+   * Its recent blockhash: it can land while this is valid. A pull-key change
+   * never runs on a durable nonce, since nothing but its passkey checks may
+   * come before its Bench instruction (checkPullKeyTransaction).
+   */
+  blockhash: Blockhash;
 };
 
 export class RelayError extends Error {
@@ -116,7 +160,13 @@ export class RelayError extends Error {
   constructor(
     readonly code: RelayErrorCode,
     message: string,
-    readonly logs?: readonly string[]
+    readonly logs?: readonly string[],
+    /**
+     * Set where the change was handed to the RPC and may still land
+     * (`send_failed` after the send, `not_confirmed`), so that it can be
+     * followed after the answer.
+     */
+    readonly sent?: SentPullKeyChange
   ) {
     super(message);
     this.name = "RelayError";
@@ -275,12 +325,14 @@ function checkBudget(config: V1TransactionConfig | undefined) {
  * then one Bench pull-key instruction with exactly the expected accounts.
  * Nothing else, ComputeBudget instructions included. The only signers are
  * bench_payer and, except for cancelling a recovery, the member's wallet.
+ * Returns which change it is, whether the wallet signs it, and its recent
+ * blockhash.
  */
 export function checkPullKeyTransaction(
   transaction: Transaction,
   expected: ExpectedAccounts,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
-): { action: PullKeyAction; ownerSigns: boolean } {
+): { action: PullKeyAction; ownerSigns: boolean; blockhash: Blockhash } {
   let compiled;
   try {
     compiled = getCompiledTransactionMessageDecoder().decode(
@@ -417,7 +469,13 @@ export function checkPullKeyTransaction(
     );
   }
 
-  return { action: shape.action, ownerSigns: shape.ownerSigns };
+  return {
+    action: shape.action,
+    ownerSigns: shape.ownerSigns,
+    // A recent blockhash: the first instruction is a passkey check, never
+    // the nonce advance a durable nonce would need.
+    blockhash: compiled.lifetimeToken as Blockhash,
+  };
 }
 
 /** The RPC calls the relay makes; tests replace them. */
@@ -447,6 +505,18 @@ export type RelayDependencies = {
     wallet: Address,
     message: ReadonlyUint8Array
   ) => Promise<SignatureBytes>;
+  /**
+   * Whether the member has finished signing up and accepted the terms as
+   * they stand now: Bench pays the rent of a first passkey's account, so it
+   * sets one up only after both steps (decided 2026-11-12). Asked before a
+   * first passkey only (`registerPullKey`), once the transaction is checked
+   * and before anything is signed, simulated or sent. Adding or removing a
+   * passkey, and starting or stopping a replacement, protect a pull: nothing
+   * is asked for them. A database that can't be read throws, which is no
+   * refusal. The route passes this for signed-in members; without it nothing
+   * is asked (dev members).
+   */
+  isSetUp?: (memberId: string) => Promise<boolean>;
   programAddress?: Address;
 };
 
@@ -471,11 +541,19 @@ export async function relayPullKeyTransaction(
     findGlobalPda({ programAddress }),
     findPullKeysPda({ owner: wallet }, { programAddress }),
   ]);
-  const { action, ownerSigns } = checkPullKeyTransaction(
+  const { action, ownerSigns, blockhash } = checkPullKeyTransaction(
     transaction,
     { benchPayer: deps.benchPayer.address, wallet, global, pullKeys },
     programAddress
   );
+
+  // A first passkey only after both steps of the sign-up.
+  if (
+    action === "registerPullKey" &&
+    deps.isSetUp &&
+    !(await deps.isSetUp(request.memberId))
+  )
+    throw new RelayError("not_set_up", "Finish signing up first");
 
   const signatures = { ...transaction.signatures };
   if (ownerSigns) {
@@ -511,7 +589,10 @@ export async function relayPullKeyTransaction(
   try {
     simulation = await deps.rpc.simulate(wire);
   } catch {
-    throw new RelayError("send_failed", "The RPC didn't answer the simulation");
+    throw new RelayError(
+      "simulation_unavailable",
+      "The RPC didn't answer the simulation; nothing was sent"
+    );
   }
   if (simulation.err) {
     throw new RelayError(
@@ -522,21 +603,150 @@ export async function relayPullKeyTransaction(
   }
 
   const signature = getSignatureFromTransaction(signed);
+  // From here on it may land, whatever the relay answers.
+  const sent: SentPullKeyChange = { action, signature, blockhash };
   try {
     await deps.rpc.send(wire);
   } catch {
-    throw new RelayError("send_failed", "Sending the transaction failed");
+    throw new RelayError(
+      "send_failed",
+      "Sending the transaction failed; it may have reached the network",
+      undefined,
+      sent
+    );
   }
   let confirmation;
   try {
     confirmation = await deps.rpc.confirm(signature);
   } catch {
     throw new RelayError(
-      "send_failed",
-      "The transaction wasn't confirmed in time"
+      "not_confirmed",
+      "The transaction was sent, and wasn't confirmed in time; it may still land",
+      undefined,
+      sent
     );
   }
   if (confirmation.err)
-    throw new RelayError("send_failed", "The transaction landed with an error");
+    throw new RelayError(
+      "failed_on_chain",
+      "The pull-key change landed, and the program refused it; nothing changed"
+    );
   return { action, signature };
+}
+
+// ------------------------------------------- a change that may still land
+
+/**
+ * What the relay's route asks the RPC about a change it handed on without
+ * seeing it land (relay-rpc.ts; tests replace it). Each request has a time
+ * limit of its own, and `timeoutMs` at the most where that is shorter.
+ */
+export type RelayStatusRpc = {
+  /**
+   * The signature's status: null while the cluster doesn't know it;
+   * `confirmed` at "confirmed" or later, with the transaction's error.
+   * `searchHistory`: the node's history too, not only its recent statuses.
+   */
+  signatureStatus(
+    signature: Signature,
+    options?: { searchHistory?: boolean; timeoutMs?: number }
+  ): Promise<{ confirmed: boolean; err: unknown } | null>;
+  /** Whether a transaction with this blockhash can still land, at "confirmed". */
+  blockhashValid(
+    blockhash: Blockhash,
+    options?: { timeoutMs?: number }
+  ): Promise<boolean>;
+};
+
+/** How long a change that may still land is followed, in all: about two minutes. */
+export const FOLLOW_LIMIT_MS = 120_000;
+/** The pause between two looks at it. */
+export const FOLLOW_POLL_INTERVAL_MS = 5_000;
+/**
+ * Once its blockhash has run out, the last look comes this much later: a
+ * block may have taken it just before, and not every node of the RPC may
+ * have that block yet (as pull-submitter.ts: EXPIRY_GRACE_MS).
+ */
+export const FOLLOW_EXPIRY_GRACE_MS = 2_500;
+
+/**
+ * Where a change that may still land ended up:
+ * - `landed`: it landed, and the program took it;
+ * - `failed_on_chain`: it landed, and the program refused it;
+ * - `expired`: its blockhash ran out, and the cluster doesn't know it: it
+ *   never landed, and can't any more;
+ * - `unknown`: the RPC didn't say in time.
+ */
+export type FollowOutcome =
+  "landed" | "failed_on_chain" | "expired" | "unknown";
+
+/**
+ * Follows a change the relay handed to the RPC without seeing it land: looks
+ * at its signature's status every 5 seconds until it is confirmed, or its
+ * blockhash is no longer valid. Then one last look, 2.5 seconds later and in
+ * the node's history too, says whether it landed. After about two minutes in
+ * all (`FOLLOW_LIMIT_MS`) it gives up, whatever the RPC said by then.
+ *
+ * Every request is limited to the time that is left: no request outlasts
+ * the two minutes. A look that fails or gets no answer says nothing about
+ * the change: the looks go on. Never throws, and logs nothing; the RPC's
+ * errors stay here (their text could name the RPC's URL, which may carry
+ * an API key).
+ */
+export async function followSentChange(
+  change: Pick<SentPullKeyChange, "signature" | "blockhash">,
+  rpc: RelayStatusRpc,
+  clock: {
+    /** Milliseconds; default `Date.now`. */
+    now?: () => number;
+    /** Default: a timer. */
+    sleep?: (ms: number) => Promise<void>;
+  } = {}
+): Promise<FollowOutcome> {
+  const now = clock.now ?? Date.now;
+  const sleep =
+    clock.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadline = now() + FOLLOW_LIMIT_MS;
+  const left = () => deadline - now();
+  /** One request within the time that is left: its answer, or undefined for none. */
+  async function look<T>(
+    ask: (timeoutMs: number) => Promise<T>
+  ): Promise<T | undefined> {
+    const timeoutMs = left();
+    if (timeoutMs <= 0) return undefined;
+    try {
+      return await ask(timeoutMs);
+    } catch {
+      return undefined;
+    }
+  }
+  const ended = (status: { err: unknown }): FollowOutcome =>
+    status.err ? "failed_on_chain" : "landed";
+
+  for (;;) {
+    const status = await look((timeoutMs) =>
+      rpc.signatureStatus(change.signature, { timeoutMs })
+    );
+    if (status?.confirmed) return ended(status);
+    const valid = await look((timeoutMs) =>
+      rpc.blockhashValid(change.blockhash, { timeoutMs })
+    );
+    if (valid === false) {
+      // No block can take it any more. Whether one did is asked once more.
+      await sleep(Math.max(0, Math.min(FOLLOW_EXPIRY_GRACE_MS, left())));
+      const last = await look((timeoutMs) =>
+        rpc.signatureStatus(change.signature, {
+          searchHistory: true,
+          timeoutMs,
+        })
+      );
+      if (last?.confirmed) return ended(last);
+      // Seen but not confirmed, or no answer: what became of it isn't known.
+      return last === null ? "expired" : "unknown";
+    }
+    // Another round, if there is time for it.
+    if (left() <= FOLLOW_POLL_INTERVAL_MS) return "unknown";
+    await sleep(FOLLOW_POLL_INTERVAL_MS);
+  }
 }

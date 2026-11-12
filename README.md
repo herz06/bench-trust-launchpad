@@ -161,6 +161,14 @@ TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5433/postgres ~/.bun/bi
 
 Apply migrations with the database owner's URL: `DATABASE_URL=... bun src/migrate.ts` from `packages/db`. Before migrating a database that must be phase 1's (the live one at go-live), run `DATABASE_URL=... bun src/preflight.ts` there first. It only reads, and stops with an error unless the database recorded phase 1's migrations 0000–0005 exactly (same file hashes and timestamps), plus at most ours on top. It prints counts and migration names, never member data. To add a migration, change `src/schema.ts` and run `DATABASE_URL=... npx drizzle-kit generate --name <name>` there (generating doesn't connect, but the config needs a URL). Every migration that adds a table also grants `bench_app` what the app needs.
 
+## Settings
+
+The Settings page (`/settings`, from the account menu) holds a member's passkeys, their email address and their display name (`docs/README__Bench.md`, Settings; `docs/docs-index.md`, step 9, part 6).
+
+- **Passkeys:** `app/lib/pull-keys/client.ts` makes the five changes of a member's pull keys in their browser and hands each to `POST /api/pull-keys/relay` (below). Their state is read from the chain in the browser. Once a replacement has landed, the relay's route mails the member (`app/lib/server/passkey-notice.ts`), also one it didn't see land in its time: it follows that one after the answer. A first passkey needs the finished sign-up and the accepted terms (`not_set_up`).
+- **Email and name:** `GET /api/settings`, `POST /api/settings/name`, `/email`, `/email/confirm` and `/email/cancel` (`app/lib/server/account-settings*.ts`), each the signed-in member's own. A new address is confirmed with a code as at sign-up; without Resend's key the code is in the dev outbox (`http://localhost:3002/api/dev/mail`).
+- Passkeys only work where the page's origin is the one in the program's settings (`PASSKEY_ORIGIN`, `http://localhost:3002` locally and on devnet). In a driven Edge a test authenticator stands in for the device (`WebAuthn.addVirtualAuthenticator`).
+
 ## Pull keys (dev page)
 
 `/dev/pull-keys` registers and changes pull keys, the passkeys Bench's program checks before a pull (`docs/connections-and-approvals.md`, Wallet authority). It uses real platform passkeys (Windows Hello). The browser builds each transaction (`app/lib/pull-keys/`) and sends it to `POST /api/pull-keys/relay`, which adds `bench_payer`'s signature. Two kinds of member:

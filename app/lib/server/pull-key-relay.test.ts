@@ -9,6 +9,7 @@ import {
   createTransactionMessage,
   generateKeyPair,
   getAddressFromPublicKey,
+  getBase58Decoder,
   getBase64Decoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
@@ -24,10 +25,12 @@ import {
   verifySignature,
   type Address,
   type Instruction,
+  type Signature,
   type V1TransactionConfig,
 } from "@solana/kit";
-import "./test-env";
+import { SECRET_RPC_URL } from "./test-env";
 import {
+  findGlobalPda,
   findPullKeysPda,
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
@@ -38,7 +41,12 @@ import {
 } from "@/app/generated/bench";
 import type { MessageSigner } from "./bench-payer";
 import {
+  checkPullKeyTransaction,
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
+  FOLLOW_EXPIRY_GRACE_MS,
+  FOLLOW_LIMIT_MS,
+  FOLLOW_POLL_INTERVAL_MS,
+  followSentChange,
   INSTRUCTIONS_SYSVAR_ADDRESS,
   MAX_COMPUTE_UNIT_LIMIT,
   MAX_LOADED_ACCOUNTS_DATA_SIZE,
@@ -46,12 +54,18 @@ import {
   MAX_TRANSACTION_SIZE,
   RelayError,
   SECP256R1_PROGRAM_ADDRESS,
+  STATUS,
   SYSTEM_PROGRAM_ADDRESS,
   relayPullKeyTransaction,
   type PullKeyAction,
   type RelayDependencies,
+  type RelayErrorCode,
+  type RelayStatusRpc,
 } from "./pull-key-relay";
+import { RELAY_STATUS_TIMEOUT_MS } from "./relay-rpc";
 
+/** Stands for the server's RPC URL, which may carry an API key: no error text may repeat it. */
+const SECRET = SECRET_RPC_URL;
 const MEMBER = "6f1c7a9e-0b1d-4c55-9a51-6f7f3f0b8a10";
 const LIFETIME = {
   blockhash: blockhash("11111111111111111111111111111111"),
@@ -549,34 +563,532 @@ describe("around the checks", () => {
     expect(sent).toBe(0);
   });
 
-  test("a failed send, a failed transaction or no confirmation", async () => {
+  test("a simulation the RPC didn't answer: simulation_unavailable, and nothing is sent", async () => {
+    const { deps, calls } = setup({
+      rpc: {
+        simulate: async () => {
+          throw new Error(`no answer from ${SECRET}`);
+        },
+        send: async () => {
+          throw new Error("sent anyway");
+        },
+        confirm: async () => ({ err: null }),
+      },
+    });
+    const error = await refusal(
+      relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: wire([secp256r1(), await remove()]) },
+        deps
+      )
+    );
+    expect([error.code, error.status]).toEqual(["simulation_unavailable", 503]);
+    expect(error.message).toBe(
+      "The RPC didn't answer the simulation; nothing was sent"
+    );
+    expect(error.message).not.toContain(SECRET);
+    // Nothing went out, so nothing is left to follow.
+    expect(error.sent).toBeUndefined();
+    expect(calls.sent).toBe(0);
+  });
+
+  test("a failed send, a confirmation that didn't come in time, a change the program refused: each its own code, and what may still land says how to follow it", async () => {
     const ok = {
       simulate: async () => ({ err: null, logs: [] }),
       send: async () => {},
       confirm: async () => ({ err: null }),
     };
-    for (const rpc of [
+    const cases: Array<{
+      rpc: RelayDependencies["rpc"];
+      code: RelayErrorCode;
+      status: number;
+      message: string;
+      mayLand: boolean;
+    }> = [
       {
-        ...ok,
-        send: async () => {
-          throw new Error("rejected");
+        rpc: {
+          ...ok,
+          send: async () => {
+            throw new Error(`rejected by ${SECRET}`);
+          },
         },
+        code: "send_failed",
+        status: 502,
+        message:
+          "Sending the transaction failed; it may have reached the network",
+        mayLand: true,
       },
       {
-        ...ok,
-        confirm: async () => ({ err: { InstructionError: [1, "Custom"] } }),
-      },
-      {
-        ...ok,
-        confirm: async () => {
-          throw new Error("timeout");
+        rpc: {
+          ...ok,
+          confirm: async () => {
+            throw new Error(`timeout at ${SECRET}`);
+          },
         },
+        code: "not_confirmed",
+        status: 504,
+        message:
+          "The transaction was sent, and wasn't confirmed in time; it may still land",
+        mayLand: true,
       },
-    ]) {
-      expect(
-        (await refusal(relay(wire([secp256r1(), await register()]), { rpc })))
-          .code
-      ).toBe("send_failed");
+      {
+        rpc: {
+          ...ok,
+          confirm: async () => ({ err: { InstructionError: [1, "Custom"] } }),
+        },
+        code: "failed_on_chain",
+        status: 422,
+        message:
+          "The pull-key change landed, and the program refused it; nothing changed",
+        mayLand: false,
+      },
+    ];
+    for (const { rpc, code, status, message, mayLand } of cases) {
+      const transaction = wire([secp256r1(), await startRecovery()]);
+      const simulated: string[] = [];
+      const { deps } = setup({
+        rpc: {
+          ...rpc,
+          simulate: async (relayed) => {
+            simulated.push(relayed);
+            return rpc.simulate(relayed);
+          },
+        },
+      });
+      const error = await refusal(
+        relayPullKeyTransaction({ memberId: MEMBER, transaction }, deps)
+      );
+      expect({ code: error.code, status: error.status }).toEqual({
+        code,
+        status,
+      });
+      expect(error.message).toBe(message);
+      expect(error.message).not.toContain(SECRET);
+      expect(simulated).toHaveLength(1);
+      if (mayLand) {
+        // The change itself: its signature, as the relay signed it, and the
+        // blockhash it can land with. Nothing of the member or the wallet.
+        expect(error.sent).toEqual({
+          action: "startPullKeyRecovery",
+          signature: getSignatureFromTransaction(decode(simulated[0])),
+          blockhash: LIFETIME.blockhash,
+        });
+      } else {
+        expect(error.sent).toBeUndefined();
+      }
     }
+  });
+
+  test("every code has its status", () => {
+    expect(STATUS).toEqual({
+      bad_request: 400,
+      forbidden: 403,
+      signed_out: 401,
+      not_in_network: 403,
+      not_set_up: 403,
+      unknown_member: 404,
+      bad_transaction: 400,
+      wrong_wallet: 403,
+      rate_limited: 429,
+      simulation_failed: 422,
+      simulation_unavailable: 503,
+      send_failed: 502,
+      not_confirmed: 504,
+      failed_on_chain: 422,
+    });
+    expect(new RelayError("not_confirmed", "late").status).toBe(504);
+  });
+
+  test("a change it confirmed carries its blockhash out of the checks", async () => {
+    const transaction = decode(wire([secp256r1(), await cancelRecovery()]));
+    const [global] = await findGlobalPda();
+    const [pullKeys] = await findPullKeysPda({ owner: wallet });
+    expect(
+      checkPullKeyTransaction(transaction, {
+        benchPayer: payer.address,
+        wallet,
+        global,
+        pullKeys,
+      })
+    ).toEqual({
+      action: "cancelPullKeyRecovery",
+      ownerSigns: false,
+      blockhash: LIFETIME.blockhash,
+    });
+  });
+});
+
+describe("a first passkey only after the sign-up", () => {
+  /** The relay's surroundings, noting what was signed and asked. */
+  function watched(isSetUp: RelayDependencies["isSetUp"]) {
+    const noted = {
+      signedByPayer: 0,
+      signedAsMember: 0,
+      asked: [] as string[],
+    };
+    const { deps, calls } = setup({
+      benchPayer: {
+        address: payer.address,
+        sign: (message) => {
+          noted.signedByPayer += 1;
+          return payer.sign(message);
+        },
+      },
+      signAsMember: async (_memberId, _wallet, message) => {
+        noted.signedAsMember += 1;
+        return signBytes(memberKeys.privateKey, message);
+      },
+      isSetUp:
+        isSetUp &&
+        (async (memberId) => {
+          noted.asked.push(memberId);
+          return isSetUp(memberId);
+        }),
+    });
+    return { deps, calls, noted };
+  }
+
+  test("a member who isn't set up: not_set_up, before anything is signed, simulated or sent", async () => {
+    const { deps, calls, noted } = watched(async () => false);
+    const error = await refusal(
+      relayPullKeyTransaction(
+        {
+          memberId: MEMBER,
+          transaction: wire([secp256r1(), await register()]),
+        },
+        deps
+      )
+    );
+    expect([error.code, error.status, error.message]).toEqual([
+      "not_set_up",
+      403,
+      "Finish signing up first",
+    ]);
+    expect(noted.asked).toEqual([MEMBER]);
+    expect([noted.signedByPayer, noted.signedAsMember]).toEqual([0, 0]);
+    expect([calls.simulated.length, calls.sent, calls.confirmed]).toEqual([
+      0, 0, 0,
+    ]);
+  });
+
+  test("a member who is set up: relayed as before", async () => {
+    const { deps, calls, noted } = watched(async () => true);
+    const result = await relayPullKeyTransaction(
+      { memberId: MEMBER, transaction: wire([secp256r1(), await register()]) },
+      deps
+    );
+    expect(result.action).toBe("registerPullKey");
+    expect(noted.asked).toEqual([MEMBER]);
+    expect([calls.sent, calls.confirmed]).toEqual([1, 1]);
+  });
+
+  test("the other four changes ask nothing of the sign-up: they protect a pull", async () => {
+    const changes: Array<() => Promise<Instruction[]>> = [
+      async () => [secp256r1(1), secp256r1(2), await add()],
+      async () => [secp256r1(), await remove()],
+      async () => [secp256r1(), await startRecovery()],
+      async () => [secp256r1(), await cancelRecovery()],
+    ];
+    for (const build of changes) {
+      const { deps, calls, noted } = watched(async () => false);
+      await relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: wire(await build()) },
+        deps
+      );
+      expect(noted.asked).toEqual([]);
+      expect(calls.sent).toBe(1);
+    }
+  });
+
+  test("asked only once the change is known: a transaction that isn't one is refused for that", async () => {
+    const { deps, noted } = watched(async () => false);
+    const error = await refusal(
+      relayPullKeyTransaction(
+        {
+          memberId: MEMBER,
+          transaction: wire([await register()]),
+        },
+        deps
+      )
+    );
+    expect(error.code).toBe("bad_transaction");
+    expect(noted.asked).toEqual([]);
+  });
+
+  test("without the check (a dev member) nothing is asked", async () => {
+    const { deps, calls } = watched(undefined);
+    expect(deps.isSetUp).toBeUndefined();
+    await relayPullKeyTransaction(
+      { memberId: MEMBER, transaction: wire([secp256r1(), await register()]) },
+      deps
+    );
+    expect(calls.sent).toBe(1);
+  });
+
+  test("a database that can't be read is no refusal: its error passes on, and nothing is signed or sent", async () => {
+    const { deps, calls, noted } = watched(async () => {
+      throw new Error("the database is down");
+    });
+    const error = await relayPullKeyTransaction(
+      { memberId: MEMBER, transaction: wire([secp256r1(), await register()]) },
+      deps
+    ).then(
+      () => null,
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(RelayError);
+    expect([noted.signedByPayer, calls.simulated.length, calls.sent]).toEqual([
+      0, 0, 0,
+    ]);
+  });
+});
+
+// ---- after the answer: a change that may still land ------------------------------------
+
+describe("following a change the relay handed on", () => {
+  const SIGNATURE = getBase58Decoder().decode(
+    new Uint8Array(64).fill(7)
+  ) as Signature;
+  const CHANGE = { signature: SIGNATURE, blockhash: LIFETIME.blockhash };
+  const START = 1_762_950_000_000;
+
+  type Status = { confirmed: boolean; err: unknown } | null;
+  /** One request the watch made: what, when, and the time it was given. */
+  type Asked = {
+    what: "status" | "history" | "blockhash";
+    at: number;
+    timeoutMs: number | undefined;
+  };
+
+  /**
+   * A clock that moves only when the watch sleeps or a request takes time,
+   * and an RPC that answers each request with `answer`: a value, a failure
+   * ("fails"), or no answer within the request's time ("hangs", which takes
+   * all of it: the time it was given, and never more than the relay RPC's
+   * own limit of a look).
+   */
+  function chain(
+    answer: (asked: Asked, n: number) => Status | boolean | "fails" | "hangs"
+  ) {
+    const clock = { time: START };
+    const asked: Asked[] = [];
+    const slept: number[] = [];
+    const respond = async (request: Asked) => {
+      asked.push(request);
+      const reply = answer(request, asked.length);
+      if (reply === "hangs") {
+        clock.time += Math.min(
+          RELAY_STATUS_TIMEOUT_MS,
+          request.timeoutMs ?? RELAY_STATUS_TIMEOUT_MS
+        );
+        throw new Error(`no answer from ${SECRET}`);
+      }
+      if (reply === "fails") throw new Error(`refused by ${SECRET}`);
+      // Every answer takes a moment.
+      clock.time += 100;
+      return reply;
+    };
+    const rpc: RelayStatusRpc = {
+      signatureStatus: async (signature, options) => {
+        expect(signature).toBe(SIGNATURE);
+        return (await respond({
+          what: options?.searchHistory ? "history" : "status",
+          at: clock.time,
+          timeoutMs: options?.timeoutMs,
+        })) as Status;
+      },
+      blockhashValid: async (blockhash, options) => {
+        expect(blockhash).toBe(LIFETIME.blockhash);
+        return (await respond({
+          what: "blockhash",
+          at: clock.time,
+          timeoutMs: options?.timeoutMs,
+        })) as boolean;
+      },
+    };
+    const follow = () =>
+      followSentChange(CHANGE, rpc, {
+        now: () => clock.time,
+        sleep: async (ms) => {
+          slept.push(ms);
+          clock.time += ms;
+        },
+      });
+    return { follow, asked, slept, clock };
+  }
+
+  /** Every request had a time limit, and none reached past the two minutes. */
+  function withinTheLimit(asked: Asked[]) {
+    for (const request of asked) {
+      expect(request.timeoutMs).toBeGreaterThan(0);
+      expect(request.at + request.timeoutMs!).toBeLessThanOrEqual(
+        START + FOLLOW_LIMIT_MS
+      );
+    }
+  }
+
+  const confirmed = (err: unknown = null): Status => ({ confirmed: true, err });
+  const processed: Status = { confirmed: false, err: null };
+
+  test("about two minutes in all, a look every 5 seconds, and 2.5 seconds before the last", () => {
+    expect(FOLLOW_LIMIT_MS).toBe(120_000);
+    expect(FOLLOW_POLL_INTERVAL_MS).toBe(5_000);
+    expect(FOLLOW_EXPIRY_GRACE_MS).toBe(2_500);
+  });
+
+  test("confirmed at the first look: landed, and nothing more is asked", async () => {
+    const c = chain(() => confirmed());
+    expect(await c.follow()).toBe("landed");
+    expect(c.asked.map((request) => request.what)).toEqual(["status"]);
+    expect(c.slept).toEqual([]);
+    withinTheLimit(c.asked);
+  });
+
+  test("not seen, then processed, then confirmed: landed, a round every 5 seconds until then", async () => {
+    const c = chain(({ what }, n) =>
+      what === "blockhash"
+        ? true
+        : n === 1
+          ? null
+          : n === 3
+            ? processed
+            : confirmed()
+    );
+    expect(await c.follow()).toBe("landed");
+    expect(c.asked.map((request) => request.what)).toEqual([
+      "status",
+      "blockhash",
+      "status",
+      "blockhash",
+      "status",
+    ]);
+    expect(c.slept).toEqual([5_000, 5_000]);
+    withinTheLimit(c.asked);
+  });
+
+  test("confirmed with the program's refusal: failed_on_chain", async () => {
+    const c = chain(({ what }, n) =>
+      what === "blockhash" ? true : n === 1 ? null : confirmed({ Custom: 6000 })
+    );
+    expect(await c.follow()).toBe("failed_on_chain");
+  });
+
+  test("the blockhash ran out: one last look 2.5 seconds later, in the node's history too, says whether it landed", async () => {
+    for (const [last, outcome] of [
+      [confirmed(), "landed"],
+      [
+        confirmed({ InstructionError: [1, { Custom: 6036 }] }),
+        "failed_on_chain",
+      ],
+      [null, "expired"],
+      // Seen, but not confirmed: on a fork that may not live.
+      [processed, "unknown"],
+      ["fails", "unknown"],
+      ["hangs", "unknown"],
+    ] as const) {
+      const c = chain(({ what }) =>
+        what === "blockhash" ? false : what === "history" ? last : null
+      );
+      expect({ last, outcome: await c.follow() }).toEqual({ last, outcome });
+      expect(c.asked.map((request) => request.what)).toEqual([
+        "status",
+        "blockhash",
+        "history",
+      ]);
+      expect(c.slept).toEqual([FOLLOW_EXPIRY_GRACE_MS]);
+      const [, valid, final] = c.asked;
+      expect(final.at - valid.at).toBeGreaterThanOrEqual(
+        FOLLOW_EXPIRY_GRACE_MS
+      );
+      withinTheLimit(c.asked);
+    }
+  });
+
+  test("a look that fails or gets no answer says nothing: the looks go on, and a later one finds it", async () => {
+    const c = chain(({ what }, n) => {
+      if (n <= 4) return n % 2 ? "hangs" : "fails";
+      return what === "blockhash" ? true : confirmed();
+    });
+    expect(await c.follow()).toBe("landed");
+    // A blockhash look that failed is no "no longer valid".
+    expect(c.asked.map((request) => request.what)).toEqual([
+      "status",
+      "blockhash",
+      "status",
+      "blockhash",
+      "status",
+    ]);
+    withinTheLimit(c.asked);
+  });
+
+  test("an RPC that never answers: given up at two minutes, and no request reaches past them", async () => {
+    for (const reply of ["hangs", "fails"] as const) {
+      const c = chain(() => reply);
+      expect(await c.follow()).toBe("unknown");
+      expect(c.clock.time - START).toBeLessThanOrEqual(FOLLOW_LIMIT_MS);
+      // It kept looking until then, but not without end.
+      expect(c.asked.length).toBeGreaterThan(2);
+      expect(c.asked.length).toBeLessThanOrEqual(
+        2 * (FOLLOW_LIMIT_MS / FOLLOW_POLL_INTERVAL_MS + 1)
+      );
+      withinTheLimit(c.asked);
+    }
+  });
+
+  test("a change that stays unconfirmed with a blockhash that stays valid: given up at two minutes", async () => {
+    const c = chain(({ what }) => (what === "blockhash" ? true : processed));
+    expect(await c.follow()).toBe("unknown");
+    expect(c.clock.time - START).toBeLessThanOrEqual(FOLLOW_LIMIT_MS);
+    // A round every 5 seconds: about 24 of them.
+    const rounds = c.asked.filter((request) => request.what === "status");
+    expect(rounds.length).toBeGreaterThanOrEqual(20);
+    expect(rounds.length).toBeLessThanOrEqual(25);
+    expect(c.asked.some((request) => request.what === "history")).toBe(false);
+    withinTheLimit(c.asked);
+  });
+
+  test("the blockhash running out close to the two minutes: the last look gets only the time that is left, and isn't made when none is", async () => {
+    // Each round takes 5.2 seconds here: two answers of 0.1 seconds, and the
+    // pause. Valid until 114 seconds in: it runs out in the round at 114.4.
+    const early = chain(({ what, at }) =>
+      what === "blockhash" ? at < START + 114_000 : null
+    );
+    expect(await early.follow()).toBe("expired");
+    const last = early.asked[early.asked.length - 1];
+    expect(last.what).toBe("history");
+    expect(last.timeoutMs).toBeLessThan(RELAY_STATUS_TIMEOUT_MS);
+    withinTheLimit(early.asked);
+
+    // Valid until 119 seconds in: it runs out in the very last round, with
+    // less time left than the pause before the last look.
+    const late = chain(({ what, at }) =>
+      what === "blockhash" ? at < START + 119_000 : null
+    );
+    expect(await late.follow()).toBe("unknown");
+    expect(late.asked.some((request) => request.what === "history")).toBe(
+      false
+    );
+    expect(late.clock.time - START).toBeLessThanOrEqual(FOLLOW_LIMIT_MS);
+    withinTheLimit(late.asked);
+  });
+
+  test("an RPC whose calls throw at once: nothing is thrown", async () => {
+    const rpc = {
+      signatureStatus: () => {
+        throw new Error(`thrown at once by ${SECRET}`);
+      },
+      blockhashValid: () => {
+        throw new Error(`thrown at once by ${SECRET}`);
+      },
+    } as unknown as RelayStatusRpc;
+    let time = START;
+    expect(
+      await followSentChange(CHANGE, rpc, {
+        now: () => time,
+        sleep: async (ms) => {
+          time += ms;
+        },
+      })
+    ).toBe("unknown");
   });
 });

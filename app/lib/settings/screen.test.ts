@@ -1,0 +1,159 @@
+import { describe, expect, test } from "bun:test";
+import { displayNameOf } from "../onboarding/rules";
+import {
+  codeNote,
+  emailStep,
+  expiredNote,
+  formNote,
+  nameChanged,
+  readAgainAfter,
+} from "./screen";
+import type { AccountSettings } from "./types";
+
+const settings = (over: Partial<AccountSettings> = {}): AccountSettings => ({
+  benchHandle: "lena",
+  name: "Lena",
+  email: "lena@example.com",
+  pendingEmail: null,
+  codeExpiresAt: null,
+  resendAt: null,
+  ...over,
+});
+
+const NOW = 1_762_900_000;
+
+describe("what the email panel shows", () => {
+  test("the confirmed address, and the form once the member presses Change", () => {
+    expect(emailStep(settings(), false, NOW)).toEqual({
+      kind: "show",
+      email: "lena@example.com",
+      expiredFor: null,
+    });
+    expect(emailStep(settings(), true, NOW)).toEqual({
+      kind: "form",
+      email: "lena@example.com",
+    });
+    // A member from before addresses were asked for has none.
+    expect(emailStep(settings({ email: null }), false, NOW)).toEqual({
+      kind: "show",
+      email: null,
+      expiredFor: null,
+    });
+  });
+
+  const waiting = settings({
+    pendingEmail: "new@example.com",
+    codeExpiresAt: NOW + 600,
+    resendAt: NOW + 60,
+  });
+
+  test("a code that is waited for: the address Bench holds, whatever the form says, and whether or not the form is open", () => {
+    for (const editing of [false, true])
+      expect(emailStep(waiting, editing, NOW)).toEqual({
+        kind: "code",
+        email: "lena@example.com",
+        sentTo: "new@example.com",
+        expiresAt: NOW + 600,
+      });
+  });
+
+  test("a code whose time is up is no longer waited for, though the page hasn't heard so from Bench yet", () => {
+    for (const now of [NOW + 600, NOW + 601, NOW + 86_400])
+      expect(emailStep(waiting, false, now)).toEqual({
+        kind: "show",
+        email: "lena@example.com",
+        expiredFor: "new@example.com",
+      });
+    // The form for a new try, which is how a new code is asked for then.
+    expect(emailStep(waiting, true, NOW + 600)).toEqual({
+      kind: "form",
+      email: "lena@example.com",
+    });
+    // A second before: still the code's step.
+    expect(emailStep(waiting, false, NOW + 599).kind).toBe("code");
+  });
+
+  test("an address without a code's time is no code to enter", () => {
+    expect(
+      emailStep(settings({ pendingEmail: "new@example.com" }), false, NOW)
+    ).toEqual({ kind: "show", email: "lena@example.com", expiredFor: null });
+  });
+});
+
+describe("what the email panel says", () => {
+  test("under the form: the address that stays until the code is entered, or that none is confirmed", () => {
+    expect(formNote("lena@example.com")).toBe(
+      "We send a code to it. lena@example.com stays your address until you enter that code."
+    );
+    expect(formNote(null)).toBe(
+      "We send a code to it. Until you enter that code, no address is confirmed for your account."
+    );
+  });
+
+  test("at the code: where it went, how long it is good for, from the code's own time", () => {
+    const step = {
+      kind: "code" as const,
+      email: "lena@example.com",
+      sentTo: "new@example.com",
+      expiresAt: NOW + 600,
+    };
+    expect(codeNote(step, NOW)).toBe(
+      "Enter the six-digit code we sent to new@example.com. It expires in 10 minutes. Until you enter it, lena@example.com stays your address."
+    );
+    // After a reload four and a half minutes later: what is left, not ten.
+    expect(codeNote(step, NOW + 270)).toContain("It expires in 5 minutes.");
+    expect(codeNote(step, NOW + 541)).toContain(
+      "It expires in less than a minute."
+    );
+    expect(codeNote(step, NOW + 480)).toContain("It expires in 2 minutes.");
+    expect(codeNote(step, NOW + 540)).toContain("It expires in 1 minute.");
+    expect(codeNote({ ...step, email: null }, NOW)).toContain(
+      "Until you enter it, no address is confirmed for your account."
+    );
+  });
+
+  test("once a code has run out", () => {
+    expect(expiredNote("new@example.com", "lena@example.com")).toBe(
+      "The code sent to new@example.com has expired, so nothing was changed. lena@example.com is still your address. Change it again to get a new code."
+    );
+    expect(expiredNote("new@example.com", null)).toBe(
+      "The code sent to new@example.com has expired, so nothing was changed. Change it again to get a new code."
+    );
+  });
+});
+
+describe("after a refusal or a failure", () => {
+  test("the settings are read again where the code may be gone, the change made, or an answer lost", () => {
+    for (const code of [
+      "no_code",
+      "code_expired",
+      "too_many_attempts",
+      "email_taken",
+      "not_set_up",
+      // A mail that didn't go out took its code back.
+      "mail_unavailable",
+      // A confirmation may have been made although its answer says otherwise.
+      "unavailable",
+      "request_failed",
+    ])
+      expect(readAgainAfter(code)).toBe(true);
+    for (const code of [
+      "wrong_code",
+      "bad_request",
+      "rate_limited",
+      "code_just_sent",
+      "invalid_email",
+    ])
+      expect(readAgainAfter(code)).toBe(false);
+  });
+});
+
+describe("the name panel's button", () => {
+  test("only for a name that is one, and another than the one saved", () => {
+    expect(nameChanged("Lena K.", "Lena", displayNameOf)).toBe(true);
+    expect(nameChanged("  Lena  ", "Lena", displayNameOf)).toBe(false);
+    expect(nameChanged("L", "Lena", displayNameOf)).toBe(false);
+    expect(nameChanged("​​", null, displayNameOf)).toBe(false);
+    expect(nameChanged("Lena", null, displayNameOf)).toBe(true);
+  });
+});

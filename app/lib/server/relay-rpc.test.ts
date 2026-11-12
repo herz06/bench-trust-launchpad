@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   getBase58Decoder,
   type Base64EncodedWireTransaction,
+  type Blockhash,
   type Signature,
 } from "@solana/kit";
 import {
@@ -21,7 +22,11 @@ const SIGNATURE = getBase58Decoder().decode(
   new Uint8Array(64).fill(7)
 ) as Signature;
 
-type Call = { method: string; signal: AbortSignal | null | undefined };
+type Call = {
+  method: string;
+  params: unknown;
+  signal: AbortSignal | null | undefined;
+};
 
 /** What a fake node does with one request: answer it, or never. */
 type Behaviour =
@@ -47,8 +52,13 @@ function node(behave: (method: string, n: number) => Behaviour) {
     const body = JSON.parse(String(init?.body)) as {
       id: unknown;
       method: string;
+      params: unknown;
     };
-    calls.push({ method: body.method, signal: init?.signal });
+    calls.push({
+      method: body.method,
+      params: body.params,
+      signal: init?.signal,
+    });
     const n = counts.get(body.method) ?? 0;
     counts.set(body.method, n + 1);
     const behaviour = behave(body.method, n);
@@ -283,5 +293,137 @@ describe("a node that hangs", () => {
     const error = new RelayTimeoutError();
     expect(error.name).toBe("RelayTimeoutError");
     expect(error.message).toBe("The node didn't answer in time");
+  });
+});
+
+describe("the looks that follow a change after the answer", () => {
+  const BLOCKHASH = "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Blockhash;
+  const blockhashAnswer = (valid: boolean): Behaviour => ({
+    result: { context: { slot: 100 }, value: valid },
+  });
+
+  test("a signature's status: unknown, seen, confirmed or finalized, with the transaction's error", async () => {
+    const rpc = createRelayRpc(SECRET_RPC_URL);
+    for (const [status, seen] of [
+      [null, null],
+      [
+        { confirmationStatus: "processed", err: null },
+        { confirmed: false, err: null },
+      ],
+      [
+        { confirmationStatus: "confirmed", err: null },
+        { confirmed: true, err: null },
+      ],
+      [
+        {
+          confirmationStatus: "finalized",
+          err: { InstructionError: [1, { Custom: 6036 }] },
+        },
+        { confirmed: true, err: { InstructionError: [1n, { Custom: 6036n }] } },
+      ],
+    ] as const) {
+      fetchSpy?.mockRestore();
+      calls = [];
+      node(() => statusOf(status));
+      expect(await rpc.signatureStatus(SIGNATURE)).toEqual(seen);
+      // The recent statuses only, unless asked for the history.
+      expect(calls).toMatchObject([
+        {
+          method: "getSignatureStatuses",
+          params: [[SIGNATURE], { searchTransactionHistory: false }],
+        },
+      ]);
+    }
+  });
+
+  test("the last look asks the node's history too", async () => {
+    node(() => statusOf({ confirmationStatus: "finalized", err: null }));
+    const rpc = createRelayRpc(SECRET_RPC_URL);
+    expect(
+      await rpc.signatureStatus(SIGNATURE, { searchHistory: true })
+    ).toEqual({ confirmed: true, err: null });
+    expect(calls).toMatchObject([
+      {
+        method: "getSignatureStatuses",
+        params: [[SIGNATURE], { searchTransactionHistory: true }],
+      },
+    ]);
+  });
+
+  test("whether a blockhash can still land, at confirmed", async () => {
+    for (const valid of [true, false]) {
+      fetchSpy?.mockRestore();
+      calls = [];
+      node(() => blockhashAnswer(valid));
+      expect(
+        await createRelayRpc(SECRET_RPC_URL).blockhashValid(BLOCKHASH)
+      ).toBe(valid);
+      expect(calls).toMatchObject([
+        {
+          method: "isBlockhashValid",
+          params: [BLOCKHASH, { commitment: "confirmed" }],
+        },
+      ]);
+    }
+  });
+
+  for (const behaviour of ["hangs", "ignores"] as const)
+    test(`each look is given up at a poll's time, 10 seconds by default (a transport that ${behaviour === "hangs" ? "heeds" : "ignores"} the abort)`, async () => {
+      node(() => behaviour);
+      const rpc = createRelayRpc(SECRET_RPC_URL, { statusTimeoutMs: 50 });
+      for (const look of [
+        () => rpc.signatureStatus(SIGNATURE),
+        () => rpc.signatureStatus(SIGNATURE, { searchHistory: true }),
+        () => rpc.blockhashValid(BLOCKHASH),
+      ]) {
+        const result = await timed(look());
+        expect(result.error).toBeInstanceOf(RelayTimeoutError);
+        expect(result.ms).toBeGreaterThanOrEqual(40);
+        expect(result.ms).toBeLessThan(1_000);
+        expect(String((result.error as Error).message)).not.toContain(
+          "api-key"
+        );
+      }
+      for (const call of calls) expect(call.signal?.aborted).toBe(true);
+    });
+
+  test("a caller with less time left gives a look less, and never more than a poll's", async () => {
+    node(() => "hangs");
+    const rpc = createRelayRpc(SECRET_RPC_URL, { statusTimeoutMs: 400 });
+    // Less than a poll's time: the caller's.
+    const short = await timed(
+      rpc.signatureStatus(SIGNATURE, { timeoutMs: 40 })
+    );
+    expect(short.error).toBeInstanceOf(RelayTimeoutError);
+    expect(short.ms).toBeLessThan(300);
+    const shortValid = await timed(
+      rpc.blockhashValid(BLOCKHASH, { timeoutMs: 40 })
+    );
+    expect(shortValid.error).toBeInstanceOf(RelayTimeoutError);
+    expect(shortValid.ms).toBeLessThan(300);
+    // More than a poll's time, or no time at all: a poll's, and a
+    // millisecond at the least.
+    const long = await timed(
+      rpc.blockhashValid(BLOCKHASH, { timeoutMs: 60_000 })
+    );
+    expect(long.error).toBeInstanceOf(RelayTimeoutError);
+    expect(long.ms).toBeGreaterThanOrEqual(350);
+    expect(long.ms).toBeLessThan(2_000);
+    const none = await timed(rpc.signatureStatus(SIGNATURE, { timeoutMs: -5 }));
+    expect(none.error).toBeInstanceOf(RelayTimeoutError);
+    expect(none.ms).toBeLessThan(300);
+  });
+
+  test("a look that fails for another reason passes the failure on: its caller decides", async () => {
+    node(() => ({ error: "down" }));
+    const rpc = createRelayRpc(SECRET_RPC_URL);
+    for (const look of [
+      () => rpc.signatureStatus(SIGNATURE),
+      () => rpc.blockhashValid(BLOCKHASH),
+    ]) {
+      const result = await timed(look());
+      expect(result.error).toBeInstanceOf(Error);
+      expect(result.error).not.toBeInstanceOf(RelayTimeoutError);
+    }
   });
 });

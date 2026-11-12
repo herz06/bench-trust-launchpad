@@ -1,6 +1,6 @@
 import "server-only";
 import { createSolanaRpc, type Signature } from "@solana/kit";
-import type { RelayRpc } from "./pull-key-relay";
+import type { RelayRpc, RelayStatusRpc } from "./pull-key-relay";
 
 /**
  * The relays' RPC calls against the server's RPC (SOLANA_RPC_URL, which may
@@ -16,7 +16,11 @@ import type { RelayRpc } from "./pull-key-relay";
  *   confirmed yet", and the polls go on;
  * - the confirmation as a whole, 45 seconds. Past that it has failed for
  *   whoever waited, which says nothing about the transaction either: it may
- *   still land.
+ *   still land;
+ * - a single look at a signature's status, or at whether a blockhash is
+ *   still valid (what follows a pull-key change after the answer,
+ *   pull-key-relay.ts: followSentChange), 10 seconds as a poll, or less
+ *   where its caller has less time left.
  * A request whose time is up is aborted, and given up whether or not it
  * heeds the abort. Its error names no URL.
  */
@@ -90,7 +94,7 @@ export function createRelayRpc(
     /** Default: RELAY_STATUS_TIMEOUT_MS. */
     statusTimeoutMs?: number;
   } = {}
-): RelayRpc {
+): RelayRpc & RelayStatusRpc {
   const rpc = createSolanaRpc(rpcUrl);
   const confirmTimeoutMs = options.confirmTimeoutMs ?? RELAY_CONFIRM_TIMEOUT_MS;
   const pollIntervalMs = options.pollIntervalMs ?? RELAY_POLL_INTERVAL_MS;
@@ -98,6 +102,11 @@ export function createRelayRpc(
     options.simulateTimeoutMs ?? RELAY_SIMULATE_TIMEOUT_MS;
   const sendTimeoutMs = options.sendTimeoutMs ?? RELAY_SEND_TIMEOUT_MS;
   const statusTimeoutMs = options.statusTimeoutMs ?? RELAY_STATUS_TIMEOUT_MS;
+  /** A look's time: a poll's, or the caller's where that is shorter (a millisecond at least). */
+  const lookTimeoutMs = (callerMs: number | undefined) =>
+    callerMs !== undefined && callerMs < statusTimeoutMs
+      ? Math.max(1, callerMs)
+      : statusTimeoutMs;
   return {
     async simulate(transaction) {
       const { value } = await inTime(simulateTimeoutMs, (abortSignal) =>
@@ -148,6 +157,35 @@ export function createRelayRpc(
         await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
       }
       throw new Error("The transaction wasn't confirmed in time");
+    },
+    async signatureStatus(
+      signature,
+      { searchHistory = false, timeoutMs } = {}
+    ) {
+      const {
+        value: [status],
+      } = await inTime(lookTimeoutMs(timeoutMs), (abortSignal) =>
+        rpc
+          .getSignatureStatuses([signature], {
+            searchTransactionHistory: searchHistory,
+          })
+          .send({ abortSignal })
+      );
+      if (!status) return null;
+      return {
+        confirmed:
+          status.confirmationStatus === "confirmed" ||
+          status.confirmationStatus === "finalized",
+        err: status.err,
+      };
+    },
+    async blockhashValid(blockhash, { timeoutMs } = {}) {
+      const { value } = await inTime(lookTimeoutMs(timeoutMs), (abortSignal) =>
+        rpc
+          .isBlockhashValid(blockhash, { commitment: "confirmed" })
+          .send({ abortSignal })
+      );
+      return value;
     },
   };
 }

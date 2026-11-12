@@ -188,17 +188,17 @@ export function emailCodeHash(code: string): string {
  * not it is. What is stored is compared as the bytes its hex stands for; a
  * stored text that isn't a hash is nobody's code.
  */
-function sameHash(stored: string, typed: string): boolean {
+export function sameHash(stored: string, typed: string): boolean {
   const a = Buffer.from(stored, "hex");
   const b = Buffer.from(typed, "hex");
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
 /** users.id is a uuid: anything else names no member, and never reaches Postgres as one. */
-const isMemberId = (memberId: unknown): memberId is string =>
+export const isMemberId = (memberId: unknown): memberId is string =>
   typeof memberId === "string" && MEMBER_ID.test(memberId);
 
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 /** The database, or a transaction on it: whichever a read goes through. */
 type Reader = Pick<Database, "select">;
 
@@ -210,7 +210,7 @@ type Refused = { code?: unknown; constraint_name?: unknown };
  * the unique index) `constraint`, with the error code `code`: the error
  * itself, or the one behind it (drizzle wraps what postgres.js throws).
  */
-function refusedOver(
+export function refusedOver(
   error: unknown,
   code: string,
   constraint: string
@@ -225,7 +225,7 @@ function refusedOver(
 }
 
 /** Postgres' code for a second row with a unique value, and for a row that points at none. */
-const UNIQUE = "23505";
+export const UNIQUE = "23505";
 const FOREIGN_KEY = "23503";
 
 /**
@@ -323,7 +323,7 @@ type CodeColumns = {
  * `hasHash` says whether the row has a code's hash, which a reader that
  * only reports doesn't need to see.
  */
-function codeOf(
+export function codeOf(
   row: CodeColumns,
   hasHash: boolean
 ): { email: string; expiresAt: number; resendAt: number } | null {
@@ -421,7 +421,7 @@ async function lockedMember(tx: Transaction, memberId: string) {
 }
 
 /** A member's row without a code: what a mail that didn't go out, and an address that is taken, leave. */
-const withoutCode = (now: Date) => ({
+export const withoutCode = (now: Date) => ({
   pendingEmail: null,
   emailCodeHash: null,
   emailCodeExpiresAt: null,

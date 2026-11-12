@@ -1,12 +1,15 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { RECOVERY_DELAY } from "../pull-keys/encoding";
 import {
   confirmationCodeMail,
   createMailer,
+  emailChangedMail,
   invitationMail,
   MAIL_RETRY_MAX_WAIT_MS,
   MAIL_RETRY_WAIT_MS,
   MAIL_TIMEOUT_MS,
+  passkeyReplacementMail,
   RESEND_EMAILS_URL,
   type Mail,
 } from "./mailer";
@@ -820,5 +823,284 @@ describe("the mail about an invitation", () => {
     // The attribute is still the one link.
     expect(sent.html.split("href=")).toHaveLength(2);
     expect(sent.text).toEndWith(`respond: ${hostile}`);
+  });
+});
+
+/** A text as the mails' HTML holds it: the one character their sentences have that HTML writes differently. */
+const inHtml = (sentence: string) => sentence.replaceAll("'", "&#39;");
+/** An address of Bench's that would break out of its attribute, and of the HTML, if it weren't escaped. */
+const HOSTILE_URL = `https://bench.example/?a=1&b=2"><script>alert('x')</script>`;
+const HOSTILE_URL_IN_HTML =
+  "https://bench.example/?a=1&amp;b=2&quot;&gt;&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;";
+
+describe("the mail that an account's email address was changed", () => {
+  const appUrl = "https://bench.example";
+  const CHANGED =
+    "The email address of your Bench account was changed. This is the address it had before.";
+  const NOT_YOU =
+    "If that wasn't you, sign in to Bench and look at your settings";
+  const WARNING =
+    "Someone who holds your X account may also start replacing your passkeys. A replacement takes effect 7 days after it was started, and any passkey you still have stops it on the Settings page once you are signed in.";
+  const YOURSELF =
+    "If you changed it yourself, there is nothing you need to do.";
+
+  test("says that the address was changed, what to do if that wasn't its owner, warns about the passkeys, and links to the Settings page", () => {
+    const sent = emailChangedMail({ to: TO, appUrl });
+    expect(sent.to).toBe(TO);
+    expect(sent.subject).toBe(
+      "The email address of your Bench account was changed"
+    );
+    expect(sent.text).toBe(
+      [
+        CHANGED,
+        "",
+        `${NOT_YOU}: https://bench.example/settings`,
+        "",
+        WARNING,
+        "",
+        YOURSELF,
+      ].join("\n")
+    );
+    expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
+    expect(sent.html).toEndWith("</html>");
+    // The same sentences as the text, each once, and what to do a second
+    // time, where an inbox shows it beside the subject.
+    const times = (sentence: string) =>
+      sent.html.split(inHtml(sentence)).length - 1;
+    expect([
+      times(CHANGED),
+      times(`${NOT_YOU}.`),
+      times(WARNING),
+      times(YOURSELF),
+    ]).toEqual([1, 2, 1, 1]);
+    expect(sent.html).toContain(`opacity:0">${inHtml(NOT_YOU)}.</div>`);
+    expect(sent.html).toContain(">Your email address was changed</h1>");
+    // The link is a button, to the Settings page.
+    expect(sent.html).toContain('<a href="https://bench.example/settings" ');
+    expect(sent.html).toContain(">Open Settings</a>");
+    // One link, and no other address of any kind.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    expect(sent.html.split("://")).toHaveLength(2);
+    expect(sent.text.split("://")).toHaveLength(2);
+  });
+
+  test("its warning: a replacement takes effect 7 days after it was started, and a passkey stops it once its owner is signed in", () => {
+    const sent = emailChangedMail({ to: TO, appUrl });
+    for (const part of [sent.text, sent.html]) {
+      expect(part).toContain("may also start replacing your passkeys");
+      expect(part).toContain("7 days after it was started");
+      // Never "in 7 days": a mail can arrive late.
+      expect(part).not.toMatch(/\bin 7 days\b/);
+      expect(part).toContain(
+        "any passkey you still have stops it on the Settings page once you are signed in"
+      );
+    }
+  });
+
+  test("names neither the new address nor the member: it is the same mail for everyone", () => {
+    const sent = emailChangedMail({ to: TO, appUrl });
+    // There is nothing to name anyone or any address with.
+    expect(Object.keys(sent).sort()).toEqual(["html", "subject", "text", "to"]);
+    const other = emailChangedMail({ to: "peter@member.example", appUrl });
+    expect({ ...other, to: TO }).toEqual(sent);
+    // Whatever else an input holds stays out of the mail.
+    const more = emailChangedMail({
+      to: TO,
+      appUrl,
+      newEmail: "lena@new.example",
+      name: "Lena K.",
+      benchHandle: "lena.k",
+    } as { to: string; appUrl: string });
+    expect(more).toEqual(sent);
+    // No address of anyone's, not even the one it goes to, and no token.
+    for (const part of [sent.subject, sent.text, sent.html]) {
+      expect(part).not.toContain("@");
+      expect(part).not.toMatch(/\bTT\b/);
+    }
+  });
+
+  test("links to the Settings page of whatever address it is given, with or without its last slash", () => {
+    for (const given of ["http://localhost:3002", "http://localhost:3002/"]) {
+      const sent = emailChangedMail({ to: TO, appUrl: given });
+      expect(sent.text).toContain(
+        "look at your settings: http://localhost:3002/settings\n"
+      );
+      expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
+      expect(sent.html).not.toContain("bench.example");
+    }
+  });
+
+  test("its HTML escapes the address", () => {
+    const sent = emailChangedMail({ to: TO, appUrl: HOSTILE_URL });
+    expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}/settings" `);
+    expect(sent.html).not.toContain("<script>");
+    expect(sent.html).not.toContain('2">');
+    // The attribute is still the one link.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    // Plain text is plain text: nothing to escape there.
+    expect(sent.text).toContain(
+      `look at your settings: ${HOSTILE_URL}/settings\n`
+    );
+  });
+});
+
+describe("the mail that a replacement of passkeys was started", () => {
+  const appUrl = "https://bench.example";
+  const STARTED =
+    "A replacement of your passkeys was started on Bench. It takes effect 7 days after it was started. Until then, every passkey you still have keeps working.";
+  const STOP_IT =
+    "If you didn't start it, sign in to Bench and stop it on the Settings page with any passkey you still have";
+  const YOURSELF =
+    "If you started the replacement yourself, there is nothing you need to do.";
+
+  test("says that it was started, when it takes effect, that every passkey still works until then, how to stop it, and that whoever started it has nothing to do", () => {
+    const sent = passkeyReplacementMail({ to: TO, appUrl });
+    expect(sent.to).toBe(TO);
+    expect(sent.subject).toBe(
+      "A replacement of your Bench passkeys was started"
+    );
+    expect(sent.text).toBe(
+      [
+        STARTED,
+        "",
+        `${STOP_IT}: https://bench.example/settings`,
+        "",
+        YOURSELF,
+      ].join("\n")
+    );
+    expect(sent.html).toStartWith("<!DOCTYPE html>\n<html>");
+    expect(sent.html).toEndWith("</html>");
+    // The same sentences as the text, each once.
+    const times = (sentence: string) =>
+      sent.html.split(inHtml(sentence)).length - 1;
+    expect([times(STARTED), times(`${STOP_IT}.`), times(YOURSELF)]).toEqual([
+      1, 1, 1,
+    ]);
+    // What an inbox shows beside the subject says the same, shorter.
+    expect(sent.html).toContain(
+      'opacity:0">It takes effect 7 days after it was started. If you didn&#39;t start it, sign in to Bench and stop it with a passkey you still have.</div>'
+    );
+    expect(sent.html).toContain(
+      ">A replacement of your passkeys was started</h1>"
+    );
+    // The link is a button, to the Settings page.
+    expect(sent.html).toContain('<a href="https://bench.example/settings" ');
+    expect(sent.html).toContain(">Open Settings</a>");
+    // One link, and no other address of any kind.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    expect(sent.html.split("://")).toHaveLength(2);
+    expect(sent.text.split("://")).toHaveLength(2);
+  });
+
+  test("stopping it takes being signed in: the mail never says that a passkey can cancel it by itself", () => {
+    const sent = passkeyReplacementMail({ to: TO, appUrl });
+    for (const part of [sent.text, sent.html]) {
+      expect(part).toContain("sign in to Bench and stop it");
+      expect(part).not.toContain("can cancel");
+    }
+  });
+
+  test("its 7 days are the program's, counted from the start and not from the mail", () => {
+    expect(RECOVERY_DELAY).toBe(7 * 24 * 60 * 60);
+    const sent = passkeyReplacementMail({ to: TO, appUrl });
+    for (const part of [sent.text, sent.html]) {
+      expect(part).toContain("7 days after it was started");
+      // Never "in 7 days": a mail can arrive late.
+      expect(part).not.toMatch(/\bin 7 days\b/);
+    }
+  });
+
+  test("names nobody, and holds no key and no wallet: it is the same mail for everyone", () => {
+    const sent = passkeyReplacementMail({ to: TO, appUrl });
+    expect(Object.keys(sent).sort()).toEqual(["html", "subject", "text", "to"]);
+    const other = passkeyReplacementMail({
+      to: "peter@member.example",
+      appUrl,
+    });
+    expect({ ...other, to: TO }).toEqual(sent);
+    // Whatever else an input holds stays out of the mail.
+    const more = passkeyReplacementMail({
+      to: TO,
+      appUrl,
+      wallet: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      passkey:
+        "03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd",
+      name: "Lena K.",
+    } as { to: string; appUrl: string });
+    expect(more).toEqual(sent);
+    for (const part of [sent.subject, sent.text, sent.html]) {
+      expect(part).not.toContain("@");
+      expect(part).not.toMatch(/\bTT\b/);
+      // Nothing that could be a wallet's address or a key: no long run of
+      // base58 or hex.
+      expect(part).not.toMatch(/[1-9A-HJ-NP-Za-km-z]{32,}/);
+      expect(part).not.toMatch(/[0-9a-fA-F]{32,}/);
+    }
+  });
+
+  test("links to the Settings page of whatever address it is given, with or without its last slash", () => {
+    for (const given of ["http://localhost:3002", "http://localhost:3002/"]) {
+      const sent = passkeyReplacementMail({ to: TO, appUrl: given });
+      expect(sent.text).toContain(
+        "any passkey you still have: http://localhost:3002/settings\n"
+      );
+      expect(sent.html).toContain('<a href="http://localhost:3002/settings" ');
+      expect(sent.html).not.toContain("bench.example");
+    }
+  });
+
+  test("its HTML escapes the address", () => {
+    const sent = passkeyReplacementMail({ to: TO, appUrl: HOSTILE_URL });
+    expect(sent.html).toContain(`<a href="${HOSTILE_URL_IN_HTML}/settings" `);
+    expect(sent.html).not.toContain("<script>");
+    expect(sent.html).not.toContain('2">');
+    // The attribute is still the one link.
+    expect(sent.html.split("href=")).toHaveLength(2);
+    // Plain text is plain text: nothing to escape there.
+    expect(sent.text).toContain(
+      `any passkey you still have: ${HOSTILE_URL}/settings\n`
+    );
+  });
+});
+
+describe("the two notices, sent", () => {
+  test("go out like any other mail: their four fields, and a failure is logged without them", async () => {
+    const notices = [
+      emailChangedMail({ to: TO, appUrl: "https://bench.example" }),
+      passkeyReplacementMail({ to: TO, appUrl: "https://bench.example" }),
+    ];
+    const r = resend();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+    });
+    for (const notice of notices) expect(await mailer.send(notice)).toBe(true);
+    expect(r.calls.map((call) => JSON.parse(String(call.init.body)))).toEqual(
+      notices.map((notice) => ({
+        from: FROM,
+        to: [TO],
+        subject: notice.subject,
+        text: notice.text,
+        html: notice.html,
+      }))
+    );
+    expect(errors).toEqual([]);
+
+    const refusing = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: resend(() => json({ message: RESEND_SAYS }, 422)).impl,
+    });
+    for (const notice of notices)
+      expect(await refusing.send(notice)).toBe(false);
+    expect(errors).toEqual([
+      "[mail] not sent: rejected 422",
+      "[mail] not sent: rejected 422",
+    ]);
+    for (const line of errors)
+      for (const notice of notices) expect(line).not.toContain(notice.subject);
   });
 });

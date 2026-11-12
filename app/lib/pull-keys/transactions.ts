@@ -90,12 +90,20 @@ export class TransactionTooLargeError extends Error {
 }
 
 /**
- * Thrown when the program refuses the transaction while its budget is
- * measured, before anything is signed or sent (a stale or expired approval,
- * say). The logs carry the program's reason.
+ * Thrown when the transaction's budget can't be measured, before anything
+ * is signed or sent: the program refused it in the simulation (a stale or
+ * expired approval, say; `simulated`, and the logs carry the program's
+ * reason), or the measuring itself failed (a node that didn't answer).
  */
 export class TransactionSimulationError extends Error {
   readonly logs: readonly string[];
+  /**
+   * Whether the simulation ran and the transaction failed in it (kit's
+   * FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS). False where the
+   * measuring itself failed, a request that got no answer included: that
+   * says nothing about the change.
+   */
+  readonly simulated: boolean;
   constructor(error: unknown) {
     const failed = isSolanaError(
       error,
@@ -109,6 +117,7 @@ export class TransactionSimulationError extends Error {
           : String(error);
     super(`The transaction failed in simulation: ${reason}`, { cause: error });
     this.name = "TransactionSimulationError";
+    this.simulated = failed;
     this.logs = failed ? (error.context.logs ?? []) : [];
   }
 }
