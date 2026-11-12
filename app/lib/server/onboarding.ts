@@ -10,6 +10,7 @@ import {
   EMAIL_RULE,
   emailCodeOf,
   emailOf,
+  isReservedBenchHandle,
 } from "../onboarding/rules";
 import { TERMS_VERSION } from "../onboarding/terms";
 import type { OnboardingErrorCode, OnboardingState } from "../onboarding/types";
@@ -437,7 +438,8 @@ const withoutCode = (now: Date) => ({
  * field that isn't one (`invalid_handle`, `invalid_name`, `invalid_email`),
  * a member who hasn't accepted the current terms (`terms_not_accepted`) or
  * has finished signing up (`already_set_up`), a handle that is another
- * member's (`handle_taken`: one's own, sent again, is fine), and a code
+ * member's or one of Bench's own words (`handle_taken`: one's own, sent
+ * again, is fine), and a code
  * that went out less than a minute ago and hasn't expired
  * (`code_just_sent`, with the seconds left). If the mail doesn't go out the
  * code is taken back and the refusal is `mail_unavailable`: the handle and
@@ -462,6 +464,9 @@ export async function startSignUp(
   if (name === null) throw refusal.invalidName();
   const email = emailOf(input.email);
   if (email === null) throw refusal.invalidEmail();
+  // One of Bench's own words is nobody's: answered as a handle that is
+  // another member's, before the database is asked.
+  if (isReservedBenchHandle(benchHandle)) throw refusal.handleTaken();
   if (!isMemberId(memberId)) throw refusal.signedOut();
 
   const now = deps.now();

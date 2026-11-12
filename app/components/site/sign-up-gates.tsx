@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useReducer, useState, type FormEvent } from "react";
 import {
   acceptTerms,
   confirmEmail,
@@ -16,7 +16,15 @@ import {
   EMAIL_RULE,
   emailCodeOf,
   emailOf,
+  isReservedBenchHandle,
 } from "@/app/lib/onboarding/rules";
+import {
+  justSentOnForm,
+  SETUP_START,
+  setupAfter,
+  setupStep,
+  waitingCodeOf,
+} from "@/app/lib/onboarding/setup";
 import {
   TERMS,
   TERMS_ARE_A_DRAFT,
@@ -119,16 +127,26 @@ function TermsGate() {
   );
 }
 
+/** The code of a refusal as the dialog's steps go by it (app/lib/onboarding/setup.ts). */
+const codeOf = (cause: unknown) =>
+  cause instanceof OnboardingRequestError ? cause.code : "request_failed";
+
 /**
  * The step after the terms (docs/README__Bench.md, Signing Up): a Bench
  * handle, a name and an email address, which is confirmed with a six-digit
  * code sent to it. No passkey is asked for. It can't be closed: whoever
  * doesn't finish signs out, and finds it again at the next sign-in, with
  * what was saved so far.
+ *
+ * The code's step shows what Bench holds, never what stands in the form
+ * (app/lib/onboarding/setup.ts): the code confirms the handle Bench saved,
+ * and a handle can't be changed afterwards.
  */
 function AccountSetupGate({ me }: { me: MePayload }) {
   const { refresh, signOut } = useSession();
-  const [step, setStep] = useState<"profile" | "code">("profile");
+  const [dialog, dispatch] = useReducer(setupAfter, SETUP_START);
+  const step = setupStep(dialog);
+  const waiting = dialog.waiting;
   const [handle, setHandle] = useState(me.benchHandle ?? me.xHandle);
   const [name, setName] = useState(me.name ?? "");
   const [email, setEmail] = useState("");
@@ -143,9 +161,7 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     let active = true;
     fetchOnboarding()
       .then((state) => {
-        if (!active || !state.pendingEmail) return;
-        setEmail(state.pendingEmail);
-        setStep("code");
+        if (active) dispatch({ kind: "loaded", state });
       })
       .catch(() => {
         // The form works without it: it starts from what the page knows.
@@ -155,50 +171,96 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     };
   }, []);
 
-  /** Saves the handle and the name, and has a code sent. Leads to the code step. */
-  async function sendCode() {
-    const fields = {
-      benchHandle: benchHandleOf(handle),
-      name: displayNameOf(name),
-      email: emailOf(email),
-    };
-    // The sentences Bench's server would answer with: said before it is asked.
-    if (fields.benchHandle === null) {
-      setError(`${BENCH_HANDLE_RULE}.`);
+  /** The member has finished, or has to accept new terms first: the page behind this dialog knows after it has asked. */
+  async function standsElsewhere(cause: unknown) {
+    const refused = codeOf(cause);
+    if (refused !== "already_set_up" && refused !== "terms_not_accepted")
       return;
-    }
-    if (fields.name === null) {
-      setError(`${DISPLAY_NAME_RULE}.`);
-      return;
-    }
-    if (fields.email === null) {
-      setError(`${EMAIL_RULE}.`);
-      return;
-    }
+    await refresh().catch(() => {});
+  }
+
+  /**
+   * Sends a form to Bench, which saves the handle and the name and mails a
+   * code. `again` says it is the form Bench already holds, sent for a new
+   * code from the code's own step.
+   */
+  async function save(
+    fields: { benchHandle: string; name: string; email: string },
+    again: boolean
+  ) {
     setPending(true);
     setError("");
     setNote("");
     try {
-      await saveSignUp({
-        benchHandle: fields.benchHandle,
-        name: fields.name,
-        email: fields.email,
-      });
+      const state = await saveSignUp(fields);
+      dispatch({ kind: "saved", state });
       setCode("");
-      // Asked for again from the code's own step: say that another is coming.
-      setNote(step === "code" ? "A new code is on its way." : "");
-      setStep("code");
+      if (waitingCodeOf(state) === null)
+        setError("No code is waiting. Send the form again.");
+      else if (again) setNote("A new code is on its way.");
     } catch (cause) {
-      // A code went out less than a minute ago: it is the one to enter.
-      if (
+      dispatch({ kind: "save_refused", code: codeOf(cause) });
+      setError(
+        // On the form: what was typed since the last code was not saved.
         cause instanceof OnboardingRequestError &&
-        cause.code === "code_just_sent"
-      )
-        setStep("code");
-      setError(sentenceOf(cause, "Could not save that. Try again."));
+          cause.code === "code_just_sent" &&
+          !again
+          ? justSentOnForm(cause.retryAfterSeconds)
+          : sentenceOf(cause, "Could not save that. Try again.")
+      );
+      await standsElsewhere(cause);
     } finally {
       setPending(false);
     }
+  }
+
+  /** The form as it stands: checked here with the server's own rules, then sent. */
+  function sendForm() {
+    const benchHandle = benchHandleOf(handle);
+    const displayName = displayNameOf(name);
+    const address = emailOf(email);
+    // The sentences Bench's server would answer with: said before it is asked.
+    if (benchHandle === null) {
+      setError(`${BENCH_HANDLE_RULE}.`);
+      return;
+    }
+    if (isReservedBenchHandle(benchHandle)) {
+      setError("That handle is taken. Choose another.");
+      return;
+    }
+    if (displayName === null) {
+      setError(`${DISPLAY_NAME_RULE}.`);
+      return;
+    }
+    if (address === null) {
+      setError(`${EMAIL_RULE}.`);
+      return;
+    }
+    void save({ benchHandle, name: displayName, email: address }, false);
+  }
+
+  /** "Send a new code": to the address Bench holds, for the handle it holds. Never the form's. */
+  function sendAgain() {
+    const benchHandle = waiting?.benchHandle
+      ? benchHandleOf(waiting.benchHandle)
+      : null;
+    const displayName = waiting?.name ? displayNameOf(waiting.name) : null;
+    const address = waiting ? emailOf(waiting.sentTo) : null;
+    if (benchHandle === null || displayName === null || address === null) {
+      // Bench holds no whole form to send again: the member fills it in.
+      toForm();
+      setError("Fill in the form again to get a new code.");
+      return;
+    }
+    void save({ benchHandle, name: displayName, email: address }, true);
+  }
+
+  /** "use another address": back to the form, which starts from the address the code went to. */
+  function toForm() {
+    if (email.trim() === "" && waiting) setEmail(waiting.sentTo);
+    dispatch({ kind: "edit" });
+    setError("");
+    setNote("");
   }
 
   async function confirm() {
@@ -212,19 +274,22 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     setNote("");
     try {
       await confirmEmail(digits);
-      // The member has finished: the page behind this dialog is theirs now.
-      await refresh();
     } catch (cause) {
-      // The address is another member's: only whoever reads its mail gets
-      // to know. They choose another.
-      if (
-        cause instanceof OnboardingRequestError &&
-        (cause.code === "email_taken" || cause.code === "no_code")
-      ) {
-        setStep("profile");
+      // An address that is another member's: only whoever reads its mail
+      // gets to know. They choose another.
+      dispatch({ kind: "confirm_refused", code: codeOf(cause) });
+      if (codeOf(cause) === "email_taken" || codeOf(cause) === "no_code")
         setCode("");
-      }
       setError(sentenceOf(cause, "Could not confirm that. Try again."));
+      await standsElsewhere(cause);
+      setPending(false);
+      return;
+    }
+    // The member has finished: the page behind this dialog is theirs now.
+    try {
+      await refresh();
+    } catch {
+      // Confirmed all the same: the page finds out when it asks next.
     } finally {
       setPending(false);
     }
@@ -233,19 +298,23 @@ function AccountSetupGate({ me }: { me: MePayload }) {
   function submit(event: FormEvent) {
     event.preventDefault();
     if (pending) return;
-    void (step === "profile" ? sendCode() : confirm());
+    if (step === "profile") sendForm();
+    else void confirm();
   }
 
   return (
     <Modal open onClose={() => {}} blocking title="Set up your account">
-      {step === "profile" ? (
+      {step === "profile" || !waiting ? (
         <p>
           Signed in with X. Choose your Bench handle and add an email address:
           we send a code to confirm it.
         </p>
       ) : (
         <p>
-          Enter the six-digit code we sent to {email}. It expires in 10 minutes.
+          Enter the six-digit code we sent to {waiting.sentTo}. It expires in 10
+          minutes.
+          {waiting.benchHandle &&
+            ` It confirms your Bench handle @${waiting.benchHandle}, which can't be changed afterwards.`}
         </p>
       )}
       <form
@@ -292,6 +361,26 @@ function AccountSetupGate({ me }: { me: MePayload }) {
               </span>
               <small>Used for notices, never shown to others.</small>
             </label>
+            {waiting && (
+              <small>
+                A code is waiting at {waiting.sentTo}
+                {waiting.benchHandle
+                  ? `, for @${waiting.benchHandle}`
+                  : ""}.{" "}
+                <button
+                  type="button"
+                  className="colo-how"
+                  disabled={pending}
+                  onClick={() => {
+                    dispatch({ kind: "enter_code" });
+                    setError("");
+                    setNote("");
+                  }}
+                >
+                  Enter that code
+                </button>
+              </small>
+            )}
           </>
         ) : (
           <label className="si-f">
@@ -313,7 +402,7 @@ function AccountSetupGate({ me }: { me: MePayload }) {
                 type="button"
                 className="colo-how"
                 disabled={pending}
-                onClick={() => void sendCode()}
+                onClick={sendAgain}
               >
                 Send a new code
               </button>{" "}
@@ -322,11 +411,7 @@ function AccountSetupGate({ me }: { me: MePayload }) {
                 type="button"
                 className="colo-how"
                 disabled={pending}
-                onClick={() => {
-                  setStep("profile");
-                  setError("");
-                  setNote("");
-                }}
+                onClick={toForm}
               >
                 use another address
               </button>

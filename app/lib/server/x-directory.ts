@@ -22,6 +22,15 @@ import { xHandleSchema } from "../x-handle";
  *   shown beside an account may be missing: without a name it is called by
  *   its handle, and it then has no picture or no follower count. A search
  *   leaves out an account whose handle is none.
+ * - **"No such account" is said only where twitterapi.io says it:** a 404,
+ *   its `status: "error"` with the words "not found", or an account it
+ *   marks as unavailable (suspended, say: nobody can sign in with it). Any
+ *   other error it reports in an answer is `unavailable`, and logged: a
+ *   member is never told that an account doesn't exist because the lookup
+ *   was out of order.
+ * - **What is kept of an account is bounded:** a name is cut at X's own
+ *   50 characters, and a picture's address longer than 500 is left out. An
+ *   invite keeps both for good.
  * - **After a 429 the request is tried once more**, after a wait: the free
  *   plan takes one request every 5 seconds. A second 429 is `rate_limited`.
  * - **The key goes into the request's header and nowhere else.** A failure
@@ -48,6 +57,10 @@ export const X_SEARCH_KEEP_QUERIES = 500;
 export const X_SEARCH_MAX_ACCOUNTS = 8;
 /** The longest text that is searched for: X's longest name. */
 export const X_SEARCH_MAX_LENGTH = 50;
+/** The longest name kept of an account: X's own limit for a name. */
+export const X_NAME_MAX_LENGTH = 50;
+/** The longest picture address kept of an account. X's own are about 80 characters. */
+export const X_PICTURE_MAX_LENGTH = 500;
 
 /** An X account, as the lookup gives it. */
 export type XAccount = {
@@ -113,20 +126,30 @@ const optionalText = z.string().nullish();
 /** A count the answer may leave out. */
 const optionalCount = z.number().int().nonnegative().nullish();
 
-/** `info`'s answer: the account, or that there is none. */
-const infoSchema = z.discriminatedUnion("status", [
-  z.object({
-    status: z.literal("success"),
-    data: z.object({
-      id: idSchema,
-      userName: z.string(),
-      name: optionalText,
-      profilePicture: optionalText,
-      followers: optionalCount,
-    }),
-  }),
-  z.object({ status: z.literal("error") }),
-]);
+/**
+ * `info`'s answer (twitterapi.io's documentation, read 2026-11-12): always
+ * HTTP 200 with a `status`. "success" carries the account in `data`, or,
+ * for an account that can't be shown (suspended, say), `unavailable: true`
+ * in its place. "error" carries the reason in `msg`: "user not found" for
+ * a handle nobody holds.
+ */
+const infoSchema = z.object({
+  status: z.string(),
+  msg: z.unknown().optional(),
+  data: z.unknown().optional(),
+});
+/** An account in `info`'s `data`. */
+const infoAccountSchema = z.object({
+  id: idSchema,
+  userName: z.string(),
+  name: optionalText,
+  profilePicture: optionalText,
+  followers: optionalCount,
+});
+/** What stands in `data` for an account that can't be shown. */
+const infoUnavailableSchema = z.object({ unavailable: z.literal(true) });
+/** The words of an `error` that say there is no such account. */
+const NOT_FOUND = /not found|no such user|does(?:n't| not) exist/i;
 
 /** `search`'s answer, whose accounts carry X's older field names. */
 const searchSchema = z.object({
@@ -148,7 +171,7 @@ const searchSchema = z.object({
  * the sign-in does.
  */
 function avatarOf(picture: string | null | undefined): string | null {
-  if (!picture) return null;
+  if (!picture || picture.length > X_PICTURE_MAX_LENGTH) return null;
   let url: URL;
   try {
     url = new URL(picture);
@@ -158,6 +181,21 @@ function avatarOf(picture: string | null | undefined): string | null {
   if (url.protocol !== "https:") return null;
   url.pathname = url.pathname.replace(/_normal(\.[a-z0-9]+)$/i, "_200x200$1");
   return url.href;
+}
+
+/**
+ * A name as it is kept: without control characters, trimmed, and cut at
+ * X's own 50 characters (counted as characters, so none is cut in half).
+ * "" for none.
+ */
+function nameOf(name: string | null | undefined): string {
+  if (!name) return "";
+  // Bounded before anything walks through it.
+  const cleaned = name
+    .slice(0, X_NAME_MAX_LENGTH * 8)
+    .replace(/[\p{Cc}\p{Cs}]/gu, "")
+    .trim();
+  return Array.from(cleaned).slice(0, X_NAME_MAX_LENGTH).join("").trim();
 }
 
 /** The account an answer describes, or null if its handle is none. */
@@ -176,7 +214,7 @@ function accountOf(fields: {
     id: fields.id,
     handle,
     // An account without a name is called by its handle, as X spells it.
-    name: fields.name?.trim() || spelled.replace(/^@/, ""),
+    name: nameOf(fields.name) || spelled.replace(/^@/, ""),
     avatarUrl: avatarOf(fields.picture),
     followers: fields.followers ?? null,
   };
@@ -205,7 +243,7 @@ function retryWaitMs(response: Response): number {
 /** Notes a failed lookup, in fixed words and a status, and makes its error. */
 function failed(
   reason: XDirectoryError["reason"],
-  why?: "timeout" | "unreachable" | "bad_answer" | number
+  why?: "timeout" | "unreachable" | "bad_answer" | "service_error" | number
 ): XDirectoryError {
   console.error(
     `[x-directory] lookup failed: ${why === undefined ? reason : `${reason} ${why}`}`
@@ -338,8 +376,21 @@ export function createXDirectory(deps: {
       if (!found) return null;
       const answer = infoSchema.safeParse(found.body);
       if (!answer.success) throw failed("unavailable", "bad_answer");
-      if (answer.data.status === "error") return null;
-      const { data } = answer.data;
+      if (answer.data.status === "error") {
+        // Nobody holds the handle, in the service's own words. Any other
+        // error it reports this way is the lookup's, not the handle's.
+        const { msg } = answer.data;
+        if (typeof msg === "string" && NOT_FOUND.test(msg)) return null;
+        throw failed("unavailable", "service_error");
+      }
+      if (answer.data.status !== "success")
+        throw failed("unavailable", "bad_answer");
+      // An account that can't be shown: nobody signs in with it.
+      if (infoUnavailableSchema.safeParse(answer.data.data).success)
+        return null;
+      const parsed = infoAccountSchema.safeParse(answer.data.data);
+      if (!parsed.success) throw failed("unavailable", "bad_answer");
+      const { data } = parsed;
       const account = accountOf({
         id: data.id,
         handle: data.userName,

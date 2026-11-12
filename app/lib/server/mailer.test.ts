@@ -4,6 +4,8 @@ import {
   confirmationCodeMail,
   createMailer,
   invitationMail,
+  MAIL_RETRY_MAX_WAIT_MS,
+  MAIL_RETRY_WAIT_MS,
   MAIL_TIMEOUT_MS,
   RESEND_EMAILS_URL,
   type Mail,
@@ -259,7 +261,7 @@ describe("a mail that isn't sent", () => {
   }
 
   test("a status that isn't a success: rejected, with the status and nothing Resend said", async () => {
-    for (const status of [400, 401, 403, 422, 429, 500, 503])
+    for (const status of [400, 401, 403, 422, 500, 503])
       expect(await refused(() => json({ message: RESEND_SAYS }, status))).toBe(
         `[mail] not sent: rejected ${status}`
       );
@@ -356,6 +358,201 @@ describe("a mail that isn't sent", () => {
         "[mail] not sent: not_configured",
         "[mail] not sent: not_configured",
       ]);
+    }
+  });
+});
+
+describe("after a 429", () => {
+  /** Resend's answer when too many requests came in a second. */
+  const tooMany = (retryAfter?: string) =>
+    new Response(JSON.stringify({ message: RESEND_SAYS }), {
+      status: 429,
+      headers: retryAfter === undefined ? {} : { "retry-after": retryAfter },
+    });
+  /** A wait that takes no time, and notes how long it was asked to be. */
+  function waiting() {
+    const waits: number[] = [];
+    return { waits, sleep: async (ms: number) => void waits.push(ms) };
+  }
+  /** One answer after the other; a request beyond them is one too many. */
+  const inTurn = (...answers: Array<() => Response>) => {
+    let index = 0;
+    return () => {
+      if (index >= answers.length) throw new Error("One request too many");
+      return answers[index++]();
+    };
+  };
+
+  test("the mail is sent once more, a second later, and counts as taken then", async () => {
+    const r = resend(inTurn(() => tooMany(), taken));
+    const w = waiting();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+      sleep: w.sleep,
+    });
+    expect(await mailer.send(mail())).toBe(true);
+    expect(r.calls).toHaveLength(2);
+    expect(w.waits).toEqual([MAIL_RETRY_WAIT_MS]);
+    expect(MAIL_RETRY_WAIT_MS).toBe(1_000);
+    // The same mail, with the key in its header, to Resend again.
+    expect(r.calls[1].url).toBe(RESEND_EMAILS_URL);
+    expect(r.calls[1].init.body).toBe(r.calls[0].init.body);
+    expect(r.calls[1].init.headers).toEqual(r.calls[0].init.headers);
+    expect(r.calls[1].init.redirect).toBe("error");
+    // Nothing failed in the end: nothing is logged.
+    expect(errors).toEqual([]);
+  });
+
+  test("the wait is the one the answer asks for, if it is a time, and two seconds at the most", async () => {
+    expect(MAIL_RETRY_MAX_WAIT_MS).toBe(2_000);
+    for (const [retryAfter, wait] of [
+      ["1", 1_000],
+      ["0.3", 300],
+      ["0.0004", 1],
+      ["2", 2_000],
+      ["30", 2_000],
+      ["0", 1_000],
+      ["-4", 1_000],
+      ["soon", 1_000],
+      ["", 1_000],
+      ["Infinity", 1_000],
+    ] as const) {
+      const w = waiting();
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: resend(inTurn(() => tooMany(retryAfter), taken)).impl,
+        sleep: w.sleep,
+      });
+      expect(await mailer.send(mail())).toBe(true);
+      expect({ retryAfter, waits: w.waits }).toEqual({
+        retryAfter,
+        waits: [wait],
+      });
+    }
+  });
+
+  test("nothing is sent again before the wait is over", async () => {
+    const r = resend(inTurn(() => tooMany(), taken));
+    let over = () => {};
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+      sleep: () => new Promise<void>((resolve) => (over = resolve)),
+    });
+    const sending = mailer.send(mail());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(r.calls).toHaveLength(1);
+    over();
+    expect(await sending).toBe(true);
+    expect(r.calls).toHaveLength(2);
+  });
+
+  test("a second 429 is a mail that wasn't sent: two requests, one wait, and no third", async () => {
+    const r = resend(
+      inTurn(
+        () => tooMany(),
+        () => tooMany()
+      )
+    );
+    const w = waiting();
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: r.impl,
+      sleep: w.sleep,
+    });
+    expect(await mailer.send(mail())).toBe(false);
+    expect(r.calls).toHaveLength(2);
+    expect(w.waits).toHaveLength(1);
+    expect(errors).toEqual(["[mail] not sent: rejected 429"]);
+  });
+
+  test("the second answer counts as any answer does", async () => {
+    for (const [status, sent] of [
+      [201, true],
+      [422, false],
+      [500, false],
+    ] as const) {
+      errors.length = 0;
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: resend(
+          inTurn(
+            () => tooMany(),
+            () => json({ id: "an-id" }, status)
+          )
+        ).impl,
+        sleep: waiting().sleep,
+      });
+      expect(await mailer.send(mail())).toBe(sent);
+      expect(errors).toEqual(
+        sent ? [] : [`[mail] not sent: rejected ${status}`]
+      );
+    }
+  });
+
+  test("a second request that gets no answer is a mail that wasn't sent, and `send` doesn't throw", async () => {
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: resend(
+        inTurn(
+          () => tooMany(),
+          () => {
+            throw new TypeError(RESEND_SAYS);
+          }
+        )
+      ).impl,
+      sleep: waiting().sleep,
+    });
+    expect(await mailer.send(mail())).toBe(false);
+    expect(errors).toEqual(["[mail] not sent: unreachable"]);
+  });
+
+  test("both answers are let go unread", async () => {
+    const first = unread(429);
+    const second = unread(200);
+    const mailer = createMailer({
+      apiKey: KEY,
+      from: FROM,
+      outbox: null,
+      fetch: resend(
+        inTurn(
+          () => first.response,
+          () => second.response
+        )
+      ).impl,
+      sleep: waiting().sleep,
+    });
+    expect(await mailer.send(mail())).toBe(true);
+    expect([first.state.letGo, second.state.letGo]).toEqual([true, true]);
+  });
+
+  test("only a 429 is tried again", async () => {
+    for (const status of [400, 422, 500, 503]) {
+      const r = resend(() => json({ message: RESEND_SAYS }, status));
+      const w = waiting();
+      const mailer = createMailer({
+        apiKey: KEY,
+        from: FROM,
+        outbox: null,
+        fetch: r.impl,
+        sleep: w.sleep,
+      });
+      expect(await mailer.send(mail())).toBe(false);
+      expect(r.calls).toHaveLength(1);
+      expect(w.waits).toEqual([]);
     }
   });
 });

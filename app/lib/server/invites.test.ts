@@ -14,10 +14,15 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
+import {
+  CONNECTIONS_MOST_ROWS,
+  CONNECTIONS_PAGE_SIZE,
+} from "../connections/screen";
 import "./test-env";
 import type { Database } from "./db";
 import {
   acceptInvite,
+  assertInvitesLeft,
   CONNECTIONS_MAX_ROWS,
   CONNECTIONS_PAGE,
   connectionsOverview,
@@ -98,6 +103,19 @@ run("invites: sending, accepting, and what the page lists", () => {
         and(eq(connections.userAId, userAId), eq(connections.userBId, userBId))
       );
   };
+
+  /** Resolves once `count` connections of this database wait for an advisory lock. */
+  async function waitingForLock(count: number) {
+    for (let tries = 0; tries < 500; tries++) {
+      const [row] = await owner`
+        select count(*)::int as waiting from pg_locks
+        where locktype = 'advisory' and not granted
+          and database = (select oid from pg_database where datname = current_database())`;
+      if (row.waiting >= count) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error(`${count} connections never waited for a lock`);
+  }
 
   beforeAll(async () => {
     admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
@@ -283,6 +301,95 @@ run("invites: sending, accepting, and what the page lists", () => {
       ).toEqual(["daily_limit", 429]);
     });
 
+    test("whether an invite is left today can be asked first: not past 50 in 24 hours, and again once the first is a day old", async () => {
+      const member = await addMember("counted");
+      const start = new Date("2026-11-03T09:00:00Z");
+      const at = (minutes: number) => () =>
+        new Date(start.getTime() + minutes * 60_000);
+      const left = (minutes: number) =>
+        assertInvitesLeft(member.id, { database: appDb, now: at(minutes) });
+      // Nothing sent yet.
+      await left(0);
+      for (let n = 0; n < DAILY_INVITE_LIMIT - 1; n++)
+        await sendInvite(member, account(`visitor${n}`), {
+          database: appDb,
+          now: at(n),
+        });
+      // 49 sent: one is left.
+      await left(DAILY_INVITE_LIMIT);
+      await sendInvite(member, account("visitor49"), {
+        database: appDb,
+        now: at(DAILY_INVITE_LIMIT - 1),
+      });
+      const refused = await left(DAILY_INVITE_LIMIT).then(
+        () => null,
+        (thrown: unknown) => thrown
+      );
+      expect(refused).toBeInstanceOf(InviteError);
+      expect(refused).toMatchObject({
+        code: "daily_limit",
+        status: 429,
+        message: "You can send up to 50 invites a day. Try again tomorrow.",
+      });
+      // A minute before the first is a day old: still none. Then one.
+      expect(await refusal(left(24 * 60 - 1))).toEqual(["daily_limit", 429]);
+      await left(24 * 60);
+      // Asking stores nothing.
+      expect(
+        await ownerDb
+          .select({ id: connectionRequests.id })
+          .from(connectionRequests)
+          .where(eq(connectionRequests.fromUserId, member.id))
+      ).toHaveLength(DAILY_INVITE_LIMIT);
+    });
+
+    test("invites sent at once can't pass the day's limit: one sender's count and invite are one step", async () => {
+      const member = await addMember("hurried");
+      const start = new Date("2026-11-04T09:00:00Z");
+      const at = (minutes: number) => () =>
+        new Date(start.getTime() + minutes * 60_000);
+      for (let n = 0; n < DAILY_INVITE_LIMIT - 1; n++)
+        await sendInvite(member, account(`rushed${n}`), {
+          database: appDb,
+          now: at(n),
+        });
+      // Someone holds the sender's lock: both invites, to two accounts,
+      // must wait for it. One that didn't would count 49 and go through.
+      const key = `sender:${member.id}`;
+      await owner`select pg_advisory_lock(hashtextextended(${key}, 0))`;
+      const sending = Promise.allSettled([
+        sendInvite(member, account("rushed_a"), {
+          database: appDb,
+          now: at(DAILY_INVITE_LIMIT),
+        }),
+        sendInvite(member, account("rushed_b"), {
+          database: secondDb,
+          now: at(DAILY_INVITE_LIMIT),
+        }),
+      ]);
+      try {
+        await waitingForLock(2);
+      } finally {
+        await owner`select pg_advisory_unlock(hashtextextended(${key}, 0))`;
+      }
+      const results = await sending;
+      expect(results.map((result) => result.status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      const failed = results.find((result) => result.status === "rejected");
+      expect((failed as PromiseRejectedResult).reason).toMatchObject({
+        code: "daily_limit",
+        status: 429,
+      });
+      expect(
+        await ownerDb
+          .select({ id: connectionRequests.id })
+          .from(connectionRequests)
+          .where(eq(connectionRequests.fromUserId, member.id))
+      ).toHaveLength(DAILY_INVITE_LIMIT);
+    });
+
     test("a handle that changed owner: the old invite stays with the old account, a new one goes to the new", async () => {
       // @moved belonged to X account 1001 when lena invited it.
       await sendInvite(members.lena, account("moved", "1001"), {
@@ -354,6 +461,32 @@ run("invites: sending, accepting, and what the page lists", () => {
           await refusal(acceptInvite(member, id, { database: appDb }))
         ).toEqual(["not_found", 404]);
       expect(await pairsOf("jonas", "kiko")).toHaveLength(1);
+    });
+
+    test("an invite that phase 1 left ignored or withdrawn can't be accepted: only one that is pending", async () => {
+      const sender = await addMember("gone_quiet");
+      const invited = await addMember("late_reader");
+      for (const status of ["ignored", "withdrawn"] as const) {
+        const [invite] = await ownerDb
+          .insert(connectionRequests)
+          .values({
+            fromUserId: sender.id,
+            toXUserId: invited.xUserId,
+            toXHandle: "late_reader",
+            status,
+            respondedAt: new Date(),
+          })
+          .returning({ id: connectionRequests.id });
+        expect(
+          await refusal(acceptInvite(invited, invite.id, { database: appDb }))
+        ).toEqual(["not_found", 404]);
+        const [row] = await ownerDb
+          .select({ status: connectionRequests.status })
+          .from(connectionRequests)
+          .where(eq(connectionRequests.id, invite.id));
+        expect(row.status).toBe(status);
+      }
+      expect(await pairsOf("gone_quiet", "late_reader")).toEqual([]);
     });
 
     test("two accepts of one invite at once leave one connection", async () => {
@@ -465,16 +598,17 @@ run("invites: sending, accepting, and what the page lists", () => {
         "fulfilled",
         "rejected",
       ]);
-      const open = await ownerDb
-        .select({ id: connectionRequests.id })
-        .from(connectionRequests)
-        .where(eq(connectionRequests.status, "pending"));
       const between = [
         ...(await invitesBetween("left", "x_right")),
         ...(await invitesBetween("right", "x_left")),
       ];
-      expect(between).toHaveLength(1);
-      expect(open.length).toBeGreaterThan(0);
+      // The one that stands is open, and the other was told to accept it.
+      expect(between.map((invite) => invite.status)).toEqual(["pending"]);
+      const failed = results.find((result) => result.status === "rejected");
+      expect((failed as PromiseRejectedResult).reason).toMatchObject({
+        code: "they_invited_you",
+        status: 409,
+      });
     });
   });
 
@@ -623,5 +757,11 @@ describe("how many rows of a list are read", () => {
     for (const asked of [0, 1, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY])
       expect(listSize(asked)).toBe(CONNECTIONS_PAGE);
     expect(CONNECTIONS_MAX_ROWS).toBe(1_000);
+  });
+
+  test("the page counts with the server's numbers: a page of rows, and the most rows", () => {
+    // The page works out from these what "Load more" can still bring.
+    expect(CONNECTIONS_PAGE_SIZE).toBe(CONNECTIONS_PAGE);
+    expect(CONNECTIONS_MOST_ROWS).toBe(CONNECTIONS_MAX_ROWS);
   });
 });

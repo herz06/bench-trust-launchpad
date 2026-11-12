@@ -241,8 +241,8 @@ Members sign in with X through Turnkey, as in phase 1, and each sign-in gives th
 
 After the first sign-in a new member accepts Bench's terms, then chooses a Bench handle and a name and confirms an email address with a six-digit code (`docs/README__Bench.md`, Signing Up). Both steps stand in front of every page until they are done (`app/components/site/sign-up-gates.tsx`); no passkey is asked for.
 
-- `app/lib/onboarding/` holds what the page and the server share: the terms and their version (`terms.ts`, a draft until Bench's real terms are supplied), the rules for a handle, a name, an address and a code (`rules.ts`), and the page's requests (`client.ts`).
-- `app/lib/server/onboarding.ts` writes it with phase 1's own statements: an acceptance per member and version, the handle and the name, a code's hash with its 10 minutes and five tries, and the confirmation. A taken email is only told after the right code. Routes: `GET /api/onboarding`, `POST /api/onboarding/terms`, `/profile` and `/confirm`.
+- `app/lib/onboarding/` holds what the page and the server share: the terms and their version (`terms.ts`, a draft until Bench's real terms are supplied), the rules for a handle, a name, an address and a code (`rules.ts`), where the sign-up's dialog stands (`setup.ts`: the code's step shows only what Bench holds), and the page's requests (`client.ts`).
+- `app/lib/server/onboarding.ts` writes it with phase 1's own statements: an acceptance per member and version, the handle and the name, a code's hash with its 10 minutes and five tries, and the confirmation. A taken email is only told after the right code. Mails with a code are counted per address and in all (`app/lib/server/code-mail-limit.ts`). Routes: `GET /api/onboarding`, `POST /api/onboarding/terms`, `/profile` and `/confirm`.
 - `GET /api/me` says whether the member accepted the terms as they stand (`terms`) and finished signing up (`onboarded`).
 
 The Connections page (`/`, `app/components/site/connections-view.tsx`) is for network members who have finished signing up: the server checks that on every request (`app/lib/server/connections-handlers.ts`).

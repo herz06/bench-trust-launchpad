@@ -9,6 +9,7 @@ import {
   EMAIL_RULE,
   emailCodeOf,
   emailOf,
+  isReservedBenchHandle,
 } from "./rules";
 
 /** What isn't text at all, as a request's body can hold it. */
@@ -69,6 +70,42 @@ describe("a Bench handle", () => {
 
   test("is text", () => {
     for (const value of NOT_TEXT) expect(benchHandleOf(value)).toBeNull();
+  });
+
+  test("Bench's own words are nobody's: phase 1's list, and Bench's name", () => {
+    for (const handle of [
+      "admin",
+      "administrator",
+      "bench",
+      "benchmarkets",
+      "help",
+      "support",
+      "team",
+      "official",
+      "staff",
+      "root",
+      "system",
+      "api",
+      "www",
+      "mod",
+      "moderator",
+      "security",
+      "settings",
+      "me",
+      "you",
+      "null",
+      "undefined",
+    ]) {
+      expect({ handle, reserved: isReservedBenchHandle(handle) }).toEqual({
+        handle,
+        reserved: true,
+      });
+      // However it is typed: the rule is asked with the handle as it is kept.
+      const typed = benchHandleOf(` @${handle.toUpperCase()} `);
+      if (handle.length >= 3) expect(typed).toBe(handle);
+    }
+    for (const handle of ["lena", "bench_fan", "admin1", "the.team", "nul"])
+      expect(isReservedBenchHandle(handle)).toBe(false);
   });
 });
 
@@ -149,6 +186,51 @@ describe("a display name", () => {
     expect(displayNameOf(family.repeat(11))).toBeNull();
   });
 
+  test("holds nothing that turns its line around, however small", () => {
+    // The marks that only say which way the next characters run.
+    for (const mark of ["\u061c", "\u200e", "\u200f"])
+      expect(displayNameOf(`Lena${mark}K`)).toBeNull();
+  });
+
+  test("shows: at least two of its characters are ones a reader sees", () => {
+    for (const unseen of [
+      // Zero-width characters, a soft hyphen, the mark that starts a file.
+      "\u200b\u200b",
+      "\u200c\u200d\u2060",
+      "\u00ad\u00ad\u00ad",
+      "\ufeff\ufeff",
+      // Letters that are drawn as nothing: the Hangul fillers, the Braille blank.
+      "\u3164\u3164",
+      "\u115f\u1160",
+      "\uffa0\uffa0\uffa0",
+      "\u2800\u2800",
+      // Spaces of other kinds between two characters nobody sees.
+      "\u200b \u2003 \u200b",
+      // Marks with nothing to sit on.
+      "\u0301\u0301",
+      // One character that shows is one too few.
+      "L\u200b",
+      "\u200bL\u200b\u200b",
+      "\u3164L",
+    ])
+      expect({ unseen, kept: displayNameOf(unseen) }).toEqual({
+        unseen,
+        kept: null,
+      });
+    // Two that show are a name, whatever stands between them.
+    for (const name of ["L\u200bi", "Li\u0301", "\u3164Li", "L \u200b i"])
+      expect(displayNameOf(name)).toBe(name);
+    // A script that joins its letters with a zero-width character, and an
+    // emoji with its selector.
+    expect(
+      displayNameOf("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645")
+    ).toBe("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645");
+    expect(displayNameOf("\u2764\ufe0f\u2764\ufe0f")).toBe(
+      "\u2764\ufe0f\u2764\ufe0f"
+    );
+    expect(displayNameOf("\u2764\ufe0f")).toBeNull();
+  });
+
   test("holds no half character", () => {
     expect(displayNameOf("Lena\ud83d")).toBeNull();
     expect(displayNameOf("\ude42Lena")).toBeNull();
@@ -192,6 +274,44 @@ describe("an email address", () => {
       "lena\u00a0@example.com",
     ])
       expect(emailOf(email)).toBeNull();
+  });
+
+  test("is an address and nothing around it: no name, no list, no comment", () => {
+    for (const email of [
+      "Lena<lena@example.com>",
+      "<lena@example.com>",
+      "lena@example.com>",
+      "lena(work)@example.com",
+      "lena@example.com(work)",
+      "lena,peter@example.com",
+      "lena;peter@example.com",
+      "mailto:lena@example.com",
+      '"lena"@example.com',
+      "lena\\@example.com",
+      "lena@[127.0.0.1]",
+    ])
+      expect({ email, kept: emailOf(email) }).toEqual({ email, kept: null });
+    // What addresses do hold besides letters and digits.
+    for (const email of [
+      "o'brien@example.com",
+      "lena_k-2+bench@sub-domain.example.org",
+      "lena/k=1!#$%&*?^`{|}~@example.com",
+    ])
+      expect(emailOf(email)).toBe(email);
+  });
+
+  test("has a name on both sides of every dot", () => {
+    for (const email of [
+      "a@b..com",
+      "lena@example..com",
+      "lena@.example.com",
+      ".lena@example.com",
+      "lena.@example.com",
+      "le..na@example.com",
+      "lena@example.com.",
+    ])
+      expect({ email, kept: emailOf(email) }).toEqual({ email, kept: null });
+    expect(emailOf("le.na@mail.example.com")).toBe("le.na@mail.example.com");
   });
 
   test("has at most 100 characters", () => {

@@ -3,13 +3,16 @@ import type { MarketToken } from "../market/types";
 import {
   acceptConfirm,
   CONNECTIONS_EMPTY,
+  CONNECTIONS_MOST_ROWS,
   CONNECTIONS_PAGE_SIZE,
   CONNECTIONS_TABS,
   defaultTab,
   inviteConfirm,
   inviteHandleOf,
   inviteRefusal,
+  listIsCut,
   rowAction,
+  rowsLeftToLoad,
   stageOf,
 } from "./screen";
 
@@ -51,6 +54,30 @@ describe("the tab a visit starts on", () => {
       expect(CONNECTIONS_EMPTY[key].length).toBeGreaterThan(0);
     }
     expect(CONNECTIONS_PAGE_SIZE).toBe(10);
+  });
+});
+
+describe("how many rows are left to load", () => {
+  test("what the list holds beyond the rows shown", () => {
+    expect(rowsLeftToLoad(25, 10)).toBe(15);
+    expect(rowsLeftToLoad(10, 10)).toBe(0);
+    expect(rowsLeftToLoad(0, 0)).toBe(0);
+    // A total that trails the rows (read a moment apart) is never negative.
+    expect(rowsLeftToLoad(9, 10)).toBe(0);
+  });
+
+  test("never more than Bench answers with: at 1,000 rows the button goes, however long the list is", () => {
+    expect(CONNECTIONS_MOST_ROWS).toBe(1_000);
+    expect(rowsLeftToLoad(1_200, 990)).toBe(10);
+    expect(rowsLeftToLoad(1_200, 1_000)).toBe(0);
+    expect(rowsLeftToLoad(1_000_000, 1_000)).toBe(0);
+    expect(rowsLeftToLoad(1_000, 990)).toBe(10);
+  });
+
+  test("a list longer than that says it is cut", () => {
+    expect(listIsCut(1_000)).toBe(false);
+    expect(listIsCut(1_001)).toBe(true);
+    expect(listIsCut(0)).toBe(false);
   });
 });
 
@@ -106,6 +133,18 @@ describe("what a row says about the other's token", () => {
       pulled: true,
       trustedWith: token(12).trustedWith,
     });
+  });
+
+  test("a live token that isn't confirmed as the person's: nothing is said, and no button is offered", () => {
+    // The chain's token with this number may be someone else's: its
+    // figures, its pull and a Buy button are not put beside this person.
+    const unconfirmed = new Map([
+      [9, { ...token(9, 2), ownerConfirmed: false }],
+    ]);
+    for (const connected of [true, false]) {
+      expect(stageOf(9, unconfirmed, connected)).toEqual({ kind: "unknown" });
+      expect(rowAction(9, stageOf(9, unconfirmed, connected))).toBeNull();
+    }
   });
 
   test("a connection whose token isn't live is in its trusted sale: a token opens with the first connection", () => {

@@ -6,7 +6,12 @@ import type {
   XLookup,
 } from "./connections-handlers";
 import { serverEnv } from "./env";
-import { acceptInvite, connectionsOverview, sendInvite } from "./invites";
+import {
+  acceptInvite,
+  assertInvitesLeft,
+  connectionsOverview,
+  sendInvite,
+} from "./invites";
 import { invitationMail, type Mailer } from "./mailer";
 import { isNetworkMember } from "./network";
 import { hasAcceptedTerms } from "./onboarding";
@@ -80,6 +85,7 @@ export type ConnectionsRuntimeParts = {
   | "sameOrigin"
   | "isNetworkMember"
   | "overview"
+  | "assertInvitesLeft"
   | "sendInvite"
   | "acceptInvite"
   | "now"
@@ -92,6 +98,7 @@ export function createConnectionsDependencies(
     sameOrigin: parts.sameOrigin,
     isNetworkMember: parts.isNetworkMember,
     overview: parts.overview,
+    assertInvitesLeft: parts.assertInvitesLeft,
     sendInvite: parts.sendInvite,
     acceptInvite: parts.acceptInvite,
     allow: parts.allow,
@@ -206,6 +213,7 @@ export function connectionsDependencies(
     isNetworkMember: (member) => isNetworkMember(member),
     allow: (memberId, what) => limiters[what](memberId),
     overview: (me, limits) => connectionsOverview(me, limits),
+    assertInvitesLeft: (memberId) => assertInvitesLeft(memberId),
     sendInvite: (me, invitee) => sendInvite(me, invitee),
     acceptInvite: (me, requestId) => acceptInvite(me, requestId),
     directory: serverXDirectory,

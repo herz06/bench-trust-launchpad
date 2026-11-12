@@ -4,6 +4,8 @@ import {
   createXDirectory,
   normalizeXHandle,
   X_LOOKUP_TIMEOUT_MS,
+  X_NAME_MAX_LENGTH,
+  X_PICTURE_MAX_LENGTH,
   X_RATE_LIMIT_MAX_WAIT_MS,
   X_RATE_LIMIT_WAIT_MS,
   X_SEARCH_KEEP_MS,
@@ -220,7 +222,7 @@ afterEach(() => {
   // carries the key or a handle that was asked for.
   for (const line of errors) {
     expect(line).toMatch(
-      /^\[x-directory\] lookup failed: (not_configured|rate_limited 429|unavailable ([0-9]{1,3}|timeout|unreachable|bad_answer))$/
+      /^\[x-directory\] lookup failed: (not_configured|rate_limited 429|unavailable ([0-9]{1,3}|timeout|unreachable|bad_answer|service_error))$/
     );
     expect(line).not.toContain(KEY);
     expect(line.toLowerCase()).not.toContain("lena");
@@ -287,14 +289,30 @@ describe("the lookup of a handle", () => {
     expect(errors).toEqual([]);
   });
 
-  test("no such account: a 404, or an answer that says error", async () => {
+  test("no such account: a 404, an answer that says so in its own words, or an account that can't be shown", async () => {
     for (const none of [
       () => json({ status: "error", msg: "User not found" }, 404),
       () => new Response("Not Found", { status: 404 }),
+      // twitterapi.io's documented answer: always 200, in these words.
+      () => json({ status: "error", msg: "user not found" }),
       () => json({ status: "error", msg: "User not found" }),
       () => json({ status: "error", msg: "User not found", data: null }),
+      () => json({ status: "error", msg: "This user does not exist." }),
       // Even with an account beside it: the answer says there is none.
-      () => json({ status: "error", data: profile() }),
+      () => json({ status: "error", msg: "user not found", data: profile() }),
+      // A suspended account: nobody signs in with it, so nobody is invited.
+      () =>
+        json({
+          status: "success",
+          msg: "success",
+          data: {
+            unavailable: true,
+            message: "This account is suspended",
+            unavailableReason: "Suspended",
+          },
+        }),
+      () =>
+        json({ status: "success", data: { ...profile(), unavailable: true } }),
     ]) {
       const t = twitterapi(none);
       const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
@@ -303,6 +321,72 @@ describe("the lookup of a handle", () => {
     }
     // Nothing failed: nothing is logged.
     expect(errors).toEqual([]);
+  });
+
+  test("an error that doesn't say 'not found' is the lookup's own: never 'no such account'", async () => {
+    // Used-up credits or a refused key, answered with 200: the member must
+    // not read that the account doesn't exist.
+    for (const body of [
+      { status: "error" },
+      { status: "error", msg: "" },
+      { status: "error", msg: "Credits is not enough.Please recharge" },
+      { status: "error", msg: "API key is invalid" },
+      { status: "error", msg: 404 },
+      { status: "error", msg: null, data: profile() },
+      { status: "error", message: "user not found" },
+    ]) {
+      errors.length = 0;
+      const t = twitterapi(() => json(body));
+      const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+      const error = await failure(directory.byHandle(HANDLE));
+      expect({ body, reason: error.reason }).toEqual({
+        body,
+        reason: "unavailable",
+      });
+      expect(errors).toEqual([
+        "[x-directory] lookup failed: unavailable service_error",
+      ]);
+    }
+  });
+
+  test("a name is cut at X's 50 characters, none of them in half, and holds no control characters", async () => {
+    const cases: Array<[string, string]> = [
+      ["x".repeat(200_000), "x".repeat(50)],
+      ["x".repeat(51), "x".repeat(50)],
+      ["x".repeat(50), "x".repeat(50)],
+      // Characters of two units each: fifty of them, whole.
+      ["\u{1F600}".repeat(60), "\u{1F600}".repeat(50)],
+      [`${"x".repeat(49)}\u{1F600}\u{1F600}`, `${"x".repeat(49)}\u{1F600}`],
+      ["Le\u0000na\n K.\t", "Lena K."],
+      // Cut where a space would end it: no space is left at the end.
+      [`${"x".repeat(49)} y`, "x".repeat(49)],
+    ];
+    expect(X_NAME_MAX_LENGTH).toBe(50);
+    for (const [name, kept] of cases) {
+      const t = twitterapi(() => info({ name }));
+      const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+      expect((await directory.byHandle(HANDLE))?.name).toBe(kept);
+    }
+    // A name of control characters alone is none: the handle stands in.
+    const t = twitterapi(() => info({ name: "\u0000\u0007\n" }));
+    const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+    expect((await directory.byHandle(HANDLE))?.name).toBe("Lena_K");
+    expect(errors).toEqual([]);
+  });
+
+  test("a picture's address longer than 500 characters is left out", async () => {
+    const base = "https://pbs.twimg.com/profile_images/1/";
+    const long = `${base}${"a".repeat(X_PICTURE_MAX_LENGTH - base.length + 1)}`;
+    const fits = `${base}${"a".repeat(X_PICTURE_MAX_LENGTH - base.length)}`;
+    expect(long).toHaveLength(X_PICTURE_MAX_LENGTH + 1);
+    for (const [profilePicture, avatarUrl] of [
+      [long, null],
+      [fits, fits],
+    ]) {
+      const t = twitterapi(() => info({ profilePicture }));
+      const directory = createXDirectory({ apiKey: KEY, fetch: t.impl });
+      expect((await directory.byHandle(HANDLE))?.avatarUrl).toBe(avatarUrl);
+    }
   });
 
   test("never kept: two calls are two requests, and a handle's new holder is the answer", async () => {

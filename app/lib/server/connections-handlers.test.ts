@@ -76,6 +76,9 @@ function deps(
       const handle = typed.trim().replace(/^@/, "").toLowerCase();
       return /^[a-z0-9_]{1,15}$/.test(handle) ? handle : null;
     },
+    assertInvitesLeft: async (memberId) => {
+      asked.push(`invitesLeft ${memberId}`);
+    },
     lookUp: async (handle) => {
       asked.push(`lookUp ${handle}`);
       return { kind: "found", account: { ...MIRA, handle } };
@@ -371,9 +374,41 @@ describe("POST /api/connections/invites", () => {
     expect(await response.json()).toEqual({ handle: "mira" });
     expect(asked).toEqual([
       "allow invite",
+      `invitesLeft ${ME.id}`,
       "lookUp mira",
       `sendInvite ${ME.id} {"id":"2002","handle":"mira","name":"Mira","avatarUrl":"https://pbs.twimg.com/mira_200x200.jpg"}`,
     ]);
+  });
+
+  test("a member past the day's limit is refused before any lookup: no X account is asked for", async () => {
+    const limit = new InviteError(
+      "daily_limit",
+      429,
+      "You can send up to 50 invites a day. Try again tomorrow."
+    );
+    const response = await handleInvite(
+      post("/api/connections/invites", { handle: "mira" }),
+      deps({
+        assertInvitesLeft: async (memberId) => {
+          asked.push(`invitesLeft ${memberId}`);
+          throw limit;
+        },
+      })
+    );
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({
+      error: { code: "daily_limit", message: limit.message },
+    });
+    expect(asked).toEqual(["allow invite", `invitesLeft ${ME.id}`]);
+    expect(errors).toEqual(["[connections] invite refused: daily_limit"]);
+  });
+
+  test("what can't be a handle is refused before the day is counted", async () => {
+    await handleInvite(
+      post("/api/connections/invites", { handle: "has space" }),
+      deps()
+    );
+    expect(asked).toEqual(["allow invite"]);
   });
 
   test("a body that isn't a handle and nothing else is refused before any lookup", async () => {
