@@ -9,6 +9,9 @@
  *                                     holders, pullHistory }
  *   fetchMarketTrades(number)     → { readAt, stale, trades, older }
  *   fetchSaleParticipants(number) → { readAt, total, participants }
+ *   fetchLeaderboard(page)        → { readAt, storedSince, complete, solUsd,
+ *                                     total, rows }
+ *   fetchLeaderboardValues()      → { readAt, values }
  *
  * Whatever Bench refuses or fails at throws `MarketRequestError`: with the
  * server's code ("not_found" for a number no token has, "unavailable"
@@ -22,6 +25,8 @@
  */
 import type { FetchLike } from "../trusted-sale/client";
 import type {
+  LeaderboardPayload,
+  LeaderboardValuesPayload,
   MarketParticipantsPayload,
   MarketTokenPayload,
   MarketTokensPayload,
@@ -152,4 +157,45 @@ export async function fetchSaleParticipants(
   )) as Partial<MarketParticipantsPayload>;
   if (!Array.isArray(answer.participants)) throw unreadable();
   return answer as MarketParticipantsPayload;
+}
+
+/**
+ * A page of the leaderboard, the most first: `limit` wallets from `offset`
+ * on (25 by default). Public chain data: a wallet with its TT number, never
+ * a name (app/lib/server/leaderboard-handlers.ts).
+ */
+export async function fetchLeaderboard(
+  page: { offset: number; limit: number },
+  deps: MarketClientDeps = {}
+): Promise<LeaderboardPayload> {
+  const answer = (await get(
+    deps.fetch ?? defaultFetch,
+    `/api/market/leaderboard?offset=${page.offset}&limit=${page.limit}`
+  )) as Partial<LeaderboardPayload>;
+  if (!Array.isArray(answer.rows) || typeof answer.total !== "number")
+    throw unreadable();
+  return answer as LeaderboardPayload;
+}
+
+/**
+ * What every ranked wallet is worth, in lamports, the most first, without
+ * the wallets: the signed-in viewer's browser finds its own place among them
+ * (app/lib/market/leaderboard-rows.ts), so no request names its wallet.
+ */
+export async function fetchLeaderboardValues(
+  deps: MarketClientDeps = {}
+): Promise<LeaderboardValuesPayload> {
+  const answer = (await get(
+    deps.fetch ?? defaultFetch,
+    "/api/market/leaderboard/values"
+  )) as Partial<LeaderboardValuesPayload>;
+  if (
+    typeof answer.readAt !== "number" ||
+    !Array.isArray(answer.values) ||
+    !answer.values.every(
+      (value) => typeof value === "string" && /^[0-9]+$/.test(value)
+    )
+  )
+    throw unreadable();
+  return answer as LeaderboardValuesPayload;
 }

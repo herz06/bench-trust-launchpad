@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  fetchLeaderboard,
+  fetchLeaderboardValues,
   fetchMarketToken,
   fetchMarketTokens,
   fetchSaleParticipants,
@@ -7,6 +9,8 @@ import {
   type FetchLike,
 } from "./client";
 import type {
+  LeaderboardPayload,
+  LeaderboardRow,
   MarketParticipantsPayload,
   MarketSale,
   MarketToken,
@@ -300,5 +304,84 @@ describe("the market's numbers in the browser", () => {
         message: "Bench's answer can't be read",
         status: 0,
       });
+  });
+});
+
+describe("the leaderboard in the browser", () => {
+  const ROW: LeaderboardRow = {
+    rank: 1,
+    wallet: "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a",
+    tt: 9,
+    value: { usd: "3000.00", sol: "30.000000000", lamports: "30000000000" },
+    trustedWith: null,
+  };
+  const PAGE: LeaderboardPayload = {
+    readAt: 1_800_000_000,
+    storedSince: null,
+    complete: true,
+    solUsd: null,
+    total: 1,
+    rows: [ROW],
+  };
+
+  test("a page: one plain GET with its place in the list", async () => {
+    const { fetch, calls } = bench(() => json(PAGE));
+    expect(
+      await fetchLeaderboard({ offset: 25, limit: 25 }, { fetch })
+    ).toEqual(PAGE);
+    expect(calls).toEqual([
+      {
+        path: "/api/market/leaderboard?offset=25&limit=25",
+        init: { method: "GET" },
+      },
+    ]);
+  });
+
+  test("the ranking's values: one plain GET that names no wallet", async () => {
+    const { fetch, calls } = bench(() =>
+      json({ readAt: 1_800_000_000, values: ["30000000000", "5"] })
+    );
+    expect(await fetchLeaderboardValues({ fetch })).toEqual({
+      readAt: 1_800_000_000,
+      values: ["30000000000", "5"],
+    });
+    expect(calls).toEqual([
+      { path: "/api/market/leaderboard/values", init: { method: "GET" } },
+    ]);
+  });
+
+  test("an answer that can't be read: request_failed", async () => {
+    for (const body of [
+      null,
+      {},
+      { rows: [] },
+      { total: 1 },
+      { rows: "x", total: 1 },
+    ])
+      expect(
+        await fetchLeaderboard(
+          { offset: 0, limit: 25 },
+          { fetch: bench(() => json(body)).fetch }
+        ).then(
+          () => null,
+          (error: unknown) => error
+        )
+      ).toMatchObject({ code: "request_failed" });
+    for (const body of [
+      {},
+      { values: [] },
+      { readAt: 1, values: "5" },
+      { readAt: 1, values: [5] },
+      { readAt: 1, values: ["-5"] },
+      { readAt: 1, values: ["1.5"] },
+    ])
+      expect(
+        await fetchLeaderboardValues({
+          fetch: bench(() => json(body)).fetch,
+        }).then(
+          () => null,
+          (error: unknown) => error
+        )
+      ).toMatchObject({ code: "request_failed" });
   });
 });
