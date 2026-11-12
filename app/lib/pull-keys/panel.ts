@@ -44,6 +44,21 @@ export type PasskeysPanel =
       replacedAt: number | null;
     };
 
+/**
+ * What the removal's pop-up warns of, if anything: `row` is the only
+ * passkey this browser made, so the device may hold none of the others.
+ * A member whose other passkey is the lost one would then have nothing to
+ * pull with until a replacement takes effect.
+ */
+export function removalWarning(
+  panel: Extract<PasskeysPanel, { kind: "set_up" }>,
+  row: PasskeyRow
+): string | null {
+  const madeHere = panel.rows.filter((candidate) => candidate.here);
+  if (!row.here || madeHere.length !== 1) return null;
+  return "This is the only passkey this browser made. If you can't use any of your other passkeys, you can't pull until a replacement takes effect, 7 days after you start one.";
+}
+
 /** A key's mark: its first eight and last six hex characters. */
 export function passkeyMark(key: Uint8Array): string {
   const hex = bytesToHex(key);

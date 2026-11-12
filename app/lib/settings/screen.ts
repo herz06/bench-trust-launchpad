@@ -13,39 +13,88 @@ import type { AccountSettings } from "./types";
 
 /**
  * What the email panel shows:
- * - `show`: the confirmed address, with a way to change it;
+ * - `show`: the confirmed address, with a way to change it. `expiredFor`
+ *   is the address whose code ran out while the page was open, to say so;
+ *   null otherwise;
  * - `form`: the field for a new address;
  * - `code`: the code's field, for the address Bench waits for.
  *
  * A code that is waited for always wins: whoever left the page in the
  * middle finds it again, and the form can't hide that a change is open.
+ * A code is waited for until its time is up (Bench takes it no longer),
+ * whether or not the page has heard so from Bench yet.
+ *
+ * Whatever went wrong last is shown in whichever of these the panel is on
+ * when it is said: a refusal that makes the page read the settings again
+ * (`readAgainAfter`) can move the panel to another step.
  */
 export type EmailStep =
-  | { kind: "show"; email: string | null }
+  | { kind: "show"; email: string | null; expiredFor: string | null }
   | { kind: "form"; email: string | null }
   | { kind: "code"; email: string | null; sentTo: string; expiresAt: number };
 
 export function emailStep(
   settings: AccountSettings,
   /** The member pressed "Change" and hasn't sent or left the form since. */
-  editing: boolean
+  editing: boolean,
+  /** Unix time, in seconds. */
+  nowSeconds: number
 ): EmailStep {
-  if (settings.pendingEmail !== null && settings.codeExpiresAt !== null)
+  const sent =
+    settings.pendingEmail !== null && settings.codeExpiresAt !== null
+      ? { to: settings.pendingEmail, expiresAt: settings.codeExpiresAt }
+      : null;
+  if (sent && sent.expiresAt > nowSeconds)
     return {
       kind: "code",
       email: settings.email,
-      sentTo: settings.pendingEmail,
-      expiresAt: settings.codeExpiresAt,
+      sentTo: sent.to,
+      expiresAt: sent.expiresAt,
     };
   return editing
     ? { kind: "form", email: settings.email }
-    : { kind: "show", email: settings.email };
+    : { kind: "show", email: settings.email, expiredFor: sent?.to ?? null };
+}
+
+/** What the form says under its field: what stays the member's address until the code is entered. */
+export function formNote(email: string | null): string {
+  return email
+    ? `We send a code to it. ${email} stays your address until you enter that code.`
+    : "We send a code to it. Until you enter that code, no address is confirmed for your account.";
+}
+
+/** "in 7 minutes", "in 1 minute", "in less than a minute". */
+function inMinutes(seconds: number): string {
+  if (seconds < 60) return "in less than a minute";
+  const minutes = Math.floor(seconds / 60);
+  return `in ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+}
+
+/** What the code's step says: where the code went, when it runs out, and what stays the member's address until then. */
+export function codeNote(
+  step: Extract<EmailStep, { kind: "code" }>,
+  nowSeconds: number
+): string {
+  const left = Math.max(0, step.expiresAt - nowSeconds);
+  const stays = step.email
+    ? `Until you enter it, ${step.email} stays your address.`
+    : "Until you enter it, no address is confirmed for your account.";
+  return `Enter the six-digit code we sent to ${step.sentTo}. It expires ${inMinutes(left)}. ${stays}`;
+}
+
+/** What the panel says once the code for `sentTo` has run out. */
+export function expiredNote(sentTo: string, email: string | null): string {
+  return `The code sent to ${sentTo} has expired, so nothing was changed. ${
+    email ? `${email} is still your address. ` : ""
+  }Change it again to get a new code.`;
 }
 
 /**
- * Whether the settings must be read again after a refusal of the code: an
- * earlier confirmation (a second press, a second tab) may have gone through,
- * or the code may be gone. What the page shows then is Bench's word.
+ * Whether the settings must be read again after a refusal or a failure:
+ * an earlier confirmation (a second press, a second tab) may have gone
+ * through, the code may be gone, a mail that didn't go out took its code
+ * back, or a request whose answer didn't come may have changed something.
+ * What the page shows then is Bench's word.
  */
 export function readAgainAfter(code: string): boolean {
   return (
@@ -53,7 +102,10 @@ export function readAgainAfter(code: string): boolean {
     code === "code_expired" ||
     code === "too_many_attempts" ||
     code === "email_taken" ||
-    code === "not_set_up"
+    code === "not_set_up" ||
+    code === "mail_unavailable" ||
+    code === "unavailable" ||
+    code === "request_failed"
   );
 }
 
