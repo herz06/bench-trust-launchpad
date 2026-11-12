@@ -62,6 +62,11 @@ function deps(
       const pair = [a, b].sort().join(" ");
       return pair === [OWNER_ID, BUYER_ID].sort().join(" ");
     },
+    // Every member here has accepted the terms; a test says where not.
+    acceptedTerms: async () => {
+      calls.push("acceptedTerms");
+      return true;
+    },
     memberWallet: async (id) => {
       calls.push("memberWallet");
       return id === BUYER_ID
@@ -132,6 +137,7 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
     });
     // The checks in the docs' order.
     expect(calls).toEqual([
+      "acceptedTerms",
       "memberIdForWallet",
       "areConnected",
       "memberWallet",
@@ -174,13 +180,47 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
     expect(chain.reads).toEqual([]);
   });
 
+  test("1: the terms accepted as they stand now, asked after the rate limit and before the chain", async () => {
+    const access = await checkDepositAccess(
+      request(),
+      deps({
+        acceptedTerms: async (id) => (calls.push(`acceptedTerms ${id}`), false),
+      })
+    );
+    expect(access).toEqual({
+      ok: false,
+      code: "terms_not_accepted",
+      message: "Accept Bench's terms first",
+    });
+    expect(DEPOSIT_REFUSAL_STATUS.terms_not_accepted).toBe(403);
+    expect(calls).toEqual([`acceptedTerms ${BUYER_ID}`]);
+    expect(chain.reads).toEqual([]);
+
+    // A rate-limited member isn't asked for, nor one who fails before.
+    calls.length = 0;
+    await checkDepositAccess(request(), deps({ allow: () => false }));
+    await checkDepositAccess(
+      request({ member: { ...buyer, onboardedAt: null } }),
+      deps()
+    );
+    expect(calls).toEqual([]);
+
+    // A database that can't be read is no refusal: it throws.
+    await expect(
+      checkDepositAccess(
+        request(),
+        deps({ acceptedTerms: () => Promise.reject(new Error("db down")) })
+      )
+    ).rejects.toThrow("db down");
+  });
+
   test("2: a Bench token, found from its mint through its vault", async () => {
     const unknown = await checkDepositAccess(
       request({ mint: addressOf(45) }),
       deps()
     );
     expect(unknown).toMatchObject({ ok: false, code: "not_a_bench_token" });
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["acceptedTerms"]);
   });
 
   test("2: a token whose vault or token state isn't the program's own is no Bench token", async () => {
@@ -255,7 +295,7 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
         code: "sale_not_open",
       });
     }
-    expect(calls).toEqual([]);
+    expect(calls).toEqual(["acceptedTerms", "acceptedTerms", "acceptedTerms"]);
   });
 
   test("2: a close that lapsed (7 days old) counts as open again, as in the program", async () => {
@@ -329,7 +369,7 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
       deps()
     );
     expect(access).toMatchObject({ ok: false, code: "own_token" });
-    expect(calls).toEqual(["memberIdForWallet"]);
+    expect(calls).toEqual(["acceptedTerms", "memberIdForWallet"]);
   });
 
   test("5: only the owner's connections", async () => {
@@ -338,7 +378,11 @@ describe("who may deposit (docs/connections-and-approvals.md §5)", () => {
       deps()
     );
     expect(access).toMatchObject({ ok: false, code: "not_connected" });
-    expect(calls).toEqual(["memberIdForWallet", "areConnected"]);
+    expect(calls).toEqual([
+      "acceptedTerms",
+      "memberIdForWallet",
+      "areConnected",
+    ]);
   });
 
   test("6: the buyer wallet is the member's own, decrypted on the server", async () => {

@@ -60,14 +60,14 @@ function matches(
 }
 
 /**
- * Who is behind a token, for this viewer: the person the lists hold for its
- * number, and only where the market answer says the token's owner is
- * confirmed. The lists go by number, and one that the page still holds
+ * Who is behind a token, live or in its trusted sale, for this viewer: the
+ * person the lists hold for its number, and only where the market answer
+ * says the token's owner is confirmed. The lists go by number, and one that the page still holds
  * from before a token was live can't know whose that token turned out to
  * be on the chain: the token's own answer does.
  */
 export function ownerOf(
-  token: MarketToken,
+  token: Pick<MarketToken, "number" | "ownerConfirmed">,
   people: People
 ): KnownPerson | null {
   return token.ownerConfirmed ? (people.get(token.number) ?? null) : null;

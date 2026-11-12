@@ -131,7 +131,7 @@ Approvals are only needed for trusted-sale deposits. Trading a live token and ta
 
 Before signing an approval, the backend checks, in this order:
 
-1. The requester is signed in, has finished onboarding and has a wallet.
+1. The requester is signed in, has finished onboarding, has accepted the terms as they stand now, and has a wallet. The terms are asked for since 2026-11-12: the server asks for both steps of the sign-up, not only the pages (`docs-index.md`, step 9, part 4, Known limits).
 2. The mint is a Bench token (its token state is our program's PDA), and its trusted sale is open. A close that lapsed counts as open again, as in the program (`creator-withdrawal-model.md`, Closing the trusted sale, rule 5; built 2026-11-10).
 3. The owner is the member whose `wallet_lookup_hash` matches the owner wallet in the token state. No match: refuse.
 4. The requester is not the owner.

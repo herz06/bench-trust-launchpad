@@ -4,7 +4,7 @@ import { address } from "@solana/kit";
 import { useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
 import { useTrade } from "@/app/lib/hooks/use-trade";
-import type { MarketTokenPayload } from "@/app/lib/market/types";
+import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import { formatSolPrecise, lamportsLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
@@ -28,7 +28,7 @@ import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
 /** The amounts one press fills in: dollars with a rate, SOL without. */
-const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
+export const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
   usd: [50, 100, 500, 1000],
   sol: [0.1, 0.5, 1, 5],
 };
@@ -128,7 +128,7 @@ function SignInButton() {
  * than that quote (app/lib/trade/client.ts): built, signed and sent in
  * this browser, with no server of Bench's in its path.
  */
-export function TradeBox({ market }: { market: MarketTokenPayload }) {
+export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const { token } = market;
   const { me } = useSession();
   const wallet = me?.wallet ?? null;

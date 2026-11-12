@@ -220,7 +220,7 @@ function NotInNetwork({ me }: { me: MePayload }) {
   );
 }
 
-function InNetwork({ me }: { me: MePayload }) {
+function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
   const toast = useToast();
   // Asked for once the member has finished signing up: until then Bench
   // refuses, and the sign-up's pop-ups stand in front of this page.
@@ -236,7 +236,11 @@ function InNetwork({ me }: { me: MePayload }) {
     [market]
   );
 
-  const [query, setQuery] = useState("");
+  // A link from a token's page names who to invite: the field starts with
+  // them. Nothing is sent until the member presses Invite and confirms, and
+  // nothing is searched for until the member types.
+  const [query, setQuery] = useState(invite);
+  const [typedByMember, setTypedByMember] = useState(false);
   const [suggestions, setSuggestions] = useState<XSuggestion[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [inviteTarget, setInviteTarget] = useState<ConnectConfirmTarget | null>(
@@ -252,7 +256,7 @@ function InNetwork({ me }: { me: MePayload }) {
 
   const typed = query.trim().replace(/^@/, "");
   useEffect(() => {
-    if (typed.length < 2) return;
+    if (!typedByMember || typed.length < 2) return;
     let active = true;
     const timer = window.setTimeout(async () => {
       try {
@@ -267,7 +271,7 @@ function InNetwork({ me }: { me: MePayload }) {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [typed]);
+  }, [typed, typedByMember]);
 
   /** Opens the pop-up. Nothing is sent until the member confirms there. */
   function askToInvite(event: FormEvent) {
@@ -381,6 +385,7 @@ function InNetwork({ me }: { me: MePayload }) {
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
+                setTypedByMember(true);
                 setMenuOpen(true);
               }}
               onBlur={() => window.setTimeout(() => setMenuOpen(false), 150)}
@@ -576,6 +581,17 @@ function InNetwork({ me }: { me: MePayload }) {
  * closed to them. Whether they may is checked by the server on every
  * request: this only decides what to show.
  */
-export function ConnectionsView({ me }: { me: MePayload }) {
-  return me.network ? <InNetwork me={me} /> : <NotInNetwork me={me} />;
+export function ConnectionsView({
+  me,
+  invite = "",
+}: {
+  me: MePayload;
+  /** An X handle the invite field starts with; "" for none. */
+  invite?: string;
+}) {
+  return me.network ? (
+    <InNetwork me={me} invite={invite} />
+  ) : (
+    <NotInNetwork me={me} />
+  );
 }

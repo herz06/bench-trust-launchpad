@@ -10,6 +10,8 @@ import {
   lamportsLabel,
   money,
   priceLabel,
+  formatSolExact,
+  lamportsRounded,
 } from "./money";
 
 describe("how the pages write money", () => {
@@ -104,6 +106,35 @@ describe("SOL to the millionth", () => {
   test("less than a millionth is something", () => {
     expect(formatSolPrecise(999n)).toBe("<0.000001 SOL");
     expect(formatSolPrecise(1_000n)).toBe("0.000001 SOL");
+  });
+});
+
+describe("SOL to the lamport", () => {
+  test("all nine places where they are needed, none that are zero", () => {
+    expect(formatSolExact(11_910_433n)).toBe("0.011910433 SOL");
+    expect(formatSolExact(1_000_000n)).toBe("0.001 SOL");
+    expect(formatSolExact(2_000_000_000n)).toBe("2 SOL");
+    expect(formatSolExact(1n)).toBe("0.000000001 SOL");
+    expect(formatSolExact(0n)).toBe("0 SOL");
+    expect(formatSolExact(-1_500_000_000n)).toBe("-1.5 SOL");
+  });
+});
+
+describe("a least or a most amount", () => {
+  test("rounded to the cent upwards or downwards, so that typing it keeps the sentence true", () => {
+    // 0.001 SOL at $83.96 is $0.08396.
+    expect(lamportsRounded(1_000_000n, 83.96, "up")).toBe("$0.09");
+    expect(lamportsRounded(1_000_000n, 83.96, "down")).toBe("$0.08");
+    // Whole cents stay as they are either way: 1 SOL at $100.
+    expect(lamportsRounded(1_000_000_000n, 100, "up")).toBe("$100.00");
+    expect(lamportsRounded(1_000_000_000n, 100, "down")).toBe("$100.00");
+    // Thousands are written with their separator.
+    expect(lamportsRounded(20_000_000_000n, 83.96, "down")).toBe("$1,679.20");
+  });
+
+  test("without a rate: SOL to the lamport", () => {
+    expect(lamportsRounded(1_234_567n, null, "up")).toBe("0.001234567 SOL");
+    expect(lamportsRounded(1_234_567n, 0, "down")).toBe("0.001234567 SOL");
   });
 });
 

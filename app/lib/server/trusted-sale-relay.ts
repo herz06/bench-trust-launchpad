@@ -6,11 +6,9 @@ import {
   createTransactionMessage,
   decompileTransactionMessage,
   getAddressDecoder,
-  getAddressEncoder,
   getBase64EncodedWireTransaction,
   getCompiledTransactionMessageDecoder,
   getCompiledTransactionMessageEncoder,
-  getProgramDerivedAddress,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
   isAddress,
@@ -42,7 +40,6 @@ import {
   PRESALE_DEPOSIT_DISCRIMINATOR,
   PRESALE_WITHDRAW_DISCRIMINATOR,
   TICKET_DISCRIMINATOR,
-  TICKET_SEED,
   TOKEN_STATE_DISCRIMINATOR,
   type Ticket,
 } from "../../generated/bench";
@@ -56,6 +53,7 @@ import {
   readApprovalMessage,
   signApproval,
 } from "./approval-signer";
+import { findTicketAddress } from "../trusted-sale/ticket";
 import type { MessageSigner } from "./bench-payer";
 import {
   decodeWireTransaction,
@@ -129,12 +127,32 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
   now?: () => bigint;
 };
 
+/**
+ * Why a trusted-sale transaction didn't go through. Once a transaction is
+ * signed and checked, where it failed says whether it can still land, so a
+ * page can tell a deposit that may yet arrive from one that certainly
+ * won't:
+ * - `simulation_unavailable`: the RPC didn't answer the simulation. Nothing
+ *   was sent;
+ * - `simulation_failed`: the simulation refused it. Nothing was sent;
+ * - `send_failed`: sending it failed. It may have reached the node, and may
+ *   still land;
+ * - `not_confirmed`: it was sent, and its confirmation didn't come in
+ *   time. It may still land;
+ * - `failed_on_chain`: it landed, and the program refused it. Nothing
+ *   moved; Bench's payer paid the fee.
+ * `send_failed` is also what the routes answer for a failure they didn't
+ * expect (trusted-sale-handlers.ts).
+ */
 export type TrustedSaleErrorCode =
   | DepositRefusalCode
   | "bad_transaction"
   | "no_ticket"
   | "simulation_failed"
+  | "simulation_unavailable"
   | "send_failed"
+  | "not_confirmed"
+  | "failed_on_chain"
   | "signed_out"
   | "rate_limited";
 
@@ -144,7 +162,10 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   bad_transaction: 400,
   no_ticket: 404,
   simulation_failed: 422,
+  simulation_unavailable: 503,
   send_failed: 502,
+  not_confirmed: 504,
+  failed_on_chain: 422,
 };
 
 export class TrustedSaleError extends Error {
@@ -174,19 +195,9 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
 
 // ---------------------------------------------------------------- tickets
 
-/** A depositor's ticket in a mint's trusted sale: `["ticket", mint, depositor]`. */
-export async function findTicketAddress(
-  mint: Address,
-  depositor: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<Address> {
-  const encoder = getAddressEncoder();
-  const [ticket] = await getProgramDerivedAddress({
-    programAddress,
-    seeds: [TICKET_SEED, encoder.encode(mint), encoder.encode(depositor)],
-  });
-  return ticket;
-}
+// Where a depositor's ticket lives is worked out in one place, which a
+// member's own browser uses too (app/lib/trusted-sale/ticket.ts).
+export { findTicketAddress };
 
 /** The ticket at `address`, if it is our program's ticket account; else null. */
 export async function readTicket(
@@ -741,8 +752,8 @@ export async function relayTrustedSaleTransaction(
     simulation = await deps.rpc.simulate(wire);
   } catch {
     throw new TrustedSaleError(
-      "send_failed",
-      "The RPC didn't answer the simulation"
+      "simulation_unavailable",
+      "The RPC didn't answer the simulation; nothing was sent"
     );
   }
   if (simulation.err)
@@ -755,21 +766,24 @@ export async function relayTrustedSaleTransaction(
   try {
     await deps.rpc.send(wire);
   } catch {
-    throw new TrustedSaleError("send_failed", "Sending the transaction failed");
+    throw new TrustedSaleError(
+      "send_failed",
+      "Sending the transaction failed; it may have reached the network"
+    );
   }
   let confirmation;
   try {
     confirmation = await deps.rpc.confirm(signature);
   } catch {
     throw new TrustedSaleError(
-      "send_failed",
-      "The transaction wasn't confirmed in time"
+      "not_confirmed",
+      "The transaction was sent, and wasn't confirmed in time; it may still land"
     );
   }
   if (confirmation.err)
     throw new TrustedSaleError(
-      "send_failed",
-      "The transaction landed with an error"
+      "failed_on_chain",
+      `The ${action} landed, and the program refused it; nothing moved`
     );
   return { action, signature };
 }

@@ -1,0 +1,506 @@
+import "../server/test-env";
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import type { KnownPerson, Relation } from "../identity/types";
+import { MIN_DEPOSIT_LAMPORTS as SERVER_MINIMUM } from "../server/trusted-sale-access";
+import { lamportsRounded } from "../money";
+import {
+  DEPOSIT_DISCLOSURE,
+  depositBoxOf,
+  depositPlan,
+  depositRefusal,
+  figuresTooOld,
+  mayTakeBack,
+  MIN_DEPOSIT_LAMPORTS,
+  notOpenedOf,
+  SALE_FIGURES_ACT_ON_SECONDS,
+  saleViewerOf,
+  shareLabel,
+  type AmountWords,
+  type SaleViewer,
+} from "./decisions";
+
+const person = (tokenNumber: number, relation: Relation): KnownPerson => ({
+  tokenNumber,
+  xHandle: "lena",
+  benchHandle: "lena",
+  name: "Lena",
+  avatarUrl: null,
+  relation,
+});
+
+describe("who looks at a sale", () => {
+  test("nobody signed in is a visitor, whoever the owner is", () => {
+    for (const owner of [undefined, person(12, "published")])
+      expect(saleViewerOf({ myTokenNumber: null, number: 12, owner })).toEqual({
+        kind: "visitor",
+      });
+  });
+
+  test("the member's own sale, by their own number or by the list's word", () => {
+    expect(
+      saleViewerOf({ myTokenNumber: 12, number: 12, owner: undefined })
+    ).toEqual({ kind: "owner" });
+    expect(
+      saleViewerOf({ myTokenNumber: 12, number: 12, owner: person(12, "self") })
+    ).toEqual({ kind: "owner" });
+    // The own number counts even where a list says something else of it.
+    expect(
+      saleViewerOf({
+        myTokenNumber: 12,
+        number: 12,
+        owner: person(12, "connection"),
+      })
+    ).toEqual({ kind: "owner" });
+  });
+
+  test("a connection may deposit; someone the owner invited hasn't accepted yet", () => {
+    expect(
+      saleViewerOf({
+        myTokenNumber: 9,
+        number: 12,
+        owner: person(12, "connection"),
+      })
+    ).toEqual({ kind: "connection" });
+    expect(
+      saleViewerOf({
+        myTokenNumber: 9,
+        number: 12,
+        owner: person(12, "invited_you"),
+      })
+    ).toEqual({ kind: "invited" });
+  });
+
+  test("anyone else is a stranger: with a public owner the page may say who it is, otherwise not", () => {
+    for (const relation of ["published", "pulled"] as const)
+      expect(
+        saleViewerOf({
+          myTokenNumber: 9,
+          number: 12,
+          owner: person(12, relation),
+        })
+      ).toEqual({ kind: "stranger", ownerKnown: true });
+    expect(
+      saleViewerOf({ myTokenNumber: 9, number: 12, owner: undefined })
+    ).toEqual({ kind: "stranger", ownerKnown: false });
+  });
+});
+
+describe("a number Bench knows no token of", () => {
+  const at = (input: Partial<Parameters<typeof notOpenedOf>[0]>) =>
+    notOpenedOf({
+      myTokenNumber: 9,
+      number: 12,
+      person: undefined,
+      haveConnection: true,
+      ...input,
+    });
+
+  test("the viewer's own: being opened once they have a connection, not open before their first", () => {
+    expect(at({ number: 9 })).toBe("opening");
+    expect(at({ number: 9, haveConnection: false })).toBe("own_unopened");
+    // Whatever a list says of their own number.
+    expect(at({ number: 9, person: person(9, "self") })).toBe("opening");
+    expect(
+      at({ number: 9, person: person(9, "published"), haveConnection: false })
+    ).toBe("own_unopened");
+  });
+
+  test("a connection's: being opened, since they have a connection", () => {
+    expect(at({ person: person(12, "connection") })).toBe("opening");
+    // The viewer's own connections don't matter for someone else's token.
+    expect(
+      at({ person: person(12, "connection"), haveConnection: false })
+    ).toBe("opening");
+  });
+
+  test("anyone else's: nothing says a token is on its way", () => {
+    for (const relation of ["invited_you", "published", "pulled"] as const)
+      expect(at({ person: person(12, relation) })).toBe("none");
+    expect(at({})).toBe("none");
+  });
+
+  test("nobody signed in knows of nobody's token", () => {
+    for (const number of [9, 12])
+      for (const relation of ["published", "connection", "self"] as const)
+        expect(
+          at({
+            myTokenNumber: null,
+            number,
+            // Whatever a list that is still on the page from before says.
+            person: person(number, relation),
+          })
+        ).toBe("none");
+  });
+});
+
+/** Amounts as a test reads them, to the lamport. */
+const exact: AmountWords = {
+  atLeast: (lamports) => `${lamports} lamports`,
+  atMost: (lamports) => `${lamports} lamports`,
+};
+
+describe("why a deposit can't be made", () => {
+  const wallet = {
+    phase: "open" as const,
+    typed: true,
+    walletLamports: 2_000_000_000n,
+    walletMinimum: 890_880n,
+    words: exact,
+  };
+  const code = (input: Partial<Parameters<typeof depositRefusal>[0]>) =>
+    depositRefusal({ ...wallet, lamports: 10_000_000n, ...input })?.code ??
+    null;
+
+  test("an amount the wallet holds, of at least the minimum, can", () => {
+    expect(code({})).toBeNull();
+    expect(code({ lamports: MIN_DEPOSIT_LAMPORTS })).toBeNull();
+    // A sale whose close lapsed is open again.
+    expect(code({ phase: "lapsed" })).toBeNull();
+  });
+
+  test("a sale that is closed for its launch takes nothing, whatever was typed", () => {
+    expect(code({ phase: "closed" })).toBe("sale_closed");
+    expect(code({ phase: "closed", typed: false, lamports: null })).toBe(
+      "sale_closed"
+    );
+  });
+
+  test("nothing typed, and text that is no amount", () => {
+    expect(code({ typed: false, lamports: null })).toBe("no_amount");
+    expect(code({ typed: true, lamports: null })).toBe("not_an_amount");
+  });
+
+  test("less than 0.001 SOL is below the minimum, which is the server's own", () => {
+    expect(code({ lamports: MIN_DEPOSIT_LAMPORTS - 1n })).toBe("below_minimum");
+    expect(code({ lamports: 0n })).toBe("below_minimum");
+    expect(MIN_DEPOSIT_LAMPORTS).toBe(1_000_000n);
+    expect(MIN_DEPOSIT_LAMPORTS).toBe(SERVER_MINIMUM);
+  });
+
+  test("more than the wallet holds", () => {
+    const refused = depositRefusal({ ...wallet, lamports: 2_000_000_001n });
+    expect(refused).toEqual({
+      code: "more_than_wallet",
+      message: "Not enough SOL. You have 2000000000 lamports in your wallet.",
+    });
+  });
+
+  test("the whole wallet can go, and so can any amount that leaves the wallet its minimum; in between the network refuses", () => {
+    // Everything: nothing is left, which the network allows. Bench pays the fee.
+    expect(code({ lamports: 2_000_000_000n })).toBeNull();
+    // Exactly the minimum left.
+    expect(code({ lamports: 2_000_000_000n - 890_880n })).toBeNull();
+    // One lamport less than the minimum left, and one lamport left.
+    const refused = depositRefusal({
+      ...wallet,
+      lamports: 2_000_000_000n - 890_879n,
+    });
+    expect(refused?.code).toBe("leaves_too_little");
+    expect(refused?.message).toBe(
+      "That would leave 890879 lamports in your wallet, less than the 890880 lamports the network asks a wallet to hold. Deposit up to 1999109120 lamports, or everything."
+    );
+    expect(code({ lamports: 1_999_999_999n })).toBe("leaves_too_little");
+  });
+
+  test("a wallet too small to keep its minimum beside any deposit can only deposit all of it", () => {
+    // 1,500,000 lamports: 1,000,000 can go only if 500,000 may stay, which is
+    // under the minimum; and anything from the minimum deposit up leaves less.
+    const small = { ...wallet, walletLamports: 1_500_000n };
+    const refused = depositRefusal({ ...small, lamports: 1_000_000n });
+    expect(refused?.code).toBe("leaves_too_little");
+    expect(refused?.message).toBe(
+      "That would leave 500000 lamports in your wallet, less than the 890880 lamports the network asks a wallet to hold. Only all of it can go: press Max."
+    );
+    expect(depositRefusal({ ...small, lamports: 1_500_000n })).toBeNull();
+    // Nothing between the minimum and everything passes.
+    for (const lamports of [1_000_000n, 1_200_000n, 1_499_999n])
+      expect(depositRefusal({ ...small, lamports })?.code).toBe(
+        "leaves_too_little"
+      );
+  });
+});
+
+describe("refusals in dollars, at a rate that isn't round", () => {
+  // $83.96 a SOL: a cent is about 119,105 lamports.
+  const RATE = 83.96;
+  const words: AmountWords = {
+    atLeast: (lamports) => lamportsRounded(lamports, RATE, "up"),
+    atMost: (lamports) => lamportsRounded(lamports, RATE, "down"),
+  };
+  const plan = (text: string, walletLamports = 2_000_000_000n) =>
+    depositPlan({
+      phase: "open",
+      form: { text, unit: "usd", all: false },
+      solUsd: RATE,
+      walletLamports,
+      walletMinimum: 890_880n,
+      words,
+    });
+  /** The dollar amount a sentence names, as a member would type it. */
+  const named = (message: string, after: string) => {
+    const found = new RegExp(`${after} \\$([0-9,]+\\.[0-9]{2})`).exec(message);
+    if (!found) throw new Error(`no amount after "${after}" in: ${message}`);
+    return found[1].replaceAll(",", "");
+  };
+
+  test("the least deposit is said rounded up, and typing it is enough", () => {
+    const refused = plan("0.08").refusal;
+    expect(refused).toEqual({
+      code: "below_minimum",
+      message: "A deposit is at least $0.09.",
+    });
+    expect(plan(named(refused!.message, "at least")).refusal).toBeNull();
+  });
+
+  test("what the wallet holds is said rounded down, and typing it is not too much", () => {
+    // 0.0119 SOL: $0.99914 at the rate, less than the $1.00 typed.
+    const walletLamports = 11_900_000n;
+    const refused = plan("1.00", walletLamports).refusal;
+    expect(refused?.code).toBe("more_than_wallet");
+    expect(refused?.message).toBe(
+      "Not enough SOL. You have $0.99 in your wallet."
+    );
+    expect(
+      plan(named(refused!.message, "You have"), walletLamports).refusal?.code
+    ).not.toBe("more_than_wallet");
+  });
+
+  test("the most that leaves the wallet its minimum is said rounded down, and typing it passes", () => {
+    // 2 SOL is $167.92; the most that leaves 890,880 lamports is a little less.
+    const refused = plan("167.91").refusal;
+    expect(refused?.code).toBe("leaves_too_little");
+    const most = named(refused!.message, "Deposit up to");
+    expect(most).toBe("167.84");
+    expect(plan(most).refusal).toBeNull();
+  });
+
+  test("the network's minimum for a wallet is said rounded up: never less than it is", () => {
+    const refused = plan("167.91").refusal;
+    // 890,880 lamports is $0.0748: said as $0.08, not $0.07.
+    expect(refused?.message).toContain("less than the $0.08 the network asks");
+  });
+});
+
+describe("what the deposit box works out from its form", () => {
+  const plan = (
+    form: Partial<Parameters<typeof depositPlan>[0]["form"]>,
+    more: Partial<Parameters<typeof depositPlan>[0]> = {}
+  ) =>
+    depositPlan({
+      phase: "open",
+      form: { text: "", unit: "usd", all: false, ...form },
+      solUsd: 100,
+      walletLamports: 2_000_000_000n,
+      walletMinimum: 890_880n,
+      words: exact,
+      ...more,
+    });
+
+  test("dollars at the rate, and SOL as typed, to the lamport", () => {
+    // $10 at $100 a SOL is 0.1 SOL.
+    expect(plan({ text: "10" })).toEqual({
+      lamports: 100_000_000n,
+      refusal: null,
+    });
+    expect(plan({ text: "0.25", unit: "sol" }, { solUsd: null })).toEqual({
+      lamports: 250_000_000n,
+      refusal: null,
+    });
+  });
+
+  test("nothing typed, and what is no amount, are said as such", () => {
+    expect(plan({ text: "  " })).toMatchObject({
+      lamports: null,
+      refusal: { code: "no_amount" },
+    });
+    expect(plan({ text: "ten" })).toMatchObject({
+      lamports: null,
+      refusal: { code: "not_an_amount" },
+    });
+    // Dollars can't be turned into SOL without a rate.
+    expect(plan({ text: "10" }, { solUsd: null })).toMatchObject({
+      lamports: null,
+      refusal: { code: "not_an_amount" },
+    });
+  });
+
+  test("an amount is held against the wallet and the minimum", () => {
+    expect(plan({ text: "0.05" })).toMatchObject({
+      lamports: 500_000n,
+      refusal: { code: "below_minimum" },
+    });
+    expect(plan({ text: "201" })).toMatchObject({
+      refusal: { code: "more_than_wallet" },
+    });
+    // $199.99999 leaves 100 lamports: less than a wallet may hold.
+    expect(plan({ text: "199.99999" })).toMatchObject({
+      lamports: 1_999_999_900n,
+      refusal: { code: "leaves_too_little" },
+    });
+  });
+
+  test("everything is the wallet to the lamport, whatever stands in the field", () => {
+    expect(plan({ all: true })).toEqual({
+      lamports: 2_000_000_000n,
+      refusal: null,
+    });
+    expect(plan({ all: true, text: "ten" })).toEqual({
+      lamports: 2_000_000_000n,
+      refusal: null,
+    });
+    // An odd number of lamports, which no typed amount of dollars hits.
+    expect(plan({ all: true }, { walletLamports: 1_234_567_891n })).toEqual({
+      lamports: 1_234_567_891n,
+      refusal: null,
+    });
+    // An empty wallet has nothing to deposit.
+    expect(plan({ all: true }, { walletLamports: 0n })).toMatchObject({
+      lamports: 0n,
+      refusal: { code: "below_minimum" },
+    });
+  });
+
+  test("a closed sale takes nothing, whatever the form holds", () => {
+    for (const form of [{ text: "10" }, { all: true }, {}])
+      expect(plan(form, { phase: "closed" })).toMatchObject({
+        refusal: { code: "sale_closed" },
+      });
+  });
+});
+
+describe("what the deposit box shows, in its order", () => {
+  const box = (input: Partial<Parameters<typeof depositBoxOf>[0]> = {}) =>
+    depositBoxOf({
+      phase: "open",
+      launched: false,
+      viewer: { kind: "connection" },
+      peopleLoaded: true,
+      hasWallet: true,
+      position: { deposit: 0n, mintConfirmed: true },
+      positionFailed: false,
+      stale: false,
+      ...input,
+    });
+  const viewers: SaleViewer[] = [
+    { kind: "visitor" },
+    { kind: "owner" },
+    { kind: "connection" },
+    { kind: "invited" },
+    { kind: "stranger", ownerKnown: true },
+    { kind: "stranger", ownerKnown: false },
+  ];
+
+  test("a connection with everything read gets the form; a lapsed sale says so", () => {
+    expect(box()).toEqual({ kind: "form", lapsed: false });
+    expect(box({ phase: "lapsed" })).toEqual({ kind: "form", lapsed: true });
+  });
+
+  test("a launch that has happened comes before everything else, for everyone", () => {
+    for (const viewer of viewers)
+      for (const phase of ["open", "closed", "lapsed"] as const)
+        expect(box({ viewer, phase, launched: true })).toEqual({
+          kind: "launched",
+        });
+  });
+
+  test("a closed sale comes before who is looking: nobody is offered anything", () => {
+    for (const viewer of viewers)
+      expect(box({ viewer, phase: "closed" }).kind).toBe("closed");
+    // A connection's own deposit is said where it was read.
+    expect(
+      box({
+        phase: "closed",
+        position: { deposit: 12_000_000n, mintConfirmed: true },
+      })
+    ).toEqual({ kind: "closed", deposit: 12_000_000n });
+    expect(box({ phase: "closed", positionFailed: true })).toEqual({
+      kind: "closed",
+      deposit: null,
+    });
+    expect(box({ phase: "closed", viewer: { kind: "owner" } })).toEqual({
+      kind: "closed",
+      deposit: null,
+    });
+  });
+
+  test("until a signed-in viewer's own lists have come, nobody is told they aren't connected", () => {
+    for (const viewer of viewers.filter((v) => v.kind !== "visitor"))
+      expect(box({ viewer, peopleLoaded: false })).toEqual({ kind: "loading" });
+    // Someone signed out has no lists to wait for.
+    expect(box({ viewer: { kind: "visitor" }, peopleLoaded: false })).toEqual({
+      kind: "visitor",
+    });
+  });
+
+  test("anyone but a connection reads why they can't deposit", () => {
+    expect(box({ viewer: { kind: "visitor" } })).toEqual({ kind: "visitor" });
+    expect(box({ viewer: { kind: "owner" } })).toEqual({ kind: "owner" });
+    expect(box({ viewer: { kind: "invited" } })).toEqual({ kind: "invited" });
+    expect(box({ viewer: { kind: "stranger", ownerKnown: true } })).toEqual({
+      kind: "stranger",
+      ownerKnown: true,
+    });
+  });
+
+  test("a connection is offered nothing without a wallet, a position read, a mint the chain confirms, and figures fresh enough", () => {
+    expect(box({ hasWallet: false })).toEqual({ kind: "no_wallet" });
+    expect(box({ position: null })).toEqual({ kind: "reading" });
+    expect(box({ positionFailed: true })).toEqual({ kind: "reading" });
+    expect(box({ position: { deposit: 0n, mintConfirmed: false } })).toEqual({
+      kind: "unconfirmed",
+    });
+    expect(box({ stale: true })).toEqual({ kind: "stale" });
+  });
+});
+
+describe("figures too old to act on", () => {
+  test("older than a minute", () => {
+    expect(SALE_FIGURES_ACT_ON_SECONDS).toBe(60);
+    expect(figuresTooOld({ readAt: 1_000, nowSeconds: 1_060 })).toBe(false);
+    expect(figuresTooOld({ readAt: 1_000, nowSeconds: 1_061 })).toBe(true);
+    // A clock behind Bench's is no reason to wait.
+    expect(figuresTooOld({ readAt: 1_000, nowSeconds: 900 })).toBe(false);
+  });
+});
+
+describe("taking a deposit back", () => {
+  test("while there is one and the sale isn't closed for its launch", () => {
+    expect(mayTakeBack({ phase: "open", deposit: 1n })).toBe(true);
+    expect(mayTakeBack({ phase: "lapsed", deposit: 10_000_000n })).toBe(true);
+    expect(mayTakeBack({ phase: "closed", deposit: 10_000_000n })).toBe(false);
+    expect(mayTakeBack({ phase: "open", deposit: 0n })).toBe(false);
+  });
+});
+
+describe("what a depositor reads before every deposit", () => {
+  test("the spec's own wording, word for word", () => {
+    // docs/creator-withdrawal-model.md, Presale and launch 6: "use this wording".
+    const spec = readFileSync(
+      path.resolve(
+        import.meta.dir,
+        "../../../docs/creator-withdrawal-model.md"
+      ),
+      "utf8"
+    );
+    expect(spec).toContain(
+      `**Disclosure at deposit time** (use this wording): "${DEPOSIT_DISCLOSURE}"`
+    );
+  });
+});
+
+describe("a participant's share of what is committed", () => {
+  test("to one decimal, cut off; something small is said to be small, and nothing is nothing", () => {
+    expect(shareLabel(50n, 100n)).toBe("50.0%");
+    expect(shareLabel(1n, 3n)).toBe("33.3%");
+    expect(shareLabel(2n, 3n)).toBe("66.6%");
+    expect(shareLabel(100n, 100n)).toBe("100%");
+    expect(shareLabel(1n, 1_000n)).toBe("0.1%");
+    expect(shareLabel(1n, 1_001n)).toBe("<0.1%");
+    expect(shareLabel(0n, 100n)).toBe("0%");
+    expect(shareLabel(5n, 0n)).toBe("0%");
+    // More than everything can't be: read late, a list's total can trail a row.
+    expect(shareLabel(101n, 100n)).toBe("100%");
+  });
+});

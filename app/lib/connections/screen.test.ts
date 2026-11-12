@@ -8,6 +8,7 @@ import {
   CONNECTIONS_TABS,
   defaultTab,
   inviteConfirm,
+  inviteFromLink,
   inviteHandleOf,
   inviteRefusal,
   listIsCut,
@@ -113,6 +114,26 @@ describe("what was typed into the invite field", () => {
     for (const typed of ["me_42", "@Me_42", " ME_42 "])
       expect(inviteRefusal(typed, "Me_42")).toBe("You can't invite yourself");
     expect(inviteRefusal("@Lena", "me_42")).toBeNull();
+  });
+});
+
+describe("a link that names someone to invite", () => {
+  test("fills the field with the handle as X writes it", () => {
+    expect(inviteFromLink("lena")).toBe("lena");
+    expect(inviteFromLink("@Lena_K")).toBe("lena_k");
+  });
+
+  test("anything that isn't one handle fills in nothing", () => {
+    for (const value of [
+      undefined,
+      "",
+      "not a handle",
+      "sixteen_chars_xx",
+      "<script>",
+      ["lena", "mira"],
+      ["lena"],
+    ])
+      expect(inviteFromLink(value)).toBe("");
   });
 });
 

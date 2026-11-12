@@ -56,6 +56,16 @@ export function inviteHandleOf(typed: string): string | null {
 }
 
 /**
+ * What the invite field starts with when a link names someone to invite
+ * (`/?invite=lena`, from a token's page): the handle as X writes it, or
+ * nothing for anything that isn't one handle. It only fills the field:
+ * nothing is sent until the member presses Invite and confirms.
+ */
+export function inviteFromLink(value: string | string[] | undefined): string {
+  return typeof value === "string" ? (inviteHandleOf(value) ?? "") : "";
+}
+
+/**
  * Why what was typed can't be sent as an invite, said before anything is
  * asked of Bench; null if it can. Bench checks all of it again.
  */

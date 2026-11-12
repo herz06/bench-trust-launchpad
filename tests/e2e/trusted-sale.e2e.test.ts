@@ -105,8 +105,14 @@ import type { DepositRequester } from "@/app/lib/server/trusted-sale-access";
 import {
   prepareTrustedSaleTransaction,
   relayTrustedSaleTransaction,
+  TrustedSaleError,
   type TrustedSaleDependencies,
 } from "@/app/lib/server/trusted-sale-relay";
+import {
+  depositIntoTrustedSale,
+  withdrawFromTrustedSale,
+  type FetchLike,
+} from "@/app/lib/trusted-sale/client";
 import { closeExpiredTicket } from "@/app/lib/server/trusted-sale-tickets";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
 import { surfnetCall, writeProgram } from "../../scripts/lib/surfnet";
@@ -302,6 +308,8 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
         [...members.values()].find((m) => m.wallet.walletAddress === wallet)
           ?.id ?? null,
       areConnected: async (a, b) => pairs.has(pairKey(a, b)),
+      // Generated members have accepted the terms.
+      acceptedTerms: async () => true,
       memberWallet: async (id) =>
         (members.get(id)?.wallet.walletAddress as Address | undefined) ?? null,
       allow: () => true,
@@ -362,7 +370,12 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
     return getBase64Decoder().decode(getTransactionEncoder().encode(signed));
   }
 
-  /** Prepare, sign as the member, relay: what a deposit or withdrawal from the browser runs through. */
+  /**
+   * What a deposit or withdrawal from the browser runs through: the page's
+   * own client (app/lib/trusted-sale/client.ts), which holds what Bench
+   * prepared to what was asked before the member signs, and Bench's prepare
+   * and relay behind the two routes it asks.
+   */
   async function throughBench(
     id: string,
     request:
@@ -370,16 +383,50 @@ suite("the trusted sale end to end (version 1, fake Turnkey)", () => {
       | { action: "withdraw"; mint: string }
   ) {
     await syncClock();
-    const { transaction } = await prepareTrustedSaleTransaction(
-      requester(id),
-      request,
-      sale()
-    );
-    return relayTrustedSaleTransaction(
-      requester(id),
-      await signAsMember(id, transaction),
-      sale()
-    );
+    let relayed:
+      Awaited<ReturnType<typeof relayTrustedSaleTransaction>> | undefined;
+    // The two routes, as their handlers answer: Bench's refusal by its code.
+    const fetch: FetchLike = async (path, init) => {
+      const body = JSON.parse(String(init.body));
+      try {
+        if (path === "/api/trusted-sale/prepare")
+          return Response.json(
+            await prepareTrustedSaleTransaction(
+              requester(id),
+              body.action === "deposit"
+                ? {
+                    action: "deposit",
+                    mint: body.mint,
+                    lamports: BigInt(body.lamports),
+                  }
+                : { action: "withdraw", mint: body.mint },
+              sale()
+            )
+          );
+        expect(path).toBe("/api/trusted-sale/relay");
+        relayed = await relayTrustedSaleTransaction(
+          requester(id),
+          body.transaction,
+          sale()
+        );
+        return Response.json({ signature: relayed.signature });
+      } catch (error) {
+        if (!(error instanceof TrustedSaleError)) throw error;
+        return Response.json(
+          { error: { code: error.code, message: error.message } },
+          { status: error.status }
+        );
+      }
+    };
+    const deps = {
+      fetch,
+      signTransaction: (wire: string) => signAsMember(id, wire),
+      wallet: walletOf(id),
+    };
+    if (request.action === "deposit")
+      await depositIntoTrustedSale(request.mint, request.lamports, deps);
+    else await withdrawFromTrustedSale(request.mint, deps);
+    return relayed!;
   }
 
   /** A deposit sent straight to the program: Bench's approval, then presale_deposit, paid by Bench's payer. */

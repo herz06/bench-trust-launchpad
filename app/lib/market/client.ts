@@ -1,14 +1,17 @@
 /**
  * The market's numbers in the browser: every live token's price, market cap
- * and "trusted with", in dollars and in SOL, as Bench's server last read
- * them from the chain (app/lib/server/market-handlers.ts).
+ * and "trusted with", in dollars and in SOL, and a token's trusted sale
+ * while it runs, as Bench's server last read them from the chain
+ * (app/lib/server/market-handlers.ts).
  *
- *   fetchMarketTokens()        → { readAt, solUsd, chart, tokens }
- *   fetchMarketToken(number)   → { readAt, solUsd, chart, token, pullHistory }
- *   fetchMarketTrades(number)  → { readAt, stale, trades, older }
+ *   fetchMarketTokens()           → { readAt, solUsd, chart, tokens }
+ *   fetchMarketToken(number)      → { readAt, solUsd, chart, token, sale,
+ *                                     holders, pullHistory }
+ *   fetchMarketTrades(number)     → { readAt, stale, trades, older }
+ *   fetchSaleParticipants(number) → { readAt, total, participants }
  *
  * Whatever Bench refuses or fails at throws `MarketRequestError`: with the
- * server's code ("not_found" for a number no live token has, "unavailable"
+ * server's code ("not_found" for a number no token has, "unavailable"
  * while the server can't read the chain, "gone" for a page of trades that
  * can't be continued), or "request_failed" where Bench gave no answer that
  * can be read.
@@ -19,6 +22,7 @@
  */
 import type { FetchLike } from "../trusted-sale/client";
 import type {
+  MarketParticipantsPayload,
   MarketTokenPayload,
   MarketTokensPayload,
   MarketTradesPayload,
@@ -82,9 +86,16 @@ export async function fetchMarketTokens(
   return answer as MarketTokensPayload;
 }
 
+/** Whether `value` is an object, and no list: what an answer's `token` or `sale` is where it has one. */
+const isObject = (value: unknown): boolean =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /**
- * One live token's numbers, by its number (the n in "TT n"). Throws
- * `MarketRequestError` with "not_found" while the token isn't live.
+ * One token, by its number (the n in "TT n"): a live token's numbers
+ * (`token`), or, while its trusted sale runs, that sale (`sale`). An answer
+ * has one of the two, and null for the other. Throws `MarketRequestError`
+ * with "not_found" for a number no token has: the server's list of tokens
+ * is up to a minute old, so a token opened since isn't found yet.
  */
 export async function fetchMarketToken(
   number: number,
@@ -95,9 +106,9 @@ export async function fetchMarketToken(
   const answer = (await get(
     deps.fetch ?? defaultFetch,
     `/api/market/tokens/${number}`
-  )) as Partial<MarketTokenPayload>;
-  if (typeof answer.token !== "object" || answer.token === null)
-    throw unreadable();
+  )) as { token?: unknown; sale?: unknown };
+  // A live token or a sale, never both and never neither.
+  if (isObject(answer.token) === isObject(answer.sale)) throw unreadable();
   return answer as MarketTokenPayload;
 }
 
@@ -121,4 +132,24 @@ export async function fetchMarketTrades(
   )) as Partial<MarketTradesPayload>;
   if (!Array.isArray(answer.trades)) throw unreadable();
   return answer as MarketTradesPayload;
+}
+
+/**
+ * Who has put money into a token's trusted sale while it runs, by the
+ * token's number: the largest deposit first, 100 at the most, with how many
+ * there are in all. Throws `MarketRequestError` with "not_found" for a
+ * token that is live, and for a number no token has.
+ */
+export async function fetchSaleParticipants(
+  number: number,
+  deps: MarketClientDeps = {}
+): Promise<MarketParticipantsPayload> {
+  if (!Number.isSafeInteger(number) || number < 0)
+    throw new MarketRequestError("bad_request", "Not a token number", 0);
+  const answer = (await get(
+    deps.fetch ?? defaultFetch,
+    `/api/market/tokens/${number}/participants`
+  )) as Partial<MarketParticipantsPayload>;
+  if (!Array.isArray(answer.participants)) throw unreadable();
+  return answer as MarketParticipantsPayload;
 }

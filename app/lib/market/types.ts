@@ -1,9 +1,10 @@
 /**
  * What Bench's market routes answer (app/lib/server/market-handlers.ts):
  *
- *   GET /api/market/tokens                 → MarketTokensPayload
- *   GET /api/market/tokens/<number>        → MarketTokenPayload
- *   GET /api/market/tokens/<number>/trades → MarketTradesPayload
+ *   GET /api/market/tokens                       → MarketTokensPayload
+ *   GET /api/market/tokens/<number>              → MarketTokenPayload
+ *   GET /api/market/tokens/<number>/trades       → MarketTradesPayload
+ *   GET /api/market/tokens/<number>/participants → MarketParticipantsPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -146,13 +147,55 @@ export type MarketTokensPayload = {
   tokens: MarketToken[];
 };
 
-/** What `GET /api/market/tokens/<number>` answers. */
-export type MarketTokenPayload = {
+/** A token's trusted sale, before its launch. */
+export type MarketSale = {
+  /** The n in "TT n". */
+  number: number;
+  mint: string;
+  /** "open": deposits and take-backs; "closed": the owner closed it and the launch is on its way, nothing moves; "lapsed": closed 7 days ago without a launch, so open again. */
+  phase: "open" | "closed" | "lapsed";
+  /**
+   * The launch has happened: the token's own state says live, and the
+   * server's list doesn't have it as live yet (for up to a minute). `phase`
+   * is "closed" then: nothing can be deposited or taken back, and the
+   * depositors' tokens are being paid out.
+   */
+  launched: boolean;
+  /** What is committed now. Frozen once the sale is closed. */
+  committed: MarketAmount;
+  /** How many depositors hold a deposit. */
+  depositors: number;
+  /** Unix time, in seconds, of the owner's close; null while the sale is open. */
+  closedAt: number | null;
+  /** The template's starting market cap; null while the program's settings have no template: nothing can launch then, and nothing is projected. */
+  startingMarketCap: MarketAmount | null;
+  /** What the launch would give with what is committed now; null without a template. */
+  projected: {
+    /** The opening market cap. */
+    marketCap: MarketAmount;
+    /** The tokens the sale would buy, in base units (6 decimals), written out in full: its share of the fixed supply is what the page shows. */
+    tokens: string;
+  } | null;
+  /**
+   * Whether Bench has confirmed who owns the token: the wallet its state
+   * names on the chain belongs to the member whose token number this is
+   * (app/lib/server/trader-numbers.ts). It names nobody. A page may put a
+   * person to this token's number only where this is true: the lists of
+   * people (app/lib/people/types.ts) go by number, and one that a page
+   * still holds from before the token was opened can't know better.
+   */
+  ownerConfirmed: boolean;
+};
+
+/** What `GET /api/market/tokens/<number>` answers for a live token. */
+export type MarketLiveTokenPayload = {
   /** As in `MarketTokensPayload`. */
   readAt: number;
   solUsd: SolUsdRate | null;
   chart: ChartSource;
   token: MarketToken;
+  /** A live token's trusted sale is over. */
+  sale: null;
   /**
    * How many wallets hold the token, read from the chain
    * (app/lib/server/holders-book.ts); null while that can't be told. The
@@ -168,6 +211,65 @@ export type MarketTokenPayload = {
    * itself) is ahead of this list.
    */
   pullHistory: MarketPull[] | null;
+};
+
+/**
+ * What `GET /api/market/tokens/<number>` answers for a token whose trusted
+ * sale runs: no price, no pool, no holders and no pulls yet.
+ *
+ * A token is still answered this way for up to a minute after its launch,
+ * with its sale "closed": the server learns of a launch when it reads its
+ * list of tokens again, and has the token's numbers from then on
+ * (app/lib/server/market-handlers.ts).
+ */
+export type MarketSaleTokenPayload = {
+  /**
+   * Unix time, in seconds, when the server read the sale's figures from the
+   * chain: a few seconds ago, and up to a minute while the chain can't be
+   * read.
+   */
+  readAt: number;
+  /** The read after `readAt` failed: these are the last figures that could be read, at most a minute old. */
+  stale: boolean;
+  solUsd: SolUsdRate | null;
+  chart: ChartSource;
+  token: null;
+  sale: MarketSale;
+  holders: null;
+  pullHistory: null;
+};
+
+/** What `GET /api/market/tokens/<number>` answers: a live token, or a token whose trusted sale runs. */
+export type MarketTokenPayload =
+  MarketLiveTokenPayload | MarketSaleTokenPayload;
+
+/**
+ * One deposit in a token's trusted sale, as the chain has it
+ * (app/lib/server/sale-book.ts): a depositor's ticket and what it holds now.
+ */
+export type MarketParticipant = {
+  /**
+   * Who deposited: the number of the Bench token their wallet owns, where
+   * the chain shows one and Bench has confirmed whose it is
+   * (app/lib/server/trader-numbers.ts); else the wallet. Never a name: who
+   * is behind a number is for the lists of people to say
+   * (app/lib/people/types.ts).
+   */
+  party: { tt: number } | { wallet: string };
+  /** What their ticket holds. */
+  amount: MarketAmount;
+};
+
+/** What `GET /api/market/tokens/<number>/participants` answers. */
+export type MarketParticipantsPayload = {
+  /** Unix time, in seconds, when the server read these from the chain. */
+  readAt: number;
+  /** The read after `readAt` failed, or a new one wasn't begun yet (the cap): these are the last participants read. */
+  stale: boolean;
+  /** How many depositors hold a deposit. */
+  total: number;
+  /** The largest deposit first, 100 at the most. */
+  participants: MarketParticipant[];
 };
 
 /**
@@ -220,7 +322,9 @@ export type MarketTradesPayload = {
 /**
  * Why a market route gave no numbers:
  * - `bad_request` (400): the path doesn't name a token by its number;
- * - `not_found` (404): no live token has that number;
+ * - `not_found` (404): no token has that number. For a token's trades: no
+ *   live token has it. For a sale's participants: no token whose trusted
+ *   sale runs has it;
  * - `gone` (410): the page of trades asked for can't be told from where it
  *   was left off any more: ask for the newest again;
  * - `unavailable` (503): the server couldn't read the chain, and holds
