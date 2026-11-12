@@ -23,7 +23,11 @@ const row = {
 
 describe("what a member's browser is told about them", () => {
   test("exactly these fields, whatever else the row holds", () => {
-    const payload = mePayloadOf(row, { wallet: "So1Address", network: true });
+    const payload = mePayloadOf(row, {
+      wallet: "So1Address",
+      network: true,
+      terms: true,
+    });
     expect(payload).toEqual({
       handle: "lena",
       wallet: "So1Address",
@@ -34,6 +38,7 @@ describe("what a member's browser is told about them", () => {
       tokenNumber: 7,
       network: true,
       onboarded: true,
+      terms: true,
     });
     const sent = JSON.stringify(payload);
     for (const secret of [
@@ -55,13 +60,16 @@ describe("what a member's browser is told about them", () => {
       name: null,
       onboardedAt: null,
     };
-    expect(mePayloadOf(fresh, { wallet: null, network: false })).toMatchObject({
+    expect(
+      mePayloadOf(fresh, { wallet: null, network: false, terms: false })
+    ).toMatchObject({
       handle: "lena_x",
       benchHandle: null,
       name: "Lena on X",
       wallet: null,
       network: false,
       onboarded: false,
+      terms: false,
     });
   });
 
@@ -77,18 +85,37 @@ describe("what a member's browser is told about them", () => {
         asked += 1;
         return true;
       },
+      acceptedTerms: async () => {
+        asked += 1;
+        return true;
+      },
     });
     expect(me).toBeNull();
     expect(asked).toBe(0);
   });
 
-  test("the wallet and the network are asked for this member only", async () => {
+  test("the wallet, the network and the terms are asked for this member only", async () => {
     const me = await readMe({
       sessionUser: async () => row,
       memberWallet: async (userId) =>
         userId === row.id ? "So1Address" : "SomeoneElses",
       isNetworkMember: async (member) => member.xUserId === row.xUserId,
+      acceptedTerms: async (userId) => userId === row.id,
     });
-    expect(me).toMatchObject({ wallet: "So1Address", network: true });
+    expect(me).toMatchObject({
+      wallet: "So1Address",
+      network: true,
+      terms: true,
+    });
+  });
+
+  test("a member who hasn't accepted the terms as they stand is told so, whatever else is true of them", async () => {
+    const me = await readMe({
+      sessionUser: async () => row,
+      memberWallet: async () => "So1Address",
+      isNetworkMember: async () => true,
+      acceptedTerms: async () => false,
+    });
+    expect(me).toMatchObject({ onboarded: true, network: true, terms: false });
   });
 });
