@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useSWRConfig } from "swr";
+import { refreshHoldings } from "@/app/lib/hooks/use-portfolio";
 import { useOwnPosition, useSaleParticipants } from "@/app/lib/hooks/use-sale";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
@@ -738,6 +739,7 @@ export function SalePage({
   function readAgain() {
     void own.refresh();
     void participants.refresh();
+    void refreshHoldings();
     void mutate(["market", "token", sale.number]);
   }
 

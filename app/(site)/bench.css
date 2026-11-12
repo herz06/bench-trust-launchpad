@@ -683,3 +683,6 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .st form{display:flex;flex-direction:column;gap:12px}
 /* A pull under way: the page under the transaction pop-up can't be used (profile-view.tsx). */
 .pull-veil{position:fixed;inset:0;z-index:99;background:rgba(0,43,47,.06);cursor:wait}
+/* On a phone, Deposit moves from the header into the account menu, with the balance beside it: the tabs keep their room (app-shell.tsx, profile-menu.tsx). */
+.pmenu-row.pmenu-deposit{display:none}
+@media (max-width:640px){.top-right .btn.dep-btn{display:none}.pmenu-row.pmenu-deposit{display:flex}}

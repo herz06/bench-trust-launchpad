@@ -41,7 +41,7 @@ The token has a few restrictions:
 
 ### Header
 
-The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option, settings and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does.
+The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. On a phone, Deposit is in the drop-down menu instead, with the balance beside it, and the balance and Portfolio are left out of the header. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option, settings and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does. A withdrawal goes to a wallet, or to a wallet's address nothing lives at yet: a token account, a program, any other program's account, or an empty address no key can sign for is refused, since SOL sent there wouldn't reach a wallet.
 
 ### 1. Signing Up
 
@@ -99,6 +99,10 @@ Below that it shows holders of that user's token or participants in the trusted 
 #### My Portfolio
 
 The portfolio shows the number of open positions, how much was invested, the current value and the PnL. Each position is listed and has a link to the person's token page.
+
+- **Current value:** the tokens held at the market's price, and an open deposit in a trusted sale at what was deposited, until the launch pays it out in tokens.
+- **Invested:** what the tokens held now cost on average, the trading fee included, without network fees and account rent. Tokens from a trusted sale cost the deposit they were paid out for. Tokens sent in from elsewhere cost nothing, and the position is marked. Where a token's history doesn't add up to what is held, its cost isn't guessed: it is left out, and so is the PnL.
+- Everything here is read by the member's own browser from the chain; Bench's server isn't told what a member holds.
 
 ### 5. Settings
 

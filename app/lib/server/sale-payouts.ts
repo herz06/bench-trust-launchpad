@@ -1,25 +1,17 @@
 import "server-only";
 import {
   createSolanaRpc,
-  getAddressEncoder,
   getBase64Encoder,
-  getProgramDerivedAddress,
   type Address,
   type Signature,
 } from "@solana/kit";
 import {
-  TOKEN_PROGRAM_ADDRESS,
-  TRANSFER_CHECKED_DISCRIMINATOR,
-  TRANSFER_DISCRIMINATOR,
-} from "@solana-program/token";
-import {
   BENCH_PROGRAM_ADDRESS,
-  findTokenVaultPda,
   getLaunchRecordDecoder,
   getLaunchRecordSize,
   LAUNCH_RECORD_DISCRIMINATOR,
-  PAYOUT_VAULT_SEED,
 } from "../../generated/bench";
+import { payoutVaultsOf, tokenTransferOf } from "../chain/payouts";
 import {
   toWatchTransaction,
   type PacedSender,
@@ -183,20 +175,8 @@ const UNREADABLE = "[my-token] payouts: unreadable";
 
 // ---------------------------------------------------------------- the token's two vaults
 
-/** The payout vault and Bench's token vault of `mint`: pure address math. */
-export async function payoutVaultsOf(
-  mint: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<{ payoutVault: Address; tokenVault: Address }> {
-  const [[payoutVault], [tokenVault]] = await Promise.all([
-    getProgramDerivedAddress({
-      programAddress,
-      seeds: [PAYOUT_VAULT_SEED, getAddressEncoder().encode(mint)],
-    }),
-    findTokenVaultPda({ mint }, { programAddress }),
-  ]);
-  return { payoutVault, tokenVault };
-}
+// Where a payout comes from is the browser's too: app/lib/chain/payouts.ts.
+export { payoutVaultsOf };
 
 // ---------------------------------------------------------------- what one transaction paid out
 
@@ -207,28 +187,6 @@ export type PaidOut = {
   /** Transfers out of the vault into a token account whose owner the transaction doesn't record as one of the mint's. */
   unknown: number;
 };
-
-/**
- * The Token program's two transfers: the tag, the least data it takes (the
- * amount as a u64 after the tag; TransferChecked has the decimals after
- * that), and the places of the account paid from and the account paid.
- */
-const TRANSFERS: readonly {
-  tag: number;
-  size: number;
-  sourceAt: number;
-  destinationAt: number;
-}[] = [
-  // Transfer: source, destination, authority.
-  { tag: TRANSFER_DISCRIMINATOR, size: 9, sourceAt: 0, destinationAt: 1 },
-  // TransferChecked: source, mint, destination, authority.
-  {
-    tag: TRANSFER_CHECKED_DISCRIMINATOR,
-    size: 10,
-    sourceAt: 0,
-    destinationAt: 2,
-  },
-];
 
 /**
  * What `transaction` paid out of the payout vault (see above): pure. Every
@@ -244,17 +202,11 @@ export function paidOutOf(
   if (transaction.failed) return { depositors: [], unknown: 0 };
   if (!transaction.instructions) return null;
   const paid: PaidOut = { depositors: [], unknown: 0 };
-  for (const { programAddress, accounts, data } of transaction.instructions) {
+  for (const instruction of transaction.instructions) {
     // The vault is a classic SPL token account: only that program moves its tokens.
-    if (programAddress !== TOKEN_PROGRAM_ADDRESS) continue;
-    const transfer = TRANSFERS.find(({ tag }) => tag === data[0]);
-    if (
-      !transfer ||
-      data.length < transfer.size ||
-      accounts[transfer.sourceAt] !== token.payoutVault
-    )
-      continue;
-    const destination = accounts[transfer.destinationAt];
+    const transfer = tokenTransferOf(instruction);
+    if (!transfer || transfer.source !== token.payoutVault) continue;
+    const { destination } = transfer;
     if (destination === token.tokenVault) continue;
     const recorded = destination
       ? transaction.tokenAccounts.get(destination)

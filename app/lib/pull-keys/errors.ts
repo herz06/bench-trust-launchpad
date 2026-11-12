@@ -172,7 +172,7 @@ const OWN: ReadonlySet<string> = new Set([
 
 /** What the device's answer was where it signed with a passkey this wallet doesn't have. */
 const UNKNOWN_PASSKEY =
-  "That passkey isn't one of this wallet's: pick one of your passkeys.";
+  "That passkey isn't one of this wallet's: pick one of your passkeys. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.";
 
 /** What a failure was, from the error and the stage it came in. */
 export function passkeyFailureOf(error: unknown): PasskeyFailure {

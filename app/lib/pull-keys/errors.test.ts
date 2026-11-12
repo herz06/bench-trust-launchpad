@@ -154,7 +154,7 @@ describe("how a failed change ended", () => {
     ).toEqual({
       kind: "device",
       sentence:
-        "That passkey isn't one of this wallet's: pick one of your passkeys.",
+        "That passkey isn't one of this wallet's: pick one of your passkeys. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     });
   });
 

@@ -1,5 +1,11 @@
 import "server-only";
 import type { Address, Signature } from "@solana/kit";
+import type {
+  WatchInstruction,
+  WatchSignature,
+  WatchTokenBalance,
+  WatchTransaction,
+} from "../chain/transactions";
 
 /**
  * What the reader of Bench's own events (token-events.ts) and the pull watch
@@ -178,47 +184,14 @@ export type PullToCheck = {
   keptLamports: bigint;
 };
 
-/** A token account's amount before and after a transaction, by its index among the accounts. */
-export type WatchTokenBalance = { accountIndex: number; amount: bigint };
-
-/** One instruction that ran in a transaction: one of its own, or one another program called. */
-export type WatchInstruction = {
-  programAddress: Address;
-  accounts: readonly Address[];
-  data: Uint8Array;
-};
-
-/** A landed transaction, as far as the reader and the watch read it. */
-export type WatchTransaction = {
-  signature: Signature;
-  slot: bigint;
-  /** Unix seconds; null if the node doesn't say. */
-  blockTime: bigint | null;
-  failed: boolean;
-  /**
-   * Every account of the transaction in the order the balances index them:
-   * the static keys, then the writable and the read-only ones loaded from
-   * lookup tables. The first is the fee payer.
-   */
-  accountKeys: readonly Address[];
-  /**
-   * The token accounts' amounts before and after the transaction. A node
-   * records them only for a transaction that names a token program, and
-   * only for the accounts that are token accounts at that moment: an account
-   * without an entry on either side had no amount the transaction could
-   * have changed. null if the node gave no list at all, which says nothing.
-   */
-  preTokenBalances: readonly WatchTokenBalance[] | null;
-  postTokenBalances: readonly WatchTokenBalance[] | null;
-  /** null where the node gives none (a block read with accounts only). */
-  logMessages: readonly string[] | null;
-  /**
-   * Every instruction that ran, the transaction's own and the ones other
-   * programs called. Unlike the logs they are never cut off. null where the
-   * node gives none: a block read with accounts only, or a transaction it
-   * kept no inner instructions of.
-   */
-  instructions: readonly WatchInstruction[] | null;
+// A transaction, its instructions and an address's list of transactions,
+// as they are read here, are the browser's too:
+// app/lib/chain/transactions.ts.
+export type {
+  WatchInstruction,
+  WatchSignature,
+  WatchTokenBalance,
+  WatchTransaction,
 };
 
 /** A block, as far as the watch reads it. */
@@ -230,15 +203,6 @@ export type WatchBlock = {
   leader: Address | null;
   /** Every transaction in the block's own order, without logs. */
   transactions: readonly WatchTransaction[];
-};
-
-/** One entry of an address's transaction list. */
-export type WatchSignature = {
-  signature: Signature;
-  slot: bigint;
-  /** Unix seconds; null if the node doesn't say. */
-  blockTime: bigint | null;
-  failed: boolean;
 };
 
 /**

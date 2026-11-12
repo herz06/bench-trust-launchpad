@@ -1,8 +1,10 @@
 "use client";
 
 import { useState } from "react";
+import type { Address } from "@solana/kit";
 import { useMarketToken, useMarketTrades } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
+import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import {
   pullsNewestFirst,
@@ -11,9 +13,18 @@ import {
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { tradeKey } from "@/app/lib/market/trades-list";
 import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
-import { ago, agoLabel, formatSol, money, priceLabel } from "@/app/lib/money";
+import {
+  ago,
+  agoLabel,
+  formatSol,
+  lamportsLabel,
+  money,
+  priceLabel,
+} from "@/app/lib/money";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { shownConnections } from "@/app/lib/people/shown-connections";
+import { valueOf } from "@/app/lib/portfolio/positions";
+import { useSession } from "@/app/lib/session/session";
 import { formatTokens } from "@/app/lib/trade/amounts";
 import { TokenChart } from "../token-chart";
 import { AppShell } from "./app-shell";
@@ -308,6 +319,33 @@ function TradesList({
   );
 }
 
+/**
+ * "You hold $1.20": what the signed-in member holds of this token, at its
+ * price, read by their own browser (app/lib/hooks/use-portfolio.ts). Nothing
+ * for a visitor, or for a member who holds none.
+ */
+function YouHold({
+  token,
+  solUsd,
+}: {
+  token: MarketLiveTokenPayload["token"];
+  solUsd: number | null;
+}) {
+  const { me } = useSession();
+  const { holdings } = useHoldings(me?.wallet ?? null);
+  const amount = holdings?.tokens.get(token.mint as Address)?.amount ?? 0n;
+  const value = amount > 0n ? valueOf(amount, token.price.sol) : null;
+  if (value === null) return null;
+  return (
+    <>
+      {" "}
+      <span className="pill live plain" style={{ fontSize: 11 }}>
+        You hold {lamportsLabel(value, solUsd)}
+      </span>
+    </>
+  );
+}
+
 function LivePage({
   market,
   owner,
@@ -338,6 +376,7 @@ function LivePage({
             {owner?.name ? `${owner.name} · ` : ""}
             <CopyAddress address={token.mint} label="Token address" /> · live{" "}
             {ago(token.launchedAt, market.readAt)}
+            <YouHold token={token} solUsd={market.solUsd?.usd ?? null} />
           </div>
         </div>
         <div className="tp-price">

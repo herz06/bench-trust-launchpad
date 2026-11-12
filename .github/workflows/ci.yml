@@ -134,7 +134,7 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      - name: Pull keys, token creation, the trusted sale, the close, launch and payout, the pull, the fee claims and trades end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, fee claims, a restart, a fee collection and a fee sweep through the settle job, and buys and sells as a member's browser builds them; Metaplex, DAMM v2 and Bench's config from the test fixtures)
+      - name: Pull keys, token creation, the trusted sale, the close, launch and payout, the pull, the fee claims, trades, SOL sent out of a wallet and what a member's tokens cost end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, fee claims, a restart, a fee collection and a fee sweep through the settle job, buys, sells and SOL sent out as a member's browser builds them, and the cost of a payout, a buy, a sale and tokens sent in, read back as the browser reads them; Metaplex, DAMM v2 and Bench's config from the test fixtures)
         env:
           PULL_KEYS_E2E_RPC: http://127.0.0.1:8899
           PULL_KEYS_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
@@ -148,4 +148,7 @@ jobs:
           CLOSE_LAUNCH_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
           TRADE_E2E_RPC: http://127.0.0.1:8899
           TRADE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+          WITHDRAW_E2E_RPC: http://127.0.0.1:8899
+          PORTFOLIO_E2E_RPC: http://127.0.0.1:8899
+          PORTFOLIO_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
         run: npm run test:e2e
