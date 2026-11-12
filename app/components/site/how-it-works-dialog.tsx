@@ -9,9 +9,12 @@ import page3 from "./assets/guide/page3.png";
 
 /**
  * "How it works", from the Connections page: the prototype's three pages.
- * The first page's sentence says what the docs say: connections put money
- * into each other's trusted sale, and it is a live token's pool that its
- * owner can take the money out of (docs/creator-withdrawal-model.md).
+ * Two sentences say what the docs say, where the prototype's said
+ * otherwise. The first page's: connections put money into each other's
+ * trusted sale, and it is a live token's pool that its owner can take the
+ * money out of (docs/creator-withdrawal-model.md). The second page's: who
+ * is behind a token is hidden from outsiders only until its owner
+ * publishes their profile or pulls (docs/README__Bench.md, Profile).
  */
 const pages = [
   {
@@ -24,7 +27,7 @@ const pages = [
     image: page2,
     title: "2. Your network is traded",
     description:
-      "Bring your token to the open market. Your identity stays hidden for outsiders, trading decisions are driven by the trust in your network.",
+      "Bring your token to the open market. Who is behind it stays hidden from outsiders until you publish your profile or pull its liquidity. Trading decisions are driven by the trust in your network.",
   },
   {
     image: page3,

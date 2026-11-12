@@ -25,6 +25,23 @@ export const CONNECTIONS_EMPTY: Record<ConnectionsTab, string> = {
 
 /** Rows per tab at first, and how many more each "Load more" adds. */
 export const CONNECTIONS_PAGE_SIZE = 10;
+/** The most rows of a list Bench answers with (app/lib/server/invites.ts holds the same number; a test holds the two together). */
+export const CONNECTIONS_MOST_ROWS = 1_000;
+
+/**
+ * How many more rows "Load more" can still bring: what the list holds
+ * beyond the rows shown, as far as Bench answers with rows at all. 0 once
+ * the most rows are shown, however many the list holds: the button must
+ * not offer what no request brings.
+ */
+export function rowsLeftToLoad(total: number, shown: number): number {
+  return Math.max(0, Math.min(total, CONNECTIONS_MOST_ROWS) - shown);
+}
+
+/** Whether a list holds more rows than a page can ever show: it then says that it shows the newest. */
+export function listIsCut(total: number): boolean {
+  return total > CONNECTIONS_MOST_ROWS;
+}
 
 /** The tab a visit starts on. Chosen once per visit, so invites that arrive never move someone off the tab they're reading. */
 export function defaultTab(totals: ConnectionsLimits): ConnectionsTab {
@@ -57,8 +74,14 @@ export function inviteRefusal(typed: string, myXHandle: string): string | null {
  *   has pulled its liquidity.
  * - `sale`: it isn't live. For a connection that means its trusted sale:
  *   a member's token opens with their first connection.
- * - `unknown`: the market's figures aren't there yet, or the person is not
- *   a connection and their token isn't live: nothing is said.
+ * - `unknown`: nothing is said. The market's figures aren't there yet; or
+ *   the person is not a connection and their token isn't live; or the live
+ *   token with their number isn't confirmed as theirs.
+ *
+ * The lists of people go by number. A live token's figures are put to a
+ * person only where the market's own answer says Bench has confirmed whose
+ * that token is on the chain (`ownerConfirmed`), as the Trade page and a
+ * token's page do (app/lib/market/trade-rows.ts: ownerOf).
  */
 export type TokenStage =
   | { kind: "live"; pulled: boolean; trustedWith: MarketAmount }
@@ -75,11 +98,13 @@ export function stageOf(
   if (!live) return { kind: "unknown" };
   const token = live.get(tokenNumber);
   if (token)
-    return {
-      kind: "live",
-      pulled: token.pulls > 0,
-      trustedWith: token.trustedWith,
-    };
+    return token.ownerConfirmed
+      ? {
+          kind: "live",
+          pulled: token.pulls > 0,
+          trustedWith: token.trustedWith,
+        }
+      : { kind: "unknown" };
   return connected ? { kind: "sale" } : { kind: "unknown" };
 }
 

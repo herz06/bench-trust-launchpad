@@ -11,12 +11,15 @@ import {
 import {
   acceptConfirm,
   CONNECTIONS_EMPTY,
+  CONNECTIONS_MOST_ROWS,
   CONNECTIONS_TABS,
   defaultTab,
   inviteConfirm,
   inviteHandleOf,
   inviteRefusal,
+  listIsCut,
   rowAction,
+  rowsLeftToLoad,
   stageOf,
   type ConnectionsTab,
   type TokenStage,
@@ -344,7 +347,7 @@ function InNetwork({ me }: { me: MePayload }) {
   const totals = overview?.totals ?? { received: 0, sent: 0, connected: 0 };
   const tab: ConnectionsTab = chosenTab ?? "received";
   const shown = overview ? overview[tab].length : 0;
-  const remaining = totals[tab] - shown;
+  const remaining = rowsLeftToLoad(totals[tab], shown);
   const now = overview?.readAt ?? 0;
   const shownSuggestions = menuOpen && typed.length >= 2 ? suggestions : [];
 
@@ -533,6 +536,15 @@ function InNetwork({ me }: { me: MePayload }) {
               </button>
             </div>
           )}
+          {overview &&
+            remaining === 0 &&
+            shown > 0 &&
+            listIsCut(totals[tab]) && (
+              <div className="empty">
+                The {CONNECTIONS_MOST_ROWS.toLocaleString("en-US")} newest of{" "}
+                {totals[tab].toLocaleString("en-US")} are shown.
+              </div>
+            )}
         </div>
       </div>
 
