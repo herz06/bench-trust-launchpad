@@ -22,7 +22,10 @@ import type { AccountReader } from "./token-chain";
  * program then enforces the approval itself; these checks decide whether
  * Bench issues one.
  *
- *   1. The requester is signed in, has finished onboarding and has a wallet.
+ *   1. The requester is signed in, has finished onboarding, has a wallet,
+ *      and has accepted Bench's terms as they stand now: the server asks
+ *      for both steps of the sign-up, not only the pages (decided
+ *      2026-11-12).
  *   2. The mint is a Bench token (its token state is our program's PDA), and
  *      its trusted sale is open. A close that lapsed (the token didn't launch
  *      within 7 days) counts as open again, as the program treats it for
@@ -35,7 +38,11 @@ import type { AccountReader } from "./token-chain";
  *   7. The amount is at least the technical minimum deposit (0.001 SOL).
  *
  * Approvals are rate-limited per member (`allow`), right after the member is
- * known and before any chain or database work.
+ * known and before any chain or database work: the terms are asked for
+ * after it.
+ *
+ * Taking a deposit back asks for none of this (trusted-sale-relay.ts): Bench
+ * never stands between a member and their money.
  *
  * Nothing here logs. A granted access holds the member's wallet and the
  * owner's: memory only, never logged, stored together or sent to another
@@ -61,6 +68,8 @@ export type DepositAccessDependencies = {
   memberIdForWallet(wallet: Address): Promise<string | null>;
   /** Whether two members are connected (connections.ts). */
   areConnected(memberA: string, memberB: string): Promise<boolean>;
+  /** Whether the member accepted Bench's terms as they stand now (onboarding.ts: hasAcceptedTerms with TERMS_VERSION). */
+  acceptedTerms(memberId: string): Promise<boolean>;
   /** The member's own wallet, decrypted from their row (wallets.ts). */
   memberWallet(memberId: string): Promise<Address | null>;
   /** Rate limit per member (rate-limit.ts: allowTrustedSaleApproval). */
@@ -77,6 +86,8 @@ export type DepositRefusalCode =
   | "not_onboarded"
   | "no_wallet"
   | "rate_limited"
+  /** The member hasn't accepted the terms as they stand now. */
+  | "terms_not_accepted"
   | "not_a_bench_token"
   | "sale_not_open"
   | "owner_unknown"
@@ -93,6 +104,7 @@ export const DEPOSIT_REFUSAL_STATUS: Record<DepositRefusalCode, number> = {
   not_onboarded: 403,
   no_wallet: 403,
   rate_limited: 429,
+  terms_not_accepted: 403,
   not_a_bench_token: 404,
   sale_not_open: 409,
   owner_unknown: 404,
@@ -230,7 +242,7 @@ export async function checkDepositAccess(
   if (typeof lamports !== "bigint" || lamports <= 0n || lamports > U64_MAX)
     return refuse("bad_request", "Not an amount of lamports");
 
-  // 1. Signed in, onboarded, with a wallet.
+  // 1. Signed in, onboarded, with a wallet, and the terms accepted.
   if (!member) return refuse("signed_out", "Sign in first");
   if (!member.onboardedAt)
     return refuse("not_onboarded", "Finish onboarding first");
@@ -241,6 +253,8 @@ export async function checkDepositAccess(
       "rate_limited",
       "Too many deposit requests; try again in a few minutes"
     );
+  if (!(await deps.acceptedTerms(member.id)))
+    return refuse("terms_not_accepted", "Accept Bench's terms first");
 
   // 2. A Bench token, with its trusted sale open (a lapsed close is open again).
   const token = await findBenchToken(

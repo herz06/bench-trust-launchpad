@@ -53,13 +53,18 @@ export async function runSaleAction(
 }
 
 /**
- * The relay's answers that say it refused before it sent anything
- * (app/lib/server/trusted-sale-relay.ts, trusted-sale-handlers.ts). Any
- * other answer at that stage, and no answer at all, leaves open whether the
- * transaction was sent: `send_failed` covers a send that timed out and a
- * confirmation that didn't come in time.
+ * The relay's answers that say nothing moved (app/lib/server/trusted-sale-
+ * relay.ts, trusted-sale-handlers.ts): it refused before it sent anything,
+ * or what it sent landed and the program refused it (`failed_on_chain`: a
+ * transaction that fails changes nothing but its fee, which Bench pays).
+ * Any other answer at that stage, and no answer at all, leaves open whether
+ * the transaction was sent and may still land: `send_failed` (sending
+ * failed: it may have reached the node) and `not_confirmed` (it was sent,
+ * and its confirmation didn't come in time).
  */
 const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
+  "simulation_unavailable",
+  "failed_on_chain",
   "forbidden",
   "unavailable",
   "bad_request",
@@ -67,6 +72,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "not_onboarded",
   "no_wallet",
   "rate_limited",
+  "terms_not_accepted",
   "not_a_bench_token",
   "sale_not_open",
   "owner_unknown",
@@ -84,6 +90,7 @@ const PASSING: ReadonlySet<string> = new Set([
   "unavailable",
   "send_failed",
   "simulation_failed",
+  "simulation_unavailable",
   "request_failed",
 ]);
 
@@ -129,6 +136,8 @@ function refusalText(action: SaleAction, code: string): string {
       return "You aren't signed in any more. Sign in with X again.";
     case "not_onboarded":
       return "Finish signing up first.";
+    case "terms_not_accepted":
+      return "Bench's terms have changed since you accepted them. Reload the page to read and accept them, then try again.";
     case "no_wallet":
       return "Your wallet can't be read right now.";
     case "rate_limited":
@@ -155,6 +164,18 @@ function refusalText(action: SaleAction, code: string): string {
       return deposit
         ? "The network would refuse this deposit, so it wasn't sent."
         : "The network would refuse this take-back, so it wasn't sent.";
+    case "simulation_unavailable":
+      return deposit
+        ? "The network couldn't be asked to check this deposit, so it wasn't sent."
+        : "The network couldn't be asked to check this take-back, so it wasn't sent.";
+    case "failed_on_chain":
+      return deposit
+        ? "The network refused this deposit."
+        : "The network refused this take-back.";
+    case "wrong_transaction":
+      return deposit
+        ? "What Bench prepared isn't this deposit, so it wasn't signed."
+        : "What Bench prepared isn't this take-back, so it wasn't signed.";
     case "unavailable":
       return "Deposits and take-backs aren't available right now.";
     case "request_failed":
@@ -183,20 +204,22 @@ export function saleErrorMessage(action: SaleAction, error: unknown): string {
     case "maybe_sent":
       return action === "deposit"
         ? "The deposit was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page before you deposit again."
-        : "The take-back was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page.";
+        : "The take-back was handed to Bench, but its confirmation didn't come back. It may still land: look at your position on this page before you take it back again.";
   }
 }
 
 /**
  * Whether the pop-up may offer to try the same action again.
- * - Not a deposit that may have been sent: it may still land, and a second
- *   one beside it would deposit twice. A take-back takes the whole deposit,
- *   so a second one finds nothing left and is refused.
+ * - Not one that may have been sent: it may still land. A second deposit
+ *   beside it would deposit twice; a second take-back would be refused for
+ *   a deposit that is no longer there, and say that nothing was taken back.
+ *   The page reads the member's position again instead, and what it shows
+ *   is what is so.
  * - Not after a refusal that another try can't get past.
  */
-export function saleMayBeRetried(action: SaleAction, error: unknown): boolean {
+export function saleMayBeRetried(_action: SaleAction, error: unknown): boolean {
   const failure = saleFailureOf(error);
-  if (failure.kind === "maybe_sent") return action === "withdraw";
+  if (failure.kind === "maybe_sent") return false;
   if (failure.kind === "refused") return PASSING.has(failure.code);
   return true;
 }

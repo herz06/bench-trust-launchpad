@@ -25,6 +25,12 @@ export function usePeople(): {
   publicNumbers: ReadonlySet<number>;
   /** By token number: the numbers of the viewer's connections connected to its owner. */
   mutual: Readonly<Record<string, number[]>>;
+  /**
+   * Whether the signed-in viewer's own list has come (true for nobody
+   * signed in): until it has, a page can't tell the viewer's connections
+   * from strangers, and must not say which they are.
+   */
+  mineLoaded: boolean;
 } {
   const { me } = useSession();
   const viewer = me?.tokenNumber ?? null;
@@ -43,6 +49,7 @@ export function usePeople(): {
       ? mine.data
       : null;
   const publicPeople = everyone.data?.people;
+  const mineLoaded = viewer === null || own !== null;
   return useMemo(
     () => ({
       people: joinPeople(publicPeople ?? [], own?.people ?? []),
@@ -50,7 +57,8 @@ export function usePeople(): {
         (publicPeople ?? []).map((person) => person.tokenNumber)
       ),
       mutual: own?.mutual ?? NOBODY,
+      mineLoaded,
     }),
-    [publicPeople, own]
+    [publicPeople, own, mineLoaded]
   );
 }

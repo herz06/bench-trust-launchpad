@@ -46,9 +46,10 @@ export function useSaleParticipants(number: number) {
 
 /**
  * A signed-in member's own side of a trusted sale, kept up to date: the SOL
- * in their wallet and what they have deposited, read by their own browser
- * from the chain in one request (app/lib/trusted-sale/ticket.ts). Bench's
- * server is asked for nothing but where the chain is reached.
+ * in their wallet, what they have deposited, and whether the chain keeps the
+ * sale's mint under its token's number, read by their own browser in one
+ * request (app/lib/trusted-sale/ticket.ts). Bench's server is asked for
+ * nothing but where the chain is reached.
  *
  * - Nothing is read without a member, or while `mint` isn't an address.
  * - `position` is null until the first read. `failed` says the last read
@@ -57,17 +58,25 @@ export function useSaleParticipants(number: number) {
  * - `walletMinimum` is what the cluster asks a wallet to hold.
  * - `refresh()` reads again now: after a deposit or a take-back.
  */
-export function useOwnPosition(mint: string | null, wallet: string | null) {
+export function useOwnPosition(
+  sale: { number: number; mint: string } | null,
+  wallet: string | null
+) {
   const { setup, failed: setupFailed } = useTradeSetup();
+  const number = sale?.number ?? null;
+  const mint = sale?.mint ?? null;
   const { data, error, mutate } = useSWR<OwnPosition>(
-    setup && mint && wallet ? ["own-position", mint, wallet] : null,
+    setup && mint && wallet && number !== null
+      ? ["own-position", number, mint, wallet]
+      : null,
     async () => {
-      if (!setup || !mint || !wallet)
+      if (!setup || !mint || !wallet || number === null)
         throw new Error("Not ready to read the chain");
       return loadOwnPosition(setup.reader, {
         programId: setup.config.programId,
         mint: address(mint),
         wallet: address(wallet),
+        number,
       });
     },
     {

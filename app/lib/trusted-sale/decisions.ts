@@ -61,12 +61,26 @@ export type DepositRefusalCode =
 export type DepositRefusal = { code: DepositRefusalCode; message: string };
 
 /**
+ * How a refusal writes an amount: rounded the way that keeps what it says
+ * true. A least amount is rounded up and a most amount down, so that typing
+ * what the sentence names is never refused by the same sentence (with
+ * dollars, a cent is coarser than a lamport).
+ */
+export type AmountWords = {
+  /** A least amount: rounded up. */
+  atLeast(lamports: bigint): string;
+  /** A most amount: rounded down. */
+  atMost(lamports: bigint): string;
+};
+
+/**
  * Why a deposit of `lamports` can't be made; null if it can.
  *
  * Bench pays the transaction's fee and the ticket's rent, so the wallet
  * needs the amount and nothing else. What stays in it must be nothing or
  * at least the wallet's own rent minimum: the network refuses a wallet left
- * with less.
+ * with less. So where everything less than the whole wallet would leave too
+ * little, only the whole wallet can go.
  */
 export function depositRefusal(input: {
   phase: SalePhaseName;
@@ -76,10 +90,9 @@ export function depositRefusal(input: {
   walletLamports: bigint;
   /** What the cluster asks a wallet to hold. */
   walletMinimum: bigint;
-  /** How an amount of SOL is written. */
-  money(lamports: bigint): string;
+  words: AmountWords;
 }): DepositRefusal | null {
-  const { phase, typed, lamports, walletLamports, walletMinimum, money } =
+  const { phase, typed, lamports, walletLamports, walletMinimum, words } =
     input;
   if (phase === "closed")
     return {
@@ -93,22 +106,23 @@ export function depositRefusal(input: {
   if (lamports < MIN_DEPOSIT_LAMPORTS)
     return {
       code: "below_minimum",
-      message: `A deposit is at least ${money(MIN_DEPOSIT_LAMPORTS)}.`,
+      message: `A deposit is at least ${words.atLeast(MIN_DEPOSIT_LAMPORTS)}.`,
     };
   if (lamports > walletLamports)
     return {
       code: "more_than_wallet",
-      message: `Not enough SOL. You have ${money(walletLamports)} in your wallet.`,
+      message: `Not enough SOL. You have ${words.atMost(walletLamports)} in your wallet.`,
     };
   const left = walletLamports - lamports;
   if (left > 0n && left < walletMinimum) {
     const most = walletLamports - walletMinimum;
+    const why = `That would leave ${words.atMost(left)} in your wallet, less than the ${words.atLeast(walletMinimum)} the network asks a wallet to hold.`;
     return {
       code: "leaves_too_little",
       message:
         most >= MIN_DEPOSIT_LAMPORTS
-          ? `That would leave ${money(left)} in your wallet, less than the ${money(walletMinimum)} the network asks a wallet to hold. Deposit up to ${money(most)}, or everything.`
-          : `That would leave ${money(left)} in your wallet, less than the ${money(walletMinimum)} the network asks a wallet to hold. Deposit everything, or less.`,
+          ? `${why} Deposit up to ${words.atMost(most)}, or everything.`
+          : `${why} Only all of it can go: press Max.`,
     };
   }
   return null;
@@ -128,9 +142,9 @@ export function depositPlan(input: {
   solUsd: number | null;
   walletLamports: bigint;
   walletMinimum: bigint;
-  money(lamports: bigint): string;
+  words: AmountWords;
 }): { lamports: bigint | null; refusal: DepositRefusal | null } {
-  const { phase, form, solUsd, walletLamports, walletMinimum, money } = input;
+  const { phase, form, solUsd, walletLamports, walletMinimum, words } = input;
   const lamports = form.all
     ? walletLamports
     : typedLamports(form.text, form.unit, solUsd);
@@ -142,9 +156,97 @@ export function depositPlan(input: {
       lamports,
       walletLamports,
       walletMinimum,
-      money,
+      words,
     }),
   };
+}
+
+/**
+ * What the deposit box shows, in this order, so that what it says never
+ * contradicts the sale's state:
+ * - `launched`: the launch has happened (the token's own state says live,
+ *   and Bench's list doesn't have it yet): nothing moves, and the
+ *   depositors' tokens are being paid out. For everyone.
+ * - `closed`: the owner closed the sale and the launch is on its way:
+ *   nothing moves. For everyone, with the viewer's own deposit where it is
+ *   known.
+ * - `visitor`: nobody is signed in.
+ * - `loading`: the signed-in viewer's own lists of people haven't come yet:
+ *   until they have, the page can't tell a connection from a stranger.
+ * - `owner`, `invited`, `stranger`: as `SaleViewer` says.
+ * - For a connection: `no_wallet` (theirs is still being created),
+ *   `reading` (their own side of the sale hasn't been read, or the last
+ *   read failed), `unconfirmed` (the chain doesn't keep this sale's mint
+ *   under the token's number: nothing is offered), `stale` (the sale's
+ *   figures are older than they may be to act on), and `form`.
+ */
+export type DepositBox =
+  | { kind: "launched" }
+  | { kind: "closed"; deposit: bigint | null }
+  | { kind: "visitor" }
+  | { kind: "loading" }
+  | { kind: "owner" }
+  | { kind: "invited" }
+  | { kind: "stranger"; ownerKnown: boolean }
+  | { kind: "no_wallet" }
+  | { kind: "reading" }
+  | { kind: "unconfirmed" }
+  | { kind: "stale" }
+  | { kind: "form"; lapsed: boolean };
+
+export function depositBoxOf(input: {
+  phase: SalePhaseName;
+  launched: boolean;
+  viewer: SaleViewer;
+  /** Whether the signed-in viewer's own lists of people have come; true for nobody signed in. */
+  peopleLoaded: boolean;
+  /** Whether the viewer has a wallet. */
+  hasWallet: boolean;
+  /** The viewer's own side of the sale as last read; null until it is. */
+  position: { deposit: bigint; mintConfirmed: boolean } | null;
+  /** The last read of it failed. */
+  positionFailed: boolean;
+  /** The sale's figures are too old to act on. */
+  stale: boolean;
+}): DepositBox {
+  const { phase, viewer, position } = input;
+  if (input.launched) return { kind: "launched" };
+  if (phase === "closed")
+    return {
+      kind: "closed",
+      deposit:
+        viewer.kind === "connection" && position && !input.positionFailed
+          ? position.deposit
+          : null,
+    };
+  if (viewer.kind === "visitor") return { kind: "visitor" };
+  if (!input.peopleLoaded) return { kind: "loading" };
+  if (viewer.kind === "owner") return { kind: "owner" };
+  if (viewer.kind === "invited") return { kind: "invited" };
+  if (viewer.kind === "stranger")
+    return { kind: "stranger", ownerKnown: viewer.ownerKnown };
+  if (!input.hasWallet) return { kind: "no_wallet" };
+  if (!position || input.positionFailed) return { kind: "reading" };
+  if (!position.mintConfirmed) return { kind: "unconfirmed" };
+  if (input.stale) return { kind: "stale" };
+  return { kind: "form", lapsed: phase === "lapsed" };
+}
+
+/** How old a sale's figures may be for a deposit to be offered on them. */
+export const SALE_FIGURES_ACT_ON_SECONDS = 60;
+
+/**
+ * Whether figures read at `readAt` are too old to act on at `nowSeconds`
+ * (both Unix seconds). Bench serves the last figures it could read for up
+ * to a minute while the chain can't be read, and a page keeps its last
+ * answer while Bench can't be asked: a deposit waits once they are older
+ * than a minute.
+ */
+export function figuresTooOld(input: {
+  readAt: number;
+  nowSeconds: number;
+}): boolean {
+  return input.nowSeconds - input.readAt > SALE_FIGURES_ACT_ON_SECONDS;
 }
 
 /**

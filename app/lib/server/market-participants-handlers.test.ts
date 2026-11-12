@@ -35,6 +35,8 @@ let participants: SaleParticipantsRead | null;
 let numbers: Map<string, number>;
 /** What the handler asked, in order. */
 let asked: string[];
+/** The figures each participants read was asked at, in order. */
+let askedAt: unknown[];
 let errors: string[];
 let spies: ReturnType<typeof spyOn>[];
 
@@ -62,6 +64,7 @@ beforeEach(() => {
   // Anna owns TT 9; the other two own no Bench token.
   numbers = new Map([[ANNA as string, 9]]);
   asked = [];
+  askedAt = [];
   errors = [];
   spies = [
     spyOn(console, "error").mockImplementation((...line: unknown[]) => {
@@ -100,8 +103,9 @@ function deps(
       asked.push(`figures ${number}`);
       return number === "31" ? figures : null;
     },
-    saleParticipants: async (number) => {
+    saleParticipants: async (number, at) => {
       asked.push(`participants ${number}`);
+      askedAt.push(at);
       return number === "31" ? participants : null;
     },
     partyNumbers: async (wallets) => {
@@ -128,6 +132,7 @@ describe("GET /api/market/tokens/<number>/participants", () => {
     expect(MARKET_MAX_AGE_SECONDS).toBe(5);
     expect(await body(response)).toEqual({
       readAt: READ_AT,
+      stale: false,
       total: 3,
       participants: [
         {
@@ -161,6 +166,9 @@ describe("GET /api/market/tokens/<number>/participants", () => {
       "participants 31",
       "numbers 3",
     ]);
+    // The participants are asked for at the figures just read: the book
+    // reads them again only where those have changed.
+    expect(askedAt).toEqual([figures]);
     expect(errors).toEqual([]);
   });
 
@@ -195,6 +203,7 @@ describe("GET /api/market/tokens/<number>/participants", () => {
     expect(Object.keys(answer).sort()).toEqual([
       "participants",
       "readAt",
+      "stale",
       "total",
     ]);
     for (const one of answer.participants) {
@@ -206,8 +215,6 @@ describe("GET /api/market/tokens/<number>/participants", () => {
         "usd",
       ]);
     }
-    // Whether the last read failed isn't said: the time is.
-    expect(text).not.toContain("stale");
   });
 
   test("numbers that can't be had, or aren't numbers, leave every participant a wallet", async () => {
@@ -305,6 +312,7 @@ describe("GET /api/market/tokens/<number>/participants", () => {
     expect(response.status).toBe(200);
     expect(await body(response)).toEqual({
       readAt: READ_AT,
+      stale: false,
       total: 0,
       participants: [],
     });
@@ -322,10 +330,24 @@ describe("GET /api/market/tokens/<number>/participants", () => {
     const answer = await body(response);
     expect(answer.total).toBe(1_234);
     expect(answer.participants).toHaveLength(100);
-    // The time they were read, however old.
+    // The time they were read, however old, and that a newer list is due.
     expect(answer.readAt).toBe(READ_AT - 40);
+    expect(answer.stale).toBe(true);
     expect(answer.participants[0].amount.lamports).toBe("1000000000");
     expect(answer.participants[99].amount.lamports).toBe("901000000");
+  });
+
+  test("a list a newer one is due for is said to be stale; only a yes is a yes", async () => {
+    participants = { ...participants!, stale: true };
+    expect(
+      (await body(await handleMarketParticipants("31", deps()))).stale
+    ).toBe(true);
+    for (const not of [undefined, "true", 1, null]) {
+      participants = { ...participants!, stale: not as unknown as boolean };
+      expect(
+        (await body(await handleMarketParticipants("31", deps()))).stale
+      ).toBe(false);
+    }
   });
 
   test("every amount travels as a decimal string, written out in full", async () => {
