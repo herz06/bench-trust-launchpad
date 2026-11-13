@@ -151,7 +151,7 @@ Then it signs the 121-byte message `"bench-approval-v1"` (17) + program id (32) 
   - the minimum, and the checks above;
   - the member's signature.
 
-  Then `bench_payer` signs, and the relay simulates, sends and confirms.
+  The relay simulates it as the member signed it, and only then does `bench_payer` sign, so no transaction Bench decides not to send leaves it signed (since step 10, part 6; before, it signed first). Then it sends and confirms. A second request of the same member while one is on its way is refused before anything is read (`relay_pending`, `change_pending`), and a deposit approval Bench has already relayed once is refused again until it expires (`approval_used`): one approval signed into many deposits would otherwise have each fail on-chain at Bench's fee.
 - **Both routes** are same-origin only and rate-limited per member, and their logs carry refusal codes only.
 - **Withdrawals need no approval.** The relay pays their fee as well, but the program doesn't need Bench's signature for one, so a depositor can also withdraw without Bench.
 - **Verified on devnet 2026-11-09** with generated members: deposits, withdrawals, a deposit again right after a withdrawal, and a refusal for a member who wasn't connected.
