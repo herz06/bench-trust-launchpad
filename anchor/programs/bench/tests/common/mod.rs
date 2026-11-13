@@ -1125,6 +1125,22 @@ pub fn fails_bench(result: TxResult, index: u8, error: bench::BenchError) {
     fails_with(result, index, bench_code(error));
 }
 
+/// The transaction failed in instruction `index` with Anchor's error `code`,
+/// caused by the account named `account`.
+#[track_caller]
+pub fn fails_on_account(result: TxResult, index: u8, code: anchor_lang::error::ErrorCode, account: &str) {
+    let logs = match &result {
+        Err(failed) => failed.meta.logs.join("\n"),
+        Ok(_) => String::new(),
+    };
+    fails_with(result, index, anchor_code(code));
+    let said = format!("caused by account: {account}.");
+    assert!(logs.contains(&said), "expected the error on `{account}`; logs:\n{logs}");
+}
+
+/// DAMM v2's error 6015, `PriceRangeViolation`: a trade past the pool's range.
+pub const DAMM_PRICE_RANGE_VIOLATION: u32 = 6015;
+
 /// The transaction failed in instruction `index` (any error), e.g. in the precompile.
 #[track_caller]
 pub fn fails_at(result: TxResult, index: u8) -> TransactionError {

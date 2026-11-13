@@ -169,7 +169,7 @@ fn only_the_owner_claims() {
     let stranger = Keypair::new();
     let mut ix = pad.claim_fees_ix(&payer);
     ix.accounts[1].pubkey = stranger.pubkey();
-    assert!(pad.env.send(&[ix], &[&stranger]).is_err());
+    fails_with(pad.env.send(&[ix], &[&stranger]), 0, anchor_code(ErrorCode::ConstraintSeeds));
 
     // The owner's wallet named, but not signing.
     let ix = unsigned(pad.claim_fees_ix(&payer), &owner);
@@ -225,8 +225,8 @@ fn a_token_that_isn_t_live_has_no_fees_to_claim_or_collect() {
     let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
-    assert!(pad.try_claim().is_err());
-    assert!(pad.try_collect().is_err());
+    fails_on_account(pad.try_claim(), 0, ErrorCode::AccountNotInitialized, "launch_record");
+    fails_on_account(pad.try_collect(), 0, ErrorCode::AccountNotInitialized, "launch_record");
 }
 
 /// The pool and the position are the launch record's: another token's, or an

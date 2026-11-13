@@ -144,8 +144,15 @@ fn nothing_is_swept_while_the_treasury_is_unset() {
     let mut env = Env::new();
     env.send_lamports(&bench_fees_pda(), LAMPORTS_PER_SOL);
     let before = env.balance(&bench_fees_pda());
+    // The account the fees collect in is found by the bump `set_treasury`
+    // stores, which isn't there yet: the seeds don't match, whatever treasury
+    // is named. (The handler's own `TreasuryNotSet` comes after that check.)
     for treasury in [Pubkey::default(), Pubkey::new_unique()] {
-        assert!(env.send(&[sweep_treasury_ix(&treasury)], &[]).is_err());
+        fails_with(
+            env.send(&[sweep_treasury_ix(&treasury)], &[]),
+            0,
+            anchor_code(anchor_lang::error::ErrorCode::ConstraintSeeds),
+        );
     }
     assert_eq!(env.balance(&bench_fees_pda()), before);
 }

@@ -128,6 +128,30 @@ fn refuses_without_user_presence_and_verification() {
 }
 
 #[test]
+fn refuses_a_signed_message_shorter_than_webauthn_s() {
+    // The precompile verifies whatever message the passkey signed. Bench then
+    // requires WebAuthn's: at least 37 bytes of authenticator data, then the
+    // 32-byte hash of the client data. Anything shorter is refused before a
+    // byte of it is read.
+    let mut env = Env::new();
+    let passkey = SoftPasskey::from_seed("k1");
+    let owner = Keypair::new();
+    let (_, proof) = env.proof(&passkey, &owner.pubkey(), &passkey.key(), &Opts::default());
+    let attempt = |env: &mut Env, len: usize| {
+        let message = vec![FLAGS_UP_UV; len];
+        let signature = passkey.sign(&message);
+        let check = secp256r1_ix(secp256r1_data(&passkey.key(), &signature, &message, 1, 0xFFFF));
+        let ix = register_ix(&env.payer.pubkey(), &owner.pubkey(), passkey.key(), proof.clone());
+        env.send(&[check, ix], &[&owner])
+    };
+    for len in [0, 37, 68] {
+        fails_bench(attempt(&mut env, len), 1, BenchError::BadPasskeyMessage);
+    }
+    // At 69 bytes the length is right, and it is the challenge that's wrong.
+    fails_bench(attempt(&mut env, 69), 1, BenchError::WrongPasskeyChallenge);
+}
+
+#[test]
 fn refuses_client_data_from_another_site() {
     let mut env = Env::new();
     let passkey = SoftPasskey::from_seed("k1");
@@ -252,7 +276,7 @@ fn registers_only_once() {
     let mut env = Env::new();
     let owner = Keypair::new();
     ok(env.register(&owner, &SoftPasskey::from_seed("k1")));
-    fails_at(env.register(&owner, &SoftPasskey::from_seed("k2")), 1);
+    fails_in_use(env.register(&owner, &SoftPasskey::from_seed("k2")), 1, &pull_keys_pda(&owner.pubkey()));
     assert_eq!(
         env.pull_keys(&owner.pubkey()).unwrap().registered(),
         &[SoftPasskey::from_seed("k1").key()]

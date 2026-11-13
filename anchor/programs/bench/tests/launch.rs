@@ -383,7 +383,12 @@ fn the_rent_budget_is_lent_not_spent() {
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     let payer = stranger(&mut pad);
-    fails_at(try_launch(&mut pad, &payer, 0), 1);
+    let refused = try_launch(&mut pad, &payer, 0);
+    let logs = refused.as_ref().err().map(|failed| failed.meta.logs.join("\n")).unwrap_or_default();
+    // The System Program, called by DAMM v2 for its first account, refuses
+    // for want of lamports (its error 1).
+    fails_with(refused, 1, 1);
+    assert!(logs.contains("insufficient lamports"), "logs:\n{logs}");
     assert_eq!(pad.state().phase, SalePhase::Closed);
     assert!(!pad.exists(&pad.addresses().pool));
 }

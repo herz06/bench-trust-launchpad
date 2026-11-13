@@ -140,7 +140,11 @@ fn a_pull_needs_the_owner_s_wallet_and_their_passkey() {
     let (check, approval) = pad.pull_approval(&Opts::default());
     let mut ix = pad.withdraw_all_ix(&pad.env.payer.pubkey(), approval);
     ix.accounts[1].pubkey = stranger.pubkey();
-    assert!(pad.env.send(&[check, ix], &[&stranger]).is_err());
+    fails_with(
+        pad.env.send(&[check, ix], &[&stranger]),
+        1,
+        anchor_code(anchor_lang::error::ErrorCode::ConstraintSeeds),
+    );
 
     // The wallet alone, with a passkey that isn't registered.
     let other = SoftPasskey::from_seed("someone else's passkey");
@@ -225,7 +229,12 @@ fn a_token_that_isn_t_live_can_t_be_pulled() {
     let mut pad = Launchpad::new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
-    assert!(pad.try_pull().is_err());
+    fails_on_account(
+        pad.try_pull(),
+        1,
+        anchor_lang::error::ErrorCode::AccountNotInitialized,
+        "launch_record",
+    );
 }
 
 // ------------------------------------------------------------------ cycles
@@ -270,10 +279,10 @@ fn the_token_trades_on_after_a_pull_and_can_be_pulled_again() {
     // someone buys again. Then they sell against that buyer's SOL: as many
     // tokens as it bought, for next to nothing; an exact-in sell of more
     // than the pool can pay for is still refused.
-    assert!(pad.try_sell(&buyer, bought).is_err());
+    fails_with(pad.try_sell(&buyer, bought), 1, DAMM_PRICE_RANGE_VIOLATION);
     let next_buyer = pad.trader();
     let room = pad.buy(&next_buyer, LAMPORTS_PER_SOL / 100);
-    assert!(pad.try_sell(&buyer, bought).is_err());
+    fails_with(pad.try_sell(&buyer, bought), 1, DAMM_PRICE_RANGE_VIOLATION);
     let back = pad.sell(&buyer, room / 2);
     assert!(back > 0 && back <= LAMPORTS_PER_SOL / 100, "sold for {back}");
 }
