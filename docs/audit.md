@@ -15,7 +15,7 @@ For the auditors, and for Bench while the audit runs. The design docs are the so
 
 **Out of scope:** DAMM v2, Metaplex and SPL Token themselves; the app's pages, market data and jobs, except where they call the code above; Turnkey; the hosting.
 
-**The commit:** the one devnet runs once it is upgraded after step 10, part 6 (its verifiable build's hash is recorded here then). From then on the program and the signing code change only for the audit's findings. No tag is set for now (decided 2026-11-13).
+**The commit:** `aefb83a` (`main` after #52). Its verifiable build has SHA-256 `b616ecfab5d9b9bbff882ba75d72a192bdcce47b33b0f50c61482616314609cb` (906,200 bytes): CI run 43493811178 built it from #52's merge commit, whose files are `aefb83a`'s, and kept it as the run's artifact (`bench-verifiable-ed18e3c1…`, until 2027-02-11). A local `anchor build` gives the same file. Devnet runs exactly that file since 2026-11-13 (Devnet, below). From then on the program and the signing code change only for the audit's findings. No tag is set for now (decided 2026-11-13).
 
 ## Roles and keys
 
@@ -74,4 +74,4 @@ The accepted ones are said where they apply. The main places:
 ## Devnet
 
 - Program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`; Meteora's DAMM v2 `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`; Bench's DAMM v2 config `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`; the treasury `EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR`.
-- Devnet runs the build from before step 10's program changes until its upgrade to the audited build, whose hash is then recorded here.
+- Devnet runs the audited build since 2026-11-13, 21:23 UTC: the program read back from devnet is that file byte for byte (SHA-256 `b616ecfa…609cb`). Its account was extended by 22,456 bytes first (`rYgkA7EGEZSWP5u3p3vdVWa5piBWGmopUTipRb9yc55D7Ht3TcMN8d4MgeoZuRLr7UB1ekuVWEGxBdjdvDbbBo8`), then upgraded (`5yfRsi8x4DbEoXMZqc48ekAroWm7Xx9vwY1aRWaEvP79EnpzswQUqip9Yphf86hhMDTChfMMx1GT88PwzjqfiY4q`, slot 521958384). The checks run on it afterwards are in `docs-index.md` (step 10, part 6, "Verified on devnet 2026-11-13").

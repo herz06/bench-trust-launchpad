@@ -12,6 +12,12 @@
  *   npm run close-and-launch:devnet -- --deposit <from>:<owner>:<SOL>
  *       <from> deposits into <owner>'s trusted sale, through Bench's prepare
  *       and relay code (to shape a sale before closing it).
+ *   npm run close-and-launch:devnet -- --withdraw <from>:<owner>
+ *       <from> takes back all they deposited in <owner>'s trusted sale,
+ *       through the same code; the sale's total must fall by exactly their
+ *       ticket's amount, and the ticket be left empty. An empty ticket stays
+ *       until its last approval has expired (at most 15 minutes); then
+ *       `npm run trusted-sale:devnet -- --close-due` closes it.
  *   npm run close-and-launch:devnet -- --expect-refusal <owner>
  *       while launches aren't open: a close must be refused, by Bench's
  *       prepare and by the program. The close is only simulated; a pull key
@@ -52,7 +58,8 @@
  * database (migration 0008).
  *
  * Settings come from .env.local (SOLANA_RPC_URL, BENCH_PAYER_KEYPAIR_PATH,
- * DATABASE_URL, and for `--deposit` APPROVAL_SIGNER_KEYPAIR_PATH). A variable
+ * DATABASE_URL, and for `--deposit` and `--withdraw`
+ * APPROVAL_SIGNER_KEYPAIR_PATH). A variable
  * set on the command line wins over the file: to rehearse on a local chain
  * that forks devnet, set SOLANA_RPC_URL to it. Dev builds with the fake
  * Turnkey organization only, on a local database: never real members.
@@ -77,6 +84,7 @@ import {
   fetchGlobal,
   fetchMaybeLaunchRecord,
   fetchMaybePullKeys,
+  fetchMaybeTicket,
   fetchMaybeTokenState,
   findGlobalPda,
   findPullKeysPda,
@@ -138,6 +146,7 @@ import { createLauncherDependencies } from "../app/lib/server/launcher-runtime";
 import { relayPullKeyTransaction } from "../app/lib/server/pull-key-relay";
 import { createRelayRpc } from "../app/lib/server/relay-rpc";
 import {
+  findTicketAddress,
   prepareTrustedSaleTransaction,
   relayTrustedSaleTransaction,
   TrustedSaleError,
@@ -155,7 +164,7 @@ import {
 const TAG = "close-and-launch:devnet";
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 const USAGE =
-  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--expect-refusal <owner>] [--close <owner>] [--launch <owner>] …";
+  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--withdraw <from>:<owner>] [--expect-refusal <owner>] [--close <owner>] [--launch <owner>] …";
 
 /**
  * For the simulated close of `--expect-refusal`: `close_sale` used 9,006
@@ -187,6 +196,7 @@ const formatSol = (lamports: bigint) => {
 
 type Step =
   | { kind: "deposit"; from: string; owner: string; lamports: bigint }
+  | { kind: "withdraw"; from: string; owner: string }
   | { kind: "expect-refusal"; owner: string }
   | { kind: "close"; owner: string }
   | { kind: "launch"; owner: string };
@@ -211,6 +221,11 @@ function parseSteps(args: readonly string[]): Step[] {
         refuse(`--deposit: ${sol} isn't an amount of SOL`);
       }
       steps.push({ kind: "deposit", from, owner, lamports });
+    } else if (flag === "--withdraw") {
+      const [from, owner, ...rest] = value.split(":");
+      if (!from || !owner || rest.length > 0)
+        refuse(`--withdraw takes <from>:<owner>; ${USAGE}`);
+      steps.push({ kind: "withdraw", from, owner });
     } else refuse(`unknown argument ${flag}; ${USAGE}`);
   }
   return steps;
@@ -420,24 +435,53 @@ async function survey() {
   }
 }
 
-// ---------------------------------------------------------------- a deposit
+// ---------------------------------------------------------------- a deposit or a take-back
 
-async function deposit(step: Extract<Step, { kind: "deposit" }>) {
+/** A depositor's ticket in a mint's trusted sale; null if there is none. */
+async function ticketOf(mint: Address, depositor: Address) {
+  const found = await fetchMaybeTicket(
+    rpc,
+    await findTicketAddress(mint, depositor),
+    confirmed
+  );
+  return found.exists ? found.data : null;
+}
+
+/**
+ * `--deposit` and `--withdraw`: <from> deposits into <owner>'s trusted sale,
+ * or takes back all they deposited, through Bench's prepare and relay code.
+ * A take-back is read back: the sale's total fell by exactly the ticket's
+ * amount, with one depositor fewer, and the ticket is left empty.
+ */
+async function trustedSaleStep(
+  step: Extract<Step, { kind: "deposit" | "withdraw" }>
+) {
   const from = memberNamed(step.from);
   const owner = memberNamed(step.owner);
-  const label = `${from.handle} → sale of ${owner.handle}: deposit ${formatSol(step.lamports)} SOL`;
+  const label =
+    step.kind === "deposit"
+      ? `${from.handle} → sale of ${owner.handle}: deposit ${formatSol(step.lamports)} SOL`
+      : `${from.handle} → sale of ${owner.handle}: take back all deposited`;
   const token = await tokenOf(owner);
-  if (!token) {
-    say(`${label}: ${owner.handle} has no token`);
+  const wallet = await memberWallet(from.id);
+  if (!token || !wallet) {
+    say(
+      `${label}: ${token ? `${from.handle} has no wallet` : `${owner.handle} has no token`}`
+    );
     failures.push(label);
     return;
   }
+  const mint = token.state.mint;
   try {
+    const ticket =
+      step.kind === "withdraw" ? await ticketOf(mint, wallet) : null;
     // As the routes wire it (no rate limit for this script).
     const deps = await createTrustedSaleDependencies(() => true);
     const { transaction } = await prepareTrustedSaleTransaction(
       from,
-      { action: "deposit", mint: token.state.mint, lamports: step.lamports },
+      step.kind === "deposit"
+        ? { action: "deposit", mint, lamports: step.lamports }
+        : { action: "withdraw", mint },
       deps
     );
     const result = await relayTrustedSaleTransaction(
@@ -446,6 +490,26 @@ async function deposit(step: Extract<Step, { kind: "deposit" }>) {
       deps
     );
     say(`${label}: ${result.signature}`);
+    if (step.kind === "deposit") return;
+    const taken = ticket?.amount ?? 0n;
+    const after = await tokenOf(owner);
+    say(`  ${from.handle}'s ticket held ${formatSol(taken)} SOL`);
+    check(
+      "the sale's total fell by exactly the ticket's amount",
+      after?.state.presaleTotal === token.state.presaleTotal - taken,
+      `${formatSol(token.state.presaleTotal)} → ${formatSol(after?.state.presaleTotal ?? 0n)} SOL`
+    );
+    check(
+      "one depositor fewer",
+      after?.state.depositors === token.state.depositors - 1,
+      `${token.state.depositors} → ${after?.state.depositors}`
+    );
+    const left = await ticketOf(mint, wallet);
+    check(
+      "the ticket is left, empty, until its approval expires",
+      left !== null && left.amount === 0n,
+      left ? `${left.amount} lamports` : "no ticket"
+    );
   } catch (error) {
     say(`${label}: failed (${reasonOf(error)})`);
     failures.push(label);
@@ -947,7 +1011,8 @@ async function readBackPayouts(input: {
 try {
   if (steps.length === 0) await survey();
   for (const step of steps) {
-    if (step.kind === "deposit") await deposit(step);
+    if (step.kind === "deposit" || step.kind === "withdraw")
+      await trustedSaleStep(step);
     else if (step.kind === "expect-refusal")
       await expectRefusal(memberNamed(step.owner));
     else if (step.kind === "close") await closeSale(memberNamed(step.owner));
