@@ -58,7 +58,7 @@ import type { MessageSigner } from "./bench-payer";
 import {
   decodeWireTransaction,
   INSTRUCTIONS_SYSVAR_ADDRESS,
-  MAX_PRIORITY_FEE_LAMPORTS,
+  malformedV1Message,
   SYSTEM_PROGRAM_ADDRESS,
   type RelayRpc,
 } from "./pull-key-relay";
@@ -395,12 +395,11 @@ function checkBudget(
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT} bytes`
     );
-  if (
-    priorityFeeLamports !== undefined &&
-    priorityFeeLamports > MAX_PRIORITY_FEE_LAMPORTS
-  )
+  // Bench pays the fee, and its pages set no priority fee: a member's own
+  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  if (priorityFeeLamports !== undefined)
     throw badTransaction(
-      `The priority fee may be at most ${MAX_PRIORITY_FEE_LAMPORTS} lamports`
+      "Bench pays this transaction's fee, so it carries no priority fee"
     );
   if (heapSize !== undefined)
     throw badTransaction(
@@ -487,6 +486,8 @@ async function checkTrustedSaleTransaction(
     throw badTransaction("The transaction message has unexpected bytes");
   if (compiled.version !== 1)
     throw badTransaction("Only version 1 transactions are relayed");
+  const malformed = malformedV1Message(compiled);
+  if (malformed) throw badTransaction(malformed);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -675,7 +676,8 @@ async function checkTrustedSaleTransaction(
 
 /**
  * Re-checks everything, trusting nothing from prepare:
- * - v1, fee payer bench_payer, budget within caps;
+ * - v1, a message a cluster can read as kit does (malformedV1Message), fee
+ *   payer bench_payer, budget within caps;
  * - exactly [Ed25519, presale_deposit] or [presale_withdraw];
  * - every account as expected for the member's own wallet and this mint;
  * - the approval our key's, for this program, wallet and mint, now ≤ expiry ≤ now + 900;

@@ -50,7 +50,6 @@ import {
   type ClaimFeesDependencies,
   type ClaimFeesErrorCode,
 } from "./claim-fees-relay";
-import { MAX_PRIORITY_FEE_LAMPORTS } from "./pull-key-relay";
 import { FEES, hold, RENT, setup, SOL, WSOL_RENT } from "./test-claim-fees";
 import { decode, MEMBER, newKeys, signAs, SYSTEM_PROGRAM } from "./test-pull";
 import { testBlockhash } from "./test-token-chain";
@@ -818,9 +817,9 @@ describe("relay", () => {
           CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT - 1,
       },
       { ...BUDGET, heapSize: 64 * 1024 },
-      // What other relays take is still a fee Bench's payer would pay.
+      // Any priority fee is one Bench's payer would pay.
       { ...BUDGET, priorityFeeLamports: 1n },
-      { ...BUDGET, priorityFeeLamports: MAX_PRIORITY_FEE_LAMPORTS },
+      { ...BUDGET, priorityFeeLamports: 20_000n },
     ];
     for (const config of configs) {
       const wire = await signAs(

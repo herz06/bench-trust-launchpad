@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 import {
   AccountRole,
   appendTransactionMessageInstructions,
+  getBase64Decoder,
   compileTransaction,
   createNoopSigner,
   createTransactionMessage,
@@ -52,6 +53,7 @@ import {
 } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 import { INSTRUCTIONS_SYSVAR_ADDRESS } from "./pull-key-relay";
+import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import {
   createFakeChain,
   deployPrograms,
@@ -905,5 +907,338 @@ describe("relay", () => {
       failed_on_chain: 422,
     });
     expect(new TrustedSaleError("not_confirmed", "x").status).toBe(504);
+  });
+});
+
+// ---------------------------------------------------------------- what the checks hadn't been tried with (step 10)
+
+describe("relay: the cases step 10's fuzzing added", () => {
+  /** `wire` rewritten by `edit` (testing/v1-wire.ts reads and writes it), then signed by the buyer. */
+  async function rewritten(wire: string, edit: (tx: V1) => V1) {
+    const parsed = parseV1(Uint8Array.from(getBase64Encoder().encode(wire)));
+    if (!parsed.ok) throw new Error(parsed.why);
+    return signAs(getBase64Decoder().decode(encodeV1(edit(parsed.tx))), buyer);
+  }
+  const relay = (wire: string) =>
+    relayTrustedSaleTransaction(buyerMember(), wire, deps());
+  async function refusedBeforeSigning(wire: string, message: RegExp) {
+    const error = await refused(relay(wire), "bad_transaction");
+    expect(error.status).toBe(400);
+    expect(error.message).toMatch(message);
+    expect(payer.signed).toHaveLength(0);
+    expect(rpc.simulations).toHaveLength(0);
+  }
+  const deposit = async () => compile(await depositInstructions());
+  async function withdrawal() {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const { transaction } = await prepareTrustedSaleTransaction(
+      buyerMember(),
+      { action: "withdraw", mint: MINT },
+      deps()
+    );
+    return transaction;
+  }
+  /** Index of `address` among the static accounts. */
+  const indexOf = (tx: V1, address: Address) =>
+    tx.accounts.findIndex(
+      (bytes) => getAddressDecoder().decode(bytes) === address
+    );
+
+  test("another version: legacy or version 0", async () => {
+    const instructions = await depositInstructions();
+    for (const version of ["legacy", 0] as const) {
+      const message = pipe(
+        createTransactionMessage({ version }),
+        (m) =>
+          setTransactionMessageFeePayerSigner(
+            createNoopSigner(payer.address),
+            m
+          ),
+        (m) =>
+          setTransactionMessageLifetimeUsingBlockhash(
+            {
+              blockhash: testBlockhash(2) as Blockhash,
+              lastValidBlockHeight: 1_000n,
+            },
+            m
+          ),
+        (m) => appendTransactionMessageInstructions(instructions, m)
+      );
+      await refusedBeforeSigning(
+        await signAs(
+          getBase64EncodedWireTransaction(compileTransaction(message)),
+          buyer
+        ),
+        /version 1/
+      );
+    }
+  });
+
+  test("a larger heap, or any priority fee: Bench pays the fee, and its pages set none", async () => {
+    const instructions = await depositInstructions();
+    const budget = {
+      computeUnitLimit: DEPOSIT_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    };
+    await refusedBeforeSigning(
+      await signAs(
+        compile(instructions, { config: { ...budget, heapSize: 64 * 1024 } }),
+        buyer
+      ),
+      /heap/
+    );
+    for (const priorityFeeLamports of [0n, 1n, 20_000n, 20_001n]) {
+      await refusedBeforeSigning(
+        await signAs(
+          compile(instructions, {
+            config: { ...budget, priorityFeeLamports },
+          }),
+          buyer
+        ),
+        /priority fee/
+      );
+    }
+    const without = await relay(
+      await signAs(compile(instructions, { config: budget }), buyer)
+    );
+    expect(without.action).toBe("deposit");
+  });
+
+  test("config mask bits no setting has", async () => {
+    for (const bit of [5, 20, 31])
+      await refusedBeforeSigning(
+        await rewritten(await deposit(), (tx) => ({
+          ...tx,
+          configMask: (tx.configMask | (1 << bit)) >>> 0,
+        })),
+        /bits no setting has/
+      );
+    await refusedBeforeSigning(
+      await rewritten(await withdrawal(), (tx) => ({
+        ...tx,
+        configMask: (tx.configMask | (1 << 9)) >>> 0,
+      })),
+      /bits no setting has/
+    );
+  });
+
+  test("an extra signer: another wallet signing too", async () => {
+    const instructions = await depositInstructions();
+    const [check, presale] = instructions;
+    const extra: Instruction = {
+      ...presale,
+      accounts: [
+        ...presale.accounts!,
+        { address: other.address, role: AccountRole.READONLY_SIGNER },
+      ],
+    };
+    const error = await refused(
+      relay(await signAs(await signAs(compile([check, extra]), buyer), other)),
+      "bad_transaction"
+    );
+    expect(error.message).toMatch(/accounts|signers/);
+    expect(payer.signed).toHaveLength(0);
+  });
+
+  test("roles: the global settings or the instructions sysvar writable, the sale's vault read-only, the depositor not signing", async () => {
+    const [check, presale] = await depositInstructions();
+    const roles: Array<[number, AccountRole, RegExp]> = [
+      [2, AccountRole.WRITABLE, /writable/],
+      [6, AccountRole.WRITABLE, /writable/],
+      [0, AccountRole.WRITABLE, /signers/],
+    ];
+    for (const [slot, role, message] of roles) {
+      const changed: Instruction = {
+        ...presale,
+        accounts: presale.accounts!.map((meta, i) =>
+          i === slot ? { address: meta.address, role } : meta
+        ),
+      };
+      const wire = compile([check, changed]);
+      const signed = slot === 0 ? wire : await signAs(wire, buyer);
+      await refusedBeforeSigning(signed, message);
+    }
+    // A read-only sale vault only fails in the program: the relay's statement
+    // pins what may be writable, not what must be.
+    const readonlyVault: Instruction = {
+      ...presale,
+      accounts: presale.accounts!.map((meta, i) =>
+        i === 4 ? { address: meta.address, role: AccountRole.READONLY } : meta
+      ),
+    };
+    expect(
+      (await relay(await signAs(compile([check, readonlyVault]), buyer))).action
+    ).toBe("deposit");
+  });
+
+  test("bytes appended to the wire, and trailing bytes in the deposit's or the withdrawal's data", async () => {
+    const signed = await signAs(await deposit(), buyer);
+    const appended = getBase64Decoder().decode(
+      Uint8Array.from([...getBase64Encoder().encode(signed), 0, 1, 2])
+    );
+    await refusedBeforeSigning(appended, /unexpected bytes/);
+    const withData = (extra: number[]) => (tx: V1) => ({
+      ...tx,
+      instructions: tx.instructions.map((ix, i) =>
+        i === tx.instructions.length - 1
+          ? { ...ix, data: Uint8Array.from([...ix.data, ...extra]) }
+          : ix
+      ),
+    });
+    await refusedBeforeSigning(
+      await rewritten(await deposit(), withData([0])),
+      /data can't be read/
+    );
+    await refusedBeforeSigning(
+      await rewritten(await withdrawal(), withData([7, 7])),
+      /data can't be read/
+    );
+  });
+
+  test("each account of a deposit and of a withdrawal, repointed to each other account of the message", async () => {
+    // Every position of every instruction, not a random few: a check that
+    // skips one position must be noticed whatever the seed. Any refusal
+    // will do (a depositor's slot is refused as not the member's own
+    // wallet), as long as nothing was signed or simulated.
+    const refusedAtAll = async (wire: string) => {
+      let error: unknown;
+      try {
+        await relay(wire);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(TrustedSaleError);
+      expect((error as TrustedSaleError).status).toBeLessThan(500);
+      expect(payer.signed).toHaveLength(0);
+      expect(rpc.simulations).toHaveLength(0);
+    };
+    for (const wire of [await deposit(), await withdrawal()]) {
+      const parsed = parseV1(Uint8Array.from(getBase64Encoder().encode(wire)));
+      if (!parsed.ok) throw new Error(parsed.why);
+      let tried = 0;
+      for (const [i, instruction] of parsed.tx.instructions.entries())
+        for (const slot of instruction.accounts.keys())
+          for (const to of parsed.tx.accounts.keys()) {
+            if (instruction.accounts[slot] === to) continue;
+            await refusedAtAll(
+              await rewritten(wire, (tx) => ({
+                ...tx,
+                instructions: tx.instructions.map((one, j) =>
+                  j === i
+                    ? {
+                        ...one,
+                        accounts: one.accounts.map((account, k) =>
+                          k === slot ? to : account
+                        ),
+                      }
+                    : one
+                ),
+              }))
+            );
+            tried += 1;
+          }
+      expect(tried).toBeGreaterThan(20);
+    }
+  });
+
+  test("another sale's vault, another depositor's ticket, another global", async () => {
+    const [check, presale] = await depositInstructions();
+    const [vault2] = await findSaleVaultPda({ mint: MINT2 });
+    const [fakeGlobal] = await getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [new TextEncoder().encode("not-global")],
+    });
+    for (const [slot, address] of [
+      [4, vault2],
+      [5, await findTicketAddress(MINT, other.address)],
+      [2, fakeGlobal],
+    ] as const) {
+      const changed: Instruction = {
+        ...presale,
+        accounts: presale.accounts!.map((meta, i) =>
+          i === slot ? { address, role: meta.role } : meta
+        ),
+      };
+      await refusedBeforeSigning(
+        await signAs(compile([check, changed]), buyer),
+        /unexpected accounts/
+      );
+    }
+  });
+
+  test("an index past the accounts, in a deposit or a withdrawal: 400, not a crash the route answers 502", async () => {
+    const past = (tx: V1): V1 => ({
+      ...tx,
+      instructions: tx.instructions.map((ix, i) =>
+        i === tx.instructions.length - 1
+          ? {
+              ...ix,
+              accounts: [...ix.accounts.slice(0, -1), tx.accounts.length + 1],
+            }
+          : ix
+      ),
+    });
+    await refusedBeforeSigning(
+      await rewritten(await deposit(), past),
+      /doesn't have/
+    );
+    await refusedBeforeSigning(
+      await rewritten(await withdrawal(), past),
+      /doesn't have/
+    );
+  });
+
+  test("an account named twice, the copy unused", async () => {
+    const twice = (tx: V1): V1 => ({
+      ...tx,
+      accounts: [
+        ...tx.accounts,
+        tx.accounts[indexOf(tx, BENCH_PROGRAM_ADDRESS)],
+      ],
+      header: {
+        ...tx.header,
+        readonlyNonSigners: tx.header.readonlyNonSigners + 1,
+      },
+    });
+    await refusedBeforeSigning(
+      await rewritten(await deposit(), twice),
+      /twice/
+    );
+    await refusedBeforeSigning(
+      await rewritten(await withdrawal(), twice),
+      /twice/
+    );
+  });
+
+  test("the approval check's data with padding, or laid out in another order: taken, as the program takes any layout", async () => {
+    const [check, presale] = await depositInstructions();
+    const data = check.data!;
+    // [header][key 32][signature 64][message 121] → [header][gap][message][gap][signature][gap][key]
+    const key = data.slice(16, 48);
+    const signature = data.slice(48, 112);
+    const message = data.slice(112, 233);
+    const gap = new Uint8Array(5).fill(9);
+    const relaid = Uint8Array.from([
+      ...data.slice(0, 16),
+      ...gap,
+      ...message,
+      ...gap,
+      ...signature,
+      ...gap,
+      ...key,
+      ...gap,
+    ]);
+    const view = new DataView(relaid.buffer);
+    view.setUint16(10, 16 + 5, true);
+    view.setUint16(2, 16 + 5 + 121 + 5, true);
+    view.setUint16(6, 16 + 5 + 121 + 5 + 64 + 5, true);
+    const padded = Uint8Array.from([...data, 1, 2, 3]);
+    for (const changed of [relaid, padded]) {
+      rpc = fakeRpc();
+      const result = await relay(
+        await signAs(compile([{ ...check, data: changed }, presale]), buyer)
+      );
+      expect(result.action).toBe("deposit");
+    }
   });
 });
