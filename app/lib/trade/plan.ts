@@ -10,10 +10,11 @@ import {
   type TradeQuote,
 } from "./quote";
 import {
-  NOT_AN_AMOUNT,
+  notAnAmount as notAnAmountRefusal,
   NOT_TRADED_HERE,
   tradeRefusal,
   type TradeRefusal,
+  type TradeWords,
 } from "./refusal";
 
 /**
@@ -54,8 +55,8 @@ type TradeSetting = {
   /** The token is the member's own. */
   ownToken: boolean;
   rents: TradeRents;
-  /** How the box writes an amount of SOL. */
-  money(lamports: bigint): string;
+  /** How the box writes an amount of SOL in a refusal: a least amount up, a most amount down. */
+  words: TradeWords;
 };
 
 export type TradeCheck = {
@@ -111,7 +112,7 @@ export function checkTrade(
         tokenAccountRent: input.rents.tokenAccount,
       }),
       walletMinimum: input.rents.wallet,
-      money: input.money,
+      words: input.words,
     }),
   };
 }
@@ -134,7 +135,8 @@ export type TradePlan = TradeCheck & {
  *   that bring at least that much (amounts.ts: tokensForProceeds), or with
  *   Max as many of the member's tokens as the pool can pay for.
  * - Text that isn't an amount ("1,000", "-3") is said to be none, to a
- *   visitor too, where nothing weightier stands against the trade.
+ *   visitor too, where nothing weightier stands against the trade; a comma
+ *   with the reason it is refused (amounts.ts: commaInAmount).
  */
 export function planTrade(
   input: TradeSetting & {
@@ -152,7 +154,7 @@ export function planTrade(
     typedLamports(form.text, "sol", null) === null;
   const checked = (check: TradeCheck): TradeCheck =>
     notAnAmount && (!check.refusal || check.refusal.code === "no_amount")
-      ? { quote: null, refusal: NOT_AN_AMOUNT }
+      ? { quote: null, refusal: notAnAmountRefusal(form.text, form.unit) }
       : check;
   if (form.side === "buy")
     return {

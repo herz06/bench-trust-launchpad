@@ -1,4 +1,5 @@
 import type { MarketAmount, MarketPrice } from "./market/types";
+import { typedLamports } from "./trade/amounts";
 
 /**
  * How the pages write money. Every figure of Bench's routes comes in dollars
@@ -85,10 +86,55 @@ export function lamportsRounded(
   const scaled = lamports * rate;
   const per = 1_000_000_000n * 10_000n;
   const cents = direction === "up" ? (scaled + per - 1n) / per : scaled / per;
-  return `$${(Number(cents) / 100).toLocaleString("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
+  return centsWritten(cents);
+}
+
+/**
+ * Whole cents as a sentence writes them: "$1,679.20". Written from the
+ * bigint, never through a float: a float holds every whole cent exactly
+ * only up to about 35 trillion dollars, and past that a figure rounded one
+ * way could be written as if rounded the other.
+ */
+function centsWritten(cents: bigint): string {
+  const abs = cents < 0n ? -cents : cents;
+  const fraction = (abs % 100n).toString().padStart(2, "0");
+  return `$${cents < 0n ? "-" : ""}${(abs / 100n).toLocaleString("en-US")}.${fraction}`;
+}
+
+/** Whole cents as a member types them: digits and a point, no commas ("1679.20"). */
+function centsTyped(cents: bigint): string {
+  return `${cents / 100n}.${(cents % 100n).toString().padStart(2, "0")}`;
+}
+
+/**
+ * The largest amount a member can type that stands for no more than
+ * `lamports` once typed back, written the way `lamportsRounded` writes
+ * amounts, and the lamports it stands for typed back (trade/amounts.ts:
+ * typedLamports). For a sentence that names the most a
+ * member may type ("Deposit up to …").
+ *
+ * In dollars a whole number of cents: the cents `lamports` rounds down to,
+ * or one more where that still types back to no more than `lamports`.
+ * Typed back, dollars are divided by the rate and rounded down again, so
+ * the cent above the rounded-down one can still fit; two cents above never
+ * do while a cent is worth a lamport or more (up to $10,000,000 a SOL).
+ * Without a rate: SOL to the lamport, which types back exactly.
+ */
+export function lamportsMostTypeable(
+  lamports: bigint,
+  solUsd: number | null
+): { text: string; lamports: bigint } {
+  if (solUsd === null || !Number.isFinite(solUsd) || solUsd <= 0)
+    return { text: formatSolExact(lamports), lamports };
+  const rate = BigInt(Math.round(solUsd * 1_000_000));
+  // A rate below half a millionth of a dollar: typed dollars stand for nothing.
+  if (rate <= 0n) return { text: centsWritten(0n), lamports: 0n };
+  const per = 1_000_000_000n * 10_000n;
+  const typedBack = (cents: bigint) =>
+    typedLamports(centsTyped(cents), "usd", solUsd) ?? 0n;
+  let cents = (lamports * rate) / per;
+  if (typedBack(cents + 1n) <= lamports) cents += 1n;
+  return { text: centsWritten(cents), lamports: typedBack(cents) };
 }
 
 /**

@@ -16,7 +16,6 @@ import {
   formatSol,
   formatSolExact,
   lamportsLabel,
-  lamportsRounded,
   money,
 } from "@/app/lib/money";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
@@ -31,6 +30,7 @@ import {
   DEPOSIT_DISCLOSURE,
   depositBoxOf,
   depositPlan,
+  depositWords,
   figuresTooOld,
   mayTakeBack,
   MIN_DEPOSIT_LAMPORTS,
@@ -324,10 +324,7 @@ function DepositBox({
     solUsd,
     walletLamports: position.walletLamports,
     walletMinimum,
-    words: {
-      atLeast: (lamports) => lamportsRounded(lamports, solUsd, "up"),
-      atMost: (lamports) => lamportsRounded(lamports, solUsd, "down"),
-    },
+    words: depositWords(solUsd),
   });
   const refusal = plan.refusal;
   const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;

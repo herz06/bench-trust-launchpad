@@ -2228,7 +2228,7 @@ suite(
             rents: { tokenAccount: tokenAccountRent, wallet: walletMinimum },
             ownToken: false,
             order,
-            money: sol,
+            words: { atLeast: sol, atMost: sol },
           }
         ).then(
           (signature) => ({ signature }),

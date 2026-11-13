@@ -230,7 +230,10 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
         rents: RENTS,
         ownToken: false,
         order,
-        money: (lamports) => `${lamports} lamports`,
+        words: {
+          atLeast: (lamports) => `${lamports} lamports`,
+          atMost: (lamports) => `${lamports} lamports`,
+        },
         ...request,
       }
     );
@@ -490,7 +493,7 @@ describe("a trade from the press of the button to its confirmation", () => {
           rents: RENTS,
           ownToken: false,
           order: BUY,
-          money: () => "",
+          words: { atLeast: () => "", atMost: () => "" },
         }
       )
     ).rejects.toThrow("fetch failed");

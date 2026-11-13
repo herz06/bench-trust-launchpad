@@ -1,4 +1,5 @@
-import { formatTokens } from "./amounts";
+import { lamportsRounded } from "../money";
+import { commaInAmount, formatTokens, type AmountUnit } from "./amounts";
 import { TRADE_FEE_LAMPORTS } from "./instructions";
 import type { TradeQuote } from "./quote";
 
@@ -40,6 +41,15 @@ export const NOT_AN_AMOUNT: TradeRefusal = {
   code: "not_an_amount",
   message: "Write the amount with digits and a point, like 12.50.",
 };
+
+/**
+ * `NOT_AN_AMOUNT` for `text`, typed in `unit`: where the text holds a comma,
+ * with the reason it is refused (amounts.ts: commaInAmount).
+ */
+export function notAnAmount(text: string, unit: AmountUnit): TradeRefusal {
+  const comma = commaInAmount(text, unit);
+  return comma ? { code: "not_an_amount", message: comma } : NOT_AN_AMOUNT;
+}
 
 /** A trade the page refused: nothing was built, signed or sent. */
 export class TradeRefusedError extends Error {
@@ -85,8 +95,40 @@ export type TradeAttempt = {
    */
   walletMinimum: bigint;
   /** How the box writes an amount of SOL: in dollars with a rate, in SOL without. */
-  money(lamports: bigint): string;
+  words: TradeWords;
 };
+
+/**
+ * How a refusal writes an amount of SOL, rounded the way that keeps what it
+ * says true (as the deposit box's AmountWords): a least amount up, a most
+ * amount down. With dollars a cent is coarser than a lamport: "you can sell
+ * for $722.63 at the most", rounded to the nearest cent, would be refused
+ * again once typed.
+ */
+export type TradeWords = {
+  /** A least amount: what a trade needs, what must stay in the wallet. */
+  atLeast(lamports: bigint): string;
+  /** A most amount: what a sale brings, what the wallet holds. */
+  atMost(lamports: bigint): string;
+};
+
+/**
+ * The trade box's words: dollars at `solUsd` to the cent, or SOL to the
+ * lamport without a rate (money.ts: lamportsRounded). Something is never
+ * written as nothing: a most amount below a cent is "less than $0.01".
+ */
+export function tradeWords(solUsd: number | null): TradeWords {
+  const nothing = lamportsRounded(0n, solUsd, "down");
+  return {
+    atLeast: (lamports) => lamportsRounded(lamports, solUsd, "up"),
+    atMost: (lamports) => {
+      const written = lamportsRounded(lamports, solUsd, "down");
+      return lamports > 0n && written === nothing
+        ? `less than ${lamportsRounded(1n, solUsd, "up")}`
+        : written;
+    },
+  };
+}
 
 /**
  * The first reason not to send `attempt`, or null if there is none.
@@ -110,7 +152,7 @@ export type TradeAttempt = {
  *   wrapped-SOL account, whose rent is in the wallet again by then.
  */
 export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
-  const { side, amountIn, quote, holding, maxSell, costs, money } = attempt;
+  const { side, amountIn, quote, holding, maxSell, costs, words } = attempt;
   if (attempt.ownToken)
     return {
       code: "own_token",
@@ -135,7 +177,7 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
           }
         : {
             code: "more_than_it_brings",
-            message: `You can sell for ${money(attempt.sellsForAtMost)} at the most right now. Max sells that much.`,
+            message: `You can sell for ${words.atMost(attempt.sellsForAtMost)} at the most right now. Max sells that much.`,
           };
   }
   if (amountIn === null || amountIn === 0n)
@@ -161,20 +203,27 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
   const needed = forTheTrade > toPayAFee ? forTheTrade : toPayAFee;
   const have = attempt.walletLamports;
   if (have < needed) {
+    // What is needed is a least amount, what the wallet holds a most one:
+    // the two never read the same. Where the wallet holds a buy's own amount
+    // and the fee is all the buy needs besides, the note says so.
     const note =
       forTheTrade < toPayAFee
-        ? ` ${money(walletMinimum)} of it has to stay in the wallet.`
+        ? ` ${words.atLeast(walletMinimum)} of it has to stay in the wallet.`
         : costs.returned > 0n
-          ? ` ${money(costs.returned)} of it comes back with the trade.`
-          : money(needed) === money(have)
+          ? ` ${words.atMost(costs.returned)} of it comes back with the trade.`
+          : side === "buy" &&
+              amountIn <= have &&
+              costs.needed === TRADE_FEE_LAMPORTS
             ? " The network fee comes on top of the amount."
             : "";
+    const needs = words.atLeast(needed);
+    const holds = words.atMost(have);
     return {
       code: "not_enough_sol",
       message:
         side === "buy"
-          ? `Not enough SOL. This buy needs ${money(needed)} in your wallet, and you have ${money(have)}.${note}`
-          : `Not enough SOL for the network fee. This sale needs ${money(needed)} in your wallet, and you have ${money(have)}.${note}`,
+          ? `Not enough SOL. This buy needs ${needs} in your wallet, and you have ${holds}.${note}`
+          : `Not enough SOL for the network fee. This sale needs ${needs} in your wallet, and you have ${holds}.${note}`,
     };
   }
   if (quote === null)

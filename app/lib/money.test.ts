@@ -11,6 +11,7 @@ import {
   money,
   priceLabel,
   formatSolExact,
+  lamportsMostTypeable,
   lamportsRounded,
 } from "./money";
 
@@ -132,9 +133,58 @@ describe("a least or a most amount", () => {
     expect(lamportsRounded(20_000_000_000n, 83.96, "down")).toBe("$1,679.20");
   });
 
+  test("exact to the cent however large: the cents are never written through a float", () => {
+    // 886,628,965.568925955 SOL at $79,366.62 is $70,368,744,191,302.0399...
+    // A float holds whole cents exactly only below about 35 trillion
+    // dollars: written through one, "up" said .05 here.
+    expect(lamportsRounded(886_628_965_568_925_955n, 79_366.62, "up")).toBe(
+      "$70,368,744,191,302.04"
+    );
+    expect(lamportsRounded(886_628_965_568_925_955n, 79_366.62, "down")).toBe(
+      "$70,368,744,191,302.03"
+    );
+    // The largest amount a wallet can hold, at a rate a cent can show.
+    expect(lamportsRounded((1n << 64n) - 1n, 0.01, "down")).toBe(
+      "$184,467,440.73"
+    );
+  });
+
   test("without a rate: SOL to the lamport", () => {
     expect(lamportsRounded(1_234_567n, null, "up")).toBe("0.001234567 SOL");
     expect(lamportsRounded(1_234_567n, 0, "down")).toBe("0.001234567 SOL");
+  });
+});
+
+describe("the most a member can type (step 10)", () => {
+  test("the cents rounded down, and what they stand for typed back", () => {
+    // 1,050,000 lamports at $83.96 is $0.08816: $0.08, which types back as
+    // 952,834 lamports; $0.09 would be 1,071,939, more than there is.
+    expect(lamportsMostTypeable(1_050_000n, 83.96)).toEqual({
+      text: "$0.08",
+      lamports: 952_834n,
+    });
+  });
+
+  test("or one cent more, where that still types back to no more", () => {
+    // 1,071,939 lamports is $0.0899999 at the rate, rounded down $0.08. Typed
+    // back, $0.09 is 1,071,939 lamports exactly: it fits.
+    expect(lamportsRounded(1_071_939n, 83.96, "down")).toBe("$0.08");
+    expect(lamportsMostTypeable(1_071_939n, 83.96)).toEqual({
+      text: "$0.09",
+      lamports: 1_071_939n,
+    });
+    expect(lamportsMostTypeable(1_071_938n, 83.96).text).toBe("$0.08");
+  });
+
+  test("written as a sentence writes it, and SOL to the lamport without a rate", () => {
+    expect(lamportsMostTypeable(20_000_000_000n, 83.96)).toEqual({
+      text: "$1,679.20",
+      lamports: 20_000_000_000n,
+    });
+    expect(lamportsMostTypeable(1_234_567n, null)).toEqual({
+      text: "0.001234567 SOL",
+      lamports: 1_234_567n,
+    });
   });
 });
 

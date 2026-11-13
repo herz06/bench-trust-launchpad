@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { KnownPerson, Relation } from "../identity/types";
 import { MIN_DEPOSIT_LAMPORTS as SERVER_MINIMUM } from "../server/trusted-sale-access";
-import { lamportsRounded } from "../money";
+import { lamportsMostTypeable, lamportsRounded } from "../money";
 import {
   DEPOSIT_DISCLOSURE,
   depositBoxOf,
@@ -139,6 +139,7 @@ describe("a number Bench knows no token of", () => {
 const exact: AmountWords = {
   atLeast: (lamports) => `${lamports} lamports`,
   atMost: (lamports) => `${lamports} lamports`,
+  mostTypeable: (lamports) => ({ text: `${lamports} lamports`, lamports }),
 };
 
 describe("why a deposit can't be made", () => {
@@ -228,6 +229,7 @@ describe("refusals in dollars, at a rate that isn't round", () => {
   const words: AmountWords = {
     atLeast: (lamports) => lamportsRounded(lamports, RATE, "up"),
     atMost: (lamports) => lamportsRounded(lamports, RATE, "down"),
+    mostTypeable: (lamports) => lamportsMostTypeable(lamports, RATE),
   };
   const plan = (text: string, walletLamports = 2_000_000_000n) =>
     depositPlan({
@@ -276,10 +278,93 @@ describe("refusals in dollars, at a rate that isn't round", () => {
     expect(plan(most).refusal).toBeNull();
   });
 
+  test("'up to' is said only where the figure, typed back, is a deposit; otherwise that no amount in whole cents fits (step 10)", () => {
+    // The most that leaves 890,880 lamports of 1,940,880 is 1,050,000
+    // lamports: $0.0882 at the rate. $0.08 types back as 952,834 lamports,
+    // less than a deposit's 0.001 SOL, and $0.09 as 1,071,939, more than
+    // the most: no amount in whole cents fits, though one in fractions of
+    // a cent does ($0.088 is 1,048,118 lamports).
+    const walletLamports = 1_940_880n;
+    const refused = plan("0.09", walletLamports).refusal;
+    expect(refused).toEqual({
+      code: "leaves_too_little",
+      message:
+        "That would leave $0.07 in your wallet, less than the $0.08 the network asks a wallet to hold. No amount in whole cents fits: press Max to deposit all of it.",
+    });
+    expect(plan("0.08", walletLamports).refusal?.code).toBe("below_minimum");
+    expect(plan("0.088", walletLamports).refusal).toBeNull();
+  });
+
+  test("'up to' names the cent above the rounded-down one where that still fits (step 10)", () => {
+    // The most is 1,071,939 lamports: $0.08999… at the rate, rounded down
+    // $0.08. But $0.09 types back to exactly 1,071,939: it fits, and is the
+    // most that does.
+    const walletLamports = 1_962_819n;
+    const refused = plan("0.10", walletLamports).refusal;
+    expect(refused?.code).toBe("leaves_too_little");
+    const most = named(refused!.message, "Deposit up to");
+    expect(most).toBe("0.09");
+    expect(plan(most, walletLamports).refusal).toBeNull();
+    expect(plan("0.10", walletLamports).refusal?.code).toBe(
+      "leaves_too_little"
+    );
+  });
+
+  test("a leftover below a cent is less than $0.01, never $0.00 (step 10)", () => {
+    // $167.92 is exactly 2 SOL at the rate: of 2,000,000,123 lamports it
+    // leaves 123, worth $0.0000010.
+    const refused = plan("167.92", 2_000_000_123n).refusal;
+    expect(refused).toEqual({
+      code: "leaves_too_little",
+      message:
+        "That would leave less than $0.01 in your wallet, less than the $0.08 the network asks a wallet to hold. Deposit up to $167.84, or everything.",
+    });
+  });
+
+  test("a wallet worth less than a cent is said to hold less than $0.01, not $0.00", () => {
+    // 100,000 lamports is $0.0084 at the rate.
+    expect(plan("1.00", 100_000n).refusal).toEqual({
+      code: "more_than_wallet",
+      message: "Not enough SOL. You have less than $0.01 in your wallet.",
+    });
+    expect(plan("1.00", 0n).refusal?.message).toBe(
+      "Not enough SOL. You have $0.00 in your wallet."
+    );
+  });
+
   test("the network's minimum for a wallet is said rounded up: never less than it is", () => {
     const refused = plan("167.91").refusal;
     // 890,880 lamports is $0.0748: said as $0.08, not $0.07.
     expect(refused?.message).toContain("less than the $0.08 the network asks");
+  });
+});
+
+describe("a comma in the amount (step 10)", () => {
+  const plan = (text: string, unit: "usd" | "sol") =>
+    depositPlan({
+      phase: "open",
+      form: { text, unit, all: false },
+      solUsd: 100,
+      walletLamports: 2_000_000_000n,
+      walletMinimum: 890_880n,
+      words: exact,
+    });
+
+  test("is refused with the reason, and other text as before", () => {
+    expect(plan("1,679.20", "usd").refusal).toEqual({
+      code: "not_an_amount",
+      message:
+        "Type the amount without commas, with a dot before the cents, like 1679.20.",
+    });
+    expect(plan("0,25", "sol").refusal).toEqual({
+      code: "not_an_amount",
+      message:
+        "Type the amount without commas, with a dot before the decimals, like 0.25.",
+    });
+    expect(plan("abc", "usd").refusal).toEqual({
+      code: "not_an_amount",
+      message: "That isn't an amount.",
+    });
   });
 });
 
