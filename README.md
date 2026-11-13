@@ -153,7 +153,7 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   # then the e2e files with their *_E2E_RPC set
 ```
 
-`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`).
+`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`). `anchor/programs/damm_stand_in` is another: it stands in for DAMM v2 at DAMM v2's address and takes more than Bench offered it, one rule at a time, so the tests can show Bench refusing (`anchor/programs/bench/tests/damm_stand_in.rs`).
 
 The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build.
 
