@@ -27,6 +27,7 @@ import {
   type Address,
   type Instruction,
   type Signature,
+  type SignatureBytes,
   type V1TransactionConfig,
 } from "@solana/kit";
 import { SECRET_RPC_URL } from "./test-env";
@@ -62,6 +63,7 @@ import {
   type RelayErrorCode,
   type RelayStatusRpc,
 } from "./pull-key-relay";
+import { createInFlight } from "./rate-limit";
 import { RELAY_STATUS_TIMEOUT_MS } from "./relay-rpc";
 import {
   encodeSignaturesFirst,
@@ -206,7 +208,12 @@ async function signedBy(base64: string, signer: Address, keys: CryptoKeyPair) {
 // ---- the relay's surroundings ---------------------------------------------------------------
 
 function setup(overrides: Partial<RelayDependencies> = {}) {
-  const calls = { simulated: [] as string[], sent: 0, confirmed: 0 };
+  const calls = {
+    simulated: [] as string[],
+    sent: 0,
+    sentWires: [] as string[],
+    confirmed: 0,
+  };
   const deps: RelayDependencies = {
     memberWallet: async (memberId) => (memberId === MEMBER ? wallet : null),
     benchPayer: payer,
@@ -218,8 +225,9 @@ function setup(overrides: Partial<RelayDependencies> = {}) {
         calls.simulated.push(transaction);
         return { err: null, logs: ["Program log: ok"] };
       },
-      send: async () => {
+      send: async (transaction) => {
         calls.sent += 1;
+        calls.sentWires.push(transaction);
       },
       confirm: async () => {
         calls.confirmed += 1;
@@ -265,7 +273,7 @@ describe("the relay accepts exactly the five pull-key changes", () => {
     ],
   ];
   for (const [action, build, ownerSigns] of cases) {
-    test(`${action}: signed, simulated, sent and confirmed`, async () => {
+    test(`${action}: simulated as the member signed it, then signed by Bench's payer, sent and confirmed`, async () => {
       const { deps, calls } = setup();
       const result = await relayPullKeyTransaction(
         { memberId: MEMBER, transaction: wire(await build()) },
@@ -275,7 +283,16 @@ describe("the relay accepts exactly the five pull-key changes", () => {
       expect(calls.simulated).toHaveLength(1);
       expect([calls.sent, calls.confirmed]).toEqual([1, 1]);
 
-      const relayed = decode(calls.simulated[0]);
+      // The simulation had the member's signature and no other: Bench's
+      // payer signs only what passed it.
+      const simulated = decode(calls.simulated[0]);
+      expect(simulated.signatures[payer.address]).toBeNull();
+      const relayed = decode(calls.sentWires[0]);
+      expect(relayed.messageBytes).toEqual(simulated.messageBytes);
+      if (ownerSigns)
+        expect(simulated.signatures[wallet]).toEqual(
+          relayed.signatures[wallet]
+        );
       expect(result.signature).toBe(getSignatureFromTransaction(relayed));
       expect(
         await verifySignature(
@@ -326,7 +343,7 @@ describe("the relay accepts exactly the five pull-key changes", () => {
     );
     const { deps, calls } = setup({ signAsMember: undefined });
     await relayPullKeyTransaction({ memberId: MEMBER, transaction }, deps);
-    const relayed = decode(calls.simulated[0]);
+    const relayed = decode(calls.sentWires[0]);
     expect(relayed.signatures[wallet]).toEqual(
       decode(transaction).signatures[wallet]
     );
@@ -859,12 +876,17 @@ describe("around the checks", () => {
     for (const { rpc, code, status, message, mayLand } of cases) {
       const transaction = wire([secp256r1(), await startRecovery()]);
       const simulated: string[] = [];
+      const handedOn: string[] = [];
       const { deps } = setup({
         rpc: {
           ...rpc,
           simulate: async (relayed) => {
             simulated.push(relayed);
             return rpc.simulate(relayed);
+          },
+          send: async (relayed) => {
+            handedOn.push(relayed);
+            return rpc.send(relayed);
           },
         },
       });
@@ -878,12 +900,13 @@ describe("around the checks", () => {
       expect(error.message).toBe(message);
       expect(error.message).not.toContain(SECRET);
       expect(simulated).toHaveLength(1);
+      expect(handedOn).toHaveLength(1);
       if (mayLand) {
         // The change itself: its signature, as the relay signed it, and the
         // blockhash it can land with. Nothing of the member or the wallet.
         expect(error.sent).toEqual({
           action: "startPullKeyRecovery",
-          signature: getSignatureFromTransaction(decode(simulated[0])),
+          signature: getSignatureFromTransaction(decode(handedOn[0])),
           blockhash: LIFETIME.blockhash,
         });
       } else {
@@ -903,6 +926,7 @@ describe("around the checks", () => {
       bad_transaction: 400,
       wrong_wallet: 403,
       rate_limited: 429,
+      change_pending: 409,
       simulation_failed: 422,
       simulation_unavailable: 503,
       send_failed: 502,
@@ -928,6 +952,240 @@ describe("around the checks", () => {
       ownerSigns: false,
       blockhash: LIFETIME.blockhash,
     });
+  });
+});
+
+describe("Bench's payer signs only what passed the simulation", () => {
+  test("a simulation that failed, or that the RPC didn't answer: Bench's payer signed nothing, and nothing was sent", async () => {
+    for (const simulate of [
+      async () => ({
+        err: { InstructionError: [1, { Custom: 6000 }] },
+        logs: ["Program log: refused"],
+      }),
+      async (): Promise<never> => {
+        throw new Error("no answer");
+      },
+    ]) {
+      const signed: Uint8Array[] = [];
+      let sent = 0;
+      const { deps } = setup({
+        benchPayer: {
+          address: payer.address,
+          sign: (message) => (signed.push(message), payer.sign(message)),
+        },
+        rpc: {
+          simulate,
+          send: async () => {
+            sent += 1;
+          },
+          confirm: async () => ({ err: null }),
+        },
+      });
+      const error = await refusal(
+        relayPullKeyTransaction(
+          {
+            memberId: MEMBER,
+            transaction: wire([secp256r1(), await remove()]),
+          },
+          deps
+        )
+      );
+      expect(["simulation_failed", "simulation_unavailable"]).toContain(
+        error.code
+      );
+      expect([signed.length, sent]).toEqual([0, 0]);
+    }
+  });
+
+  test("Bench's payer's own signature is checked before the send: one that doesn't verify sends nothing, and leaves nothing to follow", async () => {
+    const { deps, calls } = setup({
+      benchPayer: {
+        address: payer.address,
+        sign: async () => new Uint8Array(64).fill(1) as SignatureBytes,
+      },
+    });
+    const error = await refusal(
+      relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: wire([secp256r1(), await remove()]) },
+        deps
+      )
+    );
+    expect([error.code, error.message]).toEqual([
+      "send_failed",
+      "Bench's payer couldn't sign",
+    ]);
+    expect(error.sent).toBeUndefined();
+    expect([calls.simulated.length, calls.sent]).toEqual([1, 0]);
+  });
+
+  test("a dev signer's signature is checked too, since the simulation checks none", async () => {
+    const { deps, calls } = setup({
+      signAsMember: async (_memberId, _wallet, message) =>
+        signBytes(otherKeys.privateKey, message),
+    });
+    const error = await refusal(
+      relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: wire([secp256r1(), await remove()]) },
+        deps
+      )
+    );
+    expect([error.code, error.message]).toEqual([
+      "bad_transaction",
+      "The member's signature is invalid",
+    ]);
+    expect([calls.simulated.length, calls.sent]).toEqual([0, 0]);
+  });
+});
+
+describe("one change per member at a time", () => {
+  const OTHER_MEMBER = "7a2d8b0f-1c2e-4d66-8b62-708040c19b21";
+
+  /** Waits until `condition` holds, a few milliseconds at a time. */
+  async function until(condition: () => boolean) {
+    for (let waited = 0; !condition(); waited++) {
+      if (waited > 1_000) throw new Error("waited too long");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+  }
+
+  /** The relay for two members, whose confirmations wait until a test gives them. */
+  function twoMembers() {
+    const waiting: Array<(value: { err: unknown }) => void> = [];
+    const inFlight = createInFlight();
+    const { deps, calls } = setup({
+      memberWallet: async (memberId) =>
+        memberId === MEMBER
+          ? wallet
+          : memberId === OTHER_MEMBER
+            ? otherWallet
+            : null,
+      signAsMember: async (_memberId, owner, message) =>
+        signBytes(
+          (owner === wallet ? memberKeys : otherKeys).privateKey,
+          message
+        ),
+      inFlight,
+      rpc: {
+        simulate: async (transaction) => {
+          calls.simulated.push(transaction);
+          return { err: null, logs: [] };
+        },
+        send: async (transaction) => {
+          calls.sent += 1;
+          calls.sentWires.push(transaction);
+        },
+        confirm: () => new Promise((resolve) => waiting.push(resolve)),
+      },
+    });
+    return { deps, calls, waiting, inFlight };
+  }
+
+  test("a second change while the member's first is on its way: change_pending, 409, before anything is checked, simulated, signed or sent; other members aren't held up", async () => {
+    const { deps, calls, waiting } = twoMembers();
+    const relay = (memberId: string, transaction: string) =>
+      relayPullKeyTransaction({ memberId, transaction }, deps);
+    // Both approved against the same counter: only one of them can land.
+    const first = relay(MEMBER, wire([secp256r1(), await remove()]));
+    await until(() => waiting.length === 1);
+    const before = [calls.simulated.length, calls.sent];
+
+    const error = await refusal(
+      relay(MEMBER, wire([secp256r1(1), secp256r1(2), await add()]))
+    );
+    expect([error.code, error.status]).toEqual(["change_pending", 409]);
+    expect(error.message).toContain("on its way");
+    expect([calls.simulated.length, calls.sent]).toEqual(before);
+    // Even what isn't a transaction: nothing is looked at.
+    expect((await refusal(relay(MEMBER, "not base64!"))).code).toBe(
+      "change_pending"
+    );
+
+    // Another member's change goes through meanwhile.
+    const theirs = relay(
+      OTHER_MEMBER,
+      wire([secp256r1(), await remove(otherWallet)])
+    );
+    await until(() => waiting.length === 2);
+    waiting[1]({ err: null });
+    expect((await theirs).action).toBe("removePullKey");
+
+    // Once the first has ended, the member's next change goes through.
+    waiting[0]({ err: null });
+    expect((await first).action).toBe("removePullKey");
+    const next = relay(MEMBER, wire([secp256r1(1), secp256r1(2), await add()]));
+    await until(() => waiting.length === 3);
+    waiting[2]({ err: null });
+    expect((await next).action).toBe("addPullKey");
+  });
+
+  test("the member's turn is given back however a change ends: refused, failed in simulation, not sent, not confirmed, refused on-chain, landed", async () => {
+    const taken = new Set<string>();
+    const inFlight = {
+      begin: (id: string) => !taken.has(id) && !!taken.add(id),
+      end: (id: string) => void taken.delete(id),
+    };
+    const transaction = wire([secp256r1(), await remove()]);
+    const ok = {
+      simulate: async () => ({ err: null, logs: [] }),
+      send: async () => {},
+      confirm: async () => ({ err: null }),
+    };
+    const endings: Array<[string, RelayDependencies["rpc"], string | null]> = [
+      ["not a transaction", ok, "bad_transaction"],
+      [
+        transaction,
+        { ...ok, simulate: async () => ({ err: "refused", logs: [] }) },
+        "simulation_failed",
+      ],
+      [
+        transaction,
+        {
+          ...ok,
+          send: async () => {
+            throw new Error("down");
+          },
+        },
+        "send_failed",
+      ],
+      [
+        transaction,
+        {
+          ...ok,
+          confirm: async () => {
+            throw new Error("late");
+          },
+        },
+        "not_confirmed",
+      ],
+      [
+        transaction,
+        { ...ok, confirm: async () => ({ err: "refused" }) },
+        "failed_on_chain",
+      ],
+      [transaction, ok, null],
+    ];
+    for (const [sent, rpc, code] of endings) {
+      const { deps } = setup({ inFlight, rpc });
+      const outcome: string = await relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: sent },
+        deps
+      ).then(
+        (result) => result.action,
+        (error: unknown) => (error as RelayError).code
+      );
+      expect(outcome).toBe(code ?? "removePullKey");
+      expect(taken.size).toBe(0);
+    }
+    // A request over the rate limit, or without a wallet, never took a turn.
+    for (const deps of [
+      setup({ inFlight, allow: () => false }).deps,
+      setup({ inFlight, memberWallet: async () => null }).deps,
+    ]) {
+      await refusal(
+        relayPullKeyTransaction({ memberId: MEMBER, transaction }, deps)
+      );
+      expect(taken.size).toBe(0);
+    }
   });
 });
 

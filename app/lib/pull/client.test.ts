@@ -1,11 +1,12 @@
 /**
- * The pull in the owner's browser: the passkey's approval, the transaction,
- * the wallet's signature and the one request to Bench, in that order. A
- * software passkey stands in for the browser's, a key pair for the Turnkey
- * session, and a stub for Bench's relay:
+ * The pull in the owner's browser: the owner's wallet against what the pull
+ * costs it, the passkey's approval, the transaction, the wallet's signature
+ * and the one request to Bench, in that order. A software passkey stands in
+ * for the browser's, a key pair for the Turnkey session, and a stub for
+ * Bench's relay:
  *   bun test app/lib/pull
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import {
   address,
   decompileTransactionMessage,
@@ -16,11 +17,13 @@ import {
   getCompiledTransactionMessageDecoder,
   getPublicKeyFromAddress,
   getTransactionDecoder,
+  getTransactionEncoder,
   signBytes,
   verifySignature,
   type Address,
   type Blockhash,
   type Instruction,
+  type ReadonlyUint8Array,
   type SignatureBytes,
 } from "@solana/kit";
 import {
@@ -51,11 +54,19 @@ const benchPayer = address("hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t");
 /** TT 10 on devnet and its pool through Bench's devnet config. */
 const mint: Address = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
 const pool: Address = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
-/** 2026-11-10 12:00:00 UTC, in milliseconds. */
-const NOW_MS = 1_794_312_000_000;
-const NOW = BigInt(NOW_MS / 1000);
+/**
+ * The chain's clock as the page read it: 2026-11-10 12:00:00 UTC. The
+ * device's clock here is 5 minutes ahead of it: by the device's clock an
+ * approval would last longer than the program allows.
+ */
+const NOW = 1_794_312_000n;
+const NOW_MS = Number(NOW) * 1000 + 300_000;
 const COUNTER = 7n;
 const NO_KEY = new Uint8Array(33);
+/** A wallet's rent minimum at 5,080 lamports a byte, as on devnet and mainnet. */
+const WALLET_MINIMUM = 650_240n;
+/** The pull's fee: three signatures. */
+const FEE = 15_000n;
 
 const passkey = await createSoftwarePasskeyFromSeed(ORIGIN, "the owner");
 const otherPasskey = await createSoftwarePasskeyFromSeed(ORIGIN, "a second");
@@ -87,6 +98,8 @@ function browser(
     tip?: { lamports: string } | null;
     signer?: typeof passkey;
     answer?: { status: number; body: unknown };
+    /** What the owner's wallet holds; default: plenty. */
+    walletLamports?: bigint;
   } = {}
 ) {
   const order: string[] = [];
@@ -118,6 +131,9 @@ function browser(
       blockhash: "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Blockhash,
       lastValidBlockHeight: 1000n,
     },
+    chainTime: NOW,
+    walletLamports: options.walletLamports ?? 1_000_000_000n,
+    walletMinimum: WALLET_MINIMUM,
   };
   const fetchImpl: FetchLike = async (path, init) => {
     order.push("bench");
@@ -168,10 +184,14 @@ describe("pulling in the browser", () => {
     expect(b.posted[0].path).toBe("/api/pull/relay");
   });
 
-  test("the passkey approves this pull: this token, the current counter, two minutes", async () => {
+  test("the passkey approves this pull: this token, the current counter, four minutes by the chain's clock", async () => {
     const b = browser();
     await pullLiquidity(b.input, b.deps);
-    const expiresAt = NOW + BigInt(APPROVAL_LIFETIME);
+    // The chain's clock as the page read it, not the device's, which is 5
+    // minutes ahead here: by that one the program would refuse the approval
+    // as lasting too long.
+    const expiresAt = NOW + 240n;
+    expect(APPROVAL_LIFETIME).toBe(240);
     expect(b.approvals).toHaveLength(1);
     expect(b.approvals[0].rpId).toBe("localhost");
     expect(b.approvals[0].challenge).toEqual(
@@ -202,12 +222,31 @@ describe("pulling in the browser", () => {
     expect(parsed.accounts.pool.address).toBe(pool);
   });
 
-  test("Bench gets it signed by the owner's wallet, with bench_payer's slot empty", async () => {
+  test("the expiry follows the chain's clock, whatever the device's says", async () => {
+    for (const deviceMs of [NOW_MS, Number(NOW) * 1000 - 600_000, 0]) {
+      const b = browser();
+      await pullLiquidity(b.input, { ...b.deps, now: () => deviceMs });
+      const { instructions } = decode(b.posted[0].transaction);
+      const parsed = parseWithdrawAllInstruction(
+        instructions[1] as Parameters<typeof parseWithdrawAllInstruction>[0]
+      );
+      expect(parsed.data.approval.expiresAt).toBe(NOW + 240n);
+    }
+    // A later read of the chain, a later expiry.
+    const later = browser();
+    await pullLiquidity({ ...later.input, chainTime: NOW + 20n }, later.deps);
+    expect(later.approvals[0].challenge).toEqual(
+      pullChallenge(BENCH_PROGRAM_ADDRESS, mint, COUNTER, NOW + 260n)
+    );
+  });
+
+  test("Bench gets it paid and signed by the owner's wallet, with bench_payer's slot empty", async () => {
     const b = browser();
     await pullLiquidity(b.input, b.deps);
     const { transaction, compiled } = decode(b.posted[0].transaction);
-    expect(compiled.staticAccounts[0]).toBe(benchPayer);
-    expect(Object.keys(transaction.signatures)).toEqual([benchPayer, owner]);
+    // The owner's wallet is the fee payer: it signs first.
+    expect(compiled.staticAccounts[0]).toBe(owner);
+    expect(Object.keys(transaction.signatures)).toEqual([owner, benchPayer]);
     expect(transaction.signatures[benchPayer]).toBeNull();
     expect(
       await verifySignature(
@@ -227,17 +266,54 @@ describe("pulling in the browser", () => {
     ).toEqual(Array.from(otherPasskey.publicKey));
   });
 
-  test("where pulls go through Jito: the page's tip, to one of Jito's accounts", async () => {
+  test("where pulls go through Jito: the page's tip, from the owner's wallet to one of Jito's accounts, after the pull", async () => {
     const b = browser({ tip: { lamports: "250000" } });
     await pullLiquidity(b.input, b.deps);
     const { instructions } = decode(b.posted[0].transaction);
     expect(instructions).toHaveLength(3);
+    expect(instructions[1].programAddress).toBe(BENCH_PROGRAM_ADDRESS);
     expect(parseTipInstruction(instructions[2])).toEqual({
-      payer: benchPayer,
+      payer: owner,
       // random() is 0.5 here.
       tipAccount: JITO_TIP_ACCOUNTS[4],
       lamports: 250_000n,
     });
+  });
+
+  test("a wallet holding less than its minimum, the fee and the tip: nothing is asked of anyone, not even the passkey", async () => {
+    for (const [tip, needs] of [
+      [null, WALLET_MINIMUM + FEE],
+      [{ lamports: "250000" }, WALLET_MINIMUM + FEE + 250_000n],
+    ] as const) {
+      const enough = browser({ tip, walletLamports: needs });
+      expect((await pullLiquidity(enough.input, enough.deps)).status).toBe(
+        "landed"
+      );
+
+      const stages: string[] = [];
+      const short = browser({ tip, walletLamports: needs - 1n });
+      const error = await pullLiquidity(short.input, {
+        ...short.deps,
+        onStage: (stage) => stages.push(stage),
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(PullRequestError);
+      expect(error).toMatchObject({ code: "wallet_short", status: 0 });
+      expect((error as Error).message).toContain(
+        tip ? "the network fee and Jito's tip are" : "the network fee is"
+      );
+      expect(short.order).toEqual([]);
+      expect(stages).toEqual([]);
+    }
+  });
+
+  test("the wallet's minimum is the one the page read from the cluster", async () => {
+    const b = browser({ walletLamports: WALLET_MINIMUM + FEE });
+    const error = await pullLiquidity(
+      { ...b.input, walletMinimum: WALLET_MINIMUM + 1n },
+      b.deps
+    ).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "wallet_short" });
+    expect(b.order).toEqual([]);
   });
 
   test("a passkey that isn't one of the owner's: nothing is signed or sent", async () => {
@@ -464,4 +540,62 @@ describe("the keys an approval may come from", () => {
       "landed"
     );
   });
+
+  test("matured by the chain's clock, as the program judges it, not by the device's", async () => {
+    // 100 seconds short by the chain's clock; by the device's, 5 minutes
+    // ahead, it would have matured.
+    const pullKeys = {
+      ...keys,
+      recoveryStartedAt: NOW - BigInt(RECOVERY_DELAY) + 100n,
+    };
+    const b = browser({ pullKeys });
+    expect((await pullLiquidity(b.input, b.deps)).status).toBe("landed");
+  });
+});
+
+describe("the wallet that signs by default", () => {
+  test("the owner's, the pull's fee payer: Turnkey is asked for the owner's wallet, never Bench's payer", async () => {
+    const real = { ...(await import("../turnkey/client")) };
+    const asked: Address[] = [];
+    mock.module("../turnkey/client", () => ({
+      ...real,
+      signWithTurnkey: async (
+        expectedAddress: Address,
+        bytes: ReadonlyUint8Array
+      ) => {
+        asked.push(expectedAddress);
+        const transaction = getTransactionDecoder().decode(bytes);
+        return new Uint8Array(
+          getTransactionEncoder().encode({
+            ...transaction,
+            signatures: {
+              ...transaction.signatures,
+              [owner]: await signBytes(
+                ownerKeys.privateKey,
+                new Uint8Array(transaction.messageBytes)
+              ),
+            },
+          })
+        );
+      },
+    }));
+    try {
+      const b = browser();
+      // No wallet of the test's own: the page's default signs.
+      const deps = { ...b.deps, signTransaction: undefined };
+      expect((await pullLiquidity(b.input, deps)).status).toBe("landed");
+      expect(asked).toEqual([owner]);
+      const { transaction } = decode(b.posted[0].transaction);
+      expect(
+        await verifySignature(
+          await getPublicKeyFromAddress(owner),
+          transaction.signatures[owner] as SignatureBytes,
+          transaction.messageBytes
+        )
+      ).toBe(true);
+    } finally {
+      mock.module("../turnkey/client", () => real);
+    }
+    // Loading the real Turnkey client, to put it back, takes a second or two.
+  }, 30_000);
 });

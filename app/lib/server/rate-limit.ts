@@ -27,8 +27,33 @@ export function createRateLimiter(
   };
 }
 
+/**
+ * One request per key at a time, per server instance, like the limits:
+ * `begin` answers false while an earlier one with the same key hasn't
+ * ended, and `end` releases it. The relays use it per member: transactions
+ * of one member's posted at once would all pass the same simulation, and
+ * all but one would land refused, each at Bench's fee. The limits bound
+ * whatever gets past it.
+ */
+export function createInFlight() {
+  const running = new Set<string>();
+  return {
+    begin(key: string): boolean {
+      if (running.has(key)) return false;
+      running.add(key);
+      return true;
+    },
+    end(key: string): void {
+      running.delete(key);
+    },
+  };
+}
+
 /** Relayed pull-key transactions: 10 per member per 10 minutes. */
 export const allowPullKeyRelay = createRateLimiter(10, 10 * 60_000);
+
+/** One relayed pull-key change per member at a time (pull-key-relay.ts). */
+export const pullKeyRelayInFlight = createInFlight();
 
 /**
  * Trusted-sale approvals (a deposit prepared with Bench's signature): 20 per
@@ -42,3 +67,6 @@ export const allowTrustedSaleApproval = createRateLimiter(20, 10 * 60_000);
  * and ticket rent Bench pays: 20 per member per 10 minutes.
  */
 export const allowTrustedSaleRelay = createRateLimiter(20, 10 * 60_000);
+
+/** One relayed deposit or take-back per member at a time (trusted-sale-relay.ts). */
+export const trustedSaleRelayInFlight = createInFlight();

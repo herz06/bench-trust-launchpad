@@ -51,6 +51,7 @@ import {
   type AccountsReader,
   type NonceAccount,
 } from "./close-nonces";
+import { closableFrom } from "../market/sale";
 import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
 import type {
   PendingClose,
@@ -179,8 +180,11 @@ export type CloseSaleDependencies = {
   /**
    * Launches the token whose sale just closed (the launcher). The relay
    * reports its outcome and never fails on it: the close has landed, and the
-   * settle job launches whatever is still closed. It may be asked twice for
-   * one token (the same close relayed twice), so it must take that.
+   * settle job launches whatever is still closed. It is asked on every
+   * request that finds the sale closed, also by requests posted at once (the
+   * same close relayed twice, or any close of the owner's), so it must take
+   * that: the route's runs one follow-up per token at a time
+   * (close-sale-runtime.ts: createCloseFollowUp).
    */
   launch(token: { owner: Address; mint: Address }): Promise<LaunchOutcome>;
   /** Unix seconds; tests inject. */
@@ -208,6 +212,8 @@ export type CloseSaleErrorCode =
   | "launches_not_open"
   /** Closed already (the launch follows), or live. */
   | "sale_not_open"
+  /** A lapse reopened the sale less than a day ago: depositors get that day. */
+  | "reopened"
   | "empty_sale"
   | "no_pull_key"
   /** A close of this member's is still on its way. */
@@ -234,6 +240,7 @@ export const CLOSE_SALE_STATUS: Record<CloseSaleErrorCode, number> = {
   no_token: 404,
   launches_not_open: 409,
   sale_not_open: 409,
+  reopened: 409,
   empty_sale: 409,
   no_pull_key: 409,
   close_pending: 409,
@@ -415,9 +422,17 @@ const holdsNonce = (
 async function checkClosePreconditions(
   wallet: Address,
   token: OwnToken,
-  deps: Pick<CloseSaleDependencies, "accounts" | "benchPayer">,
+  deps: Pick<CloseSaleDependencies, "accounts" | "benchPayer" | "now">,
   programAddress: Address
 ): Promise<void> {
+  // A sale a lapse reopened closes again only a day later (close_sale.rs,
+  // `TokenState::may_close`; step 10, part 6): depositors get that day.
+  const closable = closableFrom(token.state);
+  if (closable > nowSeconds(deps))
+    throw new CloseSaleError(
+      "reopened",
+      "Your sale opened again less than a day ago: depositors get that day to take their SOL back, and you can close it once it is over"
+    );
   const [globalAddress] = await findGlobalPda({ programAddress });
   const [pullKeysAddress] = await findPullKeysPda(
     { owner: wallet },

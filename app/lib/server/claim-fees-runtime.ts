@@ -1,10 +1,9 @@
 import "server-only";
-import { createSolanaRpc } from "@solana/kit";
 import { benchPayer } from "./bench-payer";
 import type { ClaimFeesDependencies, ClaimFeesRpc } from "./claim-fees-relay";
 import { serverEnv } from "./env";
-import { createRateLimiter } from "./rate-limit";
-import { createRelayRpc } from "./relay-rpc";
+import { createInFlight, createRateLimiter } from "./rate-limit";
+import { createRelayRpc, type RelayRpcOptions } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { memberWallet } from "./wallets";
 
@@ -28,57 +27,32 @@ export const allowClaimFeesPrepare = createRateLimiter(10, 10 * 60_000);
  */
 export const allowClaimFeesRelay = createRateLimiter(10, 10 * 60_000);
 
-/** The members with a claim on its way through the relay. */
-const claimsInFlight = new Set<string>();
-
 /**
  * One relayed claim per member at a time (claim-fees-relay.ts). In memory,
  * so per server instance, like the rate limits: it stops claims posted at
  * once, which would all pass the same simulation, and the limit above
  * bounds whatever gets past it.
  */
-export const claimFeesInFlight = {
-  begin(memberId: string): boolean {
-    if (claimsInFlight.has(memberId)) return false;
-    claimsInFlight.add(memberId);
-    return true;
-  },
-  end(memberId: string): void {
-    claimsInFlight.delete(memberId);
-  },
-};
+export const claimFeesInFlight = createInFlight();
 
-/** ClaimFeesRpc for an RPC URL (may carry an API key: never put its errors in a log or an answer). */
-export function createClaimFeesRpc(rpcUrl: string): ClaimFeesRpc {
-  const rpc = createSolanaRpc(rpcUrl);
-  // As every relay sends and confirms: skipPreflight, a few retries by the
-  // node, and the signature's status until it is confirmed or time runs out.
-  const { send, confirm } = createRelayRpc(rpcUrl);
-  return {
-    async latestBlockhash() {
-      const { value } = await rpc
-        .getLatestBlockhash({ commitment: "confirmed" })
-        .send();
-      return {
-        blockhash: value.blockhash,
-        lastValidBlockHeight: value.lastValidBlockHeight,
-      };
-    },
-    async simulate(transaction) {
-      const { value } = await rpc
-        .simulateTransaction(transaction, {
-          encoding: "base64",
-          // Bench's signature isn't there yet, by design (claim-fees-relay.ts);
-          // the relay checks the member's and its own signature itself.
-          sigVerify: false,
-          commitment: "confirmed",
-        })
-        .send();
-      return { err: value.err, logs: value.logs };
-    },
-    send,
-    confirm,
-  };
+/**
+ * ClaimFeesRpc for an RPC URL (may carry an API key: never put its errors in
+ * a log or an answer). Every request is the relays' own, within its time
+ * limit (relay-rpc.ts): a node that hangs can't hold a member's claim, and
+ * with it their turn at the relay, for minutes. The simulation checks no
+ * signature: Bench's isn't there yet, by design (claim-fees-relay.ts), and
+ * the relay checks the member's and its own itself. `options` shortens the
+ * limits, for tests.
+ */
+export function createClaimFeesRpc(
+  rpcUrl: string,
+  options?: RelayRpcOptions
+): ClaimFeesRpc {
+  const { latestBlockhash, simulate, send, confirm } = createRelayRpc(
+    rpcUrl,
+    options
+  );
+  return { latestBlockhash, simulate, send, confirm };
 }
 
 /** The dependencies of `prepareClaimFees` and `relayClaimFees`, with the route's rate limit. */

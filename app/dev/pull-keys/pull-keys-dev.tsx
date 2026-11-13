@@ -29,6 +29,7 @@ import {
   toSignedApproval,
   type SignedPasskeyApproval,
 } from "../../lib/pull-keys/encoding";
+import { createPullChainReader, readChainTime } from "../../lib/pull/chain";
 import {
   buildAddPullKeyTransaction,
   buildCancelPullKeyRecoveryTransaction,
@@ -269,7 +270,9 @@ export function PullKeysDev() {
     });
     savePasskey(member.id, created);
     setStoredVersion((version) => version + 1);
-    const expiresAt = approvalExpiry();
+    const expiresAt = approvalExpiry(
+      await readChainTime(createPullChainReader(config.rpcUrl))
+    );
     const challenge = pullKeyChallenge(
       config.programId,
       member.wallet,
@@ -301,7 +304,9 @@ export function PullKeysDev() {
     if (!config || !member || !account || !state)
       throw new Error("This member has no pull keys yet");
     const registered = state.keys;
-    const expiresAt = approvalExpiry();
+    const expiresAt = approvalExpiry(
+      await readChainTime(createPullChainReader(config.rpcUrl))
+    );
     const challenge = keyChangeChallenge(
       config.programId,
       member.wallet,
@@ -378,7 +383,9 @@ export function PullKeysDev() {
         KeyChangeAction.Add,
         created.publicKey
       );
-      const expiresAt = approvalExpiry();
+      const expiresAt = approvalExpiry(
+        await readChainTime(createPullChainReader(config.rpcUrl))
+      );
       const challenge = pullKeyChallenge(
         config.programId,
         member.wallet,

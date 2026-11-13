@@ -62,6 +62,7 @@ import {
   SYSTEM_PROGRAM_ADDRESS,
   type RelayRpc,
 } from "./pull-key-relay";
+import type { RelayBlockhashRpc } from "./relay-rpc";
 import type { AccountReader } from "./token-chain";
 import {
   checkDepositAccess,
@@ -86,8 +87,10 @@ import {
  * - The member signs it in their browser with their Turnkey wallet.
  * - `relayTrustedSaleTransaction` trusts nothing from prepare: it checks the
  *   exact shape, the accounts, the approval, the amount and the member's
- *   signature again (and, for a deposit, the approval checks), then adds
- *   bench_payer's signature, simulates, sends and confirms.
+ *   signature again (and, for a deposit, the approval checks), simulates it
+ *   as the member signed it, and only then adds bench_payer's signature,
+ *   sends and confirms. One deposit or take-back per member goes through at
+ *   a time, and each approval is handed to the network once.
  *
  * A withdrawal needs no approval, and on-chain not even bench_payer's
  * signature (Bench can't block it); Bench's relay still pays its fee.
@@ -111,17 +114,44 @@ export type PrepareRequest =
   | { action: "deposit"; mint: string; lamports: bigint }
   | { action: "withdraw"; mint: string };
 
+/** A deposit's approval as the relay remembers it: whose, for which token, until when (unix seconds). */
+export type UsedApproval = {
+  wallet: Address;
+  mint: Address;
+  expiresAt: bigint;
+};
+
 export type TrustedSaleDependencies = DepositAccessDependencies & {
-  /** Fee payer of every trusted-sale transaction; signs in the relay only. */
+  /** Fee payer of every trusted-sale transaction; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
   /** The approval key (approvalSigner()). */
   approvalKey: MessageSigner;
-  /** simulate/send/confirm (relay-rpc.ts) plus the latest blockhash. */
-  rpc: RelayRpc & {
-    latestBlockhash(): Promise<{
-      blockhash: string;
-      lastValidBlockHeight: bigint;
-    }>;
+  /** simulate/send/confirm plus the latest blockhash (relay-rpc.ts). */
+  rpc: RelayRpc & RelayBlockhashRpc;
+  /**
+   * One relayed deposit or take-back per member at a time
+   * (trusted-sale-runtime.ts): `begin` answers false while an earlier one of
+   * theirs hasn't ended, and `end` releases it. A member's own client can
+   * sign one approval into many deposits, or one ticket into two take-backs:
+   * posted at once, they would all pass the same simulation, and all but one
+   * would land refused (`ApprovalAlreadyUsed`, `EmptyTicket`), each at
+   * Bench's fee.
+   */
+  inFlight?: {
+    begin(memberId: string): boolean;
+    end(memberId: string): void;
+  };
+  /**
+   * The approvals of the deposits the relay has handed to the network
+   * (trusted-sale-runtime.ts): `use` records one and answers false where it
+   * was recorded before. Each is remembered until it has expired, which is
+   * 15 minutes at the most: the relay refuses an expired approval itself.
+   * An approval names no amount, and two prepared in the same second carry
+   * the same expiry, so one approval can be signed into deposits that only
+   * the program would tell apart, after Bench paid for each.
+   */
+  approvals?: {
+    use(approval: UsedApproval, now: bigint): boolean;
   };
   /** Unix seconds; tests inject. */
   now?: () => bigint;
@@ -142,12 +172,17 @@ export type TrustedSaleDependencies = DepositAccessDependencies & {
  * - `failed_on_chain`: it landed, and the program refused it. Nothing
  *   moved; Bench's payer paid the fee.
  * `send_failed` is also what the routes answer for a failure they didn't
- * expect (trusted-sale-handlers.ts).
+ * expect (trusted-sale-handlers.ts). Two refusals come before anything is
+ * signed or sent: `relay_pending`, an earlier deposit or take-back of the
+ * member's is still on its way through the relay; and `approval_used`, a
+ * deposit with this approval was handed to the network already.
  */
 export type TrustedSaleErrorCode =
   | DepositRefusalCode
   | "bad_transaction"
   | "no_ticket"
+  | "relay_pending"
+  | "approval_used"
   | "simulation_failed"
   | "simulation_unavailable"
   | "send_failed"
@@ -161,6 +196,8 @@ export const TRUSTED_SALE_STATUS: Record<TrustedSaleErrorCode, number> = {
   ...DEPOSIT_REFUSAL_STATUS,
   bad_transaction: 400,
   no_ticket: 404,
+  relay_pending: 409,
+  approval_used: 409,
   simulation_failed: 422,
   simulation_unavailable: 503,
   send_failed: 502,
@@ -457,7 +494,7 @@ async function tokenAt(
 
 /**
  * Checks that `transaction` is exactly one of the member's trusted-sale
- * transactions (see above) and returns which.
+ * transactions (see above) and returns which, with a deposit's approval.
  */
 async function checkTrustedSaleTransaction(
   transaction: Transaction,
@@ -467,7 +504,7 @@ async function checkTrustedSaleTransaction(
     deps: TrustedSaleDependencies;
     programAddress: Address;
   }
-): Promise<TrustedSaleAction> {
+): Promise<{ action: TrustedSaleAction; approval: UsedApproval | null }> {
   const { member, wallet, deps, programAddress } = context;
   let compiled;
   try {
@@ -526,6 +563,7 @@ async function checkTrustedSaleTransaction(
   const [global] = await findGlobalPda({ programAddress });
   let want: Address[];
   let mint: Address;
+  let approval: UsedApproval | null = null;
   if (action === "deposit") {
     if (instructions.length !== 2)
       throw badTransaction(
@@ -540,14 +578,16 @@ async function checkTrustedSaleTransaction(
       throw badTransaction(
         "The instruction before presale_deposit must be the Ed25519 approval check"
       );
-    const approval = readApprovalInstruction(check.data ?? new Uint8Array());
-    if (!approval)
+    const signedApproval = readApprovalInstruction(
+      check.data ?? new Uint8Array()
+    );
+    if (!signedApproval)
       throw badTransaction("The approval check isn't a single approval");
-    if (approval.signer !== deps.approvalKey.address)
+    if (signedApproval.signer !== deps.approvalKey.address)
       throw badTransaction(
         "The approval isn't signed with Bench's approval key"
       );
-    const terms = readApprovalMessage(approval.message);
+    const terms = readApprovalMessage(signedApproval.message);
     if (!terms) throw badTransaction("The approval message can't be read");
     if (terms.programId !== programAddress)
       throw badTransaction("The approval is for another program");
@@ -563,7 +603,7 @@ async function checkTrustedSaleTransaction(
       );
     if (terms.expiresAt > now + MAX_APPROVAL_LIFETIME_SECONDS)
       throw badTransaction("The approval is valid for too long");
-    if (!(await isApprovalSignatureValid(approval)))
+    if (!(await isApprovalSignatureValid(signedApproval)))
       throw badTransaction("The approval's signature is invalid");
 
     let amount: bigint;
@@ -589,6 +629,7 @@ async function checkTrustedSaleTransaction(
     );
     if (!access.ok) throw new TrustedSaleError(access.code, access.message);
     mint = access.token.mint;
+    approval = { wallet, mint, expiresAt: terms.expiresAt };
     const [saleVault] = await findSaleVaultPda({ mint }, { programAddress });
     want = [
       wallet,
@@ -671,7 +712,7 @@ async function checkTrustedSaleTransaction(
     throw badTransaction(
       "Only the wallet, Bench's payer and the sale's accounts may be writable"
     );
-  return action;
+  return { action, approval };
 }
 
 /**
@@ -683,7 +724,14 @@ async function checkTrustedSaleTransaction(
  * - the approval our key's, for this program, wallet and mint, now ≤ expiry ≤ now + 900;
  * - amount ≥ minimum, and checkDepositAccess again for a deposit;
  * - the member's signature valid.
- * Then it adds bench_payer's signature, simulates, sends and confirms.
+ * Then it simulates the transaction as the member signed it, takes a
+ * deposit's approval as used, adds bench_payer's signature, sends and
+ * confirms.
+ *
+ * One deposit or take-back per member goes through here at a time
+ * (`deps.inFlight`): a second one meanwhile is refused as "relay_pending"
+ * before anything is read. A deposit whose approval the relay handed to the
+ * network before is refused as "approval_used" (`deps.approvals`).
  */
 export async function relayTrustedSaleTransaction(
   member: DepositRequester | null,
@@ -699,6 +747,25 @@ export async function relayTrustedSaleTransaction(
   const wallet = await deps.memberWallet(member.id);
   if (!wallet)
     throw new TrustedSaleError("no_wallet", "Your wallet can't be read");
+  if (deps.inFlight && !deps.inFlight.begin(member.id))
+    throw new TrustedSaleError(
+      "relay_pending",
+      "A deposit or take-back of yours is on its way. Wait until it has landed, then look at your position"
+    );
+  try {
+    return await relayOwnTransaction(member, wallet, transaction, deps);
+  } finally {
+    deps.inFlight?.end(member.id);
+  }
+}
+
+/** The relay itself, for the member's own `wallet` (relayTrustedSaleTransaction). */
+async function relayOwnTransaction(
+  member: DepositRequester,
+  wallet: Address,
+  transaction: string,
+  deps: TrustedSaleDependencies
+): Promise<{ action: TrustedSaleAction; signature: Signature }> {
   let decoded: Transaction;
   try {
     decoded = decodeWireTransaction(transaction);
@@ -708,7 +775,7 @@ export async function relayTrustedSaleTransaction(
     );
   }
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  const action = await checkTrustedSaleTransaction(decoded, {
+  const { action, approval } = await checkTrustedSaleTransaction(decoded, {
     member,
     wallet,
     deps,
@@ -738,20 +805,14 @@ export async function relayTrustedSaleTransaction(
   }
   if (!valid) throw badTransaction("Your signature is missing or invalid");
 
-  const signed: Transaction = {
-    ...decoded,
-    signatures: {
-      ...decoded.signatures,
-      [benchPayer]: await deps.benchPayer.sign(
-        new Uint8Array(decoded.messageBytes)
-      ),
-    },
-  };
-  const wire = getBase64EncodedWireTransaction(signed);
-
+  // Simulated as the member signed it: bench_payer signs only what passed,
+  // and no RPC holds a fully signed transaction that Bench decided not to
+  // send.
   let simulation;
   try {
-    simulation = await deps.rpc.simulate(wire);
+    simulation = await deps.rpc.simulate(
+      getBase64EncodedWireTransaction(decoded)
+    );
   } catch {
     throw new TrustedSaleError(
       "simulation_unavailable",
@@ -764,6 +825,39 @@ export async function relayTrustedSaleTransaction(
       `The ${action} failed in simulation`,
       simulation.logs ?? undefined
     );
+
+  // From here on Bench hands the deposit to the network, so its approval
+  // counts as used. One refused before this point leaves it unused: the
+  // member's page may try the same deposit again.
+  if (
+    approval &&
+    deps.approvals &&
+    !deps.approvals.use(approval, nowSeconds(deps))
+  )
+    throw new TrustedSaleError(
+      "approval_used",
+      "This deposit's approval was used already; prepare the deposit again"
+    );
+
+  const payerSignature = await deps.benchPayer.sign(
+    new Uint8Array(decoded.messageBytes)
+  );
+  // Checked here, since no RPC verifies it before the send: a transaction
+  // with a bad signature would never land, and the member would wait for
+  // nothing.
+  if (
+    !(await verifySignature(
+      await getPublicKeyFromAddress(benchPayer),
+      payerSignature,
+      decoded.messageBytes
+    ))
+  )
+    throw new TrustedSaleError("send_failed", "Bench's payer couldn't sign");
+  const signed: Transaction = {
+    ...decoded,
+    signatures: { ...decoded.signatures, [benchPayer]: payerSignature },
+  };
+  const wire = getBase64EncodedWireTransaction(signed);
   const signature = getSignatureFromTransaction(signed);
   try {
     await deps.rpc.send(wire);

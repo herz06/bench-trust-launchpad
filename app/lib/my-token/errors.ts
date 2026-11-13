@@ -19,6 +19,7 @@
  * the page turns every end but "landed" into a `PullEndedError`, so the
  * pop-up says it here too.
  */
+import { FRAMED_APPROVAL_REFUSAL } from "../pull-keys/encoding";
 import type { PullOutcome } from "../pull/client";
 
 export type MyTokenAction = "close" | "claim" | "pull";
@@ -115,6 +116,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "no_token",
     "launches_not_open",
     "sale_not_open",
+    "reopened",
     "empty_sale",
     "no_pull_key",
     "close_pending",
@@ -159,6 +161,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "bad_transaction",
     "not_own_wallet",
     "simulation_failed",
+    "payer_changed",
     "not_sent",
   ]),
 };
@@ -169,7 +172,12 @@ const LANDED_REFUSED: ReadonlySet<string> = new Set([
   "claim_failed",
 ]);
 
-/** The device's refusals as webauthn.ts words them, in this page's words. */
+/**
+ * The device's refusals as webauthn.ts words them, in this page's words,
+ * and the browser's own refusal of an approval made while Bench was shown
+ * inside another site (pull-keys/encoding.ts: clientDataFormat), a fixed
+ * sentence of this repo's own.
+ */
 const DEVICE_REFUSALS: Readonly<Record<string, string>> = {
   "The passkey prompt was cancelled or timed out":
     "The passkey prompt was closed or ran out of time.",
@@ -177,6 +185,7 @@ const DEVICE_REFUSALS: Readonly<Record<string, string>> = {
     "Passkeys don't work on this address.",
   "This browser doesn't support passkeys":
     "This browser doesn't support passkeys.",
+  [FRAMED_APPROVAL_REFUSAL]: FRAMED_APPROVAL_REFUSAL,
 };
 
 /** What a failure was, from the error and the stage it came in. */
@@ -252,6 +261,10 @@ function refusalText(action: MyTokenAction, code: string): string {
       return action === "close"
         ? "Bench prepared a transaction that isn't the close of your sale, so it wasn't signed."
         : "Bench prepared a transaction that isn't the claim of your fees, so it wasn't signed.";
+    case "settings_unread":
+      // Not offered again from the pop-up: the page reads the settings again
+      // within 20 seconds, and Close then asks with what it read.
+      return "Bench's settings couldn't be read from the network, so a close couldn't be checked. Try again in a moment.";
     case "bad_transaction":
       return "The transaction couldn't be read, so it wasn't signed.";
     case "not_own_wallet":
@@ -263,6 +276,8 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Bench hasn't opened launches yet.";
     case "sale_not_open":
       return "Your trusted sale is closed already: the token is launching.";
+    case "reopened":
+      return "Your sale opened again less than a day ago: depositors get that day to take their SOL back, and you can close it once it is over.";
     case "empty_sale":
       return "Nothing is committed in your trusted sale yet.";
     case "no_pull_key":
@@ -298,6 +313,10 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
     case "too_slow":
       return "The pull took longer to approve than what it is built from lasts, so it was stopped before it reached Bench. Press Pull again.";
+    case "wallet_short":
+      return "Your wallet holds too little to pull: the pull's network fee is paid from it. Deposit some SOL first.";
+    case "payer_changed":
+      return "Bench's check found the pull would move SOL of Bench's own, so Bench didn't send it.";
     default:
       return "Bench couldn't take this.";
   }

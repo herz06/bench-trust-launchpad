@@ -6,7 +6,8 @@
  * app/lib/turnkey), and Bench's relay checks it again, adds bench_payer's
  * signature and sends it until it lands; the launch follows.
  *
- *   closeTrustedSale({ wallet })  → { status: "closed", launch, signature? }
+ *   closeTrustedSale({ wallet, benchPayer })
+ *                                 → { status: "closed", launch, signature? }
  *                                 | { status: "pending", signature, transaction }
  *   resumeCloseSale(transaction)  → the same, for a close that was pending
  *
@@ -14,14 +15,22 @@
  * sending it. It needs no new signature: `resumeCloseSale` asks again with
  * the same transaction, as often as needed.
  *
- * **Nothing is signed that isn't the member's own close.** Bench's server
- * builds the transaction, so before the wallet is asked, this browser builds
- * the close again from the member's own wallet and the parts that are
- * Bench's to choose (its payer, which pays the fee and is the nonce's
- * authority; the nonce account and its value), and takes the prepared one
- * only if it is the same byte for byte (`checkPreparedClose`). That settles
- * every instruction, account and role. Anything else is refused as
- * `wrong_transaction`, and nothing is signed.
+ * **Nothing is signed that isn't the member's own close, and only Bench's
+ * payer can send it.** Bench's server builds the transaction, so before the
+ * wallet is asked, this browser builds the close again from the member's own
+ * wallet, Bench's payer as the program's global settings name it (read from
+ * the chain by this browser, app/lib/my-token/load.ts), one of that payer's
+ * own nonce accounts (./nonce-accounts.ts) and the value it holds, and takes
+ * the prepared one only if it is the same byte for byte
+ * (`checkPreparedClose`). That settles every instruction, account and role.
+ * Anything else is refused as `wrong_transaction`, and nothing is signed.
+ *
+ * Bench's payer pays the fee and is the nonce's authority: whoever holds its
+ * key can send the signed close for as long as the nonce is unused, which
+ * may be long after the member signed. So neither the payer nor the nonce
+ * account is taken from Bench's answer: a wrong answer could otherwise name
+ * a key of someone else's, with that key's own nonce account, and they would
+ * hold the owner's close to send whenever they liked.
  *
  * Bench gets 20 seconds to prepare and 120 to relay (its relay sends for up
  * to 45 seconds and then waits up to 30 for the launch): a request that
@@ -44,12 +53,20 @@ import {
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { memberSigner, type FetchLike } from "../trusted-sale/client";
+import { closeNonceAddresses } from "./nonce-accounts";
 import { buildCloseSaleTransaction, CLOSE_SALE_BUDGET } from "./transactions";
 
 export type { FetchLike };
 
 /** Where a close stands: Bench prepares it, the member's wallet signs it, Bench's relay sends it until it lands. */
 export type CloseSaleStage = "preparing" | "signing" | "confirming";
+
+/**
+ * What the member asked for: the close of their own sale (`wallet`), paid by
+ * Bench's payer as the program's global settings name it (`benchPayer`),
+ * which this browser read from the chain, never from Bench's answer.
+ */
+export type AskedClose = { wallet: Address; benchPayer: Address };
 
 /** How long Bench gets to prepare a close. */
 export const CLOSE_PREPARE_TIMEOUT_MS = 20_000;
@@ -194,19 +211,21 @@ function signerOf(wire: string): Address {
 
 /**
  * Holds a close Bench prepared to what the member asked for: the close of
- * their own sale, signed by their own wallet, and nothing else. The browser
- * builds the close again from `asked.wallet` and the parts that are Bench's
- * to choose (the fee payer, which is the nonce's authority too; the nonce
- * account and the value it holds), with the budget every close states, and
- * takes the prepared one only if its message is the same byte for byte.
- * Returns the wallet that signs: the member's.
+ * their own sale, signed by their own wallet, paid by Bench's payer as the
+ * chain's settings name it, on one of that payer's own nonce accounts, and
+ * nothing else. The browser builds the close again from `asked.wallet`,
+ * `asked.benchPayer` (the fee payer, and the nonce's authority too), the
+ * nonce account and the value it holds, with the budget every close states,
+ * and takes the prepared one only if its message is the same byte for byte.
+ * Only the nonce account, among Bench's own, and its value are Bench's to
+ * choose. Returns the wallet that signs: the member's.
  *
  * Throws `CloseSaleRequestError` "bad_transaction" for bytes that can't be
  * read, and "wrong_transaction" for a transaction that is anything else.
  */
 export async function checkPreparedClose(
   wire: string,
-  asked: { wallet: Address },
+  asked: AskedClose,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<Address> {
   const wrong = (why: string) =>
@@ -232,13 +251,21 @@ export async function checkPreparedClose(
   const signer = signerOf(wire);
   if (signer !== asked.wallet)
     throw wrong("it would be signed by another wallet");
+  // The fee payer is the nonce's authority too: whoever holds its key can
+  // send the signed close for as long as the nonce is unused.
+  if (compiled.staticAccounts[0] !== asked.benchPayer)
+    throw wrong("it would be paid by another key than Bench's payer");
   const nonceAccount = instructions[0]?.accounts?.[0]?.address;
   if (instructions.length !== 2 || nonceAccount === undefined)
     throw wrong("it isn't exactly the nonce's advance and close_sale");
+  // One of Bench's payer's own nonce accounts, which only that payer can
+  // create, never one Bench's answer names.
+  if (!(await closeNonceAddresses(asked.benchPayer)).includes(nonceAccount))
+    throw wrong("its nonce account isn't one of Bench's");
   let expected;
   try {
     expected = await buildCloseSaleTransaction({
-      benchPayer: compiled.staticAccounts[0],
+      benchPayer: asked.benchPayer,
       owner: asked.wallet,
       nonceAccount,
       nonce: compiled.lifetimeToken as string as Nonce,
@@ -309,10 +336,13 @@ async function relay(
  * Closes the member's own trusted sale: prepare, one signature, relay. Bench
  * pays the fee. If another close took the nonce in between, a new close is
  * prepared and signed, without asking the member again (their signing session
- * signs). `asked.wallet` is the member's own wallet: only its close is signed.
+ * signs). `asked.wallet` is the member's own wallet, and `asked.benchPayer`
+ * Bench's payer as the chain's settings name it: every close prepared, the
+ * first and each one after, is held to both before it is signed, so none
+ * can be sent by anyone but that payer.
  */
 export async function closeTrustedSale(
-  asked: { wallet: Address },
+  asked: AskedClose,
   deps: CloseSaleClientDeps = {}
 ): Promise<CloseSaleOutcome> {
   const fetchImpl = deps.fetch ?? defaultFetch;

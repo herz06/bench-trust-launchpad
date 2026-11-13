@@ -48,8 +48,15 @@ export type KeyChangeAction =
   (typeof KeyChangeAction)[keyof typeof KeyChangeAction];
 /** The program refuses approvals valid for longer than this (seconds). */
 export const MAX_APPROVAL_LIFETIME = 300;
-/** How long the browser makes an approval valid: about 2 minutes, well inside the maximum. */
-export const APPROVAL_LIFETIME = 120;
+/**
+ * How long the browser makes an approval valid, counted from the chain's
+ * clock (approvalExpiry): 4 minutes, room for a passkey prompt of up to 2
+ * minutes, the wallet's signature and the landing. The program measures
+ * the expiry against its own clock and allows at most 300 seconds, so the
+ * minute left over keeps a reading of the clock a little ahead of the
+ * cluster inside that.
+ */
+export const APPROVAL_LIFETIME = 240;
 /** A recovery replaces the keys this long after it starts (program: `RECOVERY_DELAY`). */
 export const RECOVERY_DELAY = 604_800;
 
@@ -57,6 +64,15 @@ export const RECOVERY_DELAY = 604_800;
 export const CHROME_EXTRA_MEMBER =
   ',"other_keys_can_be_added_here":"do not compare clientDataJSON against a template. See https://goo.gl/yabPex"';
 const CLIENT_DATA_PREFIX = '{"type":"webauthn.get","challenge":"';
+/**
+ * What a browser writes right after the origin when the page that asked
+ * for the approval is shown inside another site's frame (WebAuthn's
+ * clientDataJSON, followed by that site's `topOrigin`).
+ */
+const CROSS_ORIGIN_TRUE = ',"crossOrigin":true';
+/** Why an approval made inside another site's frame is refused, in the words a member reads. */
+export const FRAMED_APPROVAL_REFUSAL =
+  "Passkey approvals for Bench can't be made while Bench is shown inside another website. Open Bench directly, then try again.";
 
 /** Authenticator data flags: user present, user verified, attested credential data included. */
 const FLAG_USER_PRESENT = 0x01;
@@ -426,6 +442,11 @@ export async function findSigningKey(
  * The program's format code for an assertion's clientDataJSON over `challenge`
  * on `origin`: Standard or ChromeExtra for what browsers produce, otherwise the
  * bytes after the challenge (Raw), which must still name the origin first.
+ *
+ * An approval made while Bench's page was shown inside another site's frame
+ * is refused here (FRAMED_APPROVAL_REFUSAL), as the program refuses it: its
+ * client data says `"crossOrigin":true` right after the origin. So nothing
+ * the program would refuse for that is sent.
  */
 export function clientDataFormat(
   clientDataJSON: Uint8Array,
@@ -450,6 +471,12 @@ export function clientDataFormat(
   if (!startsWith(suffix, originPart) || suffix.length === originPart.length) {
     throw new Error(`the passkey's client data doesn't come from ${origin}`);
   }
+  // The bytes right after the origin's closing quote, where the program
+  // looks: a framed page's approval, whatever follows.
+  if (
+    startsWith(suffix.slice(originPart.length), utf8ToBytes(CROSS_ORIGIN_TRUE))
+  )
+    throw new Error(FRAMED_APPROVAL_REFUSAL);
   return { __kind: "Raw", fields: [suffix] };
 }
 
@@ -560,9 +587,21 @@ export function pullChallenge(
   return sha256(pullChallengePreimage(programId, mint, counter, expiresAt));
 }
 
-/** Unix seconds an approval made now should expire at. */
-export function approvalExpiry(nowMs = Date.now()): bigint {
-  return BigInt(Math.floor(nowMs / 1000) + APPROVAL_LIFETIME);
+/**
+ * Unix seconds an approval made at `now` (Unix seconds) expires at:
+ * APPROVAL_LIFETIME later.
+ *
+ * Bench's pages pass the chain's clock, the Clock sysvar as their own reads
+ * of the chain found it: the program holds the expiry to that clock, and a
+ * device's own may be minutes away from it, which would make an approval
+ * expire before it lands or last longer than the program allows. The
+ * device's clock is only the default, for tests and scripts on a cluster
+ * whose clock keeps the wall clock's time.
+ */
+export function approvalExpiry(
+  now: bigint = BigInt(Math.floor(Date.now() / 1000))
+): bigint {
+  return now + BigInt(APPROVAL_LIFETIME);
 }
 
 // ---------------------------------------------------------------- secp256r1 instruction

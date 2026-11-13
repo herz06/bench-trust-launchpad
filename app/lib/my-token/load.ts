@@ -5,9 +5,13 @@
  *
  * - everything a pull is built from (app/lib/pull/chain.ts: loadPullInput:
  *   the token's state, its launch record and pool, the pull keys with their
- *   counter, a recent blockhash), which also says where the token stands;
+ *   counter, a recent blockhash and the chain's clock, and what the owner's
+ *   wallet holds against what it must keep, since it pays the pull's fee),
+ *   which also says where the token stands;
  * - whether a passkey is set up, where the pull's read doesn't say;
- * - whether Bench's settings have launches open (a close needs that).
+ * - from Bench's global settings: whether launches are open (a close needs
+ *   that), and Bench's payer, which a close Bench prepares is held to
+ *   before the owner signs it (app/lib/close-sale/client.ts).
  *
  * The page reads it when it opens and every 20 seconds after
  * (app/lib/hooks/use-my-token.ts), so that pressing Pull asks nobody
@@ -62,13 +66,18 @@ export async function fetchMyTokenConfig(
   const programId = address(text(body?.programId, "program id"));
   if (programId !== BENCH_PROGRAM_ADDRESS)
     throw new Error("The config names another program than this page's");
+  // A whole number of lamports: the page works out what the owner's wallet
+  // needs from it (pull/client.ts: walletNeedsFor) whenever it draws.
+  const tipLamports = tip ? text(tip.lamports, "tip") : null;
+  if (tipLamports !== null && !/^\d+$/.test(tipLamports))
+    throw new Error("The config's tip isn't a number of lamports");
   return {
     rpcUrl: text(body?.rpcUrl, "RPC URL"),
     programId,
     benchPayer: address(text(body?.benchPayer, "bench_payer")),
     rpId: text(body?.rpId, "RP ID"),
     origin: text(body?.origin, "origin"),
-    tip: tip ? { lamports: text(tip.lamports, "tip") } : null,
+    tip: tipLamports !== null ? { lamports: tipLamports } : null,
   };
 }
 
@@ -79,15 +88,27 @@ export type MyTokenRead = {
   hasPasskey: boolean;
   /** Whether Bench's settings have launches open; null where they can't be read. */
   launchesOpen: boolean | null;
+  /**
+   * Bench's payer as its settings name it: the only key a close may be paid
+   * by. Null where the settings can't be read or name none yet.
+   */
+  benchPayer: Address | null;
   /** When it was read, in milliseconds: a pull starts only from a read younger than 45 seconds, and stops if that passes before it reaches Bench. */
   loadedAt: number;
 };
 
-/** Whether launches are open, from the program's global settings; null where they can't be read. */
-async function readLaunchesOpen(
+/** An address of 32 zero bytes: what the settings hold for one not set yet. */
+const UNSET = address("11111111111111111111111111111111");
+
+/**
+ * Whether launches are open, and Bench's payer, from the program's global
+ * settings; nulls where they can't be read, and no payer where none is set.
+ */
+async function readSettings(
   reader: PullChainReader,
   programId: Address
-): Promise<boolean | null> {
+): Promise<{ launchesOpen: boolean | null; benchPayer: Address | null }> {
+  const unread = { launchesOpen: null, benchPayer: null };
   const [at] = await findGlobalPda({ programAddress: programId });
   const account = await reader.account(at);
   if (
@@ -96,11 +117,15 @@ async function readLaunchesOpen(
     account.data.length !== getGlobalSize() ||
     !GLOBAL_DISCRIMINATOR.every((byte, i) => account.data[i] === byte)
   )
-    return null;
+    return unread;
   try {
-    return getGlobalDecoder().decode(account.data).launchesOpen;
+    const global = getGlobalDecoder().decode(account.data);
+    return {
+      launchesOpen: global.launchesOpen,
+      benchPayer: global.benchPayer === UNSET ? null : global.benchPayer,
+    };
   } catch {
-    return null;
+    return unread;
   }
 }
 
@@ -110,9 +135,9 @@ export async function loadMyToken(
   owner: Address,
   now: () => number = Date.now
 ): Promise<MyTokenRead> {
-  const [readiness, launchesOpen] = await Promise.all([
+  const [readiness, settings] = await Promise.all([
     loadPullInput(reader, config, owner),
-    readLaunchesOpen(reader, config.programId),
+    readSettings(reader, config.programId),
   ]);
   const hasPasskey =
     readiness.status === "ready"
@@ -120,5 +145,5 @@ export async function loadMyToken(
       : readiness.status === "no-pull-keys"
         ? false
         : (await readPullKeysState(reader, config.programId, owner)) !== null;
-  return { readiness, hasPasskey, launchesOpen, loadedAt: now() };
+  return { readiness, hasPasskey, ...settings, loadedAt: now() };
 }

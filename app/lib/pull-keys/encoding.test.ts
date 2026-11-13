@@ -13,6 +13,8 @@ import {
   getPasskeyApprovalEncoder,
 } from "../../generated/bench";
 import {
+  APPROVAL_LIFETIME,
+  approvalExpiry,
   base64url,
   bytesToHex,
   clientDataFormat,
@@ -21,7 +23,9 @@ import {
   decompressKey,
   derToLowS,
   findSigningKey,
+  FRAMED_APPROVAL_REFUSAL,
   fromBase64url,
+  MAX_APPROVAL_LIFETIME,
   hexToBytes,
   KeyChangeAction,
   keyChangeChallenge,
@@ -339,6 +343,44 @@ describe("client data formats", () => {
     ).toThrow();
   });
 
+  test("an approval made while Bench was shown inside another site is refused, as the program refuses it", () => {
+    // What a browser writes for a page in another site's frame: the
+    // origin, then crossOrigin true, then the site around it.
+    const head = assertion.clientDataJSON.other.slice(
+      0,
+      assertion.clientDataJSON.other.length - assertion.otherSuffix.length
+    );
+    const framed = (rest: string) =>
+      utf8(`${head}","origin":"${origin}"${rest}`);
+    for (const rest of [
+      ',"crossOrigin":true,"topOrigin":"https://evil.test"}',
+      ',"crossOrigin":true}',
+      // Whatever follows the bytes the program looks at.
+      ',"crossOrigin":trueish}',
+    ])
+      expect(() =>
+        clientDataFormat(framed(rest), proofChallenge, origin)
+      ).toThrow(FRAMED_APPROVAL_REFUSAL);
+
+    // Only right after the origin's closing quote, where the program looks;
+    // anything else there stays the program's to judge.
+    for (const rest of [
+      ',"crossOrigin":false,"topOrigin":"https://evil.test"}',
+      ',"crossorigin":true}',
+      ', "crossOrigin":true}',
+      ',"other":1,"crossOrigin":true}',
+      ',"crossOrigin":tru}',
+      "}",
+    ]) {
+      const format = clientDataFormat(framed(rest), proofChallenge, origin);
+      expect(format.__kind).toBe("Raw");
+    }
+    // In plain words a member can act on.
+    expect(FRAMED_APPROVAL_REFUSAL).toBe(
+      "Passkey approvals for Bench can't be made while Bench is shown inside another website. Open Bench directly, then try again."
+    );
+  });
+
   test("the approval argument's Borsh bytes", () => {
     const approval = {
       expiresAt: BigInt(vectors.pullKeyProof.expiresAt),
@@ -387,5 +429,22 @@ describe("toSignedApproval", () => {
         expiresAt,
       })
     ).toThrow(/verify the user/);
+  });
+});
+
+describe("an approval's expiry", () => {
+  test("four minutes after the clock it is given, which Bench's pages take from the chain", () => {
+    expect(APPROVAL_LIFETIME).toBe(240);
+    expect(approvalExpiry(1_800_000_000n)).toBe(1_800_000_240n);
+    // Inside the program's maximum, with a minute to spare for a reading of
+    // the clock a little ahead of the cluster.
+    expect(MAX_APPROVAL_LIFETIME - APPROVAL_LIFETIME).toBe(60);
+  });
+
+  test("without a clock, the device's: for tests and scripts only", () => {
+    const before = BigInt(Math.floor(Date.now() / 1000));
+    const expiry = approvalExpiry();
+    const after = BigInt(Math.floor(Date.now() / 1000));
+    expect(expiry >= before + 240n && expiry <= after + 240n).toBe(true);
   });
 });

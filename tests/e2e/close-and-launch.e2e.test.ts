@@ -565,7 +565,8 @@ suite(
         )
       );
       const passkey = await createSoftwarePasskey(origin);
-      const expiresAt = approvalExpiry();
+      // The surfnet's clock, which the program holds the expiry to.
+      const expiresAt = approvalExpiry(await chainNow());
       const proof = await passkey.approve(
         pullKeyChallenge(
           BENCH_PROGRAM_ADDRESS,

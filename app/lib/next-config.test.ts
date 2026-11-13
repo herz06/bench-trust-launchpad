@@ -1,0 +1,88 @@
+import { describe, expect, test } from "bun:test";
+import {
+  PHASE_DEVELOPMENT_SERVER,
+  PHASE_PRODUCTION_BUILD,
+  PHASE_PRODUCTION_SERVER,
+} from "next/constants";
+import loadCustomRoutes from "next/dist/lib/load-custom-routes";
+import { modifyRouteRegex } from "next/dist/lib/redirect-status";
+import { getPathMatch } from "next/dist/shared/lib/router/utils/path-match";
+import config from "../../next.config";
+
+/**
+ * Bench's site refuses to be shown in another site's frame (decided
+ * 2026-11-13, step 10; next.config.ts): every answer, in every phase, says
+ * so twice. The config is read as Next reads it (load-custom-routes), and
+ * each route's source matched as Next's router matches a header route
+ * (router-utils/filesystem.js: buildCustomRoute).
+ */
+
+const PHASES = [
+  PHASE_DEVELOPMENT_SERVER,
+  PHASE_PRODUCTION_BUILD,
+  PHASE_PRODUCTION_SERVER,
+];
+
+/** Pages, routes, dev pages, Next's own files, and what is found nowhere. */
+const PATHS = [
+  "/",
+  "/profile",
+  "/settings",
+  "/leaderboard",
+  "/t/31",
+  "/api/pull/config",
+  "/api/close-sale/relay",
+  "/api/dev/turnkey",
+  "/dev/fake-x",
+  "/auth/turnkey/callback",
+  "/_next/static/chunks/main.js",
+  "/favicon.ico",
+  "/nowhere/at/all/",
+];
+
+/** The headers Next sends on `path` from the config's header routes, by lower-case name. */
+async function headersOn(phase: string, path: string) {
+  const { headers } = await loadCustomRoutes(config(phase));
+  const sent: Record<string, string[]> = {};
+  for (const route of headers) {
+    const match = getPathMatch(route.source, {
+      strict: true,
+      removeUnnamedParams: true,
+      regexModifier: (regex) => modifyRouteRegex(regex),
+    });
+    if (!match(path)) continue;
+    for (const { key, value } of route.headers)
+      (sent[key.toLowerCase()] ??= []).push(value);
+  }
+  return sent;
+}
+
+describe("no other site may frame Bench's", () => {
+  for (const phase of PHASES)
+    test(`every answer says so, once each way (${phase})`, async () => {
+      for (const path of PATHS)
+        expect([path, await headersOn(phase, path)]).toEqual([
+          path,
+          {
+            "content-security-policy": ["frame-ancestors 'none'"],
+            "x-frame-options": ["DENY"],
+          },
+        ]);
+    });
+
+  test("the rest of the config is as it was: dev pages in the dev server only", () => {
+    expect(config(PHASE_DEVELOPMENT_SERVER).pageExtensions).toEqual([
+      "dev.tsx",
+      "dev.ts",
+      "tsx",
+      "ts",
+      "jsx",
+      "js",
+    ]);
+    for (const phase of [PHASE_PRODUCTION_BUILD, PHASE_PRODUCTION_SERVER])
+      expect(config(phase).pageExtensions).toEqual(["tsx", "ts", "jsx", "js"]);
+    expect(config(PHASE_PRODUCTION_BUILD).serverExternalPackages).toEqual([
+      "ws",
+    ]);
+  });
+});

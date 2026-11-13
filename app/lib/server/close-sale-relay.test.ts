@@ -38,6 +38,7 @@ import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
+  REOPEN_WAIT,
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
@@ -638,13 +639,19 @@ describe("prepare", () => {
     expect(await pending.list()).toEqual([]);
   });
 
-  test("the owner's browser builds the same close from their own wallet, so it signs it; another member's browser doesn't", async () => {
+  test("the owner's browser builds the same close from their own wallet and the payer the chain names, so it signs it; another member's browser doesn't", async () => {
     const { transaction } = await prepareCloseSale(ownerMember(), deps());
     expect(
-      await checkPreparedClose(transaction, { wallet: owner.address })
+      await checkPreparedClose(transaction, {
+        wallet: owner.address,
+        benchPayer: payer.address,
+      })
     ).toBe(owner.address);
     await expect(
-      checkPreparedClose(transaction, { wallet: other.address })
+      checkPreparedClose(transaction, {
+        wallet: other.address,
+        benchPayer: payer.address,
+      })
     ).rejects.toMatchObject({ code: "wrong_transaction" });
   });
 
@@ -705,15 +712,34 @@ describe("prepare", () => {
     expect(live.message).toContain("live");
   });
 
-  test("a close that lapsed after 7 days counts as open: the owner closes again", async () => {
+  test("a close that lapsed after 7 days counts as open: the owner closes again a day later", async () => {
+    // A day after the lapse (step 10, part 6: depositors get that day).
     await setSale(owner.address, {
       phase: SalePhase.Closed,
-      closedAt: NOW - CLOSE_LAPSE,
+      closedAt: NOW - CLOSE_LAPSE - REOPEN_WAIT,
     });
     const { transaction } = await prepareCloseSale(ownerMember(), deps());
     expect(closeOf(transaction).owner).toBe(owner.address);
-    // One second earlier it is still closed.
-    await setSale(owner.address, { closedAt: NOW - CLOSE_LAPSE + 1n });
+    // Within that day: refused, before anything is prepared.
+    await setSale(owner.address, { closedAt: NOW - CLOSE_LAPSE });
+    const reopened = await refused(
+      prepareCloseSale(ownerMember(), deps()),
+      "reopened"
+    );
+    expect(reopened.message).toContain("less than a day ago");
+    // And once a deposit or withdrawal stored the reopening.
+    await setSale(owner.address, {
+      phase: SalePhase.Open,
+      closedAt: 0n,
+      reopenedAt: NOW - REOPEN_WAIT + 1n,
+    });
+    await refused(prepareCloseSale(ownerMember(), deps()), "reopened");
+    // One second before the lapse it is still closed.
+    await setSale(owner.address, {
+      phase: SalePhase.Closed,
+      closedAt: NOW - CLOSE_LAPSE + 1n,
+      reopenedAt: 0n,
+    });
     await refused(prepareCloseSale(ownerMember(), deps()), "sale_not_open");
   });
 
@@ -1987,10 +2013,10 @@ describe("relay", () => {
     });
   });
 
-  test("a close after a lapse goes through like the first", async () => {
+  test("a close after a lapse goes through like the first, a day after it", async () => {
     await setSale(owner.address, {
       phase: SalePhase.Closed,
-      closedAt: NOW - CLOSE_LAPSE,
+      closedAt: NOW - CLOSE_LAPSE - REOPEN_WAIT,
     });
     const result = await relayCloseSale(
       ownerMember(),

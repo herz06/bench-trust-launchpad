@@ -22,7 +22,12 @@ import { usePeople } from "@/app/lib/hooks/use-people";
 import { refreshHoldings, usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { fetchSaleParticipants } from "@/app/lib/market/client";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
-import { formatSolPrecise, lamportsLabel, money } from "@/app/lib/money";
+import {
+  formatSolPrecise,
+  lamportsLabel,
+  lamportsRounded,
+  money,
+} from "@/app/lib/money";
 import {
   myTokenErrorMessage,
   myTokenMayBeRetried,
@@ -39,6 +44,7 @@ import {
   pullBoxOf,
   pullDeadline,
   pullMayStart,
+  pullWalletShortText,
   type MyTokenView,
 } from "@/app/lib/my-token/screen";
 import { handleOf, tokenLabel } from "@/app/lib/people/join";
@@ -454,8 +460,20 @@ function MyTokenSection({
                 onStage("confirming");
                 return closed(await resumeCloseSale(resume));
               }
+              // Bench's payer as this browser read it from the chain: the
+              // only key the close Bench prepares may be paid by.
+              const benchPayer = read.benchPayer;
+              if (!benchPayer)
+                throw new CloseSaleRequestError(
+                  "settings_unread",
+                  "Bench's settings can't be read from the chain, so a close can't be checked",
+                  0
+                );
               closed(
-                await closeTrustedSale({ wallet: address(wallet) }, { onStage })
+                await closeTrustedSale(
+                  { wallet: address(wallet), benchPayer },
+                  { onStage }
+                )
               );
             },
             reached
@@ -764,7 +782,11 @@ function MyTokenSection({
                     ? "A pull is approved with your passkey: set one up first."
                     : pull.kind === "nothing"
                       ? "There is no SOL behind your token right now, so there is nothing to pull."
-                      : "Getting the pull ready…"}
+                      : pull.kind === "wallet_short"
+                        ? pullWalletShortText(pull, (value) =>
+                            lamportsRounded(value, solUsd, "up")
+                          )
+                        : "Getting the pull ready…"}
             </p>
             {pull.kind === "no_passkey" ? (
               <Link className="btn danger" href="/settings">

@@ -1,5 +1,4 @@
 import "server-only";
-import { createSolanaRpc } from "@solana/kit";
 import { benchPayer } from "./bench-payer";
 import { createAccountsReader } from "./close-nonces";
 import {
@@ -19,7 +18,7 @@ import {
 import { createLauncherDependencies } from "./launcher-runtime";
 import { createPendingCloseStore } from "./pending-closes";
 import { createRateLimiter } from "./rate-limit";
-import { createRelayRpc } from "./relay-rpc";
+import { createRelayRpc, type RelayRpcOptions } from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { memberWallet } from "./wallets";
 
@@ -48,40 +47,25 @@ export function createCloseSaleAccounts(rpcUrl: string): CloseSaleAccounts {
   return { ...createAccountReader(rpcUrl), ...createAccountsReader(rpcUrl) };
 }
 
-/** CloseSaleRpc for an RPC URL (may carry an API key: never put its errors in a log or an answer). */
-export function createCloseSaleRpc(rpcUrl: string): CloseSaleRpc {
-  const rpc = createSolanaRpc(rpcUrl);
+/**
+ * CloseSaleRpc for an RPC URL (may carry an API key: never put its errors in
+ * a log or an answer). Every request is the relays' own, within its time
+ * limit (relay-rpc.ts): a node that hangs can't hold an owner's close, or
+ * the settle job, for minutes. The simulation checks no signature: Bench's
+ * isn't there yet, by design (close-sale-relay.ts), and the relay checks the
+ * member's and its own itself. A send is skipPreflight, and the node retries
+ * a few times. `options` shortens the limits, for tests.
+ */
+export function createCloseSaleRpc(
+  rpcUrl: string,
+  options?: RelayRpcOptions
+): CloseSaleRpc {
+  const relay = createRelayRpc(rpcUrl, options);
   return {
-    async simulate(transaction) {
-      const { value } = await rpc
-        .simulateTransaction(transaction, {
-          encoding: "base64",
-          // Bench's signature isn't there yet, by design (close-sale-relay.ts);
-          // the relay checks the member's and its own signature itself.
-          sigVerify: false,
-          commitment: "confirmed",
-        })
-        .send();
-      return { err: value.err, logs: value.logs };
-    },
-    // As every relay sends: skipPreflight, and the node retries a few times.
-    send: createRelayRpc(rpcUrl).send,
-    async signatureStatus(signature, searchHistory) {
-      const {
-        value: [status],
-      } = await rpc
-        .getSignatureStatuses([signature], {
-          searchTransactionHistory: searchHistory,
-        })
-        .send();
-      if (!status) return null;
-      return {
-        confirmed:
-          status.confirmationStatus === "confirmed" ||
-          status.confirmationStatus === "finalized",
-        err: status.err,
-      };
-    },
+    simulate: relay.simulate,
+    send: relay.send,
+    signatureStatus: (signature, searchHistory) =>
+      relay.signatureStatus(signature, { searchHistory }),
   };
 }
 
@@ -91,6 +75,20 @@ export function createCloseSaleRpc(rpcUrl: string): CloseSaleRpc {
  * never launches.
  */
 const launchBySettleJob = async (): Promise<LaunchOutcome> => "pending";
+
+/** A token's follow-up while it runs: what the relay answers, and the whole work. */
+type RunningFollowUp = {
+  launch: Promise<LaunchOutcome>;
+  work: Promise<unknown>;
+};
+
+/**
+ * The follow-ups this server instance is running, by the token's mint
+ * (createCloseFollowUp). In memory, so per instance, like the rate limits.
+ */
+export type RunningFollowUps = Map<string, RunningFollowUp>;
+
+const runningFollowUps: RunningFollowUps = new Map();
 
 /**
  * The relay's launch (CloseSaleDependencies.launch): the launcher's launch of
@@ -106,15 +104,35 @@ const launchBySettleJob = async (): Promise<LaunchOutcome> => "pending";
  *   finishes. On a host that can't keep work alive `after` throws: the
  *   follow-up then runs as far as the host lets it, and the answer is still
  *   the launch's.
+ * - One follow-up per token at a time (`running`, per server instance): the
+ *   relay asks for the launch on every request while the sale is closed, so
+ *   requests posted at once would each send a launch and payout batches,
+ *   all but one refused on-chain at Bench's fee. A request that finds the
+ *   token's follow-up running joins it: it is answered with that launch,
+ *   and keeps that work alive too. Once the work has ended, the next request
+ *   starts a new one, which finds a live token and sends nothing.
  * - Logs kinds and check names only: never a wallet, a mint, a signature or
  *   an error's text.
  */
 export function createCloseFollowUp(
   keepAlive: (work: Promise<unknown>) => void,
   dependencies: () => Promise<LauncherDependencies> = () =>
-    createLauncherDependencies()
+    createLauncherDependencies(),
+  running: RunningFollowUps = runningFollowUps
 ): CloseSaleDependencies["launch"] {
+  const keep = (work: Promise<unknown>) => {
+    try {
+      keepAlive(work);
+    } catch {
+      console.error("[close-sale] follow-up can't be kept alive");
+    }
+  };
   return (token) => {
+    const joined = running.get(token.mint);
+    if (joined) {
+      keep(joined.work);
+      return joined.launch;
+    }
     const followUp = Promise.resolve()
       .then(dependencies)
       .then((deps) => followClose(token, deps));
@@ -134,17 +152,19 @@ export function createCloseFollowUp(
       })
       .catch(() => {
         console.error("[close-sale] follow-up failed");
+      })
+      // The work never rejects: the token is free again however it ended.
+      .finally(() => {
+        if (running.get(token.mint)?.work === work) running.delete(token.mint);
       });
-    try {
-      keepAlive(work);
-    } catch {
-      console.error("[close-sale] follow-up can't be kept alive");
-    }
-    return followUp
+    const launch = followUp
       .then(({ launch }) => launch)
       .then((launch): LaunchOutcome =>
         isLive(launch) ? "launched" : "failed"
       );
+    running.set(token.mint, { launch, work });
+    keep(work);
+    return launch;
   };
 }
 

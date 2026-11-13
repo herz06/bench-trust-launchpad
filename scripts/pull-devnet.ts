@@ -93,6 +93,7 @@
  * real members.
  */
 import {
+  AccountRole,
   appendTransactionMessageInstructions,
   createSolanaRpc,
   createTransactionMessage,
@@ -114,9 +115,10 @@ import {
   type Address,
   type FixedSizeDecoder,
   type Instruction,
-  type KeyPairSigner,
   type ReadonlyUint8Array,
   type Signature,
+  type TransactionPartialSigner,
+  type TransactionSigner,
 } from "@solana/kit";
 import {
   BENCH_ERROR__NOTHING_TO_COLLECT,
@@ -161,6 +163,10 @@ import {
 } from "../app/lib/pull-keys/encoding";
 import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
 import { findPullAccounts } from "../app/lib/pull/accounts";
+import {
+  PULL_FEE_LAMPORTS,
+  pullWalletNeeds,
+} from "../app/lib/pull/transactions";
 import {
   createPullChainReader,
   loadPullInput,
@@ -379,6 +385,18 @@ if (refusal) refuse(refusal);
 const rpcUrl = serverEnv.SOLANA_RPC_URL;
 const rpc = createSolanaRpc(rpcUrl);
 const payer = await benchPayer();
+/** Bench's payer as kit's signer, for the SOL it gives an owner before a pull. */
+const payerSigner: TransactionPartialSigner = {
+  address: payer.address,
+  signTransactions: (transactions) =>
+    Promise.all(
+      transactions.map(async (transaction) => ({
+        [payer.address]: await payer.sign(
+          new Uint8Array(transaction.messageBytes)
+        ),
+      }))
+    ),
+};
 const confirmed = { commitment: "confirmed" } as const;
 
 /** Checks that failed, by name: the exit code. */
@@ -485,9 +503,29 @@ function reasonOf(error: unknown): string {
     : `${error.name}: ${error.message}`;
 }
 
+/** The System Program's transfer of `lamports` from `from` (who signs) to `to`. */
+function transferSol(
+  from: Address,
+  to: Address,
+  lamports: bigint
+): Instruction {
+  const data = new Uint8Array(12);
+  const view = new DataView(data.buffer);
+  view.setUint32(0, 2, true);
+  view.setBigUint64(4, lamports, true);
+  return {
+    programAddress: "11111111111111111111111111111111" as Address,
+    accounts: [
+      { address: from, role: AccountRole.WRITABLE_SIGNER },
+      { address: to, role: AccountRole.WRITABLE },
+    ],
+    data,
+  };
+}
+
 /** Instructions in one version 1 transaction paid and signed by `signer`, its budget measured by simulation. */
 async function sendAs(
-  signer: KeyPairSigner,
+  signer: TransactionSigner,
   instructions: readonly Instruction[]
 ): Promise<Signature> {
   const { value: lifetime } = await rpc.getLatestBlockhash(confirmed).send();
@@ -921,6 +959,25 @@ async function pull(owner: GeneratedMember) {
     config.origin === originOf(global),
     config.origin
   );
+  // The owner pays the pull's fee and the tip since step 10 (part 6): a
+  // wallet short of its minimum plus those gets the difference first, from
+  // Bench's payer, as an owner would deposit it, before the page reads it.
+  const rentMinimum = await rpc.getMinimumBalanceForRentExemption(0n).send();
+  const tip = config.tip ? BigInt(config.tip.lamports) : 0n;
+  const needs = pullWalletNeeds({
+    walletMinimum: rentMinimum,
+    tipLamports: tip,
+  });
+  const held = await balance(token.wallet);
+  if (held < needs) {
+    await sendAs(payerSigner, [
+      transferSol(payer.address, token.wallet, needs - held),
+    ]);
+    say(
+      `the owner's wallet held ${formatSol(held)} SOL: given ${formatSol(needs - held)} SOL for the pull's fee and tip`
+    );
+  }
+
   // The page: read from the browser's RPC, before the owner decides.
   const loaded = await loadPullInput(
     createPullChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL),
@@ -932,7 +989,6 @@ async function pull(owner: GeneratedMember) {
 
   const a = token.accounts;
   const [benchFees] = await findBenchFeesPda();
-  const rentMinimum = await rpc.getMinimumBalanceForRentExemption(0n).send();
   const before = {
     market: await market(token),
     owner: await balance(token.wallet),
@@ -994,8 +1050,8 @@ async function pull(owner: GeneratedMember) {
       event.pulls === token.record.pulls + 1
   );
   check(
-    "the owner's wallet gained exactly what the event says was paid",
-    ownerGained === event.paid,
+    "the owner's wallet gained what the event says was paid, less the fee and the tip it paid",
+    ownerGained === event.paid - PULL_FEE_LAMPORTS - tip,
     `${ownerGained} lamports`
   );
   check(
@@ -1004,10 +1060,9 @@ async function pull(owner: GeneratedMember) {
       (event.benchFees === event.feesClaimed / 2n || event.benchFees === 0n),
     `${event.benchFees} of ${event.feesClaimed} lamports`
   );
-  const tip = config.tip ? BigInt(config.tip.lamports) : 0n;
   check(
-    "Bench's payer paid the fee for two signatures and the passkey check, and the tip where there is one",
-    before.payer - after.payer === 15_000n + tip,
+    "Bench's payer paid nothing: it only lent the wrapped-SOL account's rent, which came back",
+    before.payer === after.payer,
     `${before.payer - after.payer} lamports`
   );
   check(
@@ -1099,6 +1154,11 @@ async function expectRefusal(owner: GeneratedMember) {
     pool: token.ref.pool,
     pullKeys: keys,
     lifetime: (await rpc.getLatestBlockhash(confirmed).send()).value,
+    // What the page reads with the rest (app/lib/pull/chain.ts): the
+    // chain's clock, and the owner's wallet against its minimum.
+    chainTime: await chainNow(),
+    walletLamports: await balance(token.wallet),
+    walletMinimum: await rpc.getMinimumBalanceForRentExemption(0n).send(),
   }).then(
     (outcome) => outcome.status,
     (error) => reasonOf(error)

@@ -169,6 +169,8 @@ function world(
     move: Move = {},
     shape: {
       keys?: readonly Address[];
+      /** How many of `keys`, from the first, signed it; absent: unknown, as from `getTransaction`. */
+      signers?: number;
       creates?: boolean;
       /** No token program among its accounts: the node records no token amounts for it. */
       plain?: boolean;
@@ -229,6 +231,7 @@ function world(
       blockTime: time(slot),
       failed: move.failed ?? false,
       accountKeys,
+      ...(shape.signers === undefined ? {} : { signerCount: shape.signers }),
       preTokenBalances: balances(before),
       postTokenBalances: balances(vaults),
       logMessages: [line],
@@ -368,21 +371,43 @@ function world(
     dust: (slot: bigint) =>
       add(slot, {}, { keys: [TRADER, SYSTEM_PROGRAM, SOL_VAULT], plain: true }),
     /**
-     * The owner's pull: it takes everything the SOL vault holds. Paid by
-     * Bench's payer unless `feePayer` says otherwise; `paid` and `kept` are
-     * what its event says, by default all it took and nothing.
+     * The owner's pull: it takes everything the SOL vault holds. As Bench
+     * relays it since step 10: the owner pays the fee and Bench's payer signs
+     * second, lending the rent. `sentBy: "bench-before"` is a pull from before,
+     * which Bench's payer paid; `"owner"`, one Bench's payer didn't sign (and
+     * `benchNamed`, which still names it among the accounts). `paid` and
+     * `kept` are what its event says, by default all it took and nothing.
      */
     pull(
       slot: bigint,
-      how: { paid?: bigint; kept?: bigint; feePayer?: Address } = {}
+      how: {
+        paid?: bigint;
+        kept?: bigint;
+        sentBy?: "bench" | "bench-before" | "owner";
+        benchNamed?: boolean;
+      } = {}
     ): PullToCheck {
       if (!vaults) throw new Error("launch first");
       const paid = how.paid ?? vaults.sol;
-      const feePayer = how.feePayer ?? BENCH_PAYER;
+      const rest = [POOL, SOL_VAULT, TOKEN_VAULT, DAMM_V2];
+      const shapes = {
+        bench: { keys: [OWNER, BENCH_PAYER, ...rest], signers: 2 },
+        "bench-before": { keys: [BENCH_PAYER, OWNER, ...rest], signers: 2 },
+        owner: {
+          keys: [OWNER, ...rest, ...(how.benchNamed ? [BENCH_PAYER] : [])],
+          signers: 1,
+        },
+      };
+      const shape = shapes[how.sentBy ?? "bench"];
       const transaction = add(
         slot,
-        { sol: -vaults.sol, tokens: -1_000n, events: [pulled(paid)], feePayer },
-        { keys: [feePayer, OWNER, POOL, SOL_VAULT, TOKEN_VAULT, DAMM_V2] }
+        {
+          sol: -vaults.sol,
+          tokens: -1_000n,
+          events: [pulled(paid)],
+          feePayer: shape.keys[0],
+        },
+        shape
       );
       return {
         signature: transaction.signature,
@@ -941,17 +966,26 @@ describe("checkPull: the window and the context", () => {
     expect(w.calls.blockSlots[8][0]).toBe(pull.slot - WINDOW_SEARCH_SLOTS);
   });
 
-  test("a pull with another fee payer didn't come through Bench: no window", async () => {
+  test("a pull Bench's payer didn't sign didn't come through Bench: no window", async () => {
+    for (const benchNamed of [false, true]) {
+      const { w } = launched();
+      const sell = w.sell(9_000n, SOL);
+      // Named among its accounts but not a signer counts as not signed.
+      const pull = w.pull(PULL_SLOT, { sentBy: "owner", benchNamed });
+      const check = await checked(w, pull);
+      expect(check).toEqual(
+        checkOf(pull, [outflowOf(w, sell, SOL, 4n * SOL)], {
+          windowStartSlot: null,
+        })
+      );
+      expect(w.calls.blockSlots).toEqual([]);
+    }
+  });
+
+  test("a pull Bench's payer paid for, as before step 10, came through Bench too: the window", async () => {
     const { w } = launched();
-    const sell = w.sell(9_000n, SOL);
-    const pull = w.pull(PULL_SLOT, { feePayer: OWNER });
-    const check = await checked(w, pull);
-    expect(check).toEqual(
-      checkOf(pull, [outflowOf(w, sell, SOL, 4n * SOL)], {
-        windowStartSlot: null,
-      })
-    );
-    expect(w.calls.blockSlots).toEqual([]);
+    const pull = w.pull(PULL_SLOT, { sentBy: "bench-before" });
+    expect((await checked(w, pull)).windowStartSlot).toBe(pull.slot - 151n);
   });
 
   test("the context starts 600 seconds before the pull: that second counts, the one before it doesn't", async () => {
@@ -1780,14 +1814,14 @@ describe("checkPull: the limits", () => {
   });
 
   test("a pull that didn't come through Bench has its whole context judged: none of it can be cut, and it has no window to read block by block", async () => {
-    for (const [feePayer, cut] of [
-      [BENCH_PAYER, true],
-      [OWNER, false],
+    for (const [sentBy, cut] of [
+      ["bench", true],
+      ["owner", false],
     ] as const) {
       const { w } = launched();
       for (let i = 0; i < 20; i++) w.dust(9_000n + BigInt(i));
       const start = w.buy(9_700n, SOL);
-      const pull = w.pull(PULL_SLOT, { feePayer });
+      const pull = w.pull(PULL_SLOT, { sentBy });
       expect(await checkPull(w.deps, pull, { maxTransactions: 10 })).toEqual(
         cut
           ? {
@@ -1808,7 +1842,7 @@ describe("checkPull: the limits", () => {
     const { w } = launched();
     w.sell(9_860n, 5n * SOL);
     for (let i = 0; i < 20; i++) w.dust(9_900n + BigInt(i));
-    const pull = w.pull(PULL_SLOT, { feePayer: OWNER });
+    const pull = w.pull(PULL_SLOT, { sentBy: "owner" });
     for (const maxTransactions of [20, 5, 0]) {
       expect(await checkPull(w.deps, pull, { maxTransactions })).toEqual({
         unchecked: "too-many-transactions",
@@ -1839,13 +1873,13 @@ describe("checkPull: the limits", () => {
   });
 
   test("a node that answers every page with the same entries: its list is given up on at the first page that brings nothing new", async () => {
-    for (const [feePayer, hasWindow] of [
-      [BENCH_PAYER, true],
-      [OWNER, false],
+    for (const [sentBy, hasWindow] of [
+      ["bench", true],
+      ["owner", false],
     ] as const) {
       const { w } = launched();
       const buy = w.buy(9_990n, SOL);
-      const pull = w.pull(PULL_SLOT, { feePayer });
+      const pull = w.pull(PULL_SLOT, { sentBy });
       let pages = 0;
       const rpc: PullWatchRpc = {
         ...w.rpc,
@@ -1892,13 +1926,13 @@ describe("checkPull: the limits", () => {
   });
 
   test("entries the node gave before count too: one new entry a page among old ones doesn't keep the list being read", async () => {
-    for (const [feePayer, hasWindow] of [
-      [BENCH_PAYER, true],
-      [OWNER, false],
+    for (const [sentBy, hasWindow] of [
+      ["bench", true],
+      ["owner", false],
     ] as const) {
       const { w } = launched();
       const buy = w.buy(9_990n, SOL);
-      const pull = w.pull(PULL_SLOT, { feePayer });
+      const pull = w.pull(PULL_SLOT, { sentBy });
       let pages = 0;
       const rpc: PullWatchRpc = {
         ...w.rpc,
@@ -1943,10 +1977,10 @@ describe("checkPull: the limits", () => {
      */
     const lookedAt = async (
       options?: PullWatchOptions,
-      feePayer: Address = OWNER
+      sentBy: "bench" | "owner" = "owner"
     ) => {
       const { w } = launched();
-      const pull = w.pull(PULL_SLOT, { feePayer });
+      const pull = w.pull(PULL_SLOT, { sentBy });
       let pages = 0;
       const rpc: PullWatchRpc = {
         ...w.rpc,
@@ -1966,7 +2000,7 @@ describe("checkPull: the limits", () => {
       // Given up inside the window: its blocks are read instead, if the
       // pull has one.
       expect(await checkPull({ ...w.deps, rpc }, pull, options)).toEqual(
-        feePayer === BENCH_PAYER
+        sentBy === "bench"
           ? { checked: blocksCheckOf(pull, []) }
           : { unchecked: "too-many-transactions" }
       );
@@ -1990,10 +2024,7 @@ describe("checkPull: the limits", () => {
     );
     // For a pull with a window as for one without.
     expect(
-      await lookedAt(
-        { maxTransactions: 2 * MAX_TRANSACTIONS_READ },
-        BENCH_PAYER
-      )
+      await lookedAt({ maxTransactions: 2 * MAX_TRANSACTIONS_READ }, "bench")
     ).toBe(2 * MAX_SIGNATURES_LISTED);
     // A limit that is no number raises nothing, and takes no limit away.
     expect(await lookedAt({ maxTransactions: Number.NaN })).toBe(
@@ -2013,7 +2044,7 @@ describe("checkPull: the limits", () => {
     }
     // The owner sent the pull themselves: no window, and so no blocks to
     // read in the list's place.
-    const pull = w.pull(PULL_SLOT, { feePayer: OWNER });
+    const pull = w.pull(PULL_SLOT, { sentBy: "owner" });
 
     // The default: the list's 50,001st entry is the sell, and the check
     // ends there without having fetched anything.
@@ -3341,13 +3372,13 @@ describe("checkPull and pullVerdict together", () => {
   });
 
   test("outflows only in the context: noted through Bench, judged as the window with another fee payer", async () => {
-    for (const [feePayer, verdict] of [
-      [BENCH_PAYER, "noted"],
-      [OWNER, "leak suspected"],
+    for (const [sentBy, verdict] of [
+      ["bench", "noted"],
+      ["owner", "leak suspected"],
     ] as const) {
       const { w } = launched();
       const sell = w.sell(9_000n, 6n * (SOL / 10n));
-      const pull = w.pull(PULL_SLOT, { feePayer, paid: 94n * (SOL / 10n) });
+      const pull = w.pull(PULL_SLOT, { sentBy, paid: 94n * (SOL / 10n) });
       expect(await verdictOn(w, pull)).toEqual({
         verdict,
         outflows: [outflowOf(w, sell, 6n * (SOL / 10n), 24n * (SOL / 10n))],

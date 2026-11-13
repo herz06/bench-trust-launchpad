@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ClaimFeesRequestError } from "../claim-fees/client";
 import { CloseSaleRequestError } from "../close-sale/client";
+import { FRAMED_APPROVAL_REFUSAL } from "../pull-keys/encoding";
 import { PullRequestError } from "../pull/client";
 import {
   MyTokenActionError,
@@ -96,6 +97,26 @@ describe("how a failed action ended", () => {
       kind: "device",
       sentence: "The passkey's answer couldn't be used.",
     });
+    // An approval made while Bench was shown inside another site: the
+    // browser's own refusal, in its own plain words.
+    expect(
+      myTokenErrorMessage(
+        failed("pull", "preparing", new Error(FRAMED_APPROVAL_REFUSAL))
+      )
+    ).toBe(
+      "Passkey approvals for Bench can't be made while Bench is shown inside another website. Open Bench directly, then try again. Nothing was pulled."
+    );
+  });
+
+  test("a pull from a wallet that holds too little: refused before any stage, nothing asked of anyone", () => {
+    expect(
+      myTokenFailureOf(failed("pull", null, pull("wallet_short", 0)))
+    ).toEqual({ kind: "refused", code: "wallet_short" });
+    expect(
+      myTokenErrorMessage(failed("pull", null, pull("wallet_short", 0)))
+    ).toBe(
+      "Your wallet holds too little to pull: the pull's network fee is paid from it. Deposit some SOL first. Nothing was pulled."
+    );
   });
 
   test("while signing: the wallet didn't sign", () => {
@@ -116,6 +137,7 @@ describe("how a failed action ended", () => {
       ["claim", claim("claim_pending"), "claim_pending"],
       ["pull", pull("restart_pending"), "restart_pending"],
       ["pull", pull("not_sent", 503), "not_sent"],
+      ["pull", pull("payer_changed", 422), "payer_changed"],
     ] as const)
       expect(myTokenFailureOf(failed(action, "confirming", cause))).toEqual({
         kind: "refused",
@@ -208,10 +230,24 @@ describe("what the owner is told", () => {
     );
     expect(
       myTokenErrorMessage(
+        failed("pull", "confirming", pull("payer_changed", 422))
+      )
+    ).toBe(
+      "Bench's check found the pull would move SOL of Bench's own, so Bench didn't send it. Nothing was pulled."
+    );
+    expect(
+      myTokenErrorMessage(
         failed("close", "preparing", close("wrong_transaction", 0))
       )
     ).toBe(
       "Bench prepared a transaction that isn't the close of your sale, so it wasn't signed. Nothing was sent."
+    );
+    // The page's own refusal, before Bench is asked: the payer a close is
+    // held to couldn't be read from the chain.
+    expect(
+      myTokenErrorMessage(failed("close", null, close("settings_unread", 0)))
+    ).toBe(
+      "Bench's settings couldn't be read from the network, so a close couldn't be checked. Try again in a moment. Nothing was sent."
     );
   });
 
@@ -277,6 +313,9 @@ describe("whether the pop-up offers to try again", () => {
     );
     expect(may("close", "preparing", close("no_free_nonce"))).toBe(true);
     expect(may("close", "confirming", close("stale_nonce"))).toBe(true);
+    // The pop-up would ask again with what the page read before: Close asks
+    // with the next read instead.
+    expect(may("close", null, close("settings_unread", 0))).toBe(false);
   });
 
   test("never a pull: it starts anew from the page, which reads again first", () => {

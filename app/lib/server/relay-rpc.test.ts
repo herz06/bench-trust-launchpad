@@ -8,6 +8,7 @@ import {
 } from "@solana/kit";
 import {
   createRelayRpc,
+  RELAY_BLOCKHASH_TIMEOUT_MS,
   RELAY_CONFIRM_TIMEOUT_MS,
   RELAY_POLL_INTERVAL_MS,
   RELAY_SEND_TIMEOUT_MS,
@@ -122,10 +123,11 @@ afterEach(() => {
 });
 
 describe("the limits", () => {
-  test("15 seconds for a simulation and for a send, 10 for each status poll, 45 for the confirmation, a poll every half second", () => {
+  test("15 seconds for a simulation and for a send, 10 for each status poll and for a blockhash, 45 for the confirmation, a poll every half second", () => {
     expect(RELAY_SIMULATE_TIMEOUT_MS).toBe(15_000);
     expect(RELAY_SEND_TIMEOUT_MS).toBe(15_000);
     expect(RELAY_STATUS_TIMEOUT_MS).toBe(10_000);
+    expect(RELAY_BLOCKHASH_TIMEOUT_MS).toBe(10_000);
     expect(RELAY_CONFIRM_TIMEOUT_MS).toBe(45_000);
     expect(RELAY_POLL_INTERVAL_MS).toBe(500);
   });
@@ -141,6 +143,44 @@ describe("a node that answers", () => {
       logs: ["Program log: Instruction: PresaleDeposit"],
     });
     expect(calls.map((call) => call.method)).toEqual(["simulateTransaction"]);
+  });
+
+  test("a simulation checks no signature: every relay simulates what the member signed, before Bench's payer signs", async () => {
+    node(() => simulated(null));
+    await createRelayRpc(SECRET_RPC_URL).simulate(WIRE);
+    expect(calls).toMatchObject([
+      {
+        method: "simulateTransaction",
+        params: [
+          WIRE,
+          { encoding: "base64", sigVerify: false, commitment: "confirmed" },
+        ],
+      },
+    ]);
+    // The transaction's own blockhash, never the node's: Bench signs that one.
+    expect(
+      (calls[0].params as [string, Record<string, unknown>])[1]
+    ).not.toHaveProperty("replaceRecentBlockhash");
+  });
+
+  test("a recent blockhash at confirmed, with the last height it can land at", async () => {
+    node(() => ({
+      result: {
+        context: { slot: 100 },
+        value: {
+          blockhash: "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k",
+          lastValidBlockHeight: 1_150,
+        },
+      },
+    }));
+    expect(await createRelayRpc(SECRET_RPC_URL).latestBlockhash()).toEqual({
+      blockhash: "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k",
+      lastValidBlockHeight: 1_150n,
+    });
+    expect(calls).toMatchObject([
+      { method: "getLatestBlockhash", params: [{ commitment: "confirmed" }] },
+    ]);
+    expect(calls[0].signal).toBeInstanceOf(AbortSignal);
   });
 
   test("a send, and a confirmation once the node says confirmed or finalized, with the transaction's error", async () => {
@@ -221,6 +261,20 @@ describe("a node that hangs", () => {
           "rpc.example.com"
         );
       }
+    });
+
+  for (const behaviour of ["hangs", "ignores"] as const)
+    test(`a blockhash is given up at its time (a transport that ${behaviour === "hangs" ? "heeds" : "ignores"} the abort)`, async () => {
+      node(() => behaviour);
+      const rpc = createRelayRpc(SECRET_RPC_URL, { blockhashTimeoutMs: 40 });
+      const blockhash = await timed(rpc.latestBlockhash());
+      expect(blockhash.error).toBeInstanceOf(RelayTimeoutError);
+      expect(blockhash.ms).toBeGreaterThanOrEqual(30);
+      expect(blockhash.ms).toBeLessThan(1_000);
+      expect(calls[0].signal?.aborted).toBe(true);
+      expect(String((blockhash.error as Error).message)).not.toContain(
+        "api-key"
+      );
     });
 
   test("a status poll that gets no answer in time counts as not confirmed yet: the polls go on, and a later one confirms", async () => {

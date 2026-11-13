@@ -323,6 +323,8 @@ describe("a block read with accounts only", () => {
       failed: false,
       // The node lists the loaded address after the static ones already.
       accountKeys: [address(1), address(2), address(11)],
+      // One per signature: the keys that signed come first.
+      signerCount: 2,
       preTokenBalances: [{ accountIndex: 1, amount: 10n }],
       postTokenBalances: [{ accountIndex: 1, amount: 7n }],
       // A block read with accounts only carries neither.

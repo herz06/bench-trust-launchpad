@@ -78,14 +78,18 @@ import {
   deployPrograms,
   type FakeChain,
 } from "./test-token-chain";
+import { accountsOf as messageAccounts } from "./test-pull";
 
 /**
  * The pull relay against an independent statement of what it allows
  * (docs/creator-withdrawal-model.md, Pull without warning 1, 3 and 5; the
  * relay's own comments). A signed-in owner builds their pull as their
- * browser does, with or without Jito's tip, changes it in any way the
- * catalogue knows, signs it again with their own wallet (or not), and sends
- * it. Nothing is logged by the relay, so nothing here looks at logs.
+ * browser does, paid by their own wallet (decided 2026-11-13), with or
+ * without Jito's tip, changes it in any way the catalogue knows, signs it
+ * again with their own wallet (or not), and sends it. The simulation then
+ * shows what the pull does to Bench's payer's lamports, which must be
+ * nothing (but for a gift lying at the wrapped-SOL address). Nothing is
+ * logged by the relay, so nothing here looks at logs.
  */
 
 const CU_CAP = 400_000;
@@ -94,6 +98,8 @@ const LOADED_CAP = 8 * 1024 * 1024;
 const PRIORITY_CAP = 20_000n;
 const MIN_TIP = 1_000n;
 const MAX_TIP = 1_000_000n;
+/** An SPL Token account's rent at 5,080 lamports a byte and 128 bytes more: what Bench's payer lends for the wrapped-SOL account. */
+const WSOL_RENT = (128n + 165n) * 5_080n;
 const SYSTEM = address("11111111111111111111111111111111");
 const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
 const WSOL = address("So11111111111111111111111111111111111111112");
@@ -116,6 +122,8 @@ let withdrawAll: Record<Name, Instruction>;
 let accountsOf: Record<Name, Array<[Address, Role]>>;
 let chain: FakeChain;
 let context: (wallet: Address) => ChangeContext;
+/** Each owner's wrapped-SOL address, where a gift may lie. */
+let pullWsolOf: Record<Name, Address>;
 
 beforeAll(async () => {
   payerKey = await testKey(1);
@@ -166,11 +174,21 @@ beforeAll(async () => {
     JITO_TIP_ACCOUNTS[0],
     JITO_TIP_ACCOUNTS[5],
   ];
+  // Bench's payer holds SOL, as on a cluster: what a simulation moves it from.
+  chain.set({
+    address: payerKey.address,
+    owner: SYSTEM,
+    lamports: 10_000_000_000n,
+    executable: false,
+    data: new Uint8Array(),
+  });
+  pullWsolOf = {} as typeof pullWsolOf;
   for (const name of ["alice", "bob"] as const) {
     const a = await findPullAccounts({
       owner: keys[name].address,
       ...tokens[name],
     });
+    pullWsolOf[name] = a.pullWsol;
     addresses.push(
       tokens[name].mint,
       tokens[name].pool,
@@ -248,16 +266,18 @@ function readApproval(data: Uint8Array, at: number): number {
 
 /**
  * What the relay may sign for `owner`, whose live token is `token`: a
- * version 1 transaction a cluster can take, paid by Bench's payer, its budget
- * set and within the pull's caps and nothing else in its config; exactly the
- * passkey check (secp256r1, no accounts, one signature), `withdraw_all` of
- * Bench's program for this owner and token (its data its discriminator and
- * one approval, read in full; its accounts and their roles exactly the
- * IDL's) and, exactly where pulls go through Jito, the tip: a transfer of
- * 1,000 to 1,000,000 lamports from Bench's payer to one of Jito's tip
+ * version 1 transaction a cluster can take, paid by the owner's wallet (the
+ * token's owner pays their pull), its budget set and within the pull's caps
+ * and nothing else in its config; exactly the passkey check (secp256r1, no
+ * accounts, one signature), `withdraw_all` of Bench's program for this owner
+ * and token (its data its discriminator and one approval, read in full; its
+ * accounts and their roles exactly the IDL's, Bench's payer its payer) and,
+ * exactly where pulls go through Jito, after it the tip: a transfer of 1,000
+ * to 1,000,000 lamports from the owner's wallet to one of Jito's tip
  * accounts, naming Jito's marker read-only; no other account; signers
  * exactly the payer and the wallet; writable exactly what those instructions
- * write; Bench's payer's slot empty; the wallet's signature valid.
+ * write; Bench's payer's slot empty; the wallet's signature valid. So Bench's
+ * payer is named by `withdraw_all` alone, as its payer.
  */
 async function allowed(
   wire: Uint8Array,
@@ -282,7 +302,7 @@ async function allowed(
   if (priorityFee !== undefined) return no("priority fee");
   if (tx.config.heapSize !== undefined) return no("heap");
   const accounts = addressesOf(tx);
-  if (accounts[0] !== payer) return no("fee payer");
+  if (accounts[0] !== owner) return no("fee payer");
   const ixs = tx.instructions;
   if (ixs.length !== (tip ? 3 : 2)) return no("instructions");
   const roleOf = (i: number): Role =>
@@ -324,7 +344,7 @@ async function allowed(
     if (transfer.accounts.length !== 3 || transfer.data.length !== 12)
       return no("tip shape");
     const [from, to, marker] = transfer.accounts;
-    if (accounts[from] !== payer || roleOf(from) !== "WS")
+    if (accounts[from] !== owner || roleOf(from) !== "WS")
       return no("tip payer");
     if (!JITO_TIP_ACCOUNTS.includes(accounts[to]) || roleOf(to) !== "W")
       return no("tip account");
@@ -367,9 +387,22 @@ async function allowed(
 
 // ---------------------------------------------------------------- the relay
 
-function bench(tip: boolean) {
+/**
+ * What the simulated pull does to Bench's payer's lamports, and whether the
+ * node gives every account's balances (Agave) or only the payer's after
+ * (Surfpool). By default the payer ends where it began, as the program has
+ * it, with the node's balances.
+ */
+type Simulated = { payerMoves: bigint; nodeBalances: boolean };
+
+function bench(
+  tip: boolean,
+  simulated: Simulated = { payerMoves: 0n, nodeBalances: true }
+) {
   const payer = recordingSigner(payerKey);
   const seen = { simulated: [] as string[], submitted: [] as PullSubmission[] };
+  const lamportsOf = (address: Address) =>
+    chain.accounts.get(address)?.lamports ?? 0n;
   const deps: PullRelayDependencies = {
     accounts: chain.reader,
     memberWallet: async (id) =>
@@ -381,9 +414,23 @@ function bench(tip: boolean) {
     allow: () => true,
     benchPayer: payer,
     rpc: {
-      simulate: async (wire) => {
+      simulate: async (wire, benchPayer) => {
         seen.simulated.push(wire);
-        return { err: null, logs: [] };
+        const accounts = messageAccounts(wire);
+        const before = accounts.map(lamportsOf);
+        const moved = (account: Address) =>
+          account === benchPayer ? simulated.payerMoves : 0n;
+        return {
+          err: null,
+          logs: [],
+          balances: simulated.nodeBalances
+            ? {
+                before,
+                after: accounts.map((account, i) => before[i] + moved(account)),
+              }
+            : null,
+          benchPayerAfter: lamportsOf(benchPayer) + moved(benchPayer),
+        };
       },
     },
     submitter: {
@@ -427,7 +474,7 @@ const clientData: fc.Arbitrary<ClientDataArgs> = fc.oneof(
 /** What an owner may get wrong about the tip, one thing at a time: each is checked by itself. */
 const ODD = [
   "a tip where pulls don't take one, or none where they do",
-  "a tip from the owner's wallet",
+  "a tip from Bench's payer",
   "a tip to the marker's account",
   "a tip to an account that isn't Jito's",
   "a tip below the minimum",
@@ -484,9 +531,8 @@ function pulls(oddOnes: fc.Arbitrary<Odd>) {
             ? "the other way"
             : "as the relay expects") as
             "the other way" | "as the relay expects",
-          tipFrom: (odd === "a tip from the owner's wallet"
-            ? "owner"
-            : "payer") as "payer" | "owner",
+          tipFrom: (odd === "a tip from Bench's payer" ? "payer" : "owner") as
+            "payer" | "owner",
           tipAccount:
             odd === "a tip to the marker's account"
               ? JITO_DONT_FRONT_ADDRESS
@@ -578,7 +624,7 @@ async function build(input: PullOfTheirs): Promise<Uint8Array> {
     createTransactionMessage({ version: 1 }),
     (m) =>
       setTransactionMessageFeePayerSigner(
-        createNoopSigner(payerKey.address),
+        createNoopSigner(keys[input.owner].address),
         m
       ),
     (m) =>
@@ -724,6 +770,119 @@ describe("the pull relay, against what it may sign", () => {
         }),
         propertyOptions(30)
       );
+    },
+    PROPERTY_TIMEOUT_MS
+  );
+
+  test(
+    "the owner's pull, whatever its simulation shows of Bench's payer: relayed exactly when the payer ends where it began, but for what a gift lying at the wrapped-SOL address spared it lending",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          pulls(fc.constant<Odd>("nothing")),
+          fc.record({
+            nodeBalances: fc.boolean(),
+            lying: fc.oneof(
+              { weight: 2, arbitrary: fc.constant(0n) },
+              {
+                weight: 1,
+                arbitrary: fc.bigInt({ min: 1n, max: 3n * WSOL_RENT }),
+              },
+              {
+                weight: 1,
+                arbitrary: fc.constantFrom(
+                  650_240n,
+                  WSOL_RENT - 1n,
+                  WSOL_RENT,
+                  WSOL_RENT + 1n
+                ),
+              }
+            ),
+            moves: fc.oneof(
+              {
+                weight: 3,
+                arbitrary: fc.constant("as the program does" as const),
+              },
+              {
+                weight: 2,
+                arbitrary: fc.bigInt({ min: -(10n ** 9n), max: 10n ** 9n }),
+              },
+              {
+                weight: 2,
+                arbitrary: fc.constantFrom(
+                  -1n,
+                  1n,
+                  -15_000n,
+                  -100_000n,
+                  WSOL_RENT,
+                  -WSOL_RENT
+                ),
+              }
+            ),
+          }),
+          async (input, sim) => {
+            // What lies at the owner's wrapped-SOL address, sent by anyone.
+            const wsol = pullWsolOf[input.owner];
+            if (sim.lying > 0n)
+              chain.set({
+                address: wsol,
+                owner: SYSTEM,
+                lamports: sim.lying,
+                executable: false,
+                data: new Uint8Array(),
+              });
+            else chain.accounts.delete(wsol);
+            // Anchor creates the account with what lies there: Bench's payer
+            // lends the rest of the rent, and the program pays it all back.
+            const spared = sim.lying < WSOL_RENT ? sim.lying : WSOL_RENT;
+            const moves =
+              sim.moves === "as the program does" ? spared : sim.moves;
+            const wire = await build(input);
+            const shape = await allowed(wire, input.owner, input.tip);
+            const { deps, payer, seen } = bench(input.tip, {
+              payerMoves: moves,
+              nodeBalances: sim.nodeBalances,
+            });
+            const outcome = await send(input.owner, wire, deps);
+            const report = `${input.owner} tip=${input.tip} lying=${sim.lying} moves=${moves} nodeBalances=${sim.nodeBalances} → shape: ${shape.allowed ? "allowed" : shape.why}; relay: ${describeOutcome(outcome)}`;
+            if (!shape.allowed) {
+              // Too large to be a transaction: refused before the simulation.
+              const wrong = judge(shape, outcome, {
+                signed: payer.signed.length,
+                simulated: seen.simulated.length,
+                sent: seen.submitted.length,
+              });
+              if (wrong) throw new Error(`${wrong}: ${report}`);
+              return;
+            }
+            if (moves === spared) {
+              if (outcome.kind !== "accepted")
+                throw new Error(`refused what is allowed: ${report}`);
+              const wrong = await sentAsSigned(
+                seen.submitted.map((sent) => sent.wire),
+                wire,
+                payerKey.address
+              );
+              if (wrong) throw new Error(`${wrong}: ${report}`);
+              return;
+            }
+            // Refused after the simulation it needed, before anything was
+            // signed or sent, with the relay's own code.
+            if (
+              outcome.kind !== "refused" ||
+              outcome.code !== "payer_changed" ||
+              outcome.status !== 422 ||
+              seen.simulated.length !== 1 ||
+              payer.signed.length !== 0 ||
+              seen.submitted.length !== 0
+            )
+              throw new Error(`not refused as payer_changed: ${report}`);
+          }
+        ),
+        propertyOptions(60)
+      );
+      chain.accounts.delete(pullWsolOf.alice);
+      chain.accounts.delete(pullWsolOf.bob);
     },
     PROPERTY_TIMEOUT_MS
   );

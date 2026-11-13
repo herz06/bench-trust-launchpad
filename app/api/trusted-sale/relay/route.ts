@@ -6,8 +6,9 @@ import { createTrustedSaleDependencies } from "@/app/lib/server/trusted-sale-run
 
 /**
  * Relays the signed-in member's trusted-sale deposit or withdrawal, signed in
- * their browser: checks it again, adds bench_payer's signature, simulates,
- * sends and confirms it (trusted-sale-handlers.ts, trusted-sale-relay.ts).
+ * their browser: checks it again, simulates it, adds bench_payer's
+ * signature, sends and confirms it (trusted-sale-handlers.ts,
+ * trusted-sale-relay.ts).
  */
 export async function POST(request: Request) {
   return handleRelayRequest(request, {

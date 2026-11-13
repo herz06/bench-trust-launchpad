@@ -3,7 +3,9 @@
  * decides (docs/creator-withdrawal-model.md, Pull without warning 3: the
  * browser builds the pull "from the pool data the token page already
  * loads"): the owner's token, its launch record with the pool, the owner's
- * pull keys with their counter, and a recent blockhash.
+ * pull keys with their counter, a recent blockhash, the chain's clock, and
+ * what the owner's wallet holds against what it must keep (it pays the
+ * pull's fee and tip).
  *
  *   loadPullInput(reader, config, owner) → { status: "ready", input } | …
  *
@@ -15,9 +17,11 @@
  * The reader is a parameter, so tests pass their own. No server-only code.
  */
 import {
+  address,
   createSolanaRpc,
   getAddressEncoder,
   getBase64Encoder,
+  getI64Decoder,
   getProgramDerivedAddress,
   type Address,
   type Blockhash,
@@ -42,15 +46,17 @@ import type { PullInput, PullKeysState, PullPageConfig } from "./client";
 
 /** What the loader asks the browser's RPC; tests replace it. */
 export type PullChainReader = {
-  /** An account's owner and data at "confirmed"; null if nothing lives there. */
+  /** An account's owner, lamports and data at "confirmed"; null if nothing lives there. */
   account(
     address: Address
-  ): Promise<{ owner: Address; data: Uint8Array } | null>;
+  ): Promise<{ owner: Address; lamports: bigint; data: Uint8Array } | null>;
   /** A recent blockhash at "confirmed". */
   latestBlockhash(): Promise<{
     blockhash: Blockhash;
     lastValidBlockHeight: bigint;
   }>;
+  /** The rent minimum of an account without data, a wallet's, on this cluster. */
+  walletMinimum(): Promise<bigint>;
 };
 
 /** The reader for the browser's RPC URL (the public one of the page's config). */
@@ -67,6 +73,7 @@ export function createPullChainReader(rpcUrl: string): PullChainReader {
       if (!value) return null;
       return {
         owner: value.owner,
+        lamports: BigInt(value.lamports),
         data: new Uint8Array(getBase64Encoder().encode(value.data[0])),
       };
     },
@@ -79,7 +86,41 @@ export function createPullChainReader(rpcUrl: string): PullChainReader {
         lastValidBlockHeight: value.lastValidBlockHeight,
       };
     },
+    async walletMinimum() {
+      return BigInt(
+        await rpc
+          .getMinimumBalanceForRentExemption(0n, { commitment: "confirmed" })
+          .send()
+      );
+    },
   };
+}
+
+/** The Clock sysvar: its account, owned by the sysvar program, 40 bytes. */
+const CLOCK_SYSVAR = address("SysvarC1ock11111111111111111111111111111111");
+const SYSVAR_PROGRAM = address("Sysvar1111111111111111111111111111111111111");
+const CLOCK_SIZE = 40;
+/** Where the Clock keeps `unix_timestamp`: after the slot, the epoch's start time, the epoch and the leader schedule's epoch. */
+const UNIX_TIMESTAMP_OFFSET = 32;
+
+/**
+ * The chain's clock, in Unix seconds: the Clock sysvar's `unix_timestamp`,
+ * read like any other account. It is the clock the program holds a passkey
+ * approval's expiry to, so an approval's expiry counts from it, never from
+ * the device's clock. Throws where the account isn't the Clock, which a
+ * cluster always has: no approval is made without it.
+ */
+export async function readChainTime(
+  reader: Pick<PullChainReader, "account">
+): Promise<bigint> {
+  const clock = await reader.account(CLOCK_SYSVAR);
+  if (
+    !clock ||
+    clock.owner !== SYSVAR_PROGRAM ||
+    clock.data.length !== CLOCK_SIZE
+  )
+    throw new Error("The chain's clock can't be read");
+  return getI64Decoder().decode(clock.data, UNIX_TIMESTAMP_OFFSET);
 }
 
 /**
@@ -222,15 +263,32 @@ export async function loadPullInput(
   if (record.restartPending)
     return { status: "restart-pending", mint, pool, pulls: record.pulls };
 
-  const [pullKeys, lifetime] = await Promise.all([
-    readPullKeysState(reader, programId, owner),
-    reader.latestBlockhash(),
-  ]);
+  // The chain's clock with the blockhash: an approval made from this read
+  // counts its expiry from it. The owner's wallet, which pays the pull's fee
+  // and tip, and what it must keep.
+  const [pullKeys, lifetime, chainTime, wallet, walletMinimum] =
+    await Promise.all([
+      readPullKeysState(reader, programId, owner),
+      reader.latestBlockhash(),
+      readChainTime(reader),
+      reader.account(owner),
+      reader.walletMinimum(),
+    ]);
   if (!pullKeys)
     return { status: "no-pull-keys", mint, pool, pulls: record.pulls };
   return {
     status: "ready",
-    input: { config, owner, mint, pool, pullKeys, lifetime },
+    input: {
+      config,
+      owner,
+      mint,
+      pool,
+      pullKeys,
+      lifetime,
+      chainTime,
+      walletLamports: wallet?.lamports ?? 0n,
+      walletMinimum,
+    },
     pulls: record.pulls,
   };
 }

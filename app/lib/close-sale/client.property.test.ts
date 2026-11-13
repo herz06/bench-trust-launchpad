@@ -33,6 +33,7 @@ import {
 } from "../testing/relay-mutations";
 import { addressAt, sameBytes } from "../testing/v1-wire";
 import { checkPreparedClose, CloseSaleRequestError } from "./client";
+import { closeNonceAddresses } from "./nonce-accounts";
 import { buildCloseSaleTransaction, CLOSE_SALE_BUDGET } from "./transactions";
 
 /**
@@ -43,10 +44,14 @@ import { buildCloseSaleTransaction, CLOSE_SALE_BUDGET } from "./transactions";
  * (testing/member-harm.ts), and every refusal is the check's own.
  *
  * `close_sale` leaves no slot free: every account follows from the member's
- * wallet. What Bench chooses (its payer, the nonce account and its value)
- * doesn't name the member's wallet: a wrong Bench could hold a signed close
- * on a nonce account of its own and send it later, but Bench is the nonce's
- * authority by design, so its own nonce accounts give it that already.
+ * wallet. A close runs on a durable nonce, so who may send it is material:
+ * the nonce's authority can land it whenever they like while the nonce is
+ * unused. Bench's payer is that authority by design, on its own nonce
+ * accounts, so a close signed on one of them gives Bench nothing it doesn't
+ * have. The check takes the payer from the chain's settings (here `payer`),
+ * never from Bench's answer, and only that payer's own nonce accounts: so
+ * that holds for a wrong answer too. What Bench still chooses (which of its
+ * nonce accounts, and the value) doesn't name the member's wallet.
  */
 
 const SYSTEM = address("11111111111111111111111111111111");
@@ -54,6 +59,10 @@ const SYSTEM = address("11111111111111111111111111111111");
 let payer: Address;
 let wallet: Address;
 let otherWallet: Address;
+/** All of Bench's payer's nonce accounts, and another key's. */
+let benchNonceAccounts: Address[];
+let otherNonceAccounts: Address[];
+/** The two of Bench's that its prepare picks here. */
 let nonceAccounts: Address[];
 let close: Asked;
 let context: ChangeContext;
@@ -62,7 +71,9 @@ beforeAll(async () => {
   payer = (await testKey(1)).address;
   wallet = (await testKey(2)).address;
   otherWallet = (await testKey(3)).address;
-  nonceAccounts = [(await testKey(31)).address, (await testKey(32)).address];
+  benchNonceAccounts = await closeNonceAddresses(payer);
+  otherNonceAccounts = await closeNonceAddresses(otherWallet);
+  nonceAccounts = [benchNonceAccounts[0], benchNonceAccounts[31]];
   const [global] = await findGlobalPda();
   const [tokenState] = await findTokenStatePda({ owner: wallet });
   const [pullKeys] = await findPullKeysPda({ owner: wallet });
@@ -72,6 +83,7 @@ beforeAll(async () => {
     accounts: [wallet, global, tokenState, pullKeys],
     free: [],
     notMember: [],
+    nonce: { accounts: benchNonceAccounts, authority: payer },
   };
   const programs = [
     SYSTEM,
@@ -101,6 +113,10 @@ beforeAll(async () => {
         (await findPullKeysPda({ owner: otherWallet }))[0],
         address("SysvarRecentB1ockHashes11111111111111111111"),
         ...nonceAccounts,
+        // Another of Bench's, and another key's own: what a wrong Bench
+        // could put in the nonce account's place.
+        benchNonceAccounts[7],
+        otherNonceAccounts[0],
         ...programs,
       ],
       programs,
@@ -129,7 +145,10 @@ async function prepare(input: PreparedClose): Promise<Uint8Array> {
 }
 
 const check = (wire: Uint8Array) =>
-  checkPreparedClose(getBase64Decoder().decode(wire), { wallet }).then(
+  checkPreparedClose(getBase64Decoder().decode(wire), {
+    wallet,
+    benchPayer: payer,
+  }).then(
     (signer) => ({ kind: "accepted" as const, signer }),
     (error: unknown) =>
       error instanceof CloseSaleRequestError
@@ -186,6 +205,64 @@ describe("the browser's check of a prepared close, against a wrong Bench", () =>
       PROPERTY_TIMEOUT_MS
     );
   }
+
+  test(
+    "whatever payer and nonce account Bench's answer names, the wallet is asked only for a close Bench's payer alone can send",
+    async () => {
+      const who = { bench: () => payer, other: () => otherWallet };
+      await fc.assert(
+        fc.asyncProperty(
+          fc.record({
+            payer: fc.constantFrom<keyof typeof who>("bench", "other"),
+            nonceAccount: fc.record({
+              of: fc.constantFrom<keyof typeof who | "nobody">(
+                "bench",
+                "other",
+                "nobody"
+              ),
+              index: fc.nat({ max: 31 }),
+              bytes: fc.uint8Array({ minLength: 32, maxLength: 32 }),
+            }),
+            nonce: fc.uint8Array({ minLength: 32, maxLength: 32 }),
+          }),
+          async (input) => {
+            const feePayer = who[input.payer]();
+            const { of, index, bytes } = input.nonceAccount;
+            const nonceAccount =
+              of === "nobody"
+                ? addressAt(bytes)
+                : (of === "bench" ? benchNonceAccounts : otherNonceAccounts)[
+                    index
+                  ];
+            const wire = Uint8Array.from(
+              getBase64Encoder().encode(
+                getBase64EncodedWireTransaction(
+                  await buildCloseSaleTransaction({
+                    benchPayer: feePayer,
+                    owner: wallet,
+                    nonceAccount,
+                    nonce: addressAt(input.nonce) as string as Nonce,
+                    config: CLOSE_SALE_BUDGET,
+                  })
+                )
+              )
+            );
+            const outcome = await check(wire);
+            const harm = harms(wire, wallet, close);
+            if (outcome.kind === "accepted") expect(harm).toBeNull();
+            // Bench's own close, and nothing else, is taken.
+            expect(outcome).toEqual(
+              feePayer === payer && benchNonceAccounts.includes(nonceAccount)
+                ? { kind: "accepted", signer: wallet }
+                : { kind: "refused", code: "wrong_transaction" }
+            );
+          }
+        ),
+        propertyOptions(60)
+      );
+    },
+    PROPERTY_TIMEOUT_MS
+  );
 
   test(
     "what Bench prepared is taken, and its signer is the member",

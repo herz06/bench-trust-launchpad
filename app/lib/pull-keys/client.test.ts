@@ -12,6 +12,7 @@ import {
   PasskeyChangeError,
   removePasskey,
   replacementOf,
+  rpcChain,
   setUpPasskey,
   startReplacement,
   type PasskeyChangeInput,
@@ -51,7 +52,13 @@ import type { NewPasskey } from "./webauthn";
 const ORIGIN = "http://localhost:3002";
 const WALLET = address("7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a");
 const PAYER = address("hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t");
+/** The device's clock, in milliseconds. */
 const NOW = 1_762_900_000_000;
+/**
+ * The chain's clock, as the change reads it: 10 minutes behind the
+ * device's here. An approval's expiry follows the chain's.
+ */
+const CHAIN_TIME = BigInt(NOW / 1000) - 600n;
 const LIFETIME = {
   blockhash: "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Blockhash,
   lastValidBlockHeight: 1000n,
@@ -198,7 +205,11 @@ function world(
     fetch: r.fetch,
     device: d.impl,
     memory: m.impl,
-    chain: { latestBlockhash: async () => LIFETIME, estimateResourceLimits },
+    chain: {
+      latestBlockhash: async () => LIFETIME,
+      estimateResourceLimits,
+      chainTime: async () => CHAIN_TIME,
+    },
     now: () => NOW,
     onStage: (stage) => stages.push(stage),
     signTransaction: async (wire, wallet) => {
@@ -209,7 +220,7 @@ function world(
   return { deps, d, m, r, stages, signed };
 }
 
-const EXPIRES = approvalExpiry(NOW);
+const EXPIRES = approvalExpiry(CHAIN_TIME);
 const approvalOf = (approved: Approved, challenge: Uint8Array) =>
   toSignedApproval({
     publicKey: approved.by.passkey.publicKey,
@@ -306,6 +317,45 @@ describe("another passkey", () => {
     expect(w.stages).toEqual(["preparing", "signing", "confirming"]);
     // The new passkey is remembered beside the first.
     expect(w.m.entries).toHaveLength(2);
+  });
+
+  test("each approval's expiry counts from the chain's clock, read just before its prompt: never from the device's", async () => {
+    const w = world([first]);
+    // The chain moves on between the two prompts; the device's clock, 10
+    // minutes ahead of it, plays no part.
+    const read: bigint[] = [];
+    let chainNow = CHAIN_TIME;
+    w.deps.chain = {
+      ...w.deps.chain!,
+      chainTime: async () => {
+        read.push(chainNow);
+        const now = chainNow;
+        chainNow += 30n;
+        return now;
+      },
+    };
+    await addPasskey(input(state([first])), w.deps);
+    expect(read).toEqual([CHAIN_TIME, CHAIN_TIME + 30n]);
+    const [created] = w.d.state.created;
+    const [approval, proof] = w.d.state.approved;
+    expect(approval.challenge).toEqual(
+      keyChangeChallenge(
+        BENCH_PROGRAM_ADDRESS,
+        WALLET,
+        KeyChangeAction.Add,
+        created.passkey.publicKey,
+        7n,
+        CHAIN_TIME + 240n
+      )
+    );
+    expect(proof.challenge).toEqual(
+      pullKeyChallenge(
+        BENCH_PROGRAM_ADDRESS,
+        WALLET,
+        created.passkey.publicKey,
+        CHAIN_TIME + 30n + 240n
+      )
+    );
   });
 
   test("a passkey this browser doesn't remember still approves: the prompt names none, and the key that signed is found from its signature", async () => {
@@ -724,5 +774,51 @@ describe("what the browser remembers", () => {
         publicKey: first.passkey.publicKey,
       })
     ).not.toThrow();
+  });
+});
+
+describe("the chain a change asks, by default", () => {
+  test("the chain's clock is the Clock sysvar, read through the config's RPC at confirmed", async () => {
+    // The Clock's 40 bytes, unix_timestamp in the last 8.
+    const clock = new Uint8Array(40);
+    new DataView(clock.buffer).setBigInt64(32, CHAIN_TIME, true);
+    const asked: { method: string; params: unknown[] }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      asked.push(body);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            context: { slot: 1 },
+            value: {
+              owner: "Sysvar1111111111111111111111111111111111111",
+              lamports: 1_169_280,
+              data: [btoa(String.fromCharCode(...clock)), "base64"],
+              executable: false,
+              rentEpoch: 0,
+              space: 40,
+            },
+          },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      expect(await rpcChain(CONFIG.rpcUrl).chainTime()).toBe(CHAIN_TIME);
+    } finally {
+      globalThis.fetch = real;
+    }
+    expect(asked.map(({ method, params }) => [method, params])).toEqual([
+      [
+        "getAccountInfo",
+        [
+          "SysvarC1ock11111111111111111111111111111111",
+          { encoding: "base64", commitment: "confirmed" },
+        ],
+      ],
+    ]);
   });
 });

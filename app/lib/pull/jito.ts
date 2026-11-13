@@ -5,8 +5,10 @@
  * transaction ahead of the pull. Both sit in the pull's transaction, so the
  * owner signs them with the rest, and Bench's relay only checks them.
  *
- * - The tip is a System Program transfer from bench_payer (Bench pays the
- *   pull and its tip) to one of Jito's eight tip accounts.
+ * - The tip is a System Program transfer from the owner's wallet (the owner
+ *   pays their pull's fee and tip, decided 2026-11-13) to one of Jito's
+ *   eight tip accounts, after `withdraw_all`, so what the pull pays can
+ *   cover it.
  * - The marker is an account whose address starts with `jitodontfront`,
  *   named read-only on that transfer. It needn't exist. Jito's block engine
  *   refuses a bundle unless the transaction naming it comes first.
@@ -61,8 +63,10 @@ export const JITO_DONT_FRONT_ADDRESS = address(
 /** Jito takes no bundle with a smaller tip. */
 export const MIN_TIP_LAMPORTS = 1_000n;
 /**
- * The most Bench's payer tips for one pull (0.001 SOL): the relay refuses
- * more, whatever the page asks for.
+ * The most a pull tips (0.001 SOL). It is the owner's own money, so any
+ * amount up to this is theirs to give; the page builds no more, and the
+ * relay refuses more, so a wrong setting can't spend an owner's SOL on
+ * Jito.
  */
 export const MAX_TIP_LAMPORTS = 1_000_000n;
 /**

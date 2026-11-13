@@ -3,7 +3,10 @@ import "./test-env";
 import {
   allowTrustedSaleApproval,
   allowTrustedSaleRelay,
+  createInFlight,
   createRateLimiter,
+  pullKeyRelayInFlight,
+  trustedSaleRelayInFlight,
 } from "./rate-limit";
 
 describe("rate limit", () => {
@@ -31,5 +34,32 @@ describe("rate limit", () => {
     expect(allow("b")).toBe(true);
     now += 60_000;
     expect(allow("a")).toBe(true);
+  });
+});
+
+describe("one request per key at a time", () => {
+  test("a second one is turned away until the first has ended; other keys aren't held up", () => {
+    const inFlight = createInFlight();
+    expect(inFlight.begin("a")).toBe(true);
+    expect(inFlight.begin("a")).toBe(false);
+    expect(inFlight.begin("b")).toBe(true);
+    inFlight.end("a");
+    expect(inFlight.begin("a")).toBe(true);
+    // Ending twice, or what never began, changes nothing for anyone else.
+    inFlight.end("a");
+    inFlight.end("a");
+    inFlight.end("never");
+    expect(inFlight.begin("b")).toBe(false);
+  });
+
+  test("the pull-key relay and the trusted-sale relay each keep their own", () => {
+    const member = "22222222-3333-4444-8555-666666666666";
+    expect(pullKeyRelayInFlight.begin(member)).toBe(true);
+    // The member's deposit doesn't wait for their passkey change.
+    expect(trustedSaleRelayInFlight.begin(member)).toBe(true);
+    expect(pullKeyRelayInFlight.begin(member)).toBe(false);
+    expect(trustedSaleRelayInFlight.begin(member)).toBe(false);
+    pullKeyRelayInFlight.end(member);
+    trustedSaleRelayInFlight.end(member);
   });
 });

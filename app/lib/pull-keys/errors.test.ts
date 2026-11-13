@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { FRAMED_APPROVAL_REFUSAL } from "./encoding";
 import {
   SOLANA_ERROR__TRANSACTION__FAILED_TO_ESTIMATE_COMPUTE_LIMIT,
   SOLANA_ERROR__TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
@@ -117,6 +118,10 @@ describe("how a failed change ended", () => {
       kind: "device",
       sentence: "The passkey prompt was closed or ran out of time.",
     });
+    // Bench shown inside another site's frame: the page's own sentence.
+    expect(
+      passkeyFailureOf(failed("preparing", new Error(FRAMED_APPROVAL_REFUSAL)))
+    ).toEqual({ kind: "device", sentence: FRAMED_APPROVAL_REFUSAL });
     // A device's or a browser's own words are not passed on.
     expect(passkeyFailureOf(failed("preparing", new Error(SECRET)))).toEqual({
       kind: "device",
@@ -176,6 +181,8 @@ describe("how a failed change ended", () => {
       "wrong_wallet",
       "rate_limited",
       "not_set_up",
+      // Another change of the member's was on its way: this one wasn't sent.
+      "change_pending",
       // Nothing was sent, or it landed and was refused: nothing changed.
       "simulation_unavailable",
       "failed_on_chain",
@@ -358,6 +365,15 @@ describe("whether the pop-up offers to try again", () => {
     expect(may("confirming", answered("send_failed", 502))).toBe(false);
     expect(may("confirming", answered("not_confirmed", 504))).toBe(false);
     expect(may("confirming", unreached())).toBe(false);
+  });
+
+  test("another change of the member's still on its way: said so, and not offered again until it has landed", () => {
+    expect(
+      passkeyErrorMessage(failed("confirming", answered("change_pending", 409)))
+    ).toBe(
+      "Another change of your passkeys is on its way. Look at your passkeys on this page once it has landed. Nothing was changed."
+    );
+    expect(may("confirming", answered("change_pending", 409))).toBe(false);
   });
 
   test("not after a refusal that stands", () => {

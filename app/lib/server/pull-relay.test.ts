@@ -47,6 +47,7 @@ import {
   type PullErrorCode,
 } from "./pull-relay";
 import {
+  accountsOf,
   APPROVAL,
   BLOCKHASH,
   CONFIG,
@@ -54,11 +55,13 @@ import {
   LIFETIME,
   liveToken,
   newKeys,
+  PAYER_LAMPORTS,
   setup,
   signAs,
   SYSTEM_PROGRAM,
   TIP,
 } from "./test-pull";
+import { rentFor } from "./test-token-chain";
 
 /** A version 1 message's budget, or none. */
 type Config = Parameters<typeof setTransactionMessageConfig>[0] | null;
@@ -135,9 +138,11 @@ describe("relaying a pull", () => {
     const wire = await s.pull();
     const result = await s.relay(wire);
 
-    // Simulated once, exactly as sent: bench_payer hadn't signed anything yet.
+    // Simulated once, exactly as sent: bench_payer hadn't signed anything
+    // yet, and its account after the pull was asked for.
     expect(s.simulated).toEqual([wire]);
     expect(s.signedAtSimulation).toEqual([0]);
+    expect(s.watched).toEqual([s.payer.address]);
     expect(decode(s.simulated[0]).signatures[s.payer.address]).toBeNull();
 
     // Then bench_payer signed that one message, and the pull was handed over.
@@ -342,13 +347,13 @@ describe("what the relay refuses before anything is signed", () => {
     ];
     const v0 = await signAs(
       s.member,
-      handBuilt(s.payer.address, instructions, { version: 0 })
+      handBuilt(s.member.address, instructions, { version: 0 })
     );
     await refused(s.relay(v0), "bad_transaction", "version 1");
     untouched(s);
   });
 
-  test("another fee payer than bench_payer", async () => {
+  test("another fee payer than the token's owner: bench_payer, as before step 10, or anyone else", async () => {
     const s = await setup();
     const instructions = [
       getSecp256r1Instruction(APPROVAL.signature),
@@ -360,10 +365,35 @@ describe("what the relay refuses before anything is signed", () => {
         approval: APPROVAL.approval,
       }),
     ];
-    const wire = await signAs(
-      s.member,
-      handBuilt(s.member.address, instructions)
-    );
+    const stranger = await newKeys();
+    for (const feePayer of [s.payer.address, stranger.address]) {
+      const wire = await signAs(
+        stranger,
+        await signAs(s.member, handBuilt(feePayer, instructions))
+      );
+      await refused(s.relay(wire), "bad_transaction", "fee payer");
+    }
+    untouched(s);
+  });
+
+  test("the fee payer is the owner as the chain names the token's: a state that names another owner leaves no fee payer that passes", async () => {
+    const s = await setup();
+    const wire = await s.pull();
+    const a = await findPullAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+    });
+    const state = s.chain.accounts.get(a.tokenState)!;
+    s.chain.set({
+      ...state,
+      data: Uint8Array.from(
+        getTokenStateEncoder().encode({
+          ...getTokenStateDecoder().decode(state.data),
+          owner: (await newKeys()).address,
+        })
+      ),
+    });
     await refused(s.relay(wire), "bad_transaction", "fee payer");
     untouched(s);
   });
@@ -405,7 +435,7 @@ describe("what the relay refuses before anything is signed", () => {
     ] as const) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.payer.address, instructions, { config: config as Config })
+        handBuilt(s.member.address, instructions, { config: config as Config })
       );
       await refused(s.relay(wire), "bad_transaction", message);
     }
@@ -413,7 +443,7 @@ describe("what the relay refuses before anything is signed", () => {
     // The largest budget the relay takes, with no priority fee.
     const most = await signAs(
       s.member,
-      handBuilt(s.payer.address, instructions, {
+      handBuilt(s.member.address, instructions, {
         config: {
           computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT,
           loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
@@ -455,7 +485,7 @@ describe("what the relay refuses before anything is signed", () => {
     ]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.payer.address, instructions)
+        handBuilt(s.member.address, instructions)
       );
       await refused(s.relay(wire), "bad_transaction");
     }
@@ -485,7 +515,7 @@ describe("what the relay refuses before anything is signed", () => {
     for (const bad of [withAccount, twoSignatures, empty]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.payer.address, [bad, pull])
+        handBuilt(s.member.address, [bad, pull])
       );
       await refused(s.relay(wire), "bad_transaction", "passkey check");
     }
@@ -536,7 +566,7 @@ describe("what the relay refuses before anything is signed", () => {
     ]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.payer.address, [check, bad])
+        handBuilt(s.member.address, [check, bad])
       );
       await refused(s.relay(wire), "bad_transaction");
     }
@@ -561,7 +591,7 @@ describe("what the relay refuses before anything is signed", () => {
     untouched(jito);
   });
 
-  test("a tip that isn't bench_payer's to Jito, within the limits", async () => {
+  test("a tip that isn't the owner's to Jito, within the limits, after the pull", async () => {
     const s = await setup({ tip: true });
     const check = getSecp256r1Instruction(APPROVAL.signature);
     const pull = await buildWithdrawAllInstruction({
@@ -571,7 +601,15 @@ describe("what the relay refuses before anything is signed", () => {
       pool: s.pool,
       approval: APPROVAL.approval,
     });
-    const tip = getTipInstruction({ payer: s.payer.address, ...TIP });
+    const tip = getTipInstruction({ payer: s.member.address, ...TIP });
+    // The owner's own tip, as their page builds it, is taken.
+    const good = await signAs(
+      s.member,
+      handBuilt(s.member.address, [check, pull, tip])
+    );
+    expect((await s.relay(good)).status).toBe("landed");
+    s.payer.signed.length = 0;
+    s.submissions.length = 0;
     const transfer = (lamports: bigint) => {
       const data = new Uint8Array(12);
       const view = new DataView(data.buffer);
@@ -595,17 +633,28 @@ describe("what the relay refuses before anything is signed", () => {
       ...tip,
       accounts: tip.accounts!.slice(0, 2),
     };
-    // The member tips Jito themselves: not what Bench's page builds.
-    const fromTheMember = getTipInstruction({
-      payer: s.member.address,
+    // bench_payer tips Jito: what it did before step 10, and must never do now.
+    const fromBenchPayer = getTipInstruction({
+      payer: s.payer.address,
       ...TIP,
     });
-    for (const bad of [tooMuch, toTheMember, withoutMarker, fromTheMember]) {
+    for (const bad of [tooMuch, toTheMember, withoutMarker, fromBenchPayer]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.payer.address, [check, pull, bad])
+        handBuilt(s.member.address, [check, pull, bad])
       );
       await refused(s.relay(wire), "bad_transaction", "tip");
+    }
+    // The tip only after the pull, which pays the owner first.
+    for (const [instructions, message] of [
+      [[check, tip, pull], "withdraw_all"],
+      [[tip, check, pull], "passkey check"],
+    ] as const) {
+      const wire = await signAs(
+        s.member,
+        handBuilt(s.member.address, instructions)
+      );
+      await refused(s.relay(wire), "bad_transaction", message);
     }
     untouched(s);
   });
@@ -667,17 +716,215 @@ describe("what the relay refuses before anything is signed", () => {
   });
 });
 
+describe("what the simulation must show of bench_payer: it ends where it began", () => {
+  /** After a refusal past the simulation: bench_payer signed nothing and nothing was handed over. */
+  const unsigned = (s: Awaited<ReturnType<typeof setup>>) => {
+    expect(s.simulated).toHaveLength(1);
+    expect(s.payer.signed).toHaveLength(0);
+    expect(s.submissions).toHaveLength(0);
+  };
+  /** The token's wrapped-SOL address, holding `lamports` someone sent there. */
+  async function gift(s: Awaited<ReturnType<typeof setup>>, lamports: bigint) {
+    const { pullWsol } = await findPullAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+    });
+    s.chain.set({
+      address: pullWsol,
+      owner: SYSTEM_PROGRAM,
+      lamports,
+      executable: false,
+      data: new Uint8Array(),
+    });
+  }
+  /** The rent of the pull's wrapped-SOL account, which bench_payer lends. */
+  const LENT = rentFor(165);
+
+  /**
+   * The same pull relayed again with the simulation moving bench_payer's
+   * lamports by `moves`: whether Bench signed and handed it over this time.
+   */
+  async function relayedWith(
+    s: Awaited<ReturnType<typeof setup>>,
+    wire: string,
+    moves: bigint
+  ): Promise<boolean> {
+    const signed = s.payer.signed.length;
+    const handed = s.submissions.length;
+    const simulated = s.simulated.length;
+    s.state.payerMoves = moves;
+    const outcome = await s.relay(wire).then(
+      () => null,
+      (error: unknown) => error
+    );
+    // Simulated once each time; refused before signing, or signed and
+    // handed over once.
+    expect(s.simulated.length).toBe(simulated + 1);
+    if (outcome === null) {
+      expect(s.payer.signed.length).toBe(signed + 1);
+      expect(s.submissions.length).toBe(handed + 1);
+      return true;
+    }
+    expect(outcome).toBeInstanceOf(PullError);
+    expect(outcome).toMatchObject({ code: "payer_changed", status: 422 });
+    expect(s.payer.signed.length).toBe(signed);
+    expect(s.submissions.length).toBe(handed);
+    return false;
+  }
+
+  for (const nodeBalances of [true, false])
+    test(`${nodeBalances ? "with the node's balances" : "without them, as on Surfpool"}: a pull that would leave bench_payer with a lamport less, or more, is refused before it signs`, async () => {
+      const s = await setup({ tip: true });
+      s.state.nodeBalances = nodeBalances;
+      const wire = await s.pull();
+      for (const moves of [-1n, 1n, -15_000n, -100_000n, -LENT, LENT])
+        expect(await relayedWith(s, wire, moves)).toBe(false);
+      // Exactly what it had: signed and handed over.
+      expect(await relayedWith(s, wire, 0n)).toBe(true);
+    });
+
+  test("lamports someone sent to the wrapped-SOL address: bench_payer lends that much less and gets the whole rent back, so it may end higher by them, the rent at most, and by nothing else", async () => {
+    for (const nodeBalances of [true, false]) {
+      const s = await setup();
+      s.state.nodeBalances = nodeBalances;
+      const wire = await s.pull();
+      for (const [lying, spared] of [
+        // A wallet's minimum: what a plain transfer can leave there.
+        [650_240n, 650_240n],
+        [LENT - 1n, LENT - 1n],
+        [LENT, LENT],
+        [LENT + 5_000_000n, LENT],
+      ] as const) {
+        await gift(s, lying);
+        expect(await relayedWith(s, wire, spared)).toBe(true);
+        for (const moves of [0n, spared - 1n, spared + 1n])
+          expect(await relayedWith(s, wire, moves)).toBe(false);
+      }
+    }
+  });
+
+  test("with the node's balances, they are the simulation's own: nothing else is read for them", async () => {
+    const s = await setup();
+    const { pullWsol } = await findPullAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+    });
+    // bench_payer's account isn't even on the chain the relay reads: the
+    // simulation's balances decide.
+    s.chain.accounts.delete(s.payer.address);
+    expect((await s.relay(await s.pull())).status).toBe("landed");
+    expect(s.chain.reads).not.toContain(pullWsol);
+    expect(s.chain.reads).not.toContain(s.payer.address);
+  });
+
+  test("without them, bench_payer and the wrapped-SOL address are read just after the simulation, in one request", async () => {
+    const s = await setup();
+    s.state.nodeBalances = false;
+    const { pullWsol } = await findPullAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+      pool: s.pool,
+    });
+    expect((await s.relay(await s.pull())).status).toBe("landed");
+    expect(s.chain.requests).toContainEqual([s.payer.address, pullWsol]);
+
+    // What bench_payer holds now isn't what it held when the simulation
+    // ran (another of Bench's transactions landed in between): refused.
+    const raced = await setup();
+    raced.state.nodeBalances = false;
+    const wire = await raced.pull();
+    const simulate = raced.deps.rpc.simulate;
+    raced.deps.rpc.simulate = async (transaction, benchPayer) => {
+      const answer = await simulate(transaction, benchPayer);
+      raced.chain.set({
+        address: raced.payer.address,
+        owner: SYSTEM_PROGRAM,
+        lamports: PAYER_LAMPORTS - 5_000n,
+        executable: false,
+        data: new Uint8Array(),
+      });
+      return answer;
+    };
+    await refused(raced.relay(wire), "payer_changed");
+    unsigned(raced);
+  });
+
+  test("balances that don't match the message's accounts are passed over for the read", async () => {
+    const s = await setup();
+    const simulate = s.deps.rpc.simulate;
+    s.deps.rpc.simulate = async (transaction, benchPayer) => {
+      const answer = await simulate(transaction, benchPayer);
+      return {
+        ...answer,
+        // One account short, as a node that lists them otherwise might.
+        balances: answer.balances && {
+          before: answer.balances.before.slice(1),
+          after: answer.balances.after.slice(1),
+        },
+      };
+    };
+    expect((await s.relay(await s.pull())).status).toBe("landed");
+    expect(s.chain.requests.length).toBeGreaterThan(0);
+  });
+
+  test("a node that says nothing of bench_payer after, or a chain that can't be read then: nothing is signed, and nothing of the RPC's error leaves", async () => {
+    const silent = await setup();
+    silent.state.nodeBalances = false;
+    silent.state.payerAfterKnown = false;
+    const error = await refused(
+      silent.relay(await silent.pull()),
+      "send_failed",
+      "couldn't tell what the pull does to its payer"
+    );
+    expect(error.status).toBe(502);
+    unsigned(silent);
+
+    const down = await setup();
+    down.state.nodeBalances = false;
+    const wire = await down.pull();
+    const simulate = down.deps.rpc.simulate;
+    down.deps.rpc.simulate = async (transaction, benchPayer) => {
+      const answer = await simulate(transaction, benchPayer);
+      down.chain.failReads = true;
+      return answer;
+    };
+    const failed = await refused(
+      down.relay(wire),
+      "send_failed",
+      "The chain couldn't be read"
+    );
+    expect(failed.message).not.toContain("RPC is down");
+    unsigned(down);
+
+    // Without bench_payer's account at all, nothing tells what it held.
+    const gone = await setup();
+    gone.state.nodeBalances = false;
+    gone.chain.accounts.delete(gone.payer.address);
+    await refused(
+      gone.relay(await gone.pull()),
+      "send_failed",
+      "couldn't tell what the pull does to its payer"
+    );
+    unsigned(gone);
+  });
+});
+
 describe("checkPullTransaction", () => {
-  test("returns the pull's blockhash", async () => {
+  test("returns the pull's blockhash and its accounts", async () => {
     const s = await setup({ tip: true });
-    const { blockhash } = await checkPullTransaction(decode(await s.pull()), {
+    const wire = await s.pull();
+    const { blockhash, accounts } = await checkPullTransaction(decode(wire), {
       benchPayer: s.payer.address,
+      owner: s.member.address,
       wallet: s.member.address,
       mint: s.mint,
       pool: s.pool,
       tip: true,
     });
     expect(blockhash).toBe(BLOCKHASH);
+    expect(accounts).toEqual(accountsOf(wire));
   });
 
   test("takes every client-data format the program takes", async () => {
@@ -704,6 +951,7 @@ describe("checkPullTransaction", () => {
     const transaction = decode(await s.pull());
     const expected = {
       benchPayer: s.payer.address,
+      owner: s.member.address,
       wallet: s.member.address,
       mint: s.mint,
       pool: s.pool,
