@@ -1,7 +1,25 @@
 import type { NextConfig } from "next";
 import { PHASE_DEVELOPMENT_SERVER } from "next/constants";
 
+/**
+ * Every answer of Bench's site says no other site may show it in a frame
+ * (decided 2026-11-13, step 10): a passkey approval made on a framed page
+ * carries `crossOrigin: true`, and a framed page can be dressed up to get a
+ * press it wasn't meant for. `frame-ancestors 'none'` says it to browsers
+ * that read Content-Security-Policy, `X-Frame-Options: DENY` to older ones;
+ * both refuse Bench's own pages too. They say only who may frame Bench: the
+ * frames Bench shows (Turnkey's, Birdeye's chart) are untouched. No other
+ * code of the app sets either header.
+ */
+const FRAMING_HEADERS = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+  { key: "X-Frame-Options", value: "DENY" },
+];
+
 const nextConfig: NextConfig = {
+  async headers() {
+    return [{ source: "/:path*", headers: FRAMING_HEADERS }];
+  },
   serverExternalPackages: ["ws"],
   // Phase 1's database package (packages/db) ships TypeScript source.
   transpilePackages: ["@bench-network/db"],

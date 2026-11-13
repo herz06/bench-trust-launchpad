@@ -245,8 +245,9 @@ export type WithdrawAllAsyncInput<
     InstructionAccountInput,
 > = {
   /**
-   * Pays the fee and lends the wrapped-SOL account's rent, which comes back
-   * before the instruction ends. Bench's payer in practice; the program
+   * Lends the wrapped-SOL account's rent, which comes back before the
+   * instruction ends. Bench's payer in practice, which since step 10 signs
+   * only for that: the owner pays the transaction's fee. The program
    * doesn't ask who.
    */
   payer: TAccountPayer;
@@ -779,8 +780,9 @@ export type WithdrawAllInput<
     InstructionAccountInput,
 > = {
   /**
-   * Pays the fee and lends the wrapped-SOL account's rent, which comes back
-   * before the instruction ends. Bench's payer in practice; the program
+   * Lends the wrapped-SOL account's rent, which comes back before the
+   * instruction ends. Bench's payer in practice, which since step 10 signs
+   * only for that: the owner pays the transaction's fee. The program
    * doesn't ask who.
    */
   payer: TAccountPayer;
@@ -1255,8 +1257,9 @@ export type ParsedWithdrawAllInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     /**
-     * Pays the fee and lends the wrapped-SOL account's rent, which comes back
-     * before the instruction ends. Bench's payer in practice; the program
+     * Lends the wrapped-SOL account's rent, which comes back before the
+     * instruction ends. Bench's payer in practice, which since step 10 signs
+     * only for that: the owner pays the transaction's fee. The program
      * doesn't ask who.
      */
     payer: TAccountMetas[0];

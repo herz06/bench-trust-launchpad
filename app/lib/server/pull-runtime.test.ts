@@ -25,8 +25,12 @@ afterAll(() => {
 });
 const { GET } = await import("@/app/api/pull/config/route");
 const { CLUSTERS } = await import("./env");
-const { allowPullRelay, createPullRelayDependencies, PULL_PATHS } =
-  await import("./pull-runtime");
+const {
+  allowPullRelay,
+  createPullRelayDependencies,
+  createPullRpc,
+  PULL_PATHS,
+} = await import("./pull-runtime");
 
 describe("GET /api/pull/config", () => {
   test("public values only; no tip where pulls don't go through Jito", async () => {
@@ -67,5 +71,96 @@ describe("how a pull reaches each cluster", () => {
     for (let i = 0; i < 5; i++) expect(allowPullRelay(member)).toBe(true);
     expect(allowPullRelay(member)).toBe(false);
     expect(allowPullRelay("33333333-3333-4333-8333-333333333333")).toBe(true);
+  });
+});
+
+describe("the simulation the relay asks Bench's RPC for", () => {
+  const WIRE = "AQID" as Parameters<
+    ReturnType<typeof createPullRpc>["simulate"]
+  >[0];
+
+  /** A node that answers one simulateTransaction with `value`, and keeps what it was asked. */
+  async function simulatedBy(value: Record<string, unknown>) {
+    const asked: { method: string; params: unknown[] }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      asked.push(body);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: { context: { slot: 1 }, value },
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      const answer = await createPullRpc("http://rpc.test").simulate(
+        WIRE,
+        payerAddress
+      );
+      return { answer, asked };
+    } finally {
+      globalThis.fetch = real;
+    }
+  }
+  const base = {
+    err: null,
+    logs: ["Program log: ok"],
+    accounts: [
+      {
+        lamports: 4_999_000,
+        owner: "11111111111111111111111111111111",
+        data: ["", "base64"],
+        executable: false,
+        rentEpoch: 0,
+        space: 0,
+      },
+    ],
+    unitsConsumed: 160_000,
+    returnData: null,
+  };
+
+  test("unsigned by Bench, at confirmed, with bench_payer's account after the pull, and the node's balances where it gives them (Agave)", async () => {
+    const { answer, asked } = await simulatedBy({
+      ...base,
+      fee: 15_000,
+      preBalances: [5_000_000, 4_999_000, 1],
+      postBalances: [4_985_000, 4_999_000, 1],
+    });
+    expect(asked).toHaveLength(1);
+    expect(asked[0].method).toBe("simulateTransaction");
+    expect(asked[0].params).toEqual([
+      WIRE,
+      {
+        encoding: "base64",
+        sigVerify: false,
+        commitment: "confirmed",
+        accounts: { addresses: [payerAddress], encoding: "base64" },
+      },
+    ]);
+    expect(answer).toEqual({
+      err: null,
+      logs: ["Program log: ok"],
+      balances: {
+        before: [5_000_000n, 4_999_000n, 1n],
+        after: [4_985_000n, 4_999_000n, 1n],
+      },
+      benchPayerAfter: 4_999_000n,
+    });
+  });
+
+  test("a node that gives no balances (Surfpool), or leaves them out (before Agave 3.0): bench_payer's account after is all", async () => {
+    for (const value of [
+      { ...base, preBalances: null, postBalances: null },
+      base,
+    ]) {
+      const { answer } = await simulatedBy(value);
+      expect(answer.balances).toBeNull();
+      expect(answer.benchPayerAfter).toBe(4_999_000n);
+    }
+    const { answer } = await simulatedBy({ ...base, accounts: [null] });
+    expect(answer.benchPayerAfter).toBeNull();
   });
 });

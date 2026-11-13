@@ -3,6 +3,8 @@ import { address, type Blockhash } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS, SalePhase } from "../../generated/bench";
 import type { Claimable } from "../claim-fees/chain";
 import type { OwnSale, PullReadiness } from "../pull/chain";
+import type { PullInput } from "../pull/client";
+import { DEFAULT_TIP_LAMPORTS } from "../pull/jito";
 import {
   claimBoxOf,
   closeBoxOf,
@@ -13,6 +15,7 @@ import {
   pullMayStart,
   publishBoxOf,
   pullBoxOf,
+  pullWalletShortText,
   type MyTokenView,
 } from "./screen";
 
@@ -36,29 +39,37 @@ const notLive = (s: OwnSale | null): PullReadiness => ({
   mint: MINT,
   sale: s,
 });
-const ready: PullReadiness = {
+const CONFIG: PullInput["config"] = {
+  programId: BENCH_PROGRAM_ADDRESS,
+  benchPayer: OWNER,
+  rpId: "localhost",
+  origin: "http://localhost:3002",
+  tip: null,
+};
+const INPUT: PullInput = {
+  config: CONFIG,
+  owner: OWNER,
+  mint: MINT,
+  pool: POOL,
+  pullKeys: {
+    keys: [new Uint8Array(33)],
+    counter: 1n,
+    recoveryKey: new Uint8Array(33),
+    recoveryStartedAt: 0n,
+  },
+  lifetime: { blockhash: "x" as Blockhash, lastValidBlockHeight: 1n },
+  chainTime: BigInt(NOW),
+  // Enough for the pull's fee and the wallet's minimum.
+  walletLamports: 1_000_000_000n,
+  walletMinimum: 650_240n,
+};
+/** A live token ready to pull, from `INPUT` with `over` changed. */
+const readyWith = (over: Partial<PullInput>): PullReadiness => ({
   status: "ready",
   pulls: 1,
-  input: {
-    config: {
-      programId: BENCH_PROGRAM_ADDRESS,
-      benchPayer: OWNER,
-      rpId: "localhost",
-      origin: "http://localhost:3002",
-      tip: null,
-    },
-    owner: OWNER,
-    mint: MINT,
-    pool: POOL,
-    pullKeys: {
-      keys: [new Uint8Array(33)],
-      counter: 1n,
-      recoveryKey: new Uint8Array(33),
-      recoveryStartedAt: 0n,
-    },
-    lifetime: { blockhash: "x" as Blockhash, lastValidBlockHeight: 1n },
-  },
-};
+  input: { ...INPUT, ...over },
+});
+const ready = readyWith({});
 const money = (lamports: bigint) => `${lamports} lamports`;
 
 describe("the owner's token as the page shows it", () => {
@@ -345,6 +356,80 @@ describe("the pull's control", () => {
         prepared: true,
       })
     ).toEqual({ kind: "loading" });
+  });
+
+  test("not while the owner's wallet holds less than its minimum, the fee and the tip: the owner pays them", () => {
+    const box = (over: Partial<PullInput>) =>
+      pullBoxOf({
+        view: live,
+        readiness: readyWith(over),
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 1n,
+        prepared: true,
+      });
+    // Without Jito: the minimum and three signatures at 5,000 lamports.
+    const plain = 650_240n + 15_000n;
+    expect(box({ walletLamports: plain })).toEqual({ kind: "offer" });
+    expect(box({ walletLamports: plain - 1n })).toEqual({
+      kind: "wallet_short",
+      needs: plain,
+      tip: false,
+    });
+    expect(box({ walletLamports: 0n })).toMatchObject({
+      kind: "wallet_short",
+    });
+    // The minimum is the cluster's, as the page read it.
+    expect(
+      box({ walletLamports: plain, walletMinimum: 890_880n })
+    ).toMatchObject({ kind: "wallet_short", needs: 890_880n + 15_000n });
+
+    // Where pulls go through Jito, the tip comes on top.
+    const tipped = {
+      config: { ...CONFIG, tip: { lamports: DEFAULT_TIP_LAMPORTS.toString() } },
+    };
+    const withTip = plain + DEFAULT_TIP_LAMPORTS;
+    expect(box({ ...tipped, walletLamports: withTip })).toEqual({
+      kind: "offer",
+    });
+    expect(box({ ...tipped, walletLamports: withTip - 1n })).toEqual({
+      kind: "wallet_short",
+      needs: withTip,
+      tip: true,
+    });
+
+    // Nothing to pull says so first; a short wallet is said before the
+    // page is ready, so the owner learns it at once.
+    expect(
+      pullBoxOf({
+        view: live,
+        readiness: readyWith({ walletLamports: 0n }),
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 0n,
+        prepared: true,
+      })
+    ).toEqual({ kind: "nothing" });
+    expect(
+      pullBoxOf({
+        view: live,
+        readiness: readyWith({ walletLamports: 0n }),
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 1n,
+        prepared: false,
+      })
+    ).toMatchObject({ kind: "wallet_short" });
+  });
+
+  test("a short wallet in plain words: what it needs at least, and what it pays", () => {
+    const least = (lamports: bigint) => `${lamports} at least`;
+    expect(pullWalletShortText({ needs: 765_240n, tip: true }, least)).toBe(
+      "Your wallet needs at least 765240 at least to pull: the network fee and Jito's tip are paid from it. Deposit some SOL first."
+    );
+    expect(pullWalletShortText({ needs: 665_240n, tip: false }, least)).toBe(
+      "Your wallet needs at least 665240 at least to pull: the network fee is paid from it. Deposit some SOL first."
+    );
   });
 
   test("not while a restart is owed, not without a passkey, none before the launch", () => {

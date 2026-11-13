@@ -108,6 +108,7 @@ import {
   sameKey,
 } from "../app/lib/pull-keys/encoding";
 import { createSoftwarePasskeyFromSeed } from "../app/lib/pull-keys/software-passkey.dev";
+import { createPullChainReader, readChainTime } from "../app/lib/pull/chain";
 import { buildRegisterPullKeyTransaction } from "../app/lib/pull-keys/transactions";
 import { benchPayer } from "../app/lib/server/bench-payer";
 import {
@@ -489,7 +490,10 @@ async function ensurePullKey(
     );
     return true;
   }
-  const expiresAt = approvalExpiry();
+  // From the cluster's clock, which the program holds the expiry to.
+  const expiresAt = approvalExpiry(
+    await readChainTime(createPullChainReader(rpcUrl))
+  );
   const proof = await passkey.approve(
     pullKeyChallenge(
       BENCH_PROGRAM_ADDRESS,

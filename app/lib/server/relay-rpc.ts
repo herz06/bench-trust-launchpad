@@ -19,10 +19,17 @@ import type { RelayRpc, RelayStatusRpc } from "./pull-key-relay";
  *   still land;
  * - a single look at a signature's status, or at whether a blockhash is
  *   still valid (what follows a pull-key change after the answer,
- *   pull-key-relay.ts: followSentChange), 10 seconds as a poll, or less
- *   where its caller has less time left.
+ *   pull-key-relay.ts: followSentChange; a close's standing,
+ *   close-sale-runtime.ts), 10 seconds as a poll, or less where its caller
+ *   has less time left;
+ * - a recent blockhash for a transaction Bench prepares, 10 seconds.
  * A request whose time is up is aborted, and given up whether or not it
  * heeds the abort. Its error names no URL.
+ *
+ * The simulation checks no signature: every relay simulates what the member
+ * signed, before Bench's payer has signed it, and signs only what passed.
+ * So no RPC is handed a transaction Bench could send and then doesn't. Each
+ * relay checks the member's signature, and its own, itself.
  */
 
 /** How long the node gets to answer a simulation. */
@@ -31,6 +38,8 @@ export const RELAY_SIMULATE_TIMEOUT_MS = 15_000;
 export const RELAY_SEND_TIMEOUT_MS = 15_000;
 /** How long the node gets to answer one poll for a transaction's status. */
 export const RELAY_STATUS_TIMEOUT_MS = 10_000;
+/** How long the node gets to answer for a recent blockhash. */
+export const RELAY_BLOCKHASH_TIMEOUT_MS = 10_000;
 /** How long a transaction gets to be confirmed, all polls together. */
 export const RELAY_CONFIRM_TIMEOUT_MS = 45_000;
 /** The pause between two polls. */
@@ -80,21 +89,35 @@ function inTime<T>(
   });
 }
 
+/** The limits, for tests to shorten. */
+export type RelayRpcOptions = {
+  /** Default: RELAY_CONFIRM_TIMEOUT_MS. */
+  confirmTimeoutMs?: number;
+  /** Default: RELAY_POLL_INTERVAL_MS. */
+  pollIntervalMs?: number;
+  /** Default: RELAY_SIMULATE_TIMEOUT_MS. */
+  simulateTimeoutMs?: number;
+  /** Default: RELAY_SEND_TIMEOUT_MS. */
+  sendTimeoutMs?: number;
+  /** Default: RELAY_STATUS_TIMEOUT_MS. */
+  statusTimeoutMs?: number;
+  /** Default: RELAY_BLOCKHASH_TIMEOUT_MS. */
+  blockhashTimeoutMs?: number;
+};
+
+/** A recent blockhash, for a transaction Bench prepares. */
+export type RelayBlockhashRpc = {
+  /** At "confirmed". */
+  latestBlockhash(): Promise<{
+    blockhash: string;
+    lastValidBlockHeight: bigint;
+  }>;
+};
+
 export function createRelayRpc(
   rpcUrl: string,
-  options: {
-    /** Default: RELAY_CONFIRM_TIMEOUT_MS. */
-    confirmTimeoutMs?: number;
-    /** Default: RELAY_POLL_INTERVAL_MS. */
-    pollIntervalMs?: number;
-    /** Default: RELAY_SIMULATE_TIMEOUT_MS. */
-    simulateTimeoutMs?: number;
-    /** Default: RELAY_SEND_TIMEOUT_MS. */
-    sendTimeoutMs?: number;
-    /** Default: RELAY_STATUS_TIMEOUT_MS. */
-    statusTimeoutMs?: number;
-  } = {}
-): RelayRpc & RelayStatusRpc {
+  options: RelayRpcOptions = {}
+): RelayRpc & RelayStatusRpc & RelayBlockhashRpc {
   const rpc = createSolanaRpc(rpcUrl);
   const confirmTimeoutMs = options.confirmTimeoutMs ?? RELAY_CONFIRM_TIMEOUT_MS;
   const pollIntervalMs = options.pollIntervalMs ?? RELAY_POLL_INTERVAL_MS;
@@ -102,6 +125,8 @@ export function createRelayRpc(
     options.simulateTimeoutMs ?? RELAY_SIMULATE_TIMEOUT_MS;
   const sendTimeoutMs = options.sendTimeoutMs ?? RELAY_SEND_TIMEOUT_MS;
   const statusTimeoutMs = options.statusTimeoutMs ?? RELAY_STATUS_TIMEOUT_MS;
+  const blockhashTimeoutMs =
+    options.blockhashTimeoutMs ?? RELAY_BLOCKHASH_TIMEOUT_MS;
   /** A look's time: a poll's, or the caller's where that is shorter (a millisecond at least). */
   const lookTimeoutMs = (callerMs: number | undefined) =>
     callerMs !== undefined && callerMs < statusTimeoutMs
@@ -113,7 +138,8 @@ export function createRelayRpc(
         rpc
           .simulateTransaction(transaction, {
             encoding: "base64",
-            sigVerify: true,
+            // Bench's payer hasn't signed it yet, by design (see above).
+            sigVerify: false,
             commitment: "confirmed",
           })
           .send({ abortSignal })
@@ -125,7 +151,7 @@ export function createRelayRpc(
         rpc
           .sendTransaction(transaction, {
             encoding: "base64",
-            // Simulated just before, with signature checks.
+            // Simulated just before; the relay checked every signature.
             skipPreflight: true,
             maxRetries: 5n,
           })
@@ -177,6 +203,17 @@ export function createRelayRpc(
           status.confirmationStatus === "confirmed" ||
           status.confirmationStatus === "finalized",
         err: status.err,
+      };
+    },
+    async latestBlockhash() {
+      const { value } = await inTime(blockhashTimeoutMs, (abortSignal) =>
+        rpc
+          .getLatestBlockhash({ commitment: "confirmed" })
+          .send({ abortSignal })
+      );
+      return {
+        blockhash: value.blockhash,
+        lastValidBlockHeight: value.lastValidBlockHeight,
       };
     },
     async blockhashValid(blockhash, { timeoutMs } = {}) {

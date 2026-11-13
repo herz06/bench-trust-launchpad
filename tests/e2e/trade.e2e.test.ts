@@ -2083,6 +2083,9 @@ suite(
         const ref = await poolRef(ids.pulled);
         // A holder buys, the owner pulls.
         const held = (await trade(alice, ref, "buy", 2n * SOL)).after.tokens!;
+        // The owner pays the pull's fee (step 10, part 6): their wallet holds
+        // some SOL first, as an owner's normally does.
+        await airdrop(walletOf(ids.pulled));
         await pull(ids.pulled);
         const pulled = await look(alice.address, ref);
         expect(pulled.pool.sqrtPrice).toBe(pulled.pool.sqrtMinPrice);

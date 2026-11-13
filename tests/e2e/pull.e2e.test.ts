@@ -9,10 +9,12 @@
  * passkey stands in for the browser's. No database: members and connections
  * are injected.
  *
- * - The first owner pulls after a holder bought: every SOL goes to their
- *   wallet, the price is the pool's minimum, the position is restarted, and
- *   the same approval doesn't work twice. Then they pull again after another
- *   buy.
+ * - The first owner pulls after a holder bought, from a wallet holding just
+ *   its rent minimum and the pull's fee, which the owner pays (decided
+ *   2026-11-13): every SOL goes to their wallet, less that fee, Bench's
+ *   payer ends where it began, the price is the pool's minimum, the
+ *   position is restarted, and the same approval doesn't work twice. Then
+ *   they pull again after another buy.
  * - The second owner's pool also holds an outsider's liquidity: the pull's
  *   price drop stops above the minimum, the restart stays owed and Bench
  *   refuses another pull. The settle job leaves the restart alone until
@@ -154,6 +156,7 @@ import {
   type PullOutcome,
   type PullPageConfig,
 } from "@/app/lib/pull/client";
+import { PULL_FEE_LAMPORTS } from "@/app/lib/pull/transactions";
 import type { MessageSigner } from "@/app/lib/server/bench-payer";
 import {
   createSenderRpc,
@@ -600,7 +603,8 @@ suite(
     /** The owner registers a passkey as their pull key, through Bench's builder and relay. */
     async function registerPullKey(ownerId: string) {
       const passkey = await createSoftwarePasskey(origin);
-      const expiresAt = approvalExpiry();
+      // From the surfnet's clock, as Bench's pages take it from the chain.
+      const expiresAt = approvalExpiry(await chainNow());
       const proof = await passkey.approve(
         pullKeyChallenge(
           BENCH_PROGRAM_ADDRESS,
@@ -780,7 +784,11 @@ suite(
         });
       };
 
-    /** The owner pulls from `input`, as their browser does: passkey, wallet, then Bench. */
+    /**
+     * The owner pulls from `input`, as their browser does: passkey, wallet,
+     * then Bench. The approval's expiry follows the surfnet's clock as the
+     * page read it (`input.chainTime`), whatever the machine's clock says.
+     */
     async function pullFrom(
       ownerId: string,
       input: PullInput,
@@ -791,8 +799,43 @@ suite(
         approve: ({ challenge }) => passkeys.get(ownerId)!.assert(challenge),
         signTransaction: (wire) => signAsMember(ownerId, wire),
         fetch: bench(ownerId, posted),
-        now: () => Number(clock) * 1000,
       });
+    }
+
+    /**
+     * The owner's wallet holding exactly what a pull needs it to (the
+     * page's own rule): its rent minimum and the fee. No Jito on a surfnet,
+     * so no tip.
+     */
+    async function fundForPull(ownerId: string) {
+      await writeAccount(RPC!, walletOf(ownerId), {
+        owner: SYSTEM_PROGRAM,
+        data: new Uint8Array(0),
+        lamports: rentMinimum + PULL_FEE_LAMPORTS,
+      });
+    }
+
+    /** A landed transaction's fee payer and the fee it paid, as the chain recorded them. */
+    async function paidBy(
+      signature: Signature
+    ): Promise<{ feePayer: Address; fee: bigint }> {
+      const found = await rpc
+        .getTransaction(signature, {
+          ...atConfirmed,
+          encoding: "base64",
+          maxSupportedTransactionVersion: 1,
+        })
+        .send();
+      if (!found?.meta) throw new Error("the transaction isn't served");
+      const transaction = getTransactionDecoder().decode(
+        getBase64Encoder().encode(found.transaction[0])
+      );
+      return {
+        feePayer: getCompiledTransactionMessageDecoder().decode(
+          transaction.messageBytes
+        ).staticAccounts[0],
+        fee: BigInt(found.meta.fee),
+      };
     }
 
     /** The owner pulls from what their page has loaded; the pull must land. */
@@ -1245,11 +1288,13 @@ suite(
     );
 
     test(
-      "the owner pulls from their browser: one request to Bench, every SOL to their wallet, the price at the pool's minimum and the position restarted",
+      "the owner pulls from their browser: one request to Bench, paid by their wallet, every SOL to it, the price at the pool's minimum and the position restarted",
       async () => {
         // A holder bought since the launch.
         const bought = await buy(holder, ids.first, BUY_FIRST);
         expect(bought > 0n).toBe(true);
+        // The owner's wallet holds just what the page asks of it.
+        await fundForPull(ids.first);
 
         const a = await addresses(ids.first);
         const before = await market(ids.first);
@@ -1258,6 +1303,16 @@ suite(
         expect(loaded.status).toBe("ready");
         if (loaded.status !== "ready") return;
         const counter = loaded.input.pullKeys.counter;
+        // The page read the surfnet's clock and the wallet with the rest.
+        expect(loaded.input.walletLamports).toBe(
+          rentMinimum + PULL_FEE_LAMPORTS
+        );
+        expect(loaded.input.walletMinimum).toBe(rentMinimum);
+        const chainTime = await chainNow();
+        expect(
+          loaded.input.chainTime <= chainTime &&
+            loaded.input.chainTime > chainTime - 60n
+        ).toBe(true);
         const ownerBefore = await balance(walletOf(ids.first));
         const payerBefore = await balance(payer.address);
         const feesBefore = await balance(benchFees);
@@ -1280,14 +1335,18 @@ suite(
         expect(event.feesClaimed > 0n).toBe(true);
         expect(event.benchFees).toBe(event.feesClaimed / 2n);
 
-        // The owner's wallet gained exactly what the event says, Bench's
-        // account its half of the fees, and Bench's payer paid the fee only:
-        // two signatures and the passkey check. What it lent for the wrapped
-        // SOL account came back.
+        // The owner's wallet paid the fee, as the fee payer (two signatures
+        // and the passkey check), and gained what the event says; Bench's
+        // account got its half of the fees; Bench's payer ends where it
+        // began: what it lent for the wrapped SOL account came back.
+        expect(await paidBy(signature)).toEqual({
+          feePayer: walletOf(ids.first),
+          fee: PULL_FEE_LAMPORTS,
+        });
         const ownerGained = (await balance(walletOf(ids.first))) - ownerBefore;
-        expect(ownerGained).toBe(event.paid);
+        expect(ownerGained).toBe(event.paid - PULL_FEE_LAMPORTS);
         expect((await balance(benchFees)) - feesBefore).toBe(event.benchFees);
-        expect(payerBefore - (await balance(payer.address))).toBe(15_000n);
+        expect(await balance(payer.address)).toBe(payerBefore);
         // "Trusted with", as a page showed it before the pull: the SOL in the
         // owner's position. The pull paid it out, with the owner's half of
         // the fees and what waited for them in the token's SOL vault. Only
@@ -1307,10 +1366,10 @@ suite(
         // deposit and the buy, less what they paid in fees, plus the owner's
         // part of those fees.
         const paidIn = DEPOSIT_FIRST + BUY_FIRST;
-        expect(ownerGained < paidIn).toBe(true);
-        expect(ownerGained > (paidIn * 98n) / 100n).toBe(true);
+        expect(event.paid < paidIn).toBe(true);
+        expect(event.paid > (paidIn * 98n) / 100n).toBe(true);
         console.log(
-          `[e2e] the first pull paid the owner ${ownerGained} of the ${paidIn} lamports buyers put in; fees claimed ${event.feesClaimed}`
+          `[e2e] the first pull paid the owner ${event.paid} of the ${paidIn} lamports buyers put in, ${PULL_FEE_LAMPORTS} of it back to the network as the fee; fees claimed ${event.feesClaimed}`
         );
 
         // The pool: exactly on its minimum price, holding no more SOL than
@@ -1376,14 +1435,16 @@ suite(
         expect(bought > 0n).toBe(true);
         const ownerBefore = await balance(walletOf(ids.first));
 
+        const payerBefore = await balance(payer.address);
         const signature = await pull(ids.first);
         const event = await pulledEvent(signature);
         expect(event.pulls).toBe(2);
         expect(event.restartPending).toBe(false);
         const ownerGained = (await balance(walletOf(ids.first))) - ownerBefore;
-        expect(ownerGained).toBe(event.paid);
-        expect(ownerGained < BUY_AGAIN).toBe(true);
-        expect(ownerGained > (BUY_AGAIN * 98n) / 100n).toBe(true);
+        expect(ownerGained).toBe(event.paid - PULL_FEE_LAMPORTS);
+        expect(await balance(payer.address)).toBe(payerBefore);
+        expect(event.paid < BUY_AGAIN).toBe(true);
+        expect(event.paid > (BUY_AGAIN * 98n) / 100n).toBe(true);
 
         const after = await market(ids.first);
         expect(after.pool.sqrtPrice).toBe(after.pool.sqrtMinPrice);
@@ -1427,12 +1488,15 @@ suite(
             .unlockedLiquidity
         ).toBe(liquidity);
 
+        await fundForPull(ids.second);
         const before = await market(ids.second);
         const ownerBefore = await balance(walletOf(ids.second));
+        const payerBefore = await balance(payer.address);
         const signature = await pull(ids.second);
         const event = await pulledEvent(signature);
         expect(event.restartPending).toBe(true);
         expect(event.restartLiquidity).toBe(0n);
+        expect(await balance(payer.address)).toBe(payerBefore);
 
         // The drop sold the half of the vault it may, into the outsider's
         // liquidity: the price is still above the minimum, the position holds
@@ -1450,10 +1514,10 @@ suite(
         // The owner got more than buyers put into Bench's own position: the
         // drop took SOL from the outsider's too.
         const ownerGained = (await balance(walletOf(ids.second))) - ownerBefore;
-        expect(ownerGained).toBe(event.paid);
-        expect(ownerGained > BUY_HOLDER).toBe(true);
+        expect(ownerGained).toBe(event.paid - PULL_FEE_LAMPORTS);
+        expect(event.paid > BUY_HOLDER).toBe(true);
         console.log(
-          `[e2e] the pull into outside liquidity paid the owner ${ownerGained} lamports; the drop sold ${event.tokensSold} tokens`
+          `[e2e] the pull into outside liquidity paid the owner ${event.paid} lamports; the drop sold ${event.tokensSold} tokens`
         );
 
         const record = await launchRecord(ids.second);
@@ -1477,6 +1541,9 @@ suite(
           pool: ref.pool,
           pullKeys: keys!,
           lifetime: (await rpc.getLatestBlockhash(atConfirmed).send()).value,
+          chainTime: await chainNow(),
+          walletLamports: await balance(walletOf(ids.second)),
+          walletMinimum: rentMinimum,
         }).catch((error: unknown) => error);
         expect(refused).toBeInstanceOf(PullRequestError);
         expect((refused as PullRequestError).code).toBe("restart_pending");
@@ -1719,21 +1786,23 @@ suite(
         expect((await page(ids.second)).status).toBe("ready");
         await buy(holder, ids.second, BUY_AGAIN);
         const ownerBefore = await balance(walletOf(ids.second));
+        const payerBefore = await balance(payer.address);
 
         const signature = await pull(ids.second);
         const event = await pulledEvent(signature);
         expect(event.pulls).toBe(2);
         expect(event.restartPending).toBe(false);
         const ownerGained = (await balance(walletOf(ids.second))) - ownerBefore;
-        expect(ownerGained).toBe(event.paid);
+        expect(ownerGained).toBe(event.paid - PULL_FEE_LAMPORTS);
+        expect(await balance(payer.address)).toBe(payerBefore);
         // What waited, and the new buy less fees. The outsider's position
         // is still in the pool and took its part of the buy; the pull's
         // price drop sold it back out, at the pool's fee.
         expect(event.tokensSold > 0n).toBe(true);
-        expect(ownerGained > waiting + (BUY_AGAIN * 96n) / 100n).toBe(true);
-        expect(ownerGained < waiting + BUY_AGAIN).toBe(true);
+        expect(event.paid > waiting + (BUY_AGAIN * 96n) / 100n).toBe(true);
+        expect(event.paid < waiting + BUY_AGAIN).toBe(true);
         console.log(
-          `[e2e] the pull after the restart paid the owner ${ownerGained} lamports: ${waiting} had waited, a holder had bought for ${BUY_AGAIN}`
+          `[e2e] the pull after the restart paid the owner ${event.paid} lamports: ${waiting} had waited, a holder had bought for ${BUY_AGAIN}`
         );
         expect(await balance(a.saleVault)).toBe(rentMinimum);
 
@@ -2254,8 +2323,9 @@ suite(
           )!;
           return { check, ...pullVerdict(check, pull) };
         };
-        // Each came through Bench's relay, paid by Bench's payer: its window
-        // is the 151 blocks its blockhash can have lived.
+        // Each came through Bench's relay, signed by Bench's payer as
+        // withdraw_all's payer (the owner paid its fee): its window is the
+        // 151 blocks its blockhash can have lived.
         for (const { check } of checks) {
           expect(check.windowStartSlot).not.toBeNull();
           expect(check.windowStartSlot! < check.slot).toBe(true);
@@ -2533,7 +2603,7 @@ suite(
     );
 
     test(
-      "every transaction was version 1; a pull is the passkey check and the pull itself, a claim is the claim alone, each signed by Bench's payer and the owner",
+      "every transaction was version 1; a pull is the passkey check and the pull itself, paid by the owner, a claim is the claim alone, paid by Bench's payer, each signed by both",
       async () => {
         const versionOf = async (signature: Signature) =>
           (
@@ -2551,14 +2621,14 @@ suite(
         expect(submitted.length).toBe(5);
         for (const signature of submitted)
           expect(await versionOf(signature)).toBe(1);
-        // The pull as the first owner's browser built it. No tip: a surfnet
-        // has no Jito.
+        // The pull as the first owner's browser built it: the owner's wallet
+        // first, as the fee payer. No tip: a surfnet has no Jito.
         const transaction = getTransactionDecoder().decode(
           getBase64Encoder().encode(firstPullWire)
         );
         expect(Object.keys(transaction.signatures)).toEqual([
-          payer.address,
           walletOf(ids.first),
+          payer.address,
         ]);
         const message = getCompiledTransactionMessageDecoder().decode(
           transaction.messageBytes

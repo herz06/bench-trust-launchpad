@@ -1,8 +1,9 @@
 /**
  * The pull's transaction decodes back to exactly the shape the relay accepts:
- * a version 1 message with a fixed budget in its config, fee payer
- * bench_payer, the passkey check, `withdraw_all` directly after it, the tip
- * where there is one, and empty signatures. The builder asks nobody anything:
+ * a version 1 message with a fixed budget in its config, fee payer the
+ * owner's wallet, the passkey check, `withdraw_all` directly after it with
+ * bench_payer as its payer, the owner's tip where there is one, and empty
+ * signatures. The builder asks nobody anything:
  *   bun test app/lib/pull
  */
 import { describe, expect, test } from "bun:test";
@@ -45,8 +46,11 @@ import {
 import {
   buildPullTransaction,
   buildWithdrawAllInstruction,
+  LAMPORTS_PER_SIGNATURE,
   PULL_COMPUTE_UNIT_LIMIT,
+  PULL_FEE_LAMPORTS,
   PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  pullWalletNeeds,
   type PullTransactionContext,
 } from "./transactions";
 
@@ -114,19 +118,20 @@ function decode(wire: string) {
 }
 
 describe("the pull's transaction", () => {
-  test("a version 1 message paid by bench_payer, with the pull's fixed budget and empty signatures", async () => {
+  test("a version 1 message paid by the owner's wallet, with the pull's fixed budget, no priority fee and empty signatures", async () => {
     const decoded = decode(await buildPullTransaction(context, signed()));
     expect(decoded.message.config).toEqual({
       computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     });
-    expect(decoded.compiled.staticAccounts[0]).toBe(benchPayer);
-    expect(decoded.message.feePayer.address).toBe(benchPayer);
+    expect(decoded.compiled.staticAccounts[0]).toBe(owner);
+    expect(decoded.message.feePayer.address).toBe(owner);
     expect(decoded.compiled.lifetimeToken).toBe(context.lifetime.blockhash);
-    // The owner signs next, in their browser; bench_payer last, in the relay.
+    // The owner signs next, in their browser, as the fee payer; bench_payer
+    // last, in the relay.
     expect(Object.keys(decoded.transaction.signatures)).toEqual([
-      benchPayer,
       owner,
+      benchPayer,
     ]);
     expect(
       Object.values(decoded.transaction.signatures).every(
@@ -203,7 +208,7 @@ describe("the pull's transaction", () => {
     expect(got.position).toBe(launch.position);
   });
 
-  test("only bench_payer and the owner sign; what the pull writes to is writable, the rest read-only", async () => {
+  test("only bench_payer, as withdraw_all's payer, and the owner sign; what the pull writes to is writable, the rest read-only", async () => {
     const decoded = decode(await buildPullTransaction(context, signed()));
     const parsed = parseWithdrawAllInstruction(
       decoded.instructions[1] as Parameters<
@@ -233,7 +238,7 @@ describe("the pull's transaction", () => {
     }
   });
 
-  test("with a tip: a transfer from bench_payer to Jito, last, naming the marker", async () => {
+  test("with a tip: a transfer from the owner's wallet to Jito, last, after the pull, naming the marker", async () => {
     const decoded = decode(
       await buildPullTransaction({ ...context, tip }, signed())
     );
@@ -243,16 +248,31 @@ describe("the pull's transaction", () => {
     );
     expect(decoded.instructions[1].programAddress).toBe(BENCH_PROGRAM_ADDRESS);
     expect(parseTipInstruction(decoded.instructions[2])).toEqual({
-      payer: benchPayer,
+      payer: owner,
       tipAccount: tip.tipAccount,
       lamports: tip.lamports,
     });
     expect(decoded.compiled.staticAccounts).toContain(JITO_DONT_FRONT_ADDRESS);
     // The tip adds no signer.
     expect(Object.keys(decoded.transaction.signatures)).toEqual([
-      benchPayer,
       owner,
+      benchPayer,
     ]);
+  });
+
+  test("bench_payer is named by withdraw_all alone, as its payer", async () => {
+    const decoded = decode(
+      await buildPullTransaction({ ...context, tip }, signed())
+    );
+    const naming = decoded.instructions
+      .map((instruction, index) => ({
+        index,
+        at: (instruction.accounts ?? []).flatMap((account, slot) =>
+          account.address === benchPayer ? [slot] : []
+        ),
+      }))
+      .filter(({ at }) => at.length > 0);
+    expect(naming).toEqual([{ index: 1, at: [0] }]);
   });
 
   test("the same size whatever Chrome adds to the client data", async () => {
@@ -324,5 +344,27 @@ describe("withdraw_all as the relay rebuilds it", () => {
     ).toEqual(
       (rebuilt.accounts ?? []).map(({ address, role }) => ({ address, role }))
     );
+  });
+});
+
+describe("what a pull costs the owner's wallet", () => {
+  test("the fee: three signatures at 5,000 lamports, the owner's, bench_payer's and the passkey check's", () => {
+    expect(LAMPORTS_PER_SIGNATURE).toBe(5_000n);
+    expect(PULL_FEE_LAMPORTS).toBe(15_000n);
+  });
+
+  test("what the wallet must hold: its minimum, the fee and the tip", () => {
+    expect(pullWalletNeeds({ walletMinimum: 650_240n, tipLamports: 0n })).toBe(
+      665_240n
+    );
+    expect(
+      pullWalletNeeds({
+        walletMinimum: 650_240n,
+        tipLamports: DEFAULT_TIP_LAMPORTS,
+      })
+    ).toBe(765_240n);
+    expect(
+      pullWalletNeeds({ walletMinimum: 890_880n, tipLamports: 1_000n })
+    ).toBe(906_880n);
   });
 });

@@ -126,6 +126,8 @@ describe("how a failed action ended", () => {
       "bad_transaction",
       "no_ticket",
       "simulation_failed",
+      "relay_pending",
+      "approval_used",
     ])
       expect(
         saleFailureOf(failed("deposit", "confirming", answered(code)))
@@ -224,6 +226,25 @@ describe("what the member is told", () => {
       )
     ).toBe(
       "The owner has closed this trusted sale, and the token is launching: deposits can't be taken back now. Nothing was taken back."
+    );
+  });
+
+  test("another deposit or take-back still on its way, and an approval used already: nothing was sent", () => {
+    expect(
+      saleErrorMessage(
+        "withdraw",
+        failed("withdraw", "confirming", answered("relay_pending", 409))
+      )
+    ).toBe(
+      "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed. Nothing was taken back."
+    );
+    expect(
+      saleErrorMessage(
+        "deposit",
+        failed("deposit", "confirming", answered("approval_used", 409))
+      )
+    ).toBe(
+      "Bench's approval of this deposit was used already. Try again: the deposit is prepared with a new one. Nothing was deposited."
     );
   });
 
@@ -370,6 +391,16 @@ describe("whether the pop-up offers to try again", () => {
     expect(may("simulation_unavailable", "confirming")).toBe(true);
     expect(may("failed_on_chain", "confirming")).toBe(false);
     expect(may("wrong_transaction", "preparing")).toBe(false);
+  });
+
+  test("an approval used already may be tried again, with a new one; not while another action of the member's is on its way", () => {
+    const may = (code: string) =>
+      saleMayBeRetried(
+        "deposit",
+        failed("deposit", "confirming", answered(code, 409))
+      );
+    expect(may("approval_used")).toBe(true);
+    expect(may("relay_pending")).toBe(false);
   });
 
   test("after a refusal only where another try can get past it", () => {

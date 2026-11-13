@@ -29,16 +29,20 @@ const NO_KEY = new Uint8Array(33);
 
 /** The chain as a map: what the page's reader finds where. */
 function chain() {
-  const accounts = new Map<string, { owner: Address; data: Uint8Array }>();
+  const accounts = new Map<
+    string,
+    { owner: Address; lamports: bigint; data: Uint8Array }
+  >();
   const reader: PullChainReader = {
     account: async (at) => accounts.get(at) ?? null,
     latestBlockhash: async () => ({
       blockhash: "EETubP5AKHgjPAhzPAFcb8BAY1hMH639CWCFTqi3hq1k" as Blockhash,
       lastValidBlockHeight: 1n,
     }),
+    walletMinimum: async () => 650_240n,
   };
   const write = (at: Address, data: Uint8Array) =>
-    accounts.set(at, { owner: BENCH_PROGRAM_ADDRESS, data });
+    accounts.set(at, { owner: BENCH_PROGRAM_ADDRESS, lamports: 1n, data });
   return {
     reader,
     accounts,
@@ -82,13 +86,18 @@ function chain() {
         )
       );
     },
-    async launches(open: boolean) {
+    /** Bench's settings: launches open or not, and a payer named (unset by default). */
+    async launches(open: boolean, benchPayer?: Address) {
       const [at] = await findGlobalPda();
       const base = getGlobalDecoder().decode(new Uint8Array(getGlobalSize()));
       write(
         at,
         Uint8Array.from(
-          getGlobalEncoder().encode({ ...base, launchesOpen: open })
+          getGlobalEncoder().encode({
+            ...base,
+            launchesOpen: open,
+            ...(benchPayer ? { benchPayer } : {}),
+          })
         )
       );
     },
@@ -96,11 +105,11 @@ function chain() {
 }
 
 describe("what My Token reads", () => {
-  test("a sale with a passkey set up, launches open, and when it was read", async () => {
+  test("a sale with a passkey set up, launches open, Bench's payer, and when it was read", async () => {
     const c = chain();
     await c.sale();
     await c.keys();
-    await c.launches(true);
+    await c.launches(true, CONFIG.benchPayer);
     const read = await loadMyToken(c.reader, CONFIG, OWNER, () => 42);
     expect(read).toEqual({
       readiness: {
@@ -117,6 +126,7 @@ describe("what My Token reads", () => {
       },
       hasPasskey: true,
       launchesOpen: true,
+      benchPayer: CONFIG.benchPayer,
       loadedAt: 42,
     });
   });
@@ -129,8 +139,8 @@ describe("what My Token reads", () => {
     expect(read).toMatchObject({ hasPasskey: false, launchesOpen: false });
     const [at] = await findGlobalPda();
     c.accounts.set(at, {
+      ...c.accounts.get(at)!,
       owner: address("11111111111111111111111111111111"),
-      data: c.accounts.get(at)!.data,
     });
     read = await loadMyToken(c.reader, CONFIG, OWNER);
     expect(read.launchesOpen).toBeNull();
@@ -138,6 +148,27 @@ describe("what My Token reads", () => {
     expect(
       (await loadMyToken(c.reader, CONFIG, OWNER)).launchesOpen
     ).toBeNull();
+  });
+
+  test("Bench's payer is the one the settings name, read from the chain: none where they name none or can't be read, never the config's", async () => {
+    const c = chain();
+    await c.sale();
+    const named = address("BPFLoaderUpgradeab1e11111111111111111111111");
+    await c.launches(true, named);
+    expect((await loadMyToken(c.reader, CONFIG, OWNER)).benchPayer).toBe(named);
+    // Not set yet: the settings hold 32 zero bytes.
+    await c.launches(true);
+    expect((await loadMyToken(c.reader, CONFIG, OWNER)).benchPayer).toBeNull();
+    // Settings that aren't the program's, or none at all.
+    const [at] = await findGlobalPda();
+    c.accounts.set(at, {
+      owner: address("11111111111111111111111111111111"),
+      lamports: 1n,
+      data: c.accounts.get(at)!.data,
+    });
+    expect((await loadMyToken(c.reader, CONFIG, OWNER)).benchPayer).toBeNull();
+    c.accounts.delete(at);
+    expect((await loadMyToken(c.reader, CONFIG, OWNER)).benchPayer).toBeNull();
   });
 
   test("no token yet", async () => {
@@ -198,5 +229,21 @@ describe("the pull's public config", () => {
         answering(200, { rpcUrl: "x", programId: "not an address" })
       )
     ).rejects.toThrow();
+  });
+
+  test("a tip that isn't a whole number of lamports is an error: the page works out the wallet's needs from it whenever it draws", async () => {
+    for (const lamports of ["0.5", "-1", "1e5", " 100000", "abc"])
+      await expect(
+        fetchMyTokenConfig(
+          answering(200, {
+            rpcUrl: "https://api.devnet.solana.com",
+            programId: BENCH_PROGRAM_ADDRESS,
+            benchPayer: CONFIG.benchPayer,
+            rpId: "localhost",
+            origin: "http://localhost:3002",
+            tip: { lamports },
+          })
+        )
+      ).rejects.toThrow("tip");
   });
 });

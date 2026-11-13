@@ -133,8 +133,9 @@ export function toWatchBlock(slot: bigint, found: RpcBlock): WatchBlock {
         // A block read with accounts only carries no instructions…
         null
       ),
-      // …and no logs.
+      // …and no logs. Its signatures say how many keys signed.
       logMessages: null,
+      signerCount: transaction.signatures.length,
     })),
   };
 }

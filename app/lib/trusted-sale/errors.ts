@@ -63,6 +63,8 @@ export async function runSaleAction(
  * and its confirmation didn't come in time).
  */
 const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
+  "relay_pending",
+  "approval_used",
   "simulation_unavailable",
   "failed_on_chain",
   "forbidden",
@@ -85,13 +87,18 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "simulation_failed",
 ]);
 
-/** The refusals another try can get past. Any other stands until something changes. */
+/**
+ * The refusals another try can get past. Any other stands until something
+ * changes. Another try prepares the action anew, so a deposit whose approval
+ * was used gets a new one.
+ */
 const PASSING: ReadonlySet<string> = new Set([
   "unavailable",
   "send_failed",
   "simulation_failed",
   "simulation_unavailable",
   "request_failed",
+  "approval_used",
 ]);
 
 /**
@@ -160,6 +167,10 @@ function refusalText(action: SaleAction, code: string): string {
       return "A deposit is at least 0.001 SOL.";
     case "no_ticket":
       return "You have no deposit in this trusted sale.";
+    case "relay_pending":
+      return "Another deposit or take-back of yours is on its way. Look at your position on this page once it has landed.";
+    case "approval_used":
+      return "Bench's approval of this deposit was used already. Try again: the deposit is prepared with a new one.";
     case "simulation_failed":
       return deposit
         ? "The network would refuse this deposit, so it wasn't sent."

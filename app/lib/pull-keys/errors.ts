@@ -16,6 +16,7 @@
  *   say, or the change may have been sent and may still land.
  */
 import { PasskeyChangeError, type PasskeyStage } from "./client";
+import { FRAMED_APPROVAL_REFUSAL } from "./encoding";
 import {
   TransactionSimulationError,
   TransactionTooLargeError,
@@ -61,7 +62,8 @@ export async function runPasskeyAction(
 
 /**
  * The relay's answers that say nothing changed: it refused before it sent
- * anything (app/lib/server/relay-handler.ts, pull-key-relay.ts), its RPC
+ * anything (app/lib/server/relay-handler.ts, pull-key-relay.ts; also while
+ * another change of the member's is on its way, `change_pending`), its RPC
  * didn't answer the simulation (`simulation_unavailable`), or the change
  * landed and the program refused it (`failed_on_chain`). Any other answer
  * at that stage, and no answer at all, leaves open whether the change was
@@ -79,6 +81,7 @@ const REFUSED_BEFORE_SENDING: ReadonlySet<string> = new Set([
   "bad_transaction",
   "wrong_wallet",
   "rate_limited",
+  "change_pending",
   "simulation_failed",
   "simulation_unavailable",
   "failed_on_chain",
@@ -123,6 +126,9 @@ const DEVICE_REFUSALS: Readonly<Record<string, string>> = {
     "Passkeys don't work on this address.",
   "This browser doesn't support passkeys":
     "This browser doesn't support passkeys.",
+  // Bench shown inside another site's frame: the program would refuse the
+  // approval (step 10, part 6), so the page does first.
+  [FRAMED_APPROVAL_REFUSAL]: FRAMED_APPROVAL_REFUSAL,
 };
 
 /** The name of the program's error in a simulation's logs; null if it names none. */
@@ -251,6 +257,8 @@ function refusalText(code: string): string {
       return "Passkeys are changed only with your own wallet.";
     case "rate_limited":
       return "Too many changes. Try again in a few minutes.";
+    case "change_pending":
+      return "Another change of your passkeys is on its way. Look at your passkeys on this page once it has landed.";
     case "not_set_up":
       return "Finish signing up first: accept the terms and confirm your email address.";
     case "simulation_unavailable":

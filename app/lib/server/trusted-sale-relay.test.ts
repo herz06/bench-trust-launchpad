@@ -53,6 +53,7 @@ import {
 } from "./approval-signer";
 import type { MessageSigner } from "./bench-payer";
 import { INSTRUCTIONS_SYSVAR_ADDRESS } from "./pull-key-relay";
+import { createInFlight } from "./rate-limit";
 import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import {
   createFakeChain,
@@ -67,6 +68,7 @@ import {
   MIN_DEPOSIT_LAMPORTS,
   type DepositRequester,
 } from "./trusted-sale-access";
+import { createApprovalMemory } from "./trusted-sale-runtime";
 import {
   DEPOSIT_COMPUTE_UNIT_LIMIT,
   findTicketAddress,
@@ -538,7 +540,7 @@ async function expectSentWithBothSignatures(wire: string) {
 }
 
 describe("relay", () => {
-  test("a deposit the member signed: Bench's payer signs last, then it is simulated, sent and confirmed", async () => {
+  test("a deposit the member signed: simulated as they signed it, then Bench's payer signs last, and it is sent and confirmed", async () => {
     const signed = await signAs(await preparedDeposit(), buyer);
     const result = await relayTrustedSaleTransaction(
       buyerMember(),
@@ -546,8 +548,13 @@ describe("relay", () => {
       deps()
     );
     expect(result.action).toBe("deposit");
-    expect(rpc.simulations).toHaveLength(1);
-    expect(rpc.sends).toEqual(rpc.simulations);
+    // What the member sent, Bench's payer's slot still empty.
+    expect(rpc.simulations).toEqual([signed]);
+    expect(decode(rpc.simulations[0]).signatures[payer.address]).toBeNull();
+    expect(rpc.sends).toHaveLength(1);
+    expect(decode(rpc.sends[0]).messageBytes).toEqual(
+      decode(signed).messageBytes
+    );
     expect(rpc.confirmed).toEqual([result.signature]);
     await expectSentWithBothSignatures(rpc.sends[0]);
   });
@@ -900,6 +907,8 @@ describe("relay", () => {
 
   test("each code's status", () => {
     expect(TRUSTED_SALE_STATUS).toMatchObject({
+      relay_pending: 409,
+      approval_used: 409,
       simulation_unavailable: 503,
       simulation_failed: 422,
       send_failed: 502,
@@ -907,6 +916,340 @@ describe("relay", () => {
       failed_on_chain: 422,
     });
     expect(new TrustedSaleError("not_confirmed", "x").status).toBe(504);
+  });
+});
+
+describe("relay: Bench's payer signs only what passed the simulation", () => {
+  /** Bench's payer, noting what it signs. */
+  function signingPayer(sign: MessageSigner["sign"] = payer.sign) {
+    const signed: Uint8Array[] = [];
+    return {
+      signed,
+      benchPayer: {
+        address: payer.address,
+        sign: (message: Uint8Array) => (signed.push(message), sign(message)),
+      },
+    };
+  }
+
+  test("a deposit or a take-back whose simulation failed, or got no answer: Bench's payer signed nothing", async () => {
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const withdrawal = (
+      await prepareTrustedSaleTransaction(
+        buyerMember(),
+        { action: "withdraw", mint: MINT },
+        deps()
+      )
+    ).transaction;
+    for (const prepared of [await preparedDeposit(), withdrawal])
+      for (const [flag, code] of [
+        ["simulationError", "simulation_failed"],
+        ["simulateFails", "simulation_unavailable"],
+      ] as const) {
+        rpc = fakeRpc();
+        if (flag === "simulationError")
+          rpc.simulationError = { InstructionError: [1, { Custom: 6036 }] };
+        else rpc.simulateFails = true;
+        const { signed, benchPayer } = signingPayer();
+        await refused(
+          relayTrustedSaleTransaction(
+            buyerMember(),
+            await signAs(prepared, buyer),
+            deps({ benchPayer })
+          ),
+          code
+        );
+        expect([signed.length, rpc.sends.length]).toEqual([0, 0]);
+      }
+  });
+
+  test("Bench's payer's own signature is checked before the send: one that doesn't verify sends nothing", async () => {
+    const { benchPayer } = signingPayer(
+      async () => new Uint8Array(64).fill(1) as SignatureBytes
+    );
+    const error = await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await signAs(await preparedDeposit(), buyer),
+        deps({ benchPayer })
+      ),
+      "send_failed"
+    );
+    expect(error.message).toBe("Bench's payer couldn't sign");
+    expect([rpc.simulations.length, rpc.sends.length]).toEqual([1, 0]);
+  });
+});
+
+describe("relay: one deposit or take-back per member at a time", () => {
+  /** Waits until `condition` holds, a few milliseconds at a time. */
+  async function until(condition: () => boolean) {
+    for (let waited = 0; !condition(); waited++) {
+      if (waited > 1_000) throw new Error("waited too long");
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+  }
+
+  test("a second one while the member's first is on its way: relay_pending, 409, before anything is read, simulated, signed or sent; other members aren't held up", async () => {
+    const waiting: Array<(value: { err: unknown }) => void> = [];
+    rpc.confirm = (signature) => {
+      rpc.confirmed.push(signature);
+      return new Promise((resolve) => waiting.push(resolve));
+    };
+    const relayDeps = deps({ inFlight: createInFlight() });
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const deposit = await signAs(await preparedDeposit(), buyer);
+    const takeBack = await signAs(
+      (
+        await prepareTrustedSaleTransaction(
+          buyerMember(),
+          { action: "withdraw", mint: MINT },
+          deps()
+        )
+      ).transaction,
+      buyer
+    );
+    const first = relayTrustedSaleTransaction(
+      buyerMember(),
+      deposit,
+      relayDeps
+    );
+    await until(() => waiting.length === 1);
+    const before = {
+      reads: chain.reads.length,
+      simulated: rpc.simulations.length,
+      sent: rpc.sends.length,
+    };
+
+    // The same deposit again, or a take-back of the ticket: both wait.
+    for (const second of [deposit, takeBack, "not base64!"]) {
+      const error = await refused(
+        relayTrustedSaleTransaction(buyerMember(), second, relayDeps),
+        "relay_pending"
+      );
+      expect(error.status).toBe(409);
+      expect(error.message).toContain("on its way");
+    }
+    expect({
+      reads: chain.reads.length,
+      simulated: rpc.simulations.length,
+      sent: rpc.sends.length,
+    }).toEqual(before);
+
+    // Another member's deposit goes through meanwhile.
+    const theirs = relayTrustedSaleTransaction(
+      memberOf(OTHER_ID),
+      await signAs(
+        (
+          await prepareTrustedSaleTransaction(
+            memberOf(OTHER_ID),
+            { action: "deposit", mint: MINT, lamports: MIN_DEPOSIT_LAMPORTS },
+            deps()
+          )
+        ).transaction,
+        other
+      ),
+      relayDeps
+    );
+    await until(() => waiting.length === 2);
+    waiting[1]({ err: null });
+    expect((await theirs).action).toBe("deposit");
+
+    // Once the first has ended, the member's next one goes through.
+    waiting[0]({ err: null });
+    expect((await first).action).toBe("deposit");
+    const next = relayTrustedSaleTransaction(
+      buyerMember(),
+      takeBack,
+      relayDeps
+    );
+    await until(() => waiting.length === 3);
+    waiting[2]({ err: null });
+    expect((await next).action).toBe("withdraw");
+  });
+
+  test("the member's turn is given back however it ends: refused, failed in simulation, not sent, not confirmed, refused on-chain, landed", async () => {
+    const taken = new Set<string>();
+    const inFlight = {
+      begin: (id: string) => !taken.has(id) && !!taken.add(id),
+      end: (id: string) => void taken.delete(id),
+    };
+    const signed = await signAs(await preparedDeposit(), buyer);
+    const endings: Array<[string, Partial<FakeRpc>, string]> = [
+      ["not base64!", {}, "bad_transaction"],
+      [signed, { simulationError: "refused" }, "simulation_failed"],
+      [signed, { sendFails: true }, "send_failed"],
+      [signed, { confirmFails: true }, "not_confirmed"],
+      [signed, { confirmError: "refused" }, "failed_on_chain"],
+      [signed, {}, "deposit"],
+    ];
+    for (const [sent, flags, outcome] of endings) {
+      rpc = Object.assign(fakeRpc(), flags);
+      const ended: string = await relayTrustedSaleTransaction(
+        buyerMember(),
+        sent,
+        deps({ inFlight })
+      ).then(
+        (result) => result.action,
+        (error: unknown) => (error as TrustedSaleError).code
+      );
+      expect(ended).toBe(outcome);
+      expect(taken.size).toBe(0);
+    }
+    // Over the rate limit, or without a wallet: no turn was taken.
+    for (const overrides of [
+      { allow: () => false },
+      { memberWallet: async () => null },
+    ]) {
+      await relayTrustedSaleTransaction(
+        buyerMember(),
+        signed,
+        deps({ inFlight, ...overrides })
+      ).catch(() => null);
+      expect(taken.size).toBe(0);
+    }
+  });
+});
+
+describe("relay: each deposit's approval goes to the network once", () => {
+  /** The member's own client: one approval, signed into a deposit of `amount`. */
+  async function depositWithTheSameApproval(amount: bigint) {
+    return await signAs(compile(await depositInstructions({ amount })), buyer);
+  }
+
+  test("one approval signed into another deposit, after the first was handed to the network: approval_used, 409, with nothing signed or sent", async () => {
+    const approvals = createApprovalMemory();
+    // The first may still land: its confirmation didn't come in time.
+    rpc.confirmFails = true;
+    await refused(
+      relayTrustedSaleTransaction(
+        buyerMember(),
+        await depositWithTheSameApproval(MIN_DEPOSIT_LAMPORTS),
+        deps({ approvals })
+      ),
+      "not_confirmed"
+    );
+    rpc = fakeRpc();
+    const { benchPayer, signed } = (() => {
+      const noted: Uint8Array[] = [];
+      return {
+        signed: noted,
+        benchPayer: {
+          address: payer.address,
+          sign: (message: Uint8Array) => (
+            noted.push(message),
+            payer.sign(message)
+          ),
+        },
+      };
+    })();
+    // The same approval, another amount: the chain alone would tell them
+    // apart, once Bench had paid for both.
+    for (const amount of [MIN_DEPOSIT_LAMPORTS * 5n, MIN_DEPOSIT_LAMPORTS]) {
+      const error = await refused(
+        relayTrustedSaleTransaction(
+          buyerMember(),
+          await depositWithTheSameApproval(amount),
+          deps({ approvals, benchPayer })
+        ),
+        "approval_used"
+      );
+      expect(error.status).toBe(409);
+    }
+    expect([signed.length, rpc.sends.length]).toEqual([0, 0]);
+    // A new approval, later than the first (prepare would make one), goes
+    // through.
+    const fresh = await signAs(
+      compile(
+        await depositInstructions({
+          terms: { expiresAt: NOW + 601n },
+          amount: MIN_DEPOSIT_LAMPORTS * 5n,
+        })
+      ),
+      buyer
+    );
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          fresh,
+          deps({ approvals })
+        )
+      ).action
+    ).toBe("deposit");
+  });
+
+  test("two deposits prepared in the same second carry the same approval: once the first went out, the second is refused", async () => {
+    const approvals = createApprovalMemory();
+    const first = await signAs(await preparedDeposit(), buyer);
+    const second = await signAs(
+      await preparedDeposit(MIN_DEPOSIT_LAMPORTS * 3n),
+      buyer
+    );
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          first,
+          deps({ approvals })
+        )
+      ).action
+    ).toBe("deposit");
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), second, deps({ approvals })),
+      "approval_used"
+    );
+    expect(rpc.sends).toHaveLength(1);
+  });
+
+  test("a deposit refused before it was handed on leaves its approval unused: the same deposit can be relayed again", async () => {
+    const approvals = createApprovalMemory();
+    const signed = await signAs(await preparedDeposit(), buyer);
+    rpc.simulateFails = true;
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps({ approvals })),
+      "simulation_unavailable"
+    );
+    rpc.simulateFails = false;
+    rpc.simulationError = { InstructionError: [1, { Custom: 6036 }] };
+    await refused(
+      relayTrustedSaleTransaction(buyerMember(), signed, deps({ approvals })),
+      "simulation_failed"
+    );
+    rpc.simulationError = undefined;
+    expect(
+      (
+        await relayTrustedSaleTransaction(
+          buyerMember(),
+          signed,
+          deps({ approvals })
+        )
+      ).action
+    ).toBe("deposit");
+  });
+
+  test("a take-back carries no approval, and is never refused for one", async () => {
+    const approvals = createApprovalMemory();
+    await writeTicket(buyer.address, 5_000_000n, NOW + 100n);
+    const takeBack = await signAs(
+      (
+        await prepareTrustedSaleTransaction(
+          buyerMember(),
+          { action: "withdraw", mint: MINT },
+          deps()
+        )
+      ).transaction,
+      buyer
+    );
+    for (let i = 0; i < 2; i++)
+      expect(
+        (
+          await relayTrustedSaleTransaction(
+            buyerMember(),
+            takeBack,
+            deps({ approvals })
+          )
+        ).action
+      ).toBe("withdraw");
   });
 });
 

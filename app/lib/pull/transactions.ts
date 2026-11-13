@@ -3,12 +3,18 @@
  * (docs/creator-withdrawal-model.md, Pull without warning 3 and 4). Shape, as
  * Bench's relay checks it (app/lib/server/pull-relay.ts):
  *
- * - a version 1 message, fee payer `bench_payer`, a recent blockhash
- * - both resource limits in the message config, as fixed numbers
- * - the passkey check (secp256r1), then `withdraw_all` directly after it
- * - where pulls go through Jito: the tip, a transfer from `bench_payer` to
- *   one of Jito's tip accounts that names Jito's marker (jito.ts)
- * - signers: `bench_payer` and the owner's wallet
+ * - a version 1 message, fee payer the owner's wallet, a recent blockhash
+ *   (the owner pays their pull's fee and tip, decided 2026-11-13)
+ * - both resource limits in the message config, as fixed numbers, and no
+ *   priority fee
+ * - the passkey check (secp256r1), then `withdraw_all` directly after it,
+ *   with `bench_payer` as its payer: it lends the rent of the pull's
+ *   wrapped-SOL account, which the program pays back before the instruction
+ *   ends, so it signs but pays nothing
+ * - where pulls go through Jito: the tip, a transfer from the owner's wallet
+ *   to one of Jito's tip accounts that names Jito's marker (jito.ts), after
+ *   `withdraw_all`, so that what the pull pays can cover it
+ * - signers: the owner's wallet, first as the fee payer, and `bench_payer`
  *
  * Nothing here asks anyone anything. Every other Bench transaction is
  * simulated to measure its budget; this one isn't, because a simulation is a
@@ -65,13 +71,41 @@ export const PULL_COMPUTE_UNIT_LIMIT = 300_000;
  */
 export const PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
 
+/** Solana's base fee for each signature, those the precompiles verify included. */
+export const LAMPORTS_PER_SIGNATURE = 5_000n;
+/**
+ * The pull's network fee: three signatures, the owner's wallet's, Bench's
+ * payer's and the one the passkey check verifies, and no priority fee (the
+ * relay takes none). The owner's wallet pays it, as the fee payer.
+ */
+export const PULL_FEE_LAMPORTS = 3n * LAMPORTS_PER_SIGNATURE;
+
+/**
+ * The least the owner's wallet must hold to pull: the rent minimum of a
+ * wallet (`walletMinimum`, the cluster's), the fee and, where pulls go
+ * through Jito, the tip. With that much the pull lands whatever it pays,
+ * nothing included: a fee payer that holds its minimum may not end below
+ * it, and the fee and the tip leave it at its minimum at least. The page
+ * asks for it before the passkey is.
+ */
+export function pullWalletNeeds(cost: {
+  walletMinimum: bigint;
+  tipLamports: bigint;
+}): bigint {
+  return cost.walletMinimum + PULL_FEE_LAMPORTS + cost.tipLamports;
+}
+
 /** What a pull's transaction is built from. */
 export type PullTransactionContext = {
   /** Bench's program, from the page's config; must be the program this client was generated for. */
   programId: Address;
-  /** `bench_payer`: pays the fee and the tip, and lends the rent of the pull's wrapped-SOL account. */
+  /**
+   * `bench_payer`: `withdraw_all`'s payer only. It lends the rent of the
+   * pull's wrapped-SOL account, which comes back before the instruction
+   * ends, so it signs and pays nothing.
+   */
   benchPayer: Address;
-  /** The owner's wallet. */
+  /** The owner's wallet: the fee payer, and the tip's source. */
   owner: Address;
   /** The owner's token. */
   mint: Address;
@@ -127,8 +161,9 @@ export async function buildWithdrawAllInstruction(
 /**
  * The pull, unsigned: the passkey's approval of it (a signature over
  * `pullChallenge` at the owner's current counter), `withdraw_all`, and the
- * tip if there is one. Throws `TransactionTooLargeError` if the approval's
- * client data doesn't fit; then the owner approves again.
+ * tip if there is one, all paid by the owner's wallet. Throws
+ * `TransactionTooLargeError` if the approval's client data doesn't fit;
+ * then the owner approves again.
  */
 export async function buildPullTransaction(
   context: PullTransactionContext,
@@ -139,7 +174,7 @@ export async function buildPullTransaction(
       `The relay runs program ${context.programId}, but this client was generated for ${BENCH_PROGRAM_ADDRESS}`
     );
   }
-  const payer = createNoopSigner(context.benchPayer);
+  const feePayer = createNoopSigner(context.owner);
   const withdrawAll = await buildWithdrawAllInstruction({
     payer: context.benchPayer,
     owner: context.owner,
@@ -152,13 +187,14 @@ export async function buildPullTransaction(
     getSecp256r1Instruction(approval.signature),
     withdrawAll,
   ];
+  // After the pull, which pays the owner first.
   if (context.tip)
     instructions.push(
-      getTipInstruction({ payer: context.benchPayer, ...context.tip })
+      getTipInstruction({ payer: context.owner, ...context.tip })
     );
   const message = pipe(
     createTransactionMessage({ version: 1 }),
-    (m) => setTransactionMessageFeePayerSigner(payer, m),
+    (m) => setTransactionMessageFeePayerSigner(feePayer, m),
     (m) => setTransactionMessageLifetimeUsingBlockhash(context.lifetime, m),
     (m) => appendTransactionMessageInstructions(instructions, m),
     (m) =>

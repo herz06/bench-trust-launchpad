@@ -25,6 +25,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
+  address,
   appendTransactionMessageInstruction,
   createKeyPairFromBytes,
   createSolanaRpc,
@@ -104,6 +105,8 @@ import {
 } from "@/app/lib/turnkey/signer";
 import { writeProgram } from "../../scripts/lib/surfnet";
 
+/** The Clock sysvar, whose `unix_timestamp` is at byte 32. */
+const CLOCK_SYSVAR = address("SysvarC1ock11111111111111111111111111111111");
 const RPC = process.env.PULL_KEYS_E2E_RPC;
 const PROGRAM_SO = process.env.PULL_KEYS_E2E_PROGRAM_SO;
 const PAYER_KEYPAIR = process.env.PULL_KEYS_E2E_PAYER_KEYPAIR;
@@ -318,9 +321,18 @@ suite("pull keys end to end (version 1, through the relay)", () => {
     };
   }
 
+  /** The surfnet's clock (unix seconds): approvals follow it, not the device's. */
+  async function chainNow(): Promise<bigint> {
+    const { value } = await rpc
+      .getAccountInfo(CLOCK_SYSVAR, { encoding: "base64" })
+      .send();
+    if (!value) throw new Error("The chain's clock can't be read");
+    return Buffer.from(value.data[0], "base64").readBigInt64LE(32);
+  }
+
   /** The new key's proof: it signs for itself. */
-  function proof(key: SoftwarePasskey) {
-    const expiresAt = approvalExpiry();
+  async function proof(key: SoftwarePasskey) {
+    const expiresAt = approvalExpiry(await chainNow());
     return key.approve(
       pullKeyChallenge(BENCH_PROGRAM_ADDRESS, member, key.publicKey, expiresAt),
       expiresAt
@@ -334,7 +346,7 @@ suite("pull keys end to end (version 1, through the relay)", () => {
     key: Uint8Array,
     counter?: bigint
   ) {
-    const expiresAt = approvalExpiry();
+    const expiresAt = approvalExpiry(await chainNow());
     return by.approve(
       keyChangeChallenge(
         BENCH_PROGRAM_ADDRESS,

@@ -25,6 +25,7 @@ import {
   WITHDRAW_ALL_DISCRIMINATOR,
   type PasskeyApprovalArgs,
 } from "../../generated/bench";
+import { findPullAccounts } from "../pull/accounts";
 import { getTipInstruction, parseTipInstruction } from "../pull/jito";
 import {
   buildWithdrawAllInstruction,
@@ -48,17 +49,24 @@ import type { AccountReader } from "./token-chain";
  * in which Bench sees it:
  *
  * 1. It must be exactly the member's own pull: a version 1 message paid by
- *    bench_payer, within the pull's budget; the passkey check; `withdraw_all`
- *    for the member's own wallet and token, with exactly the accounts Bench
- *    derives itself; and, where pulls go through Jito, one tip within the
- *    limits. Nothing else can ride along on Bench's payer.
+ *    the token's owner (the owner pays their pull's fee and tip, decided
+ *    2026-11-13), within the pull's budget and without a priority fee; the
+ *    passkey check; `withdraw_all` for the member's own wallet and token,
+ *    with exactly the accounts Bench derives itself and bench_payer as its
+ *    payer; and, where pulls go through Jito, one tip from the owner after
+ *    it, within the limits. bench_payer signs only as `withdraw_all`'s
+ *    payer: nothing else can ride along on it.
  * 2. It carries the member's own signature, and no other.
- * 3. It is simulated on the server's RPC, as the member sent it.
+ * 3. It is simulated on the server's RPC, as the member sent it, and
+ *    bench_payer must come out of the simulation with exactly the lamports
+ *    it went in with (payerMovement): it only lends the rent of the pull's
+ *    wrapped-SOL account, which the program pays back.
  * 4. Only then does bench_payer sign. The pull is handed over
  *    (pull-submitter.ts) and followed until it has landed or can't anymore.
  *
  * The program needs no signature of Bench's for a pull, so none of this can
- * keep an owner from pulling: without Bench they pay the fee themselves.
+ * keep an owner from pulling: without Bench, a wallet of their own lends
+ * the rent.
  *
  * Nothing about a pull is kept. No database row, and no log line, not even a
  * refusal's code: until a pull has landed, nothing at Bench may show that one
@@ -76,6 +84,9 @@ export const MAX_PULL_COMPUTE_UNIT_LIMIT = 400_000;
 export const MAX_PULL_LOADED_ACCOUNTS_DATA_SIZE =
   PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT;
 
+/** An SPL Token account's size: the pull's wrapped-SOL account's, whose rent bench_payer lends. */
+const TOKEN_ACCOUNT_SIZE = 165;
+
 export type PullErrorCode =
   | "signed_out"
   | "rate_limited"
@@ -89,9 +100,11 @@ export type PullErrorCode =
   | "bad_transaction"
   | "not_own_wallet"
   | "simulation_failed"
+  /** In simulation, bench_payer didn't end with exactly what it had (payerMovement). */
+  | "payer_changed"
   /** Not handed over, so nothing happened: try again. */
   | "not_sent"
-  /** The server's RPC didn't answer. */
+  /** The server's RPC didn't answer, or didn't say what the pull does to bench_payer. */
   | "send_failed";
 
 /** HTTP statuses for the route. */
@@ -105,6 +118,7 @@ export const PULL_STATUS: Record<PullErrorCode, number> = {
   bad_transaction: 400,
   not_own_wallet: 403,
   simulation_failed: 422,
+  payer_changed: 422,
   not_sent: 503,
   send_failed: 502,
 };
@@ -126,7 +140,7 @@ export type PullResult =
   /** The pull is on-chain. */
   | { status: "landed"; signature: Signature }
   /**
-   * It landed and the program refused it: bench_payer paid the fee, nothing
+   * It landed and the program refused it: the owner paid the fee, nothing
    * else happened. Only where pulls don't go through Jito, which includes no
    * failing transaction.
    */
@@ -136,16 +150,31 @@ export type PullResult =
   /** Bench couldn't read the chain in the end: the token's page shows whether it landed. */
   | { status: "unknown"; signature: Signature };
 
+/** What a simulation of the pull answered, as the relay reads it. */
+export type PullSimulation = {
+  err: unknown;
+  logs: readonly string[] | null;
+  /**
+   * Every account's lamports before and after the simulated pull, in the
+   * message's order, from the same bank; null where the node doesn't give
+   * them (Agave gives them since 3.0, Surfpool doesn't).
+   */
+  balances: { before: readonly bigint[]; after: readonly bigint[] } | null;
+  /** bench_payer's lamports after the simulated pull; null where the node doesn't say. */
+  benchPayerAfter: bigint | null;
+};
+
 /** The RPC call the relay itself makes; tests replace it. */
 export type PullRelayRpc = {
   /**
    * Without signature checks: bench_payer's isn't there yet, by design. The
-   * relay checks the member's signature itself. At "confirmed".
+   * relay checks the member's signature itself. At "confirmed", with
+   * `benchPayer`'s account after the simulation asked for.
    */
-  simulate(transaction: Base64EncodedWireTransaction): Promise<{
-    err: unknown;
-    logs: readonly string[] | null;
-  }>;
+  simulate(
+    transaction: Base64EncodedWireTransaction,
+    benchPayer: Address
+  ): Promise<PullSimulation>;
 };
 
 export type PullRelayDependencies = {
@@ -155,7 +184,7 @@ export type PullRelayDependencies = {
   memberWallet(memberId: string): Promise<Address | null>;
   /** Rate limit per member (pull-runtime.ts). */
   allow?(memberId: string): boolean;
-  /** Fee payer of every relayed pull; signs here only, after the simulation. */
+  /** withdraw_all's payer in every relayed pull; signs here only, after the simulation. */
   benchPayer: MessageSigner;
   rpc: PullRelayRpc;
   submitter: PullSubmitter;
@@ -195,12 +224,11 @@ function checkBudget(config: V1TransactionConfig | undefined) {
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${MAX_PULL_LOADED_ACCOUNTS_DATA_SIZE} bytes`
     );
-  // Bench pays the fee, and its pages set no priority fee: a member's own
-  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  // Bench's pages set no priority fee, and the relays take none (decided
+  // 2026-11-13, step 10): where a pull goes through Jito, its tip is what
+  // gets it in first.
   if (priorityFeeLamports !== undefined)
-    throw badTransaction(
-      "Bench pays this transaction's fee, so it carries no priority fee"
-    );
+    throw badTransaction("A pull carries no priority fee");
   if (heapSize !== undefined)
     throw badTransaction("A pull doesn't need a larger heap");
 }
@@ -208,7 +236,9 @@ function checkBudget(config: V1TransactionConfig | undefined) {
 /** What a member's pull must be, derived on the server. */
 export type ExpectedPull = {
   benchPayer: Address;
-  /** The member's wallet, from the database. */
+  /** The token's owner as the chain names it: the fee payer, and the tip's source. */
+  owner: Address;
+  /** The member's wallet, from the database: withdraw_all's owner, the other signer. */
   wallet: Address;
   /** The wallet's token and its pool, from the chain. */
   mint: Address;
@@ -219,23 +249,26 @@ export type ExpectedPull = {
 
 /**
  * Checks that a transaction is exactly the expected member's pull, and
- * returns its blockhash:
+ * returns its blockhash and its accounts:
  * - a version 1 message a cluster can read as kit does (malformedV1Message),
- *   paid by bench_payer, with both limits within the caps;
+ *   with both limits within the caps and no priority fee;
  * - one passkey check of one signature, with no accounts;
  * - `withdraw_all`, the same instruction, account for account and byte for
  *   byte, that Bench builds for this wallet, token and pool with the
- *   approval the transaction carries;
- * - with `tip`: one transfer from bench_payer to one of Jito's tip accounts,
- *   within the limits, naming Jito's marker; without: no third instruction;
+ *   approval the transaction carries: bench_payer as its payer;
+ * - paid by the token's owner: the fee payer is the owner;
+ * - with `tip`: after it, one transfer from the owner to one of Jito's tip
+ *   accounts, within the limits, naming Jito's marker; without: no third
+ *   instruction;
  * - no account that these don't use, no signer besides bench_payer and the
  *   wallet, and nothing writable that these don't write.
+ * So bench_payer is named by `withdraw_all` alone, as its payer.
  */
 export async function checkPullTransaction(
   transaction: Transaction,
   expected: ExpectedPull,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<{ blockhash: Blockhash }> {
+): Promise<{ blockhash: Blockhash; accounts: readonly Address[] }> {
   let compiled;
   try {
     compiled = getCompiledTransactionMessageDecoder().decode(
@@ -261,8 +294,6 @@ export async function checkPullTransaction(
   } catch {
     throw badTransaction("The transaction message can't be read");
   }
-  if (compiled.staticAccounts[0] !== expected.benchPayer)
-    throw badTransaction("The fee payer must be Bench's payer");
   checkBudget(message.config);
 
   const instructions = message.instructions as readonly Instruction[];
@@ -275,7 +306,7 @@ export async function checkPullTransaction(
   const [check, pull, tip] = instructions;
 
   // The passkey check. The program reads what it verified; here only what
-  // bench_payer would pay for: every signature in it costs a fee.
+  // the fee payer would pay for: every signature in it costs a fee.
   if (
     check.programAddress !== SECP256R1_PROGRAM_ADDRESS ||
     check.accounts?.length ||
@@ -331,7 +362,13 @@ export async function checkPullTransaction(
       "The withdraw_all instruction isn't the one for the member's token"
     );
 
-  // The tip: bench_payer's, to Jito, within the limits.
+  // The owner pays the fee: bench_payer, withdraw_all's payer, pays nothing.
+  if (compiled.staticAccounts[0] !== expected.owner)
+    throw badTransaction(
+      "The fee payer must be the token's owner: the owner pays their pull's fee"
+    );
+
+  // The tip: the owner's, to Jito, within the limits, after withdraw_all.
   const named = new Set<Address>([
     expected.benchPayer,
     SECP256R1_PROGRAM_ADDRESS,
@@ -343,9 +380,9 @@ export async function checkPullTransaction(
   let tipAccounts: Instruction["accounts"] = [];
   if (expected.tip) {
     const parsed = parseTipInstruction(tip);
-    if (!parsed || parsed.payer !== expected.benchPayer)
+    if (!parsed || parsed.payer !== expected.owner)
       throw badTransaction(
-        "The third instruction must be the tip: a transfer from Bench's payer to one of Jito's tip accounts, within the limits, naming Jito's marker"
+        "The third instruction must be the tip: a transfer from the owner's wallet to one of Jito's tip accounts, within the limits, naming Jito's marker"
       );
     named.add(tip.programAddress);
     for (const account of tip.accounts ?? []) named.add(account.address);
@@ -389,7 +426,10 @@ export async function checkPullTransaction(
       "Only what withdraw_all and the tip write may be writable"
     );
 
-  return { blockhash: compiled.lifetimeToken as string as Blockhash };
+  return {
+    blockhash: compiled.lifetimeToken as string as Blockhash,
+    accounts,
+  };
 }
 
 /** The member's own signature, made in their browser; bench_payer's slot still empty. */
@@ -418,6 +458,63 @@ async function checkMemberSignature(
     valid = false;
   }
   if (!valid) throw badTransaction("Your signature is missing or invalid");
+}
+
+/**
+ * What the simulated pull did to bench_payer's lamports (`moved`: what it
+ * held after less what it held before) and what it may do (`allowed`).
+ *
+ * bench_payer lends the rent of the pull's wrapped-SOL account, and the
+ * program pays that rent back in full before `withdraw_all` ends, so it
+ * must end with exactly what it had: `allowed` is 0. But Anchor creates
+ * that account with whatever already lies at its address, so where someone
+ * sent lamports there, bench_payer lends that much less and is still paid
+ * the whole rent back: it ends higher by what lay there, the rent at most,
+ * and `allowed` is that. Refusing it would let anyone stop an owner's pulls
+ * through Bench by sending lamports to that address.
+ *
+ * The balances are the simulation's own where the node gives them: before
+ * and after in the same bank. Where it doesn't (Surfpool), bench_payer's
+ * lamports after the simulation are held against what it and that address
+ * hold now, read right after: another of Bench's transactions landing in
+ * between makes the pull be refused, never signed. Null where nothing says
+ * what bench_payer holds after.
+ */
+async function payerMovement(
+  simulation: PullSimulation,
+  accounts: readonly Address[],
+  watched: { benchPayer: Address; pullWsol: Address },
+  reader: AccountReader
+): Promise<{ moved: bigint; allowed: bigint } | null> {
+  const payerAt = accounts.indexOf(watched.benchPayer);
+  const wsolAt = accounts.indexOf(watched.pullWsol);
+  const { balances } = simulation;
+  let before: bigint;
+  let after: bigint;
+  let lying: bigint;
+  if (
+    balances &&
+    payerAt >= 0 &&
+    wsolAt >= 0 &&
+    balances.before.length === accounts.length &&
+    balances.after.length === accounts.length
+  ) {
+    before = balances.before[payerAt];
+    after = balances.after[payerAt];
+    lying = balances.before[wsolAt];
+  } else {
+    if (simulation.benchPayerAfter === null) return null;
+    const [payer, wsol] = await reader.getAccounts([
+      watched.benchPayer,
+      watched.pullWsol,
+    ]);
+    if (!payer) return null;
+    before = payer.lamports;
+    after = simulation.benchPayerAfter;
+    lying = wsol?.lamports ?? 0n;
+  }
+  const rent = await reader.minimumBalance(TOKEN_ACCOUNT_SIZE);
+  return { moved: after - before, allowed: lying < rent ? lying : rent };
 }
 
 /**
@@ -472,10 +569,12 @@ export async function relayPull(
       "The last pull's restart hasn't run yet: no pull until it has"
     );
 
-  const { blockhash } = await checkPullTransaction(
+  const benchPayer = deps.benchPayer.address;
+  const { blockhash, accounts } = await checkPullTransaction(
     transaction,
     {
-      benchPayer: deps.benchPayer.address,
+      benchPayer,
+      owner: state.owner,
       wallet,
       mint: state.mint,
       pool: record.pool,
@@ -483,13 +582,14 @@ export async function relayPull(
     },
     programAddress
   );
-  await checkMemberSignature(transaction, wallet, deps.benchPayer.address);
+  await checkMemberSignature(transaction, wallet, benchPayer);
 
   // As the member sent it: bench_payer signs only what passed.
-  let simulation;
+  let simulation: PullSimulation;
   try {
     simulation = await deps.rpc.simulate(
-      getBase64EncodedWireTransaction(transaction)
+      getBase64EncodedWireTransaction(transaction),
+      benchPayer
     );
   } catch {
     throw new PullError("send_failed", "The RPC didn't answer the simulation");
@@ -501,11 +601,38 @@ export async function relayPull(
       simulation.logs ?? undefined
     );
 
+  // bench_payer only lends: it ends where it began.
+  const { pullWsol } = await findPullAccounts(
+    { owner: wallet, mint: state.mint, pool: record.pool },
+    { programAddress }
+  );
+  let movement;
+  try {
+    movement = await payerMovement(
+      simulation,
+      accounts,
+      { benchPayer, pullWsol },
+      deps.accounts
+    );
+  } catch {
+    throw new PullError("send_failed", "The chain couldn't be read");
+  }
+  if (!movement)
+    throw new PullError(
+      "send_failed",
+      "Bench couldn't tell what the pull does to its payer"
+    );
+  if (movement.moved !== movement.allowed)
+    throw new PullError(
+      "payer_changed",
+      "In simulation the pull doesn't leave Bench's payer with what it had: Bench's payer only lends a rent that comes back"
+    );
+
   const signed: Transaction = {
     ...transaction,
     signatures: {
       ...transaction.signatures,
-      [deps.benchPayer.address]: await deps.benchPayer.sign(
+      [benchPayer]: await deps.benchPayer.sign(
         new Uint8Array(transaction.messageBytes)
       ),
     },

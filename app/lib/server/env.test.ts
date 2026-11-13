@@ -72,6 +72,82 @@ describe("server settings", () => {
     ).toBe("https://public.example.com");
   });
 
+  test("the browser's RPC is refused where it could carry a key: a query string, a user name or password, or the server's RPC; the error names the variable and neither value", () => {
+    // Made-up values, each carrying a made-up key.
+    const serverRpc = "https://made-up-rpc.example.net/v2/made-up-path-key";
+    const failure = (source: Record<string, string>) => {
+      try {
+        parseServerEnv({ ...base, ...source });
+      } catch (error) {
+        return (error as Error).message;
+      }
+      throw new Error("expected a failure");
+    };
+    for (const [publicRpc, reason] of [
+      ["https://public.example.org/?api-key=made-up-query-key", "query string"],
+      ["https://public.example.org/rpc?made-up-query-key", "query string"],
+      [
+        "https://made-up-user:made-up-password@public.example.org",
+        "user name or password",
+      ],
+      ["https://made-up-user@public.example.org/", "user name or password"],
+      // The server's RPC as it is, or written another way.
+      [serverRpc, "SOLANA_RPC_URL"],
+      [`${serverRpc}/`, "SOLANA_RPC_URL"],
+      [
+        serverRpc.replace(
+          "made-up-rpc.example.net",
+          "MADE-UP-RPC.example.NET:443"
+        ),
+        "SOLANA_RPC_URL",
+      ],
+    ] as const) {
+      const message = failure({
+        SOLANA_RPC_URL: serverRpc,
+        PUBLIC_SOLANA_RPC_URL: publicRpc,
+      });
+      expect(message).toContain(`PUBLIC_SOLANA_RPC_URL: must not`);
+      expect(message).toContain(reason);
+      for (const secret of [
+        "made-up-query-key",
+        "made-up-user",
+        "made-up-password",
+        "made-up-path-key",
+        "example",
+      ])
+        expect(message).not.toContain(secret);
+    }
+    // In production too, with the server's real-looking RPC.
+    expect(() =>
+      parseServerEnv({
+        ...production,
+        PUBLIC_SOLANA_RPC_URL: production.SOLANA_RPC_URL,
+      })
+    ).toThrow(/PUBLIC_SOLANA_RPC_URL/);
+  });
+
+  test("the browser's RPC is taken where it carries no key: another RPC, a cluster's public endpoint, or one on this machine, as a local rehearsal sets both to", () => {
+    for (const [serverRpc, publicRpc] of [
+      [SECRET_RPC_URL, "https://public.example.org"],
+      [SECRET_RPC_URL, "https://public.example.org/rpc/"],
+      [
+        "https://made-up-rpc.example.net/v2/made-up-path-key",
+        "https://made-up-rpc.example.net",
+      ],
+      ["https://api.devnet.solana.com", "https://api.devnet.solana.com"],
+      ["http://localhost:8899", "http://localhost:8899"],
+      ["http://127.0.0.1:8999", "http://127.0.0.1:8999/"],
+      ["http://[::1]:8899", "http://[::1]:8899"],
+    ] as const)
+      expect(
+        parseServerEnv({
+          ...base,
+          SOLANA_RPC_URL: serverRpc,
+          PUBLIC_SOLANA_RPC_URL: publicRpc,
+        }).PUBLIC_SOLANA_RPC_URL
+      ).toBe(publicRpc);
+  });
+
   test("local defaults: the dev server's passkey origin, the cluster's public RPC", () => {
     const env = parseServerEnv(base);
     expect(env.PASSKEY_RP_ID).toBe("localhost");

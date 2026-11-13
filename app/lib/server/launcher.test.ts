@@ -3052,6 +3052,94 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
     }
   });
 
+  test("requests posted at once share their token's one follow-up: one launch and one payout batch, and each is answered with that launch", async () => {
+    const w = await world();
+    const sale = await w.addSale(DEPOSITS);
+    const kept: Promise<unknown>[] = [];
+    let made = 0;
+    const launch = createCloseFollowUp(
+      (work) => kept.push(work),
+      async () => {
+        made += 1;
+        return w.deps;
+      },
+      new Map()
+    );
+    expect(
+      await Promise.all([launch(sale), launch(sale), launch(sale)])
+    ).toEqual(["launched", "launched", "launched"]);
+    expect(made).toBe(1);
+    // Each request keeps the one piece of work alive.
+    expect(kept).toHaveLength(3);
+    expect(new Set(kept).size).toBe(1);
+    await kept[0];
+    const kinds = (sent: { instructions: { kind?: string }[] }[]) =>
+      sent.map((one) => one.instructions.at(-1)?.kind);
+    expect(kinds(w.rpc.sends)).toEqual(["launch", "payout"]);
+    expect(kinds(w.rpc.landed)).toEqual(["launch", "payout"]);
+
+    // Once it has ended, the next request starts a new one, which finds
+    // the token live and sends nothing.
+    expect(await launch(sale)).toBe("launched");
+    expect(made).toBe(2);
+    await kept[3];
+    expect(w.rpc.sends).toHaveLength(2);
+  });
+
+  test("another token's follow-up isn't held up by one that runs", async () => {
+    const w = await world();
+    const first = await w.addSale(DEPOSITS);
+    const second = await w.addSale(DEPOSITS);
+    const kept: Promise<unknown>[] = [];
+    let made = 0;
+    const launch = createCloseFollowUp(
+      (work) => kept.push(work),
+      async () => {
+        made += 1;
+        return w.deps;
+      },
+      new Map()
+    );
+    expect(await Promise.all([launch(first), launch(second)])).toEqual([
+      "launched",
+      "launched",
+    ]);
+    expect(made).toBe(2);
+    await Promise.all(kept);
+  });
+
+  test("a follow-up that failed frees its token too: the next request starts anew", async () => {
+    const kept: Promise<unknown>[] = [];
+    const logged: string[] = [];
+    const spy = spyOn(console, "error").mockImplementation(
+      (...args: unknown[]) => {
+        logged.push(args.join(" "));
+      }
+    );
+    try {
+      const w = await world();
+      const sale = await w.addSale(DEPOSITS);
+      let made = 0;
+      const launch = createCloseFollowUp(
+        (work) => kept.push(work),
+        async () => {
+          made += 1;
+          if (made === 1) throw new Error("no dependencies this time");
+          return w.deps;
+        },
+        new Map()
+      );
+      await expect(launch(sale)).rejects.toThrow();
+      await kept[0];
+      expect(await launch(sale)).toBe("launched");
+      expect(made).toBe(2);
+      await kept[1];
+      expect(logged).toEqual(["[close-sale] follow-up failed"]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test("a read-back that failed is launched for the owner, and logged by check name", async () => {
     const w = await world();
     const sale = await w.addSale(DEPOSITS);

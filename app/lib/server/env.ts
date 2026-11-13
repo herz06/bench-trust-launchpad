@@ -27,6 +27,53 @@ export const PUBLIC_RPC_URLS: Record<Cluster, string> = {
   devnet: "https://api.devnet.solana.com",
 };
 
+/** `value` as a URL; null for one that isn't. */
+function urlOf(value: string): URL | null {
+  try {
+    return new URL(value);
+  } catch {
+    return null;
+  }
+}
+
+/** One RPC, however it is written: scheme, host and port, path (trailing slashes aside) and query. */
+const rpcKey = (url: URL) =>
+  `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, "")}${url.search}`;
+
+/** An RPC on this machine (a local validator, or a local chain that forks devnet): no key, and no visitor reaches it. */
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/**
+ * Why PUBLIC_SOLANA_RPC_URL can't be served to every visitor, or null. An
+ * RPC provider's key travels in a query string, or in a user name and
+ * password, so neither may be there. Nor may the server's own RPC
+ * (SOLANA_RPC_URL), which may carry a key in its path, unless it is one
+ * that can't: a cluster's public endpoint, or one on this machine, as a
+ * rehearsal on a local chain sets both to. Never names either value.
+ */
+function publicRpcProblem(
+  publicRpc: string,
+  serverRpc: string | undefined
+): string | null {
+  const url = urlOf(publicRpc);
+  if (!url) return null; // refused as no URL already
+  if (url.search)
+    return "must not carry a query string: it is served to every visitor";
+  if (url.username || url.password)
+    return "must not carry a user name or password: it is served to every visitor";
+  const server = serverRpc === undefined ? null : urlOf(serverRpc);
+  if (
+    server &&
+    rpcKey(server) === rpcKey(url) &&
+    !LOOPBACK_HOSTS.has(url.hostname) &&
+    !Object.values(PUBLIC_RPC_URLS).some(
+      (known) => rpcKey(new URL(known)) === rpcKey(url)
+    )
+  )
+    return "must not be SOLANA_RPC_URL, which may carry a key: it is served to every visitor";
+  return null;
+}
+
 const runtimeEnvSchema = z
   .object({
     NODE_ENV: z
@@ -43,7 +90,11 @@ const runtimeEnvSchema = z
      * may carry an API key, so it never goes into a response or a log.
      */
     SOLANA_RPC_URL: optionalString.pipe(z.url().optional()),
-    /** The RPC the browser reads blockhashes and accounts from. Must not carry a secret. */
+    /**
+     * The RPC the browser reads blockhashes and accounts from, served to
+     * every visitor. Must not carry a secret: one with a query string, a
+     * user name or password, or the value of SOLANA_RPC_URL is refused.
+     */
     PUBLIC_SOLANA_RPC_URL: optionalString.pipe(z.url().optional()),
     /**
      * Up to this many live tokens, the leaderboard reads their holders from
@@ -165,6 +216,16 @@ const runtimeEnvSchema = z
         code: "custom",
         path: ["WALLET_ENCRYPTION_KEY"],
         message: "is required",
+      });
+    }
+    const publicRpc =
+      env.PUBLIC_SOLANA_RPC_URL &&
+      publicRpcProblem(env.PUBLIC_SOLANA_RPC_URL, env.SOLANA_RPC_URL);
+    if (publicRpc) {
+      context.addIssue({
+        code: "custom",
+        path: ["PUBLIC_SOLANA_RPC_URL"],
+        message: publicRpc,
       });
     }
     if (

@@ -4,7 +4,10 @@ import { benchPayer } from "@/app/lib/server/bench-payer";
 import { serverEnv } from "@/app/lib/server/env";
 import { isNetworkMember } from "@/app/lib/server/network";
 import { hasAcceptedTerms } from "@/app/lib/server/onboarding";
-import { allowPullKeyRelay } from "@/app/lib/server/rate-limit";
+import {
+  allowPullKeyRelay,
+  pullKeyRelayInFlight,
+} from "@/app/lib/server/rate-limit";
 import { handleRelayRequest } from "@/app/lib/server/relay-handler";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
 import { isSameOrigin } from "@/app/lib/server/same-origin";
@@ -40,6 +43,7 @@ export async function POST(request: Request) {
       benchPayer: await benchPayer(),
       rpc: createRelayRpc(serverEnv.SOLANA_RPC_URL),
       allow: allowPullKeyRelay,
+      inFlight: pullKeyRelayInFlight,
     }),
     replacementStarted: notice.landed,
     replacementUnconfirmed: notice.unconfirmed,

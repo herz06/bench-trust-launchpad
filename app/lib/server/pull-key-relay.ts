@@ -47,10 +47,11 @@ import type { MessageSigner } from "./bench-payer";
 /**
  * Relays a member's pull-key transaction (docs/connections-and-approvals.md,
  * Wallet authority): the browser builds it, Bench checks that it's exactly one
- * pull-key change for the member's own wallet, adds bench_payer's signature,
- * then simulates, sends and confirms it. Bench pays the fee and rent, so the
- * check is strict: nothing else can ride along on Bench's payer. A change it
- * handed on without seeing it land can be followed afterwards
+ * pull-key change for the member's own wallet, simulates it as the member
+ * signed it, and only then adds bench_payer's signature, sends and confirms
+ * it. Bench pays the fee and rent, so the check is strict: nothing else can
+ * ride along on Bench's payer. One change per member goes through at a time.
+ * A change it handed on without seeing it land can be followed afterwards
  * (`followSentChange`).
  */
 
@@ -76,9 +77,10 @@ export const MAX_TRANSACTION_SIZE = V1_TRANSACTION_SIZE_LIMIT;
  */
 export const MAX_COMPUTE_UNIT_LIMIT = 200_000;
 /**
- * Loaded account data: Bench's program (about 805 KB since step 6) and a few
- * small accounts. The program has about 240 KB left to grow before this cap,
- * and the 1 MiB limits of deposits and ticket closes, must be raised.
+ * Loaded account data: Bench's program (906,184 bytes since step 10, part 6)
+ * and a few small accounts. The program has about 140 KB left to grow before
+ * this cap, and the 1 MiB limits of deposits and ticket closes, must be
+ * raised.
  */
 export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 1024 * 1024;
 
@@ -94,8 +96,9 @@ export type PullKeyAction =
  * checked, where it failed says whether it can still land, so a page can
  * tell a change that may yet arrive from one that certainly won't:
  * - `simulation_unavailable`: the RPC didn't answer the simulation. Nothing
- *   was sent;
- * - `simulation_failed`: the simulation refused it. Nothing was sent;
+ *   was signed by Bench or sent;
+ * - `simulation_failed`: the simulation refused it. Nothing was signed by
+ *   Bench or sent;
  * - `send_failed`: sending it failed. It may have reached the node, and may
  *   still land;
  * - `not_confirmed`: it was sent, and its confirmation didn't come in
@@ -105,7 +108,9 @@ export type PullKeyAction =
  * `send_failed` is also what the route answers for a failure it didn't
  * expect (relay-handler.ts). `not_set_up` refuses a first passkey to a
  * member who hasn't finished signing up or hasn't accepted the terms as they
- * stand now, before anything is signed or sent.
+ * stand now, before anything is signed or sent. `change_pending` refuses a
+ * change while an earlier one of the member's is still on its way through
+ * the relay, before anything is read.
  */
 export type RelayErrorCode =
   | "bad_request"
@@ -117,6 +122,7 @@ export type RelayErrorCode =
   | "bad_transaction"
   | "wrong_wallet"
   | "rate_limited"
+  | "change_pending"
   | "simulation_failed"
   | "simulation_unavailable"
   | "send_failed"
@@ -133,6 +139,7 @@ export const STATUS: Record<RelayErrorCode, number> = {
   bad_transaction: 400,
   wrong_wallet: 403,
   rate_limited: 429,
+  change_pending: 409,
   simulation_failed: 422,
   simulation_unavailable: 503,
   send_failed: 502,
@@ -558,10 +565,23 @@ export type RelayRpc = {
 export type RelayDependencies = {
   /** The member's wallet from the database (wallets.ts). */
   memberWallet(memberId: string): Promise<Address | null>;
+  /** Fee payer of every pull-key change; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
   rpc: RelayRpc;
   /** Rate limit per member. */
   allow(memberId: string): boolean;
+  /**
+   * One relayed change per member at a time (rate-limit.ts:
+   * pullKeyRelayInFlight): `begin` answers false while an earlier one of
+   * theirs hasn't ended, and `end` releases it. A passkey approves a change
+   * against the wallet's counter, so changes posted at once would all pass
+   * the same simulation, and all but one would land refused, each at
+   * Bench's fee.
+   */
+  inFlight?: {
+    begin(memberId: string): boolean;
+    end(memberId: string): void;
+  };
   /**
    * Dev builds only, for dev members only: signs as a dev member when the
    * browser sent no member signature. Signed-in members always sign in their
@@ -587,7 +607,12 @@ export type RelayDependencies = {
   programAddress?: Address;
 };
 
-/** Checks, signs, simulates, sends and confirms one member's pull-key transaction. */
+/**
+ * Checks, simulates, signs, sends and confirms one member's pull-key
+ * transaction. One change per member goes through here at a time
+ * (`deps.inFlight`): a second one meanwhile is refused as "change_pending"
+ * before anything is read.
+ */
 export async function relayPullKeyTransaction(
   request: { memberId: string; transaction: string },
   deps: RelayDependencies
@@ -601,7 +626,24 @@ export async function relayPullKeyTransaction(
   const wallet = await deps.memberWallet(request.memberId);
   if (!wallet)
     throw new RelayError("unknown_member", "No member with a wallet");
+  if (deps.inFlight && !deps.inFlight.begin(request.memberId))
+    throw new RelayError(
+      "change_pending",
+      "A change of your passkeys is on its way. Wait until it has landed, then look at your passkeys"
+    );
+  try {
+    return await relayOwnChange(request, wallet, deps);
+  } finally {
+    deps.inFlight?.end(request.memberId);
+  }
+}
 
+/** The relay itself, for the member's own `wallet` (relayPullKeyTransaction). */
+async function relayOwnChange(
+  request: { memberId: string; transaction: string },
+  wallet: Address,
+  deps: RelayDependencies
+): Promise<{ action: PullKeyAction; signature: Signature }> {
   const transaction = decodeWireTransaction(request.transaction);
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const [[global], [pullKeys]] = await Promise.all([
@@ -624,15 +666,7 @@ export async function relayPullKeyTransaction(
 
   const signatures = { ...transaction.signatures };
   if (ownerSigns) {
-    const sent = signatures[wallet];
-    if (sent) {
-      const valid = await verifySignature(
-        await getPublicKeyFromAddress(wallet),
-        sent,
-        transaction.messageBytes
-      );
-      if (!valid) throw badTransaction("The member's signature is invalid");
-    } else if (deps.signAsMember) {
+    if (!signatures[wallet] && deps.signAsMember) {
       try {
         signatures[wallet] = await deps.signAsMember(
           request.memberId,
@@ -642,19 +676,26 @@ export async function relayPullKeyTransaction(
       } catch {
         throw badTransaction("The member's signature is missing");
       }
-    } else {
-      throw badTransaction("The member's signature is missing");
     }
+    const sent = signatures[wallet];
+    if (!sent) throw badTransaction("The member's signature is missing");
+    // Checked here, the dev signer's too: the simulation checks no
+    // signature (relay-rpc.ts).
+    const valid = await verifySignature(
+      await getPublicKeyFromAddress(wallet),
+      sent,
+      transaction.messageBytes
+    );
+    if (!valid) throw badTransaction("The member's signature is invalid");
   }
-  signatures[deps.benchPayer.address] = await deps.benchPayer.sign(
-    new Uint8Array(transaction.messageBytes)
-  );
-  const signed: Transaction = { ...transaction, signatures };
-  const wire = getBase64EncodedWireTransaction(signed);
 
+  // Simulated as the member signed it: bench_payer signs only what passed,
+  // and no RPC holds a fully signed change that Bench decided not to send.
   let simulation;
   try {
-    simulation = await deps.rpc.simulate(wire);
+    simulation = await deps.rpc.simulate(
+      getBase64EncodedWireTransaction({ ...transaction, signatures })
+    );
   } catch {
     throw new RelayError(
       "simulation_unavailable",
@@ -669,6 +710,22 @@ export async function relayPullKeyTransaction(
     );
   }
 
+  const payerSignature = await deps.benchPayer.sign(
+    new Uint8Array(transaction.messageBytes)
+  );
+  // Checked here, since no RPC verifies it before the send: a change with a
+  // bad signature would never land, and the member would wait for nothing.
+  if (
+    !(await verifySignature(
+      await getPublicKeyFromAddress(deps.benchPayer.address),
+      payerSignature,
+      transaction.messageBytes
+    ))
+  )
+    throw new RelayError("send_failed", "Bench's payer couldn't sign");
+  signatures[deps.benchPayer.address] = payerSignature;
+  const signed: Transaction = { ...transaction, signatures };
+  const wire = getBase64EncodedWireTransaction(signed);
   const signature = getSignatureFromTransaction(signed);
   // From here on it may land, whatever the relay answers.
   const sent: SentPullKeyChange = { action, signature, blockhash };

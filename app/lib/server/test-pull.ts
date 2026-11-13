@@ -3,6 +3,7 @@ import {
   getAddressFromPublicKey,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
   getTransactionDecoder,
   signBytes,
   type Address,
@@ -39,7 +40,10 @@ import {
  * What the pull's server tests share (pull-relay.test.ts,
  * pull-handler.test.ts): a member with a live token on a fake chain, their
  * pull as their browser builds and signs it, and the relay's dependencies
- * with a fake RPC and a fake submitter.
+ * with a fake RPC and a fake submitter. The fake RPC's simulation moves
+ * bench_payer's lamports by `state.payerMoves` (nothing, as the program
+ * does), and gives the balances as Agave does, or, with
+ * `state.nodeBalances` off, as Surfpool does: none.
  */
 
 /** Bench's devnet DAMM v2 config: the pool below is the one a launch through it makes. */
@@ -77,6 +81,16 @@ export function decode(wire: string): Transaction {
   return getTransactionDecoder().decode(getBase64Encoder().encode(wire));
 }
 
+/** A transaction's accounts, in its message's order: what a node's balances are indexed by. */
+export function accountsOf(wire: string): readonly Address[] {
+  return getCompiledTransactionMessageDecoder().decode(
+    decode(wire).messageBytes
+  ).staticAccounts;
+}
+
+/** What bench_payer holds on the fake chain. */
+export const PAYER_LAMPORTS = 10_000_000_000n;
+
 /** Adds `signer`'s signature, as the member's browser does (if the transaction asks for it at all). */
 export async function signAs(signer: Keys, wire: string): Promise<string> {
   const transaction = decode(wire);
@@ -98,6 +112,13 @@ export async function setup(options: { tip?: boolean } = {}) {
   const chain = createFakeChain();
   const payer = await testPayer();
   await deployPrograms(chain, { benchPayer: payer.address });
+  chain.set({
+    address: payer.address,
+    owner: SYSTEM_PROGRAM,
+    lamports: PAYER_LAMPORTS,
+    executable: false,
+    data: new Uint8Array(),
+  });
   const member = await newKeys();
   const mint = (await newKeys()).address;
   const { pool } = await findLaunchAddresses({ mint, dammConfig: CONFIG });
@@ -106,25 +127,47 @@ export async function setup(options: { tip?: boolean } = {}) {
   const simulated: string[] = [];
   /** How many messages bench_payer had signed when each simulation ran. */
   const signedAtSimulation: number[] = [];
+  /** Whose account each simulation was asked to give after it. */
+  const watched: Address[] = [];
   const submissions: PullSubmission[] = [];
   const state = {
     simulation: { err: null as unknown, logs: ["Program log: ok"] as string[] },
     simulateThrows: false,
     outcome: { status: "landed" } as PullOutcome,
     allowed: true,
+    /** What the simulated pull does to bench_payer's lamports. */
+    payerMoves: 0n,
+    /** Whether the node gives every account's balances with a simulation (Agave does, Surfpool doesn't). */
+    nodeBalances: true,
+    /** Whether the node gives bench_payer's account after the simulation. */
+    payerAfterKnown: true,
   };
+  const lamportsOf = (address: Address) =>
+    chain.accounts.get(address)?.lamports ?? 0n;
   const deps: PullRelayDependencies = {
     accounts: chain.reader,
     memberWallet: async (id) => (id === MEMBER ? member.address : null),
     allow: () => state.allowed,
     benchPayer: payer,
     rpc: {
-      async simulate(transaction) {
+      async simulate(transaction, benchPayer) {
         simulated.push(transaction);
         signedAtSimulation.push(payer.signed.length);
+        watched.push(benchPayer);
         if (state.simulateThrows)
           throw new Error(`fetch failed: ${SECRET_RPC_URL}`);
-        return state.simulation;
+        const accounts = accountsOf(transaction);
+        const before = accounts.map(lamportsOf);
+        const after = accounts.map((account, i) =>
+          account === benchPayer ? before[i] + state.payerMoves : before[i]
+        );
+        return {
+          ...state.simulation,
+          balances: state.nodeBalances ? { before, after } : null,
+          benchPayerAfter: state.payerAfterKnown
+            ? lamportsOf(benchPayer) + state.payerMoves
+            : null,
+        };
       },
     },
     submitter: {
@@ -160,6 +203,7 @@ export async function setup(options: { tip?: boolean } = {}) {
     context,
     simulated,
     signedAtSimulation,
+    watched,
     submissions,
     pull,
     relay,

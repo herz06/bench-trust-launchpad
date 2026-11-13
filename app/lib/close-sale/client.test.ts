@@ -32,6 +32,7 @@ import {
   type CloseSaleStage,
   type FetchLike,
 } from "./client";
+import { closeNonceAddresses } from "./nonce-accounts";
 import {
   buildCloseSaleTransaction,
   CLOSE_SALE_BUDGET,
@@ -78,9 +79,14 @@ const addressOf = (byte: number): Address =>
   getAddressDecoder().decode(new Uint8Array(32).fill(byte));
 
 const WALLET = addressOf(1);
+/** Bench's payer, as the program's global settings name it. */
 const BENCH_PAYER = addressOf(2);
-const NONCE_ACCOUNT = addressOf(3);
 const OTHER = addressOf(4);
+/** One of Bench's payer's own nonce accounts, and one of another key's. */
+const [NONCE_ACCOUNT, SECOND_NONCE_ACCOUNT] = (
+  await closeNonceAddresses(BENCH_PAYER)
+).slice(3, 5);
+const [OTHER_NONCE_ACCOUNT] = await closeNonceAddresses(OTHER);
 const SYSTEM = address("11111111111111111111111111111111");
 const nonceOf = (byte: number) => addressOf(100 + byte) as string as Nonce;
 
@@ -89,6 +95,7 @@ async function preparedClose(
   of: {
     owner?: Address;
     benchPayer?: Address;
+    nonceAccount?: Address;
     nonce?: Nonce;
     config?: typeof CLOSE_SALE_BUDGET;
   } = {}
@@ -97,7 +104,7 @@ async function preparedClose(
     await buildCloseSaleTransaction({
       benchPayer: of.benchPayer ?? BENCH_PAYER,
       owner: of.owner ?? WALLET,
-      nonceAccount: NONCE_ACCOUNT,
+      nonceAccount: of.nonceAccount ?? NONCE_ACCOUNT,
       nonce: of.nonce ?? nonceOf(1),
       config: of.config ?? CLOSE_SALE_BUDGET,
     })
@@ -155,9 +162,12 @@ function transferOf(
 
 const FIRST = await preparedClose({ nonce: nonceOf(1) });
 const SECOND = await preparedClose({ nonce: nonceOf(2) });
-const THIRD = await preparedClose({ nonce: nonceOf(3) });
+const THIRD = await preparedClose({
+  nonceAccount: SECOND_NONCE_ACCOUNT,
+  nonce: nonceOf(3),
+});
 
-const ASKED = { wallet: WALLET };
+const ASKED = { wallet: WALLET, benchPayer: BENCH_PAYER };
 
 /** Signs by marking the transaction, and records what it was given. */
 function fakeSigner() {
@@ -174,7 +184,7 @@ function fakeSigner() {
 describe("what the member's browser signs", () => {
   test("the close Bench prepares for the member's own wallet is taken", async () => {
     expect(await checkPreparedClose(FIRST, ASKED)).toBe(WALLET);
-    // Bench chooses the nonce account and its value: any of them will do.
+    // Bench chooses which of its nonce accounts, and the value: any will do.
     expect(await checkPreparedClose(THIRD, ASKED)).toBe(WALLET);
   });
 
@@ -193,6 +203,51 @@ describe("what the member's browser signs", () => {
       "wrong_transaction",
       "another wallet"
     );
+  });
+
+  test("a close another key would pay for, as the nonce's authority, is refused, also on that key's own nonce account: it could send it whenever it liked", async () => {
+    // The review's case: everything as Bench builds it, but for the key.
+    await refusedAs(
+      await preparedClose({
+        benchPayer: OTHER,
+        nonceAccount: OTHER_NONCE_ACCOUNT,
+      }),
+      "wrong_transaction",
+      "another key than Bench's payer"
+    );
+    await refusedAs(
+      await preparedClose({ benchPayer: OTHER }),
+      "wrong_transaction",
+      "another key than Bench's payer"
+    );
+    // The payer is the one this browser read from the chain, whatever the
+    // close names: Bench's payer's own close is refused to a page that read
+    // another.
+    const error = await checkPreparedClose(FIRST, {
+      wallet: WALLET,
+      benchPayer: OTHER,
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "wrong_transaction" });
+    expect((error as Error).message).toContain(
+      "another key than Bench's payer"
+    );
+  });
+
+  test("a nonce account that isn't one of Bench's payer's own is refused", async () => {
+    for (const nonceAccount of [OTHER_NONCE_ACCOUNT, OTHER, addressOf(9)])
+      await refusedAs(
+        await preparedClose({ nonceAccount }),
+        "wrong_transaction",
+        "nonce account isn't one of Bench's"
+      );
+    // The pool's last account is Bench's; there is none beyond it.
+    const pool = await closeNonceAddresses(BENCH_PAYER);
+    expect(
+      await checkPreparedClose(
+        await preparedClose({ nonceAccount: pool[31] }),
+        ASKED
+      )
+    ).toBe(WALLET);
   });
 
   test("anything added to the close is refused: a transfer from the member's wallet", async () => {
@@ -440,6 +495,28 @@ describe("the close-sale client", () => {
       ["/api/close-sale/relay", { transaction: "signed" }],
       ["/api/close-sale/relay", { transaction: "signed" }],
     ]);
+  });
+
+  test("a close prepared again after a nonce another close took is held to the same check: a wrong one is never signed", async () => {
+    const { fetch, calls } = fakeFetch([
+      { status: 200, body: { transaction: FIRST } },
+      refusal(409, "nonce_taken"),
+      {
+        status: 200,
+        body: {
+          transaction: await preparedClose({
+            benchPayer: OTHER,
+            nonceAccount: OTHER_NONCE_ACCOUNT,
+          }),
+        },
+      },
+    ]);
+    const signer = fakeSigner();
+    await expect(
+      closeTrustedSale(ASKED, { fetch, ...signer })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+    expect(signer.signed).toEqual([FIRST]);
+    expect(calls).toHaveLength(3);
   });
 
   test("a nonce another close took, or one that moved on, is prepared and signed again", async () => {

@@ -1,13 +1,31 @@
-import "./test-env";
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { SECRET_RPC_URL } from "./test-env";
+import {
+  afterEach,
+  describe,
+  expect,
+  setSystemTime,
+  spyOn,
+  test,
+} from "bun:test";
+import {
+  getBase58Decoder,
+  type Base64EncodedWireTransaction,
+  type Signature,
+} from "@solana/kit";
 import {
   allowClaimFeesPrepare,
   allowClaimFeesRelay,
   claimFeesInFlight,
+  createClaimFeesRpc,
 } from "./claim-fees-runtime";
+import { RelayTimeoutError } from "./relay-rpc";
+
+let fetchSpy: ReturnType<typeof spyOn> | undefined;
 
 afterEach(() => {
   setSystemTime();
+  fetchSpy?.mockRestore();
+  fetchSpy = undefined;
 });
 
 /** A member nobody has counted yet: the limiters live as long as the process. */
@@ -58,6 +76,95 @@ describe("one relayed claim per member at a time", () => {
     claimFeesInFlight.end(member);
     expect(claimFeesInFlight.begin(other)).toBe(false);
     claimFeesInFlight.end(other);
+  });
+});
+
+describe("the claim's RPC calls", () => {
+  const WIRE = "AQID" as Base64EncodedWireTransaction;
+  const SIGNATURE = getBase58Decoder().decode(
+    new Uint8Array(64).fill(7)
+  ) as Signature;
+
+  /** A node that never answers, and the requests it was sent. */
+  function hangingNode() {
+    const calls: {
+      method: string;
+      params: unknown;
+      signal?: AbortSignal | null;
+    }[] = [];
+    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      if (String(input) !== SECRET_RPC_URL)
+        throw new Error("A request left for somewhere else");
+      const body = JSON.parse(String(init?.body)) as {
+        method: string;
+        params: unknown;
+      };
+      calls.push({ ...body, signal: init?.signal });
+      return new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted", "AbortError"))
+        )
+      );
+    }) as typeof fetch);
+    return calls;
+  }
+
+  test("a node that hangs is given up at each request's time: it can't hold a member's claim, and their turn at the relay, for minutes", async () => {
+    const calls = hangingNode();
+    const rpc = createClaimFeesRpc(SECRET_RPC_URL, {
+      blockhashTimeoutMs: 40,
+      simulateTimeoutMs: 40,
+      sendTimeoutMs: 40,
+      statusTimeoutMs: 20,
+      confirmTimeoutMs: 80,
+      pollIntervalMs: 1,
+    });
+    for (const request of [
+      () => rpc.latestBlockhash(),
+      () => rpc.simulate(WIRE),
+      () => rpc.send(WIRE),
+      () => rpc.confirm(SIGNATURE),
+    ]) {
+      const started = Date.now();
+      const error = await request().then(
+        () => null,
+        (caught: unknown) => caught
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect((error as Error).message).not.toContain("api-key");
+    }
+    expect(calls.slice(0, 3).map((call) => call.method)).toEqual([
+      "getLatestBlockhash",
+      "simulateTransaction",
+      "sendTransaction",
+    ]);
+    // The simulation checks no signature: Bench's isn't there yet.
+    expect(calls[1].params).toMatchObject([WIRE, { sigVerify: false }]);
+    for (const call of calls) expect(call.signal?.aborted).toBe(true);
+  });
+
+  test("the blockhash and the simulation fail as the node's time running out, nothing else", async () => {
+    hangingNode();
+    const rpc = createClaimFeesRpc(SECRET_RPC_URL, {
+      blockhashTimeoutMs: 30,
+      simulateTimeoutMs: 30,
+    });
+    // Taken through then(): a request without a limit would leave
+    // expect().rejects waiting past the test's own time.
+    for (const request of [
+      () => rpc.latestBlockhash(),
+      () => rpc.simulate(WIRE),
+    ])
+      expect(
+        await request().then(
+          () => null,
+          (caught: unknown) => caught
+        )
+      ).toBeInstanceOf(RelayTimeoutError);
   });
 });
 

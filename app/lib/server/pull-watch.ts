@@ -849,11 +849,17 @@ export async function checkPull(
   );
   if (sameSlot === "balance-missing") return { unchecked: "balance-missing" };
 
-  // The window and the context.
-  const window =
-    pullTransaction.accountKeys[0] === deps.benchPayer
-      ? await findWindow(rpc, pull.slot)
-      : null;
+  // The window and the context. A pull came through Bench if Bench's payer
+  // signed it: since step 10 the owner pays the pull's fee, and Bench's payer
+  // signs only to lend the rent of its wrapped-SOL account. (Before, it was
+  // the fee payer, the first signer, as on devnet's earlier pulls.)
+  const signers = pullTransaction.accountKeys.slice(
+    0,
+    pullTransaction.signerCount ?? 1
+  );
+  const window = signers.includes(deps.benchPayer)
+    ? await findWindow(rpc, pull.slot)
+    : null;
   const windowStartSlot = window ? window.startSlot : null;
   const contextReach = pull.blockTime - PULL_CONTEXT_SECONDS;
 

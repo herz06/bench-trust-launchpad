@@ -19,14 +19,17 @@
  * - **Publish profile**: permanent, asked twice by the page.
  * - **Pull liquidity**: the one place the passkey is asked for. Not while a
  *   restart is owed (the program refuses), not without a passkey (Settings),
- *   not where no SOL is behind the token, not before the code a pull needs
- *   is loaded, and only from what was read less than 45 seconds before it
- *   starts (a blockhash lasts about a minute): a pull that would start from
- *   an older read starts nothing, and the page reads again.
+ *   not where no SOL is behind the token, not while the owner's wallet
+ *   holds less than the pull costs it (its rent minimum, the fee and Jito's
+ *   tip: the owner pays them, decided 2026-11-13), not before the code a
+ *   pull needs is loaded, and only from what was read less than 45 seconds
+ *   before it starts (a blockhash lasts about a minute): a pull that would
+ *   start from an older read starts nothing, and the page reads again.
  */
 import type { Claimable } from "../claim-fees/chain";
 import { closableFrom, salePhaseOf } from "../market/sale";
 import type { OwnSale, PullReadiness } from "../pull/chain";
+import { walletNeedsFor } from "../pull/client";
 
 /** The owner's token as the page shows it. */
 export type MyTokenView =
@@ -181,7 +184,13 @@ export type PullBox =
   /** What a pull is built from is being loaded again (older than 45 seconds). */
   | { kind: "loading" }
   /** No SOL behind the token right now (after a pull, until someone buys): nothing to pull. */
-  | { kind: "nothing" };
+  | { kind: "nothing" }
+  /**
+   * The owner's wallet holds less than `needs`: its rent minimum, the
+   * pull's fee and, with `tip`, Jito's tip, which the owner pays. Nothing
+   * is asked of the passkey until it holds that much.
+   */
+  | { kind: "wallet_short"; needs: bigint; tip: boolean };
 
 /** How old what a pull is built from may be: a blockhash lasts about a minute, and the relay needs the rest. */
 export const PULL_INPUT_MAX_AGE_MS = 45_000;
@@ -208,8 +217,16 @@ export function pullBoxOf(input: {
       return { kind: "restart_owed" };
     case "no-pull-keys":
       return { kind: "no_passkey" };
-    case "ready":
+    case "ready": {
       if (input.trustedLamports === 0n) return { kind: "nothing" };
+      const pull = input.readiness.input;
+      const needs = walletNeedsFor(pull);
+      if (pull.walletLamports < needs)
+        return {
+          kind: "wallet_short",
+          needs,
+          tip: pull.config.tip !== null,
+        };
       return !input.prepared ||
         !pullMayStart({
           loadedAt: input.loadedAt,
@@ -217,9 +234,26 @@ export function pullBoxOf(input: {
         })
         ? { kind: "loading" }
         : { kind: "offer" };
+    }
     default:
       return null;
   }
+}
+
+/**
+ * Why no pull is offered while the owner's wallet holds too little, in
+ * plain words. `least` writes the amount as a least amount (money.ts:
+ * lamportsRounded, upwards), so that depositing what it names is enough.
+ */
+export function pullWalletShortText(
+  box: { needs: bigint; tip: boolean },
+  least: (lamports: bigint) => string
+): string {
+  return `Your wallet needs at least ${least(box.needs)} to pull: ${
+    box.tip
+      ? "the network fee and Jito's tip are paid from it"
+      : "the network fee is paid from it"
+  }. Deposit some SOL first.`;
 }
 
 /** Whether a pull may start now from what was read at `loadedAt`. */

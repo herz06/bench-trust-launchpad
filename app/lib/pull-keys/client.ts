@@ -45,6 +45,7 @@ import {
   type Blockhash,
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { createPullChainReader, readChainTime } from "../pull/chain";
 import {
   usablePullKeys,
   type FetchLike,
@@ -136,13 +137,19 @@ export type PasskeyClientDeps = {
   device?: PasskeyDevice;
   /** Default: the member's Turnkey session. */
   signTransaction?: (wire: string, wallet: Address) => Promise<string>;
-  /** Default: the config's RPC: a recent blockhash, and the budget measured by simulation. */
+  /** Default: the config's RPC: a recent blockhash, the budget measured by simulation, and the chain's clock. */
   chain?: {
     latestBlockhash(): Promise<{
       blockhash: Blockhash;
       lastValidBlockHeight: bigint;
     }>;
     estimateResourceLimits: EstimateResourceLimits;
+    /**
+     * The chain's clock now, in Unix seconds (pull/chain.ts:
+     * readChainTime): an approval's expiry counts from it, not from this
+     * device's clock.
+     */
+    chainTime(): Promise<bigint>;
   };
   /** Default: this browser's localStorage. */
   memory?: PasskeyMemory;
@@ -324,26 +331,30 @@ async function browserDevice(): Promise<PasskeyDevice> {
   return { create: createPasskey, approve: approveWithPasskey };
 }
 
+/** What a change asks the chain, through the config's RPC: the default of `deps.chain`. */
+export function rpcChain(
+  rpcUrl: string
+): NonNullable<PasskeyClientDeps["chain"]> {
+  const rpc = createSolanaRpc(rpcUrl);
+  const reader = createPullChainReader(rpcUrl);
+  return {
+    latestBlockhash: async () =>
+      (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send()).value,
+    estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
+    chainTime: () => readChainTime(reader),
+  };
+}
+
 async function working(
   input: PasskeyChangeInput,
   deps: PasskeyClientDeps
 ): Promise<Working> {
-  let chain = deps.chain;
-  if (!chain) {
-    const rpc = createSolanaRpc(input.config.rpcUrl);
-    chain = {
-      latestBlockhash: async () =>
-        (await rpc.getLatestBlockhash({ commitment: "confirmed" }).send())
-          .value,
-      estimateResourceLimits: estimateResourceLimitsFactory({ rpc }),
-    };
-  }
   return {
     input,
     fetch: deps.fetch ?? defaultFetch,
     device: deps.device ?? (await browserDevice()),
     sign: deps.signTransaction ?? signWithTurnkeySession,
-    chain,
+    chain: deps.chain ?? rpcChain(input.config.rpcUrl),
     memory: deps.memory ?? browserPasskeyMemory,
     now: deps.now ?? Date.now,
     stage: deps.onStage ?? (() => {}),
@@ -403,7 +414,8 @@ async function proofOf(
   created: NewPasskey
 ): Promise<SignedPasskeyApproval> {
   const { config, wallet } = w.input;
-  const expiresAt = approvalExpiry(w.now());
+  // From the chain's clock, read just before the prompt opens.
+  const expiresAt = approvalExpiry(await w.chain.chainTime());
   const challenge = pullKeyChallenge(
     config.programId,
     wallet,
@@ -439,7 +451,8 @@ async function approvalByRegisteredKey(
   const registered = registeredKeys(w);
   if (!state || registered.length === 0)
     throw new PasskeyChangeError("not_set_up", "No passkey is set up yet");
-  const expiresAt = approvalExpiry(w.now());
+  // From the chain's clock, read just before the prompt opens.
+  const expiresAt = approvalExpiry(await w.chain.chainTime());
   const challenge = keyChangeChallenge(
     config.programId,
     wallet,

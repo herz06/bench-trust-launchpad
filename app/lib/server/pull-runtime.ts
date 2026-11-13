@@ -37,9 +37,10 @@ export const PULL_PATHS: Record<Cluster, "plain" | "jito"> = {
 };
 
 /**
- * Relayed pulls, whose fee and tip Bench pays: 5 per member per 10 minutes.
- * A pull that didn't land needs a new one, so the limit leaves room for that
- * and stops floods.
+ * Relayed pulls: 5 per member per 10 minutes. The owner's wallet pays a
+ * pull's fee and tip, but each one Bench takes is a simulation on its RPC
+ * and a submission. A pull that didn't land needs a new one, so the limit
+ * leaves room for that and stops floods.
  */
 export const allowPullRelay = createRateLimiter(5, 10 * 60_000);
 
@@ -49,7 +50,7 @@ export function createPullRpc(
 ): PullRelayRpc & PullRpc & LeaderRpc {
   const rpc = createSolanaRpc(rpcUrl);
   return {
-    async simulate(transaction) {
+    async simulate(transaction, benchPayer) {
       const { value } = await rpc
         .simulateTransaction(transaction, {
           encoding: "base64",
@@ -57,9 +58,27 @@ export function createPullRpc(
           // the relay checks the member's signature itself.
           sigVerify: false,
           commitment: "confirmed",
+          // bench_payer's account after the pull, for a node that gives no
+          // balances with a simulation (pull-relay.ts: payerMovement).
+          accounts: { addresses: [benchPayer], encoding: "base64" },
         })
         .send();
-      return { err: value.err, logs: value.logs };
+      // A node before Agave 3.0 leaves the balances out altogether.
+      const before = value.preBalances ?? null;
+      const after = value.postBalances ?? null;
+      const payer = value.accounts?.[0] ?? null;
+      return {
+        err: value.err,
+        logs: value.logs,
+        balances:
+          before && after
+            ? {
+                before: before.map((lamports) => BigInt(lamports)),
+                after: after.map((lamports) => BigInt(lamports)),
+              }
+            : null,
+        benchPayerAfter: payer ? BigInt(payer.lamports) : null,
+      };
     },
     async signatureStatus(signature) {
       const {

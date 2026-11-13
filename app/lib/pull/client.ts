@@ -7,11 +7,16 @@
  *                        | { status: "expired" }
  *                        | { status: "unknown", signature }
  *
+ * 0. The owner's wallet pays the pull's fee and, where pulls go through
+ *    Jito, its tip (decided 2026-11-13). Where the page's read found it
+ *    holding less than that and its rent minimum, the pull stops here,
+ *    before the passkey is asked (`wallet_short`).
  * 1. The passkey approves exactly this pull: a WebAuthn assertion over the
  *    pull's challenge (the token, the owner's pull-keys counter, an expiry
- *    about two minutes ahead).
+ *    four minutes after the chain's clock as the page read it).
  * 2. The transaction is built here (transactions.ts).
- * 3. The owner's wallet signs it, in this browser's Turnkey session.
+ * 3. The owner's wallet signs it, in this browser's Turnkey session, as
+ *    the transaction's fee payer.
  * 4. Only then does it leave for Bench: `POST /api/pull/relay`, which checks
  *    it, adds bench_payer's signature and submits it privately.
  *
@@ -37,6 +42,7 @@ import {
   type Address,
   type Blockhash,
 } from "@solana/kit";
+import { formatSolExact } from "../money";
 import {
   approvalExpiry,
   derToLowS,
@@ -47,9 +53,9 @@ import {
   toSignedApproval,
   type AssertionParts,
 } from "../pull-keys/encoding";
-import { memberSigner, type FetchLike } from "../trusted-sale/client";
+import type { FetchLike } from "../trusted-sale/client";
 import { pickTipAccount } from "./jito";
-import { buildPullTransaction } from "./transactions";
+import { buildPullTransaction, pullWalletNeeds } from "./transactions";
 
 export type { FetchLike };
 
@@ -85,6 +91,16 @@ export type PullInput = {
   pullKeys: PullKeysState;
   /** A recent blockhash: the pull can land for about a minute after it. */
   lifetime: { blockhash: Blockhash; lastValidBlockHeight: bigint };
+  /**
+   * The chain's clock when the blockhash was read (the Clock sysvar, Unix
+   * seconds): the approval's expiry counts from it, never from this
+   * device's clock, which may be minutes off.
+   */
+  chainTime: bigint;
+  /** What the owner's wallet held then, in lamports: it pays the pull's fee and tip. */
+  walletLamports: bigint;
+  /** The rent minimum of a wallet on the cluster: the owner's must keep it. */
+  walletMinimum: bigint;
 };
 
 /** Where a pull stands: the passkey and the transaction, the wallet's signature, Bench's relay. */
@@ -114,9 +130,12 @@ export type PullClientDeps = {
     rpId: string;
     challenge: Uint8Array;
   }) => Promise<AssertionParts>;
-  /** Default: the member's Turnkey session (signTurnkeySolanaTransaction). */
+  /** Default: the member's Turnkey session (signTurnkeySolanaTransaction), as the owner. */
   signTransaction?: (wire: string) => Promise<string>;
-  /** Milliseconds; tests inject. */
+  /**
+   * Milliseconds, for `deadline` only; tests inject. The approval's expiry
+   * follows the chain's clock (`input.chainTime`).
+   */
   now?: () => number;
   /** Picks Jito's tip account; tests inject. */
   random?: () => number;
@@ -156,14 +175,26 @@ export function usablePullKeys(
   return matured ? [pullKeys.recoveryKey] : pullKeys.keys;
 }
 
-/** Signs with the member's Turnkey wallet, in this browser's signing session. */
-async function signWithTurnkeySession(wire: string): Promise<string> {
+/** What a pull tips by the page's config, in lamports: nothing where pulls don't go through Jito. */
+export function pullTipLamports(config: PullPageConfig): bigint {
+  return config.tip ? BigInt(config.tip.lamports) : 0n;
+}
+
+/** The least the owner's wallet must hold for a pull from `input` (transactions.ts: pullWalletNeeds). */
+export function walletNeedsFor(input: PullInput): bigint {
+  return pullWalletNeeds({
+    walletMinimum: input.walletMinimum,
+    tipLamports: pullTipLamports(input.config),
+  });
+}
+
+/** Signs with the member's Turnkey wallet, in this browser's signing session: the owner's, the pull's fee payer. */
+async function signWithTurnkeySession(
+  wire: string,
+  owner: Address
+): Promise<string> {
   const { signWithTurnkey } = await import("../turnkey/client");
-  const signed = await signWithTurnkey(
-    // The transaction's one signer besides its fee payer, Bench's payer.
-    memberSigner(wire),
-    getBase64Encoder().encode(wire)
-  );
+  const signed = await signWithTurnkey(owner, getBase64Encoder().encode(wire));
   return getBase64Decoder().decode(signed);
 }
 
@@ -235,12 +266,20 @@ export async function pullLiquidity(
   input: PullInput,
   deps: PullClientDeps = {}
 ): Promise<PullOutcome> {
-  const nowMs = (deps.now ?? Date.now)();
   const { config } = input;
+
+  // 0. The owner's wallet pays: without enough, nothing is asked of anyone.
+  const needs = walletNeedsFor(input);
+  if (input.walletLamports < needs)
+    throw new PullRequestError(
+      "wallet_short",
+      `Your wallet needs at least ${formatSolExact(needs)} to pull: the network fee${config.tip ? " and Jito's tip are" : " is"} paid from it`,
+      0
+    );
 
   // 1. The passkey, over this pull's challenge.
   deps.onStage?.("preparing");
-  const expiresAt = approvalExpiry(nowMs);
+  const expiresAt = approvalExpiry(input.chainTime);
   const challenge = pullChallenge(
     config.programId,
     input.mint,
@@ -253,7 +292,7 @@ export async function pullLiquidity(
   });
   // Which of the owner's keys signed: the assertion doesn't say.
   const key = await findSigningKey(
-    usablePullKeys(input.pullKeys, BigInt(Math.floor(nowMs / 1000))),
+    usablePullKeys(input.pullKeys, input.chainTime),
     derToLowS(assertion.signatureDer),
     signedMessage(assertion.authenticatorData, assertion.clientDataJSON)
   );
@@ -303,9 +342,10 @@ export async function pullLiquidity(
 
   // 3. The wallet; 4. Bench, the first request this pull makes.
   deps.onStage?.("signing");
-  const signed = await (deps.signTransaction ?? signWithTurnkeySession)(
-    unsigned
-  );
+  const signed = await (
+    deps.signTransaction ??
+    ((wire: string) => signWithTurnkeySession(wire, input.owner))
+  )(unsigned);
   inTime();
   deps.onStage?.("confirming");
   return relay(

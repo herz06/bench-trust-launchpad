@@ -390,7 +390,8 @@ suite(
     /** The owner's pull key, as Settings registers it: a close needs one. */
     async function registerPullKey(ownerId: string, origin: string) {
       const passkey = await createSoftwarePasskey(origin);
-      const expiresAt = approvalExpiry();
+      // The surfnet's clock, which the program holds the expiry to.
+      const expiresAt = approvalExpiry(await chainNow());
       const proof = await passkey.approve(
         pullKeyChallenge(
           BENCH_PROGRAM_ADDRESS,

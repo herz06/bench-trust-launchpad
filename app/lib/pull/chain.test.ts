@@ -1,7 +1,8 @@
 /**
  * What a page loads so a pull is ready: the owner's live token, its pool from
- * the launch record, the registered pull keys with their counter, and a
- * blockhash; and what it says when the owner can't pull. Against accounts
+ * the launch record, the registered pull keys with their counter, a
+ * blockhash, the chain's clock and what the owner's wallet holds against its
+ * minimum; and what it says when the owner can't pull. Against accounts
  * encoded as the program writes them, in a fake reader:
  *   bun test app/lib/pull
  */
@@ -9,6 +10,7 @@ import { describe, expect, test } from "bun:test";
 import {
   address,
   getAddressEncoder,
+  getBase64Decoder,
   getProgramDerivedAddress,
   type Address,
   type Blockhash,
@@ -25,7 +27,9 @@ import {
 } from "../../generated/bench";
 import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
 import {
+  createPullChainReader,
   loadPullInput,
+  readChainTime,
   readPullKeysState,
   type PullChainReader,
 } from "./chain";
@@ -40,6 +44,25 @@ const pool: Address = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
 const position = address("So11111111111111111111111111111111111111112");
 const BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi" as Blockhash;
 const NO_KEY = new Uint8Array(33);
+const CLOCK = address("SysvarC1ock11111111111111111111111111111111");
+const SYSVARS = address("Sysvar1111111111111111111111111111111111111");
+const SYSTEM = address("11111111111111111111111111111111");
+/** The chain's clock in these tests: far from any device's, so a device clock can't stand in for it. */
+const CHAIN_TIME = 1_800_000_123n;
+/** A wallet's rent minimum at 5,080 lamports a byte, as on devnet and mainnet. */
+const WALLET_MINIMUM = 650_240n;
+
+/** The Clock sysvar's 40 bytes, with `unixTimestamp` in its last 8 (the rest as a cluster has them). */
+function clockData(unixTimestamp: bigint): Uint8Array {
+  const data = new Uint8Array(40);
+  const view = new DataView(data.buffer);
+  view.setBigUint64(0, 400_000_000n, true); // slot
+  view.setBigInt64(8, unixTimestamp - 90_000n, true); // the epoch's start
+  view.setBigUint64(16, 900n, true); // epoch
+  view.setBigUint64(24, 901n, true); // leader schedule epoch
+  view.setBigInt64(32, unixTimestamp, true);
+  return data;
+}
 
 const config: PullPageConfig = {
   programId: BENCH_PROGRAM_ADDRESS,
@@ -51,9 +74,17 @@ const config: PullPageConfig = {
 const first = await createSoftwarePasskeyFromSeed(ORIGIN, "the owner");
 const second = await createSoftwarePasskeyFromSeed(ORIGIN, "a second");
 
-/** A chain of accounts the program wrote, and how often the blockhash was asked for. */
+/** A chain of accounts the program wrote, with its clock, and how often the blockhash was asked for. */
 function chain() {
-  const accounts = new Map<Address, { owner: Address; data: Uint8Array }>();
+  const accounts = new Map<
+    Address,
+    { owner: Address; lamports: bigint; data: Uint8Array }
+  >();
+  accounts.set(CLOCK, {
+    owner: SYSVARS,
+    lamports: 1_169_280n,
+    data: clockData(CHAIN_TIME),
+  });
   let blockhashes = 0;
   const reader: PullChainReader = {
     account: async (at) => accounts.get(at) ?? null,
@@ -61,17 +92,22 @@ function chain() {
       blockhashes += 1;
       return { blockhash: BLOCKHASH, lastValidBlockHeight: 1_000n };
     },
+    walletMinimum: async () => WALLET_MINIMUM,
   };
   const write = (
     at: Address,
     data: Uint8Array,
     programId: Address = BENCH_PROGRAM_ADDRESS
-  ) => accounts.set(at, { owner: programId, data });
+  ) => accounts.set(at, { owner: programId, lamports: 1_000_000n, data });
 
   return {
     reader,
     accounts,
     blockhashes: () => blockhashes,
+    /** The owner's wallet, holding `lamports`. */
+    wallet(lamports: bigint) {
+      accounts.set(owner, { owner: SYSTEM, lamports, data: new Uint8Array() });
+    },
     async token(phase: SalePhase, of: Address = owner) {
       const [at] = await findTokenStatePda({ owner });
       write(
@@ -155,11 +191,12 @@ function chain() {
 }
 
 describe("loadPullInput", () => {
-  test("a live token with pull keys is ready: the pool from the launch record, the keys in use, their counter and a blockhash", async () => {
+  test("a live token with pull keys is ready: the pool from the launch record, the keys in use, their counter, a blockhash, the chain's clock and the owner's wallet", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
     await c.record({ pulls: 2 });
     await c.keys({ counter: 9n });
+    c.wallet(2_000_000n);
 
     expect(await loadPullInput(c.reader, config, owner)).toEqual({
       status: "ready",
@@ -177,9 +214,32 @@ describe("loadPullInput", () => {
           recoveryStartedAt: 0n,
         },
         lifetime: { blockhash: BLOCKHASH, lastValidBlockHeight: 1_000n },
+        chainTime: CHAIN_TIME,
+        walletLamports: 2_000_000n,
+        walletMinimum: WALLET_MINIMUM,
       },
     });
     expect(c.blockhashes()).toBe(1);
+  });
+
+  test("an owner's wallet with nothing in it, which the chain doesn't keep, holds 0", async () => {
+    const c = chain();
+    await c.token(SalePhase.Live);
+    await c.record();
+    await c.keys();
+    const loaded = await loadPullInput(c.reader, config, owner);
+    expect(loaded.status === "ready" && loaded.input.walletLamports).toBe(0n);
+  });
+
+  test("no pull is made ready without the chain's clock: a read that can't give it fails", async () => {
+    const c = chain();
+    await c.token(SalePhase.Live);
+    await c.record();
+    await c.keys();
+    c.accounts.delete(CLOCK);
+    expect(loadPullInput(c.reader, config, owner)).rejects.toThrow(
+      "The chain's clock can't be read"
+    );
   });
 
   test("a pending recovery comes along, so the page knows which key can approve", async () => {
@@ -319,5 +379,116 @@ describe("readPullKeysState", () => {
     expect(
       await readPullKeysState(c.reader, BENCH_PROGRAM_ADDRESS, owner)
     ).toBeNull();
+  });
+});
+
+describe("readChainTime", () => {
+  test("the Clock sysvar's unix_timestamp: its last 8 bytes, signed", async () => {
+    const c = chain();
+    expect(await readChainTime(c.reader)).toBe(CHAIN_TIME);
+    // Before 1970 too: the program's clock is an i64.
+    c.accounts.set(CLOCK, {
+      owner: SYSVARS,
+      lamports: 1_169_280n,
+      data: clockData(-5n),
+    });
+    expect(await readChainTime(c.reader)).toBe(-5n);
+  });
+
+  test("only the Clock itself: missing, under another program, or of another size, it throws", async () => {
+    const c = chain();
+    const clock = c.accounts.get(CLOCK)!;
+    for (const wrong of [
+      null,
+      { ...clock, owner: SYSTEM },
+      { ...clock, data: clock.data.subarray(0, 39) },
+      { ...clock, data: Uint8Array.from([...clock.data, 0]) },
+    ]) {
+      if (wrong) c.accounts.set(CLOCK, wrong);
+      else c.accounts.delete(CLOCK);
+      expect(readChainTime(c.reader)).rejects.toThrow(
+        "The chain's clock can't be read"
+      );
+    }
+  });
+});
+
+describe("the browser's reader", () => {
+  /** An RPC answering each method with `answers[method]`, and what it was asked; fetch is put back after. */
+  async function askingRpc<T>(
+    answers: Record<string, unknown>,
+    run: () => Promise<T>
+  ): Promise<{ result: T; asked: { method: string; params: unknown[] }[] }> {
+    const asked: { method: string; params: unknown[] }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      asked.push(body);
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: answers[body.method],
+        }),
+        { headers: { "content-type": "application/json" } }
+      );
+    }) as typeof fetch;
+    try {
+      return { result: await run(), asked };
+    } finally {
+      globalThis.fetch = real;
+    }
+  }
+
+  test("asks the page's RPC at confirmed: an account's owner, lamports and data, and a wallet's rent minimum", async () => {
+    const reader = createPullChainReader("http://rpc.test");
+    const { result, asked } = await askingRpc(
+      {
+        getAccountInfo: {
+          context: { slot: 1 },
+          value: {
+            owner: SYSVARS,
+            lamports: 1_169_280,
+            data: [getBase64Decoder().decode(clockData(CHAIN_TIME)), "base64"],
+            executable: false,
+            rentEpoch: 0,
+            space: 40,
+          },
+        },
+        getMinimumBalanceForRentExemption: 650_240,
+      },
+      async () => ({
+        clock: await reader.account(CLOCK),
+        time: await readChainTime(reader),
+        minimum: await reader.walletMinimum(),
+      })
+    );
+    expect(result.clock).toEqual({
+      owner: SYSVARS,
+      lamports: 1_169_280n,
+      data: clockData(CHAIN_TIME),
+    });
+    expect(result.time).toBe(CHAIN_TIME);
+    expect(result.minimum).toBe(WALLET_MINIMUM);
+    expect(asked.map(({ method, params }) => [method, params])).toEqual([
+      [
+        "getAccountInfo",
+        [CLOCK, { encoding: "base64", commitment: "confirmed" }],
+      ],
+      [
+        "getAccountInfo",
+        [CLOCK, { encoding: "base64", commitment: "confirmed" }],
+      ],
+      ["getMinimumBalanceForRentExemption", [0, { commitment: "confirmed" }]],
+    ]);
+  });
+
+  test("an account nothing lives at is null: a wallet that never held a lamport", async () => {
+    const reader = createPullChainReader("http://rpc.test");
+    const { result } = await askingRpc(
+      { getAccountInfo: { context: { slot: 1 }, value: null } },
+      () => reader.account(owner)
+    );
+    expect(result).toBeNull();
   });
 });

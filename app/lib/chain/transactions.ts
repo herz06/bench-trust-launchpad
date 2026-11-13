@@ -96,6 +96,12 @@ export type WatchTransaction = {
    */
   accountKeys: readonly Address[];
   /**
+   * How many of `accountKeys`, from the first, signed the transaction: one
+   * per signature, since a message lists its signers first. Absent where the
+   * node's answer didn't say.
+   */
+  signerCount?: number;
+  /**
    * The token accounts' amounts before and after the transaction. A node
    * records them only for a transaction that names a token program, and
    * only for the accounts that are token accounts at that moment: an account

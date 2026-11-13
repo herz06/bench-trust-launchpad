@@ -2,7 +2,6 @@ import {
   AccountRole,
   addEncoderSizePrefix,
   address,
-  createAddressWithSeed,
   createSolanaRpc,
   getAddressDecoder,
   getAddressEncoder,
@@ -18,6 +17,13 @@ import {
   type Instruction,
   type Nonce,
 } from "@solana/kit";
+import {
+  CLOSE_NONCE_SEED_PREFIX,
+  closeNonceAddress,
+  closeNonceAddresses,
+  closeNonceSeed,
+  MAX_CLOSE_NONCES,
+} from "../close-sale/nonce-accounts";
 import type { AccountReader, ChainAccount } from "./token-chain";
 
 /**
@@ -29,6 +35,8 @@ import type { AccountReader, ChainAccount } from "./token-chain";
  * - The pool is derived, not stored: account i sits at
  *   `createAccountWithSeed(bench_payer, "close-nonce-<i>", System Program)`,
  *   so it needs no key of its own and follows from bench_payer's address.
+ *   The derivation is browser-safe (../close-sale/nonce-accounts.ts): an
+ *   owner's browser holds a close to the same pool.
  *   `scripts/create-close-nonces.ts` creates the accounts.
  * - bench_payer is each account's nonce authority: it signs every close as
  *   the fee payer anyway, so the nonce needs no further signer.
@@ -50,14 +58,15 @@ const RENT_SYSVAR_ADDRESS = address(
   "SysvarRent111111111111111111111111111111111"
 );
 
-/** Account i's seed is this prefix and i in decimal. */
-export const CLOSE_NONCE_SEED_PREFIX = "close-nonce-";
-/**
- * The pool's upper bound: indexes 0 to 31. The relay accepts no nonce account
- * beyond it, and the whole pool is read in one `getMultipleAccounts` request
- * (which takes at most 100 addresses).
- */
-export const MAX_CLOSE_NONCES = 32;
+// Where the pool lives is worked out in one place, which an owner's browser
+// uses too (../close-sale/nonce-accounts.ts).
+export {
+  CLOSE_NONCE_SEED_PREFIX,
+  closeNonceAddress,
+  closeNonceAddresses,
+  closeNonceSeed,
+  MAX_CLOSE_NONCES,
+};
 /** A nonce account: version (4), state (4), authority (32), nonce (32), fee per signature (8). */
 export const NONCE_ACCOUNT_SIZE = 80;
 
@@ -68,39 +77,6 @@ const NONCE_STATE_INITIALIZED = 1;
 /** The System Program's instruction indexes (a u32, little-endian). */
 const CREATE_ACCOUNT_WITH_SEED = 3;
 const INITIALIZE_NONCE_ACCOUNT = 6;
-
-/** The seed of the pool's account `index`: `close-nonce-<index>`. */
-export function closeNonceSeed(index: number): string {
-  if (!Number.isInteger(index) || index < 0 || index >= MAX_CLOSE_NONCES)
-    throw new RangeError(
-      `A close nonce's index runs from 0 to ${MAX_CLOSE_NONCES - 1}`
-    );
-  return `${CLOSE_NONCE_SEED_PREFIX}${index}`;
-}
-
-/** The address of the pool's account `index`, derived from bench_payer and its seed. */
-export async function closeNonceAddress(
-  benchPayer: Address,
-  index: number
-): Promise<Address> {
-  return await createAddressWithSeed({
-    baseAddress: benchPayer,
-    programAddress: SYSTEM_PROGRAM_ADDRESS,
-    seed: closeNonceSeed(index),
-  });
-}
-
-/** The pool's first `count` addresses, in index order (all of them by default). */
-export async function closeNonceAddresses(
-  benchPayer: Address,
-  count: number = MAX_CLOSE_NONCES
-): Promise<Address[]> {
-  return await Promise.all(
-    Array.from({ length: count }, (_, index) =>
-      closeNonceAddress(benchPayer, index)
-    )
-  );
-}
 
 /** What an initialized nonce account says. */
 export type NonceAccount = {
