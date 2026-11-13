@@ -828,7 +828,10 @@ Details and exact values live in the files above.
         - `scripts/ci/live-damm.ts`: mainnet's DAMM v2 program data must be the fixture the tests run (`cp_amm.so`) followed by zeros. A copy of the fixture with one byte changed makes it fail and name the slot to look at. A run started by hand can name another endpoint (`rpc`).
         - The end-to-end tests of the close, launch and payout, the pull with its fee claims, trades and a member's cost, on a Surfpool that forks mainnet, where DAMM v2 is mainnet's own build. Locally on 2026-11-13: 47 tests in about 8 minutes, no request refused for its rate on the public endpoint.
         - Both read mainnet through its public endpoint and send nothing to it. A failure is GitHub's usual failure mail.
-        - **[VERIFY]** on GitHub, once merged (a run started by hand needs the workflow on `main`): one run by hand, green; one by hand with `rpc` set to devnet's public endpoint, whose DAMM v2 is another build, failing and mailing; and what a run costs in Actions minutes.
+        - **Verified on GitHub on 2026-11-13,** after the merge (runs 43456790585 and 43456804905):
+            - A run by hand against mainnet: green in 12.5 minutes (the build check under a minute, the end-to-end tests on the fork 11.8 minutes).
+            - A run by hand with `rpc` set to devnet's public endpoint: its build check failed, as it must, since devnet runs another build of DAMM v2. The run failed; GitHub mails a failed run to whoever started it (the mail itself not checked here). The fork's tests passed (18.9 minutes).
+            - So a weekly run costs about 13 to 20 Actions minutes (GitHub rounds each job up to the minute), about 1 to 1.5 hours a month, against the 2 hours estimated in the plan.
 
 ## Questions for Meteora
 
