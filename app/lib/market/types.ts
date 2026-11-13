@@ -337,3 +337,50 @@ export type MarketErrorCode =
 export type MarketErrorPayload = {
   error: { code: MarketErrorCode; message: string };
 };
+
+/**
+ * One wallet's place on the leaderboard (`GET /api/market/leaderboard`):
+ * public chain data, a wallet with its TT number where it owns a Bench
+ * token, never a name. The browser puts a name to a TT number only where
+ * the viewer may see who it is (app/lib/people/join.ts; decided 2026-11-12).
+ */
+export type LeaderboardRow = {
+  /** 1 for the most. */
+  rank: number;
+  wallet: string;
+  /** The number of the token this wallet owns; null if it owns none. */
+  tt: number | null;
+  /** Its live Bench tokens at the market's price and its open trusted-sale deposits. */
+  value: MarketAmount;
+  /** The SOL behind the wallet's own token, where that token is live; null otherwise. */
+  trustedWith: MarketAmount | null;
+};
+
+/** `GET /api/market/leaderboard`: one page of the ranking, the most first. */
+export type LeaderboardPayload = {
+  /** Unix time, in seconds, when the ranking was worked out: up to a minute ago. */
+  readAt: number;
+  /**
+   * Unix time, in seconds, of the oldest holders read that the ranking took
+   * from what the holders job stored; null where every token's holders were
+   * read from the chain for it.
+   */
+  storedSince: number | null;
+  /** Every live token's holders were read whole; false: some figures may be too low. */
+  complete: boolean;
+  solUsd: SolUsdRate | null;
+  /** How many wallets are ranked. */
+  total: number;
+  rows: LeaderboardRow[];
+};
+
+/**
+ * `GET /api/market/leaderboard/values`: what every ranked wallet is worth,
+ * in lamports, the most first, and nothing else: the viewer's own browser
+ * finds its place among them, so no request names the viewer's wallet.
+ */
+export type LeaderboardValuesPayload = {
+  /** The same ranking's time as a page of it gives. */
+  readAt: number;
+  values: string[];
+};

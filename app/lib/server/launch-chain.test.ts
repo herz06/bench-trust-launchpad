@@ -41,6 +41,7 @@ import {
   effectivePhase,
   findLaunchRecordAddress,
   LAUNCH_RENT_BUDGET_LAMPORTS,
+  listDeposits,
   listEmptyTickets,
   listSales,
   listSalesInPhase,
@@ -816,6 +817,25 @@ describe("what the catch-up job lists", () => {
       ).toEqual([addressOf(1)]);
     } finally {
       tickets.close();
+    }
+
+    // Deposits, for the leaderboard: every ticket above 0, at what it holds
+    // now, with its depositor and mint.
+    const deposits = await rpcStub(
+      [ticket(1, 5_000_000n), ticket(2, 0n), ticket(3, 0n), ticket(4, 7n)],
+      {
+        accounts: [ticket(1, 0n), ticket(3, 3_000_000n), ticket(4, 7n)],
+      }
+    );
+    try {
+      // 1 was withdrawn since; 2 was closed since; 3 was deposited into
+      // again; 4 is as it was.
+      expect(await listDeposits(deposits.url)).toEqual([
+        { mint: MINT, depositor: addressOf(43), amount: 3_000_000n },
+        { mint: MINT, depositor: addressOf(44), amount: 7n },
+      ]);
+    } finally {
+      deposits.close();
     }
 
     // Launch records: the count as the record has it now.

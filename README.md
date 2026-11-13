@@ -150,7 +150,7 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 
 ## Database
 
-`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back) and `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token"). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
+`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back), `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token") and `0012_token_holders` (who holds each live token, as the holders job read it; see Leaderboard). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
 
 Local Postgres runs in WSL on port **5433**, reachable as `localhost:5433` from WSL and Windows alike (`sudo service postgresql start` if it isn't running). Port 5432 on Windows may be another server, such as phase 1's own local one. Run the database tests in WSL with Bun; they hang under Bun on Windows. The URL must be a superuser's, since the tests create and drop their own databases:
 
@@ -187,6 +187,24 @@ What a member holds is read by their own browser through the browser's RPC, neve
 - **Invested** (`app/lib/portfolio/load-costs.ts`): the average cost of the tokens held now, from the history of their accounts, kept in the browser between visits. Only My Portfolio asks for it.
 - **Deposit** shows the wallet's address with a QR code. **Withdraw** (`app/lib/withdraw/`) is one System Program transfer built, simulated, signed through the Turnkey session and sent from the browser like a trade; it goes only to a wallet or to an address nothing lives at yet.
 - `npm run portfolio:devnet -- <handle>` holds the page's figures for a generated member against a second opinion worked out from balances alone (read-only).
+
+## Leaderboard
+
+`/leaderboard` ranks every wallet that holds a live Bench token or a deposit in a trusted sale by what that is worth, as My Portfolio counts it (`docs/README__Bench.md`, Leaderboard; `docs/docs-index.md`, step 9, part 9).
+
+- **The ranking** (`app/lib/server/leaderboard.ts`, `leaderboard-runtime.ts`) is worked out on the server from public chain data, at most once a minute while someone looks: the market's live tokens and prices, each live token's holders, and every ticket above 0 (`listDeposits`). A wallet gets its TT number only where Bench confirms it, as in a trade list (`trader-numbers.ts`).
+- **The routes** are public and read no session: `GET /api/market/leaderboard?offset=&limit=` (25 rows by default, 100 at most) and `GET /api/market/leaderboard/values`, what every ranked wallet is worth, without the wallets. A row is a wallet with its TT number and figures, never a name: the browser puts names to numbers from the people lists, where the viewer may see who it is.
+- **The viewer's own row** is worked out in their browser (`app/lib/market/leaderboard-rows.ts`): their worth as My Portfolio counts it, and their place among the values. No request names their wallet.
+- **Holders:** up to `LEADERBOARD_LIVE_TOKENS` live tokens (50 by default; `.env.example`) they are read from the chain through the holders book that a token's page uses. Above that, the ranking takes what the holders job stored:
+
+  ```bash
+  npm run index-holders -- --dry-run   # reads every live token's holders and counts them; stores nothing
+  npm run index-holders -- --run       # stores them, replacing each token's rows in one transaction
+  ```
+
+  The job needs the server's RPC and the database, and no key; it prints counts only. It isn't scheduled yet, like the settle job.
+
+- `npm run leaderboard:devnet` (read-only) works the ranking out three ways and compares them to the lamport: on demand, from what the job stored (run `npm run index-holders -- --run` first), and its own sum from the chain's token accounts and tickets.
 
 ## Pull keys (dev page)
 

@@ -154,8 +154,10 @@ describe("how this test reads sources", () => {
 describe("the routes under /api/market/", () => {
   const routes = routeFiles("app/api/market");
 
-  test("there are the five", () => {
+  test("there are the seven", () => {
     expect(routes).toEqual([
+      "app/api/market/leaderboard/route.ts",
+      "app/api/market/leaderboard/values/route.ts",
       "app/api/market/people/route.ts",
       "app/api/market/tokens/[number]/participants/route.ts",
       "app/api/market/tokens/[number]/route.ts",
@@ -183,25 +185,29 @@ describe("the routes under /api/market/", () => {
       // And the modules they do load are the market's own.
       expect(files).toContain("app/lib/server/market-runtime.ts");
     }
-  });
+    // Reading every module each route loads takes a few seconds on a slow
+    // disk: more than a test gets by default.
+  }, 30_000);
 
   /**
-   * The one thing a market route reads of a request besides its path: the
-   * trades route's cursor, which says which page of trades is asked for.
+   * What a market route reads of a request besides its path: which page is
+   * asked for, the trades route's cursor and the leaderboard's offset and
+   * limit. Nothing that says who asks.
    */
-  const QUERY: Record<string, string> = {
-    "app/api/market/tokens/[number]/trades/route.ts": "before",
+  const QUERY: Record<string, readonly string[]> = {
+    "app/api/market/tokens/[number]/trades/route.ts": ["before"],
+    "app/api/market/leaderboard/route.ts": ["offset", "limit"],
   };
 
-  test("a route takes nothing from the request but what its path names, and the trades route its page's cursor", () => {
+  test("a route takes nothing from the request but what its path names, and a page's place in a list", () => {
     for (const route of routes) {
       let source = codeOf(readFileSync(path.join(ROOT, route), "utf8"));
-      const query = QUERY[route];
-      if (query) {
+      for (const query of QUERY[route] ?? []) {
         // Read once, by its name, and nothing else of the URL.
         const read = `new URL(request.url).searchParams.get("${query}")`;
-        expect({ route, reads: source.split(read).length - 1 }).toEqual({
+        expect({ route, query, reads: source.split(read).length - 1 }).toEqual({
           route,
+          query,
           reads: 1,
         });
         source = source.replace(read, "");

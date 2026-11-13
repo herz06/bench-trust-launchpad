@@ -16,6 +16,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint",
+    "index-holders": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/index-holders.ts",
     "index-tokens": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/index-tokens.ts",
     "open-tokens": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/open-tokens.ts",
     "pull:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/pull-devnet.ts",
@@ -25,6 +26,7 @@
     "test": "bun test --conditions=react-server ./app",
     "test:e2e": "bun test --conditions=react-server ./tests/e2e",
     "trade:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/trade-devnet.ts",
+    "leaderboard:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/leaderboard-devnet.ts",
     "portfolio:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/portfolio-devnet.ts",
     "trusted-sale:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/trusted-sale-devnet.ts"
   },

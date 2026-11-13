@@ -1,6 +1,6 @@
 import "server-only";
 import type { Address } from "@solana/kit";
-import { SalePhase } from "../../generated/bench";
+import { BENCH_PROGRAM_ADDRESS, SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
 import { createCachedRead, type CachedRead } from "./cached-read";
@@ -8,6 +8,7 @@ import {
   asOneReader,
   createChainHistory,
   sharedPacedSender,
+  type PacedSender,
 } from "./chain-history";
 import { connectionCounts } from "./connections";
 import {
@@ -17,7 +18,13 @@ import {
   type HoldersRead,
 } from "./holders-book";
 import { serverEnv, type Cluster } from "./env";
-import { listSales, type SaleSummary } from "./launch-chain";
+import { listDeposits, listSales, type SaleSummary } from "./launch-chain";
+import type { LeaderboardDependencies } from "./leaderboard-handlers";
+import {
+  createLeaderboard,
+  LEADERBOARD_SOURCE_TIMEOUT_MS,
+  type LeaderboardDeps,
+} from "./leaderboard-runtime";
 import { readMarketSnapshot, type TokenMarket } from "./market-chain";
 import type {
   MarketHandlerDependencies,
@@ -43,6 +50,7 @@ import {
 } from "./sale-book";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
+import { createTokenHoldersStore } from "./token-holders-store";
 import {
   createTokenDirectory,
   type TokenDirectory,
@@ -172,7 +180,38 @@ export type MarketSnapshots = {
    * there are no figures of it to serve. Never rejects.
    */
   saleFigures(number: string): Promise<SaleFiguresRead | null>;
+  /**
+   * Every listed token's owner with its token's number, live or in its
+   * sale, from the same list as `liveTokens`; null without any list. Never
+   * rejects. A number or a wallet that the list has more than once stands
+   * for nothing: the program gives each number one token and each wallet
+   * one token.
+   *
+   * For the leaderboard (leaderboard-runtime.ts), whose rows show a wallet
+   * with its TT number: the chain shows that link to anyone, and no name
+   * ever goes with it (decided 2026-11-12; docs/connections-and-approvals.md,
+   * Hidden wallets).
+   */
+  owners(): Promise<ReadonlyMap<Address, number> | null>;
 };
+
+/** Each owner with its number, where neither is listed more than once (see `owners`). */
+export function ownersOf(
+  tokens: readonly Pick<SaleSummary, "number" | "owner">[]
+): ReadonlyMap<Address, number> {
+  const timesNumbered = new Map<number, number>();
+  for (const { number } of tokens)
+    timesNumbered.set(number, (timesNumbered.get(number) ?? 0) + 1);
+  const owners = new Map<Address, number>();
+  const twice = new Set<Address>();
+  for (const { owner, number } of tokens) {
+    if (timesNumbered.get(number) !== 1) continue;
+    if (owners.has(owner)) twice.add(owner);
+    owners.set(owner, number);
+  }
+  for (const owner of twice) owners.delete(owner);
+  return owners;
+}
 
 /** The list as it is kept: the live tokens, and the others by their number as text. */
 type Listed = {
@@ -332,6 +371,10 @@ export function createMarketSnapshots(deps: {
   const sale = async (number: string) =>
     (await list.get())?.value.sales.get(number) ?? null;
   return {
+    async owners() {
+      const value = (await list.get())?.value;
+      return value ? ownersOf([...value.live, ...value.sales.values()]) : null;
+    },
     async snapshot() {
       return (await snapshots.get())?.value ?? null;
     },
@@ -904,6 +947,65 @@ export function ownerHoldersDependencies(): {
   return {
     holders: ownerHolders,
     partyNumbers: serverSales().partyNumbers,
+  };
+}
+
+// ---------------------------------------------------------------- the leaderboard
+
+/**
+ * Where this server's leaderboard comes from (leaderboard-runtime.ts), public
+ * chain data all of it:
+ * - the live tokens and their prices: the market's snapshot;
+ * - every token's owner on the chain: the market's list (`owners`), and the
+ *   numbers Bench confirms of them: the sales' reading of token numbers
+ *   (trader-numbers.ts), which a sale's participants and an owner's holders
+ *   ask too, so a wallet told there is told here;
+ * - a live token's holders: the server's one holders book, asked with the
+ *   token's mark as a token's route and an owner's list ask it, so the three
+ *   set off each read once between them;
+ * - above `LEADERBOARD_LIVE_TOKENS` live tokens, what the holders job stored
+ *   (token-holders-store.ts) instead;
+ * - every deposit above 0 (launch-chain.ts: listDeposits), each request
+ *   given up after the time the ranking waits for them, so that none stays
+ *   open after nobody waits for it.
+ * scripts/leaderboard-devnet.ts asks the same sources, both ways.
+ */
+export function serverLeaderboardSources(): LeaderboardDeps {
+  return {
+    snapshot: () => serverMarket().snapshot(),
+    owners: () => serverMarket().owners(),
+    confirmedNumbers: (wallets) => serverSales().partyNumbers(wallets),
+    liveHolders: (token) =>
+      serverHoldersBook().holders({
+        mint: token.mint,
+        pool: token.pool,
+        moved: holdersMark(token, Date.now()),
+      }),
+    storedHolders: (mints) => createTokenHoldersStore().read(mints),
+    deposits: () =>
+      listDeposits(
+        serverEnv.SOLANA_RPC_URL,
+        BENCH_PROGRAM_ADDRESS,
+        givenUpAfter(LEADERBOARD_SOURCE_TIMEOUT_MS)
+      ),
+    liveTokensAtMost: serverEnv.LEADERBOARD_LIVE_TOKENS,
+  };
+}
+
+/** Sends a request at once, and gives it up after `ms`. */
+function givenUpAfter(ms: number): PacedSender {
+  return (request) => request(AbortSignal.timeout(ms));
+}
+
+/** This server's leaderboard: made on first use. */
+let leaderboard: ReturnType<typeof createLeaderboard> | undefined;
+
+/** The leaderboard routes' dependencies for this server. */
+export function marketLeaderboardDependencies(): LeaderboardDependencies {
+  leaderboard ??= createLeaderboard(serverLeaderboardSources());
+  return {
+    ranking: leaderboard.ranking,
+    solUsd: marketDependencies.solUsd,
   };
 }
 

@@ -214,7 +214,8 @@ run("pending_closes", () => {
 
     test("0007's grants on the other tables are as they were", async () => {
       // Every table the app's role can reach, later migrations' tables included (0009's are
-      // checked in token-events.test.ts, 0011's in onboarding-and-publishing.test.ts).
+      // checked in token-events.test.ts, 0011's in onboarding-and-publishing.test.ts, 0012's in
+      // token-holders.test.ts).
       const grants = await owner`
         select table_name, string_agg(privilege_type, ',' order by privilege_type) as privileges
         from information_schema.role_table_grants
@@ -231,6 +232,8 @@ run("pending_closes", () => {
         ["terms_acceptances", "INSERT,SELECT"],
         ["token_event_cursors", "INSERT,SELECT,UPDATE"],
         ["token_events", "INSERT,SELECT"],
+        ["token_holder_reads", "INSERT,SELECT,UPDATE"],
+        ["token_holders", "DELETE,INSERT,SELECT"],
         ["users", "INSERT,SELECT,UPDATE"],
         ["wallet_claims", "DELETE,INSERT,SELECT,UPDATE"],
       ]);
