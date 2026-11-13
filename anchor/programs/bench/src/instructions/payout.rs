@@ -45,7 +45,7 @@ use crate::{
 /// before any ticket closes.
 pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
     let remaining = ctx.remaining_accounts;
-    require!(remaining.len() % 2 == 0, BenchError::OddPayoutAccounts);
+    require!(remaining.len().is_multiple_of(2), BenchError::OddPayoutAccounts);
     let a = ctx.accounts;
 
     let mint = a.token_state.mint;

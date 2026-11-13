@@ -18,6 +18,7 @@ use crate::{BenchError, GLOBAL_SEED, PULL_KEYS_SEED, TOKEN_STATE_SEED};
 /// - not within `REOPEN_WAIT` (1 day) of a lapse that reopened the sale, else
 ///   `SaleJustReopened`;
 /// - `presale_total > 0`, else `EmptySale`.
+///
 /// The owner's pull keys must exist (the accounts struct loads them).
 /// Then: phase `Closed`, `closed_at = now`; emits `SaleClosed`.
 ///

@@ -143,6 +143,7 @@ pub fn handle_set_damm_config(ctx: Context<SetDammConfig>) -> Result<()> {
 /// - `fee_sqrt_price_step_bps` is the largest step with
 ///   `(10_000 + 19 * step)^2 * M0 <= 98_240 SOL * 10^8` (`docs/fee-schedule.md`),
 ///   and at least 1.
+///
 /// Computes and stores `launch_liquidity = floor(TOTAL_SUPPLY * sqrt_min_price
 /// * DAMM_MAX_SQRT_PRICE / (DAMM_MAX_SQRT_PRICE - sqrt_min_price))`.
 /// Emits `TemplateSet`.
