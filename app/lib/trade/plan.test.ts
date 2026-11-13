@@ -9,6 +9,11 @@ import { maxSellTokens, minimumOut, quoteBuy, quoteSell } from "./quote";
 
 const SOL = 1_000_000_000n;
 const RENTS = { tokenAccount: 2_039_280n, wallet: 890_880n };
+/** Amounts as a test reads them, to the lamport, least and most alike. */
+const EXACT = {
+  atLeast: (lamports: bigint) => `${lamports} lamports`,
+  atMost: (lamports: bigint) => `${lamports} lamports`,
+};
 
 /** A real pool account, as the Rust test recorded it before the trade with that note. */
 function poolBefore(note: string): DammPool {
@@ -46,7 +51,7 @@ const plan = (
     ownToken: false,
     solUsd: 200,
     rents: RENTS,
-    money: (lamports) => `${lamports} lamports`,
+    words: EXACT,
     ...more,
   });
 
@@ -91,8 +96,37 @@ describe("the trade a form stands for", () => {
     }
   });
 
+  test("text with a comma is refused with the reason: amounts take a dot and no commas (step 10)", () => {
+    for (const [text, unit, message] of [
+      [
+        "1,679.20",
+        "usd",
+        "Type the amount without commas, with a dot before the cents, like 1679.20.",
+      ],
+      [
+        "1,5",
+        "usd",
+        "Type the amount without commas, with a dot before the cents, like 1679.20.",
+      ],
+      [
+        "1,000",
+        "sol",
+        "Type the amount without commas, with a dot before the decimals, like 0.25.",
+      ],
+    ] as const)
+      for (const side of ["buy", "sell"] as const) {
+        const not = plan({
+          form: form({ side, text, unit }),
+          member: member({ holding: 5_000_000n }),
+        });
+        expect(not.quote).toBeNull();
+        expect(not.refusal).toEqual({ code: "not_an_amount", message });
+        expect(orderOf(not)).toBeNull();
+      }
+  });
+
   test("text that isn't an amount is said to be none, to a visitor too", () => {
-    for (const text of ["abc", "1,5", "1,000", "-3", "1.2.3", "$5", "1e3"])
+    for (const text of ["abc", "-3", "1.2.3", "$5", "1e3"])
       for (const who of [member({ holding: 5_000_000n }), null])
         for (const side of ["buy", "sell"] as const) {
           const not = plan({ form: form({ side, text }), member: who });
@@ -297,7 +331,7 @@ describe("the same check on a set amount, as it runs before a trade is built", (
     member: member({ holding: 1_000_000_000n, hasTokenAccount: true }),
     ownToken: false,
     rents: RENTS,
-    money: (lamports: bigint) => `${lamports} lamports`,
+    words: EXACT,
   };
 
   test("the amount is taken as it is, not worked out again", () => {

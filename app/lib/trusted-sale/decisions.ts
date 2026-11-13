@@ -7,7 +7,12 @@
  * No server-only code.
  */
 import type { KnownPerson } from "../identity/types";
-import { typedLamports, type AmountUnit } from "../trade/amounts";
+import { lamportsMostTypeable, lamportsRounded } from "../money";
+import {
+  commaInAmount,
+  typedLamports,
+  type AmountUnit,
+} from "../trade/amounts";
 
 /** The technical minimum per deposit: 0.001 SOL (docs/creator-withdrawal-model.md, Launch reliability 7). The server's own is the one that counts; a test holds the two together. */
 export const MIN_DEPOSIT_LAMPORTS = 1_000_000n;
@@ -71,7 +76,24 @@ export type AmountWords = {
   atLeast(lamports: bigint): string;
   /** A most amount: rounded down. */
   atMost(lamports: bigint): string;
+  /**
+   * The largest amount a member can type that stands for no more than
+   * `lamports` once typed back, written the way `atMost` writes amounts, and
+   * the lamports it stands for (money.ts: lamportsMostTypeable). With dollars a cent is
+   * coarser than a lamport: that can be less than `lamports`, and less than
+   * any deposit.
+   */
+  mostTypeable(lamports: bigint): { text: string; lamports: bigint };
 };
+
+/** The deposit box's words: dollars at `solUsd` to the cent, or SOL to the lamport without a rate (money.ts). */
+export function depositWords(solUsd: number | null): AmountWords {
+  return {
+    atLeast: (lamports) => lamportsRounded(lamports, solUsd, "up"),
+    atMost: (lamports) => lamportsRounded(lamports, solUsd, "down"),
+    mostTypeable: (lamports) => lamportsMostTypeable(lamports, solUsd),
+  };
+}
 
 /**
  * Why a deposit of `lamports` can't be made; null if it can.
@@ -108,21 +130,38 @@ export function depositRefusal(input: {
       code: "below_minimum",
       message: `A deposit is at least ${words.atLeast(MIN_DEPOSIT_LAMPORTS)}.`,
     };
+  // Something is never written as nothing: an amount the words write as
+  // they write 0 (in dollars, below a cent) is "less than" the least amount
+  // they write.
+  const held = (amount: bigint) =>
+    amount > 0n && words.atMost(amount) === words.atMost(0n)
+      ? `less than ${words.atLeast(1n)}`
+      : words.atMost(amount);
   if (lamports > walletLamports)
     return {
       code: "more_than_wallet",
-      message: `Not enough SOL. You have ${words.atMost(walletLamports)} in your wallet.`,
+      message: `Not enough SOL. You have ${held(walletLamports)} in your wallet.`,
     };
   const left = walletLamports - lamports;
   if (left > 0n && left < walletMinimum) {
     const most = walletLamports - walletMinimum;
-    const why = `That would leave ${words.atMost(left)} in your wallet, less than the ${words.atLeast(walletMinimum)} the network asks a wallet to hold.`;
+    const leaves = held(left);
+    const why = `That would leave ${leaves} in your wallet, less than the ${words.atLeast(walletMinimum)} the network asks a wallet to hold.`;
+    // "Up to" names the largest amount that can be typed, and only where
+    // that is a deposit: in whole cents, typed back, it can fall below the
+    // minimum even where the most itself is above it.
+    if (most < MIN_DEPOSIT_LAMPORTS)
+      return {
+        code: "leaves_too_little",
+        message: `${why} Only all of it can go: press Max.`,
+      };
+    const typeable = words.mostTypeable(most);
     return {
       code: "leaves_too_little",
       message:
-        most >= MIN_DEPOSIT_LAMPORTS
-          ? `${why} Deposit up to ${words.atMost(most)}, or everything.`
-          : `${why} Only all of it can go: press Max.`,
+        typeable.lamports >= MIN_DEPOSIT_LAMPORTS
+          ? `${why} Deposit up to ${typeable.text}, or everything.`
+          : `${why} No amount in whole cents fits: press Max to deposit all of it.`,
     };
   }
   return null;
@@ -148,16 +187,22 @@ export function depositPlan(input: {
   const lamports = form.all
     ? walletLamports
     : typedLamports(form.text, form.unit, solUsd);
+  const refusal = depositRefusal({
+    phase,
+    typed: form.all || form.text.trim() !== "",
+    lamports,
+    walletLamports,
+    walletMinimum,
+    words,
+  });
+  // Typed text with a comma: why it isn't an amount (trade/amounts.ts).
+  const comma =
+    refusal?.code === "not_an_amount"
+      ? commaInAmount(form.text, form.unit)
+      : null;
   return {
     lamports,
-    refusal: depositRefusal({
-      phase,
-      typed: form.all || form.text.trim() !== "",
-      lamports,
-      walletLamports,
-      walletMinimum,
-      words,
-    }),
+    refusal: comma ? { code: "not_an_amount", message: comma } : refusal,
   };
 }
 

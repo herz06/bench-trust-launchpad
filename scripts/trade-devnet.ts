@@ -135,6 +135,8 @@ const formatSol = (lamports: bigint) => {
     .replace(/0+$/, "");
   return `${sign}${value / LAMPORTS_PER_SOL}${fraction ? `.${fraction}` : ""} SOL`;
 };
+/** The refusals' words: SOL to the lamport, least and most amounts alike. */
+const words = { atLeast: formatSol, atMost: formatSol };
 const formatTokens = (baseUnits: bigint) => {
   const fraction = (baseUnits % BASE_UNITS_PER_TOKEN)
     .toString()
@@ -364,7 +366,7 @@ async function tradeAndCheck(
       member: before.member,
       ownToken: false,
       rents: setting.rents,
-      money: formatSol,
+      words,
     });
     if (why || !quote) {
       say(`${label}: not sent (${why?.code ?? "no quote"})`);
@@ -391,7 +393,7 @@ async function tradeAndCheck(
         rents: setting.rents,
         ownToken: false,
         order,
-        money: formatSol,
+        words,
       }
     );
     const after = await stateOf(trader, token, setting.treasury);
@@ -571,7 +573,7 @@ async function run(
           rents: setting.rents,
           ownToken: false,
           order: { side: "buy", amountIn: step.lamports, minimumOut: 1n },
-          money: formatSol,
+          words,
         }
       ).then(
         () => "sent",
@@ -737,7 +739,7 @@ async function checks(
               amountIn: DEFAULT_BUY_LAMPORTS,
               minimumOut: quote.amountOut + 1n,
             },
-            money: formatSol,
+            words,
           }
         ).then(
           () => ({ said: "sent", told: "" }),

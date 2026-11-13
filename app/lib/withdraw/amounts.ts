@@ -8,7 +8,7 @@ import {
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
 } from "../launch-addresses";
-import { LAMPORTS_PER_SOL } from "../trade/amounts";
+import { commaInAmount, LAMPORTS_PER_SOL } from "../trade/amounts";
 import type { TradeChainAccount } from "../trade/chain";
 
 /**
@@ -252,6 +252,7 @@ export function withdrawalRefusal(
     return {
       code: "not_an_amount",
       message:
+        commaInAmount(amount, "sol") ??
         "Write the amount in SOL with digits and a point, like 0.25, and at most nine digits after the point.",
     };
   if (lamports === null || lamports <= 0n)

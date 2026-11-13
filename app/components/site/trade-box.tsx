@@ -24,7 +24,7 @@ import {
   type TradePlan,
 } from "@/app/lib/trade/plan";
 import { MAX_SLIPPAGE_BPS } from "@/app/lib/trade/quote";
-import type { TradeRefusalCode } from "@/app/lib/trade/refusal";
+import { tradeWords, type TradeRefusalCode } from "@/app/lib/trade/refusal";
 import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
@@ -162,7 +162,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       ownToken: ownToken || state.member?.ownsToken === true,
       solUsd,
       rents: setup.rents,
-      money: (lamports) => lamportsLabel(lamports, solUsd),
+      words: tradeWords(solUsd),
     });
   }, [failed, ownToken, sellAll, setup, side, solUsd, state, text, unit]);
   const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
@@ -211,7 +211,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
               rents: setup.rents,
               ownToken,
               order,
-              money,
+              words: tradeWords(solUsd),
             }
           );
         },

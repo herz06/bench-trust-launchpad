@@ -20,6 +20,21 @@ export type AmountUnit = "usd" | "sol";
 const TYPED = /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/;
 
 /**
+ * What to say where typed text holds a comma (decided 2026-11-13, step 10):
+ * an amount is typed with a dot and without commas. Bench writes thousands
+ * with commas ("$1,679.20"), but for many members a comma is the decimal
+ * point, so "1,500" could mean one and a half or fifteen hundred: it is
+ * refused, with this reason, rather than read either way. Null where the text
+ * has no comma.
+ */
+export function commaInAmount(text: string, unit: AmountUnit): string | null {
+  if (!text.includes(",")) return null;
+  return unit === "usd"
+    ? "Type the amount without commas, with a dot before the cents, like 1679.20."
+    : "Type the amount without commas, with a dot before the decimals, like 0.25.";
+}
+
+/**
  * A typed decimal as a whole number of `scale`ths, rounded down; null if it
  * isn't an amount. Worked out on the digits, never through a float.
  */
