@@ -146,6 +146,8 @@ npm run anchor-test    # Run tests
 
 The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/tests.rs`, and use each program's ID from `declare_id!`. CI runs them in the "Program" job, together with the pull-key end-to-end test (see Pull keys below).
 
+**The program's dependencies and a verifiable build** (step 10, part 6): CI's `program-lints` job runs `cargo audit`, which fails on any advisory not reviewed in `anchor/.cargo/audit.toml`, and clippy on the programs' own code with warnings as errors. `.github/workflows/verifiable-build.yml` builds the program with solana-verify in a pinned Docker image (on pull requests that change `anchor/`, and by hand), records the build's hash in the run's summary, keeps the file for the deploy, and runs the program's tests against it. Locally, `cargo audit` from `anchor/` with cargo-audit 0.23.0 installed.
+
 **Against Meteora's live DAMM v2, weekly** (`.github/workflows/live-damm.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-damm.ts` checks that mainnet's DAMM v2 is still the build in `anchor/programs/bench/tests/fixtures/cp_amm.so`, and the end-to-end tests of the close and launch, the pull, trades and a member's cost run on a Surfpool that forks mainnet, so they call the live program. A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
 
 ```bash
