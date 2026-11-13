@@ -79,6 +79,7 @@ mod events;
 mod instructions;
 pub mod math;
 pub mod passkey;
+pub mod precompile;
 mod state;
 pub mod token_rules;
 
