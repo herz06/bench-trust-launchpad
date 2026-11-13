@@ -63,20 +63,35 @@ const NOT_IN_A_NAME =
  * What nobody sees: format characters (the zero-width ones are among
  * them), spaces of every kind, marks that only sit on another character,
  * and the letters that are drawn as nothing (the Hangul fillers, the
- * Braille blank). A name may hold them, since some scripts and joined
+ * Braille blank), and every code point Unicode says to draw as nothing where
+ * it isn't known (Default_Ignorable_Code_Point: reserved ones too, which no
+ * other class names). A name may hold them, since some scripts and joined
  * emoji need them, but `NAME_MIN` of its characters must be ones a reader
  * sees: a name of these alone would show as nothing.
+ *
+ * Two symbols are drawn blank by the fonts that have them, though Unicode
+ * gives them no property that says so (step 10): the musical null notehead
+ * (U+1D159) and the Egyptian full blank (U+13441).
  */
-const UNSEEN = /[\p{Cf}\p{Z}\p{M}\u115f\u1160\u2800\u3164\uffa0]/u;
+const UNSEEN =
+  /[\p{Cf}\p{Z}\p{M}\p{Default_Ignorable_Code_Point}\u115f\u1160\u2800\u3164\uffa0\u{1d159}\u{13441}]/u;
 
 const EMAIL_MAX = 100;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/;
 /**
  * What the pattern above lets through and no address holds: control
- * characters, half characters, and the characters that write more than an
- * address around one ("Lena <lena@example.com>", a list, a comment).
+ * characters, format characters (unseen ones, among them the marks that turn
+ * the text around: "a\u202eb@example.com" shows as another address), half
+ * characters, and the characters that write more than an address around one
+ * ("Lena <lena@example.com>", a list, a comment).
+ *
+ * Of the format characters, the two joiners may stand in an address (step
+ * 10): the zero-width non-joiner and joiner (U+200C, U+200D), with which
+ * Persian and some Indian scripts write their words, and which the rules
+ * for international domain names (IDNA2008) allow in a domain where those
+ * scripts need them. Every other one is refused.
  */
-const NOT_IN_AN_EMAIL = /[\p{Cc}\p{Cs}<>()[\],;:\\"]/u;
+const NOT_IN_AN_EMAIL = /[\p{Cc}\p{Cs}<>()[\],;:\\"]|(?![\u200c\u200d])\p{Cf}/u;
 /** A dot where no name stands beside it: at either end of a part, or two in a row. */
 const EMPTY_PART = /^\.|\.@|@\.|\.\./;
 
