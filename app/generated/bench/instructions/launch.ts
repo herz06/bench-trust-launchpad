@@ -82,7 +82,8 @@ export type LaunchInstruction<
     "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
-  TAccountDammEventAuthority extends string | AccountMeta<string> = string,
+  TAccountDammEventAuthority extends string | AccountMeta<string> =
+    "3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet",
   TAccountDammProgram extends string | AccountMeta<string> =
     "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -279,7 +280,7 @@ export type LaunchAsyncInput<
   /** The position NFT is a Token-2022 token. */
   token2022Program?: TAccountToken2022Program;
   systemProgram?: TAccountSystemProgram;
-  dammEventAuthority: TAccountDammEventAuthority;
+  dammEventAuthority?: TAccountDammEventAuthority;
   dammProgram?: TAccountDammProgram;
   rentBudget: LaunchInstructionDataArgs["rentBudget"];
 };
@@ -604,6 +605,10 @@ export async function getLaunchInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.dammEventAuthority.value) {
+    accounts.dammEventAuthority.value =
+      "3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet" as Address<"3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet">;
+  }
   if (!accounts.dammProgram.value) {
     accounts.dammProgram.value =
       "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address<"cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG">;
@@ -821,7 +826,7 @@ export type LaunchInput<
   /** The position NFT is a Token-2022 token. */
   token2022Program?: TAccountToken2022Program;
   systemProgram?: TAccountSystemProgram;
-  dammEventAuthority: TAccountDammEventAuthority;
+  dammEventAuthority?: TAccountDammEventAuthority;
   dammProgram?: TAccountDammProgram;
   rentBudget: LaunchInstructionDataArgs["rentBudget"];
 };
@@ -1137,6 +1142,10 @@ export function getLaunchInstruction<
   if (!accounts.systemProgram.value) {
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
+  }
+  if (!accounts.dammEventAuthority.value) {
+    accounts.dammEventAuthority.value =
+      "3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet" as Address<"3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet">;
   }
   if (!accounts.dammProgram.value) {
     accounts.dammProgram.value =

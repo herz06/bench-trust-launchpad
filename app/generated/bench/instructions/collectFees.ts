@@ -75,7 +75,8 @@ export type CollectFeesInstruction<
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
   TAccountSystemProgram extends string | AccountMeta<string> =
     "11111111111111111111111111111111",
-  TAccountDammEventAuthority extends string | AccountMeta<string> = string,
+  TAccountDammEventAuthority extends string | AccountMeta<string> =
+    "3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet",
   TAccountDammProgram extends string | AccountMeta<string> =
     "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
@@ -226,12 +227,18 @@ export type CollectFeesAsyncInput<
   /** v2. Read-only: a fee claim doesn't write it. */
   pool: TAccountPool;
   position: TAccountPosition;
+  /**
+   * The position NFT's account: a Token-2022 account holding this
+   * position's NFT for the token state (`Damm::check_accounts`).
+   */
   positionNftAccount: TAccountPositionNftAccount;
+  /** The pool's token vault: the one the pool names (`Damm::check_accounts`). */
   dammTokenAVault: TAccountDammTokenAVault;
+  /** The pool's SOL vault: the one the pool names (`Damm::check_accounts`). */
   dammTokenBVault: TAccountDammTokenBVault;
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
-  dammEventAuthority: TAccountDammEventAuthority;
+  dammEventAuthority?: TAccountDammEventAuthority;
   dammProgram?: TAccountDammProgram;
 };
 
@@ -483,6 +490,10 @@ export async function getCollectFeesInstructionAsync<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.dammEventAuthority.value) {
+    accounts.dammEventAuthority.value =
+      "3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet" as Address<"3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet">;
+  }
   if (!accounts.dammProgram.value) {
     accounts.dammProgram.value =
       "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address<"cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG">;
@@ -647,12 +658,18 @@ export type CollectFeesInput<
   /** v2. Read-only: a fee claim doesn't write it. */
   pool: TAccountPool;
   position: TAccountPosition;
+  /**
+   * The position NFT's account: a Token-2022 account holding this
+   * position's NFT for the token state (`Damm::check_accounts`).
+   */
   positionNftAccount: TAccountPositionNftAccount;
+  /** The pool's token vault: the one the pool names (`Damm::check_accounts`). */
   dammTokenAVault: TAccountDammTokenAVault;
+  /** The pool's SOL vault: the one the pool names (`Damm::check_accounts`). */
   dammTokenBVault: TAccountDammTokenBVault;
   tokenProgram?: TAccountTokenProgram;
   systemProgram?: TAccountSystemProgram;
-  dammEventAuthority: TAccountDammEventAuthority;
+  dammEventAuthority?: TAccountDammEventAuthority;
   dammProgram?: TAccountDammProgram;
 };
 
@@ -899,6 +916,10 @@ export function getCollectFeesInstruction<
     accounts.systemProgram.value =
       "11111111111111111111111111111111" as Address<"11111111111111111111111111111111">;
   }
+  if (!accounts.dammEventAuthority.value) {
+    accounts.dammEventAuthority.value =
+      "3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet" as Address<"3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet">;
+  }
   if (!accounts.dammProgram.value) {
     accounts.dammProgram.value =
       "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address<"cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG">;
@@ -1040,8 +1061,14 @@ export type ParsedCollectFeesInstruction<
     /** v2. Read-only: a fee claim doesn't write it. */
     pool: TAccountMetas[10];
     position: TAccountMetas[11];
+    /**
+     * The position NFT's account: a Token-2022 account holding this
+     * position's NFT for the token state (`Damm::check_accounts`).
+     */
     positionNftAccount: TAccountMetas[12];
+    /** The pool's token vault: the one the pool names (`Damm::check_accounts`). */
     dammTokenAVault: TAccountMetas[13];
+    /** The pool's SOL vault: the one the pool names (`Damm::check_accounts`). */
     dammTokenBVault: TAccountMetas[14];
     tokenProgram: TAccountMetas[15];
     systemProgram: TAccountMetas[16];

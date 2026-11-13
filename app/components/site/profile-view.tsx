@@ -397,6 +397,7 @@ function MyTokenSection({
     launchesOpen: read.launchesOpen,
     hasPasskey: read.hasPasskey,
     pendingClose: openClose !== null,
+    nowSeconds: Math.floor(now / 1000),
   });
   const claim = claimBoxOf(view, claimable, lamports);
   const pull = pullBoxOf({
@@ -683,11 +684,13 @@ function MyTokenSection({
                   ? "Your close was sent and may land at any moment. Ask again to see where it stands."
                   : close.kind === "closed"
                     ? "Your trusted sale is closed. Your token is launching."
-                    : close.kind === "launches_closed"
-                      ? "Bench hasn't opened launches yet."
-                      : close.kind === "empty"
-                        ? "Nothing is committed yet: a sale closes once something is in it."
-                        : "Closing needs a passkey to be set up first: it is what a pull asks for later."}
+                    : close.kind === "reopened"
+                      ? `Your sale opened again because the launch didn't come within 7 days. Depositors get a day to take their SOL back: you can close it again from ${closableTime(close.from)}.`
+                      : close.kind === "launches_closed"
+                        ? "Bench hasn't opened launches yet."
+                        : close.kind === "empty"
+                          ? "Nothing is committed yet: a sale closes once something is in it."
+                          : "Closing needs a passkey to be set up first: it is what a pull asks for later."}
             </p>
             {close.kind === "no_passkey" ? (
               <Link className="btn primary" href="/settings">
@@ -1061,4 +1064,14 @@ function ParticipantsList({ number }: { number: number }) {
       </div>
     </div>
   );
+}
+
+/** When a reopened sale can be closed again: the day and the time, in the reader's own time zone. */
+function closableTime(seconds: bigint): string {
+  return new Date(Number(seconds) * 1000).toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }

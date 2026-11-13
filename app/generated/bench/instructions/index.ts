@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./acceptAdmin";
 export * from "./acceptBenchPayer";
 export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
@@ -24,6 +25,7 @@ export * from "./presaleWithdraw";
 export * from "./registerPullKey";
 export * from "./removePullKey";
 export * from "./reseed";
+export * from "./setAdmin";
 export * from "./setApprovalSigner";
 export * from "./setBenchPayer";
 export * from "./setDammConfig";

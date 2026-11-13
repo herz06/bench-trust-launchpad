@@ -89,7 +89,8 @@ function chain() {
             presaleTotal: 30_000_001n,
             depositors: 2,
             closedAt: 1_794_100_000n,
-            reserved: new Uint8Array(44),
+            reopenedAt: 0n,
+            reserved: new Uint8Array(36),
           })
         )
       );
@@ -238,6 +239,7 @@ describe("loadPullInput", () => {
           number: 10,
           phase,
           closedAt: 1_794_100_000n,
+          reopenedAt: 0n,
           presaleTotal: 30_000_001n,
           depositors: 2,
         },

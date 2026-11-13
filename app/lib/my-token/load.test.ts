@@ -59,7 +59,8 @@ function chain() {
             presaleTotal,
             depositors: 1,
             closedAt: 0n,
-            reserved: new Uint8Array(44),
+            reopenedAt: 0n,
+            reserved: new Uint8Array(36),
           })
         )
       );
@@ -109,6 +110,7 @@ describe("what My Token reads", () => {
           number: 9,
           phase: SalePhase.Open,
           closedAt: 0n,
+          reopenedAt: 0n,
           presaleTotal: 20_000_000n,
           depositors: 1,
         },

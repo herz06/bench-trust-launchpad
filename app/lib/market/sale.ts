@@ -11,7 +11,7 @@
  *
  * Pure arithmetic. No server-only code.
  */
-import { CLOSE_LAPSE, SalePhase } from "../../generated/bench";
+import { CLOSE_LAPSE, REOPEN_WAIT, SalePhase } from "../../generated/bench";
 import {
   launchTemplate,
   openingSqrtPrice,
@@ -50,6 +50,27 @@ export function salePhaseOf(
     default:
       return "closed";
   }
+}
+
+/**
+ * From when (unix time) the owner may close the sale again: not within
+ * `REOPEN_WAIT` (a day) of a lapse that reopened it, so depositors get that
+ * day to take their SOL back (docs/creator-withdrawal-model.md, Closing the
+ * trusted sale, rule 5; `TokenState::may_close` in the program). The lapse
+ * counts, not whichever transaction settles it: a sale the program still
+ * stores as closed reopened at `closedAt + CLOSE_LAPSE`. 0 when nothing holds
+ * a close back.
+ */
+export function closableFrom(state: {
+  phase: SalePhase;
+  closedAt: bigint;
+  reopenedAt: bigint;
+}): bigint {
+  const reopened =
+    state.phase === SalePhase.Closed
+      ? state.closedAt + CLOSE_LAPSE
+      : state.reopenedAt;
+  return reopened === 0n ? 0n : reopened + REOPEN_WAIT;
 }
 
 /**

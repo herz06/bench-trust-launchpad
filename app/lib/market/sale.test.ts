@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { getBase64Encoder } from "@solana/kit";
 import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
-import { CLOSE_LAPSE, SalePhase } from "../../generated/bench";
+import { CLOSE_LAPSE, REOPEN_WAIT, SalePhase } from "../../generated/bench";
 import { decodeDammPool } from "../damm-pool";
 import {
   FEE_FLOOR_MARKET_CAP,
@@ -13,7 +13,7 @@ import {
 } from "../launch-template";
 import { effectivePhase } from "../server/launch-chain";
 import { tokenMarketCapLamports } from "./numbers";
-import { projectedOpening, salePhaseOf } from "./sale";
+import { closableFrom, projectedOpening, salePhaseOf } from "./sale";
 import { supplyShareLabel } from "./token-page";
 
 const SOL = 1_000_000_000n;
@@ -41,6 +41,31 @@ describe("where a trusted sale stands", () => {
         CLOSED_AT + DAY
       )
     ).toBe("open");
+  });
+
+  test("after a lapse, the owner may close again a day later", () => {
+    expect(REOPEN_WAIT).toBe(DAY);
+    // Never reopened: nothing holds a close back.
+    expect(
+      closableFrom({ phase: SalePhase.Open, closedAt: 0n, reopenedAt: 0n })
+    ).toBe(0n);
+    // Stored as closed and lapsed: a day from the lapse itself.
+    const lapse = CLOSED_AT + CLOSE_LAPSE;
+    expect(
+      closableFrom({
+        phase: SalePhase.Closed,
+        closedAt: CLOSED_AT,
+        reopenedAt: 0n,
+      })
+    ).toBe(lapse + DAY);
+    // Reopened by a deposit or withdrawal, which stored the lapse's time.
+    expect(
+      closableFrom({
+        phase: SalePhase.Open,
+        closedAt: 0n,
+        reopenedAt: lapse,
+      })
+    ).toBe(lapse + DAY);
   });
 
   test("a closed sale is closed for 7 days, and lapsed from the second they are over", () => {

@@ -90,6 +90,13 @@ export type TokenState = {
    * state from before this field existed reads as 0.
    */
   closedAt: bigint;
+  /**
+   * Unix time a lapsed close reopened the sale: its `closed_at` plus
+   * `CLOSE_LAPSE`, 0 if it never did. The owner can't close again until
+   * `REOPEN_WAIT` after it. Taken from `reserved` (step 10), so a token
+   * state from before reads as 0.
+   */
+  reopenedAt: bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -122,6 +129,13 @@ export type TokenStateArgs = {
    * state from before this field existed reads as 0.
    */
   closedAt: number | bigint;
+  /**
+   * Unix time a lapsed close reopened the sale: its `closed_at` plus
+   * `CLOSE_LAPSE`, 0 if it never did. The owner can't close again until
+   * `REOPEN_WAIT` after it. Taken from `reserved` (step 10), so a token
+   * state from before reads as 0.
+   */
+  reopenedAt: number | bigint;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -142,7 +156,8 @@ export function getTokenStateEncoder(): FixedSizeEncoder<TokenStateArgs> {
       ["presaleTotal", getU64Encoder()],
       ["depositors", getU32Encoder()],
       ["closedAt", getI64Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 44)],
+      ["reopenedAt", getI64Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 36)],
     ]),
     (value) => ({ ...value, discriminator: TOKEN_STATE_DISCRIMINATOR })
   );
@@ -163,7 +178,8 @@ export function getTokenStateDecoder(): FixedSizeDecoder<TokenState> {
     ["presaleTotal", getU64Decoder()],
     ["depositors", getU32Decoder()],
     ["closedAt", getI64Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 44)],
+    ["reopenedAt", getI64Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 36)],
   ]);
 }
 

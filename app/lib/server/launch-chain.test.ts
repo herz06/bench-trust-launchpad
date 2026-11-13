@@ -239,7 +239,8 @@ function tokenStateData(fields: {
       presaleTotal: fields.presaleTotal ?? 0n,
       depositors: fields.depositors ?? 0,
       closedAt: fields.closedAt ?? 0n,
-      reserved: new Uint8Array(44),
+      reopenedAt: 0n,
+      reserved: new Uint8Array(36),
     })
   );
 }
@@ -394,7 +395,9 @@ describe("reading one token's accounts", () => {
           benchFeesBump: 0,
           // No payer waits to confirm: unset reads as the zero address.
           pendingBenchPayer: SYSTEM_PROGRAM,
-          reserved: new Uint8Array(49),
+          // No admin waits to confirm either.
+          pendingAdmin: SYSTEM_PROGRAM,
+          reserved: new Uint8Array(17),
         })
       ),
     });

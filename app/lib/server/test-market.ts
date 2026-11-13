@@ -220,7 +220,8 @@ export function writeTokenState(
       presaleTotal: 2n * SOL,
       depositors: 1,
       closedAt: 1_800_000_500n,
-      reserved: new Uint8Array(44),
+      reopenedAt: 0n,
+      reserved: new Uint8Array(36),
     })
   );
   chain.set({
@@ -296,7 +297,8 @@ export async function writeSale(
       depositors: fields.depositors ?? 0,
       closedAt:
         fields.closedAt ?? (phase === SalePhase.Open ? 0n : 1_800_000_500n),
-      reserved: new Uint8Array(44),
+      reopenedAt: 0n,
+      reserved: new Uint8Array(36),
     })
   );
   // After the discriminator (8), the owner (32), the mint (32) and the number (4).
@@ -385,7 +387,9 @@ export async function writeSettings(
       benchFeesBump: 0,
       // No payer waits to confirm: unset reads as the zero address.
       pendingBenchPayer: SYSTEM_PROGRAM,
-      reserved: new Uint8Array(49),
+      // No admin waits to confirm either.
+      pendingAdmin: SYSTEM_PROGRAM,
+      reserved: new Uint8Array(17),
     })
   );
   chain.set({

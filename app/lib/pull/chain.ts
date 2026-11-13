@@ -109,6 +109,8 @@ export type OwnSale = {
   phase: SalePhase;
   /** Unix time of the owner's close; 0 while the sale is open. */
   closedAt: bigint;
+  /** Unix time a lapse reopened the sale, as stored; 0 if it never did (app/lib/market/sale.ts: closableFrom). */
+  reopenedAt: bigint;
   /** Lamports committed: frozen once the sale is closed. */
   presaleTotal: bigint;
   /** Tickets holding a deposit. */
@@ -194,6 +196,7 @@ export async function loadPullInput(
         number: token.number,
         phase: token.phase,
         closedAt: token.closedAt,
+        reopenedAt: token.reopenedAt,
         presaleTotal: token.presaleTotal,
         depositors: token.depositors,
       },
