@@ -273,3 +273,37 @@ mod tests {
         assert!(share(u64::MAX, u64::MAX, 1).is_err());
     }
 }
+
+#[cfg(test)]
+mod properties {
+    //! The payout's share under random sales (step 10, part 2; the settings and
+    //! the other properties are in `crate::properties`).
+
+    use super::*;
+    use crate::properties::settings;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(settings(2_000))]
+
+        /// Paid out together, the shares never add up to more than the launch
+        /// bought, the dust left is less than one base unit per depositor, and
+        /// each share is its deposit's part rounded down.
+        #[test]
+        fn the_shares_never_exceed_what_the_launch_bought(
+            deposits in prop::collection::vec(prop_oneof![1_000_000u64..10_000_000_000_000, 1u64..=u64::MAX / 64], 1..60),
+            bought in prop_oneof![1u64..=crate::TOTAL_SUPPLY, any::<u64>()],
+        ) {
+            let total: u64 = deposits.iter().sum();
+            let shares: Vec<u64> = deposits.iter().map(|deposit| share(*deposit, bought, total).unwrap()).collect();
+            let paid: u128 = shares.iter().map(|tokens| u128::from(*tokens)).sum();
+            prop_assert!(paid <= u128::from(bought));
+            prop_assert!(u128::from(bought) - paid < deposits.len() as u128);
+            for (deposit, tokens) in deposits.iter().zip(&shares) {
+                let exact = u128::from(*deposit) * u128::from(bought);
+                prop_assert!(u128::from(*tokens) * u128::from(total) <= exact);
+                prop_assert!(exact < (u128::from(*tokens) + 1) * u128::from(total));
+            }
+        }
+    }
+}

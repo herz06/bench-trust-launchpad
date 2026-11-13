@@ -356,3 +356,96 @@ mod tests {
         assert_eq!(FEE_NUMBER_OF_PERIODS, 19);
     }
 }
+
+#[cfg(test)]
+mod properties {
+    //! The template checks against the formula the app and the admin's
+    //! scripts use (`app/lib/launch-template.ts`, `launchTemplate`), in exact
+    //! integers (step 10, part 2; the settings are in `crate::properties`).
+
+    use super::*;
+    use crate::properties::{settings, Big};
+    use proptest::prelude::*;
+
+    /// `floor(sqrt(n))`, by bisection.
+    fn isqrt(n: &Big) -> u128 {
+        let (mut low, mut high) = (0u128, 1u128 << 100);
+        while high - low > 1 {
+            let mid = low + (high - low) / 2;
+            if Big::from_u128(mid).mul(&Big::from_u128(mid)) <= *n {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        low
+    }
+
+    /// `launchTemplate`'s starting price: `isqrt((M0 << 128) / TOTAL_SUPPLY)`.
+    fn ts_sqrt_min_price(m0: u64) -> u128 {
+        let shifted = Big::from_u128(u128::from(m0)).mul(&Big(vec![0, 0, 0, 0, 1]));
+        isqrt(&shifted.div_u128(u128::from(TOTAL_SUPPLY)).0)
+    }
+
+    /// `launchTemplate`'s fee step: `(isqrt(98,240 SOL * 10^8 / M0) - 10,000) / 19`,
+    /// or none below one step.
+    fn ts_fee_step(m0: u64) -> Option<u128> {
+        let top = isqrt(&Big::from_u128(u128::from(FEE_FLOOR_MARKET_CAP) * 100_000_000 / u128::from(m0)));
+        let periods = u128::from(FEE_NUMBER_OF_PERIODS);
+        (top >= 10_000 + periods).then(|| (top - 10_000) / periods)
+    }
+
+    proptest! {
+        #![proptest_config(settings(1_000))]
+
+        #[test]
+        fn the_starting_price_check_takes_exactly_the_formula_s_price(
+            m0 in prop_oneof![1_000_000_000u64..=10_000_000_000_000, 1u64..=u64::MAX],
+        ) {
+            let price = ts_sqrt_min_price(m0);
+            prop_assert!(is_starting_sqrt_price(m0, price), "M0 {} refused its price {}", m0, price);
+            prop_assert!(!is_starting_sqrt_price(m0, price + 1));
+            prop_assert!(price == 0 || !is_starting_sqrt_price(m0, price - 1));
+        }
+
+        #[test]
+        fn the_fee_step_check_takes_exactly_the_formula_s_step(
+            // Around and above the floor's market cap too, where the formula
+            // gives no step: about 97,868 SOL up.
+            m0 in prop_oneof![
+                1_000_000_000u64..=10_000_000_000_000,
+                1u64..=FEE_FLOOR_MARKET_CAP,
+                FEE_FLOOR_MARKET_CAP - 1_000_000_000_000..=FEE_FLOOR_MARKET_CAP + 1_000_000_000_000,
+                FEE_FLOOR_MARKET_CAP..=u64::MAX,
+            ],
+        ) {
+            match ts_fee_step(m0) {
+                Some(step) if step >= 1 && step < u128::from(u32::MAX) => {
+                    let step = step as u32;
+                    prop_assert!(is_fee_step(m0, step), "M0 {} refused its step {}", m0, step);
+                    prop_assert!(!is_fee_step(m0, step + 1));
+                    prop_assert!(step == 1 || !is_fee_step(m0, step - 1));
+                }
+                // No step of the formula: the check takes none of the small ones either.
+                None => {
+                    for step in 0..64 {
+                        prop_assert!(!is_fee_step(m0, step));
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+
+        #[test]
+        fn the_launch_liquidity_is_the_formula_s(m0 in 1_000_000_000u64..=10_000_000_000_000) {
+            let price = ts_sqrt_min_price(m0);
+            let expected = Big::from_u128(u128::from(TOTAL_SUPPLY))
+                .mul(&Big::from_u128(price))
+                .mul(&Big::from_u128(DAMM_MAX_SQRT_PRICE))
+                .div_u128(DAMM_MAX_SQRT_PRICE - price)
+                .0
+                .to_u128();
+            prop_assert_eq!(template_liquidity(price), expected);
+        }
+    }
+}
