@@ -11,6 +11,7 @@ import {
   getAddressFromPublicKey,
   getBase58Decoder,
   getBase64Decoder,
+  getAddressEncoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
   getSignatureFromTransaction,
@@ -50,7 +51,6 @@ import {
   INSTRUCTIONS_SYSVAR_ADDRESS,
   MAX_COMPUTE_UNIT_LIMIT,
   MAX_LOADED_ACCOUNTS_DATA_SIZE,
-  MAX_PRIORITY_FEE_LAMPORTS,
   MAX_TRANSACTION_SIZE,
   RelayError,
   SECP256R1_PROGRAM_ADDRESS,
@@ -63,6 +63,13 @@ import {
   type RelayStatusRpc,
 } from "./pull-key-relay";
 import { RELAY_STATUS_TIMEOUT_MS } from "./relay-rpc";
+import {
+  encodeSignaturesFirst,
+  encodeV1,
+  parseV1,
+  resign,
+  type V1,
+} from "../testing/v1-wire";
 
 /** Stands for the server's RPC URL, which may carry an API key: no error text may repeat it. */
 const SECRET = SECRET_RPC_URL;
@@ -98,11 +105,15 @@ const approval = {
   clientData: { __kind: "Standard" as const },
 };
 const passkey = (fill: number) => new Uint8Array(33).fill(fill);
-/** Stands in for a passkey check; the relay counts them, the precompile verifies them. */
-const secp256r1 = (fill = 1): Instruction => ({
-  programAddress: SECP256R1_PROGRAM_ADDRESS,
-  data: new Uint8Array(150).fill(fill),
-});
+/**
+ * Stands in for a passkey check of one signature (its first byte); the
+ * relay counts them, the precompile verifies them.
+ */
+const secp256r1 = (fill = 1, signatures = 1): Instruction => {
+  const data = new Uint8Array(150).fill(fill);
+  data[0] = signatures;
+  return { programAddress: SECP256R1_PROGRAM_ADDRESS, data };
+};
 /** A setComputeUnitLimit instruction: a no-op on v1, so the relay refuses it. */
 const unitLimit = (units: number): Instruction => ({
   programAddress: COMPUTE_BUDGET_PROGRAM_ADDRESS,
@@ -287,13 +298,24 @@ describe("the relay accepts exactly the five pull-key changes", () => {
     });
   }
 
-  test("with the budget at the caps, a priority fee included", async () => {
+  test("with the budget at the caps", async () => {
     const atTheCaps = wire([secp256r1(), await register()], payer.address, {
       computeUnitLimit: MAX_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: MAX_LOADED_ACCOUNTS_DATA_SIZE,
-      priorityFeeLamports: MAX_PRIORITY_FEE_LAMPORTS,
     });
     expect((await relay(atTheCaps)).action).toBe("registerPullKey");
+  });
+
+  test("refuses any priority fee: Bench pays the fee, and its pages set none", async () => {
+    for (const priorityFeeLamports of [0n, 1n, 20_000n]) {
+      const transaction = wire([secp256r1(), await register()], payer.address, {
+        ...BUDGET,
+        priorityFeeLamports,
+      });
+      const refused = await refusal(relay(transaction));
+      expect(refused.code).toBe("bad_transaction");
+      expect(refused.message).toContain("priority fee");
+    }
   });
 
   test("signed by the member in the browser, as in production (no dev signer)", async () => {
@@ -452,7 +474,7 @@ describe("the relay refuses everything else", () => {
         computeUnitLimit,
         loadedAccountsDataSizeLimit: MAX_LOADED_ACCOUNTS_DATA_SIZE + 1,
       },
-      { ...BUDGET, priorityFeeLamports: MAX_PRIORITY_FEE_LAMPORTS + 1n },
+      { ...BUDGET, priorityFeeLamports: 20_001n },
       { ...BUDGET, heapSize: 64 * 1024 },
     ]) {
       const transaction = wire(
@@ -512,6 +534,198 @@ describe("the relay refuses everything else", () => {
     expect(
       (await refusal(relay(unsigned, { signAsMember: refusingSigner }))).message
     ).toMatch(/missing/);
+  });
+});
+
+describe("what kit reads, but a cluster wouldn't take or kit can't write back: refused as bad_transaction, before anything is signed", () => {
+  /** The transaction rewritten by `edit`, then signed by the member. */
+  async function rewritten(base64: string, edit: (tx: V1) => V1) {
+    const parsed = parseV1(Uint8Array.from(getBase64Encoder().encode(base64)));
+    if (!parsed.ok) throw new Error(parsed.why);
+    const tx = await resign(edit(parsed.tx), [
+      { address: wallet, keys: memberKeys },
+    ]);
+    return getBase64Decoder().decode(encodeV1(tx));
+  }
+  /** `tx` with `address` added as the last static account, read-only (indices before it don't move). */
+  const withAccount = (tx: V1, address: Uint8Array): V1 => ({
+    ...tx,
+    accounts: [...tx.accounts, address],
+    header: {
+      ...tx.header,
+      readonlyNonSigners: tx.header.readonlyNonSigners + 1,
+    },
+  });
+  async function refusedBeforeSigning(transaction: string, message: RegExp) {
+    const { deps, calls } = setup();
+    const signed: Uint8Array[] = [];
+    const error = await refusal(
+      relayPullKeyTransaction(
+        { memberId: MEMBER, transaction },
+        {
+          ...deps,
+          benchPayer: {
+            address: payer.address,
+            sign: (bytes) => (signed.push(bytes), payer.sign(bytes)),
+          },
+        }
+      )
+    );
+    expect([error.code, error.status]).toEqual(["bad_transaction", 400]);
+    expect(error.message).toMatch(message);
+    expect([signed.length, calls.simulated.length, calls.sent]).toEqual([
+      0, 0, 0,
+    ]);
+  }
+
+  test("an address among the signers twice: kit can't write it back, and the answer is 400, not the route's 502", async () => {
+    const transaction = await rewritten(
+      wire([secp256r1(), await remove()]),
+      (tx) => {
+        // The wallet again, as a read-only signer: every index moves up by one.
+        const at = tx.header.signers;
+        const move = (index: number) => (index >= at ? index + 1 : index);
+        return {
+          ...tx,
+          header: {
+            ...tx.header,
+            signers: tx.header.signers + 1,
+            readonlySigners: tx.header.readonlySigners + 1,
+          },
+          accounts: [
+            ...tx.accounts.slice(0, at),
+            tx.accounts[1],
+            ...tx.accounts.slice(at),
+          ],
+          instructions: tx.instructions.map((ix) => ({
+            ...ix,
+            program: move(ix.program),
+            accounts: ix.accounts.map(move),
+          })),
+          signatures: [...tx.signatures, new Uint8Array(64)],
+        };
+      }
+    );
+    await refusedBeforeSigning(transaction, /can't be read/);
+  });
+
+  test("a version 1 message behind a signatures-first count, the layout of legacy and version 0: kit reads it the legacy way, and it is refused", async () => {
+    const signed = Uint8Array.from(
+      getBase64Encoder().encode(
+        await signedBy(wire([secp256r1(), await remove()]), wallet, memberKeys)
+      )
+    );
+    const parsed = parseV1(signed);
+    if (!parsed.ok) throw new Error(parsed.why);
+    const message = signed.subarray(0, parsed.messageLength);
+    const signaturesFirst = getBase64Decoder().decode(
+      encodeSignaturesFirst(message, parsed.tx.signatures)
+    );
+    const { deps, calls } = setup();
+    const error = await refusal(
+      relayPullKeyTransaction(
+        { memberId: MEMBER, transaction: signaturesFirst },
+        deps
+      )
+    );
+    expect([error.code, error.status]).toEqual(["bad_transaction", 400]);
+    expect(calls.simulated).toHaveLength(0);
+  });
+
+  test("no required signature at all", async () => {
+    const transaction = await rewritten(
+      wire([secp256r1(), await cancelRecovery()]),
+      (tx) => ({
+        ...tx,
+        header: { ...tx.header, signers: 0, readonlySigners: 0 },
+        signatures: [],
+      })
+    );
+    await refusedBeforeSigning(transaction, /can't be read/);
+  });
+
+  test("config mask bits no setting has (bits 5 to 31), which kit reads past and writes back unchanged", async () => {
+    for (const bit of [5, 6, 17, 31]) {
+      const transaction = await rewritten(
+        wire([secp256r1(), await register()]),
+        (tx) => ({ ...tx, configMask: (tx.configMask | (1 << bit)) >>> 0 })
+      );
+      await refusedBeforeSigning(transaction, /bits no setting has/);
+    }
+  });
+
+  test("an instruction index past the accounts, which kit decompiles to nothing", async () => {
+    const past = (tx: V1) => tx.accounts.length;
+    for (const edit of [
+      // An account of the Bench instruction.
+      (tx: V1): V1 => ({
+        ...tx,
+        instructions: tx.instructions.map((ix, i) =>
+          i === tx.instructions.length - 1
+            ? { ...ix, accounts: [...ix.accounts.slice(0, -1), past(tx)] }
+            : ix
+        ),
+      }),
+      // A program.
+      (tx: V1): V1 => ({
+        ...tx,
+        instructions: tx.instructions.map((ix, i) =>
+          i === 0 ? { ...ix, program: past(tx) + 3 } : ix
+        ),
+      }),
+    ]) {
+      const transaction = await rewritten(
+        wire([secp256r1(), await remove()]),
+        edit
+      );
+      await refusedBeforeSigning(transaction, /doesn't have/);
+    }
+  });
+
+  test("an account named twice outside the signers, which passes every other check", async () => {
+    const [pullKeys] = await findPullKeysPda({ owner: wallet });
+    const transaction = await rewritten(
+      wire([secp256r1(), await startRecovery()]),
+      (tx) =>
+        withAccount(tx, Uint8Array.from(getAddressEncoder().encode(pullKeys)))
+    );
+    await refusedBeforeSigning(transaction, /twice/);
+  });
+
+  test("a read-only fee payer, and header counts beyond the accounts", async () => {
+    for (const edit of [
+      (tx: V1): V1 => ({
+        ...tx,
+        header: { ...tx.header, readonlySigners: tx.header.signers },
+      }),
+      (tx: V1): V1 => ({
+        ...tx,
+        header: { ...tx.header, readonlyNonSigners: tx.accounts.length },
+      }),
+    ]) {
+      const transaction = await rewritten(
+        wire([secp256r1(), await register()]),
+        edit
+      );
+      await refusedBeforeSigning(transaction, /header/);
+    }
+  });
+
+  test("a passkey check of other than one signature, as the program refuses it (passkey.rs), or of no data", async () => {
+    for (const count of [0, 2, 255]) {
+      await refusedBeforeSigning(
+        wire([secp256r1(1, count), await register()]),
+        /exactly one signature/
+      );
+      await refusedBeforeSigning(
+        wire([secp256r1(1), secp256r1(1, count), await add()]),
+        /exactly one signature/
+      );
+    }
+    await refusedBeforeSigning(
+      wire([{ programAddress: SECP256R1_PROGRAM_ADDRESS }, await register()]),
+      /exactly one signature/
+    );
   });
 });
 

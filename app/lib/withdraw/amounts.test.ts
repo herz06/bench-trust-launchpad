@@ -241,11 +241,18 @@ describe("withdrawalRefusal", () => {
         code: "no_amount",
         message: "Enter an amount.",
       });
-    for (const amount of ["1,5", "abc", "1.0000000001", "-0.5"])
+    for (const amount of ["abc", "1.0000000001", "-0.5"])
       expect(refusal({ amount })).toEqual({
         code: "not_an_amount",
         message:
           "Write the amount in SOL with digits and a point, like 0.25, and at most nine digits after the point.",
+      });
+    // A comma, with the reason (step 10).
+    for (const amount of ["1,5", "1,000.5"])
+      expect(refusal({ amount })).toEqual({
+        code: "not_an_amount",
+        message:
+          "Type the amount without commas, with a dot before the decimals, like 0.25.",
       });
   });
 

@@ -10,6 +10,10 @@ import {
   getSignatureFromTransaction,
   getTransactionDecoder,
   getTransactionEncoder,
+  TRANSACTION_CONFIG_COMPUTE_UNIT_LIMIT_BIT_MASK,
+  TRANSACTION_CONFIG_HEAP_SIZE_BIT_MASK,
+  TRANSACTION_CONFIG_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_BIT_MASK,
+  TRANSACTION_CONFIG_PRIORITY_FEE_LAMPORTS_BIT_MASK,
   V1_TRANSACTION_SIZE_LIMIT,
   verifySignature,
   type Address,
@@ -20,6 +24,7 @@ import {
   type Signature,
   type SignatureBytes,
   type Transaction,
+  type V1CompiledTransactionMessage,
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
@@ -76,11 +81,6 @@ export const MAX_COMPUTE_UNIT_LIMIT = 200_000;
  * and the 1 MiB limits of deposits and ticket closes, must be raised.
  */
 export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 1024 * 1024;
-/**
- * The total priority fee bench_payer may pay, in lamports (v1 states a total,
- * not a price per compute unit). Optional: the browser sets none for now.
- */
-export const MAX_PRIORITY_FEE_LAMPORTS = 20_000n;
 
 export type PullKeyAction =
   | "registerPullKey"
@@ -259,7 +259,19 @@ const SHAPES: readonly Shape[] = [
 const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
 
-/** Reads a base64 wire transaction, refusing anything that isn't one. */
+/**
+ * Reads a base64 wire transaction, refusing anything that isn't one.
+ *
+ * Kit reads a version 1 transaction message first: the message is all but
+ * the last 64 bytes per required signature (the second byte), so bytes added
+ * anywhere end up inside the message. Each relay's own check of the message
+ * finds them (the message read and written back, or built again and
+ * compared). Written back here, the transaction must be the bytes that were
+ * sent: that refuses a version 1 message behind a signatures-first count,
+ * which kit reads the legacy way and writes back message first. A message
+ * kit can read but not write back (no required signature, or an address
+ * among the signers twice) is refused here too.
+ */
 export function decodeWireTransaction(base64: string): Transaction {
   let bytes: ReadonlyUint8Array;
   try {
@@ -270,16 +282,64 @@ export function decodeWireTransaction(base64: string): Transaction {
   if (bytes.length > MAX_TRANSACTION_SIZE)
     throw badTransaction("The transaction is too large");
   let transaction: Transaction;
+  let written: ReadonlyUint8Array;
   try {
     transaction = getTransactionDecoder().decode(bytes);
+    written = getTransactionEncoder().encode(transaction);
   } catch {
     throw badTransaction("The transaction can't be read");
   }
-  // Byte for byte what was sent: a version 1 transaction ends with its
-  // signatures, so trailing bytes wouldn't show up in the message.
-  if (!sameBytes(getTransactionEncoder().encode(transaction), bytes))
+  if (!sameBytes(written, bytes))
     throw badTransaction("The transaction has unexpected bytes");
   return transaction;
+}
+
+/**
+ * The config mask bits a version 1 message may set: the priority fee (bits
+ * 0 and 1), the compute unit limit (2), the loaded accounts data size limit
+ * (3) and the heap size (4).
+ */
+const KNOWN_CONFIG_BITS =
+  TRANSACTION_CONFIG_PRIORITY_FEE_LAMPORTS_BIT_MASK |
+  TRANSACTION_CONFIG_COMPUTE_UNIT_LIMIT_BIT_MASK |
+  TRANSACTION_CONFIG_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_BIT_MASK |
+  TRANSACTION_CONFIG_HEAP_SIZE_BIT_MASK;
+
+/**
+ * Why a version 1 message is none a relay should read further, or null.
+ * Kit reads, and writes back unchanged, what it leaves to the cluster: mask
+ * bits it gives no meaning to, header counts beyond the accounts, a
+ * read-only fee payer, an account named twice, and instruction indices past
+ * the accounts (which decompile to nothing). Every relay asks this before it
+ * reads the message's instructions, so none of these reaches a check, a
+ * signer or the RPC.
+ */
+export function malformedV1Message(
+  compiled: V1CompiledTransactionMessage
+): string | null {
+  const { header, staticAccounts } = compiled;
+  if (compiled.configMask & ~KNOWN_CONFIG_BITS)
+    return "The transaction's config sets bits no setting has";
+  if (
+    header.numSignerAccounts < 1 ||
+    header.numReadonlySignerAccounts >= header.numSignerAccounts ||
+    header.numSignerAccounts + header.numReadonlyNonSignerAccounts >
+      staticAccounts.length
+  )
+    return "The transaction's header doesn't fit its accounts";
+  if (new Set(staticAccounts).size !== staticAccounts.length)
+    return "The transaction names an account twice";
+  const named = (index: number) => index < staticAccounts.length;
+  if (
+    compiled.instructionHeaders.some(
+      (instruction) => !named(instruction.programAccountIndex)
+    ) ||
+    compiled.instructionPayloads.some(
+      (payload) => !payload.instructionAccountIndices.every(named)
+    )
+  )
+    return "An instruction names an account the transaction doesn't have";
+  return null;
 }
 
 const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
@@ -306,23 +366,23 @@ function checkBudget(config: V1TransactionConfig | undefined) {
       `The transaction must set a loaded accounts data size limit of at most ${MAX_LOADED_ACCOUNTS_DATA_SIZE} bytes`
     );
   }
-  if (
-    priorityFeeLamports !== undefined &&
-    priorityFeeLamports > MAX_PRIORITY_FEE_LAMPORTS
-  ) {
+  // Bench pays the fee, and its pages set no priority fee: a member's own
+  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  if (priorityFeeLamports !== undefined)
     throw badTransaction(
-      `The priority fee may be at most ${MAX_PRIORITY_FEE_LAMPORTS} lamports`
+      "Bench pays this transaction's fee, so it carries no priority fee"
     );
-  }
   if (heapSize !== undefined)
     throw badTransaction("A pull-key change doesn't need a larger heap");
 }
 
 /**
  * Checks that a transaction is exactly one pull-key change for the expected
- * member: a version 1 message paid by bench_payer, whose config sets both
- * resource limits within the caps; the passkey checks (secp256r1 instructions);
- * then one Bench pull-key instruction with exactly the expected accounts.
+ * member: a version 1 message a cluster can read as kit does
+ * (`malformedV1Message`), paid by bench_payer, whose config sets both
+ * resource limits within the caps; the passkey checks (secp256r1
+ * instructions of one signature each); then one Bench pull-key instruction
+ * with exactly the expected accounts.
  * Nothing else, ComputeBudget instructions included. The only signers are
  * bench_payer and, except for cancelling a recovery, the member's wallet.
  * Returns which change it is, whether the wallet signs it, and its recent
@@ -352,6 +412,8 @@ export function checkPullKeyTransaction(
   if (compiled.version !== 1) {
     throw badTransaction("Only version 1 transactions are relayed");
   }
+  const malformed = malformedV1Message(compiled);
+  if (malformed) throw badTransaction(malformed);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -369,7 +431,10 @@ export function checkPullKeyTransaction(
     throw badTransaction("The fee payer must be Bench's payer");
   checkBudget(message.config);
 
-  // The passkey checks, then exactly one Bench instruction, last.
+  // The passkey checks, then exactly one Bench instruction, last. Each check
+  // verifies exactly one signature, as the program requires
+  // (passkey.rs: load_passkey_signature): every signature in it costs
+  // bench_payer a fee.
   const instructions = message.instructions;
   let i = 0;
   let passkeySignatures = 0;
@@ -379,6 +444,8 @@ export function checkPullKeyTransaction(
   ) {
     if (instructions[i].accounts?.length)
       throw badTransaction("A secp256r1 instruction has accounts");
+    if (instructions[i].data?.[0] !== 1)
+      throw badTransaction("A passkey check must verify exactly one signature");
     passkeySignatures += 1;
     i += 1;
   }

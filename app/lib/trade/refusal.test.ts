@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { TradeQuote } from "./quote";
-import { tradeRefusal, type TradeAttempt } from "./refusal";
+import { tradeRefusal, tradeWords, type TradeAttempt } from "./refusal";
 
 const SOL = 1_000_000_000n;
 const TOKEN = 1_000_000n;
@@ -27,7 +27,10 @@ const buy = (more: Partial<TradeAttempt> = {}): TradeAttempt => ({
   // Two accounts' rent and the fee; one account's rent comes back.
   costs: { needed: 4_083_560n, returned: 2_039_280n },
   walletMinimum: 890_880n,
-  money: (lamports) => `${lamports} lamports`,
+  words: {
+    atLeast: (lamports) => `${lamports} lamports`,
+    atMost: (lamports) => `${lamports} lamports`,
+  },
   ...more,
 });
 
@@ -139,8 +142,25 @@ describe("why the trade box won't send a trade", () => {
       tradeRefusal(buy({ costs, walletLamports: SOL + 5_000n }))
     ).toBeNull();
     const short = tradeRefusal(buy({ costs, walletLamports: SOL + 4_999n }));
+    // The wallet holds the buy's own amount: only the fee is short.
     expect(short?.message).toBe(
-      `Not enough SOL. This buy needs ${SOL + 5_000n} lamports in your wallet, and you have ${SOL + 4_999n} lamports.`
+      `Not enough SOL. This buy needs ${SOL + 5_000n} lamports in your wallet, and you have ${SOL + 4_999n} lamports. The network fee comes on top of the amount.`
+    );
+    // Where it doesn't hold even the amount, the note would say nothing new.
+    expect(
+      tradeRefusal(buy({ costs, walletLamports: SOL - 1n }))?.message
+    ).toBe(
+      `Not enough SOL. This buy needs ${SOL + 5_000n} lamports in your wallet, and you have ${SOL - 1n} lamports.`
+    );
+    // Nor where the buy also creates its token account (a wrapped-SOL
+    // account of another app's is there, so none of it comes back): the fee
+    // isn't all that comes on top.
+    const withRent = { needed: 5_000n + 2_039_280n, returned: 0n };
+    expect(
+      tradeRefusal(buy({ costs: withRent, walletLamports: SOL + 5_000n }))
+        ?.message
+    ).toBe(
+      `Not enough SOL. This buy needs ${SOL + 2_044_280n} lamports in your wallet, and you have ${SOL + 5_000n} lamports.`
     );
     // A small buy from a small wallet: the chain takes a fee only from a
     // wallet that keeps its own minimum.
@@ -163,19 +183,59 @@ describe("why the trade box won't send a trade", () => {
     expect(tradeRefusal(buy({ walletLamports: SOL + 4_083_560n }))).toBeNull();
   });
 
-  test("figures that read the same are told apart", () => {
-    // Dollars, as the page writes them: the fee is too small to show.
-    const dollars = (lamports: bigint) =>
-      `$${(Number(lamports) / 2_000_000).toFixed(2)}`;
+  test("figures that would read the same are told apart: what is needed rounded up, what is held down (step 10)", () => {
+    // At $500 a SOL a buy of the whole wallet needs 5,000 lamports more,
+    // a quarter of a cent: to the nearest cent both would read $500.00.
     const refusal = tradeRefusal(
       buy({
         costs: { needed: 5_000n, returned: 0n },
         walletLamports: SOL,
-        money: dollars,
+        words: tradeWords(500),
       })
     );
     expect(refusal?.message).toBe(
-      "Not enough SOL. This buy needs $500.00 in your wallet, and you have $500.00. The network fee comes on top of the amount."
+      "Not enough SOL. This buy needs $500.01 in your wallet, and you have $500.00. The network fee comes on top of the amount."
+    );
+    // Without a rate: SOL to the lamport, either way.
+    expect(
+      tradeRefusal(
+        buy({
+          costs: { needed: 5_000n, returned: 0n },
+          walletLamports: SOL,
+          words: tradeWords(null),
+        })
+      )?.message
+    ).toBe(
+      "Not enough SOL. This buy needs 1.000005 SOL in your wallet, and you have 1 SOL. The network fee comes on top of the amount."
+    );
+  });
+
+  test("what a sale brings at the most is said rounded down: typed, it is no more than that (step 10)", () => {
+    // 7.226266 SOL at $100 is $722.6266: $722.62, not $722.63.
+    const refused = tradeRefusal(
+      sell({
+        amountIn: null,
+        quote: null,
+        sellsForAtMost: 7_226_266_000n,
+        words: tradeWords(100),
+      })
+    );
+    expect(refused?.message).toBe(
+      "You can sell for $722.62 at the most right now. Max sells that much."
+    );
+    // Something worth less than a cent is never written as nothing: at
+    // $0.01 a SOL, a cent is a whole SOL.
+    expect(
+      tradeRefusal(
+        sell({
+          amountIn: null,
+          quote: null,
+          sellsForAtMost: 2n,
+          words: tradeWords(0.01),
+        })
+      )?.message
+    ).toBe(
+      "You can sell for less than $0.01 at the most right now. Max sells that much."
     );
   });
 

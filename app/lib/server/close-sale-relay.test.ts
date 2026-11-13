@@ -34,6 +34,7 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import { checkPreparedClose } from "../close-sale/client";
+import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
@@ -76,7 +77,6 @@ import {
   createMemoryPendingCloseStore,
   type PendingCloseStore,
 } from "./pending-closes";
-import { MAX_PRIORITY_FEE_LAMPORTS } from "./pull-key-relay";
 import {
   createFakeChain,
   deployPrograms,
@@ -1129,7 +1129,7 @@ describe("relay", () => {
         loadedAccountsDataSizeLimit:
           CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + 1,
       },
-      { ...BUDGET, priorityFeeLamports: MAX_PRIORITY_FEE_LAMPORTS + 1n },
+      { ...BUDGET, priorityFeeLamports: 20_001n },
       { ...BUDGET, heapSize: 64 * 1024 },
     ];
     for (const config of configs) {
@@ -1145,19 +1145,41 @@ describe("relay", () => {
     expectNothingSent();
   });
 
-  test("accepts a budget within the caps, a priority fee included", async () => {
+  test("refuses a budget other than the close's own, even within the caps: Bench pays no priority fee for a member's client", async () => {
+    for (const priorityFeeLamports of [20_000n, 1n, 0n]) {
+      const error = await refused(
+        relayCloseSale(
+          ownerMember(),
+          await signAs(
+            await craftedClose({ config: { ...BUDGET, priorityFeeLamports } }),
+            owner
+          ),
+          deps()
+        ),
+        "bad_transaction"
+      );
+      expect(error.message).toContain("priority fee");
+    }
+    const configs: V1TransactionConfig[] = [
+      { computeUnitLimit: 20_000, loadedAccountsDataSizeLimit: 1024 * 1024 },
+      { ...BUDGET, computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT - 1 },
+    ];
+    for (const config of configs) {
+      const error = await refused(
+        relayCloseSale(
+          ownerMember(),
+          await signAs(await craftedClose({ config }), owner),
+          deps()
+        ),
+        "bad_transaction"
+      );
+      expect(error.message).toContain("budget");
+    }
+    expectNothingSent();
+    // The close's own budget goes through.
     const result = await relayCloseSale(
       ownerMember(),
-      await signAs(
-        await craftedClose({
-          config: {
-            computeUnitLimit: 20_000,
-            loadedAccountsDataSizeLimit: 1024 * 1024,
-            priorityFeeLamports: MAX_PRIORITY_FEE_LAMPORTS,
-          },
-        }),
-        owner
-      ),
+      await signAs(await craftedClose({ config: BUDGET }), owner),
       deps()
     );
     expect(result.status).toBe("closed");
@@ -1982,6 +2004,59 @@ describe("relay", () => {
 });
 
 // ---------------------------------------------------------------- the settle job
+
+describe("relay: what step 10's fuzzing added", () => {
+  /** The owner's close rewritten by `edit` (testing/v1-wire.ts reads and writes it), then signed by the owner. */
+  async function rewritten(edit: (tx: V1) => V1) {
+    const parsed = parseV1(
+      Uint8Array.from(getBase64Encoder().encode(await craftedClose()))
+    );
+    if (!parsed.ok) throw new Error(parsed.why);
+    return signAs(getBase64Decoder().decode(encodeV1(edit(parsed.tx))), owner);
+  }
+
+  test("an index past the accounts, in either instruction: 400, not a crash the route answers 502", async () => {
+    for (const which of [0, 1]) {
+      const wire = await rewritten((tx) => ({
+        ...tx,
+        instructions: tx.instructions.map((ix, i) =>
+          i === which
+            ? {
+                ...ix,
+                accounts: [tx.accounts.length + 2, ...ix.accounts.slice(1)],
+              }
+            : ix
+        ),
+      }));
+      const error = await refused(
+        relayCloseSale(ownerMember(), wire, deps()),
+        "bad_transaction"
+      );
+      expect(error.message).toContain("doesn't have");
+    }
+    expectNothingSent();
+  });
+
+  test("config mask bits no setting has, and an account named twice", async () => {
+    for (const edit of [
+      (tx: V1): V1 => ({ ...tx, configMask: (tx.configMask | (1 << 7)) >>> 0 }),
+      (tx: V1): V1 => ({
+        ...tx,
+        accounts: [...tx.accounts, tx.accounts[tx.accounts.length - 1]],
+        header: {
+          ...tx.header,
+          readonlyNonSigners: tx.header.readonlyNonSigners + 1,
+        },
+      }),
+    ]) {
+      await refused(
+        relayCloseSale(ownerMember(), await rewritten(edit), deps()),
+        "bad_transaction"
+      );
+    }
+    expectNothingSent();
+  });
+});
 
 describe("resendPendingCloses", () => {
   /** A pending close of `member`'s: relayed, not landed. */

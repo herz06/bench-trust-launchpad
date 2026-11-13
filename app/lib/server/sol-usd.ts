@@ -44,12 +44,25 @@ export type SolUsdSource = {
   rate(): Promise<SolUsdRate | null>;
 };
 
-/** A good answer: `{ success: true, data: { value, updateUnixTime } }` with a positive price. */
+/**
+ * The rates taken as SOL's, in dollars per SOL; a price outside them is a bad
+ * answer (step 10, part 4), and SOL has never been priced near either. The
+ * amounts' arithmetic keeps a rate in whole millionths of a dollar
+ * (trade/amounts.ts: typedLamports): the lower the rate, the coarser that
+ * is, and below $0.0000005 it rounds to nothing, so that no dollar amount
+ * could be typed. At a cent a SOL the rate is still exact to a part in
+ * 20,000, and a cent is worth a whole SOL. Far beyond any price SOL has had,
+ * the arithmetic would leave the numbers it can hold.
+ */
+export const SOL_USD_MIN = 0.01;
+export const SOL_USD_MAX = 1_000_000;
+
+/** A good answer: `{ success: true, data: { value, updateUnixTime } }` with a price within the bounds above. */
 const answerSchema = z.object({
   success: z.literal(true),
   data: z.object({
     /** Dollars per SOL. */
-    value: z.number().positive(),
+    value: z.number().min(SOL_USD_MIN).max(SOL_USD_MAX),
     /** Unix time of that price, in seconds. */
     updateUnixTime: z.number().int().positive(),
   }),

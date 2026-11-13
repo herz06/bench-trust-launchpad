@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   AccountRole,
   appendTransactionMessageInstructions,
+  getAddressDecoder,
+  getBase64Decoder,
+  getBase64Encoder,
   compileTransaction,
   createNoopSigner,
   createTransactionMessage,
@@ -20,6 +23,7 @@ import {
   type SignatureBytes,
 } from "@solana/kit";
 import {
+  BENCH_PROGRAM_ADDRESS,
   getTokenStateDecoder,
   getTokenStateEncoder,
   SalePhase,
@@ -34,6 +38,8 @@ import {
   PULL_COMPUTE_UNIT_LIMIT,
   PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../pull/transactions";
+import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
+import { SECP256R1_PROGRAM_ADDRESS } from "./pull-key-relay";
 import {
   checkPullTransaction,
   MAX_PULL_COMPUTE_UNIT_LIMIT,
@@ -362,7 +368,7 @@ describe("what the relay refuses before anything is signed", () => {
     untouched(s);
   });
 
-  test("a budget that is missing, over the caps, with a larger heap or too high a priority fee", async () => {
+  test("a budget that is missing, over the caps, with a larger heap or any priority fee", async () => {
     const s = await setup();
     const instructions = [
       getSecp256r1Instruction(APPROVAL.signature),
@@ -393,7 +399,9 @@ describe("what the relay refuses before anything is signed", () => {
       ],
       [{ computeUnitLimit: 300_000 }, "loaded accounts data size"],
       [{ ...good, heapSize: 64 * 1024 }, "heap"],
-      [{ ...good, priorityFeeLamports: 20_001n }, "priority fee"],
+      [{ ...good, priorityFeeLamports: 0n }, "priority fee"],
+      [{ ...good, priorityFeeLamports: 1n }, "priority fee"],
+      [{ ...good, priorityFeeLamports: 20_000n }, "priority fee"],
     ] as const) {
       const wire = await signAs(
         s.member,
@@ -402,14 +410,13 @@ describe("what the relay refuses before anything is signed", () => {
       await refused(s.relay(wire), "bad_transaction", message);
     }
 
-    // The largest budget and priority fee the relay takes.
+    // The largest budget the relay takes, with no priority fee.
     const most = await signAs(
       s.member,
       handBuilt(s.payer.address, instructions, {
         config: {
           computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT,
           loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-          priorityFeeLamports: 20_000n,
         },
       })
     );
@@ -710,5 +717,137 @@ describe("checkPullTransaction", () => {
         "FWKUQ9MJJ9VNcHdMZh1yoTiLgjd9uCwucQaVHwt4gse2" as Address
       )
     ).rejects.toBeInstanceOf(PullError);
+  });
+});
+
+describe("what step 10's fuzzing added: refused before anything is signed", () => {
+  /** After a refusal: bench_payer signed nothing, nothing was simulated or handed over. */
+  const untouched = (s: Awaited<ReturnType<typeof setup>>) => {
+    expect(s.payer.signed).toHaveLength(0);
+    expect(s.simulated).toHaveLength(0);
+    expect(s.submissions).toHaveLength(0);
+  };
+  /** The member's pull rewritten by `edit` (testing/v1-wire.ts reads and writes it), then signed by the member. */
+  async function rewritten(
+    s: Awaited<ReturnType<typeof setup>>,
+    edit: (tx: V1) => V1
+  ) {
+    const unsigned = await buildPullTransaction(s.context, APPROVAL);
+    const parsed = parseV1(
+      Uint8Array.from(getBase64Encoder().encode(unsigned))
+    );
+    if (!parsed.ok) throw new Error(parsed.why);
+    return signAs(
+      s.member,
+      getBase64Decoder().decode(encodeV1(edit(parsed.tx)))
+    );
+  }
+  const indexOf = (tx: V1, address: Address) =>
+    tx.accounts.findIndex(
+      (bytes) => getAddressDecoder().decode(bytes) === address
+    );
+  /** `tx` with the account at `from` moved to the first place after the signers. */
+  function movedAfterSigners(tx: V1, from: number): V1 {
+    const at = tx.header.signers;
+    const order = [
+      ...tx.accounts.map((_, i) => i).filter((i) => i < at),
+      from,
+      ...tx.accounts.map((_, i) => i).filter((i) => i >= at && i !== from),
+    ];
+    const moved = (index: number) => order.indexOf(index);
+    return {
+      ...tx,
+      accounts: order.map((i) => tx.accounts[i]),
+      instructions: tx.instructions.map((ix) => ({
+        ...ix,
+        program: moved(ix.program),
+        accounts: ix.accounts.map(moved),
+      })),
+    };
+  }
+
+  test("bytes appended to the wire", async () => {
+    const s = await setup({ tip: true });
+    const wire = await s.pull();
+    for (const extra of [[0], [1, 2, 3], new Array(64).fill(7)]) {
+      const appended = getBase64Decoder().decode(
+        Uint8Array.from([...getBase64Encoder().encode(wire), ...extra])
+      );
+      await refused(s.relay(appended), "bad_transaction", "unexpected bytes");
+    }
+    untouched(s);
+  });
+
+  test("config mask bits no setting has", async () => {
+    for (const tip of [false, true]) {
+      const s = await setup({ tip });
+      for (const bit of [5, 12, 31]) {
+        const wire = await rewritten(s, (tx) => ({
+          ...tx,
+          configMask: (tx.configMask | (1 << bit)) >>> 0,
+        }));
+        await refused(s.relay(wire), "bad_transaction", "bits no setting has");
+      }
+      untouched(s);
+    }
+  });
+
+  test("an extra signer: the passkey program's account signing", async () => {
+    const s = await setup();
+    const wire = await rewritten(s, (tx) => {
+      const moved = movedAfterSigners(
+        tx,
+        indexOf(tx, SECP256R1_PROGRAM_ADDRESS)
+      );
+      // The account just after the signers becomes the last, read-only signer.
+      return {
+        ...moved,
+        header: {
+          ...tx.header,
+          signers: tx.header.signers + 1,
+          readonlySigners: tx.header.readonlySigners + 1,
+          readonlyNonSigners: tx.header.readonlyNonSigners - 1,
+        },
+        signatures: [...tx.signatures, new Uint8Array(64)],
+      };
+    });
+    await refused(s.relay(wire), "bad_transaction", "unexpected signers");
+    untouched(s);
+  });
+
+  test("a program's account marked writable, which no instruction's roles show", async () => {
+    for (const program of [SECP256R1_PROGRAM_ADDRESS, BENCH_PROGRAM_ADDRESS]) {
+      const s = await setup({ tip: true });
+      const wire = await rewritten(s, (tx) => {
+        // First after the signers: a writable non-signer.
+        const moved = movedAfterSigners(tx, indexOf(tx, program));
+        return {
+          ...moved,
+          header: {
+            ...tx.header,
+            readonlyNonSigners: tx.header.readonlyNonSigners - 1,
+          },
+        };
+      });
+      await refused(s.relay(wire), "bad_transaction", "writable");
+      untouched(s);
+    }
+  });
+
+  test("an index past the accounts in withdraw_all: 400, not a crash the route answers 502", async () => {
+    const s = await setup();
+    const wire = await rewritten(s, (tx) => ({
+      ...tx,
+      instructions: tx.instructions.map((ix, i) =>
+        i === 1
+          ? {
+              ...ix,
+              accounts: [...ix.accounts.slice(0, -1), tx.accounts.length],
+            }
+          : ix
+      ),
+    }));
+    await refused(s.relay(wire), "bad_transaction", "doesn't have");
+    untouched(s);
   });
 });

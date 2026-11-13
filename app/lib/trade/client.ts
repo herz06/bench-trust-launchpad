@@ -36,7 +36,7 @@ import {
 } from "./instructions";
 import { checkTrade, type TradeOrder, type TradeRents } from "./plan";
 import { minimumOut } from "./quote";
-import { NOT_TRADED_HERE, TradeRefusedError } from "./refusal";
+import { NOT_TRADED_HERE, TradeRefusedError, type TradeWords } from "./refusal";
 import { sendTrade, type TradeNetwork, type TradeStage } from "./send";
 
 /** What a trade is made with; tests replace each. */
@@ -70,8 +70,8 @@ export type TradeRequest = {
   ownToken: boolean;
   /** The trade as the member saw it when they pressed the button (plan.ts: orderOf). */
   order: TradeOrder;
-  /** How a refusal writes an amount of SOL. */
-  money(lamports: bigint): string;
+  /** How a refusal writes an amount of SOL: a least amount up, a most amount down (refusal.ts). */
+  words: TradeWords;
 };
 
 /** Makes one trade (see above). Resolves with its signature once it is confirmed. */
@@ -99,7 +99,7 @@ export async function makeTrade(
     member,
     ownToken: request.ownToken || member.ownsToken,
     rents: request.rents,
-    money: request.money,
+    words: request.words,
   });
   if (refusal) throw new TradeRefusedError(refusal);
   // No refusal means there is a quote; a trade without one isn't built.

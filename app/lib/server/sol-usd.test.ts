@@ -263,7 +263,7 @@ describe("an answer that isn't a rate", () => {
     return errors[0];
   }
 
-  test("anything but success with a positive price and its time is a bad answer", async () => {
+  test("anything but success with a price from $0.01 to $1,000,000 a SOL and its time is a bad answer", async () => {
     const data = { value: 163.42, updateUnixTime: 1_762_810_830 };
     const bad: unknown[] = [
       { success: false, data },
@@ -274,6 +274,11 @@ describe("an answer that isn't a rate", () => {
       { success: true, data: [163.42, 1_762_810_830] },
       { success: true, data: { ...data, value: 0 } },
       { success: true, data: { ...data, value: -163.42 } },
+      // Outside the rates taken as SOL's (step 10): a cent to a million dollars.
+      { success: true, data: { ...data, value: 0.0099 } },
+      { success: true, data: { ...data, value: 4e-7 } },
+      { success: true, data: { ...data, value: 1_000_000.01 } },
+      { success: true, data: { ...data, value: 1e303 } },
       { success: true, data: { ...data, value: "163.42" } },
       { success: true, data: { ...data, value: null } },
       { success: true, data: { updateUnixTime: data.updateUnixTime } },
@@ -301,6 +306,23 @@ describe("an answer that isn't a rate", () => {
       expect(await refused(() => new Response(text, { status: 200 }))).toBe(
         "[market] sol-usd: bad_answer"
       );
+  });
+
+  test("a price at either bound is a rate: a cent and a million dollars a SOL (step 10)", async () => {
+    for (const value of [0.01, 1_000_000]) {
+      const b = birdeye(() => good(value));
+      const source = createSolUsdSource({
+        apiKey: KEY,
+        fetchImpl: b.impl,
+        now: clock().now,
+      });
+      expect(await source.rate()).toEqual({
+        usd: value,
+        asOf: 1_762_810_830,
+        stale: false,
+      });
+    }
+    expect(errors).toEqual([]);
   });
 
   test("a status that isn't a success, whatever comes with it", async () => {

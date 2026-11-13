@@ -193,6 +193,10 @@ export async function checkPrepared(
   } catch {
     throw unreadable();
   }
+  // An index past the message's accounts decompiles to nothing: no cluster
+  // takes such a message, and nothing below could read it.
+  if (instructions.some((ix) => ix.accounts?.some((meta) => !meta)))
+    throw unreadable();
   if (compiled.version !== 1) throw wrong("it isn't a version 1 transaction");
   // The fee payer is Bench's: memberSigner refuses a transaction without a
   // signer beside it, so the member's wallet never pays.

@@ -204,6 +204,16 @@ describe("a display name", () => {
       "\u115f\u1160",
       "\uffa0\uffa0\uffa0",
       "\u2800\u2800",
+      // Code points Unicode keeps for characters drawn as nothing, not yet
+      // given one (step 10): no other class names them.
+      "\u2065\u2065",
+      "\ufff0\ufff1",
+      "\u{e0080}\u{e0081}",
+      // Symbols that the fonts that have them draw blank (step 10): the
+      // musical null notehead, the Egyptian full blank.
+      "\u{1d159}\u{1d159}",
+      "\u{13441}\u{13441}",
+      "L\u{1d159}\u{13441}",
       // Spaces of other kinds between two characters nobody sees.
       "\u200b \u2003 \u200b",
       // Marks with nothing to sit on.
@@ -272,6 +282,30 @@ describe("an email address", () => {
       "lena\t@example.com",
       "lena@example.com\nbcc:other@example.com",
       "lena\u00a0@example.com",
+    ])
+      expect(emailOf(email)).toBeNull();
+  });
+
+  test("holds the two joiners some scripts write their words with, and no other format character (step 10)", () => {
+    // A Persian domain and a Persian name with the zero-width non-joiner,
+    // and a Devanagari domain with the zero-width joiner after a virama:
+    // IDNA2008 allows both there.
+    for (const email of [
+      "info@\u0646\u0627\u0645\u0647\u200c\u0627\u06cc.ir",
+      "\u0639\u0644\u06cc\u200c\u0631\u0636\u0627@example.ir",
+      "user@\u0915\u094d\u200d\u0937.example",
+    ])
+      expect(emailOf(email)).toBe(email);
+    // Every other format character is refused, nobody sees them: the mark
+    // that turns the text around (before the address's end, or standing in
+    // for a letter of its ending), the zero-width space, the word joiner, a
+    // soft hyphen pasted with it.
+    for (const email of [
+      "a\u202eb@example.com",
+      "a@a.a\u202e",
+      "lena\u200b@example.com",
+      "lena@exa\u2060mple.com",
+      "lena\u00ad@example.com",
     ])
       expect(emailOf(email)).toBeNull();
   });
