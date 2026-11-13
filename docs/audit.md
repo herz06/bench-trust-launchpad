@@ -1,0 +1,77 @@
+# Bench: what the outside audit covers
+
+For the auditors, and for Bench while the audit runs. The design docs are the source of truth (`docs/creator-withdrawal-model.md`, `docs/connections-and-approvals.md`, `docs/damm-v2.md`); this page points into them. `docs/docs-index.md`, step 10, says what each part of the work before the audit tested and found.
+
+## Scope
+
+**In scope**
+
+- **The program,** `anchor/programs/bench`: Anchor 1.2.2, built for SBPF v3. About 7,100 lines of Rust, 29 instructions. It holds members' SOL (trusted-sale deposits) and every token's supply of 21,000,000 until the launch, and it calls Meteora's DAMM v2, Metaplex Token Metadata, SPL Token and the System Program.
+- **Bench's signing code,** the server code that signs or pays as Bench:
+  - the five relays: `app/lib/server/pull-key-relay.ts` (which also holds `decodeWireTransaction`), `trusted-sale-relay.ts`, `pull-relay.ts`, `close-sale-relay.ts`, `claim-fees-relay.ts`, with `relay-handler.ts`, `relay-rpc.ts` and their routes (`app/api/*/relay`);
+  - the prepare routes (`app/api/trusted-sale/prepare`, `close-sale/prepare`, `claim-fees/prepare`);
+  - the approval key (`app/lib/server/approval-signer.ts`) and the loading of Bench's payer (`bench-payer.ts`);
+  - the browser's checks of what Bench prepared: `checkPrepared` (`app/lib/trusted-sale/client.ts`), `checkPreparedClose` (`app/lib/close-sale/client.ts`), `checkPreparedClaim` (`app/lib/claim-fees/client.ts`), and the pull's own building (`app/lib/pull/`).
+
+**Out of scope:** DAMM v2, Metaplex and SPL Token themselves; the app's pages, market data and jobs, except where they call the code above; Turnkey; the hosting.
+
+**The commit:** the one devnet runs once it is upgraded after step 10, part 6 (its verifiable build's hash is recorded here then). From then on the program and the signing code change only for the audit's findings. No tag is set for now (decided 2026-11-13).
+
+## Roles and keys
+
+| Who | Can | Can't |
+|---|---|---|
+| **Upgrade authority** (a multisig at go-live) | Replace the program, and so do anything. Is the admin when the settings are created. | |
+| **Admin** (`Global.admin`; a multisig at go-live; hands over in two steps, `set_admin` then `accept_admin` by the new one) | Change the site address passkey approvals must name (`set_passkey_origin`); name Bench's payer, who confirms with its own key; set the approval key, the DAMM v2 config, the template until frozen, the treasury; open launches, once. | Move members' SOL or tokens; pull; block a withdrawal, a payout or a ticket's close through the payer. **Can** stop every pull and key change through the site address, and together with a taken X account make a pull possible without the owner (kept: `creator-withdrawal-model.md`, Pull without warning, item 1); **can** make launches fail through the DAMM v2 config after they opened (kept: Closing the trusted sale, rule 6). |
+| **Bench's payer** (`Global.bench_payer`, a key on Bench's server) | Sign `create_token` (no token appears without it); pay for deposits' tickets and get their rent back; lend a pull's wrapped-SOL rent. | Move members' SOL or tokens; block a withdrawal or a payout (only its address is checked there). |
+| **The approval key** (`Global.approval_signer`, Bench's backend) | Sign deposit approvals: who may deposit into which sale, until when. | Move anything; make an approval work twice. |
+| **An owner** (a member's Turnkey wallet, with a passkey) | Close their sale; pull, with the wallet's signature and a passkey approval; claim their half of the fees; change their passkeys. | Hold tokens of their own token; stop a withdrawal or a payout. |
+| **A depositor** | Deposit with an approval; take the whole deposit back while the sale is open, with no one else's signature. | |
+| **Anyone** | Send `launch`, `payout`, `close_ticket`, `reseed`, `collect_fees`, `sweep_treasury`. | Change where their results go. |
+
+## Invariants, and what holds them
+
+| Invariant | Held by |
+|---|---|
+| Each mint's 21,000,000 tokens are all accounted for, and nothing mints more. Before the launch every token is in the program's vault. | `tests/sequences.rs` after every step; `tests/create_token.rs` |
+| The sale vault holds its rent plus what is committed; the tickets add up to it; the depositors are counted right. | `tests/sequences.rs`; `tests/trusted_sale.rs` |
+| While a sale is open (a lapsed close counts), every depositor can take their whole deposit back, whatever Bench's payer or admin does. | `tests/sequences.rs` (on a copy of the world, every fifth step); `tests/trusted_sale.rs`; `tests/substitution.rs` |
+| Payouts never exceed what the launch bought; the leftover is less than one base unit per depositor; they go only into each depositor's associated token account. | `src/properties.rs`; `tests/payout.rs`; `tests/sequences.rs` |
+| Bench gets exactly half the claimed fees, rounded down; `bench_fees` grows by nothing else, and SOL leaves it only to the treasury. | `src/properties.rs`; `tests/claim_fees.rs`, `collect_fees.rs`, `treasury.rs`; `tests/sequences.rs` |
+| A pull either reaches the pool's minimum and restarts the position, or sold exactly half the vault and owes the restart. DAMM v2 never takes more than it was offered, or any SOL in a restart. | `tests/withdraw_all.rs`, `reseed.rs`, `sequences.rs`; `tests/damm_stand_in.rs` (a stand-in DAMM v2 that breaks each rule) |
+| No Bench instruction sends tokens to the owner. No SOL appears or disappears, apart from fees. | `tests/sequences.rs` |
+| Every account of every instruction is checked: a wrong one is refused, and by Bench where Bench checks it. | `tests/substitution.rs` and its record, `tests/fixtures/substitutions.txt` (29 instructions) |
+| Every check matters. | Step 10, part 1: each of 364 checks removed once; 302 made a test fail, 21 don't compile, 39 are explained one by one, 2 were gaps and now have tests (`docs/docs-index.md`, step 10, part 1) |
+| A passkey approval works once, for one action of one token, made on Bench's site and not inside another site's frame, by a registered key. | `src/properties.rs` (the WebAuthn check); `tests/register.rs`, `key_changes.rs`, `recovery.rs`, `withdraw_all.rs`, `top_level.rs` |
+| A deposit approval works once, for one wallet and one token, before it expires. | `tests/trusted_sale.rs`; `src/approval.rs`'s tests |
+| Bench signs and sends only the transactions each relay allows. | the relays' tests and property tests (`app/lib/server/*-relay.property.test.ts`: thousands of mutated transactions, an oracle written apart from the relays); defect copies of each new check |
+
+## Known limits
+
+The accepted ones are said where they apply. The main places:
+
+- `creator-withdrawal-model.md`: Known limit (accepted); Known limits found before the audit; Pull and restart, item 3 (a restart that may never come) and item 4's notes (a rent increase, lamports sent to program addresses); Pull without warning, item 1 (the site address).
+- `connections-and-approvals.md`: Can the approval be worked around? (the threat table: a taken X account, Bench's own site); Wallet authority, item 4 (a member who lost their X account; one hostile passkey).
+- `docs-index.md`, step 10, parts 1 and 2: what Anchor ignores (a byte after an instruction's arguments), the checks that can never be the first to refuse, what the "anything else" client-data format lets through, and that the program never reads the RP ID hash.
+
+## Questions for the auditors
+
+1. The pull relies on DAMM v2's PartialFill mode for the half-the-vault cap, and checks after each call what left Bench's accounts. Is anything a DAMM v2 upgrade could change still unchecked?
+2. The "anything else" client-data format checks the challenge, then Bench's origin as the next member, and refuses `"crossOrigin":true` right after it. Is that enough for every browser and passkey provider?
+3. The payout reads its tickets from remaining accounts without deriving their addresses: the owner, the discriminator, the size and the mint are checked, and the cleared amount is written into the account before any transfer. Is that sound?
+4. Lamports anyone can send to a program address beforehand are absorbed (the fee payer gets them back, or the owner). Can any of them skew a split or block an instruction?
+5. The admin can stop pulls through the site address and launches through the DAMM v2 config (both kept and documented). Would you recommend a time lock or a freeze?
+6. The relays decode version 1 transactions themselves. Is there a shape Solana accepts that the relays read differently?
+7. The close is a durable-nonce transaction the owner signs once and Bench sends until it lands. Can anyone hold a signed close and land it later than Bench would?
+
+## How to build and test
+
+- **Toolchain,** pinned and checksummed in `scripts/ci/install-solana-toolchain.sh`: Solana CLI, platform-tools, Anchor 1.2.2 and Surfpool; Rust from `anchor/rust-toolchain.toml`.
+- **The program:** `cd anchor && anchor build --ignore-keys`, then `cargo test` (294 tests). Longer runs: `PROPTEST_CASES` and `PROPTEST_RNG_SEED` for the properties; `BENCH_SEQUENCES`, `BENCH_SEQUENCES_STEPS` and `BENCH_SEQUENCES_SEED` for the random sequences (a failure names its seed, which replays it); `BENCH_PROGRAM_SO` runs the tests against another build; `BENCH_WRITE_SUBSTITUTIONS=1` and `BENCH_WRITE_VECTORS=1` write the records anew. Coverage: the command in `README.md`.
+- **The app:** `npm test` (unit tests; `PROPERTY_RUNS` and `PROPERTY_SEED` for longer property runs), and `npm run test:e2e` against a local Surfpool with the environment CI sets (`.github/workflows/ci.yml`, the program job).
+- **The live DAMM v2:** `.github/workflows/live-damm.yml` checks every week that mainnet's DAMM v2 is the build the tests run, and runs the end-to-end tests against it on a mainnet fork.
+
+## Devnet
+
+- Program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`; Meteora's DAMM v2 `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`; Bench's DAMM v2 config `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`; the treasury `EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR`.
+- Devnet runs the build from before step 10's program changes until its upgrade to the audited build, whose hash is then recorded here.

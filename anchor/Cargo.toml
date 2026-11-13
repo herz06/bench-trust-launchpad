@@ -2,6 +2,12 @@
 members = ["programs/*"]
 resolver = "2"
 
+# The Solana toolchain whose pinned Docker image solana-verify builds the
+# program in (.github/workflows/verifiable-build.yml; step 10, part 6). 4.2.0
+# is the image for platform-tools v1.57, which the build is pointed at.
+[workspace.metadata.cli]
+solana = "4.2.0"
+
 [profile.release]
 overflow-checks = true
 lto = "fat"

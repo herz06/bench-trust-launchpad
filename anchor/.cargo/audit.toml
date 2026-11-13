@@ -1,0 +1,20 @@
+# Advisories in anchor/Cargo.lock that were reviewed (step 10, part 6) and
+# don't reach Bench's deployed program. `cargo audit` (CI's program-lints job)
+# fails on any advisory not listed here. Each entry says why it is accepted.
+# Warnings (unmaintained, unsound) are printed, not failed on: bincode 1.3.3
+# is in anchor-lang's own tree; ansi_term, derivative, libsecp256k1, paste and
+# rand 0.7.3 come with the tests' tooling only (LiteSVM, solana-sdk).
+
+[advisories]
+ignore = [
+    # crypto-bigint 0.5.5: timing variability. Only reaches the program
+    # through k256, which solana-secp256k1-recover uses off-chain only (on
+    # Solana it calls the syscall), and the program holds no secret anyway.
+    "RUSTSEC-2026-0387",
+    # ctutils 0.4.2: non-constant-time masks. Tests only (solana-sdk).
+    "RUSTSEC-2026-0385",
+    # curve25519-dalek 3.2.0: timing variability. Tests only (LiteSVM).
+    "RUSTSEC-2024-0344",
+    # ed25519-dalek 1.0.1: signing oracle. Tests only (LiteSVM's precompiles).
+    "RUSTSEC-2022-0093",
+]

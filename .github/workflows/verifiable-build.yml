@@ -1,0 +1,93 @@
+name: Verifiable build
+
+# The program built in solana-verify's pinned Docker image (step 10, part 6;
+# docs/audit.md): the same source gives the same bytes on any machine, so the
+# build the auditors look at is the one deployed. The run's summary records
+# its SHA-256, the program's tests run against exactly that file, and the file
+# is kept as the run's artifact for the deploy.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "anchor/**"
+      - ".github/workflows/verifiable-build.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Bench's program in solana-verify's image, and its tests against that build
+    # The Anchor 1.2.2 binary needs GLIBC 2.39 (Ubuntu 24.04).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      # As in ci.yml's program job: the build and its image need the room.
+      - name: Free disk space (preinstalled Android SDK, .NET, Haskell, CodeQL)
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Install the Rust toolchain from anchor/rust-toolchain.toml
+        working-directory: anchor
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
+      - name: Cache solana-verify
+        id: verify-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/solana-verify
+          key: solana-verify-0.5.2-${{ runner.os }}
+      - name: Install solana-verify 0.5.2 (pinned, from its locked dependencies)
+        if: steps.verify-cache.outputs.cache-hit != 'true'
+        run: cargo install solana-verify --version 0.5.2 --locked
+      - name: Build the program in the pinned image (anchor/Cargo.toml, [workspace.metadata.cli])
+        working-directory: anchor
+        run: solana-verify build --library-name bench --cargo-build-sbf-args="--tools-version v1.57 --arch v3"
+      - name: Record the build's hash
+        working-directory: anchor
+        run: |
+          mkdir -p ../verifiable
+          cp target/deploy/bench.so ../verifiable/bench.so
+          {
+            echo "### bench.so, verifiable build"
+            echo
+            echo "- solana-verify's executable hash: \`$(solana-verify get-executable-hash ../verifiable/bench.so)\`"
+            echo "- SHA-256 of the file: \`$(sha256sum ../verifiable/bench.so | cut -d' ' -f1)\`"
+            echo "- size: $(stat -c %s ../verifiable/bench.so) bytes"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the build for the deploy
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-verifiable-${{ github.sha }}
+          path: verifiable/bench.so
+          retention-days: 90
+      - name: Cache the Solana toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/solana
+            ~/.cache/solana
+            ~/.local/bin/anchor
+            ~/.local/bin/surfpool
+          key: solana-toolchain-${{ runner.os }}-${{ hashFiles('scripts/ci/install-solana-toolchain.sh') }}
+      - name: Install Solana CLI, platform-tools, Anchor and Surfpool (pinned, checksummed)
+        run: bash scripts/ci/install-solana-toolchain.sh
+      # solana-verify builds inside Docker as root, so what it wrote (anchor/target
+      # among it) belongs to root, and anchor build, run as the runner's user,
+      # couldn't write there ("Permission denied", the workflow's first run).
+      - name: Give the image build's files back to the runner's user
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
+      # The test-only programs (cpi_probe, damm_stand_in) and the tests' own
+      # build; the tests then load the verifiable bench.so instead of this one.
+      - name: Build the test-only programs
+        working-directory: anchor
+        run: anchor build --ignore-keys
+      - name: The program's tests against the verifiable build
+        working-directory: anchor
+        env:
+          BENCH_PROGRAM_SO: ${{ github.workspace }}/verifiable/bench.so
+        run: cargo test

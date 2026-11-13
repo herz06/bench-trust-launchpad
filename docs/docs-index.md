@@ -709,7 +709,7 @@ Details and exact values live in the files above.
         3. the relays and the browser's checks under mutated transactions;
         4. property tests of the money math and Bench's readers;
         5. the weekly check against Meteora's live program;
-        6. before the audit: the reviews, the admin settings against the docs, a reproducible build, `docs/audit.md`, the freeze.
+        6. before the audit: the reviews, the admin settings against the docs, a reproducible build, `docs/audit.md`, the freeze (left for now, decided 2026-11-13).
     - **Built 2026-11-13, part 1: every account the program takes, tried with wrong ones.**
         - **Found and fixed: Bench's payer could block withdrawals and payouts.**
             - `presale_withdraw`, `close_ticket` and `payout` required the payer named in the settings to be a plain wallet (a `SystemAccount`), because a closed ticket's rent goes back to it. So the admin, by naming any other address as the payer, or the payer's own key, by handing its account to another program, could stop every withdrawal and every payout until it was set right. The docs promise Bench can't block a withdrawal.
@@ -867,6 +867,11 @@ Details and exact values live in the files above.
         - **Framing:** every page and route answers with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY` (`next.config.ts`; seen live on a dev server).
         - **A sale reopened within the day:** the close's routes refuse it before preparing anything (`reopened`).
         - **Not tried:** a node's balances in the simulation on Helius (devnet and mainnet), mainnet's Jito path with the owner's tip, the pages in a browser, and real browsers' framed client data. **[VERIFY]** on devnet, after its upgrade: a pull paid by the owner (`npm run pull:devnet` funds an owner whose wallet is short).
+    - **Built 2026-11-13, part 6, third pull request: ready for the audit.**
+        - **`docs/audit.md`:** the scope (the program and Bench's signing code), the roles and keys and what each can and can't do, the invariants with the tests that hold them, where the known limits are said, questions for the auditors, how to build and test, and devnet's addresses.
+        - **The program's dependencies in CI** (`program-lints`, `.github/workflows/ci.yml`): `cargo audit` (0.23.0, pinned) fails on any advisory not reviewed in `anchor/.cargo/audit.toml`. Reviewed on 2026-11-13: four advisories, none reaching the deployed program (crypto-bigint only through k256, which `solana-secp256k1-recover` uses off-chain only; ctutils, curve25519-dalek 3.2.0 and ed25519-dalek 1.0.1 only through the tests' LiteSVM and solana-sdk), and six warnings (bincode 1.3.3 unmaintained, in anchor-lang's own tree; the rest the tests' tooling's). Clippy runs on the programs' own code (Bench's and the two test-only programs'), warnings as errors; it asked for four small changes, three doc comments and the payout's `is_multiple_of(2)`, which changed the build.
+        - **A verifiable build in CI** (`.github/workflows/verifiable-build.yml`): solana-verify 0.5.2 builds the program in the pinned image of Solana 4.2.0 (`[workspace.metadata.cli]` in `anchor/Cargo.toml`, with platform-tools v1.57 and SBPF v3), records its hash in the run's summary, keeps the file as the run's artifact for the deploy, and runs the program's tests against exactly that file (`BENCH_PROGRAM_SO`).
+        - **Decided 2026-11-13:** devnet is upgraded to that build once part 6's first two pull requests are merged, and the [VERIFY]s follow. No freeze tag for now (the user: "lets just leave it"); the security contact comes with the mainnet deploy, at go-live.
 
 ## Questions for Meteora
 
