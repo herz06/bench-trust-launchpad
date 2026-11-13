@@ -199,7 +199,7 @@ Details and exact values live in the files above.
         - The claim button and the My Token section (step 9), and the indexer reading `FeesClaimed` and `FeesCollected` (step 8).
         - Scheduling the settle job, deferred since step 5: until then Bench collects and forwards whenever the job is run.
         - Reading the live tokens' fees in batches, once there are more than tens of them (`creator-withdrawal-model.md`, Fees, Known limits).
-    - **Noted in the relay's review, not checked or changed:** the comment above the re-encoding check in `decodeWireTransaction` (`app/lib/server/pull-key-relay.ts`, used by every relay) may not hold for version 1 transactions, where that check would always pass. The claim's relay doesn't rely on it: its byte comparison refuses a padded transaction.
+    - **Noted in the relay's review, not checked or changed:** the comment above the re-encoding check in `decodeWireTransaction` (`app/lib/server/pull-key-relay.ts`, used by every relay) may not hold for version 1 transactions, where that check would always pass. The claim's relay doesn't rely on it: its byte comparison refuses a padded transaction. **Resolved in step 10, part 3:** the comment now says what holds for version 1 (bytes added anywhere end up inside the message, which each relay's own checks refuse), and every relay asks `malformedV1Message` before it reads a message's instructions.
     - **Decided 2026-11-11:** a restart that is kept waiting is accepted (step 6; `creator-withdrawal-model.md`, Pull and restart 4). Step 7 didn't touch it.
 8. **Market data:** the numbers from the chain, the chart from Birdeye, a record of what Bench's program did on each token, and the watch after every pull. Never store wallet lookup hashes next to wallet addresses.
     - **Decided 2026-11-10** (`decisions/charts-and-market-data.md`). This step was "Indexer: DAMM v2 swap events → candles":
@@ -730,7 +730,7 @@ Details and exact values live in the files above.
                 - a signer unsigned, or replaced by a stranger who signs;
                 - all of the other token's accounts at once;
                 - the instruction's data empty, cut short, one byte longer, and with another discriminator.
-            - 3,352 tries in all, about a minute. 267 more can't be made, since nobody holds the key that would sign them.
+            - 3,352 tries in all, one to two minutes. 267 more can't be made, since nobody holds the key that would sign them.
             - Who refused each try, and with which error, is recorded in `tests/fixtures/substitutions.txt`, and a run must match it (`BENCH_WRITE_SUBSTITUTIONS=1` writes it anew).
             - Besides that record, the test holds every try to rules:
                 - an account Bench checks is refused by Bench itself;
@@ -761,6 +761,24 @@ Details and exact values live in the files above.
                 - The pull's, the restart's and the fee claims' `owner = cp_amm` on the pool: the launch record's `has_one = pool` refuses every other address first.
                 - `sweep_treasury`'s `TreasuryNotSet`: the seeds check, with the bump `set_treasury` stores, refuses first.
             - The accounts only DAMM v2 checks (the position's NFT account, the pool's two vaults, its event authority) are refused by DAMM v2 today. DAMM v2 can be upgraded by Meteora; part 5's weekly check runs the program against the live build.
+    - **Built 2026-11-13, part 3: the relays and the browser's checks, under mutated transactions** (fast-check, dev only; `app/lib/property-testing.ts` gives every property a fixed seed, and `PROPERTY_RUNS` and `PROPERTY_SEED` a longer local run).
+        - **The tests:** each of the five relays and the three browser checks of what Bench prepared (`checkPrepared`, `checkPreparedClose`, `checkPreparedClaim`) start from a valid version 1 transaction and get one change at a time from a catalogue of 39 kinds (`app/lib/testing/relay-mutations.ts`): bytes, version, config bits, the budget, instructions, accounts, roles, data, signatures and the envelope.
+            - In the relays' tests the member signs again after each change, so the relay's own checks decide; another property leaves the signature as it was.
+            - What may be signed is decided by an oracle written apart from the relays, with its own reader and writer of version 1 bytes (`app/lib/testing/v1-wire.ts`).
+            - Every refusal must be a 4xx with its code, before anything is signed or sent: never a 500 or 502.
+            - The 20 POST routes get random bodies (`app/lib/server/post-routes.property.test.ts`).
+            - About 11,500 cases; one file runs in 7 to 21 seconds.
+        - **Found on main, and fixed:**
+            - the pull-key relay signed a passkey check of other than one signature (the program refuses it, but Bench had signed before simulating);
+            - three relays relayed config bits no setting has, two an account named twice outside the signers, and two a read-only fee payer;
+            - an instruction index past the accounts threw, and four relays answered 502; so did the pull-keys route for a transaction kit reads but can't write back, and `checkPrepared` threw instead of refusing;
+            - the pull relay accepted a program account marked writable;
+            - the close relay accepted any budget within its caps, a priority fee included.
+          Every relay now asks `malformedV1Message` (`pull-key-relay.ts`) before it reads a message's instructions. The pull relay pins what may be writable. The close takes exactly the budget Bench prepares it with.
+        - **Decided 2026-11-13: no priority fee on members' transactions.** The pull-key, trusted-sale and pull relays took a priority fee of up to 20,000 lamports, which Bench pays and Bench's pages never set: a member's own client could have made Bench pay it: within the rate limits (10 key changes, 20 trusted-sale transactions and 5 pulls per member in 10 minutes, kept by each server), at most about 0.10 SOL a day per member and server. Every relay now refuses any priority fee. Nobody gains by getting ahead of these: deposits all get the same terms and a sale has no cap, key changes have their 7 days, and a pull is never broadcast and carries Bench's Jito tip.
+        - **Defect copies:** 143 copies of the relays and the browser checks, each with one check removed or weakened (`~/.cache/bench-step10/part3/defects/`, outside the repo): 107 caught. Each of the other 36 is backed up by another check (most often the byte-for-byte rebuild of a close or a claim) or changes nothing. One copy, a deposit's account check skipping one position, was caught only by chance: a test now repoints every account of a deposit and of a withdrawal in turn.
+        - **What a cluster does with them,** read in the validator's code (`agave-transaction-view` 7.0.0, `solana-message` 5.0.0), not tried on a cluster: unknown config bits, a header that doesn't fit its accounts and an account named twice are refused before anything runs; a program account marked writable in version 1 is made read-only, not refused, so the pull relay's acceptance of one had cost nothing. The relays refuse all four now.
+        - **Found in part 3's review and fixed:** the claim relay now asks `malformedV1Message` too (its byte-for-byte comparison refused such messages already); the pull relay takes what the tip may write from the tip Bench builds itself, not from the message, so a tip naming Jito's marker as writable is refused even without the tip parser's own check; and the catalogue's precompile changes to the program and its accounts are now made for each precompile, as their names say.
 
 ## Questions for Meteora
 

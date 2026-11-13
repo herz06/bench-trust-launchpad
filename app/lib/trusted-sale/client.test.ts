@@ -6,7 +6,9 @@ import {
   createNoopSigner,
   createTransactionMessage,
   getAddressDecoder,
+  getBase64Decoder,
   getBase64EncodedWireTransaction,
+  getBase64Encoder,
   getU32Encoder,
   getU64Encoder,
   pipe,
@@ -32,6 +34,7 @@ import {
   withdrawFromTrustedSale,
   type FetchLike,
 } from "./client";
+import { encodeV1, parseV1 } from "../testing/v1-wire";
 import { findTicketAddress } from "./ticket";
 
 const addressOf = (seed: number): Address =>
@@ -570,6 +573,36 @@ describe("nothing is signed that isn't the action asked for", () => {
         mint: MINT,
       })
     ).toBe(MEMBER);
+  });
+
+  test("an instruction naming an account the message doesn't have: refused as unreadable, never a TypeError (step 10)", async () => {
+    for (const [prepared, asked] of [
+      [
+        await deposit(),
+        { action: "deposit", mint: MINT, lamports: 2_000_000n, wallet: MEMBER },
+      ],
+      [await withdrawal(), { action: "withdraw", mint: MINT }],
+    ] as const) {
+      const parsed = parseV1(
+        Uint8Array.from(getBase64Encoder().encode(prepared))
+      );
+      if (!parsed.ok) throw new Error(parsed.why);
+      const tx = parsed.tx;
+      const past = encodeV1({
+        ...tx,
+        instructions: tx.instructions.map((ix, i) =>
+          i === tx.instructions.length - 1
+            ? {
+                ...ix,
+                accounts: [...ix.accounts.slice(0, -1), tx.accounts.length + 4],
+              }
+            : ix
+        ),
+      });
+      await expect(
+        checkPrepared(getBase64Decoder().decode(past), asked)
+      ).rejects.toMatchObject({ code: "bad_transaction" });
+    }
   });
 
   test("what can't be read is refused as unreadable, and a mint that is none as wrong", async () => {

@@ -27,7 +27,7 @@ import { buildClaimFeesTransaction } from "../claim-fees/transactions";
 import type { MessageSigner } from "./bench-payer";
 import { readFeeState, type FeeState } from "./fee-chain";
 import { readLaunchRecord, readTokenState } from "./launch-chain";
-import { decodeWireTransaction } from "./pull-key-relay";
+import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
 import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
 
 /**
@@ -497,6 +497,10 @@ async function checkClaimFeesTransaction(
   }
   if (compiled.version !== 1)
     throw badTransaction("Only version 1 transactions are relayed");
+  // As every relay: nothing malformed reaches a check (the byte comparison
+  // below would refuse it too).
+  const malformed = malformedV1Message(compiled);
+  if (malformed) throw badTransaction(malformed);
   if (compiled.staticAccounts[0] !== benchPayer)
     throw badTransaction("The fee payer must be Bench's payer");
   if (claimsForAnotherWallet(compiled, wallet, programAddress))

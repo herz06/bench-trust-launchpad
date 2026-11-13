@@ -1,5 +1,6 @@
 import "server-only";
 import {
+  areV1ConfigsEqual,
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
   getCompiledTransactionMessageDecoder,
@@ -58,7 +59,7 @@ import type {
 } from "./pending-closes";
 import {
   decodeWireTransaction,
-  MAX_PRIORITY_FEE_LAMPORTS,
+  malformedV1Message,
   SYSTEM_PROGRAM_ADDRESS,
 } from "./pull-key-relay";
 import {
@@ -543,12 +544,11 @@ function checkBudget(
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT} bytes`
     );
-  if (
-    priorityFeeLamports !== undefined &&
-    priorityFeeLamports > MAX_PRIORITY_FEE_LAMPORTS
-  )
+  // Bench pays the fee, and its pages set no priority fee: a member's own
+  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  if (priorityFeeLamports !== undefined)
     throw badTransaction(
-      `The priority fee may be at most ${MAX_PRIORITY_FEE_LAMPORTS} lamports`
+      "Bench pays this transaction's fee, so it carries no priority fee"
     );
   if (heapSize !== undefined)
     throw badTransaction("A close doesn't need a larger heap");
@@ -558,7 +558,9 @@ function checkBudget(
 /**
  * Checks that `transaction` is exactly the close Bench prepares for the
  * member's own wallet:
- * - a version 1 message paid by bench_payer, its budget within the caps;
+ * - a version 1 message a cluster can read as kit does (malformedV1Message),
+ *   paid by bench_payer, stating exactly the close's budget
+ *   (CLOSE_SALE_BUDGET: no priority fee);
  * - exactly AdvanceNonceAccount, on one of the pool's nonce accounts with
  *   bench_payer as the authority, then `close_sale` with the member's wallet
  *   as owner;
@@ -589,6 +591,8 @@ async function checkCloseSaleTransaction(
     throw badTransaction("The transaction message has unexpected bytes");
   if (compiled.version !== 1)
     throw badTransaction("Only version 1 transactions are relayed");
+  const malformed = malformedV1Message(compiled);
+  if (malformed) throw badTransaction(malformed);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -597,7 +601,14 @@ async function checkCloseSaleTransaction(
   }
   if (compiled.staticAccounts[0] !== benchPayer)
     throw badTransaction("The fee payer must be Bench's payer");
+  // Within the caps, and then exactly the budget Bench's own page states
+  // (CLOSE_SALE_BUDGET): Bench pays the close, so a member's own client
+  // can't make it pay a priority fee.
   const config = checkBudget(message.config);
+  if (!areV1ConfigsEqual(config, CLOSE_SALE_BUDGET))
+    throw badTransaction(
+      "A close states the budget Bench prepares it with, and no priority fee"
+    );
 
   const instructions = message.instructions;
   if (instructions.length !== 2)
@@ -639,7 +650,7 @@ async function checkCloseSaleTransaction(
     owner: wallet,
     nonceAccount,
     nonce,
-    config,
+    config: CLOSE_SALE_BUDGET,
     programAddress,
   });
   if (!sameBytes(prepared.messageBytes, transaction.messageBytes))
@@ -982,7 +993,7 @@ async function sendUntilSettled(
 /**
  * Relays the member's signed close. It checks everything again, trusting
  * nothing from prepare:
- * - v1, fee payer bench_payer, budget within the caps;
+ * - v1, fee payer bench_payer, exactly the close's budget;
  * - exactly `[AdvanceNonceAccount, close_sale]`, byte for byte the message
  *   Bench builds for the member's own wallet on one of its nonce accounts;
  * - the member's signature valid, bench_payer's slot empty;
