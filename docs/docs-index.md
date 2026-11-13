@@ -692,6 +692,11 @@ Details and exact values live in the files above.
             - Pages can come from two rankings (an answer is kept 15 seconds, and each server works out its own): a wallet that moved across a page's edge may be missing until the next read.
             - Above the setting each ranking reads every stored holder once a minute (up to 10,000 a token): worth summing in the database before there are that many tokens.
 10. **Tests and fuzzing**, then an independent audit before mainnet.
+    - **Built 2026-11-13, part 5: the weekly check against Meteora's live DAMM v2** (`.github/workflows/live-damm.yml`; `creator-withdrawal-model.md`, Launch reliability, item 9). Mondays at 05:17 UTC, and whenever started by hand:
+        - `scripts/ci/live-damm.ts`: mainnet's DAMM v2 program data must be the fixture the tests run (`cp_amm.so`) followed by zeros. A copy of the fixture with one byte changed makes it fail and name the slot to look at. A run started by hand can name another endpoint (`rpc`).
+        - The end-to-end tests of the close, launch and payout, the pull with its fee claims, trades and a member's cost, on a Surfpool that forks mainnet, where DAMM v2 is mainnet's own build. Locally on 2026-11-13: 47 tests in about 8 minutes, no request refused for its rate on the public endpoint.
+        - Both read mainnet through its public endpoint and send nothing to it. A failure is GitHub's usual failure mail.
+        - **[VERIFY]** on GitHub, once merged (a run started by hand needs the workflow on `main`): one run by hand, green; one by hand with `rpc` set to devnet's public endpoint, whose DAMM v2 is another build, failing and mailing; and what a run costs in Actions minutes.
 
 ## Questions for Meteora
 
