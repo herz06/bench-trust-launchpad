@@ -68,6 +68,45 @@ jobs:
           TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/postgres
         run: npm test -- --timeout 30000
 
+  program-lints:
+    name: Program dependencies and lints (cargo audit, clippy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the Rust toolchain from anchor/rust-toolchain.toml, with clippy
+        working-directory: anchor
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal --component clippy
+      - name: Cache cargo-audit
+        id: audit-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0-${{ runner.os }}
+      - name: Install cargo-audit 0.23.0 (pinned, from its locked dependencies)
+        if: steps.audit-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: No unreviewed advisories in the program's dependencies (anchor/.cargo/audit.toml)
+        working-directory: anchor
+        run: cargo audit
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            anchor/target
+          key: clippy-${{ runner.os }}-${{ hashFiles('anchor/Cargo.lock', 'anchor/rust-toolchain.toml') }}
+          restore-keys: clippy-${{ runner.os }}-
+      # The programs' own code: Bench's and the two test-only programs'
+      # (programs/vault is the step 1 spike's, not Bench's).
+      - name: Clippy on the programs, warnings as errors
+        working-directory: anchor
+        run: cargo clippy -p bench -p cpi_probe -p damm_stand_in --lib -- -D warnings
+
   program:
     name: Program (anchor build, LiteSVM tests, Surfpool end to end)
     # The Anchor 1.2.2 binary needs GLIBC 2.39 (Ubuntu 24.04).
