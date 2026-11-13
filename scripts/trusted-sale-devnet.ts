@@ -334,7 +334,15 @@ try {
     const payer = await benchPayer();
     const sender = { rpc: createSenderRpc(rpcUrl), benchPayer: payer };
     const counts = { closed: 0, "not-due": 0, "no-ticket": 0 };
-    for (const { depositor, owner, mint } of withTokens) {
+    // A connection goes both ways: either member may have deposited into the
+    // other's sale, so each pair's other direction is looked at too.
+    const bothWays = [...withTokens];
+    for (const pair of pairs) {
+      const mint = await mintOf(pair.depositor);
+      if (mint)
+        bothWays.push({ depositor: pair.owner, owner: pair.depositor, mint });
+    }
+    for (const { depositor, owner, mint } of bothWays) {
       const wallet = await memberWallet(depositor.id);
       if (!wallet) continue;
       const ticket = await ticketOf(mint, wallet);
