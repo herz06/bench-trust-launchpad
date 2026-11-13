@@ -22,6 +22,7 @@ import {
   type Blockhash,
 } from "@solana/kit";
 import "./test-env";
+import { encodeV1, parseV1 } from "../testing/v1-wire";
 import { pullKeyTransaction } from "../turnkey/test-transactions";
 import type { RelayRpc, SentPullKeyChange } from "./pull-key-relay";
 import {
@@ -392,6 +393,42 @@ describe("POST /api/pull-keys/relay", () => {
       { code: "send_failed", message: "The relay failed" },
     ]);
     expect(errors).toEqual(["[pull-keys] relay failed"]);
+  });
+
+  test("a transaction kit reads but can't write back (the wallet among the signers twice): 400 bad_transaction, not the 502 of a failure the relay didn't expect", async () => {
+    const parsed = parseV1(await signedByMember(unsigned));
+    if (!parsed.ok) throw new Error(parsed.why);
+    const tx = parsed.tx;
+    const at = tx.header.signers;
+    const move = (index: number) => (index >= at ? index + 1 : index);
+    const twice = encodeV1({
+      ...tx,
+      header: {
+        ...tx.header,
+        signers: at + 1,
+        readonlySigners: tx.header.readonlySigners + 1,
+      },
+      accounts: [
+        ...tx.accounts.slice(0, at),
+        tx.accounts[1],
+        ...tx.accounts.slice(at),
+      ],
+      instructions: tx.instructions.map((ix) => ({
+        ...ix,
+        program: move(ix.program),
+        accounts: ix.accounts.map(move),
+      })),
+      signatures: [...tx.signatures, new Uint8Array(64)],
+    });
+    const { value, sent } = deps();
+    const response = await handleRelayRequest(
+      post({ transaction: base64(twice) }),
+      value
+    );
+    expect(response.status).toBe(400);
+    expect(await errorCode(response)).toBe("bad_transaction");
+    expect(sent).toEqual([]);
+    expect(errors).toEqual(["[pull-keys] relay refused: bad_transaction"]);
   });
 
   test("a signed-in member's unsigned transaction is refused: no server-side signer for them", async () => {
