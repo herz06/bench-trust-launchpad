@@ -383,7 +383,9 @@ export async function writeSettings(
       feeSqrtPriceStepBps: template?.feeSqrtPriceStepBps ?? 0,
       treasury: template ? addressOf(6, 5) : SYSTEM_PROGRAM,
       benchFeesBump: 0,
-      reserved: new Uint8Array(81),
+      // No payer waits to confirm: unset reads as the zero address.
+      pendingBenchPayer: SYSTEM_PROGRAM,
+      reserved: new Uint8Array(49),
     })
   );
   chain.set({

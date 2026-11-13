@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod launchpad;
+pub mod payouts;
 pub mod pulls;
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
@@ -49,8 +50,23 @@ pub const P256_ORDER: [u8; 32] = [
 
 pub type TxResult = Result<TransactionMetadata, FailedTransactionMetadata>;
 
+/// Bench's program as `anchor build` left it, read once when the first test
+/// runs, not compiled into the tests: a rebuilt program needs no rebuilt
+/// tests. `BENCH_PROGRAM_SO` names another build to test instead (the run
+/// that removes each of the program's checks once uses it).
 pub fn program_bytes() -> &'static [u8] {
-    include_bytes!("../../../../target/deploy/bench.so")
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let chosen = std::env::var("BENCH_PROGRAM_SO").ok();
+        let path = chosen
+            .clone()
+            .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy/bench.so").to_string());
+        let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("{path} is missing: run `anchor build` first"));
+        if chosen.is_some() {
+            eprintln!("BENCH_PROGRAM_SO: testing {path}, SHA-256 {}", hex(&sha256(&bytes)));
+        }
+        bytes
+    })
 }
 
 /// The test-only program that passes an instruction on through CPI
@@ -524,11 +540,17 @@ impl Env {
     pub fn tokens() -> Self {
         let mut env = Self::new();
         env.add_metaplex();
-        let admin = env.admin.insecure_clone();
-        let payer = env.payer.pubkey();
-        env.send(&[set_bench_payer_ix(&admin.pubkey(), &payer)], &[&admin])
-            .expect("set_bench_payer");
+        let payer = env.payer.insecure_clone();
+        env.set_bench_payer(&payer);
         env
+    }
+
+    /// The admin names `payer` as Bench's payer, and `payer` confirms.
+    pub fn set_bench_payer(&mut self, payer: &Keypair) {
+        let admin = self.admin.insecure_clone();
+        ok(self.send(&[set_bench_payer_ix(&admin.pubkey(), &payer.pubkey())], &[&admin]));
+        ok(self.send(&[accept_bench_payer_ix(&payer.pubkey())], &[payer]));
+        assert_eq!(self.global().bench_payer, payer.pubkey());
     }
 
     pub fn add_metaplex(&mut self) {
@@ -820,6 +842,19 @@ pub fn set_bench_payer_ix(admin: &Pubkey, bench_payer: &Pubkey) -> Instruction {
     }
 }
 
+/// `accept_bench_payer`: the payer the admin named confirms, signing.
+pub fn accept_bench_payer_ix(bench_payer: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::AcceptBenchPayer {
+            bench_payer: *bench_payer,
+            global: global_pda(),
+        }
+        .to_account_metas(None),
+        data: bench::instruction::AcceptBenchPayer {}.data(),
+    }
+}
+
 /// `create_token` with the accounts the program expects for `owner`, `mint` and `number`.
 pub fn create_token_ix(bench_payer: &Pubkey, owner: &Pubkey, mint: &Pubkey, number: u32, uri: &str) -> Instruction {
     Instruction {
@@ -868,6 +903,28 @@ pub fn with_account(mut ix: Instruction, from: &Pubkey, to: &Pubkey) -> Instruct
     }
     assert!(found, "account {from} isn't in the instruction");
     ix
+}
+
+/// `wallet` hands its own account to another program, as any key can (the
+/// System Program's `Assign`); `fee_payer` pays the fee. The account keeps its
+/// lamports, but the System Program no longer owns it, so it can no longer
+/// pay a fee or be a `SystemAccount`.
+pub fn assign_away(env: &mut Env, fee_payer: &Keypair, wallet: &Keypair) {
+    let program = Pubkey::new_unique();
+    let assign = Instruction {
+        program_id: SYSTEM_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(wallet.pubkey(), true)],
+        data: [1u32.to_le_bytes().as_slice(), program.as_ref()].concat(),
+    };
+    let tx = Transaction::new_signed_with_payer(
+        &[assign],
+        Some(&fee_payer.pubkey()),
+        &[fee_payer, wallet],
+        env.svm.latest_blockhash(),
+    );
+    ok(env.svm.send_transaction(tx));
+    env.svm.expire_blockhash();
+    assert_eq!(env.svm.get_account(&wallet.pubkey()).unwrap().owner, program);
 }
 
 /// The same instruction with `account` no longer marked as a signer.
@@ -1067,6 +1124,22 @@ pub fn fails_with(result: TxResult, index: u8, code: u32) {
 pub fn fails_bench(result: TxResult, index: u8, error: bench::BenchError) {
     fails_with(result, index, bench_code(error));
 }
+
+/// The transaction failed in instruction `index` with Anchor's error `code`,
+/// caused by the account named `account`.
+#[track_caller]
+pub fn fails_on_account(result: TxResult, index: u8, code: anchor_lang::error::ErrorCode, account: &str) {
+    let logs = match &result {
+        Err(failed) => failed.meta.logs.join("\n"),
+        Ok(_) => String::new(),
+    };
+    fails_with(result, index, anchor_code(code));
+    let said = format!("caused by account: {account}.");
+    assert!(logs.contains(&said), "expected the error on `{account}`; logs:\n{logs}");
+}
+
+/// DAMM v2's error 6015, `PriceRangeViolation`: a trade past the pool's range.
+pub const DAMM_PRICE_RANGE_VIOLATION: u32 = 6015;
 
 /// The transaction failed in instruction `index` (any error), e.g. in the precompile.
 #[track_caller]

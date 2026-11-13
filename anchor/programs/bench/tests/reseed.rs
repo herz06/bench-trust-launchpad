@@ -7,7 +7,7 @@
 mod common;
 
 use bench::math::token_only_liquidity;
-use bench::{BenchError, Reseeded};
+use bench::{BenchError, Pulled, Reseeded};
 use common::launchpad::*;
 use common::pulls::*;
 use common::*;
@@ -58,8 +58,12 @@ fn outside_liquidity_stops_the_drop_at_half_the_vault_and_the_restart_waits() {
     assert_eq!(position.unlocked_liquidity, 0);
     assert_eq!(position.permanent_locked_liquidity, position_before.permanent_locked_liquidity);
     assert!(left > 0);
-    // What the drop sold is the smaller half: floor(vault / 2).
-    assert!(left - (left / 2) * 2 <= 1 && pulled.owner_gained > 200 * SOL);
+    // What the drop sold is the smaller half of what the removal returned:
+    // floor(vault / 2), all of it, into the outsider's liquidity.
+    let event: Pulled = event_of(&pulled.meta.logs);
+    assert_eq!(event.tokens_sold, (left + event.tokens_sold) / 2);
+    assert!(event.restart_pending);
+    assert!(pulled.owner_gained > 200 * SOL);
     // The outsider's SOL went to the owner too: more than Bench's position held.
     println!(
         "pull into outside liquidity: owner got {} lamports, {} compute units, trace {}",

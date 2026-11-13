@@ -218,9 +218,14 @@ pub struct PresaleWithdraw<'info> {
     /// Bench's payer: gets the ticket's rent back if it closes. Not a signer:
     /// Bench pays the fee by policy (its relay is the fee payer), but can't
     /// block a withdrawal; a depositor can send one without Bench, paying
-    /// their own fee, so their SOL is never stuck.
+    /// their own fee, so their SOL is never stuck. What kind of account it is
+    /// isn't checked either, so the payer's own key can't block a withdrawal by
+    /// handing its account to another program. And only a key that confirmed
+    /// (`accept_bench_payer`) can be the payer, so the admin can't name an
+    /// address Solana would pass read-only.
+    /// CHECK: the address is the settings' (checked on `global`); it only receives.
     #[account(mut)]
-    pub bench_payer: SystemAccount<'info>,
+    pub bench_payer: UncheckedAccount<'info>,
     #[account(
         seeds = [GLOBAL_SEED],
         bump = global.bump,
@@ -260,8 +265,9 @@ pub struct CloseTicket<'info> {
     )]
     pub global: Box<Account<'info, Global>>,
     /// Bench's payer, which paid the ticket's rent and gets it back.
+    /// CHECK: the address is the settings' (checked here); it only receives.
     #[account(mut, address = global.bench_payer @ BenchError::NotBenchPayer)]
-    pub bench_payer: SystemAccount<'info>,
+    pub bench_payer: UncheckedAccount<'info>,
     #[account(
         mut,
         close = bench_payer,

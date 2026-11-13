@@ -71,8 +71,9 @@ export type Global = {
   bump: number;
   /**
    * Bench's payer: `create_token` needs its signature, so no token can
-   * appear any other way. All zero (unset) until the admin sets it with
-   * `set_bench_payer`; a Global from before this field existed reads as unset.
+   * appear any other way. All zero (unset) until a payer the admin named
+   * with `set_bench_payer` confirms with `accept_bench_payer`; a Global from
+   * before this field existed reads as unset.
    */
   benchPayer: Address;
   /**
@@ -123,6 +124,12 @@ export type Global = {
   /** Bump of `["bench_fees"]`, the account Bench's share collects in. */
   benchFeesBump: number;
   /**
+   * The payer the admin named last with `set_bench_payer`, until its own
+   * key confirms with `accept_bench_payer`; all zero while none waits. Taken
+   * from the reserved room, so a Global from before reads as none waiting.
+   */
+  pendingBenchPayer: Address;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -142,8 +149,9 @@ export type GlobalArgs = {
   bump: number;
   /**
    * Bench's payer: `create_token` needs its signature, so no token can
-   * appear any other way. All zero (unset) until the admin sets it with
-   * `set_bench_payer`; a Global from before this field existed reads as unset.
+   * appear any other way. All zero (unset) until a payer the admin named
+   * with `set_bench_payer` confirms with `accept_bench_payer`; a Global from
+   * before this field existed reads as unset.
    */
   benchPayer: Address | HasAddress;
   /**
@@ -194,6 +202,12 @@ export type GlobalArgs = {
   /** Bump of `["bench_fees"]`, the account Bench's share collects in. */
   benchFeesBump: number;
   /**
+   * The payer the admin named last with `set_bench_payer`, until its own
+   * key confirms with `accept_bench_payer`; all zero while none waits. Taken
+   * from the reserved room, so a Global from before reads as none waiting.
+   */
+  pendingBenchPayer: Address | HasAddress;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -220,7 +234,8 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["feeSqrtPriceStepBps", getU32Encoder()],
       ["treasury", getAddressEncoder()],
       ["benchFeesBump", getU8Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 81)],
+      ["pendingBenchPayer", getAddressEncoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 49)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -245,7 +260,8 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["feeSqrtPriceStepBps", getU32Decoder()],
     ["treasury", getAddressDecoder()],
     ["benchFeesBump", getU8Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 81)],
+    ["pendingBenchPayer", getAddressDecoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 49)],
   ]);
 }
 

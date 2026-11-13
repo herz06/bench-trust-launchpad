@@ -102,6 +102,7 @@ import {
   type KeyPairSigner,
   type Signature,
   type Transaction,
+  createSignerFromKeyPair,
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -113,6 +114,7 @@ import {
   getInitializeGlobalInstructionAsync,
   getOpenLaunchesInstructionAsync,
   getSetApprovalSignerInstruction,
+  getAcceptBenchPayerInstruction,
   getSetBenchPayerInstruction,
   getSetDammConfigInstructionAsync,
   getSetTemplateInstructionAsync,
@@ -1274,6 +1276,12 @@ suite(
           global,
           benchPayer: payer.address,
         })
+      );
+      // The payer the admin named confirms with its own key (step 10).
+      const payerSigner = await createSignerFromKeyPair(payerKeys);
+      await send(
+        payerSigner,
+        getAcceptBenchPayerInstruction({ benchPayer: payerSigner, global })
       );
       const approvalKeys = await generateKeyPair();
       approvalKey = {

@@ -138,7 +138,8 @@ fn a_fresh_global_has_no_launch_settings() {
     assert!(!global.has_damm_config());
     assert!(!global.has_template());
     assert_eq!(stored(&global), (0, 0, 0, 0));
-    assert_eq!(global.reserved, [0u8; 81]);
+    assert!(!global.has_pending_bench_payer());
+    assert_eq!(global.reserved, [0u8; 49]);
 }
 
 /// A Global written before step 5: the same 362 bytes, with 192 reserved
@@ -194,7 +195,8 @@ fn a_global_from_before_step_5_reads_as_unset_unfrozen_and_closed() {
     assert_eq!(global.admin, admin.pubkey());
     assert_eq!(global.origin(), ORIGIN.as_bytes());
     assert_eq!(global.bench_payer, env.payer.pubkey());
-    assert_eq!(global.reserved, [0u8; 81]);
+    assert!(!global.has_pending_bench_payer());
+    assert_eq!(global.reserved, [0u8; 49]);
 }
 
 // ------------------------------------------------------------------ the admin
@@ -583,8 +585,10 @@ fn launches_can_t_be_closed_again() {
     assert!(env.global().launches_open);
     ok(freeze(&mut env));
     assert!(env.global().launches_open);
-    let payer = Keypair::new().pubkey();
+    let payer_key = Keypair::new();
+    let payer = payer_key.pubkey();
     ok(env.send(&[set_bench_payer_ix(&a, &payer)], &[&admin]));
+    ok(env.send(&[accept_bench_payer_ix(&payer)], &[&payer_key]));
     ok(env.send(&[set_approval_signer_ix(&a, &Keypair::new().pubkey())], &[&admin]));
     ok(env.send(&[set_origin_ix(&a, b"https://bench.markets")], &[&admin]));
     let global = env.global();

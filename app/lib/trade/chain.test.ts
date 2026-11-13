@@ -225,7 +225,9 @@ describe("the treasury in Bench's settings", () => {
         feeSqrtPriceStepBps: 22_803,
         treasury,
         benchFeesBump: 254,
-        reserved: new Uint8Array(81),
+        // No payer waits to confirm: unset reads as the zero address.
+        pendingBenchPayer: SYSTEM_PROGRAM,
+        reserved: new Uint8Array(49),
       })
     );
     return { address, data };

@@ -1,14 +1,18 @@
 /**
- * Sets Bench's payer in the global settings (`set_bench_payer`, signed by the
- * admin): the signer `create_token` requires, so no token can appear any other
- * way. The admin can run it again to rotate the payer. Prints the stored
- * settings afterwards.
+ * Sets Bench's payer in the global settings: the signer `create_token`
+ * requires, so no token can appear any other way. Two steps (step 10): the
+ * admin names the payer (`set_bench_payer`), and the payer's own key confirms
+ * (`accept_bench_payer`), so only a wallet someone holds a key for can become
+ * Bench's payer. The admin can run it again to rotate the payer; the old one
+ * stays until the new one confirms. Prints the stored settings afterwards.
  *
- *   bun scripts/set-bench-payer.ts <rpc-url> <admin-keypair.json> <bench_payer address>
- *   bun scripts/set-bench-payer.ts http://localhost:8899 anchor/keys/bench-local-admin-keypair.json <address>
+ *   bun scripts/set-bench-payer.ts <rpc-url> <admin-keypair.json> <bench_payer-keypair.json>
+ *   bun scripts/set-bench-payer.ts <rpc-url> --confirm <bench_payer-keypair.json>
  *
- * The keypair file is the admin's (the upgrade authority that ran
- * init-global.ts); it is read, never printed. The admin pays the fee.
+ * The first form makes both steps; the second only confirms a payer the admin
+ * has already named (on mainnet the admin is a multisig, which names it
+ * itself). The keypair files are read, never printed. Each step's signer pays
+ * its fee.
  */
 import { readFileSync } from "node:fs";
 import {
@@ -21,85 +25,119 @@ import {
   fillTransactionMessageProvisoryResourceLimits,
   getBase64EncodedWireTransaction,
   getSignatureFromTransaction,
-  isAddress,
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
+  type Instruction,
+  type KeyPairSigner,
+  type Rpc,
+  type SolanaRpcApi,
 } from "@solana/kit";
 import {
   fetchMaybeGlobal,
   findGlobalPda,
+  getAcceptBenchPayerInstructionAsync,
   getSetBenchPayerInstructionAsync,
 } from "../app/generated/bench";
 
 const ZERO_ADDRESS = "11111111111111111111111111111111";
+const USAGE =
+  "usage: bun scripts/set-bench-payer.ts <rpc-url> <admin-keypair.json> <bench_payer-keypair.json>\n" +
+  "       bun scripts/set-bench-payer.ts <rpc-url> --confirm <bench_payer-keypair.json>";
 
-const [rpcUrl, keypairPath, benchPayer] = process.argv.slice(2);
-if (!rpcUrl || !keypairPath || !benchPayer) {
-  console.error(
-    "usage: bun scripts/set-bench-payer.ts <rpc-url> <admin-keypair.json> <bench_payer address>"
-  );
+const [rpcUrl, adminOrFlag, payerPath] = process.argv.slice(2);
+if (!rpcUrl || !adminOrFlag || !payerPath) {
+  console.error(USAGE);
   process.exit(1);
 }
-if (!isAddress(benchPayer) || benchPayer === ZERO_ADDRESS) {
-  console.error("bench_payer must be a Solana address, not the all-zero key");
-  process.exit(1);
+const confirmOnly = adminOrFlag === "--confirm";
+
+async function signerFrom(path: string): Promise<KeyPairSigner> {
+  return createKeyPairSignerFromBytes(
+    new Uint8Array(JSON.parse(readFileSync(path, "utf8")) as number[])
+  );
+}
+
+/** Sends `instruction` as a version 1 transaction paid by `signer` and waits for it. */
+async function send(
+  rpc: Rpc<SolanaRpcApi>,
+  signer: KeyPairSigner,
+  instruction: Instruction
+): Promise<string> {
+  const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
+  // Version 1: both resource limits go in the message config, measured by
+  // simulation (on v1 an unset limit is zero, not a default).
+  const message = await estimateAndSetResourceLimitsFactory(
+    estimateResourceLimitsFactory({ rpc })
+  )(
+    pipe(
+      createTransactionMessage({ version: 1 }),
+      (m) => setTransactionMessageFeePayerSigner(signer, m),
+      (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
+      (m) => appendTransactionMessageInstruction(instruction, m),
+      (m) => fillTransactionMessageProvisoryResourceLimits(m)
+    )
+  );
+  const transaction = await signTransactionMessageWithSigners(message);
+  const signature = getSignatureFromTransaction(transaction);
+  await rpc
+    .sendTransaction(getBase64EncodedWireTransaction(transaction), {
+      encoding: "base64",
+    })
+    .send();
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const {
+      value: [status],
+    } = await rpc.getSignatureStatuses([signature]).send();
+    if (status?.err) {
+      throw new Error(`transaction failed: ${JSON.stringify(status.err)}`);
+    }
+    if (
+      status?.confirmationStatus === "confirmed" ||
+      status?.confirmationStatus === "finalized"
+    ) {
+      return signature;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error(`transaction ${signature} not confirmed`);
 }
 
 const rpc = createSolanaRpc(rpcUrl);
-const admin = await createKeyPairSignerFromBytes(
-  new Uint8Array(JSON.parse(readFileSync(keypairPath, "utf8")) as number[])
-);
+const payer = await signerFrom(payerPath);
 const [global] = await findGlobalPda();
 const before = await fetchMaybeGlobal(rpc, global);
 if (!before.exists) {
   throw new Error("no global settings yet: run scripts/init-global.ts first");
 }
-if (before.data.admin !== admin.address) {
-  throw new Error("the keypair isn't the global settings' admin");
-}
 
-const instruction = await getSetBenchPayerInstructionAsync({
-  admin,
-  benchPayer,
-});
-const { value: latestBlockhash } = await rpc.getLatestBlockhash().send();
-// Version 1: both resource limits go in the message config, measured by
-// simulation (on v1 an unset limit is zero, not a default).
-const message = await estimateAndSetResourceLimitsFactory(
-  estimateResourceLimitsFactory({ rpc })
-)(
-  pipe(
-    createTransactionMessage({ version: 1 }),
-    (m) => setTransactionMessageFeePayerSigner(admin, m),
-    (m) => setTransactionMessageLifetimeUsingBlockhash(latestBlockhash, m),
-    (m) => appendTransactionMessageInstruction(instruction, m),
-    (m) => fillTransactionMessageProvisoryResourceLimits(m)
-  )
-);
-const transaction = await signTransactionMessageWithSigners(message);
-const signature = getSignatureFromTransaction(transaction);
-await rpc
-  .sendTransaction(getBase64EncodedWireTransaction(transaction), {
-    encoding: "base64",
-  })
-  .send();
-
-let confirmed = false;
-for (let attempt = 0; attempt < 60 && !confirmed; attempt++) {
-  const {
-    value: [status],
-  } = await rpc.getSignatureStatuses([signature]).send();
-  if (status?.err) {
-    throw new Error(`transaction failed: ${JSON.stringify(status.err)}`);
+let named: string | null = null;
+if (!confirmOnly) {
+  const admin = await signerFrom(adminOrFlag);
+  if (before.data.admin !== admin.address) {
+    throw new Error("the keypair isn't the global settings' admin");
   }
-  confirmed =
-    status?.confirmationStatus === "confirmed" ||
-    status?.confirmationStatus === "finalized";
-  if (!confirmed) await new Promise((resolve) => setTimeout(resolve, 1000));
+  named = await send(
+    rpc,
+    admin,
+    await getSetBenchPayerInstructionAsync({
+      admin,
+      benchPayer: payer.address,
+    })
+  );
 }
-if (!confirmed) throw new Error(`transaction ${signature} not confirmed`);
+const pending = await fetchMaybeGlobal(rpc, global);
+if (!pending.exists || pending.data.pendingBenchPayer !== payer.address) {
+  throw new Error(
+    "the admin hasn't named this key as Bench's payer: no confirmation sent"
+  );
+}
+const confirmed = await send(
+  rpc,
+  payer,
+  await getAcceptBenchPayerInstructionAsync({ benchPayer: payer })
+);
 
 const after = await fetchMaybeGlobal(rpc, global);
 if (!after.exists)
@@ -107,8 +145,11 @@ if (!after.exists)
 console.log(
   JSON.stringify(
     {
-      action: "set_bench_payer",
-      signature,
+      action: confirmOnly
+        ? "accept_bench_payer"
+        : "set_bench_payer, accept_bench_payer",
+      named,
+      confirmed,
       global,
       admin: after.data.admin,
       benchPayer: after.data.benchPayer,

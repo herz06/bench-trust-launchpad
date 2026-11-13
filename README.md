@@ -155,6 +155,24 @@ NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   
 
 `anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`).
 
+The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build.
+
+`anchor/programs/bench/tests/substitution.rs` sends each of the program's 27 instructions with one thing wrong at a time:
+
+- each account swapped for another token's, a fresh wallet, a look-alike under another program, the System program, or another account of the same instruction;
+- each signer unsigned or replaced, each writable account read-only;
+- the data cut short, longer, or with another discriminator.
+
+Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it.
+
+Which of the program's lines the tests reach (step 10, part 1: 98.9%), from the `anchor/` folder in WSL:
+
+```bash
+NO_DNA=1 SBF_TRACE_FILTER="program_id == 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" anchor coverage --output target/coverage/bench.lcov
+```
+
+It rebuilds the program with its debug information, runs every test with LiteSVM writing register traces, and maps them to source lines. The traces take about 6.5 GB: delete `target/coverage/traces` afterwards, and run `anchor build` again before other tests.
+
 ## Database
 
 `packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back), `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token") and `0012_token_holders` (who holds each live token, as the holders job read it; see Leaderboard). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
@@ -323,8 +341,10 @@ Each member's token is created at their first connection, with no signature from
      "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)" \
      metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s
    ~/.bun/bin/bun scripts/set-bench-payer.ts http://127.0.0.1:8899 anchor/keys/bench-local-admin-keypair.json \
-     "$(solana-keygen pubkey anchor/keys/bench-local-payer-keypair.json)"
+     anchor/keys/bench-local-payer-keypair.json
    ```
+
+   Bench's payer is set in two steps: the admin names it, and the payer's own key confirms (so only a wallet someone holds a key for can become the payer). The script makes both; `--confirm <bench_payer-keypair.json>` in place of the admin's keypair only confirms, for a payer the admin named elsewhere (on mainnet, through its multisig).
 
 2. **`.env.local`:** as for Pull keys, plus `PERMANENT_STORAGE_FAKE=1`, so token files go to the fake storage instead of the real Arweave. For real Arweave (devnet), set `METADATA_UPLOADER_KEYPAIR_PATH` instead: a dedicated uploader keypair per environment, never `bench_payer`'s, outside git. Uploads run the Turbo SDK in a sandboxed `node` worker and need Node 22.13 or later.
 3. **Connect two members.** Dev builds with the fake Turnkey organization only, on a local database, since connections are permanent:

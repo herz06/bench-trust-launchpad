@@ -46,7 +46,7 @@ pub enum BenchError {
     WrongOwner,
     #[msg("Arithmetic overflow")]
     Overflow,
-    #[msg("Bench's payer can't be the all-zero key")]
+    #[msg("Bench's payer can't be the all-zero key or this program")]
     InvalidBenchPayer,
     #[msg("The admin hasn't set Bench's payer yet")]
     BenchPayerNotSet,
@@ -177,4 +177,11 @@ pub enum BenchError {
     OwnerBelowRent,
     #[msg("Nothing to collect for Bench")]
     NothingToCollect,
+    // Bench's payer in two steps (step 10). New codes only at the end.
+    #[msg("No new payer waits to confirm")]
+    NoPendingBenchPayer,
+    #[msg("Only the payer the admin named can confirm it")]
+    NotPendingBenchPayer,
+    #[msg("Bench's payer must be a wallet: an account of the System Program without data")]
+    BenchPayerNotWallet,
 }

@@ -10,7 +10,7 @@ use anchor_lang::{AccountDeserialize, Discriminator, Event};
 use anchor_spl::metadata::mpl_token_metadata::accounts::Metadata;
 use anchor_spl::metadata::mpl_token_metadata::types::{Key, TokenStandard};
 use anchor_spl::token::{Mint, TokenAccount};
-use bench::{BenchError, BenchPayerSet, Global, SalePhase, TokenCreated};
+use bench::{BenchError, BenchPayerProposed, BenchPayerSet, Global, SalePhase, TokenCreated};
 use common::*;
 use solana_sdk::{
     account::Account,
@@ -273,22 +273,91 @@ fn a_wallet_with_sol_is_also_an_owner() {
 // ------------------------------------------------------------------ Bench's payer
 
 #[test]
-fn the_admin_sets_and_rotates_the_bench_payer() {
+fn the_admin_names_the_bench_payer_and_it_confirms() {
     let mut env = Env::new();
     assert!(!env.global().has_bench_payer());
     let admin = env.admin.insecure_clone();
-    let first = Keypair::new().pubkey();
-    let meta = ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &first)], &[&admin]));
-    emitted(&meta.logs, &BenchPayerSet { bench_payer: first });
+    let first = Keypair::new();
+    let meta = ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &first.pubkey())], &[&admin]));
+    emitted(&meta.logs, &BenchPayerProposed { bench_payer: first.pubkey() });
+    // Named, not yet Bench's payer.
     let global = env.global();
-    assert_eq!(global.bench_payer, first);
-    assert!(global.has_bench_payer());
-    assert_eq!(global.reserved, [0u8; 81]);
+    assert!(!global.has_bench_payer());
+    assert_eq!(global.pending_bench_payer, first.pubkey());
+
+    let meta = ok(env.send(&[accept_bench_payer_ix(&first.pubkey())], &[&first]));
+    emitted(&meta.logs, &BenchPayerSet { bench_payer: first.pubkey() });
+    let global = env.global();
+    assert_eq!(global.bench_payer, first.pubkey());
+    assert!(!global.has_pending_bench_payer());
+    assert_eq!(global.reserved, [0u8; 49]);
     assert_eq!(global.origin(), ORIGIN.as_bytes());
 
-    let second = Keypair::new().pubkey();
-    ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &second)], &[&admin]));
-    assert_eq!(env.global().bench_payer, second);
+    // Rotating: the old payer stays until the new one confirms.
+    let second = Keypair::new();
+    ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &second.pubkey())], &[&admin]));
+    assert_eq!(env.global().bench_payer, first.pubkey());
+    ok(env.send(&[accept_bench_payer_ix(&second.pubkey())], &[&second]));
+    assert_eq!(env.global().bench_payer, second.pubkey());
+}
+
+#[test]
+fn only_the_payer_the_admin_named_confirms_and_only_once() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let named = Keypair::new();
+    let stranger = funded(&mut env);
+    // Nothing waits yet.
+    fails_bench(
+        env.send(&[accept_bench_payer_ix(&named.pubkey())], &[&named]),
+        0,
+        BenchError::NoPendingBenchPayer,
+    );
+    ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &named.pubkey())], &[&admin]));
+    // Another key, even the admin's, can't confirm in its place.
+    for other in [&stranger, &admin] {
+        fails_bench(
+            env.send(&[accept_bench_payer_ix(&other.pubkey())], &[other]),
+            0,
+            BenchError::NotPendingBenchPayer,
+        );
+    }
+    // The named key must sign.
+    fails_with(
+        env.send(&[unsigned(accept_bench_payer_ix(&named.pubkey()), &named.pubkey())], &[]),
+        0,
+        anchor_code(anchor_lang::error::ErrorCode::AccountNotSigner),
+    );
+    ok(env.send(&[accept_bench_payer_ix(&named.pubkey())], &[&named]));
+    fails_bench(
+        env.send(&[accept_bench_payer_ix(&named.pubkey())], &[&named]),
+        0,
+        BenchError::NoPendingBenchPayer,
+    );
+}
+
+#[test]
+fn a_payer_must_be_a_plain_wallet_when_it_confirms() {
+    // A key whose account belongs to another program, or holds data, can't
+    // become Bench's payer: withdrawals refund rent to it.
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let fee_payer = env.payer.insecure_clone();
+    let assigned = funded(&mut env);
+    assign_away(&mut env, &fee_payer, &assigned);
+    let with_data = Keypair::new();
+    let mut account = solana_sdk::account::Account::new(LAMPORTS_PER_SOL, 8, &SYSTEM_PROGRAM_ID);
+    account.data = vec![1; 8];
+    env.svm.set_account(with_data.pubkey(), account).unwrap();
+    for key in [&assigned, &with_data] {
+        ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &key.pubkey())], &[&admin]));
+        fails_bench(
+            env.send(&[accept_bench_payer_ix(&key.pubkey())], &[key]),
+            0,
+            BenchError::BenchPayerNotWallet,
+        );
+    }
+    assert!(!env.global().has_bench_payer());
 }
 
 #[test]
@@ -304,14 +373,17 @@ fn only_the_admin_sets_the_bench_payer() {
 }
 
 #[test]
-fn the_bench_payer_cannot_be_the_zero_key() {
+fn the_bench_payer_cannot_be_the_zero_key_or_this_program() {
     let mut env = Env::new();
     let admin = env.admin.insecure_clone();
-    fails_bench(
-        env.send(&[set_bench_payer_ix(&admin.pubkey(), &Pubkey::default())], &[&admin]),
-        0,
-        BenchError::InvalidBenchPayer,
-    );
+    for refused in [Pubkey::default(), PROGRAM_ID] {
+        fails_bench(
+            env.send(&[set_bench_payer_ix(&admin.pubkey(), &refused)], &[&admin]),
+            0,
+            BenchError::InvalidBenchPayer,
+        );
+    }
+    assert!(!env.global().has_pending_bench_payer());
 }
 
 #[test]
@@ -699,7 +771,8 @@ fn a_step_2_global_still_loads_with_the_payer_unset() {
     assert_eq!(global.origin(), origin);
     assert!(!global.has_bench_payer());
     assert!(!global.has_approval_signer());
-    assert_eq!(global.reserved, [0u8; 81]);
+    assert!(!global.has_pending_bench_payer());
+    assert_eq!(global.reserved, [0u8; 49]);
 
     // Step 2's instructions still work on it, and tokens wait for the payer.
     ok(env.send(&[set_origin_ix(&admin.pubkey(), b"https://bench.markets")], &[&admin]));
@@ -708,7 +781,8 @@ fn a_step_2_global_still_loads_with_the_payer_unset() {
     fails_bench(result, 0, BenchError::BenchPayerNotSet);
 
     let payer = env.payer.pubkey();
-    ok(env.send(&[set_bench_payer_ix(&admin.pubkey(), &payer)], &[&admin]));
+    let payer_key = env.payer.insecure_clone();
+    env.set_bench_payer(&payer_key);
     let (_, result) = env.create_token(&owner, 1);
     ok(result);
     let global = env.global();
