@@ -84,6 +84,43 @@ data cut short: Bench: InstructionFallbackNotFound
 data one byte longer: ACCEPTED
 another discriminator: Bench: InstructionFallbackNotFound
 
+## set_admin
+admin (checked by Bench)
+  its data elsewhere, another owner: nobody can sign it
+  the System program: nobody can sign it
+  unsigned: Bench: AccountNotSigner [admin]
+  a stranger who signs: Bench: NotAdmin [global]
+  another account (global): nobody can sign it
+global (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [global]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [global]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [global]
+  the System program: Bench: AccountOwnedByWrongProgram [global]
+  read-only: Bench: ConstraintMut [global]
+  another account (admin): Bench: AccountOwnedByWrongProgram [global]
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionDidNotDeserialize
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
+
+## accept_admin
+new_admin (checked by Bench)
+  the System program: nobody can sign it
+  unsigned: Bench: AccountNotSigner [new_admin]
+  a stranger who signs: Bench: NotPendingAdmin [global]
+  another account (global): nobody can sign it
+global (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [global]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [global]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [global]
+  the System program: Bench: AccountOwnedByWrongProgram [global]
+  read-only: Bench: ConstraintMut [global]
+  another account (new_admin): Bench: AccountNotInitialized [global]
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionFallbackNotFound
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
+
 ## set_approval_signer
 admin (checked by Bench)
   its data elsewhere, another owner: nobody can sign it
@@ -709,10 +746,10 @@ token_2022_program (checked by Bench)
 system_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [system_program]
   another account (payer, global, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, payout_vault, launch_payer, launch_wsol, pool_creator, position_nft_mint, position_nft_account, damm_config, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, token_2022_program, damm_event_authority, damm_program): Bench: InvalidProgramId [system_program]
-damm_event_authority (checked by DAMM v2)
-  a fresh wallet: DAMM v2: ConstraintAddress [event_authority]
-  the System program: DAMM v2: ConstraintAddress [event_authority]
-  another account (payer, global, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, payout_vault, launch_payer, launch_wsol, pool_creator, position_nft_mint, position_nft_account, damm_config, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, token_2022_program, system_program, damm_program): DAMM v2: ConstraintAddress [event_authority]
+damm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongEventAuthority [damm_event_authority]
+  the System program: Bench: WrongEventAuthority [damm_event_authority]
+  another account (payer, global, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, payout_vault, launch_payer, launch_wsol, pool_creator, position_nft_mint, position_nft_account, damm_config, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, token_2022_program, system_program, damm_program): Bench: WrongEventAuthority [damm_event_authority]
 damm_program (checked by Bench)
   a fresh wallet: Bench: WrongDammProgram [damm_program]
   the System program: Bench: WrongDammProgram [damm_program]
@@ -1131,43 +1168,31 @@ position (checked by Bench)
   the System program: Bench: WrongPosition [launch_record]
   read-only: Bench: ConstraintMut [position]
   another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program, instructions): Bench: WrongPosition [launch_record]
-position_nft_account (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintRaw [position_nft_account]
-  a fresh wallet: DAMM v2: AccountNotInitialized [position_nft_account]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  an empty token account of the same token and holder: DAMM v2: ConstraintRaw [position_nft_account]
-  the System program: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (owner, pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [position_nft_account]
-  another account (payer, global, pull_keys, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, system_program, damm_program, instructions): DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (token_vault, pull_wsol, damm_token_a_vault, damm_token_b_vault): DAMM v2: ConstraintRaw [position_nft_account]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [position_nft_account]
-damm_token_a_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne [pool]
-  a fresh wallet: DAMM v2: AccountNotInitialized [token_a_vault]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [token_a_vault]
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne [pool]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongPositionNftAccount
+  a fresh wallet: Bench: WrongPositionNftAccount
+  its data elsewhere, another owner: Bench: WrongPositionNftAccount
+  an empty token account of the same token and holder: Bench: WrongPositionNftAccount
+  the System program: Bench: WrongPositionNftAccount
+  another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program, instructions): Bench: WrongPositionNftAccount
+damm_token_a_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_a_vault]
   read-only: Bench: ConstraintMut [damm_token_a_vault]
   another account (system_program, instructions): Bench: ConstraintMut [damm_token_a_vault]
-  another account (owner, pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [token_a_vault]
-  another account (payer, global, pull_keys, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [token_a_vault]
-  another account (token_vault, pull_wsol): DAMM v2: ConstraintDuplicateMutableAccount [token_a_vault]
-  another account (damm_token_b_vault): DAMM v2: ConstraintDuplicateMutableAccount [token_b_vault]
-  another account (position_nft_account): DAMM v2: ConstraintHasOne [pool]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [token_a_vault]
-damm_token_b_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne [pool]
-  a fresh wallet: DAMM v2: AccountNotInitialized [token_b_vault]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [token_b_vault]
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne [pool]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
+damm_token_b_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_b_vault]
   read-only: Bench: ConstraintMut [damm_token_b_vault]
   another account (system_program, instructions): Bench: ConstraintMut [damm_token_b_vault]
-  another account (owner, pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [token_b_vault]
-  another account (payer, global, pull_keys, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [token_b_vault]
-  another account (token_vault, pull_wsol, damm_token_a_vault): DAMM v2: ConstraintDuplicateMutableAccount [token_b_vault]
-  another account (position_nft_account): DAMM v2: ConstraintHasOne [pool]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [token_b_vault]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
 token_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [token_program]
   the System program: Bench: InvalidProgramId [token_program]
@@ -1175,10 +1200,10 @@ token_program (checked by Bench)
 system_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [system_program]
   another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, damm_event_authority, damm_program, instructions): Bench: InvalidProgramId [system_program]
-damm_event_authority (checked by DAMM v2)
-  a fresh wallet: DAMM v2: ConstraintAddress [event_authority]
-  the System program: DAMM v2: ConstraintAddress [event_authority]
-  another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program, instructions): DAMM v2: ConstraintAddress [event_authority]
+damm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongEventAuthority [damm_event_authority]
+  the System program: Bench: WrongEventAuthority [damm_event_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program, instructions): Bench: WrongEventAuthority [damm_event_authority]
 damm_program (checked by Bench)
   a fresh wallet: Bench: WrongDammProgram [damm_program]
   the System program: Bench: WrongDammProgram [damm_program]
@@ -1278,34 +1303,31 @@ position (checked by Bench)
   the System program: Bench: WrongPosition [launch_record]
   read-only: Bench: ConstraintMut [position]
   another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program): Bench: WrongPosition [launch_record]
-position_nft_account (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintRaw [position_nft_account]
-  a fresh wallet: DAMM v2: AccountNotInitialized [position_nft_account]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  an empty token account of the same token and holder: DAMM v2: ConstraintRaw [position_nft_account]
-  the System program: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [position_nft_account]
-  another account (payer, token_state, launch_record, sale_vault, pool, position, token_program, system_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (token_vault, pull_wsol, damm_token_a_vault, damm_token_b_vault): DAMM v2: ConstraintRaw [position_nft_account]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [position_nft_account]
-damm_token_a_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne
-  a fresh wallet: DAMM v2: ConstraintHasOne
-  its data elsewhere, another owner: DAMM v2: ConstraintHasOne
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongPositionNftAccount
+  a fresh wallet: Bench: WrongPositionNftAccount
+  its data elsewhere, another owner: Bench: WrongPositionNftAccount
+  an empty token account of the same token and holder: Bench: WrongPositionNftAccount
+  the System program: Bench: WrongPositionNftAccount
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program): Bench: WrongPositionNftAccount
+damm_token_a_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_a_vault]
   read-only: Bench: ConstraintMut [damm_token_a_vault]
   another account (system_program): Bench: ConstraintMut [damm_token_a_vault]
-  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_b_vault, token_program, damm_event_authority, damm_program): DAMM v2: ConstraintHasOne
-damm_token_b_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne
-  a fresh wallet: DAMM v2: ConstraintHasOne
-  its data elsewhere, another owner: DAMM v2: ConstraintHasOne
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
+damm_token_b_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_b_vault]
   read-only: Bench: ConstraintMut [damm_token_b_vault]
   another account (system_program): Bench: ConstraintMut [damm_token_b_vault]
-  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_a_vault, token_program, damm_event_authority, damm_program): DAMM v2: ConstraintHasOne
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_a_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
 token_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [token_program]
   the System program: Bench: InvalidProgramId [token_program]
@@ -1313,10 +1335,10 @@ token_program (checked by Bench)
 system_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [system_program]
   another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: InvalidProgramId [system_program]
-damm_event_authority (checked by DAMM v2)
-  a fresh wallet: DAMM v2: ConstraintSeeds
-  the System program: DAMM v2: ConstraintSeeds
-  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program): DAMM v2: ConstraintSeeds
+damm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongEventAuthority [damm_event_authority]
+  the System program: Bench: WrongEventAuthority [damm_event_authority]
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program): Bench: WrongEventAuthority [damm_event_authority]
 damm_program (checked by Bench)
   a fresh wallet: Bench: WrongDammProgram [damm_program]
   the System program: Bench: WrongDammProgram [damm_program]
@@ -1426,43 +1448,31 @@ position (checked by Bench)
   the System program: Bench: WrongPosition [launch_record]
   read-only: Bench: ConstraintMut [position]
   another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program): Bench: WrongPosition [launch_record]
-position_nft_account (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintRaw [position_nft_account]
-  a fresh wallet: DAMM v2: AccountNotInitialized [position_nft_account]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  an empty token account of the same token and holder: DAMM v2: ConstraintRaw [position_nft_account]
-  the System program: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (owner, pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [position_nft_account]
-  another account (payer, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, system_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (token_vault, pull_wsol, damm_token_a_vault, damm_token_b_vault): DAMM v2: ConstraintRaw [position_nft_account]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [position_nft_account]
-damm_token_a_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne [pool]
-  a fresh wallet: DAMM v2: AccountNotInitialized [token_a_vault]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [token_a_vault]
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne [pool]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongPositionNftAccount
+  a fresh wallet: Bench: WrongPositionNftAccount
+  its data elsewhere, another owner: Bench: WrongPositionNftAccount
+  an empty token account of the same token and holder: Bench: WrongPositionNftAccount
+  the System program: Bench: WrongPositionNftAccount
+  another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program): Bench: WrongPositionNftAccount
+damm_token_a_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_a_vault]
   read-only: Bench: ConstraintMut [damm_token_a_vault]
   another account (system_program): Bench: ConstraintMut [damm_token_a_vault]
-  another account (owner, pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [token_a_vault]
-  another account (payer, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [token_a_vault]
-  another account (token_vault, pull_wsol): DAMM v2: ConstraintDuplicateMutableAccount [token_a_vault]
-  another account (damm_token_b_vault): DAMM v2: ConstraintDuplicateMutableAccount [token_b_vault]
-  another account (position_nft_account): DAMM v2: ConstraintHasOne [pool]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [token_a_vault]
-damm_token_b_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne [pool]
-  a fresh wallet: DAMM v2: AccountNotInitialized [token_b_vault]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [token_b_vault]
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne [pool]
+  another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
+damm_token_b_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_b_vault]
   read-only: Bench: ConstraintMut [damm_token_b_vault]
   another account (system_program): Bench: ConstraintMut [damm_token_b_vault]
-  another account (owner, pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [token_b_vault]
-  another account (payer, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [token_b_vault]
-  another account (token_vault, pull_wsol, damm_token_a_vault): DAMM v2: ConstraintDuplicateMutableAccount [token_b_vault]
-  another account (position_nft_account): DAMM v2: ConstraintHasOne [pool]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [token_b_vault]
+  another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
 token_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [token_program]
   the System program: Bench: InvalidProgramId [token_program]
@@ -1470,10 +1480,10 @@ token_program (checked by Bench)
 system_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [system_program]
   another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: InvalidProgramId [system_program]
-damm_event_authority (checked by DAMM v2)
-  a fresh wallet: DAMM v2: ConstraintAddress [event_authority]
-  the System program: DAMM v2: ConstraintAddress [event_authority]
-  another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program): DAMM v2: ConstraintAddress [event_authority]
+damm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongEventAuthority [damm_event_authority]
+  the System program: Bench: WrongEventAuthority [damm_event_authority]
+  another account (payer, owner, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program): Bench: WrongEventAuthority [damm_event_authority]
 damm_program (checked by Bench)
   a fresh wallet: Bench: WrongDammProgram [damm_program]
   the System program: Bench: WrongDammProgram [damm_program]
@@ -1574,43 +1584,31 @@ position (checked by Bench)
   the System program: Bench: WrongPosition [launch_record]
   read-only: Bench: ConstraintMut [position]
   another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program): Bench: WrongPosition [launch_record]
-position_nft_account (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintRaw [position_nft_account]
-  a fresh wallet: DAMM v2: AccountNotInitialized [position_nft_account]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  an empty token account of the same token and holder: DAMM v2: ConstraintRaw [position_nft_account]
-  the System program: DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [position_nft_account]
-  another account (payer, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, system_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [position_nft_account]
-  another account (token_vault, pull_wsol, damm_token_a_vault, damm_token_b_vault): DAMM v2: ConstraintRaw [position_nft_account]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [position_nft_account]
-damm_token_a_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne [pool]
-  a fresh wallet: DAMM v2: AccountNotInitialized [token_a_vault]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [token_a_vault]
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne [pool]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongPositionNftAccount
+  a fresh wallet: Bench: WrongPositionNftAccount
+  its data elsewhere, another owner: Bench: WrongPositionNftAccount
+  an empty token account of the same token and holder: Bench: WrongPositionNftAccount
+  the System program: Bench: WrongPositionNftAccount
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_event_authority, damm_program): Bench: WrongPositionNftAccount
+damm_token_a_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_a_vault]
   read-only: Bench: ConstraintMut [damm_token_a_vault]
   another account (system_program): Bench: ConstraintMut [damm_token_a_vault]
-  another account (pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [token_a_vault]
-  another account (payer, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [token_a_vault]
-  another account (token_vault, pull_wsol): DAMM v2: ConstraintDuplicateMutableAccount [token_a_vault]
-  another account (damm_token_b_vault): DAMM v2: ConstraintDuplicateMutableAccount [token_b_vault]
-  another account (position_nft_account): DAMM v2: ConstraintHasOne [pool]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [token_a_vault]
-damm_token_b_vault (checked by DAMM v2)
-  the other token's: DAMM v2: ConstraintHasOne [pool]
-  a fresh wallet: DAMM v2: AccountNotInitialized [token_b_vault]
-  its data elsewhere, another owner: DAMM v2: AccountOwnedByWrongProgram [token_b_vault]
-  an empty token account of the same token and holder: DAMM v2: ConstraintHasOne [pool]
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
+damm_token_b_vault (checked by Bench)
+  the other token's: Bench: WrongPoolVault
+  a fresh wallet: Bench: WrongPoolVault
+  its data elsewhere, another owner: Bench: WrongPoolVault
+  an empty token account of the same token and holder: Bench: WrongPoolVault
   the System program: Bench: ConstraintMut [damm_token_b_vault]
   read-only: Bench: ConstraintMut [damm_token_b_vault]
   another account (system_program): Bench: ConstraintMut [damm_token_b_vault]
-  another account (pool_authority, damm_event_authority): DAMM v2: AccountNotInitialized [token_b_vault]
-  another account (payer, token_state, launch_record, sale_vault, bench_fees, pool, position, token_program, damm_program): DAMM v2: AccountOwnedByWrongProgram [token_b_vault]
-  another account (token_vault, pull_wsol, damm_token_a_vault): DAMM v2: ConstraintDuplicateMutableAccount [token_b_vault]
-  another account (position_nft_account): DAMM v2: ConstraintHasOne [pool]
-  another account (mint, wsol_mint): DAMM v2: InvalidAccountData [token_b_vault]
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, token_program, damm_event_authority, damm_program): Bench: WrongPoolVault
 token_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [token_program]
   the System program: Bench: InvalidProgramId [token_program]
@@ -1618,10 +1616,10 @@ token_program (checked by Bench)
 system_program (checked by Bench)
   a fresh wallet: Bench: InvalidProgramId [system_program]
   another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, damm_event_authority, damm_program): Bench: InvalidProgramId [system_program]
-damm_event_authority (checked by DAMM v2)
-  a fresh wallet: DAMM v2: ConstraintAddress [event_authority]
-  the System program: DAMM v2: ConstraintAddress [event_authority]
-  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program): DAMM v2: ConstraintAddress [event_authority]
+damm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongEventAuthority [damm_event_authority]
+  the System program: Bench: WrongEventAuthority [damm_event_authority]
+  another account (payer, token_state, launch_record, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool_authority, pool, position, position_nft_account, damm_token_a_vault, damm_token_b_vault, token_program, system_program, damm_program): Bench: WrongEventAuthority [damm_event_authority]
 damm_program (checked by Bench)
   a fresh wallet: Bench: WrongDammProgram [damm_program]
   the System program: Bench: WrongDammProgram [damm_program]

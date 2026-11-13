@@ -35,6 +35,11 @@ const CLIENT_DATA_STANDARD_TAIL: &[u8] = b"\",\"crossOrigin\":false";
 /// Chrome adds this member about one time in five, to discourage template matching.
 const CHROME_EXTRA_MEMBER: &[u8] = b",\"other_keys_can_be_added_here\":\"do not compare clientDataJSON against a template. See https://goo.gl/yabPex\"";
 const CLIENT_DATA_END: &[u8] = b"}";
+/// What a browser writes after the origin for a page shown inside another
+/// site's frame. Refused in any serialization (decided 2026-11-13, step 10):
+/// Bench's site refuses to be framed, and the program refuses such an
+/// approval too.
+const CROSS_ORIGIN_TRUE: &[u8] = b",\"crossOrigin\":true";
 /// Authenticator data flags: user present, user verified.
 const FLAG_USER_PRESENT: u8 = 0x01;
 const FLAG_USER_VERIFIED: u8 = 0x04;
@@ -52,7 +57,8 @@ pub enum ClientData {
     /// The same with Chrome's extra member before the closing brace.
     ChromeExtra,
     /// Anything else: clientDataJSON from the challenge's closing quote on. It
-    /// must continue with `","origin":"<origin>"`.
+    /// must continue with `","origin":"<origin>"`, and not then with
+    /// `,"crossOrigin":true` (made inside another site's frame).
     Raw(Vec<u8>),
 }
 
@@ -161,13 +167,19 @@ pub fn verify_webauthn(
             CLIENT_DATA_END,
         ]),
         ClientData::Raw(suffix) => {
-            // Any other serialization must still name the origin right after the challenge.
+            // Any other serialization must still name the origin right after
+            // the challenge, and not say it was made inside another site's
+            // frame.
             let origin_end = CLIENT_DATA_ORIGIN.len() + origin.len();
             require!(
                 suffix.len() > origin_end
                     && suffix.starts_with(CLIENT_DATA_ORIGIN)
                     && &suffix[CLIENT_DATA_ORIGIN.len()..origin_end] == origin
                     && suffix[origin_end] == b'"',
+                BenchError::WrongClientData
+            );
+            require!(
+                !suffix[origin_end + 1..].starts_with(CROSS_ORIGIN_TRUE),
                 BenchError::WrongClientData
             );
             hashv(&[CLIENT_DATA_PREFIX, &encoded, suffix])

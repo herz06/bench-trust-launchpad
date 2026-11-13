@@ -61,7 +61,11 @@ fn a_pull_pays_the_owner_everything_and_restarts_the_position() {
         "{} lamports left in the pool beyond the protocol fee",
         pool_sol - pool.protocol_b_fee
     );
-    assert!(pad.token_amount(&token_vault_pda(&pad.mint)) <= SUPPLY_DUST_UNITS);
+    let kept = pad.token_amount(&token_vault_pda(&pad.mint));
+    assert!(kept <= SUPPLY_DUST_UNITS);
+    // The restart keeps a few base units back, so a change in how DAMM v2
+    // rounds can't make it ask for more than the vault holds (step 10, part 6).
+    assert!(kept >= bench::RESTART_MARGIN, "{kept} base units kept back");
 
     // The owner got what the pool held, apart from DAMM v2's protocol fee
     // (which stays in the pool's vault for Meteora) and Bench's half of the fees.
@@ -328,7 +332,9 @@ fn every_size_of_launch_pulls_and_restarts() {
         let pool = pad.pool();
         assert_eq!(pool.sqrt_price, pool.sqrt_min_price, "deposit {deposit}");
         assert!(!event.restart_pending, "deposit {deposit}");
-        assert!(pad.token_amount(&token_vault_pda(&pad.mint)) <= SUPPLY_DUST_UNITS, "deposit {deposit}");
+        let kept = pad.token_amount(&token_vault_pda(&pad.mint));
+        assert!(kept <= SUPPLY_DUST_UNITS, "deposit {deposit}");
+        assert!(kept >= bench::RESTART_MARGIN, "deposit {deposit}: {kept} base units kept back");
 
         // The presale paid 1.5%: 20% of it is Meteora's, 40% Bench's, and the
         // owner gets the rest of the presale, less the price drop's own fee

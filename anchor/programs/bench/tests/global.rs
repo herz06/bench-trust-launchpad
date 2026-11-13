@@ -1,8 +1,10 @@
-//! Global settings: only the upgrade authority creates them; only the admin changes the origin.
+//! Global settings: only the upgrade authority creates them; only the admin
+//! changes the origin; the admin hands over in two steps.
 
 mod common;
 
-use bench::BenchError;
+use bench::{AdminProposed, AdminSet, BenchError};
+use common::launchpad::logged;
 use common::*;
 use solana_sdk::{
     pubkey::Pubkey,
@@ -23,7 +25,8 @@ fn the_upgrade_authority_initializes_global() {
     assert_eq!(global.approval_signer, solana_sdk::pubkey::Pubkey::default());
     assert!(!global.has_approval_signer());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.reserved, [0u8; 49]);
+    assert!(!global.has_pending_admin());
+    assert_eq!(global.reserved, [0u8; 17]);
     assert_eq!(env.svm.get_account(&global_pda()).unwrap().data.len(), 362);
 }
 
@@ -138,4 +141,81 @@ fn the_origin_must_be_valid() {
     let longest = vec![b'a'; 64];
     ok(env.send(&[set_origin_ix(&admin.pubkey(), &longest)], &[&admin]));
     assert_eq!(env.global().origin(), longest.as_slice());
+}
+
+// ------------------------------------------------------------------ the admin, in two steps
+
+/// The admin names a new admin, who takes over only once their own key
+/// confirms (step 10, part 6, decided 2026-11-13), so a mistyped address
+/// can't lock the settings for good.
+#[test]
+fn the_admin_hands_over_in_two_steps() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let next = Keypair::new();
+    let stranger = Keypair::new();
+
+    // Only the admin names one, and never the zero address or the program's own.
+    fails_bench(
+        env.send(&[set_admin_ix(&stranger.pubkey(), &next.pubkey())], &[&stranger]),
+        0,
+        BenchError::NotAdmin,
+    );
+    for invalid in [Pubkey::default(), PROGRAM_ID] {
+        fails_bench(
+            env.send(&[set_admin_ix(&admin.pubkey(), &invalid)], &[&admin]),
+            0,
+            BenchError::InvalidAdmin,
+        );
+    }
+    fails_bench(env.send(&[accept_admin_ix(&next.pubkey())], &[&next]), 0, BenchError::NoPendingAdmin);
+
+    let meta = ok(env.send(&[set_admin_ix(&admin.pubkey(), &next.pubkey())], &[&admin]));
+    logged(&meta.logs, &AdminProposed { admin: next.pubkey() });
+    let global = env.global();
+    assert_eq!(global.pending_admin, next.pubkey());
+    // Until the named key confirms, the admin is still the admin.
+    assert_eq!(global.admin, admin.pubkey());
+    ok(env.send(&[set_origin_ix(&admin.pubkey(), b"https://still.example")], &[&admin]));
+
+    // Only the named key confirms.
+    fails_bench(
+        env.send(&[accept_admin_ix(&stranger.pubkey())], &[&stranger]),
+        0,
+        BenchError::NotPendingAdmin,
+    );
+    let meta = ok(env.send(&[accept_admin_ix(&next.pubkey())], &[&next]));
+    logged(&meta.logs, &AdminSet { admin: next.pubkey() });
+    let global = env.global();
+    assert_eq!(global.admin, next.pubkey());
+    assert!(!global.has_pending_admin());
+
+    // The old admin can't change anything any more; the new one can.
+    fails_bench(
+        env.send(&[set_origin_ix(&admin.pubkey(), b"https://old.example")], &[&admin]),
+        0,
+        BenchError::NotAdmin,
+    );
+    ok(env.send(&[set_origin_ix(&next.pubkey(), b"https://new.example")], &[&next]));
+    // Confirming again does nothing: nobody waits.
+    fails_bench(env.send(&[accept_admin_ix(&next.pubkey())], &[&next]), 0, BenchError::NoPendingAdmin);
+}
+
+#[test]
+fn naming_the_admin_again_withdraws_a_proposal() {
+    let mut env = Env::new();
+    let admin = env.admin.insecure_clone();
+    let named = Keypair::new();
+    ok(env.send(&[set_admin_ix(&admin.pubkey(), &named.pubkey())], &[&admin]));
+    ok(env.send(&[set_admin_ix(&admin.pubkey(), &admin.pubkey())], &[&admin]));
+    fails_bench(
+        env.send(&[accept_admin_ix(&named.pubkey())], &[&named]),
+        0,
+        BenchError::NotPendingAdmin,
+    );
+    // The admin confirming itself changes nothing, and clears the proposal.
+    ok(env.send(&[accept_admin_ix(&admin.pubkey())], &[&admin]));
+    let global = env.global();
+    assert_eq!(global.admin, admin.pubkey());
+    assert!(!global.has_pending_admin());
 }

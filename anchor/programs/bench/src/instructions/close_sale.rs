@@ -15,6 +15,8 @@ use crate::{BenchError, GLOBAL_SEED, PULL_KEYS_SEED, TOKEN_STATE_SEED};
 /// - a lapsed close is settled first (`TokenState::settle_lapse`, emitting
 ///   `SaleReopened`), then the phase must be `Open`, else `SaleNotOpen`
 ///   (already closed, or live);
+/// - not within `REOPEN_WAIT` (1 day) of a lapse that reopened the sale, else
+///   `SaleJustReopened`;
 /// - `presale_total > 0`, else `EmptySale`.
 /// The owner's pull keys must exist (the accounts struct loads them).
 /// Then: phase `Closed`, `closed_at = now`; emits `SaleClosed`.
@@ -27,11 +29,13 @@ pub fn handle_close_sale(ctx: Context<CloseSale>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let state = &mut ctx.accounts.token_state;
     let mint = state.mint;
-    // A close that lapsed counts as open again: the owner closes anew.
+    // A close that lapsed counts as open again: the owner closes anew, but
+    // not within a day of the lapse, so depositors get a day to withdraw.
     if state.settle_lapse(now) {
         emit!(SaleReopened { mint });
     }
     require!(state.phase == SalePhase::Open, BenchError::SaleNotOpen);
+    require!(state.may_close(now), BenchError::SaleJustReopened);
     require!(state.presale_total > 0, BenchError::EmptySale);
 
     state.phase = SalePhase::Closed;

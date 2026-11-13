@@ -123,7 +123,8 @@ pub fn handle_create_token(ctx: Context<CreateToken>, number: u32, uri: String) 
     token_state.presale_total = 0;
     token_state.depositors = 0;
     token_state.closed_at = 0;
-    token_state.reserved = [0u8; 44];
+    token_state.reopened_at = 0;
+    token_state.reserved = [0u8; 36];
 
     let token_number = &mut ctx.accounts.token_number;
     token_number.mint = mint;

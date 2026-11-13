@@ -100,6 +100,8 @@ fn outside_liquidity_stops_the_drop_at_half_the_vault_and_the_restart_waits() {
     assert_eq!(pool.sqrt_price, pool.sqrt_min_price);
     assert!(position.unlocked_liquidity > 0);
     assert!(vault(&pad) <= 1_000);
+    // But for the margin kept back from every restart (step 10, part 6).
+    assert!(vault(&pad) >= bench::RESTART_MARGIN);
     assert!(!pad.record().unwrap().restart_pending);
     assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
     // Bench's payer paid the fee only.

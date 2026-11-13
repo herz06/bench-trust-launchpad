@@ -81,6 +81,14 @@ pub fn cpi_probe_bytes() -> Vec<u8> {
 /// Its address in the tests.
 pub const CPI_PROBE: Pubkey = cpi_probe::ID;
 
+/// The test-only stand-in for DAMM v2 (`programs/damm_stand_in`), built with
+/// the workspace and loaded at DAMM v2's address once a token is live. Read
+/// when a test runs, like the probe.
+pub fn damm_stand_in_bytes() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy/damm_stand_in.so"))
+        .expect("anchor/target/deploy/damm_stand_in.so is missing: run `anchor build` first")
+}
+
 /// `ix`, sent through the probe instead of directly: the probe calls `ix`'s
 /// program with the same accounts and data.
 pub fn through_cpi(ix: &Instruction) -> Instruction {
@@ -839,6 +847,32 @@ pub fn set_bench_payer_ix(admin: &Pubkey, bench_payer: &Pubkey) -> Instruction {
             bench_payer: *bench_payer,
         }
         .data(),
+    }
+}
+
+/// `set_admin`: the admin names a new admin.
+pub fn set_admin_ix(admin: &Pubkey, new_admin: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::SetAdmin {
+            admin: *admin,
+            global: global_pda(),
+        }
+        .to_account_metas(None),
+        data: bench::instruction::SetAdmin { new_admin: *new_admin }.data(),
+    }
+}
+
+/// `accept_admin`: the admin the current one named confirms, signing.
+pub fn accept_admin_ix(new_admin: &Pubkey) -> Instruction {
+    Instruction {
+        program_id: PROGRAM_ID,
+        accounts: bench::accounts::AcceptAdmin {
+            new_admin: *new_admin,
+            global: global_pda(),
+        }
+        .to_account_metas(None),
+        data: bench::instruction::AcceptAdmin {}.data(),
     }
 }
 

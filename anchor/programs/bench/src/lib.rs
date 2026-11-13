@@ -27,13 +27,15 @@
 //!   switches: freezing the template, and opening launches for every token.
 //! - `close_sale` (the owner): closes their trusted sale once launches are
 //!   open. The amount freezes and `launch` may run; a close lapses if the
-//!   token hasn't launched 7 days later.
+//!   token hasn't launched 7 days later, and the owner can close again one
+//!   day after that.
 //! - `launch` (anyone): launches a closed trusted sale in one instruction: the
 //!   token's DAMM v2 pool through Bench's config with the program-owned,
 //!   token-only position, the anchor lock, and the presale buy.
 //! - `payout` (anyone): pays depositors their tokens after the launch, in
 //!   batches; each paid ticket closes, refunding Bench's payer.
-//! - `initialize_global` (the program's upgrade authority) and
+//! - `initialize_global` (the program's upgrade authority, who becomes the
+//!   admin; `set_admin` and `accept_admin` hand it on in two steps) and
 //!   `set_passkey_origin` (admin): Bench's site, which every passkey approval
 //!   must come from. `set_bench_payer` (admin) names the payer `create_token`
 //!   and deposits require, and `accept_bench_payer` (that payer) confirms it.
@@ -208,6 +210,12 @@ pub const DAMM_POOL_CREATOR_SEED: &[u8] = b"damm_pool_creator";
 #[constant]
 pub const CLOSE_LAPSE: i64 = 604800;
 const _: () = assert!(CLOSE_LAPSE == 7 * 24 * 60 * 60);
+/// After a lapse reopens a sale, its owner can't close it again for this
+/// long, so depositors get a day to withdraw: 1 day, in seconds (decided
+/// 2026-11-13, step 10).
+#[constant]
+pub const REOPEN_WAIT: i64 = 86400;
+const _: () = assert!(REOPEN_WAIT == 24 * 60 * 60);
 /// The launch may leave at most this many lamports of the presale unused.
 #[constant]
 pub const PRESALE_DUST_LAMPORTS: u64 = 10;
@@ -228,6 +236,13 @@ pub const DROP_DIVISOR: u64 = 2;
 /// 0.1%, so nobody can call it early to sell vault tokens into outside liquidity.
 #[constant]
 pub const RESEED_DIVISOR: u64 = 1000;
+/// A restart puts in all of the vault's tokens but this many base units (five
+/// millionths of a token). DAMM v2 rounds up the tokens a liquidity needs,
+/// today to exactly the vault, so a change in that rounding could otherwise
+/// make every restart ask for more than the vault holds (decided 2026-11-13,
+/// step 10). What stays goes in with the next restart.
+#[constant]
+pub const RESTART_MARGIN: u64 = 5;
 /// Seed of the account Bench's share of the fees collects in, until
 /// `sweep_treasury` forwards it. A System Program account without data.
 #[constant]
@@ -261,6 +276,19 @@ pub mod bench {
     /// becomes Bench's payer.
     pub fn accept_bench_payer(ctx: Context<AcceptBenchPayer>) -> Result<()> {
         instructions::handle_accept_bench_payer(ctx)
+    }
+
+    /// Names a new admin, who takes over once their own key confirms with
+    /// `accept_admin` (a multisig's vault signs through its program). Naming
+    /// the current admin again withdraws a proposal. Refuses the zero address
+    /// and this program's own address.
+    pub fn set_admin(ctx: Context<SetAdmin>, new_admin: Pubkey) -> Result<()> {
+        instructions::handle_set_admin(ctx, new_admin)
+    }
+
+    /// The admin the current one named confirms, and becomes the admin.
+    pub fn accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
+        instructions::handle_accept_admin(ctx)
     }
 
     /// Sets the approval signer: the key whose Ed25519 approvals
@@ -346,14 +374,15 @@ pub mod bench {
 
     /// The owner closes their trusted sale: the amount freezes, and `launch`
     /// may run. Needs launches open, an open sale holding more than 0 SOL, and
-    /// a registered pull key. Only the owner signs.
+    /// a registered pull key; not within a day of a lapse that reopened the
+    /// sale. Only the owner signs.
     pub fn close_sale(ctx: Context<CloseSale>) -> Result<()> {
         instructions::handle_close_sale(ctx)
     }
 
     /// Pays depositors their tokens after the launch, for anyone who pays the
-    /// fee. Remaining accounts are pairs: a ticket and a token account of the
-    /// ticket's depositor. Each gets `floor(deposit * tokens_bought /
+    /// fee. Remaining accounts are pairs: a ticket and the associated token
+    /// account of the ticket's depositor. Each gets `floor(deposit * tokens_bought /
     /// presale_total)`; the ticket closes, refunding its rent to Bench's payer.
     pub fn payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
         instructions::handle_payout(ctx)

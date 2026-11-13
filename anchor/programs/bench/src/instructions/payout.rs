@@ -25,8 +25,9 @@ use crate::{
 ///   batch is harmless;
 /// - otherwise the ticket must be this program's `Ticket` for this mint, else
 ///   `WrongPayoutTicket`;
-/// - the destination must be a classic SPL token account of this mint whose
-///   owner is `ticket.depositor`, else `WrongPayoutDestination`;
+/// - the destination must be the depositor's associated token account of this
+///   mint (classic SPL Token), initialized and owned by `ticket.depositor`,
+///   else `WrongPayoutDestination`;
 /// - `tokens = floor(ticket.amount * tokens_bought / presale_total)`, moved
 ///   from the payout vault (the token state signs); emits `PaidOut`;
 /// - the ticket's amount is zeroed in its account data BEFORE the transfer, so
@@ -167,19 +168,31 @@ fn read_ticket(info: &AccountInfo, mint: &Pubkey) -> Result<Option<Ticket>> {
     Ok(Some(ticket))
 }
 
-/// The destination must be an initialized classic SPL token account of `mint`
-/// that belongs to `depositor`. Any token account of theirs will do, the
-/// associated one or another.
+/// The associated token program: its address for a wallet and a mint is the
+/// wallet's standard account of that token, the one Bench's pages use.
+pub const ASSOCIATED_TOKEN_PROGRAM: Pubkey =
+    pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
+
+/// The destination must be the depositor's associated token account of `mint`
+/// (classic SPL Token), initialized and still theirs. Only that one: anyone
+/// may send a payout, and any other token account of theirs, which anyone can
+/// open for them, would leave their tokens where Bench's pages don't look
+/// (decided 2026-11-13, step 10).
 fn check_destination(info: &AccountInfo, mint: &Pubkey, depositor: &Pubkey) -> Result<()> {
+    let (associated, _) = Pubkey::find_program_address(
+        &[depositor.as_ref(), token::ID.as_ref(), mint.as_ref()],
+        &ASSOCIATED_TOKEN_PROGRAM,
+    );
+    require!(info.key == &associated, BenchError::WrongPayoutDestination);
     require!(info.owner == &token::ID, BenchError::WrongPayoutDestination);
     let data = info.try_borrow_data()?;
-    // Unpacking checks the size and that the account is initialized.
+    // Unpacking checks the size and that the account is initialized. The
+    // address fixes the mint: only the associated token program can create an
+    // account there, and only of that mint. The holder can still have changed
+    // (classic SPL Token lets the holder hand the account to another wallet).
     let account = TokenAccount::try_deserialize(&mut &data[..])
         .map_err(|_| error!(BenchError::WrongPayoutDestination))?;
-    require!(
-        account.mint == *mint && account.owner == *depositor,
-        BenchError::WrongPayoutDestination
-    );
+    require!(account.owner == *depositor, BenchError::WrongPayoutDestination);
     Ok(())
 }
 

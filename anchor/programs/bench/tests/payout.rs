@@ -15,7 +15,7 @@ use common::payouts::*;
 use common::pulls::TOKEN_ACCOUNT_LEN;
 use common::*;
 use solana_sdk::{
-    instruction::{Instruction, InstructionError},
+    instruction::{AccountMeta, Instruction, InstructionError},
     message::v1,
     pubkey::Pubkey,
     signature::{Keypair, Signer},
@@ -601,7 +601,7 @@ fn a_ticket_emptied_before_the_close_is_skipped_and_still_closes() {
 fn before_the_launch_there_is_nothing_to_pay() {
     let mut pad = Launchpad::new();
     let depositor = pad.deposit(LAMPORTS_PER_SOL);
-    let destination = token_account(&mut pad, &depositor.pubkey());
+    let destination = associated_account(&mut pad, &depositor.pubkey());
     let pairs = [pair(&pad, &depositor.pubkey(), &destination)];
     let sender = stranger(&mut pad);
 
@@ -620,7 +620,7 @@ fn before_the_launch_there_is_nothing_to_pay() {
 }
 
 #[test]
-fn bench_s_payer_can_send_it_too_and_any_token_account_of_the_depositor_will_do() {
+fn bench_s_payer_can_send_it_too_into_the_associated_token_account_only() {
     let deposits = [LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 4];
     let (mut pad, wallets) = Launchpad::live(&deposits);
     let total: u64 = deposits.iter().sum();
@@ -628,31 +628,57 @@ fn bench_s_payer_can_send_it_too_and_any_token_account_of_the_depositor_will_do(
     let mint = pad.mint;
     let payer = pad.env.payer.insecure_clone();
 
-    // The first depositor gets the associated token account, created in the
-    // same transaction, as Bench's backend does; the second another account.
-    let associated_account = associated(&wallets[0].pubkey(), &mint);
+    // Another token account of the depositor's, which anyone can open for
+    // them, is refused (decided 2026-11-13, step 10): a payout anyone sent
+    // there would leave their tokens where Bench's pages don't look.
     let other_account = token_account(&mut pad, &wallets[1].pubkey());
-    let pairs = [
-        pair(&pad, &wallets[0].pubkey(), &associated_account),
-        pair(&pad, &wallets[1].pubkey(), &other_account),
-    ];
-    let create = create_associated_ix(&payer.pubkey(), &wallets[0].pubkey(), &mint);
-    let ix = payout_ix(&pad, &pairs);
-    ok(send_v1(&mut pad, &payer, &[create, ix]));
-    assert_eq!(pad.token_amount(&associated_account), share(deposits[0], bought, total));
-    assert_eq!(pad.token_owner(&associated_account), wallets[0].pubkey());
-    assert_eq!(pad.token_amount(&other_account), share(deposits[1], bought, total));
+    let refused = payout_ix(&pad, &[pair(&pad, &wallets[1].pubkey(), &other_account)]);
+    fails_bench(send_v1(&mut pad, &payer, &[refused]), 0, BenchError::WrongPayoutDestination);
+    assert_eq!(pad.ticket(&wallets[1].pubkey()).unwrap().amount, deposits[1]);
+
+    // The associated token accounts, created in the same transaction, as
+    // Bench's backend does.
+    let accounts: Vec<Pubkey> = wallets.iter().map(|wallet| associated(&wallet.pubkey(), &mint)).collect();
+    let pairs: Vec<(Pubkey, Pubkey)> =
+        wallets.iter().zip(&accounts).map(|(wallet, account)| pair(&pad, &wallet.pubkey(), account)).collect();
+    let mut ixs: Vec<Instruction> = wallets
+        .iter()
+        .map(|wallet| create_associated_ix(&payer.pubkey(), &wallet.pubkey(), &mint))
+        .collect();
+    ixs.push(payout_ix(&pad, &pairs));
+    ok(send_v1(&mut pad, &payer, &ixs));
+    for (index, account) in accounts.iter().enumerate() {
+        assert_eq!(pad.token_amount(account), share(deposits[index], bought, total));
+        assert_eq!(pad.token_owner(account), wallets[index].pubkey());
+    }
+    assert_eq!(pad.token_amount(&other_account), 0);
     assert_eq!(pad.record().unwrap().unpaid_tickets, 0);
 }
 
-// ------------------------------------------------------------------ accounts under another program
-
-/// `depositor`'s associated token account, created as Bench's backend does.
-fn associated_account(pad: &mut Launchpad, depositor: &Pubkey) -> Pubkey {
-    let (payer, mint) = (pad.env.payer.pubkey(), pad.mint);
-    ok(pad.env.send(&[create_associated_ix(&payer, depositor, &mint)], &[]));
-    associated(depositor, &mint)
+/// The associated account, once its holder handed it to another wallet
+/// (classic SPL Token allows that), is refused too: the tokens are the
+/// depositor's.
+#[test]
+fn an_associated_account_handed_to_another_wallet_is_refused() {
+    let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let depositor = &wallets[0];
+    let account = associated_account(&mut pad, &depositor.pubkey());
+    let other = Keypair::new();
+    // SPL Token's SetAuthority: tag 6, the account owner (2), then the new one.
+    let hand_over = Instruction {
+        program_id: TOKEN_PROGRAM_ID,
+        accounts: vec![AccountMeta::new(account, false), AccountMeta::new_readonly(depositor.pubkey(), true)],
+        data: [[6u8, 2, 1].as_slice(), other.pubkey().as_ref()].concat(),
+    };
+    ok(pad.env.send(&[hand_over], &[depositor]));
+    assert_eq!(pad.token_owner(&account), other.pubkey());
+    let payer = pad.env.payer.insecure_clone();
+    let ix = payout_ix(&pad, &[pair(&pad, &depositor.pubkey(), &account)]);
+    fails_bench(send_v1(&mut pad, &payer, &[ix]), 0, BenchError::WrongPayoutDestination);
+    assert_eq!(pad.ticket(&depositor.pubkey()).unwrap().amount, LAMPORTS_PER_SOL);
 }
+
+// ------------------------------------------------------------------ accounts under another program
 
 /// A ticket's data at another address, under another program, is refused by
 /// Bench itself. Without that check the payout would go on as far as closing

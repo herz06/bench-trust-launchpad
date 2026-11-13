@@ -62,6 +62,19 @@ pub struct BenchPayerProposed {
     pub bench_payer: Pubkey,
 }
 
+/// The admin named a new admin, who takes over once their own key confirms
+/// (`accept_admin`).
+#[event]
+pub struct AdminProposed {
+    pub admin: Pubkey,
+}
+
+/// The new admin confirmed and took over.
+#[event]
+pub struct AdminSet {
+    pub admin: Pubkey,
+}
+
 /// A member's token was created and its trusted sale opened.
 #[event]
 pub struct TokenCreated {

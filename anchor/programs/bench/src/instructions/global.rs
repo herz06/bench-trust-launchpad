@@ -1,7 +1,8 @@
 //! The global settings (`["global"]`), one account per program: created once
 //! by the program's upgrade authority, then changed only by the admin. Here:
-//! Bench's site (the origin every passkey approval must come from), Bench's
-//! payer and the approval signer. The launch settings are in `settings.rs`.
+//! the admin itself, Bench's site (the origin every passkey approval must come
+//! from), Bench's payer and the approval signer. The launch settings are in
+//! `settings.rs`.
 //!
 //! Each `handle_<instruction>` is that instruction's body; its rules are on
 //! its entry point in `lib.rs`.
@@ -11,7 +12,9 @@ use anchor_lang::solana_program::bpf_loader_upgradeable;
 use anchor_lang::system_program;
 
 use crate::error::BenchError;
-use crate::events::{ApprovalSignerSet, BenchPayerProposed, BenchPayerSet, PasskeyOriginSet};
+use crate::events::{
+    AdminProposed, AdminSet, ApprovalSignerSet, BenchPayerProposed, BenchPayerSet, PasskeyOriginSet,
+};
 use crate::state::Global;
 use crate::GLOBAL_SEED;
 
@@ -32,7 +35,8 @@ pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: 
     global.treasury = Pubkey::default();
     global.bench_fees_bump = 0;
     global.pending_bench_payer = Pubkey::default();
-    global.reserved = [0u8; 49];
+    global.pending_admin = Pubkey::default();
+    global.reserved = [0u8; 17];
     emit!(PasskeyOriginSet { origin: passkey_origin });
     Ok(())
 }
@@ -66,6 +70,31 @@ pub fn handle_accept_bench_payer(ctx: Context<AcceptBenchPayer>) -> Result<()> {
     global.bench_payer = bench_payer;
     global.pending_bench_payer = Pubkey::default();
     emit!(BenchPayerSet { bench_payer });
+    Ok(())
+}
+
+/// The admin names a new admin, who takes over only once their own key
+/// confirms (`handle_accept_admin`), so a mistyped address can't lock the
+/// settings for good. Naming the current admin again withdraws a proposal.
+/// The zero address and this program's own address are refused.
+pub fn handle_set_admin(ctx: Context<SetAdmin>, new_admin: Pubkey) -> Result<()> {
+    require!(
+        new_admin != Pubkey::default() && new_admin != crate::ID,
+        BenchError::InvalidAdmin
+    );
+    ctx.accounts.global.pending_admin = new_admin;
+    emit!(AdminProposed { admin: new_admin });
+    Ok(())
+}
+
+/// The admin the current one named confirms with their own signature (a
+/// multisig's vault signs through its program), and takes over.
+pub fn handle_accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
+    let global = &mut ctx.accounts.global;
+    let admin = global.pending_admin;
+    global.admin = admin;
+    global.pending_admin = Pubkey::default();
+    emit!(AdminSet { admin });
     Ok(())
 }
 
@@ -145,6 +174,32 @@ pub struct AcceptBenchPayer<'info> {
         bump = global.bump,
         constraint = global.has_pending_bench_payer() @ BenchError::NoPendingBenchPayer,
         constraint = global.pending_bench_payer == bench_payer.key() @ BenchError::NotPendingBenchPayer
+    )]
+    pub global: Account<'info, Global>,
+}
+
+#[derive(Accounts)]
+pub struct SetAdmin<'info> {
+    pub admin: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        has_one = admin @ BenchError::NotAdmin
+    )]
+    pub global: Account<'info, Global>,
+}
+
+/// Signed by the new admin.
+#[derive(Accounts)]
+pub struct AcceptAdmin<'info> {
+    pub new_admin: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        constraint = global.has_pending_admin() @ BenchError::NoPendingAdmin,
+        constraint = global.pending_admin == new_admin.key() @ BenchError::NotPendingAdmin
     )]
     pub global: Account<'info, Global>,
 }

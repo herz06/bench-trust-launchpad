@@ -569,12 +569,14 @@ fn admin_case(name: &'static str, env: Env, ix: Instruction) -> Case {
     }
 }
 
-/// The DAMM v2 accounts Bench passes on without checking them itself.
+/// The DAMM v2 accounts the launch passes on without checking them itself:
+/// DAMM v2 creates them. After the launch Bench checks these too
+/// (`Damm::check_accounts`, step 10, part 6), and the event authority
+/// everywhere.
 const DAMM_CHECKS: &[(&str, Rule)] = &[
     ("position_nft_account", Rule::Callee),
     ("damm_token_a_vault", Rule::Callee),
     ("damm_token_b_vault", Rule::Callee),
-    ("damm_event_authority", Rule::Callee),
 ];
 
 fn with_damm(extra: &[(&'static str, Rule)]) -> Vec<(&'static str, Rule)> {
@@ -611,6 +613,30 @@ fn cases() -> Vec<Case> {
         let ix = accept_bench_payer_ix(&named.pubkey());
         cases.push(Case {
             name: "accept_bench_payer",
+            label: None,
+            keys: keys(&[&named, &env.admin]),
+            payer: env.payer.insecure_clone(),
+            svm: env.svm,
+            before: vec![],
+            ix,
+            other: None,
+            rules: vec![],
+        });
+    }
+    {
+        let env = Env::new();
+        let ix = set_admin_ix(&env.admin.pubkey(), &Pubkey::new_unique());
+        cases.push(admin_case("set_admin", env, ix));
+    }
+    {
+        // The admin the current one named, confirming.
+        let mut env = Env::new();
+        let named = Keypair::new_from_array(sha256(b"substitution: the named admin"));
+        let admin = env.admin.insecure_clone();
+        ok(env.send(&[set_admin_ix(&admin.pubkey(), &named.pubkey())], &[&admin]));
+        let ix = accept_admin_ix(&named.pubkey());
+        cases.push(Case {
+            name: "accept_admin",
             label: None,
             keys: keys(&[&named, &env.admin]),
             payer: env.payer.insecure_clone(),
@@ -954,7 +980,7 @@ fn cases() -> Vec<Case> {
             ix,
             other: Some(theirs),
             // Whoever pays the fee only lends the wrapped-SOL account's rent.
-            rules: with_damm(&[("payer", Rule::Free)]),
+            rules: vec![("payer", Rule::Free)],
         });
     }
     {
@@ -981,7 +1007,7 @@ fn cases() -> Vec<Case> {
             before: vec![],
             ix,
             other: Some(theirs),
-            rules: with_damm(&[("payer", Rule::Free)]),
+            rules: vec![("payer", Rule::Free)],
         });
     }
     {
@@ -998,7 +1024,7 @@ fn cases() -> Vec<Case> {
             before: vec![],
             ix,
             other: Some(theirs),
-            rules: with_damm(&[("payer", Rule::Free)]),
+            rules: vec![("payer", Rule::Free)],
         });
     }
     {
@@ -1015,7 +1041,7 @@ fn cases() -> Vec<Case> {
             before: vec![],
             ix,
             other: Some(theirs),
-            rules: with_damm(&[("payer", Rule::Free)]),
+            rules: vec![("payer", Rule::Free)],
         });
     }
     cases
