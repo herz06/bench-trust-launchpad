@@ -79,6 +79,9 @@ mod events;
 mod instructions;
 pub mod math;
 pub mod passkey;
+pub mod precompile;
+#[cfg(test)]
+mod properties;
 mod state;
 pub mod token_rules;
 

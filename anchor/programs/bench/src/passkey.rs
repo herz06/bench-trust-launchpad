@@ -15,6 +15,7 @@ use solana_instructions_sysvar as instructions_sysvar;
 use solana_sha256_hasher::hashv;
 
 use crate::error::BenchError;
+use crate::precompile::own_signature;
 use crate::{
     KEY_CHANGE_DOMAIN, MAX_APPROVAL_LIFETIME, PASSKEY_LEN, PULL_DOMAIN, PULL_KEY_DOMAIN,
 };
@@ -39,8 +40,8 @@ const FLAG_USER_PRESENT: u8 = 0x01;
 const FLAG_USER_VERIFIED: u8 = 0x04;
 /// Authenticator data before any extensions: rpIdHash (32), flags (1), signCount (4).
 const AUTHENTICATOR_DATA_MIN: usize = 37;
-/// Offsets' instruction index meaning "this instruction".
-const THIS_INSTRUCTION: usize = 0xFFFF;
+/// A P-256 signature as the precompile takes it: r and s, 32 bytes each.
+const SIGNATURE_LEN: usize = 64;
 
 /// How the assertion's clientDataJSON looked, so the program can rebuild it:
 /// one byte for the formats browsers produce, the bytes only for anything else.
@@ -112,24 +113,12 @@ pub fn load_passkey_signature(
         BenchError::MissingPasskeySignature
     );
     let data = &ix.data;
-    // Header: num_signatures (1), padding (1), then one 14-byte offsets struct.
-    require!(data.len() >= 16 && data[0] == 1, BenchError::BadPasskeySignature);
-    let field = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-    let (sig_offset, sig_ix) = (field(2), field(4));
-    let (key_offset, key_ix) = (field(6), field(8));
-    let (msg_offset, msg_len, msg_ix) = (field(10), field(12), field(14));
-    require!(
-        sig_ix == THIS_INSTRUCTION && key_ix == THIS_INSTRUCTION && msg_ix == THIS_INSTRUCTION,
-        BenchError::BadPasskeySignature
-    );
-    let fits = |offset: usize, len: usize| offset.checked_add(len).is_some_and(|end| end <= data.len());
-    require!(
-        fits(sig_offset, 64) && fits(key_offset, PASSKEY_LEN) && fits(msg_offset, msg_len),
-        BenchError::BadPasskeySignature
-    );
+    let signature =
+        own_signature(data, SIGNATURE_LEN, PASSKEY_LEN).ok_or_else(|| error!(BenchError::BadPasskeySignature))?;
     let mut key = [0u8; PASSKEY_LEN];
-    key.copy_from_slice(&data[key_offset..key_offset + PASSKEY_LEN]);
-    Ok((key, data[msg_offset..msg_offset + msg_len].to_vec()))
+    key.copy_from_slice(&data[signature.key_offset..signature.key_offset + PASSKEY_LEN]);
+    let message = &data[signature.message_offset..signature.message_offset + signature.message_len];
+    Ok((key, message.to_vec()))
 }
 
 /// Checks a WebAuthn assertion's signed message, `authenticatorData ‖

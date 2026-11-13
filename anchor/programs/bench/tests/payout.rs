@@ -645,6 +645,52 @@ fn bench_s_payer_can_send_it_too_and_any_token_account_of_the_depositor_will_do(
     assert_eq!(pad.record().unwrap().unpaid_tickets, 0);
 }
 
+// ------------------------------------------------------------------ accounts under another program
+
+/// `depositor`'s associated token account, created as Bench's backend does.
+fn associated_account(pad: &mut Launchpad, depositor: &Pubkey) -> Pubkey {
+    let (payer, mint) = (pad.env.payer.pubkey(), pad.mint);
+    ok(pad.env.send(&[create_associated_ix(&payer, depositor, &mint)], &[]));
+    associated(depositor, &mint)
+}
+
+/// A ticket's data at another address, under another program, is refused by
+/// Bench itself. Without that check the payout would go on as far as closing
+/// it, which Anchor refuses (`AccountOwnedByWrongProgram`), another error: removing
+/// each check once (step 10, part 1) found no test that told the two apart.
+#[test]
+fn a_ticket_s_data_under_another_program_is_refused() {
+    let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let depositor = wallets[0].pubkey();
+    let mut copy = pad.env.svm.get_account(&ticket_pda(&pad.mint, &depositor)).unwrap();
+    copy.owner = TOKEN_PROGRAM_ID;
+    let fake = Pubkey::new_unique();
+    pad.env.svm.set_account(fake, copy).unwrap();
+    let destination = associated_account(&mut pad, &depositor);
+    let sender = stranger(&mut pad);
+    fails_bench(payout(&mut pad, &sender, &[(fake, destination)]), PAYOUT, BenchError::WrongPayoutTicket);
+    assert_eq!(pad.ticket(&depositor).unwrap().amount, LAMPORTS_PER_SOL);
+    assert_eq!(pad.token_amount(&destination), 0);
+}
+
+/// A token account's data under another program, as a destination, is
+/// refused by Bench itself. Without that check SPL Token's transfer into it
+/// would fail instead (the runtime refuses its write to an account it doesn't
+/// own), another error.
+#[test]
+fn a_token_account_s_data_under_another_program_is_refused_as_a_destination() {
+    let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let depositor = wallets[0].pubkey();
+    let destination = associated_account(&mut pad, &depositor);
+    let mut account = pad.env.svm.get_account(&destination).unwrap();
+    account.owner = TOKEN_2022;
+    pad.env.svm.set_account(destination, account).unwrap();
+    let sender = stranger(&mut pad);
+    let pairs = [pair(&pad, &depositor, &destination)];
+    fails_bench(payout(&mut pad, &sender, &pairs), PAYOUT, BenchError::WrongPayoutDestination);
+    assert_eq!(pad.ticket(&depositor).unwrap().amount, LAMPORTS_PER_SOL);
+}
+
 // ------------------------------------------------------------------ measurements
 
 /// A payout transaction's numbers.

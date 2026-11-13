@@ -15,13 +15,12 @@ use anchor_lang::prelude::*;
 use solana_instructions_sysvar as instructions_sysvar;
 
 use crate::error::BenchError;
+use crate::precompile::own_signature;
 use crate::{APPROVAL_DOMAIN, APPROVAL_MESSAGE_LEN, MAX_DEPOSIT_APPROVAL_LIFETIME};
 
 /// Solana's Ed25519 signature-verification precompile.
 pub const ED25519_PROGRAM_ID: Pubkey = pubkey!("Ed25519SigVerify111111111111111111111111111");
 
-/// An offsets field naming the precompile instruction itself.
-const THIS_INSTRUCTION: usize = 0xFFFF;
 const SIGNATURE_LEN: usize = 64;
 const PUBLIC_KEY_LEN: usize = 32;
 /// Where each part sits in the message.
@@ -71,24 +70,12 @@ pub fn load_approval_signature(
         BenchError::MissingApproval
     );
     let data = &ix.data;
-    // Header: num_signatures (1), padding (1), then one 14-byte offsets struct.
-    require!(data.len() >= 16 && data[0] == 1, BenchError::BadApprovalSignature);
-    let field = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-    let (sig_offset, sig_ix) = (field(2), field(4));
-    let (key_offset, key_ix) = (field(6), field(8));
-    let (msg_offset, msg_len, msg_ix) = (field(10), field(12), field(14));
-    require!(
-        sig_ix == THIS_INSTRUCTION && key_ix == THIS_INSTRUCTION && msg_ix == THIS_INSTRUCTION,
-        BenchError::BadApprovalSignature
-    );
-    let fits = |offset: usize, len: usize| offset.checked_add(len).is_some_and(|end| end <= data.len());
-    require!(
-        fits(sig_offset, SIGNATURE_LEN) && fits(key_offset, PUBLIC_KEY_LEN) && fits(msg_offset, msg_len),
-        BenchError::BadApprovalSignature
-    );
+    let signature = own_signature(data, SIGNATURE_LEN, PUBLIC_KEY_LEN)
+        .ok_or_else(|| error!(BenchError::BadApprovalSignature))?;
     let mut key = [0u8; PUBLIC_KEY_LEN];
-    key.copy_from_slice(&data[key_offset..key_offset + PUBLIC_KEY_LEN]);
-    Ok((Pubkey::new_from_array(key), data[msg_offset..msg_offset + msg_len].to_vec()))
+    key.copy_from_slice(&data[signature.key_offset..signature.key_offset + PUBLIC_KEY_LEN]);
+    let message = &data[signature.message_offset..signature.message_offset + signature.message_len];
+    Ok((Pubkey::new_from_array(key), message.to_vec()))
 }
 
 /// Checks that `message` is a Bench deposit approval for this program,

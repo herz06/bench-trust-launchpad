@@ -165,6 +165,18 @@ The tests read the program from `anchor/target/deploy/bench.so` when they run, s
 
 Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it.
 
+**Property tests of the pure code** (`anchor/programs/bench/src/properties.rs`, and the ends of `instructions/payout.rs` and `instructions/settings.rs`; proptest, dev only): the wide math, the launch liquidity, the template checks against `app/lib/launch-template.ts`'s formula, the fee split, the payout share, the precompiles' layout, the WebAuthn check and the challenges. In `cargo test` each runs from a fixed seed; for a longer run:
+
+```bash
+PROPTEST_CASES=100000 PROPTEST_RNG_SEED=random cargo test -p bench --lib
+```
+
+**Random sequences of actions** (`anchor/programs/bench/tests/sequences.rs`): two tokens, their owners, depositors, traders, an outside liquidity provider and an attacker, and a seeded sequence of everything they can do, with the program's invariants checked after every step. `cargo test` runs 3 sequences of 60 steps; a failure names its seed, which replays it exactly. For a longer run:
+
+```bash
+BENCH_SEQUENCES=500 BENCH_SEQUENCES_STEPS=200 BENCH_SEQUENCES_SEED=random cargo test -p bench --test sequences -- --nocapture
+```
+
 Which of the program's lines the tests reach (step 10, part 1: 98.9%), from the `anchor/` folder in WSL:
 
 ```bash

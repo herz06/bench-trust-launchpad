@@ -443,7 +443,7 @@ impl Launchpad {
         self.env.svm.set_account(trader.wsol, account).unwrap();
     }
 
-    fn swap_ix(&self, trader: &Trader, input: Pubkey, output: Pubkey, amount: u64) -> Instruction {
+    pub fn swap_ix(&self, trader: &Trader, input: Pubkey, output: Pubkey, amount: u64) -> Instruction {
         let a = self.addresses();
         Instruction {
             program_id: CP_AMM,
@@ -499,6 +499,14 @@ impl Launchpad {
     /// position.
     #[track_caller]
     pub fn add_outside_liquidity(&mut self, trader: &Trader, liquidity: u128) -> Pubkey {
+        let (result, position) = self.try_add_outside_liquidity(trader, liquidity);
+        ok(result);
+        position
+    }
+
+    /// The trader opens a position in the token's pool and adds `liquidity`
+    /// to it from their tokens and wrapped SOL; the result and the position.
+    pub fn try_add_outside_liquidity(&mut self, trader: &Trader, liquidity: u128) -> (TxResult, Pubkey) {
         let a = self.addresses();
         let nft_mint = Keypair::new();
         let nft_account = pda(&[b"position_nft_account", nft_mint.pubkey().as_ref()], &CP_AMM);
@@ -558,8 +566,7 @@ impl Launchpad {
         );
         let result = self.env.svm.send_transaction(tx);
         self.env.svm.expire_blockhash();
-        ok(result);
-        position
+        (result, position)
     }
 
     /// Vault tokens a sale would take to bring the pool's price down to its
