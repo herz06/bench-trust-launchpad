@@ -692,6 +692,75 @@ Details and exact values live in the files above.
             - Pages can come from two rankings (an answer is kept 15 seconds, and each server works out its own): a wallet that moved across a page's edge may be missing until the next read.
             - Above the setting each ranking reads every stored holder once a minute (up to 10,000 a token): worth summing in the database before there are that many tokens.
 10. **Tests and fuzzing**, then an independent audit before mainnet.
+    - **Decided 2026-11-13:**
+        - The outside audit covers the program and Bench's signing code: the five relays and the approval key.
+        - The audit firm is chosen later (step 10, part 6).
+        - A check against Meteora's live DAMM v2 runs weekly (part 5).
+        - Resend and twitterapi.io are tried for real at go-live, not in this step.
+    - **Parts,** one pull request each:
+        1. every account the program takes, tried with wrong ones;
+        2. fuzzing the program;
+        3. the relays and the browser's checks under mutated transactions;
+        4. property tests of the money math and Bench's readers;
+        5. the weekly check against Meteora's live program;
+        6. before the audit: the reviews, the admin settings against the docs, a reproducible build, `docs/audit.md`, the freeze.
+    - **Built 2026-11-13, part 1: every account the program takes, tried with wrong ones.**
+        - **Found and fixed: Bench's payer could block withdrawals and payouts.**
+            - `presale_withdraw`, `close_ticket` and `payout` required the payer named in the settings to be a plain wallet (a `SystemAccount`), because a closed ticket's rent goes back to it. So the admin, by naming any other address as the payer, or the payer's own key, by handing its account to another program, could stop every withdrawal and every payout until it was set right. The docs promise Bench can't block a withdrawal.
+            - The three now check only the payer's address.
+            - The review of this part found that the admin could still block them by naming an address Solana always passes read-only, such as a sysvar or a builtin program: a read-only account can't take the rent back. **Decided 2026-11-13: a new payer confirms it.** `set_bench_payer` (the admin) names the payer, and `accept_bench_payer`, signed by that wallet's own key as an account of the System Program without data, makes it the payer. Until then the old one stays. `set_bench_payer` also refuses Bench's program address.
+            - The named payer takes 32 of the settings' spare bytes (`pending_bench_payer`), so the settings stay 362 bytes, and the ones on devnet read as having none waiting.
+            - `scripts/set-bench-payer.ts` makes both steps from the two keypairs, or only the second (`--confirm`), for an admin that is a multisig.
+            - Tests (`tests/create_token.rs`, `tests/trusted_sale.rs`, `tests/payout.rs`):
+                - only the named key confirms, once, and only as a plain wallet;
+                - the rent sysvar, Metaplex's program, a ticket and the payout vault can be named but never take over, and withdrawals and payouts go on;
+                - a payer whose key handed its account to another program still gets the rent back. The build before the fix refused that withdrawal and that payout with `AccountNotSystemOwned`.
+            - The end-to-end setups and the app's test settings confirm their payer too.
+            - Devnet still runs the build before the fix, until its upgrade (asked first). **[VERIFY]** after the upgrade: the two steps on devnet, and a withdrawal and a payout as before.
+        - **Decided 2026-11-13: the site address stays changeable.** The admin can stop every pull and every key change by changing the passkey origin to an address where Bench's site isn't served. Kept, and said in `creator-withdrawal-model.md` (Pull without warning, item 1) and `connections-and-approvals.md` (Wallet authority, item 2).
+        - **`tests/substitution.rs`: every account of each of the 27 instructions, tried with wrong ones.**
+            - Each instruction gets a world where it lands; a withdrawal also as the depositor sends it alone, and a payout also as the last batch, which closes the vault: 29 worlds. Then one thing at a time is wrong, each try on a copy of that world:
+                - the same account of a second token in the same world;
+                - a fresh wallet;
+                - the account's data and lamports at another address, under another program (and, for Bench's own accounts, under Bench);
+                - for a token account, an empty one of the same token and holder, which anyone can make;
+                - the System program;
+                - each other account of the instruction;
+                - a writable account passed read-only;
+                - a signer unsigned, or replaced by a stranger who signs;
+                - all of the other token's accounts at once;
+                - the instruction's data empty, cut short, one byte longer, and with another discriminator.
+            - 3,352 tries in all, about a minute. 267 more can't be made, since nobody holds the key that would sign them.
+            - Who refused each try, and with which error, is recorded in `tests/fixtures/substitutions.txt`, and a run must match it (`BENCH_WRITE_SUBSTITUTIONS=1` writes it anew).
+            - Besides that record, the test holds every try to rules:
+                - an account Bench checks is refused by Bench itself;
+                - an account only DAMM v2 checks is refused by someone;
+                - only accounts named as free may take something else.
+            - Every try that lands is one of these:
+                - a fee payer of an instruction anyone may send (or that only lends rent);
+                - the other token's own valid instruction, where no passkey or deposit approval binds the transaction to the first token;
+                - an instruction whose data is one byte longer: Anchor ignores what follows the arguments.
+            - Where a passkey or a deposit approval is in the transaction, all of the other token's accounts are refused.
+        - **Tests tightened:**
+            - The refusal tests that accepted any error now name their own: `withdraw_all.rs`, `claim_fees.rs`, `treasury.rs` and `launch.rs`, and initializing the settings or registering a pull key twice ("already in use": `global.rs`, `register.rs`).
+            - `reseed.rs` now checks that a pull's price drop sold exactly half the vault, rounded down. Its old assertion could never fail.
+            - New tests: another program's ProgramData naming the caller as its upgrade authority can't initialize the settings; a signed passkey message shorter than WebAuthn's minimum is refused; Bench's payer depositing for itself is just a deposit.
+        - **The harness:**
+            - The tests read `anchor/target/deploy/bench.so` when they run, instead of compiling it in; `BENCH_PROGRAM_SO` names another build.
+            - A second token in the same world (`Launchpad::other_token`, `as_token`).
+            - The payout's helpers are in `tests/common/payouts.rs`.
+        - **Coverage** (`anchor coverage`, the command in `README.md`): the tests reach 1,384 of the program's 1,400 lines (98.9%). Main's tests reached 1,372 of its 1,389 (98.8%), measured with only LiteSVM's tracing feature added. Part 1 newly reaches the refusal of a passkey message shorter than WebAuthn's (`passkey.rs:146`), and every new line of the two-step payer. The 16 lines no test reaches:
+            - the check that a precompile's offsets lie inside its instruction (`approval.rs:85`, `passkey.rs:126`): the Ed25519 and secp256r1 precompiles check the same offsets first, so such a transaction never reaches Bench;
+            - that the current instruction is Bench's own (`passkey.rs:83`): always true at the top level, which the check before it makes sure of;
+            - a DAMM v2 account that isn't a pool (`damm.rs:43`): Bench reads only the pool the launch record names, or the one the launch has just created;
+            - two guards on what DAMM v2 does at launch: an approval left on the token vault after the liquidity is added (`launch.rs:203–209`), and presale dust the swap didn't use, which goes back to the sale vault (`launch.rs:316–323`). Today's DAMM v2 uses the whole approval and the whole presale; part 5's weekly check runs the launch against the live build;
+            - five lines whose code the compiler counts on the lines around them: the `counter` of the four pull-key events (`pull_keys.rs:83, 109, 137, 172`; each event's first lines run), and a call's error path in `reseed.rs:125`.
+        - **For the audit (not changed):**
+            - Anchor ignores bytes after an instruction's arguments, so a longer instruction lands like the instruction itself. The relays compare the data byte for byte.
+            - Some checks can never be the first to refuse:
+                - The pull's, the restart's and the fee claims' `owner = cp_amm` on the pool: the launch record's `has_one = pool` refuses every other address first.
+                - `sweep_treasury`'s `TreasuryNotSet`: the seeds check, with the bump `set_treasury` stores, refuses first.
+            - The accounts only DAMM v2 checks (the position's NFT account, the pool's two vaults, its event authority) are refused by DAMM v2 today. DAMM v2 can be upgraded by Meteora; part 5's weekly check runs the program against the live build.
 
 ## Questions for Meteora
 

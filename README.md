@@ -158,6 +158,14 @@ The tests read the program from `anchor/target/deploy/bench.so` when they run, s
 
 Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it.
 
+Which of the program's lines the tests reach (step 10, part 1: 98.9%), from the `anchor/` folder in WSL:
+
+```bash
+NO_DNA=1 SBF_TRACE_FILTER="program_id == 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" anchor coverage --output target/coverage/bench.lcov
+```
+
+It rebuilds the program with its debug information, runs every test with LiteSVM writing register traces, and maps them to source lines. The traces take about 6.5 GB: delete `target/coverage/traces` afterwards, and run `anchor build` again before other tests.
+
 ## Database
 
 `packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back), `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token") and `0012_token_holders` (who holds each live token, as the holders job read it; see Leaderboard). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
