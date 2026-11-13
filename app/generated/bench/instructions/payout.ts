@@ -126,7 +126,12 @@ export type PayoutAsyncInput<
     InstructionAccountInput,
 > = {
   global?: TAccountGlobal;
-  /** Bench's payer, which paid the tickets' rent and gets it back. */
+  /**
+   * Bench's payer, which paid the tickets' rent and gets it back. What kind
+   * of account it is isn't checked, so the payer's own key can't block a
+   * payout by handing its account to another program; and only a key that
+   * confirmed (`accept_bench_payer`) can be the payer.
+   */
   benchPayer: TAccountBenchPayer;
   /**
    * The token's state: the payout vault's authority. Its `presale_total`
@@ -312,7 +317,12 @@ export type PayoutInput<
     InstructionAccountInput,
 > = {
   global: TAccountGlobal;
-  /** Bench's payer, which paid the tickets' rent and gets it back. */
+  /**
+   * Bench's payer, which paid the tickets' rent and gets it back. What kind
+   * of account it is isn't checked, so the payer's own key can't block a
+   * payout by handing its account to another program; and only a key that
+   * confirmed (`accept_bench_payer`) can be the payer.
+   */
   benchPayer: TAccountBenchPayer;
   /**
    * The token's state: the payout vault's authority. Its `presale_total`
@@ -488,7 +498,12 @@ export type ParsedPayoutInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     global: TAccountMetas[0];
-    /** Bench's payer, which paid the tickets' rent and gets it back. */
+    /**
+     * Bench's payer, which paid the tickets' rent and gets it back. What kind
+     * of account it is isn't checked, so the payer's own key can't block a
+     * payout by handing its account to another program; and only a key that
+     * confirmed (`accept_bench_payer`) can be the payer.
+     */
     benchPayer: TAccountMetas[1];
     /**
      * The token's state: the payout vault's authority. Its `presale_total`

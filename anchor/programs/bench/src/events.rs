@@ -55,6 +55,13 @@ pub struct BenchPayerSet {
     pub bench_payer: Pubkey,
 }
 
+/// The admin named a new payer, which takes over once its own key confirms
+/// (`accept_bench_payer`).
+#[event]
+pub struct BenchPayerProposed {
+    pub bench_payer: Pubkey,
+}
+
 /// A member's token was created and its trusted sale opened.
 #[event]
 pub struct TokenCreated {

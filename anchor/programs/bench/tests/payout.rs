@@ -846,3 +846,54 @@ fn a_transaction_names_at_most_64_accounts() {
     assert_eq!(pad.record().unwrap().unpaid_tickets, 3);
 }
 
+// ------------------------------------------------------------------ Bench's payer can't block a payout
+
+#[test]
+fn bench_s_payer_s_own_key_can_t_block_a_payout() {
+    let deposits = [300_000_000, 700_000_000];
+    let (mut pad, wallets) = Launchpad::live(&deposits);
+    let a = pad.addresses();
+    let total: u64 = deposits.iter().sum();
+    let bought = pad.record().unwrap().tokens_bought;
+    let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    // Bench's payer hands its account to another program; anyone else sends
+    // the payout.
+    let payer = pad.env.payer.insecure_clone();
+    let sender = stranger(&mut pad);
+    assign_away(&mut pad.env, &sender, &payer);
+    let refunds = 2 * pad.env.rent_exempt(121) + pad.env.balance(&a.payout_vault);
+    let payer_before = pad.env.balance(&payer.pubkey());
+
+    ok(payout(&mut pad, &sender, &pairs));
+    for (i, deposit) in deposits.iter().enumerate() {
+        assert_eq!(pad.token_amount(&accounts[i]), share(*deposit, bought, total));
+        assert!(!pad.exists(&pairs[i].0), "the ticket closed");
+    }
+    assert!(!pad.exists(&a.payout_vault), "the payout vault closed");
+    assert_eq!(pad.env.balance(&payer.pubkey()), payer_before + refunds, "every rent to the payer's account");
+}
+
+#[test]
+fn the_admin_can_t_name_a_payer_that_would_block_payouts() {
+    // The payout vault, a sysvar or a program as Bench's payer would stop the
+    // batch that closes the vault, or every batch. The admin can name them, but
+    // none can confirm, so none takes over.
+    let deposits = [300_000_000, 700_000_000];
+    let (mut pad, wallets) = Launchpad::live(&deposits);
+    let a = pad.addresses();
+    let total: u64 = deposits.iter().sum();
+    let bought = pad.record().unwrap().tokens_bought;
+    let (accounts, pairs) = pairs_for(&mut pad, &wallets);
+    let admin = pad.env.admin.insecure_clone();
+    for named in [a.payout_vault, RENT_SYSVAR_ID, MPL_ID] {
+        ok(pad.env.send(&[set_bench_payer_ix(&admin.pubkey(), &named)], &[&admin]));
+        assert_eq!(pad.env.global().bench_payer, pad.env.payer.pubkey(), "still the payer that confirmed");
+    }
+    let sender = stranger(&mut pad);
+    ok(payout(&mut pad, &sender, &pairs));
+    for (i, deposit) in deposits.iter().enumerate() {
+        assert_eq!(pad.token_amount(&accounts[i]), share(*deposit, bought, total));
+        assert!(!pad.exists(&pairs[i].0), "the ticket closed");
+    }
+    assert!(!pad.exists(&a.payout_vault), "the payout vault closed");
+}

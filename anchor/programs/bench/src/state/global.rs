@@ -15,8 +15,9 @@ pub struct Global {
     pub passkey_origin: [u8; MAX_ORIGIN_LEN],
     pub bump: u8,
     /// Bench's payer: `create_token` needs its signature, so no token can
-    /// appear any other way. All zero (unset) until the admin sets it with
-    /// `set_bench_payer`; a Global from before this field existed reads as unset.
+    /// appear any other way. All zero (unset) until a payer the admin named
+    /// with `set_bench_payer` confirms with `accept_bench_payer`; a Global from
+    /// before this field existed reads as unset.
     pub bench_payer: Pubkey,
     /// The key whose Ed25519 approvals `presale_deposit` requires: Bench's
     /// backend signs one for each deposit by a connection. All zero (unset)
@@ -51,15 +52,19 @@ pub struct Global {
     pub treasury: Pubkey,
     /// Bump of `["bench_fees"]`, the account Bench's share collects in.
     pub bench_fees_bump: u8,
+    /// The payer the admin named last with `set_bench_payer`, until its own
+    /// key confirms with `accept_bench_payer`; all zero while none waits. Taken
+    /// from the reserved room, so a Global from before reads as none waiting.
+    pub pending_bench_payer: Pubkey,
     /// Room for later steps' settings, so they can be added without resizing
     /// the account. All zero for now.
-    pub reserved: [u8; 81],
+    pub reserved: [u8; 49],
 }
 
 impl Global {
     /// 362 bytes.
     pub const SPACE: usize =
-        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 81;
+        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 32 + 49;
 
     /// Whether the admin has set Bench's DAMM v2 config.
     pub fn has_damm_config(&self) -> bool {
@@ -76,9 +81,14 @@ impl Global {
         self.treasury != Pubkey::default()
     }
 
-    /// Whether the admin has set Bench's payer.
+    /// Whether Bench's payer is set (named by the admin and confirmed).
     pub fn has_bench_payer(&self) -> bool {
         self.bench_payer != Pubkey::default()
+    }
+
+    /// Whether a payer the admin named waits to confirm.
+    pub fn has_pending_bench_payer(&self) -> bool {
+        self.pending_bench_payer != Pubkey::default()
     }
 
     /// Whether the admin has set the approval signer.

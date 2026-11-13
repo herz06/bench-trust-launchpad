@@ -8,9 +8,10 @@
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::bpf_loader_upgradeable;
+use anchor_lang::system_program;
 
 use crate::error::BenchError;
-use crate::events::{ApprovalSignerSet, BenchPayerSet, PasskeyOriginSet};
+use crate::events::{ApprovalSignerSet, BenchPayerProposed, BenchPayerSet, PasskeyOriginSet};
 use crate::state::Global;
 use crate::GLOBAL_SEED;
 
@@ -30,7 +31,8 @@ pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: 
     global.fee_sqrt_price_step_bps = 0;
     global.treasury = Pubkey::default();
     global.bench_fees_bump = 0;
-    global.reserved = [0u8; 81];
+    global.pending_bench_payer = Pubkey::default();
+    global.reserved = [0u8; 49];
     emit!(PasskeyOriginSet { origin: passkey_origin });
     Ok(())
 }
@@ -41,9 +43,28 @@ pub fn handle_set_passkey_origin(ctx: Context<SetPasskeyOrigin>, passkey_origin:
     Ok(())
 }
 
+/// The admin names a new payer. It takes over only once its own key confirms
+/// (`handle_accept_bench_payer`), so only a key someone holds can become
+/// Bench's payer: never a sysvar, a builtin program, an address only a program
+/// can sign for, or another account Solana passes read-only, any of which would
+/// stop every withdrawal and payout (they refund rent to the payer). This
+/// program's own address is refused here, since its keypair exists.
 pub fn handle_set_bench_payer(ctx: Context<SetBenchPayer>, bench_payer: Pubkey) -> Result<()> {
-    require!(bench_payer != Pubkey::default(), BenchError::InvalidBenchPayer);
-    ctx.accounts.global.bench_payer = bench_payer;
+    require!(
+        bench_payer != Pubkey::default() && bench_payer != crate::ID,
+        BenchError::InvalidBenchPayer
+    );
+    ctx.accounts.global.pending_bench_payer = bench_payer;
+    emit!(BenchPayerProposed { bench_payer });
+    Ok(())
+}
+
+/// The payer the admin named confirms with its own signature, and takes over.
+pub fn handle_accept_bench_payer(ctx: Context<AcceptBenchPayer>) -> Result<()> {
+    let global = &mut ctx.accounts.global;
+    let bench_payer = global.pending_bench_payer;
+    global.bench_payer = bench_payer;
+    global.pending_bench_payer = Pubkey::default();
     emit!(BenchPayerSet { bench_payer });
     Ok(())
 }
@@ -106,6 +127,24 @@ pub struct SetBenchPayer<'info> {
         seeds = [GLOBAL_SEED],
         bump = global.bump,
         has_one = admin @ BenchError::NotAdmin
+    )]
+    pub global: Account<'info, Global>,
+}
+
+/// Signed by the new payer itself, as a plain wallet.
+#[derive(Accounts)]
+pub struct AcceptBenchPayer<'info> {
+    #[account(
+        constraint = *bench_payer.owner == system_program::ID @ BenchError::BenchPayerNotWallet,
+        constraint = bench_payer.data_is_empty() @ BenchError::BenchPayerNotWallet
+    )]
+    pub bench_payer: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [GLOBAL_SEED],
+        bump = global.bump,
+        constraint = global.has_pending_bench_payer() @ BenchError::NoPendingBenchPayer,
+        constraint = global.pending_bench_payer == bench_payer.key() @ BenchError::NotPendingBenchPayer
     )]
     pub global: Account<'info, Global>,
 }

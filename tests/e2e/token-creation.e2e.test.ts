@@ -46,6 +46,7 @@ import {
   type Instruction,
   type KeyPairSigner,
   type Signature,
+  createSignerFromKeyPair,
 } from "@solana/kit";
 import { fetchMaybeMint } from "@solana-program/token";
 import {
@@ -57,6 +58,7 @@ import {
   findTokenNumberPda,
   findTokenStatePda,
   getInitializeGlobalInstructionAsync,
+  getAcceptBenchPayerInstruction,
   getSetBenchPayerInstruction,
 } from "@/app/generated/bench";
 import type { MessageSigner } from "@/app/lib/server/bench-payer";
@@ -354,13 +356,20 @@ suite("token creation end to end (version 1, fake Turnkey and storage)", () => {
       sign: (message) => signBytes(payerKeys.privateKey, message),
     };
     await airdrop(payer.address);
-    setPayerSignature = await send(
+    await send(
       admin,
       getSetBenchPayerInstruction({
         admin,
         global,
         benchPayer: payer.address,
       })
+    );
+    // The payer the admin named confirms with its own key (step 10): the
+    // setup's last transaction on the settings.
+    const payerSigner = await createSignerFromKeyPair(payerKeys);
+    setPayerSignature = await send(
+      payerSigner,
+      getAcceptBenchPayerInstruction({ benchPayer: payerSigner, global })
     );
     const settings = await fetchMaybeGlobal(rpc, global);
     if (!settings.exists || settings.data.benchPayer !== payer.address)

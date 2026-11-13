@@ -6,6 +6,7 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./acceptBenchPayer";
 export * from "./addPullKey";
 export * from "./cancelPullKeyRecovery";
 export * from "./claimFees";

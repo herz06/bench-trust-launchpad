@@ -35,9 +35,10 @@
 //!   batches; each paid ticket closes, refunding Bench's payer.
 //! - `initialize_global` (the program's upgrade authority) and
 //!   `set_passkey_origin` (admin): Bench's site, which every passkey approval
-//!   must come from. `set_bench_payer` (admin): the payer `create_token` and
-//!   deposits require. `set_approval_signer` (admin): the key whose Ed25519
-//!   approvals deposits require.
+//!   must come from. `set_bench_payer` (admin) names the payer `create_token`
+//!   and deposits require, and `accept_bench_payer` (that payer) confirms it.
+//!   `set_approval_signer` (admin): the key whose Ed25519 approvals deposits
+//!   require.
 //! - `presale_deposit`: a connection deposits SOL into an open trusted sale,
 //!   with a Bench approval for their wallet and this token directly before
 //!   (an Ed25519 check), signed by them and Bench's payer, which pays the
@@ -244,10 +245,19 @@ pub mod bench {
         instructions::handle_set_passkey_origin(ctx, passkey_origin)
     }
 
-    /// Sets Bench's payer, the signer `create_token` requires (so a token
-    /// can't appear any other way). The admin can rotate it.
+    /// Names a new Bench's payer, the signer `create_token` requires (so a
+    /// token can't appear any other way). It takes over once its own key
+    /// confirms with `accept_bench_payer`, so only a key someone holds can
+    /// become the payer: the admin can't name an address that withdrawals and
+    /// payouts couldn't refund rent to. Refuses this program's own address.
     pub fn set_bench_payer(ctx: Context<SetBenchPayer>, bench_payer: Pubkey) -> Result<()> {
         instructions::handle_set_bench_payer(ctx, bench_payer)
+    }
+
+    /// The payer the admin named confirms, signing as a plain wallet, and
+    /// becomes Bench's payer.
+    pub fn accept_bench_payer(ctx: Context<AcceptBenchPayer>) -> Result<()> {
+        instructions::handle_accept_bench_payer(ctx)
     }
 
     /// Sets the approval signer: the key whose Ed25519 approvals
@@ -283,7 +293,8 @@ pub mod bench {
     /// The ticket closes (refunding its rent to Bench's payer) only if its last
     /// approval has expired; otherwise it stays, empty, so that approval can't
     /// be used again, and `close_ticket` closes it later. A new deposit reuses
-    /// it with a fresh approval, with no waiting.
+    /// it with a fresh approval, with no waiting. Bench's payer can't stop it:
+    /// it doesn't sign, and what kind of account it is isn't checked.
     pub fn presale_withdraw(ctx: Context<PresaleWithdraw>) -> Result<()> {
         instructions::handle_presale_withdraw(ctx)
     }

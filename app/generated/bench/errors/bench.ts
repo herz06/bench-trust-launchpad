@@ -59,7 +59,7 @@ export const BENCH_ERROR__NO_RECOVERY_PENDING = 0x1783; // 6019
 export const BENCH_ERROR__WRONG_OWNER = 0x1784; // 6020
 /** Overflow: Arithmetic overflow */
 export const BENCH_ERROR__OVERFLOW = 0x1785; // 6021
-/** InvalidBenchPayer: Bench's payer can't be the all-zero key */
+/** InvalidBenchPayer: Bench's payer can't be the all-zero key or this program */
 export const BENCH_ERROR__INVALID_BENCH_PAYER = 0x1786; // 6022
 /** BenchPayerNotSet: The admin hasn't set Bench's payer yet */
 export const BENCH_ERROR__BENCH_PAYER_NOT_SET = 0x1787; // 6023
@@ -183,6 +183,12 @@ export const BENCH_ERROR__NOTHING_TO_CLAIM = 0x17c1; // 6081
 export const BENCH_ERROR__OWNER_BELOW_RENT = 0x17c2; // 6082
 /** NothingToCollect: Nothing to collect for Bench */
 export const BENCH_ERROR__NOTHING_TO_COLLECT = 0x17c3; // 6083
+/** NoPendingBenchPayer: No new payer waits to confirm */
+export const BENCH_ERROR__NO_PENDING_BENCH_PAYER = 0x17c4; // 6084
+/** NotPendingBenchPayer: Only the payer the admin named can confirm it */
+export const BENCH_ERROR__NOT_PENDING_BENCH_PAYER = 0x17c5; // 6085
+/** BenchPayerNotWallet: Bench's payer must be a wallet: an account of the System Program without data */
+export const BENCH_ERROR__BENCH_PAYER_NOT_WALLET = 0x17c6; // 6086
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -196,6 +202,7 @@ export type BenchError =
   | typeof BENCH_ERROR__BAD_PASSKEY_MESSAGE
   | typeof BENCH_ERROR__BAD_PASSKEY_SIGNATURE
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
+  | typeof BENCH_ERROR__BENCH_PAYER_NOT_WALLET
   | typeof BENCH_ERROR__CLOSE_LAPSED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
@@ -218,6 +225,7 @@ export type BenchError =
   | typeof BENCH_ERROR__MINT_NOT_BEFORE_WSOL
   | typeof BENCH_ERROR__MISSING_APPROVAL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
+  | typeof BENCH_ERROR__NO_PENDING_BENCH_PAYER
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
   | typeof BENCH_ERROR__NO_RESTART_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
@@ -227,6 +235,7 @@ export type BenchError =
   | typeof BENCH_ERROR__NOTHING_TO_COLLECT
   | typeof BENCH_ERROR__NOTHING_TO_SWEEP
   | typeof BENCH_ERROR__NOT_LIVE
+  | typeof BENCH_ERROR__NOT_PENDING_BENCH_PAYER
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
   | typeof BENCH_ERROR__ODD_PAYOUT_ACCOUNTS
@@ -284,6 +293,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__BAD_PASSKEY_MESSAGE]: `The signed message is not WebAuthn authenticator data plus a client data hash`,
     [BENCH_ERROR__BAD_PASSKEY_SIGNATURE]: `The secp256r1 instruction must verify exactly one signature, all inside itself`,
     [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
+    [BENCH_ERROR__BENCH_PAYER_NOT_WALLET]: `Bench's payer must be a wallet: an account of the System Program without data`,
     [BENCH_ERROR__CLOSE_LAPSED]: `The close lapsed: the owner has to close the trusted sale again`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
@@ -291,7 +301,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
-    [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key`,
+    [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
     [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
@@ -306,6 +316,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so the token is always token A`,
     [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
+    [BENCH_ERROR__NO_PENDING_BENCH_PAYER]: `No new payer waits to confirm`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
     [BENCH_ERROR__NO_RESTART_PENDING]: `No restart is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
@@ -315,6 +326,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NOTHING_TO_COLLECT]: `Nothing to collect for Bench`,
     [BENCH_ERROR__NOTHING_TO_SWEEP]: `Nothing to forward to the treasury`,
     [BENCH_ERROR__NOT_LIVE]: `The token isn't live`,
+    [BENCH_ERROR__NOT_PENDING_BENCH_PAYER]: `Only the payer the admin named can confirm it`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
     [BENCH_ERROR__ODD_PAYOUT_ACCOUNTS]: `Payout accounts come in pairs: a ticket and a token account`,

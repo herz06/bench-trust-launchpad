@@ -56,6 +56,7 @@ import {
   type TokenStateArgs,
 } from "../accounts";
 import {
+  getAcceptBenchPayerInstructionAsync,
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
   getClaimFeesInstructionAsync,
@@ -82,6 +83,7 @@ import {
   getStartPullKeyRecoveryInstructionAsync,
   getSweepTreasuryInstructionAsync,
   getWithdrawAllInstructionAsync,
+  parseAcceptBenchPayerInstruction,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
   parseClaimFeesInstruction,
@@ -108,6 +110,7 @@ import {
   parseStartPullKeyRecoveryInstruction,
   parseSweepTreasuryInstruction,
   parseWithdrawAllInstruction,
+  type AcceptBenchPayerAsyncInput,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
   type ClaimFeesAsyncInput,
@@ -119,6 +122,7 @@ import {
   type InitializeGlobalAsyncInput,
   type LaunchAsyncInput,
   type OpenLaunchesAsyncInput,
+  type ParsedAcceptBenchPayerInstruction,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
   type ParsedClaimFeesInstruction,
@@ -263,6 +267,7 @@ export function identifyBenchAccount(
 
 export enum BenchEvent {
   ApprovalSignerSet,
+  BenchPayerProposed,
   BenchPayerSet,
   DammConfigSet,
   Deposited,
@@ -306,6 +311,17 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.ApprovalSignerSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([252, 222, 114, 121, 84, 107, 246, 195])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.BenchPayerProposed;
   }
   if (
     containsBytes(
@@ -610,6 +626,7 @@ export function identifyBenchEvent(
 }
 
 export enum BenchInstruction {
+  AcceptBenchPayer,
   AddPullKey,
   CancelPullKeyRecovery,
   ClaimFees,
@@ -642,6 +659,17 @@ export function identifyBenchInstruction(
   instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchInstruction {
   const data = "data" in instruction ? instruction.data : instruction;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([14, 43, 84, 65, 127, 115, 109, 254])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.AcceptBenchPayer;
+  }
   if (
     containsBytes(
       data,
@@ -938,6 +966,9 @@ export type ParsedBenchInstruction<
   TProgram extends string = "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t",
 > =
   | ({
+      instructionType: BenchInstruction.AcceptBenchPayer;
+    } & ParsedAcceptBenchPayerInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.AddPullKey;
     } & ParsedAddPullKeyInstruction<TProgram>)
   | ({
@@ -1021,6 +1052,13 @@ export function parseBenchInstruction<TProgram extends string>(
 ): ParsedBenchInstruction<TProgram> {
   const instructionType = identifyBenchInstruction(instruction);
   switch (instructionType) {
+    case BenchInstruction.AcceptBenchPayer: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.AcceptBenchPayer,
+        ...parseAcceptBenchPayerInstruction(instruction),
+      };
+    }
     case BenchInstruction.AddPullKey: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1236,6 +1274,11 @@ export type BenchPluginAccounts = {
 };
 
 export type BenchPluginInstructions = {
+  acceptBenchPayer: (
+    input: AcceptBenchPayerAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getAcceptBenchPayerInstructionAsync> &
+    SelfPlanAndSendFunctions;
   addPullKey: (
     input: AddPullKeyAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1401,6 +1444,14 @@ export function benchProgram(
           tokenState: addSelfFetchFunctions(client, getTokenStateCodec()),
         },
         instructions: {
+          acceptBenchPayer: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getAcceptBenchPayerInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           addPullKey: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,

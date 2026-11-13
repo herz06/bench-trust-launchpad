@@ -137,7 +137,11 @@ export type PresaleWithdrawAsyncInput<
    * Bench's payer: gets the ticket's rent back if it closes. Not a signer:
    * Bench pays the fee by policy (its relay is the fee payer), but can't
    * block a withdrawal; a depositor can send one without Bench, paying
-   * their own fee, so their SOL is never stuck.
+   * their own fee, so their SOL is never stuck. What kind of account it is
+   * isn't checked either, so the payer's own key can't block a withdrawal by
+   * handing its account to another program. And only a key that confirmed
+   * (`accept_bench_payer`) can be the payer, so the admin can't name an
+   * address Solana would pass read-only.
    */
   benchPayer: TAccountBenchPayer;
   global?: TAccountGlobal;
@@ -318,7 +322,11 @@ export type PresaleWithdrawInput<
    * Bench's payer: gets the ticket's rent back if it closes. Not a signer:
    * Bench pays the fee by policy (its relay is the fee payer), but can't
    * block a withdrawal; a depositor can send one without Bench, paying
-   * their own fee, so their SOL is never stuck.
+   * their own fee, so their SOL is never stuck. What kind of account it is
+   * isn't checked either, so the payer's own key can't block a withdrawal by
+   * handing its account to another program. And only a key that confirmed
+   * (`accept_bench_payer`) can be the payer, so the admin can't name an
+   * address Solana would pass read-only.
    */
   benchPayer: TAccountBenchPayer;
   global: TAccountGlobal;
@@ -490,7 +498,11 @@ export type ParsedPresaleWithdrawInstruction<
      * Bench's payer: gets the ticket's rent back if it closes. Not a signer:
      * Bench pays the fee by policy (its relay is the fee payer), but can't
      * block a withdrawal; a depositor can send one without Bench, paying
-     * their own fee, so their SOL is never stuck.
+     * their own fee, so their SOL is never stuck. What kind of account it is
+     * isn't checked either, so the payer's own key can't block a withdrawal by
+     * handing its account to another program. And only a key that confirmed
+     * (`accept_bench_payer`) can be the payer, so the admin can't name an
+     * address Solana would pass read-only.
      */
     benchPayer: TAccountMetas[1];
     global: TAccountMetas[2];

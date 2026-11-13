@@ -183,7 +183,9 @@ export async function deployPrograms(
         // No treasury yet: unset reads as the zero address.
         treasury: SYSTEM_PROGRAM,
         benchFeesBump: 0,
-        reserved: new Uint8Array(81),
+        // No payer waits to confirm: unset reads as the zero address.
+        pendingBenchPayer: SYSTEM_PROGRAM,
+        reserved: new Uint8Array(49),
       })
     ),
   });

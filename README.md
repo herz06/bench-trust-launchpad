@@ -318,8 +318,10 @@ Each member's token is created at their first connection, with no signature from
      "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)" \
      metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s
    ~/.bun/bin/bun scripts/set-bench-payer.ts http://127.0.0.1:8899 anchor/keys/bench-local-admin-keypair.json \
-     "$(solana-keygen pubkey anchor/keys/bench-local-payer-keypair.json)"
+     anchor/keys/bench-local-payer-keypair.json
    ```
+
+   Bench's payer is set in two steps: the admin names it, and the payer's own key confirms (so only a wallet someone holds a key for can become the payer). The script makes both; `--confirm <bench_payer-keypair.json>` in place of the admin's keypair only confirms, for a payer the admin named elsewhere (on mainnet, through its multisig).
 
 2. **`.env.local`:** as for Pull keys, plus `PERMANENT_STORAGE_FAKE=1`, so token files go to the fake storage instead of the real Arweave. For real Arweave (devnet), set `METADATA_UPLOADER_KEYPAIR_PATH` instead: a dedicated uploader keypair per environment, never `bench_payer`'s, outside git. Uploads run the Turbo SDK in a sandboxed `node` worker and need Node 22.13 or later.
 3. **Connect two members.** Dev builds with the fake Turnkey organization only, on a local database, since connections are permanent:

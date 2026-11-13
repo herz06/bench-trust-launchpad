@@ -578,7 +578,8 @@ fn deposits_need_the_approval_signer_set_and_follow_its_rotation() {
     assert_eq!(global.approval_signer, approver.pubkey());
     assert!(global.has_approval_signer());
     assert_eq!(global.bench_payer, env.payer.pubkey(), "the other settings are untouched");
-    assert_eq!(global.reserved, [0u8; 81]);
+    assert!(!global.has_pending_bench_payer());
+    assert_eq!(global.reserved, [0u8; 49]);
     ok(env.send(&[approval, deposit.clone()], &[&alice]));
 
     // After a rotation, the old key's approvals stop working.
@@ -698,4 +699,91 @@ fn the_ticket_must_be_the_depositor_s_own_at_its_address() {
     sale.env.svm.set_account(address, account).unwrap();
     sale.env.advance(1);
     fails_bench(sale.deposit(&alice, MIN_DEPOSIT, TEN_MINUTES), 1, BenchError::WrongTicket);
+}
+
+// ------------------------------------------------------------------ Bench's payer can't block a withdrawal
+
+#[test]
+fn bench_s_payer_s_own_key_can_t_block_a_withdrawal() {
+    let mut sale = Sale::new();
+    let alice = sale.wallet();
+    ok(sale.deposit(&alice, LAMPORTS_PER_SOL, TEN_MINUTES));
+    sale.env.advance(TEN_MINUTES + 1);
+    // Bench's payer hands its account to another program. Bench can't send
+    // anything any more (a fee payer must be a wallet), so Alice sends her
+    // withdrawal herself and pays her own fee.
+    let payer = sale.env.payer.insecure_clone();
+    let stranger = sale.wallet();
+    assign_away(&mut sale.env, &stranger, &payer);
+    let payer_before = sale.env.balance(&payer.pubkey());
+    let alice_before = sale.env.balance(&alice.pubkey());
+    let withdraw = sale.withdraw_ix(&alice.pubkey());
+    let meta = ok(send_paid_by(&mut sale.env, &alice, &[withdraw], &[]));
+    assert_eq!(sale.env.balance(&alice.pubkey()), alice_before + LAMPORTS_PER_SOL - 5_000, "her whole deposit");
+    // The ticket closed, its rent going to the payer's account all the same.
+    assert!(sale.ticket(&alice.pubkey()).is_none());
+    assert_eq!(sale.env.balance(&payer.pubkey()), payer_before + sale.env.rent_exempt(121));
+    emitted(
+        &meta.logs,
+        &Withdrawn {
+            mint: sale.mint,
+            depositor: alice.pubkey(),
+            amount: LAMPORTS_PER_SOL,
+            presale_total: 0,
+            ticket_closed: true,
+        },
+    );
+}
+
+#[test]
+fn the_admin_can_t_name_a_payer_that_would_block_withdrawals() {
+    // A sysvar or a program is passed read-only by Solana, and a ticket can't
+    // be closed into itself: as Bench's payer, any of them would stop every
+    // withdrawal that closes a ticket. The admin can name them, but none can
+    // confirm, so none takes over.
+    let mut sale = Sale::new();
+    let alice = sale.wallet();
+    ok(sale.deposit(&alice, LAMPORTS_PER_SOL, TEN_MINUTES));
+    sale.env.advance(TEN_MINUTES + 1);
+    let admin = sale.env.admin.insecure_clone();
+    let ticket = ticket_pda(&sale.mint, &alice.pubkey());
+    for named in [RENT_SYSVAR_ID, MPL_ID, ticket] {
+        ok(sale.env.send(&[set_bench_payer_ix(&admin.pubkey(), &named)], &[&admin]));
+        assert_eq!(sale.env.global().pending_bench_payer, named);
+        assert_eq!(sale.env.global().bench_payer, sale.bench_payer(), "still the payer that confirmed");
+    }
+    // Alice's withdrawal lands as ever, and the ticket's rent goes to Bench's payer.
+    let payer_before = sale.env.balance(&sale.bench_payer());
+    let alice_before = sale.env.balance(&alice.pubkey());
+    let withdraw = sale.withdraw_ix(&alice.pubkey());
+    ok(send_paid_by(&mut sale.env, &alice, &[withdraw], &[]));
+    assert_eq!(sale.env.balance(&alice.pubkey()), alice_before + LAMPORTS_PER_SOL - 5_000, "her whole deposit");
+    assert!(sale.ticket(&alice.pubkey()).is_none());
+    assert_eq!(sale.env.balance(&sale.bench_payer()), payer_before + sale.env.rent_exempt(121));
+}
+
+#[test]
+fn bench_s_payer_depositing_for_itself_is_just_a_deposit() {
+    // The same wallet as depositor and as Bench's payer (an approval for
+    // Bench's own wallet): one signature, its own SOL, nothing else moves.
+    let mut sale = Sale::new();
+    let payer = sale.env.payer.insecure_clone();
+    let vault_before = sale.vault();
+    let payer_before = sale.env.balance(&payer.pubkey());
+    let expires_at = sale.env.now() + TEN_MINUTES;
+    let ixs = [sale.approval(&payer.pubkey(), expires_at), sale.deposit_ix(&payer.pubkey(), MIN_DEPOSIT)];
+    ok(sale.env.send(&ixs, &[]));
+    let rent = sale.env.rent_exempt(121);
+    assert_eq!(sale.ticket(&payer.pubkey()).unwrap().amount, MIN_DEPOSIT);
+    assert_eq!(sale.vault(), vault_before + MIN_DEPOSIT);
+    assert_eq!(sale.env.balance(&payer.pubkey()), payer_before - MIN_DEPOSIT - rent - 10_000);
+    assert_eq!(sale.state().presale_total, MIN_DEPOSIT);
+
+    // And it takes it back like anyone, the ticket's rent coming back to it.
+    sale.env.advance(TEN_MINUTES + 1);
+    let before = sale.env.balance(&payer.pubkey());
+    ok(sale.env.send(&[sale.withdraw_ix(&payer.pubkey())], &[]));
+    assert_eq!(sale.env.balance(&payer.pubkey()), before + MIN_DEPOSIT + rent - 5_000);
+    assert!(sale.ticket(&payer.pubkey()).is_none());
+    assert_eq!(sale.vault(), vault_before);
 }

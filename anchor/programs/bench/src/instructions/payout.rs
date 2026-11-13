@@ -214,9 +214,13 @@ pub struct Payout<'info> {
         constraint = global.has_bench_payer() @ BenchError::BenchPayerNotSet
     )]
     pub global: Box<Account<'info, Global>>,
-    /// Bench's payer, which paid the tickets' rent and gets it back.
+    /// Bench's payer, which paid the tickets' rent and gets it back. What kind
+    /// of account it is isn't checked, so the payer's own key can't block a
+    /// payout by handing its account to another program; and only a key that
+    /// confirmed (`accept_bench_payer`) can be the payer.
+    /// CHECK: the address is the settings' (checked here); it only receives.
     #[account(mut, address = global.bench_payer @ BenchError::NotBenchPayer)]
-    pub bench_payer: SystemAccount<'info>,
+    pub bench_payer: UncheckedAccount<'info>,
     /// The token's state: the payout vault's authority. Its `presale_total`
     /// is the frozen trusted sale, the divisor of every share.
     #[account(

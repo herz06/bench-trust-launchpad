@@ -7,6 +7,7 @@
  */
 
 export * from "./approvalSignerSet";
+export * from "./benchPayerProposed";
 export * from "./benchPayerSet";
 export * from "./dammConfigSet";
 export * from "./deposited";
