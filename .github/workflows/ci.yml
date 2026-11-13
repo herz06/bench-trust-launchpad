@@ -1,13 +1,39 @@
 name: Checks
 
+# The checks run on pull requests. A merge into main runs only the "program"
+# job, and only to keep the build caches fresh that pull requests start from:
+# GitHub shares a cache between pull requests only when a run on main saved
+# it, and evicts one nobody read for 7 days. The pull request ran the checks
+# already. "Run workflow" (GitHub's Actions tab) runs every check, on any
+# branch.
 on:
+  pull_request:
+    # Design docs alone change nothing the checks look at, except the one doc
+    # a unit test reads (the deposit disclosure in creator-withdrawal-model.md).
+    paths:
+      - "**"
+      - "!docs/**"
+      - "docs/creator-withdrawal-model.md"
+      - "!CLAUDE.md"
+      - "!.agents/**"
   push:
     branches: [main]
-  pull_request:
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!CLAUDE.md"
+      - "!.agents/**"
+  workflow_dispatch:
+
+# A newer push to the same pull request, or to main, cancels the run before it.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   app:
     name: App (unit tests, build, lint, format)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,6 +58,7 @@ jobs:
 
   database:
     name: Database (packages/db and the app's database tests, on Postgres 17)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     services:
@@ -70,6 +97,7 @@ jobs:
 
   program-lints:
     name: Program dependencies and lints (cargo audit, clippy)
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -116,16 +144,46 @@ jobs:
       CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
+      # Everything the program's build and its LiteSVM tests read, as one hash,
+      # taken before anything is built (anchor/target doesn't exist yet).
+      - name: Hash the program's sources
+        id: sources
+        run: echo "hash=${{ hashFiles('anchor/**', 'scripts/ci/install-solana-toolchain.sh') }}" >> "$GITHUB_OUTPUT"
+      # Kept only once its LiteSVM tests passed: earlier in this pull request,
+      # or on main after the merge that brought these sources.
+      - name: The program built and tested from these sources before, if any
+        id: built
+        uses: actions/cache/restore@v4
+        with:
+          path: anchor/target/deploy/bench.so
+          key: bench-so-${{ runner.os }}-${{ steps.sources.outputs.hash }}
+      # build: build the program and run its LiteSVM tests, for sources not
+      # built and tested before (and always on "Run workflow"); otherwise the
+      # build kept from then is reused. e2e: the end-to-end tests, except after
+      # a merge into main, where the pull request ran them.
+      - name: What this run does
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BUILT: ${{ steps.built.outputs.cache-hit }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ] || [ "$BUILT" != true ]; then build=true; else build=false; fi
+          if [ "$EVENT" = push ]; then e2e=false; else e2e=true; fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "e2e=$e2e" >> "$GITHUB_OUTPUT"
+          echo "the program's build and LiteSVM tests: $build; the end-to-end tests: $e2e"
       # The cached program build, its LiteSVM test binaries and node_modules
       # don't fit on the runner's disk together: since step 4 the job ran out
       # of space in `npm ci` ("No space left on device"). Remove preinstalled
       # toolchains this job never uses.
       - name: Free disk space (preinstalled Android SDK, .NET, Haskell, CodeQL)
+        if: steps.plan.outputs.build == 'true'
         run: |
           df -h /
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
       - name: Cache the Solana toolchain
+        if: steps.plan.outputs.build == 'true' || steps.plan.outputs.e2e == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -135,11 +193,14 @@ jobs:
             ~/.local/bin/surfpool
           key: solana-toolchain-${{ runner.os }}-${{ hashFiles('scripts/ci/install-solana-toolchain.sh') }}
       - name: Install Solana CLI, platform-tools, Anchor and Surfpool (pinned, checksummed)
+        if: steps.plan.outputs.build == 'true' || steps.plan.outputs.e2e == 'true'
         run: bash scripts/ci/install-solana-toolchain.sh
       - name: Install the Rust toolchain from anchor/rust-toolchain.toml
+        if: steps.plan.outputs.build == 'true'
         working-directory: anchor
         run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
       - name: Cache Cargo and the program build
+        if: steps.plan.outputs.build == 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -150,20 +211,32 @@ jobs:
           key: anchor-${{ runner.os }}-${{ hashFiles('anchor/Cargo.lock', 'anchor/rust-toolchain.toml', 'scripts/ci/install-solana-toolchain.sh') }}
           restore-keys: anchor-${{ runner.os }}-
       - name: Build the programs (SBPF v3) and their IDLs
+        if: steps.plan.outputs.build == 'true'
         working-directory: anchor
         run: anchor build --ignore-keys
       - name: Program tests (LiteSVM)
+        if: steps.plan.outputs.build == 'true'
         working-directory: anchor
         run: cargo test
+      - name: Keep the built program for later runs (its LiteSVM tests passed)
+        if: steps.plan.outputs.build == 'true' && steps.built.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: anchor/target/deploy/bench.so
+          key: bench-so-${{ runner.os }}-${{ steps.sources.outputs.hash }}
       - uses: actions/setup-node@v4
+        if: steps.plan.outputs.e2e == 'true'
         with:
           node-version: 24
           cache: npm
       - uses: oven-sh/setup-bun@v2
+        if: steps.plan.outputs.e2e == 'true'
         with:
           bun-version: 1.3.14
       - run: npm ci
+        if: steps.plan.outputs.e2e == 'true'
       - name: Start a local surfnet (Surfpool, offline)
+        if: steps.plan.outputs.e2e == 'true'
         run: |
           NO_DNA=1 surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0
           for attempt in $(seq 1 60); do
@@ -173,7 +246,8 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      - name: Pull keys, token creation, the trusted sale, the close, launch and payout, the pull, the fee claims, trades, SOL sent out of a wallet and what a member's tokens cost end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, fee claims, a restart, a fee collection and a fee sweep through the settle job, buys, sells and SOL sent out as a member's browser builds them, and the cost of a payout, a buy, a sale and tokens sent in, read back as the browser reads them; Metaplex, DAMM v2 and Bench's config from the test fixtures)
+      - if: steps.plan.outputs.e2e == 'true'
+        name: Pull keys, token creation, the trusted sale, the close, launch and payout, the pull, the fee claims, trades, SOL sent out of a wallet and what a member's tokens cost end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, fee claims, a restart, a fee collection and a fee sweep through the settle job, buys, sells and SOL sent out as a member's browser builds them, and the cost of a payout, a buy, a sale and tokens sent in, read back as the browser reads them; Metaplex, DAMM v2 and Bench's config from the test fixtures)
         env:
           PULL_KEYS_E2E_RPC: http://127.0.0.1:8899
           PULL_KEYS_E2E_PROGRAM_SO: anchor/target/deploy/bench.so

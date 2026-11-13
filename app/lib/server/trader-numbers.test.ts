@@ -412,6 +412,13 @@ describe("what the requests for a token's trades can set off", () => {
     expect(Date.now() - asked).toBeGreaterThanOrEqual(25);
     expect(w.state.open).toBe(1);
     expect(logged.mock.calls).toEqual([]);
+    // The read goes on: it ends here, and what it brought is kept. Left
+    // held, its minute's give-up timer would fire into whichever test file
+    // runs then (Bun runs them all in one process) and log there.
+    w.release();
+    await reached(() => w.state.open === 0);
+    expect([...(await w.traders.numbers([ANNA]))]).toEqual([[ANNA, 9]]);
+    expect(logged.mock.calls).toEqual([]);
   });
 
   test("a slow read holds up the answers of its first seconds only, and what it brings late is kept", async () => {

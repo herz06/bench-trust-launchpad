@@ -146,6 +146,14 @@ npm run anchor-test    # Run tests
 
 The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/tests.rs`, and use each program's ID from `declare_id!`. CI runs them in the "Program" job, together with the pull-key end-to-end test (see Pull keys below).
 
+**When CI runs** (`.github/workflows/ci.yml`; since 2026-11-13, to save Actions minutes, which ran out that month):
+
+- The checks run on pull requests. A newer push to the same pull request cancels the run before it.
+- A pull request that changes only `docs/`, `CLAUDE.md` or `.agents/` runs nothing. The exception is `docs/creator-withdrawal-model.md`: a unit test reads its deposit disclosure.
+- The "Program" job builds the program and runs its LiteSVM tests only for sources not built and tested before. Those sources are identified by a hash of `anchor/` and the toolchain script. For sources seen before, it reuses the build kept from then and runs only the end-to-end tests.
+- A merge into `main` runs only that job, and only to keep that build and the toolchain and Cargo caches fresh for pull requests. GitHub shares caches between pull requests only when a run on `main` saved them. When the program changed, that run builds it and runs its LiteSVM tests too.
+- "Run workflow" in GitHub's Actions tab runs every check, on any branch, `main` included.
+
 **The program's dependencies and a verifiable build** (step 10, part 6): CI's `program-lints` job runs `cargo audit`, which fails on any advisory not reviewed in `anchor/.cargo/audit.toml`, and clippy on the programs' own code with warnings as errors. `.github/workflows/verifiable-build.yml` builds the program with solana-verify in a pinned Docker image (on pull requests that change `anchor/`, and by hand), records the build's hash in the run's summary, keeps the file for the deploy, and runs the program's tests against it. Locally, `cargo audit` from `anchor/` with cargo-audit 0.23.0 installed.
 
 **Against Meteora's live DAMM v2, weekly** (`.github/workflows/live-damm.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-damm.ts` checks that mainnet's DAMM v2 is still the build in `anchor/programs/bench/tests/fixtures/cp_amm.so`, and the end-to-end tests of the close and launch, the pull, trades and a member's cost run on a Surfpool that forks mainnet, so they call the live program. A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
