@@ -6,7 +6,8 @@
 //! 1. a finishing sell of at most 0.1% of the vault's tokens, which must land
 //!    exactly on the minimum, so nobody can call it early to sell vault tokens
 //!    into outside liquidity;
-//! 2. the vault's remaining tokens into the owner's position, token-only.
+//! 2. the vault's remaining tokens into the owner's position, token-only,
+//!    but for `RESTART_MARGIN` base units.
 //!
 //! The SOL from the finishing sell is the owner's. It isn't paid into their
 //! wallet, which may be empty and then couldn't take a small payment: it stays
@@ -23,8 +24,8 @@ use crate::events::Reseeded;
 use crate::math::token_only_liquidity;
 use crate::state::{LaunchRecord, TokenState};
 use crate::{
-    DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED, RESEED_DIVISOR, SALE_VAULT_SEED,
-    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
+    DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED, RESEED_DIVISOR,
+    RESTART_MARGIN, SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 pub fn handle_reseed(ctx: Context<Reseed>) -> Result<()> {
@@ -70,6 +71,10 @@ pub fn handle_reseed(ctx: Context<Reseed>) -> Result<()> {
         state_seeds,
     };
 
+    // The accounts DAMM v2 checks, checked by Bench too. After each call,
+    // Bench also checks what DAMM v2 took (`Damm`).
+    damm.check_accounts()?;
+
     // 1. The finishing sell: only as much as the cap allows, and only if the
     //    price isn't at the minimum already.
     let vault_before = a.token_vault.amount;
@@ -93,10 +98,15 @@ pub fn handle_reseed(ctx: Context<Reseed>) -> Result<()> {
     let prices = PoolPrices::read(&pool)?;
     require!(prices.at_minimum(), BenchError::PriceNotAtMinimum);
 
-    // 2. The restart, over the pool's own range.
+    // 2. The restart, over the pool's own range, but for `RESTART_MARGIN`
+    //    base units.
     let remaining = a.token_vault.amount;
-    let restart_liquidity = token_only_liquidity(remaining, prices.sqrt_min, prices.sqrt_max)
-        .ok_or(BenchError::Overflow)?;
+    let restart_liquidity = token_only_liquidity(
+        remaining.saturating_sub(RESTART_MARGIN),
+        prices.sqrt_min,
+        prices.sqrt_max,
+    )
+    .ok_or(BenchError::Overflow)?;
     if restart_liquidity > 0 {
         damm.add_token_only(restart_liquidity, remaining)?;
     }
@@ -192,17 +202,22 @@ pub struct Reseed<'info> {
     /// CHECK: the program-owned position (pinned by the launch record).
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
-    /// CHECK: the position NFT's account; DAMM v2 checks it.
+    /// The position NFT's account: a Token-2022 account holding this
+    /// position's NFT for the token state (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     pub position_nft_account: UncheckedAccount<'info>,
-    /// CHECK: the pool's token vault; DAMM v2 checks it against the pool.
+    /// The pool's token vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_a_vault: UncheckedAccount<'info>,
-    /// CHECK: the pool's SOL vault; DAMM v2 checks it against the pool.
+    /// The pool's SOL vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_b_vault: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
-    /// CHECK: DAMM v2's event authority; it checks it.
+    /// CHECK: DAMM v2's event authority (address checked).
+    #[account(address = DAMM_EVENT_AUTHORITY @ BenchError::WrongEventAuthority)]
     pub damm_event_authority: UncheckedAccount<'info>,
     /// CHECK: the DAMM v2 program (address checked).
     #[account(address = cp_amm::ID @ BenchError::WrongDammProgram)]

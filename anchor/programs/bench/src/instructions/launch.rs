@@ -51,6 +51,9 @@ use crate::{
 pub const DAMM_MAX_SQRT_PRICE: u128 = 79_226_673_521_066_979_257_578_248_091;
 /// DAMM v2's pool authority (its PDA `["pool_authority"]`).
 pub const DAMM_POOL_AUTHORITY: Pubkey = pubkey!("HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC");
+/// DAMM v2's event authority (its PDA `["__event_authority"]`), which signs
+/// its event CPIs. Checked by Bench too, wherever it is passed on.
+pub const DAMM_EVENT_AUTHORITY: Pubkey = pubkey!("3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet");
 /// The anchor is this fraction of the launch liquidity: 1e-4, locked for good.
 pub const ANCHOR_DIVISOR: u128 = 10_000;
 /// The pool may leave at most this many base units of the supply in the vault
@@ -482,7 +485,8 @@ pub struct LaunchToken<'info> {
     /// The position NFT is a Token-2022 token.
     pub token_2022_program: Program<'info, Token2022>,
     pub system_program: Program<'info, System>,
-    /// CHECK: DAMM v2's event authority; it checks it.
+    /// CHECK: DAMM v2's event authority (address checked).
+    #[account(address = DAMM_EVENT_AUTHORITY @ BenchError::WrongEventAuthority)]
     pub damm_event_authority: UncheckedAccount<'info>,
     /// CHECK: the DAMM v2 program (address checked).
     #[account(address = cp_amm::ID @ BenchError::WrongDammProgram)]
@@ -492,6 +496,14 @@ pub struct LaunchToken<'info> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two addresses of DAMM v2 that Bench pins are its program addresses.
+    #[test]
+    fn damm_s_authorities_are_its_program_addresses() {
+        let pda = |seed: &[u8]| Pubkey::find_program_address(&[seed], &cp_amm::ID).0;
+        assert_eq!(pda(b"pool_authority"), DAMM_POOL_AUTHORITY);
+        assert_eq!(pda(b"__event_authority"), DAMM_EVENT_AUTHORITY);
+    }
 
     /// The SDK's `encodeFeeMarketCapSchedulerParams(15_000_000, 19, 22_803,
     /// u32::MAX, 600_000, FeeMarketCapSchedulerLinear)` (cp-amm-sdk 1.5.1).

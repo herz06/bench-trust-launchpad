@@ -96,7 +96,11 @@ export const PULL_WSOL_SEED: ReadonlyUint8Array = new Uint8Array([
 
 export const RECOVERY_DELAY: bigint = 604800n;
 
+export const REOPEN_WAIT: bigint = 86400n;
+
 export const RESEED_DIVISOR: bigint = 1000n;
+
+export const RESTART_MARGIN: bigint = 5n;
 
 export const SALE_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
   115, 97, 108, 101, 95, 118, 97, 117, 108, 116,

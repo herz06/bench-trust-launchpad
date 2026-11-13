@@ -111,9 +111,25 @@ pub fn token_account(pad: &mut Launchpad, owner: &Pubkey) -> Pubkey {
     token_account_of(pad, &mint, owner)
 }
 
-/// One token account per wallet, and the pairs `payout` takes for them.
+/// `owner`'s associated token account of `mint`, created (if it isn't yet)
+/// as Bench's backend does: the only account `payout` pays into (step 10,
+/// part 6).
+pub fn associated_account_of(pad: &mut Launchpad, mint: &Pubkey, owner: &Pubkey) -> Pubkey {
+    let payer = pad.env.payer.pubkey();
+    ok(pad.env.send(&[create_associated_ix(&payer, owner, mint)], &[]));
+    associated(owner, mint)
+}
+
+/// `owner`'s associated token account of this launchpad's token.
+pub fn associated_account(pad: &mut Launchpad, owner: &Pubkey) -> Pubkey {
+    let mint = pad.mint;
+    associated_account_of(pad, &mint, owner)
+}
+
+/// Each wallet's associated token account, and the pairs `payout` takes for
+/// them.
 pub fn pairs_for(pad: &mut Launchpad, wallets: &[Keypair]) -> (Vec<Pubkey>, Vec<(Pubkey, Pubkey)>) {
-    let accounts: Vec<Pubkey> = wallets.iter().map(|wallet| token_account(pad, &wallet.pubkey())).collect();
+    let accounts: Vec<Pubkey> = wallets.iter().map(|wallet| associated_account(pad, &wallet.pubkey())).collect();
     let pairs = wallets
         .iter()
         .zip(&accounts)

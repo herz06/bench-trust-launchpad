@@ -174,7 +174,8 @@ function tokenState(fields: { owner: Address; mint: Address }) {
         presaleTotal: 0n,
         depositors: 0,
         closedAt: 0n,
-        reserved: new Uint8Array(44),
+        reopenedAt: 0n,
+        reserved: new Uint8Array(36),
       })
     ),
   } satisfies TradeChainAccount;
@@ -227,7 +228,9 @@ describe("the treasury in Bench's settings", () => {
         benchFeesBump: 254,
         // No payer waits to confirm: unset reads as the zero address.
         pendingBenchPayer: SYSTEM_PROGRAM,
-        reserved: new Uint8Array(49),
+        // No admin waits to confirm either.
+        pendingAdmin: SYSTEM_PROGRAM,
+        reserved: new Uint8Array(17),
       })
     );
     return { address, data };

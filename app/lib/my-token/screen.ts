@@ -9,10 +9,11 @@
  *
  * The four controls:
  * - **Close trusted sale**: offered while the sale is open (or open again
- *   after a lapse) and holds SOL, once launches are open on Bench, and only
- *   with a passkey set up: the program refuses `close_sale` without a pull
- *   key, so the page sends the owner to Settings instead and sends nothing.
- *   Closing itself never asks for the passkey.
+ *   after a lapse, from a day after it: depositors get that day to take their
+ *   SOL back) and holds SOL, once launches are open on Bench, and only with a
+ *   passkey set up: the program refuses `close_sale` without a pull key, so
+ *   the page sends the owner to Settings instead and sends nothing. Closing
+ *   itself never asks for the passkey.
  * - **Claim fees**: on a live token, with the backend's own reason where no
  *   claim is offered (claim-fees/preview.ts: claimRefusal).
  * - **Publish profile**: permanent, asked twice by the page.
@@ -24,7 +25,7 @@
  *   an older read starts nothing, and the page reads again.
  */
 import type { Claimable } from "../claim-fees/chain";
-import { salePhaseOf } from "../market/sale";
+import { closableFrom, salePhaseOf } from "../market/sale";
 import type { OwnSale, PullReadiness } from "../pull/chain";
 
 /** The owner's token as the page shows it. */
@@ -101,6 +102,8 @@ export type CloseBox =
   | { kind: "pending" }
   /** Closed: the launch is on its way, nothing moves. */
   | { kind: "closed" }
+  /** Open again after a lapse, and closable only from `from` (unix time): depositors get a day first. */
+  | { kind: "reopened"; from: bigint }
   /** Bench hasn't opened launches yet. */
   | { kind: "launches_closed" }
   /** Nothing committed yet: there is nothing to launch with. */
@@ -116,10 +119,14 @@ export function closeBoxOf(input: {
   hasPasskey: boolean | null;
   /** A signed close of this page's that is still on its way. */
   pendingClose: boolean;
+  /** Unix time now. */
+  nowSeconds: number;
 }): CloseBox | null {
   const { view } = input;
   if (view.kind !== "sale") return null;
   if (view.phase === "closed") return { kind: "closed" };
+  const from = closableFrom(view.sale);
+  if (from > BigInt(input.nowSeconds)) return { kind: "reopened", from };
   if (input.pendingClose) return { kind: "pending" };
   if (input.launchesOpen === false) return { kind: "launches_closed" };
   if (view.sale.presaleTotal === 0n) return { kind: "empty" };

@@ -56,6 +56,7 @@ import {
   type TokenStateArgs,
 } from "../accounts";
 import {
+  getAcceptAdminInstructionAsync,
   getAcceptBenchPayerInstructionAsync,
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
@@ -74,6 +75,7 @@ import {
   getRegisterPullKeyInstructionAsync,
   getRemovePullKeyInstructionAsync,
   getReseedInstruction,
+  getSetAdminInstructionAsync,
   getSetApprovalSignerInstructionAsync,
   getSetBenchPayerInstructionAsync,
   getSetDammConfigInstructionAsync,
@@ -83,6 +85,7 @@ import {
   getStartPullKeyRecoveryInstructionAsync,
   getSweepTreasuryInstructionAsync,
   getWithdrawAllInstructionAsync,
+  parseAcceptAdminInstruction,
   parseAcceptBenchPayerInstruction,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
@@ -101,6 +104,7 @@ import {
   parseRegisterPullKeyInstruction,
   parseRemovePullKeyInstruction,
   parseReseedInstruction,
+  parseSetAdminInstruction,
   parseSetApprovalSignerInstruction,
   parseSetBenchPayerInstruction,
   parseSetDammConfigInstruction,
@@ -110,6 +114,7 @@ import {
   parseStartPullKeyRecoveryInstruction,
   parseSweepTreasuryInstruction,
   parseWithdrawAllInstruction,
+  type AcceptAdminAsyncInput,
   type AcceptBenchPayerAsyncInput,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
@@ -122,6 +127,7 @@ import {
   type InitializeGlobalAsyncInput,
   type LaunchAsyncInput,
   type OpenLaunchesAsyncInput,
+  type ParsedAcceptAdminInstruction,
   type ParsedAcceptBenchPayerInstruction,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
@@ -140,6 +146,7 @@ import {
   type ParsedRegisterPullKeyInstruction,
   type ParsedRemovePullKeyInstruction,
   type ParsedReseedInstruction,
+  type ParsedSetAdminInstruction,
   type ParsedSetApprovalSignerInstruction,
   type ParsedSetBenchPayerInstruction,
   type ParsedSetDammConfigInstruction,
@@ -155,6 +162,7 @@ import {
   type RegisterPullKeyAsyncInput,
   type RemovePullKeyAsyncInput,
   type ReseedInput,
+  type SetAdminAsyncInput,
   type SetApprovalSignerAsyncInput,
   type SetBenchPayerAsyncInput,
   type SetDammConfigAsyncInput,
@@ -266,6 +274,8 @@ export function identifyBenchAccount(
 }
 
 export enum BenchEvent {
+  AdminProposed,
+  AdminSet,
   ApprovalSignerSet,
   BenchPayerProposed,
   BenchPayerSet,
@@ -301,6 +311,28 @@ export function identifyBenchEvent(
   event: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchEvent {
   const data = "data" in event ? event.data : event;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([129, 249, 226, 227, 199, 82, 110, 243])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.AdminProposed;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([157, 245, 205, 226, 118, 125, 183, 97])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.AdminSet;
+  }
   if (
     containsBytes(
       data,
@@ -626,6 +658,7 @@ export function identifyBenchEvent(
 }
 
 export enum BenchInstruction {
+  AcceptAdmin,
   AcceptBenchPayer,
   AddPullKey,
   CancelPullKeyRecovery,
@@ -644,6 +677,7 @@ export enum BenchInstruction {
   RegisterPullKey,
   RemovePullKey,
   Reseed,
+  SetAdmin,
   SetApprovalSigner,
   SetBenchPayer,
   SetDammConfig,
@@ -659,6 +693,17 @@ export function identifyBenchInstruction(
   instruction: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchInstruction {
   const data = "data" in instruction ? instruction.data : instruction;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([112, 42, 45, 90, 116, 181, 13, 170])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.AcceptAdmin;
+  }
   if (
     containsBytes(
       data,
@@ -861,6 +906,17 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([251, 163, 0, 52, 91, 194, 187, 92])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.SetAdmin;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([153, 138, 245, 255, 239, 87, 64, 156])
       ),
       0
@@ -966,6 +1022,9 @@ export type ParsedBenchInstruction<
   TProgram extends string = "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t",
 > =
   | ({
+      instructionType: BenchInstruction.AcceptAdmin;
+    } & ParsedAcceptAdminInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.AcceptBenchPayer;
     } & ParsedAcceptBenchPayerInstruction<TProgram>)
   | ({
@@ -1020,6 +1079,9 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.Reseed;
     } & ParsedReseedInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.SetAdmin;
+    } & ParsedSetAdminInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.SetApprovalSigner;
     } & ParsedSetApprovalSignerInstruction<TProgram>)
   | ({
@@ -1052,6 +1114,13 @@ export function parseBenchInstruction<TProgram extends string>(
 ): ParsedBenchInstruction<TProgram> {
   const instructionType = identifyBenchInstruction(instruction);
   switch (instructionType) {
+    case BenchInstruction.AcceptAdmin: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.AcceptAdmin,
+        ...parseAcceptAdminInstruction(instruction),
+      };
+    }
     case BenchInstruction.AcceptBenchPayer: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1178,6 +1247,13 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseReseedInstruction(instruction),
       };
     }
+    case BenchInstruction.SetAdmin: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.SetAdmin,
+        ...parseSetAdminInstruction(instruction),
+      };
+    }
     case BenchInstruction.SetApprovalSigner: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1274,6 +1350,11 @@ export type BenchPluginAccounts = {
 };
 
 export type BenchPluginInstructions = {
+  acceptAdmin: (
+    input: AcceptAdminAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getAcceptAdminInstructionAsync> &
+    SelfPlanAndSendFunctions;
   acceptBenchPayer: (
     input: AcceptBenchPayerAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1361,6 +1442,11 @@ export type BenchPluginInstructions = {
     input: MakeOptional<ReseedInput, "payer">,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getReseedInstruction> & SelfPlanAndSendFunctions;
+  setAdmin: (
+    input: SetAdminAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetAdminInstructionAsync> &
+    SelfPlanAndSendFunctions;
   setApprovalSigner: (
     input: SetApprovalSignerAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1444,6 +1530,14 @@ export function benchProgram(
           tokenState: addSelfFetchFunctions(client, getTokenStateCodec()),
         },
         instructions: {
+          acceptAdmin: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getAcceptAdminInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           acceptBenchPayer: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1602,6 +1696,14 @@ export function benchProgram(
                     instructionConfig?.programAddress ?? config.programAddress,
                 }
               )
+            ),
+          setAdmin: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetAdminInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
             ),
           setApprovalSigner: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(

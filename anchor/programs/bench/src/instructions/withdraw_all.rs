@@ -9,7 +9,8 @@
 //! 4. the price drop: at most half the vault's tokens, sold down to the
 //!    pool's minimum price;
 //! 5. the restart, if the price got there: the vault's remaining tokens as
-//!    the owner's new token-only position. Otherwise it is owed to `reseed`;
+//!    the owner's new token-only position, but for `RESTART_MARGIN` base
+//!    units. Otherwise it is owed to `reseed`;
 //! 6. every lamport to the owner.
 //!
 //! How the SOL moves: DAMM v2 pays wrapped SOL into `pull_wsol`, which exists
@@ -40,8 +41,9 @@ use crate::math::token_only_liquidity;
 use crate::passkey::{pull_challenge, require_top_level, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID};
 use crate::state::{Global, LaunchRecord, PullKeys, SalePhase, TokenState};
 use crate::{
-    BENCH_FEES_SEED, DAMM_POOL_AUTHORITY, DROP_DIVISOR, GLOBAL_SEED, LAUNCH_SEED, PULL_KEYS_SEED,
-    PULL_WSOL_SEED, SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
+    BENCH_FEES_SEED, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, DROP_DIVISOR, GLOBAL_SEED,
+    LAUNCH_SEED, PULL_KEYS_SEED, PULL_WSOL_SEED, RESTART_MARGIN, SALE_VAULT_SEED,
+    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 pub fn handle_withdraw_all<'c, 'info>(
@@ -114,6 +116,10 @@ pub fn handle_withdraw_all<'c, 'info>(
         state_seeds,
     };
 
+    // The accounts DAMM v2 checks, checked by Bench too. After each call,
+    // Bench also checks what DAMM v2 took (`Damm`).
+    damm.check_accounts()?;
+
     // 2. The fees, so there's never a reason to claim right before a pull.
     //    Measured as a difference; token fees, if any, stay in the vault.
     let wsol_before = a.pull_wsol.amount;
@@ -143,15 +149,20 @@ pub fn handle_withdraw_all<'c, 'info>(
         .ok_or(BenchError::Overflow)?;
 
     // 5. The restart, where DAMM v2 allows it: at the minimum price, the
-    //    vault's remaining tokens go in without any SOL. The range is the
-    //    pool's own, set at its launch.
+    //    vault's remaining tokens go in without any SOL, but for
+    //    `RESTART_MARGIN` base units. The range is the pool's own, set at its
+    //    launch.
     let prices = PoolPrices::read(&pool)?;
     let restart_pending = !prices.at_minimum();
     let mut restart_liquidity = 0u128;
     if !restart_pending {
         let remaining = a.token_vault.amount;
-        restart_liquidity = token_only_liquidity(remaining, prices.sqrt_min, prices.sqrt_max)
-            .ok_or(BenchError::Overflow)?;
+        restart_liquidity = token_only_liquidity(
+            remaining.saturating_sub(RESTART_MARGIN),
+            prices.sqrt_min,
+            prices.sqrt_max,
+        )
+        .ok_or(BenchError::Overflow)?;
         if restart_liquidity > 0 {
             damm.add_token_only(restart_liquidity, remaining)?;
         }
@@ -310,17 +321,22 @@ pub struct WithdrawAll<'info> {
     /// CHECK: the program-owned position (pinned by the launch record).
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
-    /// CHECK: the position NFT's account; DAMM v2 checks it holds this position's NFT for the token state.
+    /// The position NFT's account: a Token-2022 account holding this
+    /// position's NFT for the token state (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     pub position_nft_account: UncheckedAccount<'info>,
-    /// CHECK: the pool's token vault; DAMM v2 checks it against the pool.
+    /// The pool's token vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_a_vault: UncheckedAccount<'info>,
-    /// CHECK: the pool's SOL vault; DAMM v2 checks it against the pool.
+    /// The pool's SOL vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_b_vault: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
-    /// CHECK: DAMM v2's event authority; it checks it.
+    /// CHECK: DAMM v2's event authority (address checked).
+    #[account(address = DAMM_EVENT_AUTHORITY @ BenchError::WrongEventAuthority)]
     pub damm_event_authority: UncheckedAccount<'info>,
     /// CHECK: the DAMM v2 program (address checked).
     #[account(address = cp_amm::ID @ BenchError::WrongDammProgram)]

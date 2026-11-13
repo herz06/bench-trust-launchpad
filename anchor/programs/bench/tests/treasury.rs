@@ -46,7 +46,7 @@ fn the_treasury_is_unset_until_the_admin_sets_it() {
     assert_eq!(global.treasury, treasury);
     assert!(global.has_treasury());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.reserved, [0u8; 49]);
+    assert_eq!(global.reserved, [0u8; 17]);
     // The account the fees collect in exists from now on: the admin paid its
     // rent minimum, and nothing else (the transaction's fee is the payer's).
     let rent = env.rent_exempt(0);

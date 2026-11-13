@@ -56,15 +56,20 @@ pub struct Global {
     /// key confirms with `accept_bench_payer`; all zero while none waits. Taken
     /// from the reserved room, so a Global from before reads as none waiting.
     pub pending_bench_payer: Pubkey,
+    /// The admin the current one named last with `set_admin`, until their own
+    /// key confirms with `accept_admin`; all zero while none waits. Taken from
+    /// the reserved room (step 10), so a Global from before reads as none
+    /// waiting.
+    pub pending_admin: Pubkey,
     /// Room for later steps' settings, so they can be added without resizing
     /// the account. All zero for now.
-    pub reserved: [u8; 49],
+    pub reserved: [u8; 17],
 }
 
 impl Global {
     /// 362 bytes.
     pub const SPACE: usize =
-        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 32 + 49;
+        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 32 + 32 + 17;
 
     /// Whether the admin has set Bench's DAMM v2 config.
     pub fn has_damm_config(&self) -> bool {
@@ -89,6 +94,11 @@ impl Global {
     /// Whether a payer the admin named waits to confirm.
     pub fn has_pending_bench_payer(&self) -> bool {
         self.pending_bench_payer != Pubkey::default()
+    }
+
+    /// Whether an admin the current one named waits to confirm.
+    pub fn has_pending_admin(&self) -> bool {
+        self.pending_admin != Pubkey::default()
     }
 
     /// Whether the admin has set the approval signer.

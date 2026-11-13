@@ -58,6 +58,8 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 serde_json = "1"
 # Test only: calls Bench through CPI (tests/top_level.rs).
 cpi_probe = { path = "../cpi_probe", features = ["no-entrypoint"] }
+# Test only: stands in for DAMM v2 and takes too much (tests/damm_stand_in.rs).
+damm_stand_in = { path = "../damm_stand_in", features = ["no-entrypoint"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

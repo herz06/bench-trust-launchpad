@@ -544,12 +544,16 @@ proptest! {
             message.truncate(len);
         }
         let accepted = verify_webauthn(&message, &challenge, &client_data, origin.as_bytes()).is_ok();
+        // What a browser writes right after the origin for a page framed by
+        // another site: refused since step 10, part 6.
+        let framed = format == 2 && tail.starts_with(r#","crossOrigin":true"#);
         let expected = cut.is_none()
             && flags & 0x01 != 0
             && flags & 0x04 != 0
             && signed_challenge == challenge
             && signed_origin == origin
-            && !(format == 2 && (origin_not_first || other_key));
+            && !(format == 2 && (origin_not_first || other_key))
+            && !framed;
         prop_assert_eq!(accepted, expected);
     }
 
@@ -557,13 +561,12 @@ proptest! {
     /// accepts (`ClientData::Raw`): a `webauthn.get` over the challenge with
     /// Bench's origin, unless a member after the origin repeats `type`,
     /// `challenge` or `origin`, which a parser that keeps the last value of a
-    /// repeated key then reads instead. The program reads the bytes, not the JSON, so
-    /// members after the origin are let through: `crossOrigin: true`, a
-    /// `topOrigin`, even a second `origin`, which a parser that keeps the last
-    /// value of a repeated key reads instead (step 10, part 2: for the audit).
-    /// A browser writes clientDataJSON itself; it writes `crossOrigin: true`
-    /// and a `topOrigin` when Bench's page is framed by another site, which
-    /// Bench's site is to forbid (decided 2026-11-13).
+    /// repeated key then reads instead. The program reads the bytes, not the
+    /// JSON, so members after the origin are let through: a `topOrigin`, even
+    /// a second `origin` (step 10, part 2: for the audit). All but
+    /// `crossOrigin: true` right after the origin, which a browser writes when
+    /// Bench's page is framed by another site: refused since step 10, part 6
+    /// (decided 2026-11-13), as Bench's site refuses to be framed.
     #[test]
     fn what_the_anything_else_format_lets_through_reads_as_json(
         challenge in any::<[u8; 32]>(),
@@ -574,7 +577,12 @@ proptest! {
         let suffix = format!(r#"","origin":"{origin}"{tail}}}"#);
         let json = format!(r#"{{"type":"webauthn.get","challenge":"{encoded}{suffix}"#);
         let message = webauthn_message(0x05, &[], json.as_bytes());
-        prop_assert!(verify_webauthn(&message, &challenge, &ClientData::Raw(suffix.into_bytes()), origin.as_bytes()).is_ok());
+        let checked = verify_webauthn(&message, &challenge, &ClientData::Raw(suffix.into_bytes()), origin.as_bytes());
+        if tail.starts_with(r#","crossOrigin":true"#) {
+            prop_assert!(checked.is_err());
+            return Ok(());
+        }
+        prop_assert!(checked.is_ok());
         let value: serde_json::Value = serde_json::from_str(&json).expect("the members written here are JSON");
         let repeated = |key: &str| tail.contains(&format!(r#","{key}":"#));
         if !repeated("type") {
@@ -606,21 +614,27 @@ fn the_rp_id_hash_is_not_read() {
 }
 
 /// What the "anything else" format lets through, as plain cases for the
-/// audit: accepted, and what a JSON parser then reads.
+/// audit: whether the program accepts it, and what a JSON parser then reads.
+/// `crossOrigin: true` right after the origin, as a browser writes it for a
+/// page framed by another site, is refused (step 10, part 6); written later,
+/// as no browser writes it, it is let through like any other member.
 #[test]
-fn the_anything_else_format_takes_any_members_after_the_origin() {
+fn the_anything_else_format_takes_members_after_the_origin_but_not_a_framed_page() {
     let challenge = [5u8; 32];
     let origin = "https://bench.markets";
     let encoded = base64url(&challenge);
-    for (tail, parsed_origin, cross_origin) in [
-        (r#","crossOrigin":true"#, origin, Some(true)),
-        (r#","crossOrigin":true,"topOrigin":"https://elsewhere.example""#, origin, Some(true)),
-        (r#","origin":"https://elsewhere.example""#, "https://elsewhere.example", None),
+    for (tail, accepted, parsed_origin, cross_origin) in [
+        (r#","crossOrigin":true"#, false, origin, Some(true)),
+        (r#","crossOrigin":true,"topOrigin":"https://elsewhere.example""#, false, origin, Some(true)),
+        (r#","crossOrigin":false,"topOrigin":"https://elsewhere.example""#, true, origin, Some(false)),
+        (r#","topOrigin":"https://elsewhere.example","crossOrigin":true"#, true, origin, Some(true)),
+        (r#","origin":"https://elsewhere.example""#, true, "https://elsewhere.example", None),
     ] {
         let suffix = format!(r#"","origin":"{origin}"{tail}}}"#);
         let json = format!(r#"{{"type":"webauthn.get","challenge":"{encoded}{suffix}"#);
         let message = webauthn_message(0x05, &[], json.as_bytes());
-        assert!(verify_webauthn(&message, &challenge, &ClientData::Raw(suffix.into_bytes()), origin.as_bytes()).is_ok());
+        let checked = verify_webauthn(&message, &challenge, &ClientData::Raw(suffix.into_bytes()), origin.as_bytes());
+        assert_eq!(checked.is_ok(), accepted, "{json}");
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["origin"].as_str(), Some(parsed_origin), "{json}");
         assert_eq!(value["crossOrigin"].as_bool(), cross_origin);

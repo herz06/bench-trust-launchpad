@@ -135,14 +135,16 @@ export const LAUNCH_RESERVE_LAMPORTS =
 export const PAYOUT_BATCH_SIZE = 8;
 
 /**
- * A batch's compute budget. Measured in the program's tests: 37,652 compute
- * units for one depositor with a creation and 199,753 for ten, so about
- * 20,000 each; the last batch also moves the dust and closes the payout
- * vault. The associated token program's address search varies, so each
- * depositor gets half as much again.
+ * A batch's compute budget. Measured in the program's tests (step 10, part 6,
+ * since the payout derives each depositor's associated token account itself):
+ * 39,530 compute units for one depositor with a creation and 232,435 for ten,
+ * so about 23,000 each; the last batch also moves the dust and closes the
+ * payout vault. The address search varies, so each depositor gets half as
+ * much again. A version 1 transaction's priority fee doesn't grow with the
+ * limit.
  */
 export const PAYOUT_COMPUTE_UNITS_BASE = 40_000;
-export const PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR = 30_000;
+export const PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR = 35_000;
 /** Bench's program, SPL Token, the associated token program and a batch's small accounts. */
 export const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
 

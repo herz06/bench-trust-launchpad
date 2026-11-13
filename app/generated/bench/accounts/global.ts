@@ -130,6 +130,13 @@ export type Global = {
    */
   pendingBenchPayer: Address;
   /**
+   * The admin the current one named last with `set_admin`, until their own
+   * key confirms with `accept_admin`; all zero while none waits. Taken from
+   * the reserved room (step 10), so a Global from before reads as none
+   * waiting.
+   */
+  pendingAdmin: Address;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -208,6 +215,13 @@ export type GlobalArgs = {
    */
   pendingBenchPayer: Address | HasAddress;
   /**
+   * The admin the current one named last with `set_admin`, until their own
+   * key confirms with `accept_admin`; all zero while none waits. Taken from
+   * the reserved room (step 10), so a Global from before reads as none
+   * waiting.
+   */
+  pendingAdmin: Address | HasAddress;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -235,7 +249,8 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["treasury", getAddressEncoder()],
       ["benchFeesBump", getU8Encoder()],
       ["pendingBenchPayer", getAddressEncoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 49)],
+      ["pendingAdmin", getAddressEncoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 17)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -261,7 +276,8 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["treasury", getAddressDecoder()],
     ["benchFeesBump", getU8Decoder()],
     ["pendingBenchPayer", getAddressDecoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 49)],
+    ["pendingAdmin", getAddressDecoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 17)],
   ]);
 }
 

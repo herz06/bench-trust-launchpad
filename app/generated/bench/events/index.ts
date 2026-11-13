@@ -6,6 +6,8 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./adminProposed";
+export * from "./adminSet";
 export * from "./approvalSignerSet";
 export * from "./benchPayerProposed";
 export * from "./benchPayerSet";

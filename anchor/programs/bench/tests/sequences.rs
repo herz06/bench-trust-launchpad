@@ -415,7 +415,7 @@ fn payout_batch(world: &mut World, t: usize) -> String {
         let destination = match world.sides[t].destinations.get(&wallet.pubkey()) {
             Some(account) => *account,
             None => {
-                let account = world.on(t, |pad| token_account_of(pad, &mint, &wallet.pubkey()));
+                let account = world.on(t, |pad| associated_account_of(pad, &mint, &wallet.pubkey()));
                 world.sides[t].destinations.insert(wallet.pubkey(), account);
                 account
             }
@@ -958,7 +958,7 @@ fn everyone_can_be_paid(world: &mut World, t: usize) {
         for wallet in batch {
             let destination = match world.sides[t].destinations.get(&wallet.pubkey()) {
                 Some(account) => *account,
-                None => world.on(t, |pad| token_account_of(pad, &mint, &wallet.pubkey())),
+                None => world.on(t, |pad| associated_account_of(pad, &mint, &wallet.pubkey())),
             };
             pairs.push(world.on(t, |pad| pair(pad, &wallet.pubkey(), &destination)));
         }

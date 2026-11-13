@@ -89,7 +89,8 @@ fn the_owner_closes_their_trusted_sale_with_one_signature() {
     assert_eq!(state.mint, before.mint);
     assert_eq!(state.number, before.number);
     assert_eq!(state.created_at, before.created_at);
-    assert_eq!(state.reserved, [0u8; 44]);
+    assert_eq!(state.reopened_at, 0);
+    assert_eq!(state.reserved, [0u8; 36]);
     assert_eq!(pad.env.balance(&vault), vault_before);
     assert!(pad.record().is_none());
     logged(
@@ -416,11 +417,20 @@ fn the_owner_can_close_again_after_a_lapse() {
     fails_bench(close(&mut pad), 0, BenchError::SaleNotOpen);
     assert_eq!(pad.state().closed_at, first);
 
-    // At seven days the close has lapsed: closing again reopens the sale and
-    // closes it anew, in this order, in one instruction.
+    // At seven days the close has lapsed, and the sale counts as open again,
+    // but its owner can't close it for a day (decided 2026-11-13, step 10):
+    // depositors get that day to withdraw.
     pad.env.set_time(first + WEEK);
+    fails_bench(close(&mut pad), 0, BenchError::SaleJustReopened);
+    pad.env.set_time(first + WEEK + DAY - 1);
+    fails_bench(close(&mut pad), 0, BenchError::SaleJustReopened);
+    assert_eq!(pad.state().closed_at, first);
+
+    // A day after the lapse, closing again reopens the sale and closes it
+    // anew, in this order, in one instruction.
+    pad.env.set_time(first + WEEK + DAY);
     let meta = ok(close(&mut pad));
-    let second = first + WEEK;
+    let second = first + WEEK + DAY;
     let reopened = event_position(&meta.logs, &SaleReopened { mint: pad.mint }).expect("SaleReopened");
     let closed = event_position(
         &meta.logs,
@@ -437,6 +447,7 @@ fn the_owner_can_close_again_after_a_lapse() {
     let state = pad.state();
     assert_eq!(state.phase, SalePhase::Closed);
     assert_eq!(state.closed_at, second);
+    assert_eq!(state.reopened_at, first + WEEK);
     assert_eq!(state.presale_total, SOL);
     assert_eq!(state.depositors, 1);
 
@@ -448,6 +459,31 @@ fn the_owner_can_close_again_after_a_lapse() {
     let payer = pad.env.payer.insecure_clone();
     send_launch(&mut pad, &payer);
     assert_eq!(pad.state().phase, SalePhase::Live);
+}
+
+/// The day after a lapse counts from the lapse itself, not from whichever
+/// transaction settles it: a withdrawal half a day later reopens the sale
+/// with the lapse's time, and the owner can close at the day's end.
+#[test]
+fn depositors_get_a_day_from_the_lapse_to_withdraw() {
+    let (mut pad, wallets) = closable(&[SOL, SOL]);
+    ok(close(&mut pad));
+    let closed_at = pad.state().closed_at;
+    let lapse = closed_at + WEEK;
+
+    pad.env.set_time(lapse + DAY / 2);
+    ok(pad.withdraw(&wallets[0]));
+    let state = pad.state();
+    assert_eq!(state.phase, SalePhase::Open);
+    assert_eq!(state.reopened_at, lapse);
+    assert_eq!(state.presale_total, SOL);
+
+    fails_bench(close(&mut pad), 0, BenchError::SaleJustReopened);
+    pad.env.set_time(lapse + DAY - 1);
+    fails_bench(close(&mut pad), 0, BenchError::SaleJustReopened);
+    pad.env.set_time(lapse + DAY);
+    ok(close(&mut pad));
+    assert_eq!(pad.state().phase, SalePhase::Closed);
 }
 
 #[test]
@@ -464,6 +500,7 @@ fn a_lapsed_sale_that_withdrawals_emptied_can_t_close() {
     assert_eq!(state.presale_total, 0);
     assert_eq!(state.depositors, 0);
 
+    pad.env.set_time(closed_at + WEEK + DAY);
     fails_bench(close(&mut pad), 0, BenchError::EmptySale);
     let state = pad.state();
     assert_eq!(state.phase, SalePhase::Open);
@@ -474,7 +511,7 @@ fn a_lapsed_sale_that_withdrawals_emptied_can_t_close() {
     ok(close(&mut pad));
     let state = pad.state();
     assert_eq!(state.phase, SalePhase::Closed);
-    assert_eq!(state.closed_at, closed_at + WEEK);
+    assert_eq!(state.closed_at, closed_at + WEEK + DAY);
 }
 
 /// 0 in `closed_at` means "not closed", so a close never stores it, whatever

@@ -184,4 +184,23 @@ pub enum BenchError {
     NotPendingBenchPayer,
     #[msg("Bench's payer must be a wallet: an account of the System Program without data")]
     BenchPayerNotWallet,
+    // Before the audit (step 10, part 6). New codes only at the end.
+    #[msg("Not this pool's vault")]
+    WrongPoolVault,
+    #[msg("Not the account holding this position's NFT for the token")]
+    WrongPositionNftAccount,
+    #[msg("Not DAMM v2's event authority")]
+    WrongEventAuthority,
+    #[msg("The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed")]
+    UnexpectedPoolPrices,
+    #[msg("DAMM v2 took more from Bench's accounts than it was offered")]
+    DammTookTooMuch,
+    #[msg("The sale reopened less than a day ago: depositors have until then to withdraw")]
+    SaleJustReopened,
+    #[msg("No new admin waits to confirm")]
+    NoPendingAdmin,
+    #[msg("Only the admin the current one named can confirm it")]
+    NotPendingAdmin,
+    #[msg("Not an address that can be Bench's admin")]
+    InvalidAdmin,
 }

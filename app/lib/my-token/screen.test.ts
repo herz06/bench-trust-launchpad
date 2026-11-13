@@ -26,6 +26,7 @@ const sale = (over: Partial<OwnSale> = {}): OwnSale => ({
   number: 9,
   phase: SalePhase.Open,
   closedAt: 0n,
+  reopenedAt: 0n,
   presaleTotal: 30_000_000n,
   depositors: 2,
   ...over,
@@ -118,6 +119,7 @@ describe("the close's control", () => {
       launchesOpen: true,
       hasPasskey: true,
       pendingClose: false,
+      nowSeconds: NOW,
       ...over,
     });
 
@@ -127,6 +129,25 @@ describe("the close's control", () => {
     expect(
       box(view({ phase: SalePhase.Closed, closedAt: BigInt(NOW - 8 * DAY) }))
     ).toEqual({ kind: "offer", committed: 30_000_000n });
+  });
+
+  test("after a lapse reopened the sale, not for a day: depositors get that day first", () => {
+    // The lapse is now: a day to wait, whatever else holds.
+    expect(
+      box(view({ phase: SalePhase.Closed, closedAt: BigInt(NOW - 7 * DAY) }), {
+        pendingClose: true,
+      })
+    ).toEqual({ kind: "reopened", from: BigInt(NOW + DAY) });
+    // Reopened half a day ago by a withdrawal, which stored the lapse's time.
+    expect(box(view({ reopenedAt: BigInt(NOW - DAY / 2) }))).toEqual({
+      kind: "reopened",
+      from: BigInt(NOW + DAY / 2),
+    });
+    // A day after the lapse: offered again.
+    expect(box(view({ reopenedAt: BigInt(NOW - DAY) }))).toEqual({
+      kind: "offer",
+      committed: 30_000_000n,
+    });
   });
 
   test("without a passkey the owner is sent to Settings: the program refuses a close without one", () => {

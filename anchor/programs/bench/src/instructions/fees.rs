@@ -36,7 +36,7 @@ use crate::error::BenchError;
 use crate::events::{FeesClaimed, FeesCollected};
 use crate::state::{LaunchRecord, SalePhase, TokenState};
 use crate::{
-    BENCH_FEES_SEED, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED, SALE_VAULT_SEED,
+    BENCH_FEES_SEED, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED, SALE_VAULT_SEED,
     TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
@@ -53,6 +53,9 @@ fn claim_into_vault<'info>(
     payer: &Signer<'info>,
     system_program: &Program<'info, System>,
 ) -> Result<u64> {
+    // The accounts DAMM v2 checks, checked by Bench too; after the call,
+    // Bench also checks it took nothing (`Damm::claim_fees`).
+    damm.check_accounts()?;
     let wsol_before = pull_wsol.amount;
     damm.claim_fees()?;
     pull_wsol.reload()?;
@@ -341,17 +344,22 @@ pub struct ClaimFees<'info> {
     /// CHECK: the program-owned position (pinned by the launch record).
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
-    /// CHECK: the position NFT's account; DAMM v2 checks it holds this position's NFT for the token state.
+    /// The position NFT's account: a Token-2022 account holding this
+    /// position's NFT for the token state (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     pub position_nft_account: UncheckedAccount<'info>,
-    /// CHECK: the pool's token vault; DAMM v2 checks it against the pool.
+    /// The pool's token vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_a_vault: UncheckedAccount<'info>,
-    /// CHECK: the pool's SOL vault; DAMM v2 checks it against the pool.
+    /// The pool's SOL vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_b_vault: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
-    /// CHECK: DAMM v2's event authority; it checks it.
+    /// CHECK: DAMM v2's event authority (address checked).
+    #[account(address = DAMM_EVENT_AUTHORITY @ BenchError::WrongEventAuthority)]
     pub damm_event_authority: UncheckedAccount<'info>,
     /// CHECK: the DAMM v2 program (address checked).
     #[account(address = cp_amm::ID @ BenchError::WrongDammProgram)]
@@ -422,17 +430,22 @@ pub struct CollectFees<'info> {
     /// CHECK: the program-owned position (pinned by the launch record).
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
-    /// CHECK: the position NFT's account; DAMM v2 checks it holds this position's NFT for the token state.
+    /// The position NFT's account: a Token-2022 account holding this
+    /// position's NFT for the token state (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     pub position_nft_account: UncheckedAccount<'info>,
-    /// CHECK: the pool's token vault; DAMM v2 checks it against the pool.
+    /// The pool's token vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_a_vault: UncheckedAccount<'info>,
-    /// CHECK: the pool's SOL vault; DAMM v2 checks it against the pool.
+    /// The pool's SOL vault: the one the pool names (`Damm::check_accounts`).
+    /// CHECK: checked by Bench, and again by DAMM v2.
     #[account(mut)]
     pub damm_token_b_vault: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
-    /// CHECK: DAMM v2's event authority; it checks it.
+    /// CHECK: DAMM v2's event authority (address checked).
+    #[account(address = DAMM_EVENT_AUTHORITY @ BenchError::WrongEventAuthority)]
     pub damm_event_authority: UncheckedAccount<'info>,
     /// CHECK: the DAMM v2 program (address checked).
     #[account(address = cp_amm::ID @ BenchError::WrongDammProgram)]

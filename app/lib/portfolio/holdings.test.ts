@@ -87,7 +87,8 @@ function tokenState(fields: { mint: Address; number: number }): Uint8Array {
       presaleTotal: 0n,
       depositors: 1,
       closedAt: 0n,
-      reserved: new Uint8Array(44),
+      reopenedAt: 0n,
+      reserved: new Uint8Array(36),
     })
   );
 }

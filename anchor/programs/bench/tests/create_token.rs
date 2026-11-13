@@ -60,7 +60,7 @@ fn verify_token(env: &Env, want: &Expected) {
     assert_eq!(state.presale_total, 0);
     assert_eq!(state.depositors, 0);
     assert_eq!(state.closed_at, 0);
-    assert_eq!(state.reserved, [0u8; 44]);
+    assert_eq!(state.reserved, [0u8; 36]);
 
     // One token per number.
     let raw = env.svm.get_account(&token_number_pda(want.number)).expect("token number");
@@ -290,7 +290,7 @@ fn the_admin_names_the_bench_payer_and_it_confirms() {
     let global = env.global();
     assert_eq!(global.bench_payer, first.pubkey());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.reserved, [0u8; 49]);
+    assert_eq!(global.reserved, [0u8; 17]);
     assert_eq!(global.origin(), ORIGIN.as_bytes());
 
     // Rotating: the old payer stays until the new one confirms.
@@ -772,7 +772,7 @@ fn a_step_2_global_still_loads_with_the_payer_unset() {
     assert!(!global.has_bench_payer());
     assert!(!global.has_approval_signer());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.reserved, [0u8; 49]);
+    assert_eq!(global.reserved, [0u8; 17]);
 
     // Step 2's instructions still work on it, and tokens wait for the payer.
     ok(env.send(&[set_origin_ix(&admin.pubkey(), b"https://bench.markets")], &[&admin]));

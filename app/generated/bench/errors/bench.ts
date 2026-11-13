@@ -189,6 +189,24 @@ export const BENCH_ERROR__NO_PENDING_BENCH_PAYER = 0x17c4; // 6084
 export const BENCH_ERROR__NOT_PENDING_BENCH_PAYER = 0x17c5; // 6085
 /** BenchPayerNotWallet: Bench's payer must be a wallet: an account of the System Program without data */
 export const BENCH_ERROR__BENCH_PAYER_NOT_WALLET = 0x17c6; // 6086
+/** WrongPoolVault: Not this pool's vault */
+export const BENCH_ERROR__WRONG_POOL_VAULT = 0x17c7; // 6087
+/** WrongPositionNftAccount: Not the account holding this position's NFT for the token */
+export const BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT = 0x17c8; // 6088
+/** WrongEventAuthority: Not DAMM v2's event authority */
+export const BENCH_ERROR__WRONG_EVENT_AUTHORITY = 0x17c9; // 6089
+/** UnexpectedPoolPrices: The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed */
+export const BENCH_ERROR__UNEXPECTED_POOL_PRICES = 0x17ca; // 6090
+/** DammTookTooMuch: DAMM v2 took more from Bench's accounts than it was offered */
+export const BENCH_ERROR__DAMM_TOOK_TOO_MUCH = 0x17cb; // 6091
+/** SaleJustReopened: The sale reopened less than a day ago: depositors have until then to withdraw */
+export const BENCH_ERROR__SALE_JUST_REOPENED = 0x17cc; // 6092
+/** NoPendingAdmin: No new admin waits to confirm */
+export const BENCH_ERROR__NO_PENDING_ADMIN = 0x17cd; // 6093
+/** NotPendingAdmin: Only the admin the current one named can confirm it */
+export const BENCH_ERROR__NOT_PENDING_ADMIN = 0x17ce; // 6094
+/** InvalidAdmin: Not an address that can be Bench's admin */
+export const BENCH_ERROR__INVALID_ADMIN = 0x17cf; // 6095
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -204,11 +222,13 @@ export type BenchError =
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_WALLET
   | typeof BENCH_ERROR__CLOSE_LAPSED
+  | typeof BENCH_ERROR__DAMM_TOOK_TOO_MUCH
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
   | typeof BENCH_ERROR__EMPTY_SALE
   | typeof BENCH_ERROR__EMPTY_TICKET
+  | typeof BENCH_ERROR__INVALID_ADMIN
   | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
   | typeof BENCH_ERROR__INVALID_DAMM_CONFIG
@@ -225,6 +245,7 @@ export type BenchError =
   | typeof BENCH_ERROR__MINT_NOT_BEFORE_WSOL
   | typeof BENCH_ERROR__MISSING_APPROVAL
   | typeof BENCH_ERROR__MISSING_PASSKEY_SIGNATURE
+  | typeof BENCH_ERROR__NO_PENDING_ADMIN
   | typeof BENCH_ERROR__NO_PENDING_BENCH_PAYER
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
   | typeof BENCH_ERROR__NO_RESTART_PENDING
@@ -235,6 +256,7 @@ export type BenchError =
   | typeof BENCH_ERROR__NOTHING_TO_COLLECT
   | typeof BENCH_ERROR__NOTHING_TO_SWEEP
   | typeof BENCH_ERROR__NOT_LIVE
+  | typeof BENCH_ERROR__NOT_PENDING_ADMIN
   | typeof BENCH_ERROR__NOT_PENDING_BENCH_PAYER
   | typeof BENCH_ERROR__NOT_TOP_LEVEL
   | typeof BENCH_ERROR__NOT_UPGRADE_AUTHORITY
@@ -252,6 +274,7 @@ export type BenchError =
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
   | typeof BENCH_ERROR__RESTART_PENDING
+  | typeof BENCH_ERROR__SALE_JUST_REOPENED
   | typeof BENCH_ERROR__SALE_NOT_CLOSED
   | typeof BENCH_ERROR__SALE_NOT_OPEN
   | typeof BENCH_ERROR__SUPPLY_NOT_IN_POOL
@@ -261,11 +284,13 @@ export type BenchError =
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
   | typeof BENCH_ERROR__TREASURY_BELOW_RENT
   | typeof BENCH_ERROR__TREASURY_NOT_SET
+  | typeof BENCH_ERROR__UNEXPECTED_POOL_PRICES
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
   | typeof BENCH_ERROR__WRONG_DAMM_CONFIG
   | typeof BENCH_ERROR__WRONG_DAMM_PROGRAM
+  | typeof BENCH_ERROR__WRONG_EVENT_AUTHORITY
   | typeof BENCH_ERROR__WRONG_MINT
   | typeof BENCH_ERROR__WRONG_OWNER
   | typeof BENCH_ERROR__WRONG_PASSKEY
@@ -274,7 +299,9 @@ export type BenchError =
   | typeof BENCH_ERROR__WRONG_PAYOUT_TICKET
   | typeof BENCH_ERROR__WRONG_POOL
   | typeof BENCH_ERROR__WRONG_POOL_AUTHORITY
+  | typeof BENCH_ERROR__WRONG_POOL_VAULT
   | typeof BENCH_ERROR__WRONG_POSITION
+  | typeof BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT
   | typeof BENCH_ERROR__WRONG_SYSVAR
   | typeof BENCH_ERROR__WRONG_TICKET
   | typeof BENCH_ERROR__WRONG_TREASURY;
@@ -295,11 +322,13 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
     [BENCH_ERROR__BENCH_PAYER_NOT_WALLET]: `Bench's payer must be a wallet: an account of the System Program without data`,
     [BENCH_ERROR__CLOSE_LAPSED]: `The close lapsed: the owner has to close the trusted sale again`,
+    [BENCH_ERROR__DAMM_TOOK_TOO_MUCH]: `DAMM v2 took more from Bench's accounts than it was offered`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
+    [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
     [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
@@ -316,6 +345,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so the token is always token A`,
     [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
+    [BENCH_ERROR__NO_PENDING_ADMIN]: `No new admin waits to confirm`,
     [BENCH_ERROR__NO_PENDING_BENCH_PAYER]: `No new payer waits to confirm`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
     [BENCH_ERROR__NO_RESTART_PENDING]: `No restart is pending`,
@@ -326,6 +356,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__NOTHING_TO_COLLECT]: `Nothing to collect for Bench`,
     [BENCH_ERROR__NOTHING_TO_SWEEP]: `Nothing to forward to the treasury`,
     [BENCH_ERROR__NOT_LIVE]: `The token isn't live`,
+    [BENCH_ERROR__NOT_PENDING_ADMIN]: `Only the admin the current one named can confirm it`,
     [BENCH_ERROR__NOT_PENDING_BENCH_PAYER]: `Only the payer the admin named can confirm it`,
     [BENCH_ERROR__NOT_TOP_LEVEL]: `This instruction must be called directly in the transaction, not through another program`,
     [BENCH_ERROR__NOT_UPGRADE_AUTHORITY]: `Only the program's upgrade authority may initialize the global settings`,
@@ -343,6 +374,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,
     [BENCH_ERROR__RESTART_PENDING]: `A restart is pending: reseed has to run before the next pull`,
+    [BENCH_ERROR__SALE_JUST_REOPENED]: `The sale reopened less than a day ago: depositors have until then to withdraw`,
     [BENCH_ERROR__SALE_NOT_CLOSED]: `The trusted sale isn't closed, or the token is already live`,
     [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
     [BENCH_ERROR__SUPPLY_NOT_IN_POOL]: `The pool didn't take the full supply`,
@@ -352,11 +384,13 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
     [BENCH_ERROR__TREASURY_BELOW_RENT]: `The treasury would hold less than its rent minimum`,
     [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
+    [BENCH_ERROR__UNEXPECTED_POOL_PRICES]: `The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
     [BENCH_ERROR__WRONG_DAMM_CONFIG]: `Not Bench's DAMM v2 config`,
     [BENCH_ERROR__WRONG_DAMM_PROGRAM]: `Not the DAMM v2 program`,
+    [BENCH_ERROR__WRONG_EVENT_AUTHORITY]: `Not DAMM v2's event authority`,
     [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,
     [BENCH_ERROR__WRONG_OWNER]: `These pull keys belong to another owner`,
     [BENCH_ERROR__WRONG_PASSKEY]: `The proof is not signed by the key being registered`,
@@ -365,7 +399,9 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__WRONG_PAYOUT_TICKET]: `Not a ticket of this token's trusted sale`,
     [BENCH_ERROR__WRONG_POOL]: `Not this token's pool`,
     [BENCH_ERROR__WRONG_POOL_AUTHORITY]: `Not DAMM v2's pool authority`,
+    [BENCH_ERROR__WRONG_POOL_VAULT]: `Not this pool's vault`,
     [BENCH_ERROR__WRONG_POSITION]: `Not this token's position`,
+    [BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT]: `Not the account holding this position's NFT for the token`,
     [BENCH_ERROR__WRONG_SYSVAR]: `Not the Instructions sysvar`,
     [BENCH_ERROR__WRONG_TICKET]: `This ticket belongs to another depositor or token`,
     [BENCH_ERROR__WRONG_TREASURY]: `Not the treasury in the settings`,

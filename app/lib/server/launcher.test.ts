@@ -1261,7 +1261,9 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
           benchFeesBump: 0,
           // No payer waits to confirm: unset reads as the zero address.
           pendingBenchPayer: SYSTEM_PROGRAM,
-          reserved: new Uint8Array(49),
+          // No admin waits to confirm either.
+          pendingAdmin: SYSTEM_PROGRAM,
+          reserved: new Uint8Array(17),
         })
       )
     );
@@ -2531,10 +2533,11 @@ describe("payOutToken", () => {
     expect(6 * PAYOUT_BATCH_SIZE + 1).toBeLessThanOrEqual(MAX_TRACE);
     // 11 fixed accounts and three per depositor.
     expect(11 + 3 * PAYOUT_BATCH_SIZE).toBeLessThanOrEqual(MAX_ACCOUNTS);
-    // About 20,000 compute units per depositor with a creation: 199,753 for ten.
+    // About 23,000 compute units per depositor with a creation: 232,435 for
+    // ten (step 10, part 6), and half as much again for the address search.
     expect(
       PAYOUT_COMPUTE_UNITS_BASE + 10 * PAYOUT_COMPUTE_UNITS_PER_DEPOSITOR
-    ).toBeGreaterThan(199_753);
+    ).toBeGreaterThan((232_435 * 3) / 2);
     expect(PAYOUT_PRIORITY_FEE).toEqual({
       startLamports: 5_000n,
       maxLamports: 200_000n,
@@ -5669,7 +5672,8 @@ describe("the launcher's dependencies from the settings", () => {
           presaleTotal: 2n * SOL,
           depositors: 3,
           closedAt: CLOSED_AT,
-          reserved: new Uint8Array(44),
+          reopenedAt: 0n,
+          reserved: new Uint8Array(36),
         })
       ).toString("base64");
     const account = (data: string) => ({

@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 
-use crate::CLOSE_LAPSE;
+use crate::{CLOSE_LAPSE, REOPEN_WAIT};
 
 /// Where a token's trusted sale stands: `Open` from token creation on, `Closed`
 /// by the owner's `close_sale`, `Live` once `launch` has run.
@@ -44,13 +44,18 @@ pub struct TokenState {
     /// Unix time of the owner's `close_sale`; 0 while the sale is open. A token
     /// state from before this field existed reads as 0.
     pub closed_at: i64,
+    /// Unix time a lapsed close reopened the sale: its `closed_at` plus
+    /// `CLOSE_LAPSE`, 0 if it never did. The owner can't close again until
+    /// `REOPEN_WAIT` after it. Taken from `reserved` (step 10), so a token
+    /// state from before reads as 0.
+    pub reopened_at: i64,
     /// Room for later steps. All zero for now.
-    pub reserved: [u8; 44],
+    pub reserved: [u8; 36],
 }
 
 impl TokenState {
     /// 152 bytes.
-    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 8 + 4 + 8 + 44;
+    pub const SPACE: usize = 8 + 32 + 32 + 4 + 1 + 8 + 1 + 1 + 1 + 8 + 4 + 8 + 8 + 36;
     /// Offset of `mint`, for memcmp filters (mint → token state).
     pub const MINT_OFFSET: usize = 40;
 
@@ -61,16 +66,27 @@ impl TokenState {
     }
 
     /// Reopens a sale whose close has lapsed: depositors can withdraw again,
-    /// connections can deposit, and the owner can close again later. Every
-    /// instruction that needs an open sale calls this first, so nobody has to
-    /// send a transaction to reopen it. Returns whether it reopened.
+    /// connections can deposit, and the owner can close again from
+    /// `REOPEN_WAIT` after the lapse. Every instruction that needs an open
+    /// sale calls this first, so nobody has to send a transaction to reopen
+    /// it. Returns whether it reopened.
     pub fn settle_lapse(&mut self, now: i64) -> bool {
         if !self.close_lapsed(now) {
             return false;
         }
         self.phase = SalePhase::Open;
+        // When it lapsed, not when this runs: the wait counts from the lapse.
+        self.reopened_at = self.closed_at.saturating_add(CLOSE_LAPSE);
         self.closed_at = 0;
         true
+    }
+
+    /// Whether the owner may close the sale at `now`: not within
+    /// `REOPEN_WAIT` of a lapse that reopened it. 0 means it never reopened:
+    /// a lapse's time is a close's time plus `CLOSE_LAPSE`, and a close's is
+    /// never 0.
+    pub fn may_close(&self, now: i64) -> bool {
+        self.reopened_at == 0 || now >= self.reopened_at.saturating_add(REOPEN_WAIT)
     }
 }
 

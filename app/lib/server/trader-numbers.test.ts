@@ -42,7 +42,8 @@ function tokenState(owner: Address, number: number): ChainAccount {
         presaleTotal: 0n,
         depositors: 0,
         closedAt: 0n,
-        reserved: new Uint8Array(44),
+        reopenedAt: 0n,
+        reserved: new Uint8Array(36),
       })
     ),
   } as ChainAccount;
