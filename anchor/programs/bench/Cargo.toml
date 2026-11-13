@@ -47,7 +47,7 @@ bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 
 [dev-dependencies]
 # `precompiles` loads the secp256r1 precompile, so the tests verify real signatures.
-litesvm = { version = "0.16.0", features = ["precompiles"] }
+litesvm = { version = "0.16.0", features = ["precompiles", "register-tracing"] }
 solana-sdk = "4.0.1"
 # Software passkey for the tests: P-256 ECDSA with deterministic (RFC 6979) signatures.
 p256 = { version = "0.13", features = ["ecdsa", "sha256", "pkcs8"] }

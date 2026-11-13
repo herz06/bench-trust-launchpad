@@ -8,6 +8,7 @@
 #![allow(dead_code)]
 
 pub mod launchpad;
+pub mod payouts;
 pub mod pulls;
 
 use anchor_lang::{AccountDeserialize, InstructionData, ToAccountMetas};
@@ -49,8 +50,23 @@ pub const P256_ORDER: [u8; 32] = [
 
 pub type TxResult = Result<TransactionMetadata, FailedTransactionMetadata>;
 
+/// Bench's program as `anchor build` left it, read once when the first test
+/// runs, not compiled into the tests: a rebuilt program needs no rebuilt
+/// tests. `BENCH_PROGRAM_SO` names another build to test instead (the run
+/// that removes each of the program's checks once uses it).
 pub fn program_bytes() -> &'static [u8] {
-    include_bytes!("../../../../target/deploy/bench.so")
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let chosen = std::env::var("BENCH_PROGRAM_SO").ok();
+        let path = chosen
+            .clone()
+            .unwrap_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy/bench.so").to_string());
+        let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("{path} is missing: run `anchor build` first"));
+        if chosen.is_some() {
+            eprintln!("BENCH_PROGRAM_SO: testing {path}, SHA-256 {}", hex(&sha256(&bytes)));
+        }
+        bytes
+    })
 }
 
 /// The test-only program that passes an instruction on through CPI

@@ -457,6 +457,47 @@ impl Launchpad {
     pub fn position(&self) -> cp_amm::accounts::Position {
         read_damm(&self.env, &self.addresses().position)
     }
+
+    // ---------------------------------------------------------- a second token
+
+    /// Runs `f` with `other` as this launchpad's token, then switches back:
+    /// every helper then works on the other token, in the same world.
+    pub fn as_token<R>(&mut self, other: &OtherToken, f: impl FnOnce(&mut Self) -> R) -> R {
+        let owner = std::mem::replace(&mut self.owner, other.owner.insecure_clone());
+        let mint = std::mem::replace(&mut self.mint, other.mint);
+        let result = f(self);
+        self.owner = owner;
+        self.mint = mint;
+        result
+    }
+
+    /// A second token in this world, number `number`, with one deposit per
+    /// amount from new wallets. Its trusted sale stays open.
+    pub fn other_token(&mut self, number: u32, deposits: &[u64]) -> (OtherToken, Vec<Keypair>) {
+        let owner = Keypair::new();
+        let (mint, result) = self.env.create_token(&owner.pubkey(), number);
+        ok(result);
+        let other = OtherToken { owner, mint: mint.pubkey() };
+        let wallets = self.as_token(&other, |pad| deposits.iter().map(|amount| pad.deposit(*amount)).collect());
+        (other, wallets)
+    }
+
+    /// The same, closed by its owner and launched by Bench's payer.
+    pub fn other_live_token(&mut self, number: u32, deposits: &[u64]) -> (OtherToken, Vec<Keypair>) {
+        let (other, wallets) = self.other_token(number, deposits);
+        let payer = self.env.payer.insecure_clone();
+        self.as_token(&other, |pad| {
+            pad.close();
+            send_launch(pad, &payer);
+        });
+        (other, wallets)
+    }
+}
+
+/// Another token in a launchpad's world (`Launchpad::other_token`).
+pub struct OtherToken {
+    pub owner: Keypair,
+    pub mint: Pubkey,
 }
 
 /// Reads one of DAMM v2's zero-copy accounts (8 bytes of discriminator, then

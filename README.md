@@ -148,6 +148,8 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 
 `anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`).
 
+The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build.
+
 ## Database
 
 `packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back), `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token") and `0012_token_holders` (who holds each live token, as the holders job read it; see Leaderboard). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
