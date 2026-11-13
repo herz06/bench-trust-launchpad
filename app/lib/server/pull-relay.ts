@@ -2,6 +2,7 @@ import "server-only";
 import {
   decompileTransactionMessage,
   getBase64EncodedWireTransaction,
+  isWritableRole,
   getCompiledTransactionMessageDecoder,
   getCompiledTransactionMessageEncoder,
   getPublicKeyFromAddress,
@@ -24,7 +25,7 @@ import {
   WITHDRAW_ALL_DISCRIMINATOR,
   type PasskeyApprovalArgs,
 } from "../../generated/bench";
-import { parseTipInstruction } from "../pull/jito";
+import { getTipInstruction, parseTipInstruction } from "../pull/jito";
 import {
   buildWithdrawAllInstruction,
   PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
@@ -33,7 +34,7 @@ import type { MessageSigner } from "./bench-payer";
 import { readLaunchRecord, readTokenState } from "./launch-chain";
 import {
   decodeWireTransaction,
-  MAX_PRIORITY_FEE_LAMPORTS,
+  malformedV1Message,
   RelayError,
   SECP256R1_PROGRAM_ADDRESS,
 } from "./pull-key-relay";
@@ -194,12 +195,11 @@ function checkBudget(config: V1TransactionConfig | undefined) {
     throw badTransaction(
       `The transaction must set a loaded accounts data size limit of at most ${MAX_PULL_LOADED_ACCOUNTS_DATA_SIZE} bytes`
     );
-  if (
-    priorityFeeLamports !== undefined &&
-    priorityFeeLamports > MAX_PRIORITY_FEE_LAMPORTS
-  )
+  // Bench pays the fee, and its pages set no priority fee: a member's own
+  // client can't make Bench pay one (decided 2026-11-13, step 10).
+  if (priorityFeeLamports !== undefined)
     throw badTransaction(
-      `The priority fee may be at most ${MAX_PRIORITY_FEE_LAMPORTS} lamports`
+      "Bench pays this transaction's fee, so it carries no priority fee"
     );
   if (heapSize !== undefined)
     throw badTransaction("A pull doesn't need a larger heap");
@@ -220,15 +220,16 @@ export type ExpectedPull = {
 /**
  * Checks that a transaction is exactly the expected member's pull, and
  * returns its blockhash:
- * - a version 1 message paid by bench_payer, with both limits within the caps;
+ * - a version 1 message a cluster can read as kit does (malformedV1Message),
+ *   paid by bench_payer, with both limits within the caps;
  * - one passkey check of one signature, with no accounts;
  * - `withdraw_all`, the same instruction, account for account and byte for
  *   byte, that Bench builds for this wallet, token and pool with the
  *   approval the transaction carries;
  * - with `tip`: one transfer from bench_payer to one of Jito's tip accounts,
  *   within the limits, naming Jito's marker; without: no third instruction;
- * - no account that these don't use, and no signer besides bench_payer and
- *   the wallet.
+ * - no account that these don't use, no signer besides bench_payer and the
+ *   wallet, and nothing writable that these don't write.
  */
 export async function checkPullTransaction(
   transaction: Transaction,
@@ -252,6 +253,8 @@ export async function checkPullTransaction(
     throw badTransaction("The transaction message has unexpected bytes");
   if (compiled.version !== 1)
     throw badTransaction("Only version 1 transactions are relayed");
+  const malformed = malformedV1Message(compiled);
+  if (malformed) throw badTransaction(malformed);
   let message;
   try {
     message = decompileTransactionMessage(compiled);
@@ -335,6 +338,9 @@ export async function checkPullTransaction(
     programAddress,
     ...wantAccounts.map((account) => account.address),
   ]);
+  // What the tip may write: from the tip Bench builds itself, not from the
+  // message, so the writable rule below holds its roles too.
+  let tipAccounts: Instruction["accounts"] = [];
   if (expected.tip) {
     const parsed = parseTipInstruction(tip);
     if (!parsed || parsed.payer !== expected.benchPayer)
@@ -343,22 +349,45 @@ export async function checkPullTransaction(
       );
     named.add(tip.programAddress);
     for (const account of tip.accounts ?? []) named.add(account.address);
+    tipAccounts = getTipInstruction(parsed).accounts;
   }
 
-  // Nothing else: no account the pull doesn't use, no further signer.
+  // Nothing else: no account the pull doesn't use, no further signer, and
+  // nothing writable that withdraw_all and the tip don't write (the
+  // programs' own accounts included).
   const accounts = compiled.staticAccounts;
   if (
     accounts.length !== named.size ||
     accounts.some((account) => !named.has(account))
   )
     throw badTransaction("The transaction names accounts a pull doesn't use");
-  const signers = accounts.slice(0, compiled.header.numSignerAccounts);
+  const {
+    numSignerAccounts,
+    numReadonlySignerAccounts,
+    numReadonlyNonSignerAccounts,
+  } = compiled.header;
+  const signers = accounts.slice(0, numSignerAccounts);
   if (
     signers.length !== 2 ||
     !signers.includes(expected.benchPayer) ||
     !signers.includes(expected.wallet)
   )
     throw badTransaction("The transaction has unexpected signers");
+  const written = new Set<Address>(
+    [...wantAccounts, ...(tipAccounts ?? [])]
+      .filter((account) => isWritableRole(account.role))
+      .map((account) => account.address)
+  );
+  const writable = (index: number) =>
+    index < numSignerAccounts
+      ? index < numSignerAccounts - numReadonlySignerAccounts
+      : index < accounts.length - numReadonlyNonSignerAccounts;
+  if (
+    accounts.some((account, index) => writable(index) !== written.has(account))
+  )
+    throw badTransaction(
+      "Only what withdraw_all and the tip write may be writable"
+    );
 
   return { blockhash: compiled.lifetimeToken as string as Blockhash };
 }

@@ -1,0 +1,1504 @@
+import "./test-env";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import fc from "fast-check";
+import {
+  createKeyPairFromPrivateKeyBytes,
+  getAddressDecoder,
+  getAddressFromPublicKey,
+  getBase64Decoder,
+  signBytes,
+  type Address,
+} from "@solana/kit";
+import {
+  benchHandleOf,
+  displayNameOf,
+  emailCodeOf,
+  emailOf,
+} from "../onboarding/rules";
+import { TERMS_VERSION } from "../onboarding/terms";
+import type { OnboardingState } from "../onboarding/types";
+import { propertyOptions } from "../property-testing";
+import type { AccountSettings } from "../settings/types";
+import {
+  handleCancelEmailChange,
+  handleChangeDisplayName,
+  handleConfirmEmailChange,
+  handleStartEmailChange,
+  type SettingsHandlerDependencies,
+} from "./account-settings-handlers";
+import {
+  handleLogout,
+  handleXSignIn,
+  type SignInDependencies,
+} from "./auth-handlers";
+import type { MessageSigner } from "./bench-payer";
+import {
+  handleClaimFeesPrepare,
+  handleClaimFeesRelay,
+  type ClaimFeesHandlerDependencies,
+} from "./claim-fees-handlers";
+import {
+  handleCloseSalePrepare,
+  handleCloseSaleRelay,
+  type CloseSaleHandlerDependencies,
+} from "./close-sale-handlers";
+import type { CloseSaleDependencies } from "./close-sale-relay";
+import {
+  handleAccept,
+  handleInvite,
+  type ConnectionsHandlerDependencies,
+} from "./connections-handlers";
+import { InviteError } from "./invites";
+import {
+  handleAcceptTerms,
+  handleConfirmEmail,
+  handleSignUpProfile,
+  type OnboardingHandlerDependencies,
+} from "./onboarding-handlers";
+import { createMemoryPendingCloseStore } from "./pending-closes";
+import {
+  handlePublishProfile,
+  type ProfileHandlerDependencies,
+} from "./profile-handlers";
+import { handlePullRelay, type PullHandlerDependencies } from "./pull-handler";
+import {
+  handleRelayRequest as handlePullKeyRelay,
+  type RelayHandlerDependencies,
+} from "./relay-handler";
+import { setup as claimWorld } from "./test-claim-fees";
+import { MEMBER, setup as pullWorld } from "./test-pull";
+import {
+  createFakeChain,
+  deployPrograms,
+  writeToken,
+} from "./test-token-chain";
+import type { DepositRequester } from "./trusted-sale-access";
+import {
+  handlePrepareRequest as handleTrustedSalePrepare,
+  handleRelayRequest as handleTrustedSaleRelay,
+  type TrustedSaleHandlerDependencies,
+} from "./trusted-sale-handlers";
+import type { TrustedSaleDependencies } from "./trusted-sale-relay";
+
+/**
+ * Every production POST route under app/api (app/api/dev is dev-only), fed
+ * random bodies through its handler, with fakes for the session, the
+ * database, the chain, the RPC and every key: random JSON, wrong types for
+ * each field the route knows, huge strings, missing and extra fields, nested
+ * junk, text that isn't JSON, and no body at all, under various content
+ * types.
+ *
+ * The member asking is signed in, same-origin, has finished signing up,
+ * accepted the terms and is in the network, so a body reaches the deepest
+ * parsing a route does. For every body: the handler answers (it never
+ * throws), never 5xx, and a body that isn't the route's documented one is a
+ * 4xx with an error code. No key signs (Bench's payer, the approval key,
+ * the X/Turnkey sign-in) and nothing is simulated or sent for such a body.
+ * The pull-keys route runs as a production build does: without dev members.
+ *
+ * A body that is the route's documented one may go through: that is the
+ * route's job (a valid deposit body is the one case where the approval key
+ * signs, in prepare, as documented). Logout reads no body: any same-origin
+ * POST signs out (auth-handlers.ts), which is asserted as such.
+ */
+
+const ORIGIN = "http://localhost:3002";
+const ME = "11111111-1111-4111-8111-111111111111";
+const OWNER_ID = "22222222-2222-4222-8222-222222222222";
+const TIMEOUT_MS = 600_000;
+const SOL = 1_000_000_000n;
+
+// ---------------------------------------------------------------- what is sent
+
+type Body =
+  | { kind: "json"; value: unknown }
+  | { kind: "text"; text: string }
+  | { kind: "empty" };
+type Sent = { body: Body; contentType: string | null };
+
+function requestOf(path: string, sent: Sent): Request {
+  const headers: Record<string, string> = { origin: ORIGIN };
+  if (sent.contentType !== null) headers["content-type"] = sent.contentType;
+  const text =
+    sent.body.kind === "json"
+      ? JSON.stringify(sent.body.value)
+      : sent.body.kind === "text"
+        ? sent.body.text
+        : undefined;
+  return new Request(`${ORIGIN}${path}`, {
+    method: "POST",
+    headers,
+    ...(text === undefined ? {} : { body: text }),
+  });
+}
+
+/** What the body is, as a handler's `request.json()` reads it; undefined where it can't. */
+function parsedBody(sent: Sent): unknown {
+  const text =
+    sent.body.kind === "json"
+      ? JSON.stringify(sent.body.value)
+      : sent.body.kind === "text"
+        ? sent.body.text
+        : "";
+  try {
+    return JSON.parse(text ?? "");
+  } catch {
+    return undefined;
+  }
+}
+
+/** A short text for a case's report. */
+function describeSent(sent: Sent): string {
+  const text =
+    sent.body.kind === "json"
+      ? JSON.stringify(sent.body.value)
+      : sent.body.kind === "text"
+        ? JSON.stringify(sent.body.text)
+        : "(no body)";
+  const shown =
+    text === undefined
+      ? "undefined"
+      : text.length > 300
+        ? `${text.slice(0, 300)}… (${text.length} characters)`
+        : text;
+  return `${sent.contentType ?? "no content type"}: ${shown}`;
+}
+
+/** A huge string: 4 KB to 100 KB of one character, or of random ones. */
+const huge = fc.oneof(
+  fc
+    .tuple(
+      fc.integer({ min: 4_097, max: 100_000 }),
+      fc.constantFrom("A", "a", "0", "1", "/", "+", "=", "é", "\u0000", " ")
+    )
+    .map(([length, character]) => character.repeat(length)),
+  fc.string({ minLength: 4_097, maxLength: 9_000 })
+);
+
+/** A value of any JSON type, deep or flat. */
+const anyJson = fc.oneof(
+  fc.jsonValue({ maxDepth: 3 }),
+  fc.jsonValue({ maxDepth: 12, depthSize: "large" })
+);
+
+/** A value of a type a field won't take, or of the right type but out of shape. */
+const wrongValue = fc.oneof(
+  fc.integer(),
+  fc.double({ noNaN: false }),
+  fc.boolean(),
+  fc.constant(null),
+  fc.array(fc.jsonValue({ maxDepth: 2 }), { maxLength: 5 }),
+  fc.dictionary(fc.string({ maxLength: 8 }), fc.jsonValue({ maxDepth: 2 }), {
+    maxKeys: 4,
+  }),
+  fc.string({ maxLength: 80 }),
+  fc.constantFrom("", " ", "null", "undefined", "0", "-1", "1e999", "NaN"),
+  huge
+);
+
+/** Keys a body may carry besides the route's own, those that trick objects included. */
+const extraKey = fc.oneof(
+  fc.string({ maxLength: 12 }),
+  fc.constantFrom(
+    "__proto__",
+    "constructor",
+    "prototype",
+    "toString",
+    "hasOwnProperty",
+    "memberId",
+    "wallet",
+    "owner",
+    "transaction",
+    "action"
+  )
+);
+
+/** Text that isn't (one) JSON value, or JSON a route can't take. */
+const notJson = fc.oneof(
+  fc.string({ maxLength: 200 }),
+  fc.constantFrom(
+    "",
+    " ",
+    "{",
+    "}",
+    "[",
+    "]",
+    "null",
+    "true",
+    "0",
+    "-0",
+    "1e999",
+    "NaN",
+    "undefined",
+    '{"a":',
+    '{"transaction":}',
+    '{"transaction": "x",}',
+    "\u0000",
+    "﻿{}",
+    "{}{}",
+    '"string"',
+    "[{}]"
+  ),
+  fc
+    .integer({ min: 1, max: 20_000 })
+    .map((depth) => "[".repeat(depth) + "]".repeat(depth)),
+  fc
+    .integer({ min: 1, max: 20_000 })
+    .map((depth) => '{"a":'.repeat(depth) + "1" + "}".repeat(depth)),
+  huge
+);
+
+const contentType = fc.constantFrom(
+  "application/json",
+  "application/json; charset=utf-8",
+  "text/plain",
+  "application/x-www-form-urlencoded",
+  "multipart/form-data; boundary=x",
+  null
+);
+
+/**
+ * Bodies for a route whose fields are `fields`: each field's arbitrary gives
+ * values close to what the route takes, so that the bodies reach its
+ * deeper checks.
+ */
+function bodies(
+  fields: Record<string, fc.Arbitrary<unknown>>,
+  /** Bodies of the route's own shape, to reach its checks past the schema. */
+  shaped?: fc.Arbitrary<Record<string, unknown>>
+): fc.Arbitrary<Sent> {
+  const names = Object.keys(fields);
+  const field = (name: string) =>
+    fc.oneof(
+      { weight: 3, arbitrary: fields[name] },
+      { weight: 2, arbitrary: wrongValue }
+    );
+  const nearlyRight = names.length
+    ? fc.record(
+        Object.fromEntries(names.map((name) => [name, field(name)])) as Record<
+          string,
+          fc.Arbitrary<unknown>
+        >,
+        { requiredKeys: [] }
+      )
+    : fc.constant({});
+  const withExtra = fc
+    .tuple(
+      nearlyRight,
+      fc.array(fc.tuple(extraKey, anyJson), { minLength: 1, maxLength: 3 })
+    )
+    .map(([object, extra]) => {
+      const out: Record<string, unknown> = { ...(object as object) };
+      // As an own property, as JSON.parse would give it, "__proto__" included.
+      for (const [key, value] of extra)
+        Object.defineProperty(out, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      return out;
+    });
+  const json = fc.oneof(
+    { weight: 2, arbitrary: anyJson },
+    { weight: 4, arbitrary: nearlyRight },
+    { weight: 2, arbitrary: withExtra },
+    { weight: 1, arbitrary: fc.array(nearlyRight, { maxLength: 3 }) },
+    ...(shaped ? [{ weight: 4, arbitrary: shaped }] : [])
+  );
+  return fc.record({
+    body: fc.oneof(
+      {
+        weight: 6,
+        arbitrary: json.map((value): Body => ({ kind: "json", value })),
+      },
+      {
+        weight: 2,
+        arbitrary: notJson.map((text): Body => ({ kind: "text", text })),
+      },
+      { weight: 1, arbitrary: fc.constant<Body>({ kind: "empty" }) }
+    ),
+    contentType,
+  });
+}
+
+// ---------------------------------------------------------------- values close to the documented ones
+
+const base58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const base58Text = (min: number, max: number) =>
+  fc
+    .array(fc.constantFrom(...base58), { minLength: min, maxLength: max })
+    .map((characters) => characters.join(""));
+const base64Of = (bytes: fc.Arbitrary<Uint8Array>) =>
+  bytes.map((b) => getBase64Decoder().decode(b));
+
+/**
+ * Strings a relay's `transaction` field might hold: base64 of random bytes,
+ * of bytes that start like a version 1 transaction (0x81, a signature
+ * count), of nothing at all, and text that isn't base64.
+ */
+const transactionText = fc.oneof(
+  base64Of(fc.uint8Array({ maxLength: 1_300 })),
+  base64Of(
+    fc
+      .tuple(
+        fc.constantFrom(0x80, 0x81, 0x82, 0x01, 0x00),
+        fc.nat({ max: 4 }),
+        fc.uint8Array({ maxLength: 400 })
+      )
+      .map(([version, signers, rest]) =>
+        Uint8Array.from([version, signers, ...rest])
+      )
+  ),
+  fc.string({ minLength: 1, maxLength: 100 }),
+  fc.constantFrom("A", "AA==", "====", "gQA=", "gQAA", "gQEA", "not base64!")
+);
+
+const sixDigits = fc
+  .array(fc.constantFrom(..."0123456789"), { minLength: 6, maxLength: 6 })
+  .map((digits) => digits.join(""));
+const codeText = fc.oneof(
+  sixDigits,
+  sixDigits.map((code) => ` ${code.slice(0, 3)} ${code.slice(3)} `),
+  fc.string({ maxLength: 70 })
+);
+const handleText = fc.oneof(
+  fc
+    .array(fc.constantFrom(..."abcdefghijklmnopqrstuvwxyz0123456789_"), {
+      minLength: 1,
+      maxLength: 20,
+    })
+    .map((characters) => characters.join("")),
+  fc.string({ maxLength: 70 })
+);
+const emailText = fc.oneof(fc.emailAddress(), fc.string({ maxLength: 70 }));
+const nameText = fc.oneof(
+  fc.string({ minLength: 2, maxLength: 50 }),
+  fc.string({ maxLength: 120 })
+);
+
+// ---------------------------------------------------------------- keys and counters
+
+/** An Ed25519 key from a seed number. */
+async function keyOf(seed: number) {
+  const bytes = new Uint8Array(32);
+  new DataView(bytes.buffer).setUint32(0, seed);
+  bytes[31] = 0x5e;
+  const keys = await createKeyPairFromPrivateKeyBytes(bytes);
+  return { keys, address: await getAddressFromPublicKey(keys.publicKey) };
+}
+
+/** A key that counts what it signs. */
+function countingSigner(
+  key: { keys: CryptoKeyPair; address: Address },
+  count: { signed: number }
+): MessageSigner {
+  return {
+    address: key.address,
+    sign: (message) => {
+      count.signed += 1;
+      return signBytes(key.keys.privateKey, message);
+    },
+  };
+}
+
+/** What a body may not reach: any signature, any RPC call that sends or simulates. */
+type Touches = { signed: number; sent: number; simulated: number };
+const untouched = (): Touches => ({ signed: 0, sent: 0, simulated: 0 });
+
+/** A refusal's JSON: `{ error: { code, message } }` with a string code. */
+async function refusalCode(response: Response): Promise<string | null> {
+  try {
+    const body = (await response.json()) as {
+      error?: { code?: unknown; message?: unknown };
+    };
+    return typeof body?.error?.code === "string" &&
+      typeof body.error.message === "string"
+      ? body.error.code
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The property every route shares: whatever `bodies` gives, the handler
+ * answers; never 5xx; a body that isn't `documented` is a 4xx with an error
+ * code, and leaves `touches` as it was. `allowedTouches` says what a
+ * documented body may do.
+ */
+function holds(input: {
+  sent: Sent;
+  call: (request: Request) => Promise<Response>;
+  path: string;
+  touches: Touches;
+  documented?: (body: unknown) => boolean;
+  allowedTouches?: (body: unknown) => Partial<Touches>;
+}): Promise<void> {
+  return throughCounters({
+    sent: input.sent,
+    path: input.path,
+    read: () => ({ ...input.touches }),
+    handler: input.call,
+    documented: input.documented,
+    allowed: input.allowedTouches,
+  });
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** An object with exactly these keys (a strict schema's shape). */
+const hasExactly = (value: unknown, keys: string[]) =>
+  isObject(value) &&
+  Object.keys(value).length === keys.length &&
+  keys.every((key) => Object.hasOwn(value, key));
+const isText = (value: unknown, min = 0, max = Infinity): value is string =>
+  typeof value === "string" && value.length >= min && value.length <= max;
+
+// ---------------------------------------------------------------- the console
+
+/** The handlers log refusals' codes; the tests keep the output clean. The pull's route logs nothing at all. */
+let logged: Array<ReturnType<typeof spyOn>>;
+beforeAll(() => {
+  logged = (["log", "info", "warn", "error", "debug"] as const).map((level) =>
+    spyOn(console, level).mockImplementation(() => {})
+  );
+});
+afterAll(() => {
+  for (const spy of logged) spy.mockRestore();
+  if (TALLY)
+    console.log(
+      [...tally.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, count]) => `${count}× ${key}`)
+        .join("\n")
+    );
+});
+
+/** ROUTES_TALLY=1: print how often each route answered what, to see that bodies reach each route's checks. */
+const TALLY = process.env.ROUTES_TALLY === "1";
+const tally = new Map<string, number>();
+
+// ---------------------------------------------------------------- the sign-in routes
+
+describe("POST /api/auth/x and /api/auth/logout", () => {
+  test(
+    "auth/x: junk is a 400 and never reaches the X/Turnkey sign-in",
+    async () => {
+      const touches = untouched();
+      const deps: SignInDependencies = {
+        sameOrigin: () => true,
+        configured: true,
+        signIn: async () => {
+          touches.signed += 1;
+          return {
+            userId: ME,
+            sessionJwt: "jwt",
+            expiresAt: new Date(2_000_000_000_000),
+          };
+        },
+        createSession: async () => {
+          touches.sent += 1;
+        },
+      };
+      await fc.assert(
+        fc.asyncProperty(
+          bodies({
+            code: fc.string({ minLength: 1, maxLength: 60 }),
+            codeVerifier: fc.oneof(
+              fc
+                .array(
+                  fc.constantFrom(
+                    ..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+                  ),
+                  { minLength: 43, maxLength: 128 }
+                )
+                .map((characters) => characters.join("")),
+              fc.string({ maxLength: 140 })
+            ),
+            publicKey: fc.oneof(
+              fc
+                .tuple(
+                  fc.constantFrom("02", "03"),
+                  fc.array(fc.constantFrom(..."0123456789abcdef"), {
+                    minLength: 64,
+                    maxLength: 64,
+                  })
+                )
+                .map(([prefix, hex]) => prefix + hex.join("")),
+              fc.string({ maxLength: 70 })
+            ),
+          }),
+          (sent) =>
+            holds({
+              sent,
+              call: (request) => handleXSignIn(request, deps),
+              path: "/api/auth/x",
+              touches,
+              // The sign-in's schema: these three, extra keys ignored.
+              documented: (body) =>
+                isObject(body) &&
+                isText(body.code, 1, 2048) &&
+                typeof body.codeVerifier === "string" &&
+                /^[A-Za-z0-9\-._~]{43,128}$/.test(body.codeVerifier) &&
+                typeof body.publicKey === "string" &&
+                /^0[23][0-9a-f]{64}$/.test(body.publicKey),
+              allowedTouches: () => ({ signed: 1, sent: 1 }),
+            })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "auth/logout reads no body: any same-origin POST signs out, as documented",
+    async () => {
+      let destroyed = 0;
+      await fc.assert(
+        fc.asyncProperty(bodies({}), async (sent) => {
+          const before = destroyed;
+          const response = await handleLogout(
+            requestOf("/api/auth/logout", sent),
+            {
+              sameOrigin: () => true,
+              destroySession: async () => {
+                destroyed += 1;
+              },
+            }
+          );
+          expect(response.status).toBe(200);
+          expect(await response.json()).toEqual({ signedOut: true });
+          expect(destroyed - before).toBe(1);
+        }),
+        propertyOptions(100)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- connections
+
+describe("POST /api/connections/invites and /accept", () => {
+  /** Nobody to invite, no invite to accept: the database and X know nothing. */
+  function deps(touches: Touches): ConnectionsHandlerDependencies {
+    return {
+      sameOrigin: () => true,
+      member: async () => ({ id: ME, xUserId: "1001", setUp: true }),
+      isNetworkMember: async () => true,
+      allow: () => true,
+      overview: async () => {
+        throw new Error("not asked here");
+      },
+      normalizeHandle: (typed) => {
+        const handle = typed.trim().replace(/^@/, "").toLowerCase();
+        return /^[a-z0-9_]{1,15}$/.test(handle) ? handle : null;
+      },
+      assertInvitesLeft: async () => {},
+      lookUp: async () => ({ kind: "none" }),
+      search: async () => [],
+      sendInvite: async () => {
+        touches.sent += 1;
+        return { requestId: "r", mailTo: null };
+      },
+      acceptInvite: async () => {
+        throw new InviteError(
+          "not_found",
+          404,
+          "This invite is no longer available"
+        );
+      },
+      mailInvitation: () => {
+        touches.sent += 1;
+      },
+      openTokens: () => {
+        touches.sent += 1;
+      },
+      now: () => 1_762_900_000_000,
+    };
+  }
+
+  test(
+    "invites: every body is a 4xx; no invite is stored or mailed",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({ handle: handleText }), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleInvite(request, deps(touches)),
+            path: "/api/connections/invites",
+            touches,
+          })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "accept: every body is a 4xx; no token is opened",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(
+          bodies({
+            requestId: fc.oneof(fc.uuid(), fc.string({ maxLength: 80 })),
+          }),
+          (sent) =>
+            holds({
+              sent,
+              call: (request) => handleAccept(request, deps(touches)),
+              path: "/api/connections/accept",
+              touches,
+            })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- signing up
+
+const STATE: OnboardingState = {
+  terms: { version: TERMS_VERSION, accepted: true },
+  onboarded: false,
+  profile: {
+    benchHandle: "lena.k",
+    name: "Lena K.",
+    xHandle: "lena_on_x",
+    xName: "Lena on X",
+  },
+  pendingEmail: "lena@example.com",
+  codeExpiresAt: 1_794_400_600,
+  resendAt: 1_794_400_060,
+};
+
+describe("POST /api/onboarding/terms, /profile and /confirm", () => {
+  function deps(touches: Touches): OnboardingHandlerDependencies {
+    return {
+      sameOrigin: () => true,
+      memberId: async () => ME,
+      allow: () => true,
+      state: async () => STATE,
+      acceptTerms: async () => {
+        touches.sent += 1;
+      },
+      startSignUp: async () => {
+        touches.sent += 1;
+      },
+      confirmSignUp: async () => {
+        touches.sent += 1;
+      },
+    };
+  }
+
+  test(
+    "terms: junk is a 4xx and accepts nothing",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(
+          bodies({
+            version: fc.oneof(
+              fc.constant(TERMS_VERSION),
+              fc.string({ maxLength: 70 })
+            ),
+          }),
+          (sent) =>
+            holds({
+              sent,
+              call: (request) => handleAcceptTerms(request, deps(touches)),
+              path: "/api/onboarding/terms",
+              touches,
+              documented: (body) =>
+                hasExactly(body, ["version"]) &&
+                (body as { version: unknown }).version === TERMS_VERSION,
+              allowedTouches: () => ({ sent: 1 }),
+            })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "profile: junk is a 4xx and starts no sign-up",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(
+          bodies({ benchHandle: handleText, name: nameText, email: emailText }),
+          (sent) =>
+            holds({
+              sent,
+              call: (request) => handleSignUpProfile(request, deps(touches)),
+              path: "/api/onboarding/profile",
+              touches,
+              documented: (body) => {
+                if (!hasExactly(body, ["benchHandle", "name", "email"]))
+                  return false;
+                const { benchHandle, name, email } = body as Record<
+                  string,
+                  unknown
+                >;
+                return (
+                  typeof benchHandle === "string" &&
+                  typeof name === "string" &&
+                  typeof email === "string" &&
+                  benchHandleOf(benchHandle) !== null &&
+                  displayNameOf(name) !== null &&
+                  emailOf(email) !== null
+                );
+              },
+              allowedTouches: () => ({ sent: 1 }),
+            })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "confirm: junk is a 4xx and no code is tried",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({ code: codeText }), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleConfirmEmail(request, deps(touches)),
+            path: "/api/onboarding/confirm",
+            touches,
+            documented: (body) =>
+              hasExactly(body, ["code"]) &&
+              isText((body as { code: unknown }).code, 1, 64) &&
+              emailCodeOf((body as { code: string }).code) !== null,
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- the profile
+
+describe("POST /api/profile/publish", () => {
+  test(
+    "anything but {} is a 4xx and publishes nothing",
+    async () => {
+      const touches = untouched();
+      const deps: ProfileHandlerDependencies = {
+        sameOrigin: () => true,
+        member: async () => ({ id: ME, xUserId: "1001", setUp: true }),
+        isNetworkMember: async () => true,
+        allow: () => true,
+        publish: async () => {
+          touches.sent += 1;
+          return new Date(1_794_400_000_000);
+        },
+      };
+      await fc.assert(
+        fc.asyncProperty(bodies({}), (sent) =>
+          holds({
+            sent,
+            call: (request) => handlePublishProfile(request, deps),
+            path: "/api/profile/publish",
+            touches,
+            documented: (body) => hasExactly(body, []),
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(150)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- settings
+
+const SETTINGS: AccountSettings = {
+  benchHandle: "lena.k",
+  name: "Lena K.",
+  email: "lena@old.example",
+  pendingEmail: "lena@new.example",
+  codeExpiresAt: 1_794_400_600,
+  resendAt: 1_794_400_060,
+};
+
+describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", () => {
+  function deps(touches: Touches): SettingsHandlerDependencies {
+    return {
+      sameOrigin: () => true,
+      member: async () => ({ id: ME, setUp: true }),
+      allow: () => true,
+      settings: async () => SETTINGS,
+      changeDisplayName: async () => {
+        touches.sent += 1;
+      },
+      startEmailChange: async () => {
+        touches.sent += 1;
+      },
+      confirmEmailChange: async () => {
+        touches.sent += 1;
+        return { previousEmail: null };
+      },
+      cancelEmailChange: async () => {
+        touches.sent += 1;
+      },
+      mailEmailChanged: async () => {
+        touches.sent += 1;
+        return true;
+      },
+    };
+  }
+
+  test(
+    "name: junk is a 4xx and changes nothing",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({ name: nameText }), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleChangeDisplayName(request, deps(touches)),
+            path: "/api/settings/name",
+            touches,
+            documented: (body) =>
+              hasExactly(body, ["name"]) &&
+              typeof (body as { name: unknown }).name === "string" &&
+              displayNameOf((body as { name: string }).name) !== null,
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(200)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "email: junk is a 4xx and mails no code",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({ email: emailText }), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleStartEmailChange(request, deps(touches)),
+            path: "/api/settings/email",
+            touches,
+            documented: (body) =>
+              hasExactly(body, ["email"]) &&
+              typeof (body as { email: unknown }).email === "string" &&
+              emailOf((body as { email: string }).email) !== null,
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(200)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "email/confirm: junk is a 4xx and no code is tried",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({ code: codeText }), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleConfirmEmailChange(request, deps(touches)),
+            path: "/api/settings/email/confirm",
+            touches,
+            documented: (body) =>
+              hasExactly(body, ["code"]) &&
+              isText((body as { code: unknown }).code, 0, 64) &&
+              emailCodeOf((body as { code: string }).code) !== null,
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(200)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "email/cancel: anything but {} is a 4xx and cancels nothing",
+    async () => {
+      const touches = untouched();
+      await fc.assert(
+        fc.asyncProperty(bodies({}), (sent) =>
+          holds({
+            sent,
+            call: (request) => handleCancelEmailChange(request, deps(touches)),
+            path: "/api/settings/email/cancel",
+            touches,
+            documented: (body) => hasExactly(body, []),
+            allowedTouches: () => ({ sent: 1 }),
+          })
+        ),
+        propertyOptions(150)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- the fee claim
+
+describe("POST /api/claim-fees/prepare and /relay", () => {
+  type ClaimWorld = Awaited<ReturnType<typeof claimWorld>>;
+  let world: ClaimWorld;
+  beforeAll(async () => {
+    world = await claimWorld();
+  });
+  const deps = (): ClaimFeesHandlerDependencies => ({
+    sameOrigin: () => true,
+    sessionUser: async () => ({ id: MEMBER, xUserId: "x_owner" }),
+    isNetworkMember: async () => true,
+    dependencies: async () => world.deps,
+  });
+  /** Bench's payer's signatures and the RPC's sends and simulations. */
+  const read = () => ({
+    signed: world.payer.signed.length,
+    sent: world.sent.length,
+    simulated: world.simulated.length,
+  });
+
+  test(
+    "prepare: anything but {} is a 4xx, and no body makes Bench's payer sign or anything be sent",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(bodies({}), (sent) =>
+          throughCounters({
+            sent,
+            path: "/api/claim-fees/prepare",
+            read,
+            handler: (request) => handleClaimFeesPrepare(request, deps()),
+            documented: (body) => hasExactly(body, []),
+            // Prepare simulates the claim it builds; it signs and sends nothing.
+            allowed: () => ({ simulated: 1 }),
+          })
+        ),
+        propertyOptions(120)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "relay: every body is a 4xx; Bench's payer signs nothing and nothing is simulated or sent",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(bodies({ transaction: transactionText }), (sent) =>
+          throughCounters({
+            sent,
+            path: "/api/claim-fees/relay",
+            read,
+            handler: (request) => handleClaimFeesRelay(request, deps()),
+          })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+/** How much each counter grew. */
+function grownSince(before: Touches, after: Touches): Touches {
+  return {
+    signed: after.signed - before.signed,
+    sent: after.sent - before.sent,
+    simulated: after.simulated - before.simulated,
+  };
+}
+
+/** `holds`, for a route whose counters are read around the call. */
+async function judgeAfter(input: {
+  sent: Sent;
+  response: Response;
+  path: string;
+  grown: Touches;
+  documented: boolean;
+  allowed: Partial<Touches>;
+}): Promise<void> {
+  const { sent, response, documented, grown } = input;
+  if (TALLY) {
+    const code = await refusalCode(response.clone());
+    const key = `${input.path} ${response.status}${code ? ` ${code}` : ""}${documented ? " (documented body)" : ""}`;
+    tally.set(key, (tally.get(key) ?? 0) + 1);
+  }
+  const report = (what: string) =>
+    `${input.path} ${what} for ${describeSent(sent)}${documented ? " (a documented body)" : ""}`;
+  if (response.status >= 500)
+    throw new Error(
+      report(
+        `answered ${response.status} ${await refusalCode(response.clone())}`
+      )
+    );
+  if (!documented) {
+    if (response.status < 400)
+      throw new Error(report(`answered ${response.status}`));
+    if ((await refusalCode(response)) === null)
+      throw new Error(report("answered without an error code"));
+  }
+  const allowed = documented ? input.allowed : {};
+  for (const what of ["signed", "sent", "simulated"] as const)
+    if (grown[what] > (allowed[what] ?? 0))
+      throw new Error(report(`${what} ${grown[what]} time(s)`));
+}
+
+/** Runs `handler` on `sent` with counters read around it, and judges the answer. */
+async function throughCounters(input: {
+  sent: Sent;
+  path: string;
+  read: () => Touches;
+  handler: (request: Request) => Promise<Response>;
+  documented?: (body: unknown) => boolean;
+  allowed?: (body: unknown) => Partial<Touches>;
+}): Promise<void> {
+  const before = input.read();
+  let response: Response;
+  try {
+    response = await input.handler(requestOf(input.path, input.sent));
+  } catch (error) {
+    throw new Error(
+      `${input.path} threw ${error instanceof Error ? `${error.name}: ${error.message}` : String(error)} for ${describeSent(input.sent)}`
+    );
+  }
+  const body = parsedBody(input.sent);
+  const documented =
+    body !== undefined && input.documented ? input.documented(body) : false;
+  await judgeAfter({
+    sent: input.sent,
+    response,
+    path: input.path,
+    grown: grownSince(before, input.read()),
+    documented,
+    allowed: documented ? (input.allowed?.(body) ?? {}) : {},
+  });
+}
+
+// ---------------------------------------------------------------- the close
+
+describe("POST /api/close-sale/prepare and /relay", () => {
+  const counts = { signed: 0, sent: 0, simulated: 0, launched: 0 };
+  let relayDeps: CloseSaleDependencies;
+
+  beforeAll(async () => {
+    const payer = await keyOf(1);
+    const owner = await keyOf(2);
+    const chain = createFakeChain();
+    await deployPrograms(chain, { benchPayer: payer.address });
+    chain.set({
+      address: payer.address,
+      owner: "11111111111111111111111111111111" as Address,
+      lamports: SOL,
+      executable: false,
+      data: new Uint8Array(),
+    });
+    let time = 1_000_000;
+    relayDeps = {
+      accounts: {
+        ...chain.reader,
+        getAccounts: (addresses) =>
+          Promise.all(addresses.map((at) => chain.reader.getAccount(at))),
+      },
+      memberWallet: async (id) => (id === ME ? owner.address : null),
+      allow: () => true,
+      benchPayer: countingSigner(payer, counts),
+      pending: createMemoryPendingCloseStore(() => new Date(time)),
+      rpc: {
+        simulate: async () => {
+          counts.simulated += 1;
+          return { err: null, logs: [] };
+        },
+        send: async () => {
+          counts.sent += 1;
+        },
+        signatureStatus: async () => null,
+      },
+      launch: async () => {
+        counts.launched += 1;
+        return "launched";
+      },
+      now: () => 1_800_000_000n,
+      pick: () => 0,
+      timing: {
+        resendIntervalMs: 2_000,
+        confirmTimeoutMs: 10_000,
+        launchWaitMs: 5_000,
+        sleep: async (ms) => {
+          time += ms;
+        },
+        clock: () => time,
+      },
+    };
+  });
+
+  const deps = (): CloseSaleHandlerDependencies => ({
+    sameOrigin: () => true,
+    sessionUser: async () => ({
+      id: ME,
+      xUserId: "1001",
+      onboardedAt: new Date("2026-11-01T00:00:00Z"),
+    }),
+    isNetworkMember: async () => true,
+    acceptedTerms: async () => true,
+    dependencies: async () => relayDeps,
+  });
+  const read = () => ({
+    signed: counts.signed,
+    sent: counts.sent + counts.launched,
+    simulated: counts.simulated,
+  });
+
+  test(
+    "prepare: anything but {} is a 4xx; no body makes Bench's payer sign or anything be sent",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(bodies({}), (sent) =>
+          throughCounters({
+            sent,
+            path: "/api/close-sale/prepare",
+            read,
+            handler: (request) => handleCloseSalePrepare(request, deps()),
+            documented: (body) => hasExactly(body, []),
+            // Prepare simulates the close it builds (here the member has no token, so it doesn't get that far).
+            allowed: () => ({ simulated: 1 }),
+          })
+        ),
+        propertyOptions(120)
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "relay: every body is a 4xx; Bench's payer signs nothing and nothing is simulated, sent or launched",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(bodies({ transaction: transactionText }), (sent) =>
+          throughCounters({
+            sent,
+            path: "/api/close-sale/relay",
+            read,
+            handler: (request) => handleCloseSaleRelay(request, deps()),
+          })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- the pull
+
+describe("POST /api/pull/relay", () => {
+  type PullWorld = Awaited<ReturnType<typeof pullWorld>>;
+  let world: PullWorld;
+  beforeAll(async () => {
+    world = await pullWorld({ tip: false });
+  });
+  const deps = (): PullHandlerDependencies => ({
+    sameOrigin: () => true,
+    sessionUser: async () => ({ id: MEMBER, xUserId: "x_1" }),
+    isNetworkMember: async () => true,
+    dependencies: async () => world.deps,
+  });
+  const read = () => ({
+    signed: world.payer.signed.length,
+    sent: world.submissions.length,
+    simulated: world.simulated.length,
+  });
+
+  test(
+    "every body is a 4xx; Bench's payer signs nothing, nothing is simulated or submitted, and nothing is logged",
+    async () => {
+      const calls = () =>
+        logged.reduce((n, spy) => n + spy.mock.calls.length, 0);
+      await fc.assert(
+        fc.asyncProperty(
+          bodies({ transaction: transactionText }),
+          async (sent) => {
+            const before = calls();
+            await throughCounters({
+              sent,
+              path: "/api/pull/relay",
+              read,
+              handler: (request) => handlePullRelay(request, deps()),
+            });
+            if (calls() !== before)
+              throw new Error(
+                `/api/pull/relay logged something for ${describeSent(sent)}`
+              );
+          }
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- pull keys
+
+describe("POST /api/pull-keys/relay", () => {
+  const counts = { signed: 0, sent: 0, simulated: 0 };
+  let relay: Awaited<ReturnType<RelayHandlerDependencies["relay"]>>;
+  beforeAll(async () => {
+    const payer = await keyOf(11);
+    const wallet = await keyOf(12);
+    relay = {
+      memberWallet: async () => wallet.address,
+      benchPayer: countingSigner(payer, counts),
+      allow: () => true,
+      rpc: {
+        simulate: async () => {
+          counts.simulated += 1;
+          return { err: null, logs: [] };
+        },
+        send: async () => {
+          counts.sent += 1;
+        },
+        confirm: async () => ({ err: null }),
+      },
+    };
+  });
+  const deps = (): RelayHandlerDependencies => ({
+    sameOrigin: () => true,
+    sessionUser: async () => ({
+      id: ME,
+      xUserId: "x-member-1",
+      onboardedAt: new Date("2026-11-01T12:00:00Z"),
+    }),
+    isNetworkMember: async () => true,
+    acceptedTerms: async () => true,
+    // A production build: no dev members, so a body naming one is a bad request.
+    devMembers: async () => null,
+    relay: async () => relay,
+    replacementStarted: () => {
+      counts.sent += 1;
+    },
+    replacementUnconfirmed: () => {
+      counts.sent += 1;
+    },
+  });
+  const read = () => ({ ...counts });
+
+  test(
+    "every body is a 4xx; Bench's payer signs nothing and nothing is simulated or sent",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          bodies(
+            {
+              transaction: transactionText,
+              memberId: fc.oneof(fc.uuid(), fc.string({ maxLength: 40 })),
+            },
+            fc.record({ transaction: transactionText })
+          ),
+          (sent) =>
+            throughCounters({
+              sent,
+              path: "/api/pull-keys/relay",
+              read,
+              handler: (request) => handlePullKeyRelay(request, deps()),
+            })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
+
+// ---------------------------------------------------------------- the trusted sale
+
+describe("POST /api/trusted-sale/prepare and /relay", () => {
+  const counts = { signed: 0, approved: 0, sent: 0, simulated: 0 };
+  let saleDeps: TrustedSaleDependencies;
+  let mint: Address;
+
+  beforeAll(async () => {
+    const payer = await keyOf(21);
+    const approvalKey = await keyOf(22);
+    const buyer = await keyOf(23);
+    const owner = await keyOf(24);
+    mint = (await keyOf(25)).address;
+    const chain = createFakeChain();
+    await deployPrograms(chain, { benchPayer: payer.address });
+    await writeToken(chain, {
+      owner: owner.address,
+      mint,
+      number: 61,
+      uri: `https://arweave.net/${"E".repeat(43)}`,
+    });
+    const wallets: Record<string, Address> = {
+      [ME]: buyer.address,
+      [OWNER_ID]: owner.address,
+    };
+    const approvals = { signed: 0 };
+    saleDeps = {
+      accounts: chain.reader,
+      memberIdForWallet: async (wallet) =>
+        Object.entries(wallets).find(([, w]) => w === wallet)?.[0] ?? null,
+      areConnected: async (a, b) =>
+        [a, b].sort().join(" ") === [ME, OWNER_ID].sort().join(" "),
+      acceptedTerms: async () => true,
+      memberWallet: async (id) => wallets[id] ?? null,
+      allow: () => true,
+      benchPayer: countingSigner(payer, counts),
+      approvalKey: {
+        address: approvalKey.address,
+        sign: (message) => {
+          counts.approved += 1;
+          approvals.signed += 1;
+          return signBytes(approvalKey.keys.privateKey, message);
+        },
+      },
+      now: () => 1_800_000_000n,
+      rpc: {
+        latestBlockhash: async () => ({
+          blockhash: getAddressDecoder().decode(new Uint8Array(32).fill(3)),
+          lastValidBlockHeight: 1_000n,
+        }),
+        simulate: async () => {
+          counts.simulated += 1;
+          return { err: null, logs: [] };
+        },
+        send: async () => {
+          counts.sent += 1;
+        },
+        confirm: async () => ({ err: null }),
+      },
+    };
+  });
+
+  const requester: DepositRequester = {
+    id: ME,
+    onboardedAt: new Date("2026-01-01T00:00:00Z"),
+    walletCiphertext: "sealed",
+  };
+  const deps = (): TrustedSaleHandlerDependencies => ({
+    sameOrigin: () => true,
+    sessionUser: async () => requester,
+    dependencies: async () => saleDeps,
+  });
+
+  test(
+    "prepare: junk is a 4xx and no key signs; only a documented deposit body gets an approval, and Bench's payer never signs",
+    async () => {
+      const read = () => ({
+        signed: counts.signed + counts.approved,
+        sent: counts.sent,
+        simulated: counts.simulated,
+      });
+      const lamports = fc.oneof(
+        fc.bigInt({ min: 1n, max: 2n ** 64n + 5n }).map(String),
+        fc.constantFrom("0", "01", "-1", "1.5", "1e9", " 1000000", "1000000 "),
+        fc.integer().map(String),
+        // A number, as JSON carries one: past 2^53 it is rounded.
+        fc.bigInt({ min: 0n, max: 2n ** 70n }).map(Number)
+      );
+      await fc.assert(
+        fc.asyncProperty(
+          bodies(
+            {
+              action: fc.constantFrom(
+                "deposit",
+                "withdraw",
+                "Deposit",
+                "close"
+              ),
+              mint: fc.oneof(
+                fc.constant(mint),
+                base58Text(32, 44),
+                fc.string({ minLength: 32, maxLength: 44 })
+              ),
+              lamports,
+            },
+            // The member's own deposit or take-back in a sale they may enter.
+            fc.record(
+              {
+                action: fc.constantFrom("deposit", "withdraw"),
+                mint: fc.constant(mint),
+                lamports: fc.oneof(
+                  fc.bigInt({ min: 1_000_000n, max: 10n ** 15n }).map(String),
+                  lamports
+                ),
+              },
+              { requiredKeys: ["action", "mint"] }
+            )
+          ),
+          (sent) =>
+            throughCounters({
+              sent,
+              path: "/api/trusted-sale/prepare",
+              read,
+              handler: (request) => handleTrustedSalePrepare(request, deps()),
+              // prepare's schema (trusted-sale-handlers.ts): extra keys ignored.
+              documented: (body) => {
+                if (!isObject(body) || !isText(body.mint, 32, 44)) return false;
+                if (body.action === "withdraw") return true;
+                return (
+                  body.action === "deposit" &&
+                  typeof body.lamports === "string" &&
+                  /^[1-9][0-9]{0,19}$/.test(body.lamports) &&
+                  BigInt(body.lamports) <= 2n ** 64n - 1n
+                );
+              },
+              // A deposit's approval, signed once; Bench's payer signs in the relay only.
+              allowed: (body) =>
+                isObject(body) && body.action === "deposit"
+                  ? { signed: 1 }
+                  : {},
+            })
+        ),
+        propertyOptions(250)
+      );
+      // The payer never signed, whatever went through.
+      expect(counts.signed).toBe(0);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "relay: every body is a 4xx; no key signs and nothing is simulated or sent",
+    async () => {
+      const read = () => ({
+        signed: counts.signed + counts.approved,
+        sent: counts.sent,
+        simulated: counts.simulated,
+      });
+      await fc.assert(
+        fc.asyncProperty(bodies({ transaction: transactionText }), (sent) =>
+          throughCounters({
+            sent,
+            path: "/api/trusted-sale/relay",
+            read,
+            handler: (request) => handleTrustedSaleRelay(request, deps()),
+          })
+        ),
+        propertyOptions(250)
+      );
+    },
+    TIMEOUT_MS
+  );
+});
