@@ -146,6 +146,13 @@ npm run anchor-test    # Run tests
 
 The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/tests.rs`, and use each program's ID from `declare_id!`. CI runs them in the "Program" job, together with the pull-key end-to-end test (see Pull keys below).
 
+**Against Meteora's live DAMM v2, weekly** (`.github/workflows/live-damm.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-damm.ts` checks that mainnet's DAMM v2 is still the build in `anchor/programs/bench/tests/fixtures/cp_amm.so`, and the end-to-end tests of the close and launch, the pull, trades and a member's cost run on a Surfpool that forks mainnet, so they call the live program. A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
+
+```bash
+~/.bun/bin/bun scripts/ci/live-damm.ts
+NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   # then the e2e files with their *_E2E_RPC set
+```
+
 `anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`).
 
 The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build.
