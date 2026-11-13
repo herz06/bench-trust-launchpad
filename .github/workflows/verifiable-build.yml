@@ -76,6 +76,11 @@ jobs:
           key: solana-toolchain-${{ runner.os }}-${{ hashFiles('scripts/ci/install-solana-toolchain.sh') }}
       - name: Install Solana CLI, platform-tools, Anchor and Surfpool (pinned, checksummed)
         run: bash scripts/ci/install-solana-toolchain.sh
+      # solana-verify builds inside Docker as root, so what it wrote (anchor/target
+      # among it) belongs to root, and anchor build, run as the runner's user,
+      # couldn't write there ("Permission denied", the workflow's first run).
+      - name: Give the image build's files back to the runner's user
+        run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
       # The test-only programs (cpi_probe, damm_stand_in) and the tests' own
       # build; the tests then load the verifiable bench.so instead of this one.
       - name: Build the test-only programs
