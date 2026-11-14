@@ -2,7 +2,12 @@
 
 import { useState } from "react";
 import type { Address } from "@solana/kit";
-import { useMarketToken, useMarketTrades } from "@/app/lib/hooks/use-market";
+import {
+  useMarketToken,
+  useMarketTokens,
+  useMarketTrades,
+  useTokenConnections,
+} from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
 import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import type { KnownPerson } from "@/app/lib/identity/types";
@@ -19,14 +24,18 @@ import {
   money,
   priceLabel,
 } from "@/app/lib/money";
-import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
-import { shownConnections } from "@/app/lib/people/shown-connections";
+import { tokenLabel, type People } from "@/app/lib/people/join";
+import { CONNECTIONS_SHOWN } from "@/app/lib/people/shown-connections";
+import {
+  connectionCircles,
+  type ConnectionCircle,
+} from "@/app/lib/people/token-connections";
 import { valueOf } from "@/app/lib/portfolio/positions";
 import { useSession } from "@/app/lib/session/session";
 import { formatTokens } from "@/app/lib/trade/amounts";
 import { TokenChart } from "../token-chart";
 import { AppShell } from "./app-shell";
-import { AnonAvatar, Avatar, CopyAddress, Modal, XLink } from "./bench-ui";
+import { CopyAddress, Modal, TapTooltip, XLink } from "./bench-ui";
 import { SaleNotOpen, SalePage } from "./sale-view";
 import { TokenAvatar } from "./token-avatar";
 import { BackLink, type From } from "./token-back-link";
@@ -35,95 +44,97 @@ import { TradeBox } from "./trade-box";
 
 export type { From };
 
+/** One connection: its TT number in a circle; on hover, who it is where the viewer may see them, and what its owner is trusted with. */
+function ConnectionCircleView({ circle }: { circle: ConnectionCircle }) {
+  const name = tokenLabel(circle.number, circle.person ?? undefined);
+  const tip = `${name} · ${
+    circle.trustedWith
+      ? `trusted with ${money(circle.trustedWith)}`
+      : "not live yet"
+  }${circle.mutual ? " · your connection" : ""}`;
+  return (
+    <TapTooltip tip={tip}>
+      <button
+        type="button"
+        className={`cn-tt${circle.mutual ? " mut" : ""}`}
+        aria-label={tip}
+      >
+        <small>TT</small>
+        <b>{circle.number}</b>
+      </button>
+    </TapTooltip>
+  );
+}
+
 /**
- * The people the token's owner is connected with: how many, the viewer's
- * own connections among them by name, the others as plain images. Who the
- * others are stays private (docs/README__Bench.md, Trade).
+ * The people the token's owner is connected with, by TT number, for
+ * everyone (decided 2026-11-14): the viewer's own first, then by what each
+ * one's owner is trusted with; the first 5 here and all of them in a
+ * pop-up. Names only where the viewer may see the person
+ * (app/lib/people/token-connections.ts).
  */
 function ConnectionBox({
+  number,
   count,
   mutual,
   people,
 }: {
+  number: number;
+  /** The token's public count; the list's own total once it is in, so the two never differ. */
   count: number | null;
   mutual: readonly number[];
   people: People;
 }) {
   const [allOpen, setAllOpen] = useState(false);
-  const shown = shownConnections({ count, mutual, people });
-  const nameOf = (person: KnownPerson) =>
-    tokenLabel(person.tokenNumber, person);
+  const { list } = useTokenConnections(number);
+  const { market: tokens } = useMarketTokens();
+  const circles = list
+    ? connectionCircles({
+        numbers: list.numbers,
+        mutual,
+        people,
+        tokens: tokens?.tokens ?? [],
+      })
+    : null;
+  const total = list?.total ?? count;
   return (
     <div className="panel">
       <div className="sec-head">
         <h3>Connections</h3>
-        <span className="note num">{count ?? "—"}</span>
+        <span className="note num">{total ?? "—"}</span>
       </div>
-      {shown && shown.named.length + shown.dots > 0 && (
+      {circles && circles.length > 0 && (
         <div className="cn-avs">
-          {shown.named.map((person) => (
-            <span
-              key={person.tokenNumber}
-              className="cn-av mut"
-              tabIndex={0}
-              data-tip={`${nameOf(person)} · your connection`}
-              aria-label={`${nameOf(person)}, your connection`}
+          {circles.slice(0, CONNECTIONS_SHOWN).map((circle) => (
+            <ConnectionCircleView key={circle.number} circle={circle} />
+          ))}
+          {circles.length > CONNECTIONS_SHOWN && (
+            <button
+              type="button"
+              className="btn sm cn-showmore"
+              onClick={() => setAllOpen(true)}
             >
-              <Avatar
-                handle={`@${handleOf(person)}`}
-                url={person.avatarUrl}
-                size="sm"
-              />
-            </span>
-          ))}
-          {Array.from({ length: shown.dots }, (_, index) => (
-            <span key={`other-${index}`} className="cn-av" aria-hidden="true">
-              <AnonAvatar size="sm" />
-            </span>
-          ))}
-          {shown.more > 0 &&
-            (shown.mutual.length > shown.named.length ? (
-              <button
-                type="button"
-                className="cn-more"
-                aria-label={`Show your ${shown.mutual.length} connections among them`}
-                onClick={() => setAllOpen(true)}
-              >
-                +{shown.more}
-              </button>
-            ) : (
-              <span
-                className="cn-more"
-                style={{
-                  display: "grid",
-                  placeItems: "center",
-                  cursor: "default",
-                }}
-                aria-label={`and ${shown.more} more`}
-              >
-                +{shown.more}
-              </span>
-            ))}
+              Show more
+            </button>
+          )}
         </div>
       )}
       <Modal
         open={allOpen}
         onClose={() => setAllOpen(false)}
-        title="Your connections among them"
+        title={`Connections (${total ?? circles?.length ?? 0})`}
         wide
       >
-        <div className="cn-list cn-all">
-          {shown?.mutual.map((person) => (
-            <div key={person.tokenNumber} className="cn-row" tabIndex={0}>
-              <Avatar
-                handle={`@${handleOf(person)}`}
-                url={person.avatarUrl}
-                size="sm"
-              />
-              <span className="cn-name">{nameOf(person)}</span>
-            </div>
+        <div className="cn-avs cn-grid">
+          {circles?.map((circle) => (
+            <ConnectionCircleView key={circle.number} circle={circle} />
           ))}
         </div>
+        {list && list.total > list.numbers.length && (
+          <p className="note">
+            The first {list.numbers.length} of {list.total} are shown.
+          </p>
+        )}
         <div className="modal-acts">
           <button
             type="button"
@@ -368,14 +379,13 @@ function LivePage({
     <div className="tp">
       <BackLink from={from} />
       <div className="tp-head">
-        <TokenAvatar owner={owner} pulled={token.pulls > 0} size="lg" />
+        <TokenAvatar owner={owner} pulls={token.pulls} size="lg" />
         <div className="tp-id">
           <h1>
             {tokenLabel(token.number, owner ?? undefined)}
             {owner && <XLink handle={owner.xHandle} />}
           </h1>
           <div className="note">
-            {owner?.name ? `${owner.name} · ` : ""}
             <CopyAddress address={token.mint} label="Token address" /> · live{" "}
             {ago(token.launchedAt, market.readAt)}
             <YouHold token={token} solUsd={market.solUsd?.usd ?? null} />
@@ -430,6 +440,7 @@ function LivePage({
         <aside className="tp-side">
           <TradeBox market={market} />
           <ConnectionBox
+            number={token.number}
             count={token.connections}
             mutual={mutual}
             people={people}

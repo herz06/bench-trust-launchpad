@@ -744,7 +744,7 @@ export function SalePage({
     <div className="tp">
       <BackLink from={from} />
       <div className="tp-head">
-        <TokenAvatar owner={owner} pulled={false} size="lg" />
+        <TokenAvatar owner={owner} pulls={0} size="lg" />
         <div className="tp-id">
           <h1>
             {label}
@@ -907,7 +907,7 @@ export function SaleNotOpen({
     <div className="tp">
       <BackLink from={from} />
       <div className="tp-head">
-        <TokenAvatar owner={shown} pulled={false} size="lg" />
+        <TokenAvatar owner={shown} pulls={0} size="lg" />
         <div className="tp-id">
           <h1>
             {tokenLabel(number, person)}

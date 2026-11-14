@@ -235,7 +235,7 @@ function SignedInProfile({ me }: { me: MePayload }) {
             aria-selected={tab === "token"}
             onClick={() => setTab("token")}
           >
-            My Token
+            My Token (TT {me.tokenNumber})
           </button>
         ) : (
           // Opens with the first invite, as Connections does.
@@ -641,9 +641,13 @@ function MyTokenSection({
       {/* While a pull runs, the page can't be used: nothing is clicked or
           hovered that would ask anyone anything before the pull has ended. */}
       {pulling && <div className="pull-veil" aria-hidden="true" />}
-      <div className="note">
-        <span className="num">TT {me.tokenNumber}</span> · Token address{" "}
-        <CopyAddress address={view.mint} label="Token address" />
+      <div className="addr-box">
+        <small>
+          <span className="num">TT {me.tokenNumber}</span> · Token address
+        </small>
+        <div>
+          <CopyAddress address={view.mint} label="Token address" full />
+        </div>
       </div>
       {failed && (
         <div className="callout" role="status">
@@ -689,12 +693,12 @@ function MyTokenSection({
             <b className="num">{claimable ? lamports(claimable.owner) : "—"}</b>
           </div>
           <div className="stat">
-            <small>You&apos;re trusted with</small>
-            <b className="num">{trustedWith}</b>
-          </div>
-          <div className="stat">
             <small>Market cap</small>
             <b className="num">{marketCap}</b>
+          </div>
+          <div className="stat">
+            <small>You&apos;re trusted with</small>
+            <b className="num">{trustedWith}</b>
           </div>
           <div className="stat">
             <small>Holders</small>

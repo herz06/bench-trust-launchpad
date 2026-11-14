@@ -639,8 +639,10 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* ---- Added for Bench (docs/docs-index.md, step 9). Everything above is the prototype's. ---- */
 
 /* An owner who has pulled their token's liquidity: a red circle around their image, built like the teal one of a mutual connection (.cn-av.mut). */
-.av-pulled{display:inline-flex;flex:none;border-radius:50%}
+.av-rug,.av-pulled{display:inline-flex;flex:none;border-radius:50%}
 .av-pulled .av{box-shadow:0 0 0 2px #fff,0 0 0 4px var(--red,#D93036)!important}
+/* From the second pull on, a darker red (decided 2026-11-14; token-avatar.tsx). */
+.av-pulled.av-pulled-more .av{box-shadow:0 0 0 2px #fff,0 0 0 4px #8E1B20!important}
 
 /* The Trade page's search box, wide enough for its own placeholder. */
 .v-trade .tsearch{width:264px}
@@ -733,6 +735,16 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* 24h figures and 7-day lines from Birdeye (decided 2026-11-14): the line in a table cell, and the change beside a token's price (trade-view.tsx, token-view.tsx, portfolio-section.tsx). */
 .spark{display:block}
 .tp-chg{font-size:14px}
+/* UI round 2 (2026-11-14). My Token's token address in a box of its own, in full (profile-view.tsx; bench-ui.tsx: CopyAddress full). */
+.addr-box{display:flex;flex-direction:column;gap:4px;padding:14px 18px;border:1px solid var(--ink10,#e3ecec);border-radius:16px;background:#fff}
+.addr-box small{color:var(--ink60,#5f7778);font-size:12px}
+.addr-full{font-size:14px;word-break:break-all}
+/* The trade box (trade-box.tsx): the tokens an amount comes to, under the field, always a line high so nothing moves; what the trade comes to, between the amounts and the button. */
+.tb-est{min-height:1.45em}
+.tb-sum{display:flex;flex-direction:column;gap:6px;margin:0;padding:10px 12px;border:1px solid var(--ink10,#e3ecec);border-radius:12px;background:var(--mint,#F3F8F7)}
+.tb-sum div{display:flex;justify-content:space-between;gap:12px;font-size:13px}
+.tb-sum dt{color:var(--ink60,#5f7778)}
+.tb-sum dd{margin:0;font-weight:500;text-align:right}
 /* Every page at least as tall as the window, the footer at its end, after everything else: never fixed in place (app-shell.tsx, site-footer.tsx). */
 .shell{display:flex;flex-direction:column;min-height:100dvh}
 .shell>main{flex:1 0 auto;width:100%}
@@ -743,3 +755,12 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .legal-body{display:flex;flex-direction:column;gap:12px;color:var(--ink60,#5f7778);line-height:1.7}
 .legal-list{list-style:disc;margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
 .legal-list li::marker{color:#008B7F}
+/* A token's connections by TT number (token-view.tsx): a circle per connection, the viewer's own ringed in teal, what its owner is trusted with on hover; "Show more" for all of them in a pop-up, whose top row has room for its notes. */
+.cn-tt{display:inline-flex;width:40px;height:40px;padding:0;border-radius:50%;flex-direction:column;align-items:center;justify-content:center;gap:0;background:#fff;border:1px solid var(--ink10,#e3ecec);color:var(--ink,#002B2F);line-height:1;font:inherit;cursor:default}
+.cn-tt small{font-size:8.5px;font-weight:500;color:var(--ink60,#5f7778)}
+.cn-tt b{font-size:12.5px;font-weight:600}
+.cn-tt.mut{border-color:transparent;box-shadow:0 0 0 2px #fff,0 0 0 4px var(--teal,#008B7F)}
+.cn-tt:hover,.cn-tt:focus-visible{transform:translateY(-1px)}
+.cn-showmore{margin-left:4px}
+.cn-grid{gap:10px}
+
