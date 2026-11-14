@@ -9,6 +9,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ReactElement,
   type ReactNode,
 } from "react";
 import { avatarSources } from "@/app/lib/avatar";
@@ -78,10 +79,49 @@ export function LockIcon() {
 }
 
 /**
+ * A short note for `children` on hover, on focus and on a tap, since a
+ * phone has no hover; drawn outside the page's boxes, which may scroll or
+ * cut it off. `children` is one element that can take focus.
+ */
+export function TapTooltip({
+  tip,
+  children,
+}: {
+  tip: ReactNode;
+  children: ReactElement;
+}) {
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return (
+    <Tooltip.Provider delayDuration={100}>
+      <Tooltip.Root open={open} onOpenChange={setOpen}>
+        <Tooltip.Trigger
+          asChild
+          onClick={(event) => {
+            // Kept open after a tap, which would otherwise close it.
+            event.preventDefault();
+            setOpen(true);
+            window.clearTimeout(timer.current);
+            timer.current = window.setTimeout(() => setOpen(false), 2500);
+          }}
+        >
+          {children}
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="bstack-tip" side="top" sideOffset={6}>
+            {tip}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+}
+
+/**
  * A tab that opens once someone invites the member (decided 2026-11-14):
- * its name with a small lock, going nowhere. Why it is locked shows on
- * hover, on focus, and on a tap, since a phone has no hover; the note is
- * drawn outside the tab row, which may scroll and would cut it off.
+ * its name with a small lock, going nowhere; why it is locked shows below
+ * it on hover, on focus and on a tap (TapTooltip).
  */
 export function LockedTab({
   label,
@@ -93,39 +133,20 @@ export function LockedTab({
   /** "tab" inside a tablist. */
   role?: "tab";
 }) {
-  const [open, setOpen] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
   return (
-    <Tooltip.Provider delayDuration={100}>
-      <Tooltip.Root open={open} onOpenChange={setOpen}>
-        <Tooltip.Trigger asChild>
-          <button
-            type="button"
-            className={`locked ${className}`}
-            role={role}
-            aria-selected={role === "tab" ? false : undefined}
-            aria-disabled="true"
-            aria-label={`${label}: ${INVITE_TIP}`}
-            onClick={(event) => {
-              // Kept open after a tap, which would otherwise close it.
-              event.preventDefault();
-              setOpen(true);
-              window.clearTimeout(timer.current);
-              timer.current = window.setTimeout(() => setOpen(false), 2500);
-            }}
-          >
-            {label}
-            <LockIcon />
-          </button>
-        </Tooltip.Trigger>
-        <Tooltip.Portal>
-          <Tooltip.Content className="bstack-tip" side="bottom" sideOffset={6}>
-            {INVITE_TIP}
-          </Tooltip.Content>
-        </Tooltip.Portal>
-      </Tooltip.Root>
-    </Tooltip.Provider>
+    <TapTooltip tip={INVITE_TIP}>
+      <button
+        type="button"
+        className={`locked ${className}`}
+        role={role}
+        aria-selected={role === "tab" ? false : undefined}
+        aria-disabled="true"
+        aria-label={`${label}: ${INVITE_TIP}`}
+      >
+        {label}
+        <LockIcon />
+      </button>
+    </TapTooltip>
   );
 }
 
@@ -293,16 +314,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 export function CopyAddress({
   address,
   label,
+  full = false,
 }: {
   address: string;
   /** What the address is, as in "Token address". */
   label: string;
+  /** The whole address instead of its ends. */
+  full?: boolean;
 }) {
   const toast = useToast();
   return (
     <>
-      <span className="mono" title={address}>
-        {shortAddress(address)}
+      <span className={full ? "mono addr-full" : "mono"} title={address}>
+        {full ? address : shortAddress(address)}
       </span>{" "}
       <button
         type="button"

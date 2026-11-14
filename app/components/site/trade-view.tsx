@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Tooltip } from "radix-ui";
 import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
@@ -56,8 +56,9 @@ function Volume({ token }: { token: MarketToken }) {
 
 /**
  * How many people a token's owner is connected with. The viewer's own
- * connections among them are drawn by name. The others are plain dots: who
- * is connected to whom stays private, so not even their token numbers show.
+ * connections among them are drawn by name, the others as plain dots: the
+ * row only counts them. A token's own page lists every one by TT number
+ * (decided 2026-11-14; token-view.tsx).
  */
 function ConnectionsCell({ row }: { row: TradeRow }) {
   const count = row.token.connections;
@@ -110,6 +111,15 @@ export function TradeView() {
   const { holdings } = useHoldings(me?.wallet ?? null);
   const [filter, setFilter] = useState<TradeFilter>("trending");
   const [search, setSearch] = useState("");
+  // The list's room never shrinks during a visit: a filter or a search
+  // with fewer tokens (none, say) leaves blank room below them instead of
+  // pulling the page up (decided 2026-11-14).
+  const listRef = useRef<HTMLDivElement>(null);
+  const [listRoom, setListRoom] = useState(0);
+  useLayoutEffect(() => {
+    const height = listRef.current?.offsetHeight ?? 0;
+    if (height > listRoom) setListRoom(height);
+  });
 
   const rows = useMemo(
     () =>
@@ -143,17 +153,17 @@ export function TradeView() {
             </b>
           </div>
           <div className="stat">
-            <small>24h volume</small>
-            <b className="num">
-              {market ? volumeTotalLabel(market.tokens) : "…"}
-            </b>
-          </div>
-          <div className="stat">
             <small>Trusted in total</small>
             <b className="num">
               {market
                 ? totalLabel(market.tokens.map((token) => token.trustedWith))
                 : "…"}
+            </b>
+          </div>
+          <div className="stat">
+            <small>24h volume</small>
+            <b className="num">
+              {market ? volumeTotalLabel(market.tokens) : "…"}
             </b>
           </div>
         </div>
@@ -180,109 +190,113 @@ export function TradeView() {
             onChange={(event) => setSearch(event.target.value)}
           />
         </div>
-        <div className="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Token</th>
-                <th>Connections</th>
-                <th>7d</th>
-                <th>Price</th>
-                <th>24h</th>
-                <th>Market cap</th>
-                <th>Volume 24h</th>
-                <th>Trusted</th>
-              </tr>
-            </thead>
-            <tbody>
-              {market &&
-                rows?.map((row) => {
-                  const { token } = row;
-                  const href = `/token/${token.number}`;
-                  return (
-                    <tr
-                      key={token.mint}
-                      tabIndex={0}
-                      onClick={() => router.push(href)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") router.push(href);
+        <div ref={listRef} style={{ minHeight: listRoom || undefined }}>
+          <div className="tablewrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Token</th>
+                  <th>Connections</th>
+                  <th>7d</th>
+                  <th>Price</th>
+                  <th>24h</th>
+                  <th>Market cap</th>
+                  <th>Volume 24h</th>
+                  <th>Trusted</th>
+                </tr>
+              </thead>
+              <tbody>
+                {market &&
+                  rows?.map((row) => {
+                    const { token } = row;
+                    const href = `/token/${token.number}`;
+                    return (
+                      <tr
+                        key={token.mint}
+                        tabIndex={0}
+                        onClick={() => router.push(href)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") router.push(href);
+                        }}
+                      >
+                        <td>
+                          <div className="tok">
+                            <TokenAvatar
+                              owner={row.owner}
+                              pulls={row.token.pulls}
+                              size="sm"
+                            />
+                            <div>
+                              <b>{row.label}</b>
+                              {row.owner && (
+                                <XLink handle={row.owner.xHandle} />
+                              )}
+                              {holdings && holdsToken(holdings, token.mint) && (
+                                <>
+                                  {" "}
+                                  <span
+                                    className="pill live plain"
+                                    style={{ fontSize: 10.5 }}
+                                  >
+                                    You hold
+                                  </span>
+                                </>
+                              )}
+                              <small>
+                                <CopyAddress
+                                  address={token.mint}
+                                  label="Token address"
+                                />{" "}
+                                · {ago(token.launchedAt, market.readAt)}
+                              </small>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="backed">
+                          <ConnectionsCell row={row} />
+                        </td>
+                        <td>
+                          <Spark series={token.trend?.spark7d} />
+                        </td>
+                        <td>{priceLabel(token.price)}</td>
+                        <Change token={token} />
+                        <td>{money(token.marketCap)}</td>
+                        <Volume token={token} />
+                        <td>{money(token.trustedWith)}</td>
+                      </tr>
+                    );
+                  })}
+                {rows?.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={COLUMNS}
+                      style={{
+                        textAlign: "center",
+                        color: "var(--muted)",
+                        padding: 28,
                       }}
                     >
-                      <td>
-                        <div className="tok">
-                          <TokenAvatar
-                            owner={row.owner}
-                            pulled={row.pulled}
-                            size="sm"
-                          />
-                          <div>
-                            <b>{row.label}</b>
-                            {row.owner && <XLink handle={row.owner.xHandle} />}
-                            {holdings && holdsToken(holdings, token.mint) && (
-                              <>
-                                {" "}
-                                <span
-                                  className="pill live plain"
-                                  style={{ fontSize: 10.5 }}
-                                >
-                                  You hold
-                                </span>
-                              </>
-                            )}
-                            <small>
-                              <CopyAddress
-                                address={token.mint}
-                                label="Token address"
-                              />{" "}
-                              · {ago(token.launchedAt, market.readAt)}
-                            </small>
-                          </div>
-                        </div>
-                      </td>
-                      <td className="backed">
-                        <ConnectionsCell row={row} />
-                      </td>
-                      <td>
-                        <Spark series={token.trend?.spark7d} />
-                      </td>
-                      <td>{priceLabel(token.price)}</td>
-                      <Change token={token} />
-                      <td>{money(token.marketCap)}</td>
-                      <Volume token={token} />
-                      <td>{money(token.trustedWith)}</td>
-                    </tr>
-                  );
-                })}
-              {rows?.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={COLUMNS}
-                    style={{
-                      textAlign: "center",
-                      color: "var(--muted)",
-                      padding: 28,
-                    }}
-                  >
-                    No live tokens match this filter.
-                  </td>
-                </tr>
-              )}
-              {!rows && (
-                <tr>
-                  <td
-                    colSpan={COLUMNS}
-                    style={{
-                      textAlign: "center",
-                      color: "var(--muted)",
-                      padding: 28,
-                    }}
-                  >
-                    {error ? "Could not load tokens." : "Loading…"}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+                      No live tokens match this filter.
+                    </td>
+                  </tr>
+                )}
+                {!rows && (
+                  <tr>
+                    <td
+                      colSpan={COLUMNS}
+                      style={{
+                        textAlign: "center",
+                        color: "var(--muted)",
+                        padding: 28,
+                      }}
+                    >
+                      {error ? "Could not load tokens." : "Loading…"}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
         {market && market.solUsd === null && (
           <p className="note" role="status">

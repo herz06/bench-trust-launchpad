@@ -117,9 +117,8 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
         <h3>Passkeys</h3>
       </div>
       <p className="note" style={{ margin: 0 }}>
-        A passkey is what pulling liquidity asks for. Changing your passkeys
-        here asks for one of them too. Closing your trusted sale needs one to be
-        set up, though closing itself doesn&apos;t ask for it.
+        Your passkey is needed for pulling the liquidity. Closing your trusted
+        sale needs one to be set up, but doesn&apos;t ask for it.
       </p>
     </>
   );
@@ -275,9 +274,9 @@ export function PasskeysPanel({ me }: { me: MePayload }) {
             </button>
           </div>
           <p className="note" style={{ margin: 0 }}>
-            Lost every passkey? You can replace them with a new one, with your
-            wallet alone. It takes effect after 7 days. Bench mails your
-            confirmed address when a replacement is started from this page.{" "}
+            Lost every passkey? You can replace them with a new one. It takes
+            effect after 7 days. Bench mails your confirmed address when a
+            replacement is started from this page.{" "}
             <button
               type="button"
               className="st-link"

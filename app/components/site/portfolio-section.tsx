@@ -173,7 +173,7 @@ function PositionRow({
         : tokenLabel(position.number);
     return (
       <div className="row">
-        <TokenAvatar owner={null} pulled={false} size="sm" />
+        <TokenAvatar owner={null} pulls={0} size="sm" />
         <div className="who">
           <b>{label}</b>
           <small>
@@ -213,7 +213,7 @@ function PositionRow({
   const pnl = invested === null ? null : worth - invested;
   return (
     <div className="row">
-      <TokenAvatar owner={owner} pulled={token.pulls > 0} size="sm" />
+      <TokenAvatar owner={owner} pulls={token.pulls} size="sm" />
       <div className="who">
         <b>{tokenLabel(token.number, owner ?? undefined)}</b>
         <small>

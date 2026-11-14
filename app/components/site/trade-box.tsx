@@ -5,19 +5,23 @@ import { useMemo, useState } from "react";
 import { useSWRConfig } from "swr";
 import { refreshHoldings } from "@/app/lib/hooks/use-portfolio";
 import { useTrade } from "@/app/lib/hooks/use-trade";
+import { supplyShareLabel } from "@/app/lib/market/token-page";
 import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
-import { formatSolPrecise, lamportsLabel } from "@/app/lib/money";
+import { formatSol, lamportsLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
 import {
   formatFee,
   formatTokens,
+  formatTokensFine,
   lamportsAsTyped,
+  typedLamports,
   type AmountUnit,
 } from "@/app/lib/trade/amounts";
 import { makeTrade } from "@/app/lib/trade/client";
 import { tradeErrorMessage, tradeMayBeRetried } from "@/app/lib/trade/errors";
 import {
+  maxBuyLamports,
   orderOf,
   planTrade,
   type TradeOrder,
@@ -140,7 +144,9 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
     unit,
   });
   const text = typed.unit === unit ? typed.text : "";
-  const [sellAll, setSellAll] = useState(false);
+  // Max was pressed, for the side shown: all the wallet can pay for a buy,
+  // as many tokens as can be sold for a sale.
+  const [all, setAll] = useState(false);
   const [confirming, setConfirming] = useState(false);
 
   const label = `TT ${token.number}`;
@@ -148,7 +154,13 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const plan = useMemo(() => {
     if (!setup || !state || failed) return null;
     return planTrade({
-      form: { side, text, unit, sellAll: side === "sell" && sellAll },
+      form: {
+        side,
+        text,
+        unit,
+        sellAll: side === "sell" && all,
+        buyAll: side === "buy" && all,
+      },
       pool: state.pool,
       member: state.member,
       ownToken: ownToken || state.member?.ownsToken === true,
@@ -156,16 +168,17 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       rents: setup.rents,
       words: tradeWords(solUsd),
     });
-  }, [failed, ownToken, sellAll, setup, side, solUsd, state, text, unit]);
+  }, [all, failed, ownToken, setup, side, solUsd, state, text, unit]);
   // What a trade pays or brings: the dollars are worked out with a rate
-  // that isn't the chain's, so the SOL that moves stands beside them.
+  // that isn't the chain's, so the SOL that moves stands beside them, to
+  // three decimals.
   const moved = (lamports: bigint) =>
     solUsd === null
-      ? formatSolPrecise(lamports)
-      : `${lamportsLabel(lamports, solUsd)} (${formatSolPrecise(lamports)})`;
+      ? formatSol(lamports)
+      : `${lamportsLabel(lamports, solUsd)} (${formatSol(lamports)})`;
 
   function type(next: string) {
-    setSellAll(false);
+    setAll(false);
     setTyped({ text: next, unit });
   }
 
@@ -212,7 +225,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       .then(
         () => {
           toast(`${bought ? "Bought" : "Sold"} ${label}.`);
-          setSellAll(false);
+          setAll(false);
           setTyped({ text: "", unit });
         },
         // The pop-up has said what went wrong.
@@ -257,12 +270,44 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const member = state?.member ?? null;
   const quote = plan?.quote ?? null;
   const refusal = plan?.refusal ?? null;
+  // A refusal stops the button; its words show, but for an amount above
+  // what a sale can bring, where Max says it (decided 2026-11-14).
   const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
-  // With Max the field shows what the sale brings, as it stands now.
+  const saidRefusal =
+    shownRefusal && shownRefusal.code !== "more_than_it_brings"
+      ? shownRefusal
+      : null;
+  const mostToBuy = setup ? maxBuyLamports(member, setup.rents) : null;
+  // The SOL a trade moves: what a buy pays, what a sale brings, or what
+  // was typed for it until there is a quote.
+  const lamportsMoved =
+    plan?.side === "buy"
+      ? plan.amountIn
+      : quote
+        ? quote.amountOut
+        : text.trim() !== ""
+          ? typedLamports(text, unit, solUsd)
+          : null;
+  // With Max the field shows the amount it stands for, as it stands now.
   const fieldValue =
-    side === "sell" && sellAll && quote
-      ? lamportsAsTyped(quote.amountOut, unit, solUsd)
+    all && lamportsMoved !== null
+      ? lamportsAsTyped(lamportsMoved, unit, solUsd)
       : text;
+  const tokensMoved =
+    quote === null ? null : side === "buy" ? quote.amountOut : quote.amountIn;
+  // The amount the button and a sale's "You receive" name: in dollars the
+  // field's own figure, so they never differ from it by a cent (Max rounds
+  // the field down), then the SOL.
+  const typedDollars = unit === "usd" ? Number(fieldValue) : Number.NaN;
+  const buttonAmount =
+    quote === null || lamportsMoved === null || lamportsMoved <= 0n
+      ? null
+      : Number.isFinite(typedDollars) && typedDollars > 0
+        ? `$${typedDollars.toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })} (${formatSol(lamportsMoved)})`
+        : moved(lamportsMoved);
 
   return (
     <div className="trade-box">
@@ -272,7 +317,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           aria-pressed={side === "buy"}
           onClick={() => {
             setSide("buy");
-            setSellAll(false);
+            setAll(false);
           }}
         >
           Buy
@@ -280,7 +325,10 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         <button
           type="button"
           aria-pressed={side === "sell"}
-          onClick={() => setSide("sell")}
+          onClick={() => {
+            setSide("sell");
+            setAll(false);
+          }}
         >
           Sell
         </button>
@@ -303,8 +351,25 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           value={fieldValue}
           onChange={(event) => type(event.target.value)}
         />
-        <span className="note">{unit === "usd" ? "USD" : "SOL"}</span>
+        {/* In dollars, the SOL they come to; in SOL, the unit. */}
+        <span className="note num">
+          {unit === "sol"
+            ? "SOL"
+            : lamportsMoved !== null && lamportsMoved > 0n
+              ? `~${formatSol(lamportsMoved)}`
+              : ""}
+        </span>
       </label>
+      {/* The tokens the amount buys or sells, right under it. */}
+      <div className="note num tb-est" aria-live="polite">
+        {!plan
+          ? failed
+            ? "The network can't be read right now. Trying again."
+            : "Loading…"
+          : tokensMoved !== null
+            ? `≈ ${formatTokensFine(tokensMoved)} ${label}`
+            : " "}
+      </div>
       <div className="chips">
         {AMOUNT_CHIPS[unit].map((chip) => (
           <button
@@ -316,45 +381,57 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
             {unit === "usd" ? `$${chip}` : `${chip} SOL`}
           </button>
         ))}
-        {side === "sell" && member !== null && member.holding > 0n && (
+        {(side === "buy"
+          ? mostToBuy !== null
+          : member !== null && member.holding > 0n) && (
           <button
             type="button"
             className="chip"
-            aria-pressed={sellAll}
-            onClick={() => setSellAll(true)}
+            aria-pressed={all}
+            onClick={() => setAll(true)}
           >
             Max
           </button>
         )}
       </div>
-      <div className="note num" aria-live="polite">
-        {!plan
-          ? failed
-            ? "The network can't be read right now. Trying again."
-            : "Loading…"
-          : quote && quote.side === "buy"
-            ? `≈ ${formatTokens(quote.amountOut)} tokens · you pay ${moved(quote.amountIn)} including the ${formatFee(quote.feeNumerator)} fee`
-            : quote
-              ? `≈ ${formatTokens(quote.amountIn)} tokens sold · you receive ${moved(quote.amountOut)} after the ${formatFee(quote.feeNumerator)} fee`
-              : ""}
-      </div>
+      {quote !== null && tokensMoved !== null && (
+        // What the trade comes to, once there is an amount (decided 2026-11-14).
+        <dl className="tb-sum">
+          <div>
+            <dt>You receive</dt>
+            <dd className="num">
+              {side === "buy"
+                ? `≈ ${formatTokensFine(quote.amountOut)} ${label}`
+                : `≈ ${buttonAmount ?? moved(quote.amountOut)}`}
+            </dd>
+          </div>
+          <div>
+            <dt>Share of supply</dt>
+            <dd className="num">{supplyShareLabel(tokensMoved.toString())}</dd>
+          </div>
+          <div>
+            <dt>Fee</dt>
+            <dd className="num">{formatFee(quote.feeNumerator)}</dd>
+          </div>
+        </dl>
+      )}
       {market.solUsd?.stale && (
         <div className="note" role="status">
           The live dollar rate is unavailable. Dollar amounts use the last known
           rate and may be off: the SOL beside them is what the trade moves.
         </div>
       )}
-      {shownRefusal && (
+      {saidRefusal && (
         <div
           className="note"
           role="status"
           style={
-            STANDING.includes(shownRefusal.code)
+            STANDING.includes(saidRefusal.code)
               ? undefined
               : { color: "var(--down)" }
           }
         >
-          {shownRefusal.message}
+          {saidRefusal.message}
         </div>
       )}
       {wallet ? (
@@ -367,6 +444,8 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         >
           {side === "sell" ? "Sell " : "Buy "}
           {label}
+          {/* With an amount, what it comes to (decided 2026-11-14). */}
+          {buttonAmount ? ` | ${buttonAmount}` : ""}
         </button>
       ) : (
         <SignInButton />

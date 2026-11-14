@@ -15,7 +15,9 @@ import "./test-env";
 import {
   areConnected,
   CONNECTION_COUNTS_STEP_MINUTES,
+  CONNECTION_NUMBERS_LISTED,
   connectionCounts,
+  connectionNumbers,
   SHARED_CONNECTIONS_LIMIT,
   sharedConnections,
 } from "./connections";
@@ -442,6 +444,250 @@ run("connections: who is connected to whom", () => {
     test("an answer has a ceiling", () => {
       expect(SHARED_CONNECTIONS_LIMIT).toBe(20_000);
     });
+
+    describe("who an owner is connected with, by token number", () => {
+      /** A member's list as the statement gives it, and nothing else. */
+      const listOf = (handle: string, asOf?: Date) =>
+        connectionNumbers(ids[handle], database, asOf);
+
+      /** An accepted invite and its connection, made at `createdAt` (the database's now if null). */
+      async function connectAt(a: string, b: string, createdAt: Date | null) {
+        const [invite] = await database
+          .insert(connectionRequests)
+          .values({
+            fromUserId: ids[a],
+            toXUserId: `x_${b}`,
+            toXHandle: b,
+            status: "accepted",
+            respondedAt: createdAt ?? new Date(),
+          })
+          .returning({ id: connectionRequests.id });
+        const [userAId, userBId] =
+          ids[a] < ids[b] ? [ids[a], ids[b]] : [ids[b], ids[a]];
+        await database.insert(connections).values({
+          userAId,
+          userBId,
+          requestId: invite.id,
+          ...(createdAt ? { createdAt } : {}),
+        });
+      }
+
+      test("every connection's token number, the lowest first, whichever side of the pair the owner is stored on; never the owner's own", async () => {
+        for (const [handle, connected] of [
+          // vera: first in the pair with berta, second with anton and olga.
+          ["vera", ["anton", "berta", "olga"]],
+          // berta: second in every pair of hers.
+          ["berta", ["vera", "otto", "anton"]],
+          ["anton", ["vera", "otto", "olga", "berta"]],
+          ["otto", ["anton", "berta"]],
+          ["olga", ["vera", "anton"]],
+          ["oskar", ["fremd"]],
+          ["fremd", ["oskar"]],
+          // Whoever invited whom.
+          ["lena", ["mira", "kiko"]],
+          ["mira", ["lena"]],
+        ] as const) {
+          const list = await listOf(handle, LATER);
+          expect({ handle, list }).toEqual({
+            handle,
+            list: {
+              total: connected.length,
+              numbers: numbersOf(...connected),
+            },
+          });
+          expect(list.numbers).not.toContain(numbers[handle]);
+        }
+      });
+
+      test("the list's total is the member's count, and the list has them all", async () => {
+        const handles = [
+          "vera",
+          "anton",
+          "berta",
+          "otto",
+          "olga",
+          "oskar",
+          "fremd",
+          "jonas",
+          "lena",
+          "mira",
+          "kiko",
+        ];
+        const counts = await connectionCounts(
+          handles.map((handle) => ids[handle]),
+          database,
+          LATER
+        );
+        for (const handle of handles) {
+          const list = await listOf(handle, LATER);
+          expect({ handle, total: list.total }).toEqual({
+            handle,
+            total: counts.get(ids[handle])!,
+          });
+          expect(list.numbers).toHaveLength(list.total);
+        }
+      });
+
+      test("a member without a connection, and an id that names nobody: none, and a total of 0; ids in upper case name the same members", async () => {
+        expect(await listOf("jonas", LATER)).toEqual({ total: 0, numbers: [] });
+        expect(await connectionNumbers(UNKNOWN, database, LATER)).toEqual({
+          total: 0,
+          numbers: [],
+        });
+        expect(
+          await connectionNumbers(ids.vera.toUpperCase(), database, LATER)
+        ).toEqual({
+          total: 3,
+          numbers: numbersOf("anton", "berta", "olga"),
+        });
+        for (const id of ["not-a-member", "'; drop table users; --", ""])
+          expect(await connectionNumbers(id, database, LATER)).toEqual({
+            total: 0,
+            numbers: [],
+          });
+        // Nothing was dropped.
+        expect((await listOf("vera", LATER)).total).toBe(3);
+      });
+
+      test("with the mark given: what was connected up to it is listed, to the instant, and nothing after; the count says the same at every mark", async () => {
+        for (const handle of ["list_a", "list_b", "list_c", "list_d"])
+          await addMember(handle);
+        const at = (iso: string) => new Date(iso);
+        await connectAt("list_a", "list_b", at("2026-11-11T10:03:00Z"));
+        await connectAt("list_c", "list_a", at("2026-11-11T10:10:00Z"));
+        await connectAt("list_a", "list_d", at("2026-11-11T10:10:00.001Z"));
+        await connectAt("list_b", "list_c", at("2026-11-11T10:19:59Z"));
+        const members = ["list_a", "list_b", "list_c", "list_d"];
+        const listsAt = async (iso: string) => {
+          const lists: Record<string, number[]> = {};
+          const counts = await connectionCounts(
+            members.map((handle) => ids[handle]),
+            database,
+            at(iso)
+          );
+          for (const handle of members) {
+            const list = await listOf(handle, at(iso));
+            expect(list.total).toBe(counts.get(ids[handle])!);
+            expect(list.numbers).toHaveLength(list.total);
+            lists[handle] = list.numbers;
+          }
+          return lists;
+        };
+        expect(await listsAt("2026-11-11T10:00:00Z")).toEqual({
+          list_a: [],
+          list_b: [],
+          list_c: [],
+          list_d: [],
+        });
+        expect(await listsAt("2026-11-11T10:09:59.999Z")).toEqual({
+          list_a: numbersOf("list_b"),
+          list_b: numbersOf("list_a"),
+          list_c: [],
+          list_d: [],
+        });
+        // Made exactly at the mark: listed with it. A thousandth after it: not.
+        expect(await listsAt("2026-11-11T10:10:00Z")).toEqual({
+          list_a: numbersOf("list_b", "list_c"),
+          list_b: numbersOf("list_a"),
+          list_c: numbersOf("list_a"),
+          list_d: [],
+        });
+        expect(await listsAt("2026-11-11T10:20:00Z")).toEqual({
+          list_a: numbersOf("list_b", "list_c", "list_d"),
+          list_b: numbersOf("list_a", "list_c"),
+          list_c: numbersOf("list_a", "list_b"),
+          list_d: numbersOf("list_a"),
+        });
+      });
+
+      test("at the database's own mark: a connection made 11 minutes ago is listed, one made now is not, and the count agrees", async () => {
+        expect(CONNECTION_COUNTS_STEP_MINUTES).toBe(10);
+        for (const handle of ["own_a", "own_b", "own_c"])
+          await addMember(handle);
+        // 11 minutes ago: before the last mark, whenever this runs.
+        await connectAt("own_a", "own_b", new Date(Date.now() - 11 * 60_000));
+        // As a connection is written: at the database's now, after the last
+        // mark. (Only a mark in the milliseconds between this write and the
+        // reads below would list it.)
+        await connectAt("own_c", "own_a", null);
+        const list = await listOf("own_a");
+        const counts = await connectionCounts(
+          ["own_a", "own_c"].map((handle) => ids[handle]),
+          database
+        );
+        expect(list).toEqual({ total: 1, numbers: numbersOf("own_b") });
+        expect(counts.get(ids.own_a)).toBe(1);
+        expect(await listOf("own_c")).toEqual({ total: 0, numbers: [] });
+        expect(counts.get(ids.own_c)).toBe(0);
+        // Once the mark has passed, both have it.
+        expect(await listOf("own_c", LATER)).toEqual({
+          total: 1,
+          numbers: numbersOf("own_a"),
+        });
+      });
+
+      test("2,000 at the most: the lowest numbers, and the total counts them all", async () => {
+        expect(CONNECTION_NUMBERS_LISTED).toBe(2_000);
+        // In the middle of the ids: the others' are drawn at random, so the
+        // crowd's owner is stored first in about half of the pairs and second
+        // in the rest.
+        const [owner] = await database
+          .insert(users)
+          .values({
+            id: "7f000000-0000-4000-8000-000000000000",
+            xUserId: "x_crowd",
+            xHandle: "crowd",
+          })
+          .returning({ id: users.id, tokenNumber: users.tokenNumber });
+        ids.crowd = owner.id;
+        numbers.crowd = owner.tokenNumber;
+        const many = CONNECTION_NUMBERS_LISTED + 1;
+        const rows = await database
+          .insert(users)
+          .values(
+            Array.from({ length: many }, (_, n) => ({
+              xUserId: `x_crowd_${n}`,
+              xHandle: `crowd_${n}`,
+            }))
+          )
+          .returning({ id: users.id, tokenNumber: users.tokenNumber });
+        const invites = await database
+          .insert(connectionRequests)
+          .values(
+            rows.map((_, n) => ({
+              fromUserId: ids.crowd,
+              toXUserId: `x_crowd_${n}`,
+              toXHandle: `crowd_${n}`,
+              status: "accepted" as const,
+              respondedAt: new Date(),
+            }))
+          )
+          .returning({ id: connectionRequests.id });
+        await database.insert(connections).values(
+          rows.map((row, n) => {
+            const [userAId, userBId] =
+              row.id < ids.crowd ? [row.id, ids.crowd] : [ids.crowd, row.id];
+            return { userAId, userBId, requestId: invites[n].id };
+          })
+        );
+        // Both sides of the pair are among them.
+        const first = rows.filter((row) => row.id > ids.crowd).length;
+        expect(first).toBeGreaterThan(0);
+        expect(first).toBeLessThan(many);
+        const all = rows.map((row) => row.tokenNumber).sort((a, b) => a - b);
+        const list = await listOf("crowd", LATER);
+        expect(list.total).toBe(many);
+        expect(list.numbers).toEqual(all.slice(0, CONNECTION_NUMBERS_LISTED));
+        expect(
+          (await connectionCounts([ids.crowd], database, LATER)).get(ids.crowd)
+        ).toBe(many);
+        // Each of them has the crowd's owner as their one connection.
+        expect(await connectionNumbers(rows[0].id, database, LATER)).toEqual({
+          total: 1,
+          numbers: [numbers.crowd],
+        });
+      });
+    });
   });
 });
 
@@ -463,6 +709,7 @@ describe("connections when the database fails", () => {
     for (const read of [
       () => connectionCounts([OWNER], failing),
       () => sharedConnections(VIEWER, [OWNER], failing),
+      () => connectionNumbers(OWNER, failing),
     ]) {
       const failure = (await read().catch(
         (caught: unknown) => caught
@@ -474,6 +721,48 @@ describe("connections when the database fails", () => {
       const text = `${failure.message} ${String(failure.cause ?? "")} ${failure.stack ?? ""}`;
       expect(text).not.toContain(VIEWER);
       expect(text).not.toContain(OWNER);
+    }
+  });
+
+  test("an owner's list: an id that is no id isn't sent, and an answer that isn't numbers is no list", async () => {
+    let asked = 0;
+    const counting = {
+      execute: async () => {
+        asked += 1;
+        return [];
+      },
+    } as unknown as Database;
+    for (const id of [
+      "not-a-member",
+      "'; drop table users; --",
+      "",
+      `${OWNER} `,
+    ])
+      expect(await connectionNumbers(id, counting)).toEqual({
+        total: 0,
+        numbers: [],
+      });
+    expect(asked).toBe(0);
+    expect(await connectionNumbers(OWNER, counting)).toEqual({
+      total: 0,
+      numbers: [],
+    });
+    expect(asked).toBe(1);
+    for (const row of [
+      { number: "12", total: 1 },
+      { number: 12, total: "1" },
+      { number: null, total: 1 },
+      { total: 1 },
+    ]) {
+      const odd = { execute: async () => [row] } as unknown as Database;
+      const failure = (await connectionNumbers(OWNER, odd).catch(
+        (caught: unknown) => caught
+      )) as Error;
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure.message).toBe(
+        "connections: the numbers could not be read"
+      );
+      expect(failure.message).not.toContain(OWNER);
     }
   });
 });

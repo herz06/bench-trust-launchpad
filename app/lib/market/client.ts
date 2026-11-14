@@ -10,6 +10,7 @@
  *   fetchMarketTrades(number)     → { readAt, stale, trades, older }
  *   fetchSaleParticipants(number) → { readAt, total, participants }
  *   fetchTokenHolders(number)     → { readAt, stale, total, holders }
+ *   fetchTokenConnections(number) → { readAt, total, numbers }
  *   fetchLeaderboard(page)        → { readAt, storedSince, complete, solUsd,
  *                                     total, rows }
  *   fetchLeaderboardValues()      → { readAt, values }
@@ -29,6 +30,7 @@ import type { FetchLike } from "../trusted-sale/client";
 import type {
   LeaderboardPayload,
   LeaderboardValuesPayload,
+  MarketConnectionsPayload,
   MarketHolder,
   MarketHoldersPayload,
   MarketParticipantsPayload,
@@ -226,6 +228,45 @@ export async function fetchTokenHolders(
     total: answer.total,
     holders: holders as MarketHolder[],
   };
+}
+
+/**
+ * Who a live token's owner is connected with, by the token's number (the n
+ * in "TT n"): their token numbers, the lowest first, 2,000 at the most, and
+ * how many there are in all (`total`, the token's `connections`). Numbers
+ * only, never a name: who is behind a number is for the lists of people to
+ * say (app/lib/people/join.ts). Throws `MarketRequestError` with
+ * "not_found" for a number no live token whose owner Bench has confirmed
+ * has, and with "request_failed" for an answer that isn't such a list:
+ * each number a whole number from 0, each once and in order, and no more of
+ * them than `total`. One that can't be read makes the whole answer
+ * unreadable.
+ */
+export async function fetchTokenConnections(
+  number: number,
+  deps: MarketClientDeps = {}
+): Promise<MarketConnectionsPayload> {
+  if (!Number.isSafeInteger(number) || number < 0)
+    throw new MarketRequestError("bad_request", "Not a token number", 0);
+  const answer = (await get(
+    deps.fetch ?? defaultFetch,
+    `/api/market/tokens/${number}/connections`
+  )) as { [field in keyof MarketConnectionsPayload]?: unknown };
+  const { readAt, total, numbers } = answer;
+  if (
+    typeof readAt !== "number" ||
+    !Number.isFinite(readAt) ||
+    !isCount(total) ||
+    !Array.isArray(numbers) ||
+    numbers.length > total ||
+    !numbers.every(
+      (tt: unknown, index) =>
+        isCount(tt) && (index === 0 || numbers[index - 1] < tt)
+    )
+  )
+    throw unreadable();
+  // Written out field by field: nothing else of the answer reaches a page.
+  return { readAt, total, numbers: [...(numbers as number[])] };
 }
 
 /**

@@ -4,7 +4,13 @@ import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.
 import { decodeDammPool, type DammPool } from "../damm-pool";
 import { tokensForProceeds } from "./amounts";
 import type { TradeState } from "./chain";
-import { checkTrade, orderOf, planTrade, type TradeForm } from "./plan";
+import {
+  checkTrade,
+  maxBuyLamports,
+  orderOf,
+  planTrade,
+  type TradeForm,
+} from "./plan";
 import { maxSellTokens, minimumOut, quoteBuy, quoteSell } from "./quote";
 
 const SOL = 1_000_000_000n;
@@ -373,5 +379,67 @@ describe("the same check on a set amount, as it runs before a trade is built", (
       checkTrade({ ...setting, side: "buy", amountIn: SOL, ownToken: true })
         .refusal?.code
     ).toBe("own_token");
+  });
+});
+
+describe("Max for a buy: all the wallet can pay", () => {
+  const FEE = 5_000n;
+
+  test("what the wallet holds, less the fee and the two accounts' rent on a first buy", () => {
+    const first = member({ walletLamports: SOL });
+    expect(maxBuyLamports(first, RENTS)).toBe(
+      SOL - FEE - RENTS.tokenAccount - RENTS.tokenAccount
+    );
+    // With both accounts there already, only the fee is put aside.
+    const again = member({
+      walletLamports: SOL,
+      hasTokenAccount: true,
+      hasWsolAccount: true,
+    });
+    expect(maxBuyLamports(again, RENTS)).toBe(SOL - FEE);
+  });
+
+  test("the plan pays exactly that, whatever was typed, and nothing refuses it", () => {
+    const wallet = member({ walletLamports: SOL, hasTokenAccount: true });
+    const most = maxBuyLamports(wallet, RENTS)!;
+    const all = plan({
+      member: wallet,
+      form: form({ text: "abc", buyAll: true }),
+    });
+    expect(all.amountIn).toBe(most);
+    expect(all.quote).toEqual(quoteBuy(TRADED, most));
+    expect(all.refusal).toBeNull();
+    expect(orderOf(all)?.amountIn).toBe(most);
+    // A lamport more is refused for want of SOL: Max is the most there is.
+    const over = checkTrade({
+      side: "buy",
+      amountIn: most + 1n,
+      pool: TRADED,
+      member: wallet,
+      ownToken: false,
+      rents: RENTS,
+      words: EXACT,
+    });
+    expect(over.refusal?.code).toBe("not_enough_sol");
+  });
+
+  test("nothing to pay with, or nobody signed in, is no amount", () => {
+    expect(
+      maxBuyLamports(
+        member({ walletLamports: FEE + 2n * RENTS.tokenAccount }),
+        RENTS
+      )
+    ).toBeNull();
+    expect(maxBuyLamports(null, RENTS)).toBeNull();
+  });
+
+  test("Max on the sale's side doesn't make a buy, and Max for a buy doesn't touch a sale", () => {
+    const sale = plan({
+      member: member({ holding: 1_000_000n, hasTokenAccount: true }),
+      form: form({ side: "sell", text: "1", buyAll: true }),
+    });
+    expect(sale.side).toBe("sell");
+    const typed = plan({ form: form({ text: "100", buyAll: false }) });
+    expect(typed.amountIn).toBe(SOL / 2n);
   });
 });

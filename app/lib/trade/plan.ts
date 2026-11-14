@@ -37,7 +37,35 @@ export type TradeForm = {
    * sold. The text then only shows what that brings.
    */
   sellAll: boolean;
+  /**
+   * Max was pressed for a buy (decided 2026-11-14): all the wallet can pay
+   * once the trade's own costs are put aside (`maxBuyLamports`). The text
+   * then only shows that amount.
+   */
+  buyAll?: boolean;
 };
+
+/**
+ * The most a member's wallet can pay for a buy: what it holds, less what
+ * the buy needs besides its amount (the network fee, and the rent of the
+ * token account it opens and of the wrapped-SOL account it borrows: the
+ * same costs the refusal counts, refusal.ts). Null for a visitor, or where
+ * nothing is left to pay with.
+ */
+export function maxBuyLamports(
+  member: TradeState["member"],
+  rents: TradeRents
+): bigint | null {
+  if (!member) return null;
+  const { needed } = tradeCosts({
+    side: "buy",
+    hasTokenAccount: member.hasTokenAccount,
+    hasWsolAccount: member.hasWsolAccount,
+    tokenAccountRent: rents.tokenAccount,
+  });
+  const most = member.walletLamports - needed;
+  return most > 0n ? most : null;
+}
 
 /** What a cluster asks an account to hold (its rent minimum), for the two kinds a trade touches. */
 export type TradeRents = {
@@ -148,20 +176,24 @@ export function planTrade(
   const { form, pool, member } = input;
   const typed = typedLamports(form.text, form.unit, input.solUsd);
   // Read as SOL the text needs no rate: it is an amount or it isn't.
+  const buyAll = form.side === "buy" && form.buyAll === true;
   const notAnAmount =
     form.text.trim() !== "" &&
     !(form.side === "sell" && form.sellAll) &&
+    !buyAll &&
     typedLamports(form.text, "sol", null) === null;
   const checked = (check: TradeCheck): TradeCheck =>
     notAnAmount && (!check.refusal || check.refusal.code === "no_amount")
       ? { quote: null, refusal: notAnAmountRefusal(form.text, form.unit) }
       : check;
-  if (form.side === "buy")
+  if (form.side === "buy") {
+    const amountIn = buyAll ? maxBuyLamports(member, input.rents) : typed;
     return {
       side: "buy",
-      amountIn: typed,
-      ...checked(checkTrade({ ...input, side: "buy", amountIn: typed })),
+      amountIn,
+      ...checked(checkTrade({ ...input, side: "buy", amountIn })),
     };
+  }
 
   let amountIn: bigint | null = null;
   let sellsForAtMost: bigint | null = null;

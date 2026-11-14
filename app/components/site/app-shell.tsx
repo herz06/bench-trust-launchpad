@@ -11,6 +11,7 @@ import { LoadingSign, LockedTab, XLogoIcon } from "./bench-ui";
 import { DepositDialog } from "./deposit-dialog";
 import { ProfileMenu } from "./profile-menu";
 import { Logo } from "./shared";
+import { SiteFooter } from "./site-footer";
 
 export type AppView =
   "connect" | "trade" | "leaderboard" | "profile" | "token" | "terms";
@@ -180,7 +181,10 @@ export function AppShell({
   const locked = (key: string) =>
     key === "connect" && me !== null && !me.network;
   return (
-    <div className={`v-${view}`}>
+    // At least as tall as the window, so the footer stands at the end of
+    // the page, after everything else, and doesn't stay in place while
+    // the page scrolls (bench.css: .shell).
+    <div className={`v-${view} shell`}>
       <header className="top">
         <div className="wrap">
           <Logo />
@@ -207,6 +211,7 @@ export function AppShell({
         </div>
       </header>
       <main className="wrap">{children}</main>
+      <SiteFooter />
     </div>
   );
 }

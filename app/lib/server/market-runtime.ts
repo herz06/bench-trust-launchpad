@@ -11,7 +11,7 @@ import {
   sharedPacedSender,
   type PacedSender,
 } from "./chain-history";
-import { connectionCounts } from "./connections";
+import { connectionCounts, connectionNumbers } from "./connections";
 import {
   createHoldersBook,
   createHoldersRpc,
@@ -28,6 +28,10 @@ import {
 } from "./leaderboard-runtime";
 import { readMarketSnapshot, type TokenMarket } from "./market-chain";
 import { createMarketTrends, type MarketTrends } from "./market-trends";
+import type {
+  ConnectionsRead,
+  MarketConnectionsDependencies,
+} from "./market-connections-handlers";
 import type {
   MarketHandlerDependencies,
   MarketTokenDependencies,
@@ -55,7 +59,10 @@ import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
 import { createAccountReader, type AccountReader } from "./token-chain";
 import { createTokenHoldersStore } from "./token-holders-store";
 import {
+  CONNECTION_COUNTS_REFRESH_MS,
+  CONNECTION_COUNTS_RETRY_MS,
   createTokenDirectory,
+  DIRECTORY_READ_TIMEOUT_MS,
   type TokenDirectory,
   type TokenOwners,
 } from "./token-directory";
@@ -1041,6 +1048,108 @@ export function marketHoldersDependencies(): MarketHoldersDependencies {
     holders: tokenHolders,
     partyNumbers: serverSales().partyNumbers,
   };
+}
+
+// ---------------------------------------------------------------- an owner's connections
+
+/**
+ * How often an owner's list of connections is read again: as often as the
+ * counts (token-directory.ts), whose mark it is counted up to.
+ */
+export const CONNECTION_LIST_REFRESH_MS = CONNECTION_COUNTS_REFRESH_MS;
+/** After a read that failed and left no list to serve, the next one: as for the counts. */
+export const CONNECTION_LIST_RETRY_MS = CONNECTION_COUNTS_RETRY_MS;
+/** How long a list is served while the reads after it fail, from when it was read. */
+export const CONNECTION_LIST_STALE_MS = 10 * 60_000;
+/** How long the database gets for one read: as long as for the counts. */
+export const CONNECTION_LIST_TIMEOUT_MS = DIRECTORY_READ_TIMEOUT_MS;
+/** How many owners' lists a server keeps: those asked for last. */
+export const CONNECTION_LISTS_KEPT = 1_000;
+
+/**
+ * Owners' connections for the public route (market-connections-handlers.ts),
+ * kept per owner: the token numbers of the people each is connected with,
+ * and how many (connections.ts: connectionNumbers).
+ *
+ * - An owner's list is read when it is first asked for, and again at most
+ *   every minute, however many ask: the counts are read every minute too
+ *   (token-directory.ts), and both are counted up to the database's last
+ *   10-minute mark, so they move together. One read per owner in flight,
+ *   and whoever asks meanwhile waits for it.
+ * - The database gets 3 seconds. A read that fails is logged as one line,
+ *   never with its error's text. The list read before it is served for up
+ *   to 10 minutes from its read: connections are never removed, so it can
+ *   only lack the newest. With nothing to serve, the next read is tried
+ *   15 seconds later.
+ * - At most 1,000 owners' lists are kept: the one asked for longest ago
+ *   goes first, and is read anew if it is asked for again.
+ *
+ * Kept by Bench's id for the owner, in memory, per server instance; the
+ * route sends none of it but the numbers. Never rejects.
+ */
+export function createConnectionLists(deps: {
+  /** The member's connections up to the mark (connections.ts: connectionNumbers). */
+  read(
+    memberId: string
+  ): Promise<{ total: number; numbers: readonly number[] }>;
+  /** Default: the wall clock. */
+  now?: () => number;
+  /** Default: CONNECTION_LIST_TIMEOUT_MS. */
+  readTimeoutMs?: number;
+}): MarketConnectionsDependencies["connectionNumbers"] {
+  const now = deps.now ?? Date.now;
+  const readTimeoutMs = deps.readTimeoutMs ?? CONNECTION_LIST_TIMEOUT_MS;
+  /** By owner, the one asked for longest ago first. */
+  const lists = new Map<string, CachedRead<ConnectionsRead>>();
+  const listOf = (memberId: string): CachedRead<ConnectionsRead> =>
+    createCachedRead({
+      async read() {
+        const readAt = Math.floor(now() / 1000);
+        try {
+          const { total, numbers } = await within(
+            deps.read(memberId),
+            readTimeoutMs
+          );
+          return { readAt, total, numbers };
+        } catch (error) {
+          console.error("[market] connection-lists: unreadable");
+          throw error;
+        }
+      },
+      refreshMs: CONNECTION_LIST_REFRESH_MS,
+      retryMs: CONNECTION_LIST_RETRY_MS,
+      staleMs: CONNECTION_LIST_STALE_MS,
+      now: deps.now,
+    });
+  return async (memberId) => {
+    const list = lists.get(memberId) ?? listOf(memberId);
+    // To the back: asked for last.
+    lists.delete(memberId);
+    lists.set(memberId, list);
+    for (const oldest of lists.keys()) {
+      if (lists.size <= CONNECTION_LISTS_KEPT) break;
+      lists.delete(oldest);
+    }
+    return (await list.get())?.value ?? null;
+  };
+}
+
+/** This server's owners' connections: made on first use. */
+let connectionLists:
+  MarketConnectionsDependencies["connectionNumbers"] | undefined;
+
+/**
+ * The public connections route's dependencies for this server: the live
+ * tokens' owners from the server's one token directory, the same that says
+ * `ownerConfirmed` and counts the owners' connections on every market
+ * route, and each owner's list as this server keeps it. Like every market
+ * route's, they read no session.
+ */
+export function marketConnectionsDependencies(): MarketConnectionsDependencies {
+  connectionLists ??= createConnectionLists({
+    read: (memberId) => connectionNumbers(memberId),
+  });
+  return { owners: tokenOwners, connectionNumbers: connectionLists };
 }
 
 // ---------------------------------------------------------------- the leaderboard

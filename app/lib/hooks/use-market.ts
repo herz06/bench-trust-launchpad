@@ -6,6 +6,7 @@ import {
   fetchMarketToken,
   fetchMarketTokens,
   fetchMarketTrades,
+  fetchTokenConnections,
   fetchTokenHolders,
   MarketRequestError,
 } from "../market/client";
@@ -177,5 +178,62 @@ export function useTokenHolders(number: number) {
   return {
     list: data ?? null,
     error: error as MarketRequestError | undefined,
+  };
+}
+
+/**
+ * How often a page asks Bench again who a token's owner is connected with:
+ * Bench's server reads the list again at most every minute, and the list
+ * itself moves only at the 10-minute marks of Bench's database.
+ */
+export const TOKEN_CONNECTIONS_POLL_MS = 60_000;
+
+/** After a request for an owner's connections that failed, the next one: one poll later, every time. */
+function retryWithNextConnectionsPoll(
+  _error: unknown,
+  _key: string,
+  _config: unknown,
+  revalidate: Revalidator,
+  options: Required<RevalidatorOptions>
+) {
+  setTimeout(() => void revalidate(options), TOKEN_CONNECTIONS_POLL_MS);
+}
+
+/**
+ * Who a live token's owner is connected with, kept up to date
+ * (GET /api/market/tokens/<number>/connections): their token numbers, the
+ * lowest first, 2,000 at the most, and how many there are in all (`total`,
+ * the token's `connections`). Numbers only, never a name: who is behind a
+ * number is for the lists of people to say (app/lib/people/join.ts). Asked
+ * every minute and when the tab comes back into view. Nothing is asked
+ * while `number` isn't a token number: pass null for a token whose owner
+ * isn't confirmed (`ownerConfirmed`), which Bench answers with "not_found".
+ *
+ * `list` is null until the first answer. While Bench can't be asked it
+ * keeps the last answer, and `error` says why: a `MarketRequestError` with
+ * the server's code. `refresh` asks again now, for instance when the
+ * token's count of connections has moved: the two are counted up to the
+ * same mark, and a server reads both again every minute.
+ */
+export function useTokenConnections(number?: number | null) {
+  const tokenNumber =
+    typeof number === "number" && Number.isSafeInteger(number) && number >= 0
+      ? number
+      : null;
+  const { data, error, mutate } = useSWR(
+    tokenNumber === null
+      ? null
+      : (["market", "connections", tokenNumber] as const),
+    ([, , asked]) => fetchTokenConnections(asked),
+    {
+      refreshInterval: TOKEN_CONNECTIONS_POLL_MS,
+      revalidateOnFocus: true,
+      onErrorRetry: retryWithNextConnectionsPoll,
+    }
+  );
+  return {
+    list: data ?? null,
+    error: error as MarketRequestError | undefined,
+    refresh: mutate,
   };
 }

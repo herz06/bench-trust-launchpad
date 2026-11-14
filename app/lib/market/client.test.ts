@@ -5,6 +5,7 @@ import {
   fetchMarketToken,
   fetchMarketTokens,
   fetchSaleParticipants,
+  fetchTokenConnections,
   fetchTokenHolders,
   MarketRequestError,
   type FetchLike,
@@ -12,6 +13,7 @@ import {
 import type {
   LeaderboardPayload,
   LeaderboardRow,
+  MarketConnectionsPayload,
   MarketHoldersPayload,
   MarketParticipantsPayload,
   MarketSale,
@@ -564,6 +566,160 @@ describe("a live token's holders in the browser", () => {
     expect(
       await failure(
         fetchTokenHolders(12, {
+          fetch: bench(() => new Response("<html>", { status: 200 })).fetch,
+        })
+      )
+    ).toMatchObject({ code: "request_failed", status: 0 });
+  });
+});
+
+describe("a live token's connections in the browser", () => {
+  const LIST: MarketConnectionsPayload = {
+    readAt: 1_762_810_835,
+    total: 2_345,
+    numbers: [0, 3, 9, 41, 4_294_967_295],
+  };
+
+  test("who a token's owner is connected with, by its number: one plain GET, their token numbers and how many there are in all", async () => {
+    const b = bench(() => json(LIST));
+    expect(await fetchTokenConnections(12, { fetch: b.fetch })).toEqual(LIST);
+    expect(b.calls).toEqual([
+      { path: "/api/market/tokens/12/connections", init: { method: "GET" } },
+    ]);
+    await fetchTokenConnections(0, { fetch: b.fetch });
+    await fetchTokenConnections(4_294_967_295, { fetch: b.fetch });
+    expect(b.calls.slice(1).map((call) => call.path)).toEqual([
+      "/api/market/tokens/0/connections",
+      "/api/market/tokens/4294967295/connections",
+    ]);
+    // An owner without connections is an answer like any other, and so is
+    // a list as long as its total.
+    for (const answer of [
+      { readAt: 1_762_810_835, total: 0, numbers: [] },
+      { readAt: 1_762_810_835, total: 3, numbers: [3, 9, 41] },
+      {
+        readAt: 1_762_810_835,
+        total: 2_000,
+        numbers: [...Array(2_000).keys()],
+      },
+    ])
+      expect(
+        await fetchTokenConnections(12, {
+          fetch: bench(() => json(answer)).fetch,
+        })
+      ).toEqual(answer);
+  });
+
+  test("only the numbers, their count and the time reach the page: nothing else of the answer", async () => {
+    const answer = await fetchTokenConnections(12, {
+      fetch: bench(() =>
+        json({
+          ...LIST,
+          owner: "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a",
+          names: { 3: "Lena" },
+          stale: true,
+        })
+      ).fetch,
+    });
+    expect(answer).toEqual(LIST);
+    expect(Object.keys(answer).sort()).toEqual(["numbers", "readAt", "total"]);
+    expect(JSON.stringify(answer)).not.toMatch(/Lena|7T4Ja|stale/);
+  });
+
+  test("what isn't a token number isn't asked for", async () => {
+    const b = bench(() => json(LIST));
+    for (const bad of [-1, 1.5, NaN, Infinity, 2 ** 53, 1e21, "12", null]) {
+      const error = await failure(
+        fetchTokenConnections(bad as number, { fetch: b.fetch })
+      );
+      expect(error).toBeInstanceOf(MarketRequestError);
+      expect(error).toMatchObject({ code: "bad_request", status: 0 });
+    }
+    expect(b.calls).toHaveLength(0);
+  });
+
+  test("a refusal throws with the server's code, message and status", async () => {
+    for (const [status, code, message] of [
+      [
+        404,
+        "not_found",
+        "No live token with a confirmed owner has this number",
+      ],
+      [503, "unavailable", "The connections can't be read right now"],
+      [400, "bad_request", "Name the token by its number"],
+    ] as const) {
+      const b = bench(() => json({ error: { code, message } }, status));
+      const error = await failure(
+        fetchTokenConnections(13, { fetch: b.fetch })
+      );
+      expect(error).toBeInstanceOf(MarketRequestError);
+      expect(error).toMatchObject({ code, message, status });
+    }
+    const down = bench(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(
+      await failure(fetchTokenConnections(12, { fetch: down.fetch }))
+    ).toMatchObject({ code: "request_failed", status: 0 });
+  });
+
+  test("an answer that isn't such a list is no list: one number that can't be read makes the whole answer unreadable", async () => {
+    const numbers = (list: unknown) => ({ ...LIST, numbers: list });
+    const unreadable: unknown[] = [
+      null,
+      "numbers",
+      [],
+      {},
+      { readAt: 1, total: 1 },
+      { readAt: 1, numbers: [] },
+      { total: 0, numbers: [] },
+      { ...LIST, readAt: "1762810835" },
+      { ...LIST, readAt: null },
+      { ...LIST, total: -1 },
+      { ...LIST, total: 1.5 },
+      { ...LIST, total: "2345" },
+      { ...LIST, total: null },
+      { ...LIST, total: 2 ** 53 },
+      numbers("0,3,9"),
+      numbers({ 0: 3 }),
+      numbers(null),
+      // Numbers that aren't token numbers.
+      numbers([3, -1]),
+      numbers([3, 1.5]),
+      numbers([3, "9"]),
+      numbers([3, null]),
+      numbers([3, 2 ** 53]),
+      numbers([3, 1e21]),
+      numbers([3, true]),
+      numbers([3, [9]]),
+      numbers([3, { tt: 9 }]),
+      numbers([3, { tt: 9, name: "Lena" }]),
+      // Out of order, or one number twice.
+      numbers([9, 3]),
+      numbers([3, 3]),
+      numbers([3, 9, 9, 41]),
+      numbers([41, 9, 3]),
+      // More numbers than connections.
+      { readAt: 1_762_810_835, total: 2, numbers: [3, 9, 41] },
+      { readAt: 1_762_810_835, total: 0, numbers: [3] },
+    ];
+    for (const answer of unreadable)
+      expect([
+        answer,
+        await failure(
+          fetchTokenConnections(12, { fetch: bench(() => json(answer)).fetch })
+        ),
+      ]).toMatchObject([
+        answer,
+        {
+          code: "request_failed",
+          message: "Bench's answer can't be read",
+          status: 0,
+        },
+      ]);
+    expect(
+      await failure(
+        fetchTokenConnections(12, {
           fetch: bench(() => new Response("<html>", { status: 200 })).fetch,
         })
       )

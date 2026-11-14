@@ -106,8 +106,7 @@ export function NamePanel() {
               />
             </span>
             <small>
-              Shown with your token where people may see who is behind it. Your
-              Bench handle, @{settings.benchHandle ?? "…"}, stays as it is.
+              Your Bench handle, @{settings.benchHandle ?? "…"}, stays as it is.
             </small>
           </label>
           {problem && (
