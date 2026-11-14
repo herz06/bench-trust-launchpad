@@ -41,7 +41,7 @@ The token has a few restrictions:
 
 ### Header
 
-The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. On a phone, Deposit is in the drop-down menu instead, with the balance beside it, and the balance and Portfolio are left out of the header. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option, settings and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does. A withdrawal goes to a wallet, or to a wallet's address nothing lives at yet: a token account, a program, any other program's account, or an empty address no key can sign for is refused, since SOL sent there wouldn't reach a wallet.
+The header has the Bench logo that refreshes the page, and next to that three tabs: Connections, Trade, Leaderboard. On the right side, from left to right: a Deposit button, the balance, Portfolio and the sign-in button. On a phone, Deposit is in the drop-down menu instead, with the balance beside it, and the balance and Portfolio are left out of the header. Deposits need to be SOL on Solana. Balances are shown in dollars; only the main profile section adds the SOL amount underneath (see Profile). Until the dollar rate is in, a small loading sign stands where a figure goes, so it never shows SOL first and dollars a moment later; only where no rate can be had at all does it show SOL, to three decimals. When signed in, the button shows the logged in user and becomes a drop down menu with a link to the user's profile, wallet address, withdraw option, settings and sign out. Withdrawals to outside addresses need no extra confirmation; on Bench, only pulling liquidity does. A withdrawal goes to a wallet, or to a wallet's address nothing lives at yet: a token account, a program, any other program's account, or an empty address no key can sign for is refused, since SOL sent there wouldn't reach a wallet.
 
 ### 1. Signing Up
 
@@ -49,13 +49,13 @@ Signing up is required via X account and handled with Turnkey. Every account get
 
 After signing up, a person needs to choose a native Bench handle and add an email address that must be confirmed. No passkey is asked for at sign-up: it is set up in Settings and only ever asked for to pull liquidity.
 
-Before that, a new member accepts Bench's terms, which say that their trusted sale opens at their first connection. The email address is confirmed with a six-digit code that is sent to it. Until the terms are accepted and the address is confirmed, both steps stand in front of every page: the pages can be seen behind them, but not used.
+Before that, a new member accepts Bench's terms, which say that their trusted sale opens at their first connection. A short welcome asks for it: pressing Enter accepts the terms, which are on a page of their own behind its link; the X in its corner signs out. The email address is confirmed with a six-digit code that is sent to it. Until the terms are accepted and the address is confirmed, both steps stand in front of every page: the pages can be seen behind them, but not used.
 
 Any X account can sign up. Getting into the network takes an invitation (see Connections).
 
 ### 2. Connections
 
-**Restriction:** Only accounts that have received at least one invitation from someone in the network can open this page, accept invitations and invite others. The first invitation unlocks it for good, even before it's accepted. Founders start the network. Everyone else can still sign up and trade live tokens.
+**Restriction:** Only accounts that have received at least one invitation from someone in the network can open this page, accept invitations and invite others. Until then its tab, and My Token on the profile, carry a small lock, and say on hover or a tap that an invite unlocks them. The first invitation unlocks it for good, even before it's accepted. Founders start the network. Everyone else can still sign up and trade live tokens.
 
 Users can send connection requests to other X accounts. These invitations are permanent and reveal their token number and how much money they are trusted with to the person they invite.
 
@@ -73,7 +73,7 @@ Users can see when a connection of theirs is connected to a person. E.g. I am co
 
 Each token has its dedicated token page where the token can be bought and sold.
 
-The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart: it is listed in the token's history, with its time and the amount taken. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
+The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart or listed: the red circle around the owner's image says it. Under the chart, two tabs show the token's trades and its largest holders. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
 
 Amounts are typed in dollars: what a buy pays, what a sale should bring. They're typed with a dot and without commas (1679.20). Before every buy a pop-up says what the token's creator can do. A token's own owner can't trade it. The trading history names each trader by their token number, or by their wallet where it owns no Bench token; the person behind a number shows only to those who may see them.
 
@@ -81,7 +81,7 @@ Presales are never publicly tradable. They are always only for connections of th
 
 ### 4. Profile
 
-The profile of a person shows their Bench handle, their X handle and the user's token number. It also shows the total amount of money available on Bench, divided into Balance and Portfolio. All values are shown in dollars, with the SOL amount underneath.
+The profile of a person shows their name with a link to their X account, and under it their Bench handle with its @, whether their token is in its **Trusted Sale** or a **Live Token**, and whether the profile is **Private** or **Public**. It also shows the total amount of money available on Bench, divided into Balance and Portfolio. All values are shown in dollars, with the SOL amount underneath, to three decimals.
 
 The profile is further divided into two parts: **My Token** and **My Portfolio**.
 
@@ -94,7 +94,7 @@ The My Token section shows the claimable fees, the amount of money a person is t
 2. **Publish Profile** This button makes the profile publicly available and lets everyone, not only connections, see which trust token is connected to that person and which other tokens that person invests in. This is permanent.
 3. **Pull liquidity.** This is basically the rug-everything button that takes all the money from the liquidity of the live token. It is only available once the token is live; money in the trusted sale cannot be pulled before launch. When that happens, the token price drops to close to 0 and the token can continue to be traded from there. Pressing it asks for the passkey, the only action on Bench that does. Bench's program checks the passkey on-chain, so nobody can pull with the X account alone. Nothing about it is visible to anyone, on Bench or on-chain, until the pull has happened, so holders can't sell ahead of it. Once it has happened, the profile is public for good and the person's image carries a red circle.
 
-Below that it shows holders of that user's token or participants in the trusted sale.
+Below that it shows the holders of that user's token, in three tabs: All, Connections (the holders the owner is connected with) and Market buyers (everyone else); while the trusted sale runs, its participants instead.
 
 #### My Portfolio
 
