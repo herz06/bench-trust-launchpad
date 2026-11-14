@@ -663,7 +663,7 @@ function MyTokenSection({
         <div className="mt-box">
           <div className="mt-head">
             <span className="num">TT {me.tokenNumber}</span>
-            <span>Token address</span>
+            <span className="mt-label">Token Address</span>
             <CopyAddress address={view.mint} label="Token address" full />
           </div>
           <div className="stats">
@@ -701,7 +701,7 @@ function MyTokenSection({
         <div className="mt-box">
           <div className="mt-head">
             <span className="num">TT {me.tokenNumber}</span>
-            <span>Token address</span>
+            <span className="mt-label">Token Address</span>
             <CopyAddress address={view.mint} label="Token address" full />
           </div>
           <div className="stats">

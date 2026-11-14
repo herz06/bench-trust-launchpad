@@ -792,4 +792,11 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .backers .bstack{width:62px;flex:none}
 .backers .bstack-i{margin-left:-12px}
 .backers .bstack-i:first-child{margin-left:0}
+/* UI round 4 (2026-11-14). A sale's button and a withdrawal's: dark red, a lighter red on hover, as the buy button's dark ink turns teal (trade-box.tsx, sale-view.tsx). */
+.btn.sell,.btn.primary.sell{background:#8E1B20;border-color:#8E1B20;color:#fff}
+.btn.sell:hover:not(:disabled),.btn.primary.sell:hover:not(:disabled){background:#D93036;border-color:#D93036}
+/* My Token's head: the number and "Token Address" alike, then the address (profile-view.tsx). */
+.mt-head .mt-label{color:var(--ink,#002B2F);font-weight:500}
+/* The trusted sale's page: the info box under the deposit box (sale-view.tsx). */
+.tp-side .ts-panel{margin:0}
 
