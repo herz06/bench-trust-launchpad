@@ -2,17 +2,18 @@ import { describe, expect, test } from "bun:test";
 import {
   ago,
   agoLabel,
+  formatPct,
   formatSol,
+  formatSolExact,
   formatSolPrecise,
   formatSolPrice,
   formatUsd,
   formatUsdPrice,
   lamportsLabel,
-  money,
-  priceLabel,
-  formatSolExact,
   lamportsMostTypeable,
   lamportsRounded,
+  money,
+  priceLabel,
 } from "./money";
 
 describe("how the pages write money", () => {
@@ -197,5 +198,20 @@ describe("how long ago, as a list says it", () => {
     expect(agoLabel(1_000, 1_000 + 2 * 86_400)).toBe("2d ago");
     // A clock that is a little behind the chain's.
     expect(agoLabel(1_000, 990)).toBe("just now");
+  });
+});
+
+describe("a change in percent", () => {
+  test("one decimal, a plus for a rise and a real minus for a fall", () => {
+    expect(formatPct(1.234)).toBe("+1.2%");
+    expect(formatPct(-1.068)).toBe("−1.1%");
+    expect(formatPct(250)).toBe("+250.0%");
+    expect(formatPct(-99.96)).toBe("−100.0%");
+  });
+
+  test("what rounds to nothing is 0.0%, without a sign", () => {
+    expect(formatPct(0)).toBe("0.0%");
+    expect(formatPct(0.04)).toBe("0.0%");
+    expect(formatPct(-0.04)).toBe("0.0%");
   });
 });

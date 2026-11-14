@@ -36,6 +36,7 @@ function token(number: number, mint: Address, priceSol: string): MarketToken {
     lastPullAt: null,
     restartPending: false,
     atMinimum: false,
+    trend: null,
   };
 }
 

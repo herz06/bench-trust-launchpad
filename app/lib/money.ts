@@ -19,6 +19,16 @@ export function formatUsd(value: number): string {
   return `${sign}$${abs.toFixed(2)}`;
 }
 
+/**
+ * A change in percent as a page writes it, to one decimal: "+1.2%",
+ * "−3.4%" (a real minus), "0.0%" where it rounds to none.
+ */
+export function formatPct(value: number): string {
+  const tenths = Math.round(value * 10);
+  if (tenths === 0) return "0.0%";
+  return `${tenths > 0 ? "+" : "−"}${(Math.abs(tenths) / 10).toFixed(1)}%`;
+}
+
 /** A token's price in dollars: tiny at the bottom, so three significant digits there. */
 export function formatUsdPrice(value: number): string {
   if (value === 0) return "$0";

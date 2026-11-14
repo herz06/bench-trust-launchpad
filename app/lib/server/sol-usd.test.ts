@@ -1,5 +1,6 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
 import {
   BIRDEYE_SOL_PRICE_URL,
   createSolUsdSource,
@@ -158,8 +159,8 @@ describe("the request to Birdeye", () => {
 });
 
 describe("how often Birdeye is asked", () => {
-  test("once per 15 seconds at the most, however many ask", async () => {
-    expect(SOL_USD_REFRESH_MS).toBe(15_000);
+  test("once a minute at the most, however many ask", async () => {
+    expect(SOL_USD_REFRESH_MS).toBe(60_000);
     const b = birdeye();
     const c = clock();
     const source = createSolUsdSource({
@@ -169,7 +170,7 @@ describe("how often Birdeye is asked", () => {
     });
     const first = await source.rate();
     b.state.answer = () => good(170.5, 1_762_810_845);
-    c.state.time += 14_999;
+    c.state.time += 59_999;
     for (let i = 0; i < 100; i++) expect(await source.rate()).toEqual(first);
     expect(b.calls).toHaveLength(1);
 
@@ -204,7 +205,7 @@ describe("how often Birdeye is asked", () => {
     expect(b.calls).toHaveLength(1);
   });
 
-  test("a failed request counts: Birdeye isn't asked again before the 15 seconds are over", async () => {
+  test("a failed request counts: Birdeye isn't asked again before the minute is over", async () => {
     const b = birdeye(() => json({ success: false }, 500));
     const c = clock();
     const source = createSolUsdSource({
@@ -213,7 +214,7 @@ describe("how often Birdeye is asked", () => {
       now: c.now,
     });
     for (let i = 0; i < 10; i++) expect(await source.rate()).toBeNull();
-    c.state.time += 14_999;
+    c.state.time += 59_999;
     expect(await source.rate()).toBeNull();
     expect(b.calls).toHaveLength(1);
     c.state.time += 1;
@@ -248,6 +249,144 @@ describe("how often Birdeye is asked", () => {
     expect((await source.rate())?.stale).toBe(true);
     c.state.time += 1;
     expect(await source.rate()).toBeNull();
+  });
+});
+
+describe("through the server's one way to Birdeye", () => {
+  /** A gate that runs each request at once, and notes its turns and whether a request runs in one. */
+  function noting() {
+    const state = { turns: 0, inside: false };
+    const gate: BirdeyeGate = {
+      async run(request) {
+        state.turns += 1;
+        state.inside = true;
+        try {
+          return await request();
+        } finally {
+          state.inside = false;
+        }
+      },
+    };
+    return { state, gate };
+  }
+
+  test("given a gate, the request goes to Birdeye in its turn there, and only then", async () => {
+    const g = noting();
+    const inTurn: boolean[] = [];
+    const b = birdeye(() => {
+      inTurn.push(g.state.inside);
+      return good();
+    });
+    const c = clock();
+    const source = createSolUsdSource({
+      apiKey: KEY,
+      fetchImpl: b.impl,
+      now: c.now,
+      gate: g.gate,
+    });
+    expect(await source.rate()).toEqual({
+      usd: 163.42,
+      asOf: 1_762_810_830,
+      stale: false,
+    });
+    // Once a minute through the gate, as without it.
+    c.state.time += SOL_USD_REFRESH_MS - 1;
+    for (let i = 0; i < 20; i++) await source.rate();
+    expect(g.state.turns).toBe(1);
+    c.state.time += 1;
+    await source.rate();
+    expect(g.state.turns).toBe(2);
+    expect(inTurn).toEqual([true, true]);
+  });
+
+  test("while another request holds the gate, the rate waits for it, then comes", async () => {
+    const gate = createBirdeyeGate({ spacingMs: 0 });
+    let release!: () => void;
+    const held = gate.run(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        })
+    );
+    const b = birdeye();
+    const source = createSolUsdSource({
+      apiKey: KEY,
+      fetchImpl: b.impl,
+      now: clock().now,
+      gate,
+    });
+    const rate = source.rate();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(b.calls).toHaveLength(0);
+    release();
+    await held;
+    expect(await rate).toEqual({
+      usd: 163.42,
+      asOf: 1_762_810_830,
+      stale: false,
+    });
+    expect(b.calls).toHaveLength(1);
+  });
+
+  test("how old a price may be is reckoned when the request leaves, not when it began to wait", async () => {
+    const c = clock();
+    let release!: () => void;
+    // The gate is held 5 minutes before the request may go.
+    const gate: BirdeyeGate = {
+      async run(request) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return request();
+      },
+    };
+    const seconds = () => Math.floor(c.state.time / 1000);
+    const asked = seconds();
+    // A price set 10 minutes and a second before the request leaves: too old
+    // then, though not yet when it was asked for.
+    const b = birdeye(() =>
+      good(163.42, asked + 300 - SOL_USD_STALE_MS / 1000 - 1)
+    );
+    const source = createSolUsdSource({
+      apiKey: KEY,
+      fetchImpl: b.impl,
+      now: c.now,
+      gate,
+    });
+    const rate = source.rate();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    c.state.time += 300_000;
+    release();
+    expect(await rate).toBeNull();
+    expect(errors).toEqual(["[market] sol-usd: old_price"]);
+  });
+
+  test("a gate that fails leaves no rate, and the rate still never rejects", async () => {
+    const b = birdeye();
+    const source = createSolUsdSource({
+      apiKey: KEY,
+      fetchImpl: b.impl,
+      now: clock().now,
+      gate: {
+        run: () => Promise.reject(new Error(`gate broken: ${KEY}`)),
+      },
+    });
+    expect(await source.rate()).toBeNull();
+    expect(b.calls).toHaveLength(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("without a key nobody is asked, and the gate isn't either", async () => {
+    const g = noting();
+    const b = birdeye();
+    const source = createSolUsdSource({
+      apiKey: "",
+      fetchImpl: b.impl,
+      gate: g.gate,
+    });
+    expect(await source.rate()).toBeNull();
+    expect(g.state.turns).toBe(0);
+    expect(b.calls).toHaveLength(0);
   });
 });
 
@@ -389,10 +528,10 @@ describe("when Birdeye stops giving a rate", () => {
     b.state.answer = () => {
       throw new DOMException("The operation timed out.", "TimeoutError");
     };
-    // Still within the 15 seconds: the rate as it was.
-    c.state.time = started + 14_999;
+    // Still within the minute: the rate as it was.
+    c.state.time = started + 59_999;
     expect(await source.rate()).toEqual(fresh);
-    c.state.time = started + 15_000;
+    c.state.time = started + 60_000;
     expect(await source.rate()).toEqual({ ...fresh, stale: true });
     c.state.time = started + 599_999;
     expect(await source.rate()).toEqual({ ...fresh, stale: true });
@@ -404,7 +543,7 @@ describe("when Birdeye stops giving a rate", () => {
 
     // Birdeye answers again: its rate, no longer stale.
     b.state.answer = () => good(171.01, 1_762_814_445);
-    c.state.time += 15_000;
+    c.state.time += SOL_USD_REFRESH_MS;
     expect(await source.rate()).toEqual({
       usd: 171.01,
       asOf: 1_762_814_445,
@@ -423,7 +562,7 @@ describe("when Birdeye stops giving a rate", () => {
     await source.rate();
     b.state.answer = () =>
       json({ success: true, data: { value: 0, updateUnixTime: 1 } });
-    c.state.time += 15_000;
+    c.state.time += SOL_USD_REFRESH_MS;
     expect(await source.rate()).toEqual({
       usd: 163.42,
       asOf: 1_762_810_830,
@@ -513,11 +652,11 @@ describe("the key", () => {
       for (const warm of [false, true]) {
         if (warm) {
           b.state.answer = () => good();
-          c.state.time += 15_000;
+          c.state.time += SOL_USD_REFRESH_MS;
           seen.push(await source.rate());
         }
         b.state.answer = leak;
-        c.state.time += 15_000;
+        c.state.time += SOL_USD_REFRESH_MS;
         // It never rejects, so no error reaches the caller at all.
         seen.push(await source.rate());
       }

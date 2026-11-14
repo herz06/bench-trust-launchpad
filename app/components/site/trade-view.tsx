@@ -9,10 +9,12 @@ import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import {
   totalLabel,
   tradeRows,
+  volumeTotalLabel,
   type TradeFilter,
   type TradeRow,
 } from "@/app/lib/market/trade-rows";
-import { ago, money, priceLabel } from "@/app/lib/money";
+import type { MarketToken } from "@/app/lib/market/types";
+import { ago, formatPct, formatUsd, money, priceLabel } from "@/app/lib/money";
 import { handleOf, tokenLabel } from "@/app/lib/people/join";
 import { holdsToken } from "@/app/lib/portfolio/positions";
 import { useSession } from "@/app/lib/session/session";
@@ -21,17 +23,36 @@ import {
   shownDots,
 } from "@/app/lib/people/shown-connections";
 import { AppShell } from "./app-shell";
-import { Avatar, CopyAddress, XLink } from "./bench-ui";
+import { Avatar, CopyAddress, Spark, XLink } from "./bench-ui";
 import { TokenAvatar } from "./token-avatar";
 
 const FILTERS: Array<[TradeFilter, string]> = [
+  ["trending", "Trending"],
   ["mcap", "Top market cap"],
   ["new", "New"],
   ["public", "Public profiles"],
   ["anon", "Anonymous"],
 ];
 
-const COLUMNS = 5;
+const COLUMNS = 8;
+
+/**
+ * A token's 24h change and volume, from Birdeye (decided 2026-11-14): "—"
+ * where there is no figure, as on devnet, which Birdeye doesn't follow.
+ */
+function Change({ token }: { token: MarketToken }) {
+  const change = token.trend?.change24hPct ?? null;
+  if (change === null) return <td className="note">—</td>;
+  return <td className={change >= 0 ? "up" : "down"}>{formatPct(change)}</td>;
+}
+function Volume({ token }: { token: MarketToken }) {
+  const volume = token.trend?.volume24hUsd ?? null;
+  return volume === null ? (
+    <td className="note">—</td>
+  ) : (
+    <td>{formatUsd(volume)}</td>
+  );
+}
 
 /**
  * How many people a token's owner is connected with. The viewer's own
@@ -87,7 +108,7 @@ export function TradeView() {
   // What the member holds, read by their own browser: "You hold".
   const { me } = useSession();
   const { holdings } = useHoldings(me?.wallet ?? null);
-  const [filter, setFilter] = useState<TradeFilter>("mcap");
+  const [filter, setFilter] = useState<TradeFilter>("trending");
   const [search, setSearch] = useState("");
 
   const rows = useMemo(
@@ -108,10 +129,7 @@ export function TradeView() {
   return (
     <AppShell view="trade">
       <section role="tabpanel" aria-label="Trade">
-        <div
-          className="stats"
-          style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}
-        >
+        <div className="stats">
           <div className="stat">
             <small>Live tokens</small>
             <b className="num">{market ? market.tokens.length : "…"}</b>
@@ -122,6 +140,12 @@ export function TradeView() {
               {market
                 ? totalLabel(market.tokens.map((token) => token.marketCap))
                 : "…"}
+            </b>
+          </div>
+          <div className="stat">
+            <small>24h volume</small>
+            <b className="num">
+              {market ? volumeTotalLabel(market.tokens) : "…"}
             </b>
           </div>
           <div className="stat">
@@ -162,8 +186,11 @@ export function TradeView() {
               <tr>
                 <th>Token</th>
                 <th>Connections</th>
+                <th>7d</th>
                 <th>Price</th>
+                <th>24h</th>
                 <th>Market cap</th>
+                <th>Volume 24h</th>
                 <th>Trusted</th>
               </tr>
             </thead>
@@ -215,8 +242,13 @@ export function TradeView() {
                       <td className="backed">
                         <ConnectionsCell row={row} />
                       </td>
+                      <td>
+                        <Spark series={token.trend?.spark7d} />
+                      </td>
                       <td>{priceLabel(token.price)}</td>
+                      <Change token={token} />
                       <td>{money(token.marketCap)}</td>
+                      <Volume token={token} />
                       <td>{money(token.trustedWith)}</td>
                     </tr>
                   );

@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import type { SolUsdRate } from "../market/types";
+import type { BirdeyeGate } from "./birdeye-gate";
 import { createCachedRead } from "./cached-read";
 
 /**
@@ -9,9 +10,14 @@ import { createCachedRead } from "./cached-read";
  * figure in dollars is its figure in SOL at this rate
  * (app/lib/market/numbers.ts).
  *
- * - **One request per `refreshMs` at the most**, shared by everyone who asks
- *   meanwhile, and none unless somebody asks (cached-read.ts): Birdeye is
- *   asked as often with a thousand visitors as with one.
+ * - **One request per `refreshMs` at the most**, once a minute (decided
+ *   2026-11-14), shared by everyone who asks meanwhile, and none unless
+ *   somebody asks (cached-read.ts): Birdeye is asked as often with a
+ *   thousand visitors as with one.
+ * - **Through the server's one way to Birdeye**, when it is given one
+ *   (birdeye-gate.ts): the request waits its turn there, behind the live
+ *   tokens' trends' (market-trends.ts), so that no two of the server's
+ *   requests reach Birdeye within the same second.
  * - **Without a key nothing is fetched**, and there is no rate.
  * - **If Birdeye can't be asked or gives a bad answer**, the last good rate
  *   is served, marked stale, while it is younger than `staleMs`; after that
@@ -32,8 +38,8 @@ export const BIRDEYE_SOL_PRICE_URL = `https://public-api.birdeye.so/defi/price?a
 
 /** How long Birdeye gets to answer. */
 export const SOL_USD_TIMEOUT_MS = 10_000;
-/** The least time between two requests to Birdeye. */
-export const SOL_USD_REFRESH_MS = 15_000;
+/** The least time between two requests to Birdeye for the rate: a minute. */
+export const SOL_USD_REFRESH_MS = 60_000;
 /** How old the last good rate may be served when Birdeye doesn't give a new one. */
 export const SOL_USD_STALE_MS = 600_000;
 
@@ -128,19 +134,23 @@ export function createSolUsdSource(options: {
   now?: () => number;
   refreshMs?: number;
   staleMs?: number;
+  /**
+   * The server's one way to Birdeye (birdeye-gate.ts), where the request
+   * waits its turn. Default: none, and the request goes at once.
+   */
+  gate?: BirdeyeGate;
 }): SolUsdSource {
-  const { apiKey } = options;
+  const { apiKey, gate } = options;
   if (!apiKey) return { rate: async () => null };
   const fetchImpl = options.fetchImpl ?? fetch;
   const now = options.now ?? Date.now;
   const staleMs = options.staleMs ?? SOL_USD_STALE_MS;
+  /** The request, with the oldest price that counts as of when it leaves. */
+  const ask = () =>
+    askBirdeye(apiKey, fetchImpl, Math.floor((now() - staleMs) / 1000));
   const cache = createCachedRead({
     async read() {
-      const answer = await askBirdeye(
-        apiKey,
-        fetchImpl,
-        Math.floor((now() - staleMs) / 1000)
-      );
+      const answer = await (gate ? gate.run(ask) : ask());
       if (typeof answer !== "string") return answer;
       console.error(`[market] sol-usd: ${answer}`);
       throw new Error(answer);
