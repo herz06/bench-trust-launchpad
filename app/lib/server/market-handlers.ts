@@ -17,9 +17,11 @@ import type {
   MarketSaleTokenPayload,
   MarketToken,
   MarketTokensPayload,
+  MarketTrend,
   SolUsdRate,
 } from "../market/types";
 import type { MarketSnapshot, TokenMarket } from "./market-chain";
+import { SPARK_7D_POINTS } from "./market-trends";
 import type { SaleFiguresRead, SaleTemplate } from "./sale-book";
 import type { StoredTokenEvent } from "./token-events-types";
 
@@ -63,6 +65,11 @@ import type { StoredTokenEvent } from "./token-events-types";
  *   confirmed, or the database can't be read (token-directory.ts). And its
  *   `ownerConfirmed` is false then: no page puts a person to that token.
  *   The chain's numbers are answered all the same.
+ * - A live token's `trend` is its last 24 hours and its 7-day line from
+ *   Birdeye, as the server keeps them (market-trends.ts): null where there
+ *   is none (devnet, no key, not read yet, or too old), and any one figure
+ *   of it null where Birdeye has none. The answer never waits for Birdeye,
+ *   and trends that can't be had only take themselves away.
  *
  * A token's trusted sale (docs/creator-withdrawal-model.md: Template,
  * Transparency; Presale and launch; Closing the trusted sale):
@@ -125,6 +132,13 @@ export type MarketHandlerDependencies = {
    * token counts as confirmed then.
    */
   confirmedOwners(): Promise<ReadonlySet<number> | null>;
+  /**
+   * By mint, for the snapshot's live tokens: their last 24 hours and their
+   * 7-day line from Birdeye, as the server keeps them (market-trends.ts); a
+   * mint without any is missing. Answered from what is kept, so it never
+   * waits for Birdeye. It may reject: no token has a trend then.
+   */
+  trends(mints: readonly string[]): Promise<ReadonlyMap<string, MarketTrend>>;
 };
 
 /**
@@ -169,7 +183,48 @@ type Extras = {
   connections: ReadonlyMap<number, number> | null;
   /** The numbers of the tokens whose owner is confirmed. */
   confirmed: ReadonlySet<number> | null;
+  /** By mint: Birdeye's figures for the live tokens, as the trends source gave them. */
+  trends: ReadonlyMap<string, unknown> | null;
 };
+
+/** A figure as the routes answer it: a finite number, at least `min`; or nothing. */
+const figureOf = (value: unknown, min = -Infinity): number | null =>
+  typeof value === "number" && Number.isFinite(value) && value >= min
+    ? value
+    : null;
+
+/** A price of a 7-day line: a finite number above 0. */
+const isLinePrice = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * A token's trend as the routes answer it, written out field by field: a
+ * figure that isn't one is null, a line is 2 to 42 prices above 0 or none,
+ * and a trend without any figure is none.
+ */
+function trendOf(trend: unknown): MarketTrend | null {
+  if (typeof trend !== "object" || trend === null) return null;
+  const { change24hPct, volume24hUsd, spark7d } = trend as Record<
+    keyof MarketTrend,
+    unknown
+  >;
+  const answer: MarketTrend = {
+    change24hPct: figureOf(change24hPct),
+    volume24hUsd: figureOf(volume24hUsd, 0),
+    spark7d:
+      Array.isArray(spark7d) &&
+      spark7d.length >= 2 &&
+      spark7d.length <= SPARK_7D_POINTS &&
+      spark7d.every(isLinePrice)
+        ? [...spark7d]
+        : null,
+  };
+  return answer.change24hPct === null &&
+    answer.volume24hUsd === null &&
+    answer.spark7d === null
+    ? null
+    : answer;
+}
 
 /**
  * One token's numbers as the routes answer them, written out field by
@@ -177,7 +232,7 @@ type Extras = {
  */
 function tokenOf(
   token: TokenMarket,
-  { solUsd, connections, confirmed }: Extras
+  { solUsd, connections, confirmed, trends }: Extras
 ): MarketToken {
   const count = connections?.get(token.number);
   return {
@@ -201,15 +256,18 @@ function tokenOf(
     lastPullAt: token.lastPullAt,
     restartPending: token.restartPending,
     atMinimum: token.atMinimum,
+    trend: trendOf(trends?.get(token.mint)),
   };
 }
 
 /**
- * The snapshot, the rate and what the token directory knows, then
- * `answer`'s response. The rate and the directory are asked while the
- * snapshot is read. A rate that can't be had only takes the dollars away,
- * and a directory that can't be asked only the counts and the
- * confirmations, never the answer.
+ * The snapshot, the rate, what the token directory knows and the live
+ * tokens' trends, then `answer`'s response. The rate and the directory are
+ * asked while the snapshot is read, the trends once it names the live
+ * tokens: they are what the server keeps, and nothing waits for Birdeye. A
+ * rate that can't be had only takes the dollars away, a directory that
+ * can't be asked only the counts and the confirmations, and trends that
+ * can't be had only the trends, never the answer.
  */
 async function respond(
   deps: MarketHandlerDependencies,
@@ -232,14 +290,19 @@ async function respond(
         .then(() => deps.confirmedOwners())
         .catch(() => null),
     ]);
-    if (snapshot)
+    if (snapshot) {
+      const trends = await Promise.resolve()
+        .then(() => deps.trends(snapshot.tokens.map((token) => token.mint)))
+        .catch(() => null);
       return await answer(snapshot, {
         solUsd: rateOf(solUsd),
         chart: deps.chart(),
         // Whatever isn't what it should be is nothing.
         connections: connections instanceof Map ? connections : null,
         confirmed: confirmed instanceof Set ? confirmed : null,
+        trends: trends instanceof Map ? trends : null,
       });
+    }
   } catch {
     // The server's settings, most likely: nothing a visitor did.
     console.error(`[market] ${what} failed`);

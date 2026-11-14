@@ -3,6 +3,7 @@ import type { Address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS, SalePhase } from "../../generated/bench";
 import type { KnownPerson } from "../identity/types";
 import type { ChartSource } from "../market/types";
+import { createBirdeyeGate, type BirdeyeGate } from "./birdeye-gate";
 import { createCachedRead, type CachedRead } from "./cached-read";
 import {
   asOneReader,
@@ -26,6 +27,7 @@ import {
   type LeaderboardDeps,
 } from "./leaderboard-runtime";
 import { readMarketSnapshot, type TokenMarket } from "./market-chain";
+import { createMarketTrends, type MarketTrends } from "./market-trends";
 import type {
   MarketHandlerDependencies,
   MarketTokenDependencies,
@@ -68,8 +70,9 @@ import { within } from "./within";
 /**
  * The market routes' dependencies from the server's settings: the chain on
  * SOLANA_RPC_URL (it may carry an API key: never log it or its errors), the
- * SOL/USD rate from Birdeye with BIRDEYE_API_KEY (a secret too), and the one
- * snapshot of every live token that both routes answer from.
+ * SOL/USD rate and, on mainnet, the live tokens' trends from Birdeye with
+ * BIRDEYE_API_KEY (a secret too), and the one snapshot of every live token
+ * that both routes answer from.
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
@@ -400,21 +403,40 @@ export function createMarketSnapshots(deps: {
 }
 
 /**
- * The SOL/USD rate, one source for the whole server process: every route
- * that answers in dollars asks the same cache, so Birdeye is asked once
- * every 15 seconds at most in all. The dev server loads each route's
- * modules apart from the others', and a source per route had them ask
- * Birdeye in the same second: its free plan answers one request a second
- * and refuses the next with 429, so a page got no rate and showed SOL until
- * the next answer (seen 2026-11-14). Kept on `globalThis`, as db.ts keeps
- * its pool.
+ * What the server asks of Birdeye, one of each for the whole server process.
+ * The dev server loads each route's modules apart from the others', and a
+ * source per route had them ask Birdeye in the same second: its free plan
+ * answers one request a second and refuses the next with 429, so a page got
+ * no rate and showed SOL until the next answer (seen 2026-11-14). Kept on
+ * `globalThis`, as db.ts keeps its pool.
+ * - The gate (birdeye-gate.ts): every request to Birdeye waits its turn
+ *   there, the rate's and the trends', one at a time and 1.1 seconds apart.
+ * - The SOL/USD rate (sol-usd.ts): every route that answers in dollars asks
+ *   the same cache, so Birdeye is asked for it once a minute at most in all.
+ * - The live tokens' trends (market-trends.ts): each token's 24-hour figures
+ *   every hour and its 7-day line every 4 hours, asked for behind the
+ *   answers, and only where the cluster's charts are Birdeye's: on devnet
+ *   and a local chain nothing is fetched.
  */
-const processRates = globalThis as typeof globalThis & {
+const processBirdeye = globalThis as typeof globalThis & {
+  benchBirdeyeGate?: BirdeyeGate;
   benchSolUsd?: SolUsdSource;
+  benchMarketTrends?: MarketTrends;
 };
+function sharedBirdeyeGate(): BirdeyeGate {
+  return (processBirdeye.benchBirdeyeGate ??= createBirdeyeGate());
+}
 function sharedSolUsd(): SolUsdSource {
-  return (processRates.benchSolUsd ??= createSolUsdSource({
+  return (processBirdeye.benchSolUsd ??= createSolUsdSource({
     apiKey: serverEnv.BIRDEYE_API_KEY,
+    gate: sharedBirdeyeGate(),
+  }));
+}
+function sharedTrends(): MarketTrends {
+  return (processBirdeye.benchMarketTrends ??= createMarketTrends({
+    apiKey: serverEnv.BIRDEYE_API_KEY,
+    chart: CHART_SOURCES[serverEnv.SOLANA_CLUSTER],
+    gate: sharedBirdeyeGate(),
   }));
 }
 
@@ -457,6 +479,7 @@ export const marketDependencies: MarketHandlerDependencies = {
     const owners = await serverMarket().directory.owners();
     return owners ? new Set(owners.members.keys()) : null;
   },
+  trends: async (mints) => sharedTrends().trends(mints),
 };
 
 /**

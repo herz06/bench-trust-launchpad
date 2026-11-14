@@ -1,4 +1,6 @@
 import { SECRET_RPC_URL } from "./test-env";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import {
   afterEach,
   beforeEach,
@@ -634,6 +636,8 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           lastPullAt: 1_762_800_000,
           restartPending: false,
           atMinimum: false,
+          // A local chain: Birdeye isn't asked, and no token has a trend.
+          trend: null,
         },
         {
           number: 12,
@@ -654,6 +658,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           lastPullAt: null,
           restartPending: false,
           atMinimum: true,
+          trend: null,
         },
       ]);
       // Logged once, where the lookup failed: not per token or per visitor.
@@ -2481,6 +2486,7 @@ describe("a token's trusted sale, for its routes", () => {
       saleFigures: sale.saleFigures,
       template: sale.template,
       saleOwnerConfirmed: sale.saleOwnerConfirmed,
+      trends: async () => new Map(),
       now,
     };
     const participantsDeps: MarketParticipantsDependencies = {
@@ -3363,6 +3369,87 @@ describe("a token's trades, for its route", () => {
         asked.indexOf(second.pool)
       );
       expect(errors).toEqual([]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+// ---------------------------------------------------------------- Birdeye
+
+describe("Birdeye on this server", () => {
+  const ROOT = path.resolve(import.meta.dir, "../../..");
+  /** market-runtime.ts without its comments, every run of spaces one space. */
+  const runtime = () =>
+    readFileSync(path.join(ROOT, "app/lib/server/market-runtime.ts"), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/^\s*\/\/.*$/gm, "")
+      .replace(/\s+/g, " ");
+
+  test("one gate for every request to Birdeye in the process, kept on globalThis, and the rate's and the trends' sources wait in it", () => {
+    // Made on first use in market-runtime.ts, which no unit test runs with
+    // a key: what is held here is that there is one gate, kept for the
+    // process as the rate's source is, and that both sources are given it.
+    const source = runtime();
+    expect(source).toContain(
+      "const processBirdeye = globalThis as typeof globalThis & {"
+    );
+    expect(source.match(/\bcreateBirdeyeGate\(/g)).toHaveLength(1);
+    expect(source).toContain(
+      "function sharedBirdeyeGate(): BirdeyeGate { return (processBirdeye.benchBirdeyeGate ??= createBirdeyeGate()); }"
+    );
+    expect(source.match(/\bcreateSolUsdSource\(/g)).toHaveLength(1);
+    expect(source).toContain(
+      "function sharedSolUsd(): SolUsdSource { return (processBirdeye.benchSolUsd ??= createSolUsdSource({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+    );
+    expect(source.match(/\bcreateMarketTrends\(/g)).toHaveLength(1);
+    // Fetched where the cluster's charts are Birdeye's, and only there.
+    expect(source).toContain(
+      "function sharedTrends(): MarketTrends { return (processBirdeye.benchMarketTrends ??= createMarketTrends({ apiKey: serverEnv.BIRDEYE_API_KEY, chart: CHART_SOURCES[serverEnv.SOLANA_CLUSTER], gate: sharedBirdeyeGate(), })); }"
+    );
+    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(3);
+    // Nothing here asks Birdeye itself.
+    expect(source).not.toContain("birdeye.so");
+  });
+
+  test("the routes' trends are the shared source's, a token's route's as the list's", () => {
+    const source = runtime();
+    const start = source.indexOf(
+      "export const marketDependencies: MarketHandlerDependencies = {"
+    );
+    expect(start).toBeGreaterThanOrEqual(0);
+    const wiring = source.slice(start, source.indexOf(" }; ", start));
+    expect(wiring).toContain(
+      "trends: async (mints) => sharedTrends().trends(mints),"
+    );
+    expect(source).toContain(
+      "return { ...marketDependencies, ...tokenPulls, holders: holdersCount,"
+    );
+  });
+
+  test("on the tests' settings, a local chain and no key: no trends, nobody asked, one source and one gate", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
+      throw new Error("The market fetched something");
+    }) as unknown as typeof fetch);
+    try {
+      const mints = [addressOf(1, 7), addressOf(1, 12)];
+      for (let i = 0; i < 3; i++)
+        expect((await marketDependencies.trends(mints)).size).toBe(0);
+      expect(await marketDependencies.solUsd()).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const kept = globalThis as typeof globalThis & {
+        benchBirdeyeGate?: unknown;
+        benchMarketTrends?: unknown;
+      };
+      const { benchBirdeyeGate: gate, benchMarketTrends: trends } = kept;
+      expect(gate).toBeDefined();
+      expect(trends).toBeDefined();
+      // Asked again: the same ones, not new ones.
+      await marketDependencies.trends(mints);
+      await marketDependencies.solUsd();
+      expect(kept.benchBirdeyeGate).toBe(gate);
+      expect(kept.benchMarketTrends).toBe(trends);
     } finally {
       fetchSpy.mockRestore();
     }

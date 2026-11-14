@@ -54,6 +54,7 @@ const TOKEN: MarketToken = {
   lastPullAt: null,
   restartPending: false,
   atMinimum: true,
+  trend: null,
 };
 
 /** TT 31's trusted sale, open with 2 SOL in it. */

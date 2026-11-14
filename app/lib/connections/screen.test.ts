@@ -32,6 +32,7 @@ const token = (number: number, pulls = 0): MarketToken => ({
   lastPullAt: pulls > 0 ? 1_800_000_900 : null,
   restartPending: false,
   atMinimum: false,
+  trend: null,
 });
 
 describe("the tab a visit starts on", () => {

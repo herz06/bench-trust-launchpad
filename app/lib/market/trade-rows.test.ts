@@ -25,6 +25,7 @@ const token = (
   lastPullAt: null,
   restartPending: false,
   atMinimum: false,
+  trend: null,
   launchedAt: 1_000 + number,
   ownerConfirmed: true,
   presaleTokens: "796036174716",

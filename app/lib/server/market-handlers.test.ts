@@ -16,6 +16,7 @@ import type {
   MarketSaleTokenPayload,
   MarketTokenPayload,
   MarketTokensPayload,
+  MarketTrend,
   SolUsdRate,
 } from "../market/types";
 import { CLOSE_LAPSE, SalePhase } from "../../generated/bench";
@@ -75,6 +76,10 @@ let template: SaleTemplate | null;
 let confirmedSales: Set<string>;
 /** What was asked about a sale, in order. */
 let saleAsked: string[];
+/** Birdeye's figures as the server keeps them, by mint. */
+let trends: ReadonlyMap<string, MarketTrend>;
+/** The mints the trends were asked for, one list per answer. */
+let trendsAsked: string[][];
 /** The handlers' clock, in milliseconds. */
 let clock: number;
 /** What the handlers wrote to the error log. */
@@ -126,6 +131,10 @@ function deps(
     saleOwnerConfirmed: async (number) => {
       saleAsked.push(`owner ${number}`);
       return confirmedSales.has(number);
+    },
+    trends: async (mints) => {
+      trendsAsked.push([...mints]);
+      return trends;
     },
     now: () => clock,
     ...overrides,
@@ -210,6 +219,9 @@ beforeEach(async () => {
   template = { startingMarketCap: M0 };
   confirmedSales = new Set();
   saleAsked = [];
+  // Birdeye has no figures for either token, unless a test gives some.
+  trends = new Map();
+  trendsAsked = [];
   clock = READ_AT * 1000;
   errors = [];
   spies = [
@@ -257,6 +269,7 @@ const trustedAnswer = () => ({
   lastPullAt: 1_762_800_000,
   restartPending: false,
   atMinimum: false,
+  trend: null,
 });
 
 /** TT 12 at the starting price. */
@@ -276,6 +289,7 @@ const freshAnswer = () => ({
   lastPullAt: null,
   restartPending: false,
   atMinimum: true,
+  trend: null,
 });
 
 /** The same without a rate: the SOL figures as they are, no dollars. */
@@ -474,6 +488,7 @@ describe("GET /api/market/tokens", () => {
         "price",
         "pulls",
         "restartPending",
+        "trend",
         "trustedWith",
       ]);
       expect(Object.keys(token.price).sort()).toEqual(["sol", "usd"]);
@@ -918,6 +933,233 @@ describe("GET /api/market/tokens/<number>", () => {
       usd: "0.00155638",
       sol: "0.000009523809523",
     });
+  });
+});
+
+describe("a live token's trend, from Birdeye", () => {
+  /** TT 7's figures as the server keeps them: all three. */
+  const SPARK = [0.2421, 0.2445, 0.247, 0.2499, 0.2512, 0.2638];
+  const TRUSTED_TREND: MarketTrend = {
+    change24hPct: -1.068,
+    volume24hUsd: 6_907_567.98,
+    spark7d: SPARK,
+  };
+  /** TT 12's: a line, and no 24-hour figure Birdeye could give. */
+  const FRESH_TREND: MarketTrend = {
+    change24hPct: null,
+    volume24hUsd: null,
+    spark7d: [0.000389, 0.000391],
+  };
+
+  const both = async () => {
+    const list = (await (
+      await handleMarketTokens(deps())
+    ).json()) as MarketTokensPayload;
+    const one = async (number: string) =>
+      (
+        (await (
+          await handleMarketToken(number, deps())
+        ).json()) as MarketLiveTokenPayload
+      ).token;
+    return {
+      list: list.tokens,
+      seven: await one("7"),
+      twelve: await one("12"),
+    };
+  };
+
+  test("in the list of every token and in a token's own route, as the server keeps it", async () => {
+    trends = new Map([
+      [trusted.mint, TRUSTED_TREND],
+      [fresh.mint, FRESH_TREND],
+    ]);
+    const { list, seven, twelve } = await both();
+    expect(list).toEqual([
+      { ...trustedAnswer(), trend: TRUSTED_TREND },
+      { ...freshAnswer(), trend: FRESH_TREND },
+    ]);
+    expect(seven).toEqual({ ...trustedAnswer(), trend: TRUSTED_TREND });
+    expect(twelve).toEqual({ ...freshAnswer(), trend: FRESH_TREND });
+    // Each answer asks once, for the snapshot's live tokens: both routes alike.
+    expect(trendsAsked).toEqual([
+      [trusted.mint, fresh.mint],
+      [trusted.mint, fresh.mint],
+      [trusted.mint, fresh.mint],
+    ]);
+    expect(errors).toEqual([]);
+  });
+
+  test("a token Birdeye has no figures of has no trend", async () => {
+    trends = new Map([[trusted.mint, TRUSTED_TREND]]);
+    const { list, seven, twelve } = await both();
+    expect(list.map((token) => token.trend)).toEqual([TRUSTED_TREND, null]);
+    expect(seven.trend).toEqual(TRUSTED_TREND);
+    expect(twelve.trend).toBeNull();
+  });
+
+  test("trends that can't be had only take themselves away, never the answer", async () => {
+    const broken: Array<MarketTokenDependencies["trends"]> = [
+      () =>
+        Promise.reject(new Error("BIRDEYE_API_KEY birdeye-secret-test-key")),
+      () => {
+        throw new Error("birdeye-secret-test-key");
+      },
+      async () => null as unknown as ReadonlyMap<string, MarketTrend>,
+      // Not trends by mint: nothing is taken from them.
+      async () =>
+        ({ [trusted.mint]: TRUSTED_TREND }) as unknown as ReadonlyMap<
+          string,
+          MarketTrend
+        >,
+      async () =>
+        [[trusted.mint, TRUSTED_TREND]] as unknown as ReadonlyMap<
+          string,
+          MarketTrend
+        >,
+      async () =>
+        new Map([[trusted.mint, "−1.07%"]]) as unknown as ReadonlyMap<
+          string,
+          MarketTrend
+        >,
+    ];
+    for (const failing of broken) {
+      for (const response of [
+        await handleMarketTokens(deps({ trends: failing })),
+        await handleMarketToken("7", deps({ trends: failing })),
+      ]) {
+        expect(response.status).toBe(200);
+        const text = await response.text();
+        expect(text).not.toContain("birdeye-secret-test-key");
+        const body = JSON.parse(text) as
+          MarketTokensPayload | MarketLiveTokenPayload;
+        const tokens = "tokens" in body ? body.tokens : [body.token];
+        for (const token of tokens) expect(token.trend).toBeNull();
+        expect(tokens[0]).toEqual(trustedAnswer());
+        expect(body.solUsd).toEqual(RATE);
+      }
+    }
+    // A token's own route loses nothing else: its holders and pulls are there.
+    const one = (await (
+      await handleMarketToken(
+        "7",
+        deps({
+          trends: () => Promise.reject(new Error("birdeye down")),
+        })
+      )
+    ).json()) as MarketLiveTokenPayload;
+    expect(one).toEqual({
+      readAt: READ_AT,
+      solUsd: RATE,
+      chart: "none",
+      token: trustedAnswer(),
+      sale: null,
+      holders: 4,
+      pullHistory: trustedPulls(),
+    });
+    expect(errors).toEqual([]);
+  });
+
+  test("only what is a figure is passed on: each field on its own, and a trend without any is none", async () => {
+    const cases: Array<[unknown, MarketTrend | null]> = [
+      [TRUSTED_TREND, TRUSTED_TREND],
+      // A change of 0 and a volume of 0 are figures.
+      [
+        { change24hPct: 0, volume24hUsd: 0, spark7d: null },
+        { change24hPct: 0, volume24hUsd: 0, spark7d: null },
+      ],
+      [
+        { change24hPct: NaN, volume24hUsd: -1, spark7d: SPARK },
+        { change24hPct: null, volume24hUsd: null, spark7d: SPARK },
+      ],
+      [
+        { change24hPct: Infinity, volume24hUsd: Infinity, spark7d: SPARK },
+        { change24hPct: null, volume24hUsd: null, spark7d: SPARK },
+      ],
+      [
+        { change24hPct: "-1.068", volume24hUsd: "6907567.98", spark7d: SPARK },
+        { change24hPct: null, volume24hUsd: null, spark7d: SPARK },
+      ],
+      // A line is 2 to 42 prices above 0, or none.
+      [
+        { ...TRUSTED_TREND, spark7d: [0.2421] },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: Array(43).fill(0.25) },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: Array(42).fill(0.25) },
+        { ...TRUSTED_TREND, spark7d: Array(42).fill(0.25) },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: [0.2421, 0] },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: [0.2421, -0.25] },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: [0.2421, "0.25"] },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: [0.2421, NaN] },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      [
+        { ...TRUSTED_TREND, spark7d: "0.2421,0.25" },
+        { ...TRUSTED_TREND, spark7d: null },
+      ],
+      // Nothing that is a figure: no trend.
+      [{ change24hPct: null, volume24hUsd: null, spark7d: null }, null],
+      [{ change24hPct: NaN, volume24hUsd: -5, spark7d: [1] }, null],
+      [{}, null],
+      [null, null],
+      ["-1.07%", null],
+      [42, null],
+    ];
+    for (const [kept, answered] of cases) {
+      trends = new Map([[trusted.mint, kept as MarketTrend]]);
+      const { list, seven } = await both();
+      expect([kept, list[0].trend]).toEqual([kept, answered]);
+      expect(seven.trend).toEqual(answered);
+    }
+  });
+
+  test("a trend is its three figures: whatever else the source gives doesn't follow", async () => {
+    trends = new Map([
+      [
+        trusted.mint,
+        {
+          ...TRUSTED_TREND,
+          apiKey: "birdeye-secret-test-key",
+          url: "https://public-api.birdeye.so/defi/history_price?x-api-key=birdeye-secret-test-key",
+        } as MarketTrend,
+      ],
+    ]);
+    const response = await handleMarketTokens(deps());
+    const text = await response.text();
+    expect(text).not.toContain("birdeye-secret-test-key");
+    const [token] = (JSON.parse(text) as MarketTokensPayload).tokens;
+    expect(Object.keys(token.trend!).sort()).toEqual([
+      "change24hPct",
+      "spark7d",
+      "volume24hUsd",
+    ]);
+    expect(token.trend).toEqual(TRUSTED_TREND);
+  });
+
+  test("they are asked for once the snapshot names the live tokens, and never for a request that is refused first", async () => {
+    await handleMarketToken("abc", deps());
+    snapshot = null;
+    await handleMarketTokens(deps());
+    await handleMarketToken("7", deps());
+    expect(trendsAsked).toEqual([]);
+    snapshot = { tokens: [], leftOut: 0, readAt: READ_AT };
+    await handleMarketTokens(deps());
+    expect(trendsAsked).toEqual([[]]);
   });
 });
 
