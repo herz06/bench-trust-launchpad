@@ -108,7 +108,7 @@ The portfolio shows the number of open positions, how much was invested, the cur
 
 The Settings page is reached from the drop down menu. It holds three things:
 
-- **Passkeys.** Setting up the passkey that pulling liquidity asks for, adding a second one, removing one, and replacing them if every passkey is lost. A replacement takes effect after 7 days, and Bench emails the member's confirmed address when one started on Bench lands. Any passkey still held stops it, on the Settings page.
+- **Passkeys.** Setting up the passkey that pulling liquidity asks for, adding a second one, removing one, and replacing them if every passkey is lost. A new passkey is kept on the device itself by default (Windows Hello on a PC, the phone's own store on a phone), so every browser on that device can use it; a second passkey on another device is the backup. A replacement takes effect after 7 days, and Bench emails the member's confirmed address when one started on Bench lands. Any passkey still held stops it, on the Settings page.
 - **Email.** Changing the email address. A six-digit code goes to the new address, and the old address stays the member's until the code is entered; a change that waits can be dropped. Once the new address is confirmed, the old one is told that the account's address was changed, and warned that whoever changed it may also start replacing the passkeys.
 - **Name.** Choosing a new display name. The Bench handle stays as it was chosen at sign-up.
 
