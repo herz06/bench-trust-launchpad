@@ -733,4 +733,13 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* 24h figures and 7-day lines from Birdeye (decided 2026-11-14): the line in a table cell, and the change beside a token's price (trade-view.tsx, token-view.tsx, portfolio-section.tsx). */
 .spark{display:block}
 .tp-chg{font-size:14px}
-
+/* Every page at least as tall as the window, the footer at its end, after everything else: never fixed in place (app-shell.tsx, site-footer.tsx). */
+.shell{display:flex;flex-direction:column;min-height:100dvh}
+.shell>main{flex:1 0 auto;width:100%}
+.site-footer{margin-top:48px}
+/* A legal page in the terms' look (legal-page.tsx): its sections, their lists. */
+.legal section{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.legal h2{font-size:20px;font-weight:500;letter-spacing:-.025em;margin:0}
+.legal-body{display:flex;flex-direction:column;gap:12px;color:var(--ink60,#5f7778);line-height:1.7}
+.legal-list{list-style:disc;margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+.legal-list li::marker{color:#008B7F}

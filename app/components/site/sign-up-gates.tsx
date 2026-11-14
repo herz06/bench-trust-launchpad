@@ -480,9 +480,10 @@ export function SignUpGates() {
   const { me } = useSession();
   const pathname = usePathname();
   if (!me) return null;
-  // The terms' own page, which the welcome links to, can be read before
-  // they are accepted.
-  if (pathname === "/terms") return null;
+  // The terms' own page, which the welcome links to, and the privacy
+  // policy, which the footer links to, can be read before the terms are
+  // accepted.
+  if (pathname === "/terms" || pathname === "/privacy") return null;
   // A key per member: nothing typed for one stays for another.
   if (!me.terms) return <TermsGate key={me.tokenNumber} />;
   if (!me.onboarded) return <AccountSetupGate key={me.tokenNumber} me={me} />;
