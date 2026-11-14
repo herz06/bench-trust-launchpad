@@ -612,7 +612,6 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .top-right .bal+.bal{margin-left:6px}
 .cx-more{display:flex;justify-content:center;padding:24px 0}
 /* about one screen tall, so switching to a shorter tab or adding someone doesn't jump the scroll */
-.cx-list{min-height:calc(100dvh - 3rem)}
 .cl-sub .cl-handle{font-size:12px;font-weight:400;color:var(--ink60)}
 /* tab rows don't scroll up and down, and never show a scrollbar */
 .subnav{overflow-y:hidden;scrollbar-width:none}
@@ -689,9 +688,13 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 @media (max-width:640px){.top-right .btn.dep-btn{display:none}.pmenu-row.pmenu-deposit{display:flex}}
 
 /* UI round 1 (2026-11-14). */
-/* A live token's chart is as tall as the trade box and the connections beside it, so the two end level (token-view.tsx). */
-.tp-grid:has(>.tp-chart){align-items:stretch}
-.tp-chart{display:flex;flex-direction:column}
+/* A live token's chart keeps one height, whatever the trade box beside it says, and the side column ends level with it: the trade box as tall as it needs, the connections below taking what is left (decided 2026-11-14; token-view.tsx). */
+.tp-chart{display:flex;flex-direction:column;height:600px}
+.tp-chart>*{flex:1;height:100%!important;min-height:0!important}
+.tp-grid:has(>.tp-chart){align-items:start}
+.tp-grid:has(>.tp-chart)>.tp-side{height:600px}
+.tp-grid:has(>.tp-chart)>.tp-side>.panel:last-child{flex:1 1 auto;min-height:0;overflow-y:auto}
+@media (max-width:980px){.tp-chart{height:420px}.tp-grid:has(>.tp-chart)>.tp-side{height:auto}}
 /* The profile's Bench handle, under the name, before the token's and the profile's pills (profile-view.tsx). */
 .ph-handle{color:var(--ink60,var(--muted));font-size:15px;font-weight:500}
 /* My Token's holders: the three tabs' lists stand in one grid cell, only the chosen one shown, so the room is the longest list's and switching tabs doesn't move the page (profile-view.tsx). */
@@ -763,4 +766,30 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .cn-tt:hover,.cn-tt:focus-visible{transform:translateY(-1px)}
 .cn-showmore{margin-left:4px}
 .cn-grid{gap:10px}
+/* UI round 3 (2026-11-14). My Token's figures under a head that names the token and its full address, in one box (profile-view.tsx). */
+.mt-box{border:1px solid var(--ink10,#e3ecec);border-radius:16px;overflow:hidden;background:#fff}
+.mt-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:12px 20px;border-bottom:1px solid var(--ink10,#e3ecec);font-size:13px;color:var(--ink60,#5f7778)}
+.mt-head .num{color:var(--ink,#002B2F);font-weight:500}
+.v-profile .mt-box .stats{border:0!important;border-radius:0!important}
+/* A connection's row, as the user's design has it: who, when, what each holds of the other's token, the way to their token (connections-view.tsx). */
+.cl-row.cl-conn{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr) 230px 104px}
+.cl-conn .cl-hold{justify-content:flex-end}
+.cl-conn .cl-acts{justify-content:flex-end}
+.cl-name{font-size:16px;font-weight:600;color:var(--ink,#002B2F);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cl-tt{color:var(--ink60,#5f7778);font-size:12.5px}
+.cl-conn .cl-sub{gap:6px;margin-top:2px}
+.cl-status.cl-when{align-items:flex-start;text-align:left}
+.cl-hold small{font-size:12px}
+.cl-go{height:38px;padding:0 18px;background:var(--soft,#E4EFED);border:0;color:var(--ink60,#5f7778);font-weight:500}
+.cl-go:hover{background:var(--soft2,#D8E8E5);color:var(--ink,#002B2F)}
+@media (max-width:640px){.cl-row.cl-conn{grid-template-columns:auto minmax(0,1fr)}.cl-conn .cl-when,.cl-conn .cl-hold,.cl-conn .cl-acts{grid-column:2}.cl-conn .cl-hold,.cl-conn .cl-acts{justify-content:flex-start}}
+/* How it works: its three pages one size, and no scrolling in it on a short window (how-it-works-dialog.tsx). */
+.how-img{height:min(283px,32vh);object-fit:cover}
+.how-body p{min-height:96px}
+@media (max-width:480px){.how-body p{min-height:144px}}
+/* The Trade page's connections: up to five pictures stacked close in a stack of one width, the count always beside it on one line (trade-view.tsx). */
+.backers{flex-wrap:nowrap}
+.backers .bstack{width:62px;flex:none}
+.backers .bstack-i{margin-left:-12px}
+.backers .bstack-i:first-child{margin-left:0}
 

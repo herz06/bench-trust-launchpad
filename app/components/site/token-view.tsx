@@ -19,7 +19,6 @@ import {
   agoLabel,
   formatPct,
   formatSol,
-  formatUsd,
   lamportsLabel,
   money,
   priceLabel,
@@ -396,7 +395,7 @@ function LivePage({
           <DayChange change={token.trend?.change24hPct ?? null} />
         </div>
       </div>
-      <div className="tp-strip five">
+      <div className="tp-strip ts-strip">
         <div>
           <small>Market cap</small>
           <b className="num">{money(token.marketCap)}</b>
@@ -416,14 +415,6 @@ function LivePage({
         <div>
           <small>Connections</small>
           <b className="num">{token.connections ?? "—"}</b>
-        </div>
-        <div>
-          <small>Volume 24h</small>
-          <b className="num">
-            {token.trend?.volume24hUsd == null
-              ? "—"
-              : formatUsd(token.trend.volume24hUsd)}
-          </b>
         </div>
       </div>
       <div className="tp-grid">
@@ -484,7 +475,12 @@ function useConfirmedOnce(key: string | null, confirmed: boolean): boolean {
 export function TokenView({ number, from }: { number: number; from: From }) {
   const { market, error } = useMarketToken(number);
   const { people, mutual, mineLoaded } = usePeople();
-  const tab = from === "connect" || from === "profile" ? from : "trade";
+  const tab =
+    from === "connect"
+      ? "connect"
+      : from === "profile" || from === "portfolio"
+        ? "profile"
+        : "trade";
   // A token's number and mint never change hands: once an answer confirmed
   // whose this sale is, a later answer that can't tell (Bench's database out
   // of reach) doesn't take the name away.
