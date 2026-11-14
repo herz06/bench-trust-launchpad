@@ -69,11 +69,13 @@ All tokens that are live are listed here. Every token is listed by its token nam
 
 The number of connections of a person is visible, as is how much money they are trusted with. An owner who has pulled liquidity is marked for good by a red circle around their image, here and on the token's page.
 
+The list opens on **Trending**: the tokens most traded in the last 24 hours first. Each row also shows the token's 7-day price line, its 24h price change and its 24h volume, and a tile above the list adds up the 24h volume. These come from Birdeye, on mainnet; on devnet they show "—".
+
 Users can see when a connection of theirs is connected to a person. E.g. I am connected to @peter. I see a live token TT 34 with 12 connections. I see @peter is one of these connections since I am connected with him. I don't see the handles of the other 11 connections since I am not connected with them. I don't see the identity of TT 34.
 
 Each token has its dedicated token page where the token can be bought and sold.
 
-The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart or listed: the red circle around the owner's image says it. Under the chart, two tabs show the token's trades and its largest holders. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
+The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here, with the price's 24h change beside it and the 24h volume. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart or listed: the red circle around the owner's image says it. Under the chart, two tabs show the token's trades and its largest holders. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
 
 Amounts are typed in dollars: what a buy pays, what a sale should bring. They're typed with a dot and without commas (1679.20). Before every buy a pop-up says what the token's creator can do. A token's own owner can't trade it. The trading history names each trader by their token number, or by their wallet where it owns no Bench token; the person behind a number shows only to those who may see them.
 
@@ -98,7 +100,7 @@ Below that it shows the holders of that user's token, in three tabs: All, Connec
 
 #### My Portfolio
 
-The portfolio shows the number of open positions, how much was invested, the current value and the PnL. Each position is listed and has a link to the person's token page.
+The portfolio shows the number of open positions, how much was invested, the current value and the PnL. Each position is listed, with its token's 7-day price line, and has a link to the person's token page.
 
 - **Current value:** the tokens held at the market's price, and an open deposit in a trusted sale at what was deposited, until the launch pays it out in tokens.
 - **Invested:** what the tokens held now cost on average, the trading fee included, without network fees and account rent. Tokens from a trusted sale cost the deposit they were paid out for. Tokens sent in from elsewhere cost nothing, and the position is marked. Where a token's history doesn't add up to what is held, its cost isn't guessed: it is left out, and so is the PnL.
