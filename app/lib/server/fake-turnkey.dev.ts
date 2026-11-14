@@ -8,6 +8,9 @@ import {
   sign as nodeSign,
   timingSafeEqual,
 } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   hpkeEncrypt,
   verifySessionJwtSignature,
@@ -54,9 +57,13 @@ import {
  * - X itself is a dev page (/dev/fake-x) where you pick a handle.
  *
  * Every X account already has its sub-organization and one Solana wallet,
- * derived from the X account id, so they survive restarts; session keys live
- * in memory, so a restart means signing in again. Anyone can rebuild these
- * wallets' keys, so they must never hold anything of value.
+ * derived from the X account id, so they survive restarts. Session keys live
+ * in memory; under `next dev` they are also kept in a file in the system's
+ * temp folder (`bench-fake-turnkey-sessions.json`), so restarting the dev
+ * server doesn't take every browser's signing away, as it did until
+ * 2026-11-14 (a buy failed with "Your wallet didn't sign"). Delete the file
+ * to end every session. Anyone can rebuild these wallets' keys, so they must
+ * never hold anything of value.
  *
  * Lookups by sub-organization or wallet address (the check before Bench opens
  * a token, without a sign-in) answer for the X accounts the fake knows: those
@@ -169,15 +176,28 @@ type FakeState = {
    */
   organizations: Map<string, string>;
 };
+/**
+ * Where `next dev` keeps the session keys between restarts. Tests and
+ * scripts keep them in memory only.
+ */
+const SESSIONS_FILE =
+  process.env.NODE_ENV === "development"
+    ? join(tmpdir(), "bench-fake-turnkey-sessions.json")
+    : null;
+
 // One dev server process: the routes and Bench's own server code share this.
 const globalFake = globalThis as typeof globalThis & {
   benchFakeTurnkey?: FakeState;
 };
-const state: FakeState = (globalFake.benchFakeTurnkey ??= {
-  sessions: new Map(),
-  usedCodes: new Set(),
-  organizations: new Map(),
-});
+const state: FakeState = (globalFake.benchFakeTurnkey ??= (() => {
+  const fresh: FakeState = {
+    sessions: new Map(),
+    usedCodes: new Set(),
+    organizations: new Map(),
+  };
+  if (SESSIONS_FILE) loadSessionsInto(fresh, SESSIONS_FILE);
+  return fresh;
+})());
 
 /** Forgets every session, used code and known X account (tests). */
 export function resetFakeTurnkey() {
@@ -185,6 +205,69 @@ export function resetFakeTurnkey() {
   state.usedCodes.clear();
   state.organizations.clear();
 }
+
+/**
+ * Adds the sessions saved in `file` that haven't expired, and the X
+ * accounts they belong to. A missing, unreadable or malformed file adds
+ * nothing: it must never stop the dev server.
+ */
+function loadSessionsInto(target: FakeState, file: string) {
+  let saved: unknown;
+  try {
+    saved = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return;
+  }
+  const entries = (saved as { sessions?: unknown } | null)?.sessions;
+  if (!Array.isArray(entries)) return;
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2) continue;
+    const [publicKey, session] = entry as [unknown, Partial<FakeSession>];
+    if (
+      typeof publicKey !== "string" ||
+      !/^0[23][0-9a-f]{64}$/.test(publicKey) ||
+      typeof session?.organizationId !== "string" ||
+      typeof session.userId !== "string" ||
+      typeof session.xUserId !== "string" ||
+      typeof session.expiresAt !== "number" ||
+      !(session.expiresAt > now) ||
+      session.organizationId !== subOrganizationId(session.xUserId) ||
+      session.userId !== userIdFor(session.xUserId)
+    )
+      continue;
+    target.sessions.set(publicKey, {
+      organizationId: session.organizationId,
+      userId: session.userId,
+      xUserId: session.xUserId,
+      expiresAt: session.expiresAt,
+    });
+    target.organizations.set(session.organizationId, session.xUserId);
+  }
+}
+
+/** Writes the sessions that haven't expired to `file`; a failed write is only logged. */
+function saveSessions(file: string) {
+  const now = Date.now();
+  try {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        sessions: [...state.sessions].filter(
+          ([, session]) => session.expiresAt > now
+        ),
+      })
+    );
+  } catch (error) {
+    console.error("[fake-turnkey] sessions not saved:", error);
+  }
+}
+
+/** Saves the sessions to a file and loads them back (tests: a dev server's restart). */
+export const fakeTurnkeySessionsFile = {
+  save: (file: string) => saveSessions(file),
+  load: (file: string) => loadSessionsInto(state, file),
+};
 
 /**
  * Makes X accounts known to the fake organization without a sign-in, so the
@@ -600,6 +683,7 @@ const fakeApi = {
       xUserId: claims.sub,
       expiresAt,
     });
+    if (SESSIONS_FILE) saveSessions(SESSIONS_FILE);
     const session = signSessionToken({
       exp: Math.floor(expiresAt / 1000),
       public_key: input.publicKey,
