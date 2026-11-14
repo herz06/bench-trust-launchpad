@@ -6,6 +6,7 @@ import {
   fetchMarketToken,
   fetchMarketTokens,
   fetchMarketTrades,
+  fetchTokenHolders,
   MarketRequestError,
 } from "../market/client";
 import { withNewest, withOlder, type TradesList } from "../market/trades-list";
@@ -152,5 +153,29 @@ export function useMarketTrades(number: number) {
     error: error as MarketRequestError | undefined,
     /** Asks for the newest trades now: after a trade of one's own. */
     refresh: mutate,
+  };
+}
+
+/**
+ * A live token's largest holders, kept up to date as its trades are
+ * (GET /api/market/tokens/<number>/holders): 20 at the most, the largest
+ * first, with how many hold it in all. Each is a token number or a bare
+ * wallet, never a name: who is behind a number is for the lists of people
+ * to say (app/lib/people/join.ts). Bench's server reads the holders again
+ * only when the token has moved, and every five minutes besides.
+ *
+ * `list` is null until the first answer. While Bench can't be asked it
+ * keeps the last answer, and `error` says why: a `MarketRequestError` with
+ * the server's code.
+ */
+export function useTokenHolders(number: number) {
+  const { data, error } = useSWR(
+    ["market", "holders", number] as const,
+    ([, , asked]) => fetchTokenHolders(asked),
+    POLLING
+  );
+  return {
+    list: data ?? null,
+    error: error as MarketRequestError | undefined,
   };
 }

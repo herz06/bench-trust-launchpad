@@ -5,6 +5,7 @@
  *   GET /api/market/tokens/<number>              → MarketTokenPayload
  *   GET /api/market/tokens/<number>/trades       → MarketTradesPayload
  *   GET /api/market/tokens/<number>/participants → MarketParticipantsPayload
+ *   GET /api/market/tokens/<number>/holders      → MarketHoldersPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -320,11 +321,46 @@ export type MarketTradesPayload = {
 };
 
 /**
+ * One of a live token's largest holders, as the chain has them
+ * (app/lib/server/holders-book.ts): a wallet and what it holds of the
+ * token over all its token accounts. The token's own vaults and its pool
+ * aren't holders.
+ */
+export type MarketHolder = {
+  /**
+   * Who holds: the number of the Bench token their wallet owns, where the
+   * chain shows one and Bench has confirmed whose it is
+   * (app/lib/server/trader-numbers.ts); else the wallet. Never a name: who
+   * is behind a number is for the lists of people to say
+   * (app/lib/people/types.ts).
+   */
+  party: { tt: number } | { wallet: string };
+  /** The tokens held, in base units (6 decimals), written out in full. */
+  amount: string;
+};
+
+/** What `GET /api/market/tokens/<number>/holders` answers: a live token's largest holders. */
+export type MarketHoldersPayload = {
+  /**
+   * Unix time, in seconds, when the server read the holders from the chain.
+   * It reads them again when the token has traded, been pulled or paid
+   * out, and every five minutes besides, so they can trail by that much.
+   */
+  readAt: number;
+  /** The read after `readAt` failed: these are the last holders that could be read, at most 10 minutes old. */
+  stale: boolean;
+  /** How many wallets hold the token in all: the figure a token's page shows as its holders. */
+  total: number;
+  /** The largest first, 20 at the most; equal amounts in the order of the wallets' addresses. */
+  holders: MarketHolder[];
+};
+
+/**
  * Why a market route gave no numbers:
  * - `bad_request` (400): the path doesn't name a token by its number;
- * - `not_found` (404): no token has that number. For a token's trades: no
- *   live token has it. For a sale's participants: no token whose trusted
- *   sale runs has it;
+ * - `not_found` (404): no token has that number. For a token's trades and
+ *   its holders: no live token has it. For a sale's participants: no token
+ *   whose trusted sale runs has it;
  * - `gone` (410): the page of trades asked for can't be told from where it
  *   was left off any more: ask for the newest again;
  * - `unavailable` (503): the server couldn't read the chain, and holds

@@ -31,6 +31,7 @@ import type {
   MarketTokenDependencies,
   ReadSnapshot,
 } from "./market-handlers";
+import type { MarketHoldersDependencies } from "./market-holders-handlers";
 import type { MarketParticipantsDependencies } from "./market-participants-handlers";
 import {
   readPublicPeople,
@@ -399,6 +400,25 @@ export function createMarketSnapshots(deps: {
 }
 
 /**
+ * The SOL/USD rate, one source for the whole server process: every route
+ * that answers in dollars asks the same cache, so Birdeye is asked once
+ * every 15 seconds at most in all. The dev server loads each route's
+ * modules apart from the others', and a source per route had them ask
+ * Birdeye in the same second: its free plan answers one request a second
+ * and refuses the next with 429, so a page got no rate and showed SOL until
+ * the next answer (seen 2026-11-14). Kept on `globalThis`, as db.ts keeps
+ * its pool.
+ */
+const processRates = globalThis as typeof globalThis & {
+  benchSolUsd?: SolUsdSource;
+};
+function sharedSolUsd(): SolUsdSource {
+  return (processRates.benchSolUsd ??= createSolUsdSource({
+    apiKey: serverEnv.BIRDEYE_API_KEY,
+  }));
+}
+
+/**
  * This server's snapshot, SOL/USD rate and token directory: made on first
  * use, so importing this module never needs the settings.
  */
@@ -415,7 +435,7 @@ function serverMarket() {
     });
     market = {
       ...snapshots,
-      solUsd: createSolUsdSource({ apiKey: serverEnv.BIRDEYE_API_KEY }),
+      solUsd: sharedSolUsd(),
       directory: createTokenDirectory({
         snapshot: snapshots.snapshot,
         liveTokens: snapshots.liveTokens,
@@ -763,6 +783,35 @@ export function createOwnerHolders(deps: {
   };
 }
 
+/**
+ * A live token's holders for its public list (market-holders-handlers.ts):
+ * from the same book and with the same mark as a token's route counts them
+ * and an owner's list asks for them, so the three set off each read once
+ * between them. The handler has found the token in the server's snapshot
+ * by its number, and the token names its pool and what its mark is made
+ * of. Null where the book has nothing to serve. The book gets as long as
+ * its read takes, 10 seconds at the most: the holders are what this answer
+ * is about. Never rejects.
+ */
+export function createTokenHolders(deps: {
+  book: HoldersBook;
+  /** Default: the wall clock. */
+  now?: () => number;
+}): (token: TokenMarket) => Promise<HoldersRead | null> {
+  const now = deps.now ?? Date.now;
+  return async (token) => {
+    try {
+      return await deps.book.holders({
+        mint: token.mint,
+        pool: token.pool,
+        moved: holdersMark(token, now()),
+      });
+    } catch {
+      return null;
+    }
+  };
+}
+
 // ---------------------------------------------------------------- a token's trusted sale
 
 /**
@@ -870,12 +919,15 @@ function serverSales(): SaleDependencies {
 
 /** This server's stored events and readings: made on first use. */
 let tokenPulls: ReturnType<typeof createTokenPulls> | undefined;
-/** This server's holders book: made on first use, one for a token's route and its owner's list. */
+/** This server's holders book: made on first use, one for a token's route, its owner's list and its public list. */
 let holdersBook: HoldersBook | undefined;
 /** This server's holders' count, for a token's route: made on first use. */
 let holdersCount: MarketTokenDependencies["holders"] | undefined;
 /** This server's holders for an owner's list: made on first use. */
 let ownerHolders: ((mint: Address) => Promise<HoldersRead | null>) | undefined;
+/** This server's holders for a token's public list: made on first use. */
+let tokenHolders:
+  ((token: TokenMarket) => Promise<HoldersRead | null>) | undefined;
 
 /** The one holders book this server has (holders-book.ts). */
 function serverHoldersBook(): HoldersBook {
@@ -946,6 +998,24 @@ export function ownerHoldersDependencies(): {
   });
   return {
     holders: ownerHolders,
+    partyNumbers: serverSales().partyNumbers,
+  };
+}
+
+/**
+ * The public holders route's dependencies for this server: a live token's
+ * holders from the server's one holders book, asked with the mark a
+ * token's route counts them with, so a page that asks both sets off each
+ * read once; and the token numbers of wallets from the same reading as a
+ * sale's participants' and an owner's list (trader-numbers.ts), so a
+ * wallet told there is told here too. Like every market route's, they read
+ * no session.
+ */
+export function marketHoldersDependencies(): MarketHoldersDependencies {
+  tokenHolders ??= createTokenHolders({ book: serverHoldersBook() });
+  return {
+    snapshot: marketDependencies.snapshot,
+    holders: tokenHolders,
     partyNumbers: serverSales().partyNumbers,
   };
 }

@@ -9,6 +9,7 @@
  *                                     holders, pullHistory }
  *   fetchMarketTrades(number)     → { readAt, stale, trades, older }
  *   fetchSaleParticipants(number) → { readAt, total, participants }
+ *   fetchTokenHolders(number)     → { readAt, stale, total, holders }
  *   fetchLeaderboard(page)        → { readAt, storedSince, complete, solUsd,
  *                                     total, rows }
  *   fetchLeaderboardValues()      → { readAt, values }
@@ -23,10 +24,13 @@
  * app/lib/hooks/use-market.ts. Fetch is a parameter, so tests pass their
  * own. No server-only code.
  */
+import { isAddress } from "@solana/kit";
 import type { FetchLike } from "../trusted-sale/client";
 import type {
   LeaderboardPayload,
   LeaderboardValuesPayload,
+  MarketHolder,
+  MarketHoldersPayload,
   MarketParticipantsPayload,
   MarketTokenPayload,
   MarketTokensPayload,
@@ -157,6 +161,71 @@ export async function fetchSaleParticipants(
   )) as Partial<MarketParticipantsPayload>;
   if (!Array.isArray(answer.participants)) throw unreadable();
   return answer as MarketParticipantsPayload;
+}
+
+/** A count as the routes answer it: a whole number from 0. */
+const isCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
+/** An amount of base units as the routes write it: digits, in full. */
+const BASE_UNITS = /^[0-9]{1,20}$/;
+
+/**
+ * One holder as the holders route answers it, written out field by field;
+ * null where it isn't one. Its party is a token number or a wallet's
+ * address, one of the two: a number never comes with its wallet.
+ */
+function holderOf(value: unknown): MarketHolder | null {
+  if (!isObject(value)) return null;
+  const { party, amount } = value as { party?: unknown; amount?: unknown };
+  if (typeof amount !== "string" || !BASE_UNITS.test(amount)) return null;
+  if (!isObject(party) || Object.keys(party as object).length !== 1)
+    return null;
+  const { tt, wallet } = party as { tt?: unknown; wallet?: unknown };
+  if (isCount(tt)) return { party: { tt }, amount };
+  if (typeof wallet === "string" && isAddress(wallet))
+    return { party: { wallet }, amount };
+  return null;
+}
+
+/**
+ * A live token's largest holders, by its number (the n in "TT n"): 20 at
+ * the most, the largest first, with how many hold it in all. Each is a
+ * token number or a bare wallet, never a name: who is behind a number is
+ * for the lists of people to say (app/lib/people/join.ts). Throws
+ * `MarketRequestError` with "not_found" for a number no live token has
+ * (one whose trusted sale runs among them), and with "request_failed" for
+ * an answer that isn't such a list: one holder that can't be read makes
+ * the whole answer unreadable.
+ */
+export async function fetchTokenHolders(
+  number: number,
+  deps: MarketClientDeps = {}
+): Promise<MarketHoldersPayload> {
+  if (!Number.isSafeInteger(number) || number < 0)
+    throw new MarketRequestError("bad_request", "Not a token number", 0);
+  const answer = (await get(
+    deps.fetch ?? defaultFetch,
+    `/api/market/tokens/${number}/holders`
+  )) as { [field in keyof MarketHoldersPayload]?: unknown };
+  const holders = Array.isArray(answer.holders)
+    ? answer.holders.map(holderOf)
+    : null;
+  if (
+    typeof answer.readAt !== "number" ||
+    !Number.isFinite(answer.readAt) ||
+    !isCount(answer.total) ||
+    holders === null ||
+    holders.some((holder) => holder === null)
+  )
+    throw unreadable();
+  // Written out field by field: nothing else of the answer reaches a page.
+  return {
+    readAt: answer.readAt,
+    stale: answer.stale === true,
+    total: answer.total,
+    holders: holders as MarketHolder[],
+  };
 }
 
 /**
