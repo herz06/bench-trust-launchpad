@@ -742,6 +742,13 @@ Details and exact values live in the files above.
         - **My Token:** the token's number and its full address head the box of figures, the address right of its label.
         - **The way back:** a token opened from My Portfolio leads back to it ("Portfolio", `/profile?tab=portfolio`).
         - **On devnet:** the user's own member (TT 9) is connected with `smoke3` (TT 19), whose trusted sale is open, to look at a sale's page as a connection (`npm run dev:connect -- --connect-only herz0g smoke3`; connections are for good).
+    - **Changed 2026-11-14, round 4: the user's fourth list of UI changes** (branch `ui-changes-4`). Where an earlier entry of this step says otherwise, this one stands.
+        - **A trusted sale's page:** the deposit box's second tab and its button are **Withdraw** (were "Take back"; the docs keep calling it taking a deposit back); its field shows the SOL the dollars come to ("~0.013 SOL") instead of "USD" and takes figures only; "Your wallet holds …", "A deposit is at least 0.001 SOL" and "Bench pays the network fee" are gone; what a deposit moves is written in SOL to three decimals ("You deposit $1.00 (0.013 SOL)"). The box about the sale (the "i") stands under the deposit box, without the sentences on how the opening divides the tokens and the market cap with nothing committed; the participants come first on the left. The deposit pop-up's disclosure says "You can withdraw it until the owner closes the trusted sale" (was "take it back"; the spec's wording changed with it: `creator-withdrawal-model.md`, Closing the trusted sale, 6).
+        - **The sell button** (and a withdrawal's) is dark red, a lighter red on hover, as the buy button's dark ink turns teal.
+        - **The trade box** shows no empty line between the field and the amounts while nothing is typed.
+        - **My Token's head:** "TT <n>" and "Token Address" alike, then the address.
+        - **Asked and kept:** a connection's "You hold" and "They hold" value tokens at today's price, as My Portfolio does, also right after a pull, when nobody can sell at that price (the user: "Today's price").
+        - **The user's dev server approves deposits** since 2026-11-14: `.env.local` names Bench's devnet approval key (`APPROVAL_SIGNER_KEYPAIR_PATH`), which until then only a second test server had, so deposits failed there. Checked the same day: `dn8` deposited $1 into TT 19 through the page and withdrew it.
 10. **Tests and fuzzing**, then an independent audit before mainnet.
     - **Decided 2026-11-13:**
         - The outside audit covers the program and Bench's signing code: the five relays and the approval key.
