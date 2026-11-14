@@ -59,6 +59,7 @@ function explain(error: unknown): Error {
  * Creates a passkey for Bench's site. A fresh user id each time, so a second
  * passkey on the same device is a separate credential instead of replacing
  * the first (which would leave a registered key without its private key).
+ * The browser is asked to keep it on the device (`hints`).
  */
 export async function createPasskey(options: {
   rpId: string;
@@ -68,26 +69,35 @@ export async function createPasskey(options: {
 }): Promise<NewPasskey> {
   let credential: Credential | null;
   try {
-    credential = await webauthn().create({
-      publicKey: {
-        rp: { id: options.rpId, name: options.rpName ?? "Bench" },
-        user: {
-          id: crypto.getRandomValues(new Uint8Array(16)),
-          name: options.userName,
-          displayName: options.userDisplayName ?? options.userName,
-        },
-        // Nobody checks this challenge: the new key's proof is a separate approval.
-        challenge: crypto.getRandomValues(new Uint8Array(32)),
-        pubKeyCredParams: [{ type: "public-key", alg: ES256 }],
-        authenticatorSelection: {
-          residentKey: "required",
-          requireResidentKey: true,
-          userVerification: "required",
-        },
-        attestation: "none",
-        timeout: TIMEOUT_MS,
+    // `hints` (WebAuthn level 3) isn't in TypeScript's DOM types yet.
+    const publicKey: PublicKeyCredentialCreationOptions & {
+      hints?: readonly ("client-device" | "security-key" | "hybrid")[];
+    } = {
+      rp: { id: options.rpId, name: options.rpName ?? "Bench" },
+      user: {
+        id: crypto.getRandomValues(new Uint8Array(16)),
+        name: options.userName,
+        displayName: options.userDisplayName ?? options.userName,
       },
-    });
+      // Nobody checks this challenge: the new key's proof is a separate approval.
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: "public-key", alg: ES256 }],
+      authenticatorSelection: {
+        residentKey: "required",
+        requireResidentKey: true,
+        userVerification: "required",
+      },
+      // Kept on the device itself by default (decided 2026-11-14): Windows
+      // Hello on a PC, the phone's own store on a phone, which every
+      // browser there can use. A browser's own password manager offers a
+      // passkey only in that browser. A hint, not a rule: a browser with no
+      // such place on its device (Firefox on Linux, say) still offers what
+      // it has, and a member can still choose a phone or a security key.
+      hints: ["client-device"],
+      attestation: "none",
+      timeout: TIMEOUT_MS,
+    };
+    credential = await webauthn().create({ publicKey });
   } catch (error) {
     throw explain(error);
   }
