@@ -10,7 +10,7 @@ import type { MarketAmount, MarketToken } from "./types";
  */
 
 /** How the list is cut and ordered. */
-export type TradeFilter = "mcap" | "new" | "public" | "anon";
+export type TradeFilter = "trending" | "mcap" | "new" | "public" | "anon";
 
 export type TradeRow = {
   token: MarketToken;
@@ -31,6 +31,28 @@ function byMarketCap(a: MarketToken, b: MarketToken): number {
   const [capA, capB] = [lamports(a.marketCap), lamports(b.marketCap)];
   if (capA !== capB) return capA > capB ? -1 : 1;
   return a.number - b.number;
+}
+
+/** Dollars traded in the last 24 hours, where Birdeye has a figure (types.ts: MarketTrend). */
+const volumeOf = (token: MarketToken): number | null => {
+  const volume = token.trend?.volume24hUsd;
+  return typeof volume === "number" && Number.isFinite(volume) && volume >= 0
+    ? volume
+    : null;
+};
+
+/**
+ * Trending (decided 2026-11-14): the most traded in the last 24 hours
+ * first. Tokens without a 24h figure (all of them on devnet, which Birdeye
+ * doesn't follow) come after those with one, by market cap.
+ */
+function byVolume(a: MarketToken, b: MarketToken): number {
+  const [volumeA, volumeB] = [volumeOf(a), volumeOf(b)];
+  if (volumeA !== null && volumeB !== null && volumeA !== volumeB)
+    return volumeB - volumeA;
+  if ((volumeA === null) !== (volumeB === null))
+    return volumeA === null ? 1 : -1;
+  return byMarketCap(a, b);
 }
 
 /** The newest launch first; the lower number first where two are equal. */
@@ -92,7 +114,13 @@ export function tradeRows(input: {
       return true;
     })
     .filter((token) => matches(token, ownerOf(token, people), search))
-    .sort(filter === "new" ? byLaunch : byMarketCap)
+    .sort(
+      filter === "new"
+        ? byLaunch
+        : filter === "trending"
+          ? byVolume
+          : byMarketCap
+    )
     .map((token) => {
       const owner = ownerOf(token, people);
       return {
@@ -111,6 +139,20 @@ export function tradeRows(input: {
         }),
       };
     });
+}
+
+/**
+ * The Trade page's "24h volume" tile: the dollars traded in the last 24
+ * hours over every token that has a figure; "—" where none has (devnet).
+ */
+export function volumeTotalLabel(tokens: readonly MarketToken[]): string {
+  const volumes = tokens.flatMap((token) => {
+    const volume = volumeOf(token);
+    return volume === null ? [] : [volume];
+  });
+  return volumes.length === 0
+    ? "—"
+    : formatUsd(volumes.reduce((sum, volume) => sum + volume, 0));
 }
 
 /**

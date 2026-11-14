@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { avatarSources } from "@/app/lib/avatar";
+import { sparkShape } from "@/app/lib/market/spark";
 import { shortAddress } from "@/app/lib/short-address";
 import { Dialog, Tooltip } from "radix-ui";
 
@@ -125,6 +126,39 @@ export function LockedTab({
         </Tooltip.Portal>
       </Tooltip.Root>
     </Tooltip.Provider>
+  );
+}
+
+/**
+ * A token's 7-day line (app/lib/market/spark.ts): green where the newest
+ * price is at least the oldest, red where it is lower; "—" where there is
+ * no line (devnet, which Birdeye doesn't follow).
+ */
+export function Spark({
+  series,
+  width = 96,
+  height = 28,
+}: {
+  /** Dollar prices, oldest first. */
+  series: readonly number[] | null | undefined;
+  width?: number;
+  height?: number;
+}) {
+  const shape = sparkShape(series, width, height);
+  if (!shape) return <span className="note">—</span>;
+  const color = shape.rising ? "var(--up)" : "var(--down)";
+  return (
+    <svg
+      className="spark"
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      aria-hidden="true"
+    >
+      <path d={shape.area} fill={color} opacity=".12" />
+      <path d={shape.line} fill="none" stroke={color} strokeWidth="1.5" />
+      <circle cx={shape.end[0]} cy={shape.end[1]} r="2.2" fill={color} />
+    </svg>
   );
 }
 

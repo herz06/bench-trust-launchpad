@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { KnownPerson } from "../identity/types";
 import { joinPeople } from "../people/join";
-import { ownerOf, totalLabel, tradeRows } from "./trade-rows";
+import { ownerOf, totalLabel, tradeRows, volumeTotalLabel } from "./trade-rows";
 import type { MarketAmount, MarketToken } from "./types";
 
 const amount = (sol: number, usd: number | null = sol * 100): MarketAmount => ({
@@ -68,7 +68,50 @@ const base = {
 const numbers = (rows: { token: MarketToken }[]) =>
   rows.map((row) => row.token.number);
 
+/** A token's Birdeye figures, as the routes give them. */
+const trend = (
+  volume24hUsd: number | null,
+  change24hPct: number | null = 1
+) => ({
+  trend: { volume24hUsd, change24hPct, spark7d: null },
+});
+
 describe("the Trade page's list", () => {
+  test("trending: the most traded in 24 hours first; tokens without a figure after, by market cap", () => {
+    const traded = [
+      token(9, 50, trend(1_200)),
+      token(10, 80),
+      token(12, 70, trend(9_000)),
+      token(15, 60, trend(null)),
+      token(16, 90, trend(1_200)),
+      token(17, 20, trend(Number.NaN)),
+    ];
+    expect(
+      numbers(tradeRows({ ...base, tokens: traded, filter: "trending" }))
+    ).toEqual([12, 16, 9, 10, 15, 17]);
+  });
+
+  test("trending without any 24h figure (devnet) is the market cap order", () => {
+    expect(numbers(tradeRows({ ...base, filter: "trending" }))).toEqual(
+      numbers(tradeRows({ ...base, filter: "mcap" }))
+    );
+  });
+
+  test("the 24h volume tile adds up the figures there are, and says nothing without one", () => {
+    expect(
+      volumeTotalLabel([
+        token(9, 50, trend(1_250)),
+        token(10, 80),
+        token(12, 70, trend(250.5)),
+        token(15, 60, trend(-5)),
+      ])
+    ).toBe("$1,501");
+    expect(volumeTotalLabel([token(9, 50), token(10, 80, trend(null))])).toBe(
+      "—"
+    );
+    expect(volumeTotalLabel([])).toBe("—");
+  });
+
   test("by market cap: the largest first, the lower number first where equal", () => {
     expect(numbers(tradeRows(base))).toEqual([10, 12, 15, 9]);
   });

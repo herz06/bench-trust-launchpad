@@ -12,7 +12,9 @@ import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
 import {
   ago,
   agoLabel,
+  formatPct,
   formatSol,
+  formatUsd,
   lamportsLabel,
   money,
   priceLabel,
@@ -305,6 +307,21 @@ function TokenActivity({
 }
 
 /**
+ * How far the price moved in the last 24 hours, beside the price, from
+ * Birdeye (decided 2026-11-14): "—" where there is no figure, as on devnet,
+ * which Birdeye doesn't follow.
+ */
+function DayChange({ change }: { change: number | null }) {
+  return change === null ? (
+    <span className="tp-chg note num">— 24h</span>
+  ) : (
+    <span className={`tp-chg num ${change >= 0 ? "up" : "down"}`}>
+      {formatPct(change)} 24h
+    </span>
+  );
+}
+
+/**
  * "You hold $1.20": what the signed-in member holds of this token, at its
  * price, read by their own browser (app/lib/hooks/use-portfolio.ts). Nothing
  * for a visitor, or for a member who holds none.
@@ -366,9 +383,10 @@ function LivePage({
         </div>
         <div className="tp-price">
           <span className="price num">{priceLabel(token.price)}</span>
+          <DayChange change={token.trend?.change24hPct ?? null} />
         </div>
       </div>
-      <div className="tp-strip ts-strip">
+      <div className="tp-strip five">
         <div>
           <small>Market cap</small>
           <b className="num">{money(token.marketCap)}</b>
@@ -388,6 +406,14 @@ function LivePage({
         <div>
           <small>Connections</small>
           <b className="num">{token.connections ?? "—"}</b>
+        </div>
+        <div>
+          <small>Volume 24h</small>
+          <b className="num">
+            {token.trend?.volume24hUsd == null
+              ? "—"
+              : formatUsd(token.trend.volume24hUsd)}
+          </b>
         </div>
       </div>
       <div className="tp-grid">

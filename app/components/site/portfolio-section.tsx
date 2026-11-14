@@ -17,6 +17,7 @@ import {
 } from "@/app/lib/portfolio/positions";
 import { shortAddress } from "@/app/lib/short-address";
 import { formatTokens } from "@/app/lib/trade/amounts";
+import { Spark } from "./bench-ui";
 import { TokenAvatar } from "./token-avatar";
 
 /** A profit or a loss, signed: "+$1.20", "−$0.40". */
@@ -116,6 +117,7 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
         <div className="list pf">
           <div className="pf-head">
             <span className="pf-tok">Token</span>
+            <span className="pspark">Last 7 Days</span>
             <span className="amt">Position</span>
             <span className="pf-act" />
           </div>
@@ -181,6 +183,10 @@ function PositionRow({
             your deposit
           </small>
         </div>
+        {/* Not live yet: no price to draw. */}
+        <span className="pspark">
+          <span className="note">—</span>
+        </span>
         <div className="amt num">
           <b>{money(worth)}</b>
         </div>
@@ -229,6 +235,10 @@ function PositionRow({
           )}
         </small>
       </div>
+      {/* The token's 7-day line, from Birdeye; "—" on devnet. */}
+      <span className="pspark">
+        <Spark series={token.trend?.spark7d} width={90} height={26} />
+      </span>
       <div className="amt num">
         <b>{money(worth)}</b>
         {pnl !== null && (
