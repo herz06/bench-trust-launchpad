@@ -135,6 +135,21 @@ export function formatTokens(baseUnits: bigint): string {
   return `${hundredths / 100n}${fraction ? `.${fraction}` : ""}`;
 }
 
+/**
+ * Tokens to the hundredth, cut, with thousands separators, as the trade
+ * box's estimate writes them: "350,278.31" (decided 2026-11-14); "<0.01"
+ * for less, "0" for none.
+ */
+export function formatTokensFine(baseUnits: bigint): string {
+  const hundredths = (baseUnits * 100n) / BASE_UNITS_PER_TOKEN;
+  if (hundredths <= 0n) return baseUnits === 0n ? "0" : "<0.01";
+  const fraction = (hundredths % 100n)
+    .toString()
+    .padStart(2, "0")
+    .replace(/0+$/, "");
+  return `${(hundredths / 100n).toLocaleString("en-US")}${fraction ? `.${fraction}` : ""}`;
+}
+
 /** A fee over 10^9 as a percentage for a page: "1.5%", "0.36%". */
 export function formatFee(numerator: bigint): string {
   // In ten-thousandths of a percent: 15,000,000 of 10^9 is 1.5%.

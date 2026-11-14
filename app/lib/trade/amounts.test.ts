@@ -8,6 +8,7 @@ import {
   lamportsAsTyped,
   tokensForProceeds,
   typedLamports,
+  formatTokensFine,
 } from "./amounts";
 import { maxSellTokens, quoteSell } from "./quote";
 
@@ -165,5 +166,20 @@ describe("how the box writes tokens and fees", () => {
     expect(formatFee(3_600_000n)).toBe("0.36%");
     expect(formatFee(10_000_000n)).toBe("1%");
     expect(formatFee(0n)).toBe("0%");
+  });
+});
+
+describe("tokens to the hundredth, for the trade box's estimate", () => {
+  test("cut to the hundredth, with thousands separators", () => {
+    expect(formatTokensFine(350_278_319_999n)).toBe("350,278.31");
+    expect(formatTokensFine(265_057_000_000n)).toBe("265,057");
+    expect(formatTokensFine(1_500_000n)).toBe("1.5");
+    expect(formatTokensFine(21_000_000_000_000n)).toBe("21,000,000");
+  });
+
+  test("less than a hundredth says so, and none is none", () => {
+    expect(formatTokensFine(9_999n)).toBe("<0.01");
+    expect(formatTokensFine(10_000n)).toBe("0.01");
+    expect(formatTokensFine(0n)).toBe("0");
   });
 });
