@@ -39,16 +39,33 @@ export async function areConnected(
 
 /**
  * The step in which the public counts of connections move, in minutes
- * (`connectionCounts`).
+ * (`connectionCounts`), and the public lists of their token numbers with
+ * them (`connectionNumbers`).
  */
 export const CONNECTION_COUNTS_STEP_MINUTES = 10;
+
+/**
+ * The instant the public figures count connections up to: the last
+ * 10-minute mark of the database's clock, or `asOf` where a test puts it.
+ * One expression for the counts and the lists, so the two can't come apart.
+ * Postgres' `now()` is the statement's start, so every use in one statement
+ * is the same mark.
+ */
+function markOf(asOf?: Date) {
+  return asOf
+    ? sql`${asOf.toISOString()}::timestamptz`
+    : sql.raw(
+        `date_bin(interval '${CONNECTION_COUNTS_STEP_MINUTES} minutes', now(), timestamptz 'epoch')`
+      );
+}
 
 /**
  * How many people each of `memberIds` is connected with: a figure for every
  * id that can name a member, 0 for one without a connection (and for one
  * that names nobody: it says nothing about who exists). How many
- * connections a token's owner has is public; who they are is not
- * (docs/README__Bench.md, Trade).
+ * connections a token's owner has is public (docs/README__Bench.md, Trade),
+ * and since 2026-11-14 their token numbers too (`connectionNumbers`); their
+ * names are not.
  *
  * **Counted up to the last 10-minute mark of the database's clock,** not up
  * to now. A public count that moved the moment a connection was made would
@@ -71,11 +88,7 @@ export async function connectionCounts(
   const members = memberIds(ids);
   const counts = new Map(members.map((id) => [id, 0]));
   if (members.length === 0) return counts;
-  const mark = asOf
-    ? sql`${asOf.toISOString()}::timestamptz`
-    : sql.raw(
-        `date_bin(interval '${CONNECTION_COUNTS_STEP_MINUTES} minutes', now(), timestamptz 'epoch')`
-      );
+  const mark = markOf(asOf);
   const rows = await readMembers("connections", () =>
     database.execute(sql`
       select side.id, sum(side.pairs)::int as pairs
@@ -99,6 +112,73 @@ export async function connectionCounts(
       counts.set(id, pairs);
   }
   return counts;
+}
+
+/**
+ * The most token numbers `connectionNumbers` gives for one member: the
+ * lowest. Far above what a page draws, and a ceiling on what one answer can
+ * carry; its `total` still counts them all.
+ */
+export const CONNECTION_NUMBERS_LISTED = 2_000;
+
+/**
+ * The token numbers of the people `memberId` is connected with, the lowest
+ * first and at most `CONNECTION_NUMBERS_LISTED` of them, with how many there
+ * are in all. Who a live token's owner is connected with is public by token
+ * number since 2026-11-14; names stay private. So the statement reads a
+ * number and a count, and nothing else of anyone: no name, handle, wallet
+ * or id comes out of it.
+ *
+ * **Counted up to the same mark as `connectionCounts`** (`markOf`), so
+ * `total` is the member's public count whenever the two are read after the
+ * same mark. A connection joins the list when it joins the count, at a
+ * 10-minute mark of the database's clock: neither says to the minute when it
+ * was made. Connections are never removed, so a list read at a later mark
+ * holds every number of one read at an earlier mark. `asOf` puts the mark
+ * somewhere else: for tests.
+ *
+ * One statement in the shape of `connectionCounts`: an index scan per side
+ * of the pair, then each other member's row by its key for their number. A
+ * member without a connection, and an id that names nobody, has none, with
+ * a total of 0. An id that isn't one never reaches Postgres.
+ */
+export async function connectionNumbers(
+  memberId: string,
+  database: Database = db,
+  asOf?: Date
+): Promise<{ total: number; numbers: number[] }> {
+  const [member] = memberIds([memberId]);
+  if (member === undefined) return { total: 0, numbers: [] };
+  const mark = markOf(asOf);
+  const rows = await readMembers("connections", () =>
+    database.execute(sql`
+      select connection.token_number as number,
+        (count(*) over ())::int as total
+      from (
+        select pair.user_b_id as id
+        from ${connections} pair
+        where pair.user_a_id = ${member}::uuid
+          and pair.created_at <= ${mark}
+        union all
+        select pair.user_a_id as id
+        from ${connections} pair
+        where pair.user_b_id = ${member}::uuid
+          and pair.created_at <= ${mark}
+      ) side
+      join ${users} connection on connection.id = side.id
+      order by connection.token_number
+      limit ${CONNECTION_NUMBERS_LISTED}`)
+  );
+  // The count is the window's, taken before the cut: the same on every row.
+  let total = 0;
+  const numbers: number[] = [];
+  for (const { number, total: all } of rows) {
+    if (typeof number !== "number" || typeof all !== "number")
+      throw new Error("connections: the numbers could not be read");
+    numbers.push(number);
+    total = all;
+  }
+  return { total, numbers };
 }
 
 /**

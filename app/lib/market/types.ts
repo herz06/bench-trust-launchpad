@@ -6,6 +6,7 @@
  *   GET /api/market/tokens/<number>/trades       → MarketTradesPayload
  *   GET /api/market/tokens/<number>/participants → MarketParticipantsPayload
  *   GET /api/market/tokens/<number>/holders      → MarketHoldersPayload
+ *   GET /api/market/tokens/<number>/connections  → MarketConnectionsPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -83,8 +84,10 @@ export type MarketToken = {
   presaleTokens: string;
   /**
    * How many people the token's owner is connected with; null while Bench
-   * can't tell. The one figure here that isn't on the chain: who they are
-   * stays private, how many they are is public (docs/README__Bench.md, Trade).
+   * can't tell. The one figure here that isn't on the chain: how many they
+   * are is public (docs/README__Bench.md, Trade), and since 2026-11-14 their
+   * token numbers (`MarketConnectionsPayload`, counted up to the same
+   * mark); their names stay private.
    */
   connections: number | null;
   /** The owner's pulls so far. */
@@ -378,11 +381,37 @@ export type MarketHoldersPayload = {
 };
 
 /**
+ * What `GET /api/market/tokens/<number>/connections` answers: who a live
+ * token's owner is connected with, by token number (decided 2026-11-14).
+ * Only the numbers: never a name, a handle, a wallet or anything else of a
+ * member. Who is behind a number is for the lists of people to say, to
+ * whoever may see it (app/lib/people/join.ts).
+ */
+export type MarketConnectionsPayload = {
+  /**
+   * Unix time, in seconds, when the server read the list from its database:
+   * up to a minute ago, as the token's `connections`, and up to 10 minutes
+   * while the database can't be read.
+   */
+  readAt: number;
+  /**
+   * How many people the owner is connected with in all: the token's
+   * `connections`. Both are counted up to the last 10-minute mark of
+   * Bench's database, so they agree once both have been read since the
+   * same mark (each server reads them again every minute).
+   */
+  total: number;
+  /** Their token numbers, the lowest first, 2,000 at the most. Never the owner's own. */
+  numbers: number[];
+};
+
+/**
  * Why a market route gave no numbers:
  * - `bad_request` (400): the path doesn't name a token by its number;
  * - `not_found` (404): no token has that number. For a token's trades and
  *   its holders: no live token has it. For a sale's participants: no token
- *   whose trusted sale runs has it;
+ *   whose trusted sale runs has it. For an owner's connections: no live
+ *   token whose owner Bench has confirmed has it;
  * - `gone` (410): the page of trades asked for can't be told from where it
  *   was left off any more: ask for the newest again;
  * - `unavailable` (503): the server couldn't read the chain, and holds
