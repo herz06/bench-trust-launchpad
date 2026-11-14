@@ -103,3 +103,32 @@ export async function fetchMyHolders(
     holders: holders as MyHolder[],
   };
 }
+
+/** The owner's holders by group, as My Token's tabs show them. */
+export type HolderGroups = {
+  all: readonly MyHolder[];
+  /** The owner's connections: token numbers the owner's own list of people names as connected. */
+  connections: readonly MyHolder[];
+  /** Everyone else: bought on the market, or received from someone (decided 2026-11-14). */
+  market: readonly MyHolder[];
+};
+
+/**
+ * Splits the holders into the owner's connections and everyone else.
+ * `isConnection` answers from the owner's own list of people; until that
+ * list has come, pass null: nobody is put in either group yet, so no one is
+ * called a stranger before the page can tell.
+ */
+export function holderGroups(
+  holders: readonly MyHolder[],
+  isConnection: ((tt: number) => boolean) | null
+): HolderGroups {
+  if (!isConnection) return { all: holders, connections: [], market: [] };
+  const connected = (holder: MyHolder) =>
+    "tt" in holder.party && isConnection(holder.party.tt);
+  return {
+    all: holders,
+    connections: holders.filter(connected),
+    market: holders.filter((holder) => !connected(holder)),
+  };
+}

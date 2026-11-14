@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fetchMyHolders, MyHoldersError } from "./holders";
+import { fetchMyHolders, holderGroups, MyHoldersError } from "./holders";
 
 const answering =
   (status: number, body: unknown, calls: RequestInit[] = []) =>
@@ -69,5 +69,45 @@ describe("the owner's holders", () => {
       throw new TypeError("Failed to fetch");
     }).catch((caught: unknown) => caught);
     expect(unreachable).toMatchObject({ code: "request_failed", status: 0 });
+  });
+});
+
+describe("the owner's holders by group", () => {
+  const holders = [
+    { party: { tt: 17 }, amount: "300", via: "trusted_sale" as const },
+    { party: { wallet: "7T4J…Vn7a" }, amount: "200", via: "market" as const },
+    { party: { tt: 4 }, amount: "100", via: "market" as const },
+    { party: { tt: 9 }, amount: "50", via: null },
+  ];
+
+  test("connections are the numbers the owner's list names as connected; everyone else bought on the market", () => {
+    const connected = new Set([17, 9]);
+    const groups = holderGroups(holders, (tt) => connected.has(tt));
+    expect(groups.all).toEqual(holders);
+    expect(groups.connections.map((h) => h.party)).toEqual([
+      { tt: 17 },
+      { tt: 9 },
+    ]);
+    expect(groups.market.map((h) => h.party)).toEqual([
+      { wallet: "7T4J…Vn7a" },
+      { tt: 4 },
+    ]);
+    // Every holder is in exactly one of the two groups, in the list's order.
+    expect(groups.connections.length + groups.market.length).toBe(
+      holders.length
+    );
+  });
+
+  test("how a holder came by their tokens doesn't decide the group", () => {
+    const groups = holderGroups(holders, (tt) => tt === 4);
+    expect(groups.connections.map((h) => h.party)).toEqual([{ tt: 4 }]);
+    expect(groups.market.map((h) => h.party)).toContainEqual({ tt: 17 });
+  });
+
+  test("until the owner's list has come, nobody is put in either group", () => {
+    const groups = holderGroups(holders, null);
+    expect(groups.all).toEqual(holders);
+    expect(groups.connections).toEqual([]);
+    expect(groups.market).toEqual([]);
   });
 });

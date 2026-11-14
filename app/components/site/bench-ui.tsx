@@ -13,7 +13,7 @@ import {
 } from "react";
 import { avatarSources } from "@/app/lib/avatar";
 import { shortAddress } from "@/app/lib/short-address";
-import { Dialog } from "radix-ui";
+import { Dialog, Tooltip } from "radix-ui";
 
 const hues = [
   "#008B7F",
@@ -61,6 +61,76 @@ export function Avatar({
       )}
     </span>
   );
+}
+
+/** Why a locked part of the site is locked (decided 2026-11-14). */
+export const INVITE_TIP = "You need an invite to unlock this";
+
+/** A small padlock. */
+export function LockIcon() {
+  return (
+    <svg className="lock-ic" viewBox="0 0 16 16" aria-hidden="true">
+      <rect x="3.25" y="7" width="9.5" height="6.75" rx="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </svg>
+  );
+}
+
+/**
+ * A tab that opens once someone invites the member (decided 2026-11-14):
+ * its name with a small lock, going nowhere. Why it is locked shows on
+ * hover, on focus, and on a tap, since a phone has no hover; the note is
+ * drawn outside the tab row, which may scroll and would cut it off.
+ */
+export function LockedTab({
+  label,
+  className = "",
+  role,
+}: {
+  label: string;
+  className?: string;
+  /** "tab" inside a tablist. */
+  role?: "tab";
+}) {
+  const [open, setOpen] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return (
+    <Tooltip.Provider delayDuration={100}>
+      <Tooltip.Root open={open} onOpenChange={setOpen}>
+        <Tooltip.Trigger asChild>
+          <button
+            type="button"
+            className={`locked ${className}`}
+            role={role}
+            aria-selected={role === "tab" ? false : undefined}
+            aria-disabled="true"
+            aria-label={`${label}: ${INVITE_TIP}`}
+            onClick={(event) => {
+              // Kept open after a tap, which would otherwise close it.
+              event.preventDefault();
+              setOpen(true);
+              window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => setOpen(false), 2500);
+            }}
+          >
+            {label}
+            <LockIcon />
+          </button>
+        </Tooltip.Trigger>
+        <Tooltip.Portal>
+          <Tooltip.Content className="bstack-tip" side="bottom" sideOffset={6}>
+            {INVITE_TIP}
+          </Tooltip.Content>
+        </Tooltip.Portal>
+      </Tooltip.Root>
+    </Tooltip.Provider>
+  );
+}
+
+/** The loading sign: a small turning ring where a figure isn't read yet. */
+export function LoadingSign({ label = "Loading" }: { label?: string }) {
+  return <span className="ldr" role="status" aria-label={label} />;
 }
 
 export function AnonAvatar({ size = "" }: { size?: string }) {

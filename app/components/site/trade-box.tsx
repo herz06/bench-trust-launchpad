@@ -23,7 +23,6 @@ import {
   type TradeOrder,
   type TradePlan,
 } from "@/app/lib/trade/plan";
-import { MAX_SLIPPAGE_BPS } from "@/app/lib/trade/quote";
 import { tradeWords, type TradeRefusalCode } from "@/app/lib/trade/refusal";
 import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
@@ -33,9 +32,6 @@ export const AMOUNT_CHIPS: Record<AmountUnit, readonly number[]> = {
   usd: [50, 100, 500, 1000],
   sol: [0.1, 0.5, 1, 5],
 };
-
-/** "2.5%": the most a trade may fill worse than quoted. */
-const SLIPPAGE = `${Number(MAX_SLIPPAGE_BPS) / 100}%`;
 
 /**
  * The reasons a member reads as a fact about the token or themselves, not
@@ -57,7 +53,6 @@ function BuyConfirmation({
   open,
   label,
   plan,
-  money,
   onCancel,
   onConfirm,
 }: {
@@ -65,8 +60,6 @@ function BuyConfirmation({
   label: string;
   /** The buy as it stands now: what the member reads here is what is sent. */
   plan: TradePlan | null;
-  /** How an amount that is paid is written: its dollars with the SOL they are, or SOL alone. */
-  money: (lamports: bigint) => string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -80,12 +73,11 @@ function BuyConfirmation({
           holds no tokens, and nobody can mint new tokens.
         </span>
       </div>
-      <p>
-        {quote
-          ? `You pay ${money(quote.amountIn)} including the ${formatFee(quote.feeNumerator)} fee, for about ${formatTokens(quote.amountOut)} tokens.`
-          : (plan?.refusal?.message ??
-            "This amount can't be bought right now.")}
-      </p>
+      {!quote && (
+        <p>
+          {plan?.refusal?.message ?? "This amount can't be bought right now."}
+        </p>
+      )}
       <div className="modal-acts">
         <button type="button" className="btn rd" onClick={onCancel}>
           Cancel
@@ -165,7 +157,6 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       words: tradeWords(solUsd),
     });
   }, [failed, ownToken, sellAll, setup, side, solUsd, state, text, unit]);
-  const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
   // What a trade pays or brings: the dollars are worked out with a rate
   // that isn't the chain's, so the SOL that moves stands beside them.
   const moved = (lamports: bigint) =>
@@ -272,8 +263,6 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
     side === "sell" && sellAll && quote
       ? lamportsAsTyped(quote.amountOut, unit, solUsd)
       : text;
-  const firstBuy =
-    side === "buy" && member !== null && !member.hasTokenAccount && setup;
 
   return (
     <div className="trade-box">
@@ -387,22 +376,10 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           You hold {formatTokens(member.holding)} tokens.
         </div>
       )}
-      {firstBuy && !shownRefusal && (
-        <div className="note">
-          Your first buy of a token also puts{" "}
-          {money(firstBuy.rents.tokenAccount)} into your account for it. It
-          comes back when you sell all of it.
-        </div>
-      )}
-      <div className="note">
-        A trade that would fill more than {SLIPPAGE} worse than shown isn&apos;t
-        made.
-      </div>
       <BuyConfirmation
         open={confirming}
         label={label}
         plan={plan && plan.side === "buy" ? plan : null}
-        money={moved}
         onCancel={() => setConfirming(false)}
         onConfirm={confirmBuy}
       />

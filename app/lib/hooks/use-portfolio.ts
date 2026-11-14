@@ -104,6 +104,9 @@ export function refreshHoldings(): Promise<unknown> {
  *
  * `positions` and `worth` are null until both have been read. `solUsd` is
  * the market's rate, null without one: amounts are then said in SOL.
+ * `rateRead` says whether the market has answered at all, so that a page
+ * can wait for the rate instead of showing SOL first and dollars a moment
+ * later.
  */
 export function usePortfolio(wallet: string | null) {
   const { holdings, setup, failed, refresh } = useHoldings(wallet);
@@ -117,6 +120,7 @@ export function usePortfolio(wallet: string | null) {
     positions,
     worth: positions ? totalsOf(positions, null).value : null,
     solUsd: market?.solUsd?.usd ?? null,
+    rateRead: market !== null,
     setup,
     failed: failed || Boolean(error),
     refresh,

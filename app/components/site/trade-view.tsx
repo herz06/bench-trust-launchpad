@@ -252,12 +252,6 @@ export function TradeView() {
             </tbody>
           </table>
         </div>
-        <p className="note">
-          A token&apos;s connections are the people its owner is connected with.
-          Who they are stays private: you see the ones you are connected with
-          yourself. A red circle marks an owner who has pulled the liquidity of
-          their token.
-        </p>
         {market && market.solUsd === null && (
           <p className="note" role="status">
             The dollar rate is unavailable right now, so amounts are shown in

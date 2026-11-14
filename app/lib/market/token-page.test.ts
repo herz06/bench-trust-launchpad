@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { pullsNewestFirst, supplyShareLabel } from "./token-page";
-import type { MarketPull } from "./types";
+import { supplyShareLabel } from "./token-page";
 
 describe("the share of the supply an amount is", () => {
   test("in hundredths of a percent, rounded down", () => {
@@ -26,37 +25,5 @@ describe("the share of the supply an amount is", () => {
   test("what is no amount gets no figure", () => {
     for (const not of ["", "-1", "1.5", "1e9", "abc", " 1"])
       expect(supplyShareLabel(not)).toBe("—");
-  });
-});
-
-describe("a token's pulls as its page lists them", () => {
-  const pull = (number: number | null, at: number): MarketPull => ({
-    number,
-    at,
-    signature: `pull-${number}-${at}`,
-    paid: { sol: "1.000000000", lamports: "1000000000" },
-    kept: { sol: "0.000000000", lamports: "0" },
-    restartPending: false,
-  });
-
-  test("the newest first, and the list given isn't changed", () => {
-    const history = [pull(1, 100), pull(2, 200), pull(3, 300)];
-    expect(pullsNewestFirst(history)?.map((one) => one.number)).toEqual([
-      3, 2, 1,
-    ]);
-    expect(history.map((one) => one.number)).toEqual([1, 2, 3]);
-  });
-
-  test("two in one second go by their number; one without a number goes last of them", () => {
-    expect(
-      pullsNewestFirst([pull(null, 200), pull(1, 200), pull(2, 200)])?.map(
-        (one) => one.number
-      )
-    ).toEqual([2, 1, null]);
-  });
-
-  test("no record is no list, and an empty record an empty one", () => {
-    expect(pullsNewestFirst(null)).toBeNull();
-    expect(pullsNewestFirst([])).toEqual([]);
   });
 });

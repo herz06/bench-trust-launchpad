@@ -230,11 +230,6 @@ function WithdrawForm({
         </p>
       )}
 
-      <p className="m-0 text-xs text-[#002B2F]/60">
-        Withdrawals can&apos;t be undone, so check the address before you send.
-        The network fee of 0.000005 SOL comes out of your wallet.
-      </p>
-
       <button
         type="submit"
         className="btn primary"

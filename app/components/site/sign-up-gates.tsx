@@ -1,6 +1,9 @@
 "use client";
 
-import { useEffect, useReducer, useState, type FormEvent } from "react";
+import Image from "next/image";
+import { usePathname } from "next/navigation";
+import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
+import { Dialog } from "radix-ui";
 import {
   acceptTerms,
   confirmEmail,
@@ -25,14 +28,11 @@ import {
   setupStep,
   waitingCodeOf,
 } from "@/app/lib/onboarding/setup";
-import {
-  TERMS,
-  TERMS_ARE_A_DRAFT,
-  TERMS_VERSION,
-} from "@/app/lib/onboarding/terms";
+import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { Modal } from "./bench-ui";
+import logoText from "./assets/logo-text.svg";
 
 /** What a failed request is told as: Bench's own sentence, or a general one. */
 const sentenceOf = (cause: unknown, fallback: string) =>
@@ -41,24 +41,26 @@ const sentenceOf = (cause: unknown, fallback: string) =>
 /**
  * The terms, in front of every page until the member has accepted them as
  * they stand now (docs/creator-withdrawal-model.md, Token creation, rule 3:
- * signing up is the consent). Accepting is stored on the server, per
- * version of the text. It can't be closed: whoever doesn't accept signs out.
+ * signing up is the consent). A small welcome, as Meteora's is (decided
+ * 2026-11-14): pressing Enter accepts the terms, which are on their own
+ * page behind the link. Accepting is stored on the server, per version of
+ * the text. The X in the corner is the way out: it signs the member out.
  */
 function TermsGate() {
   const { refresh, signOut } = useSession();
-  const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"accept" | "leave" | null>(null);
   const [error, setError] = useState("");
+  const enterRef = useRef<HTMLButtonElement>(null);
 
   async function accept() {
-    if (!checked || busy) return;
-    setBusy(true);
+    if (busy) return;
+    setBusy("accept");
     setError("");
     try {
       await acceptTerms(TERMS_VERSION);
       await refresh();
     } catch (cause) {
-      // The text has changed since this page was loaded: show the new one.
+      // The text has changed since this page was loaded: ask for the new one.
       if (
         cause instanceof OnboardingRequestError &&
         cause.code === "terms_changed"
@@ -68,62 +70,87 @@ function TermsGate() {
       }
       setError(sentenceOf(cause, "Could not save that. Try again."));
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+
+  async function leave() {
+    if (busy) return;
+    setBusy("leave");
+    try {
+      // Ends in a full page load.
+      await signOut();
+    } finally {
+      setBusy(null);
     }
   }
 
   return (
-    <Modal open onClose={() => {}} blocking wide title="Terms of Service">
-      {TERMS_ARE_A_DRAFT && (
-        <p>
-          A short draft, until Bench&apos;s terms are final. You will be asked
-          again when they are.
-        </p>
-      )}
-      <div
-        className="h-56 overflow-y-auto rounded-2xl border border-[#002B2F]/8 bg-[#E7F0EF] px-4 py-3 text-xs leading-5 text-[#002B2F]/70"
-        tabIndex={0}
-      >
-        {TERMS.map((section, index) => (
-          <div key={section.heading} className={index === 0 ? "" : "mt-3"}>
-            <b className="block text-[#002B2F]">{section.heading}</b>
-            {section.text}
+    <Dialog.Root open>
+      <Dialog.Portal>
+        <Dialog.Overlay className="scrim" />
+        <Dialog.Content
+          className="modal welcome"
+          // Enter has the focus, not the X: pressing the Enter key accepts
+          // and never signs out.
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            enterRef.current?.focus();
+          }}
+          // Escape or a click outside does nothing: the X is the way out.
+          onEscapeKeyDown={(event) => event.preventDefault()}
+          onInteractOutside={(event) => event.preventDefault()}
+        >
+          <div className="welcome-band">
+            <Image src={logoText} alt="Bench" width={112} height={24} />
+            <button
+              type="button"
+              className="welcome-x"
+              aria-label="Close and sign out"
+              disabled={busy !== null}
+              onClick={() => void leave()}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" />
+              </svg>
+            </button>
           </div>
-        ))}
-      </div>
-      <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-[#002B2F]/10 bg-[#F3F8F7] p-4 text-sm leading-5">
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={(event) => setChecked(event.target.checked)}
-          className="mt-0.5 h-4 w-4 shrink-0 accent-[#008B7F]"
-        />
-        <span>I have read and agree to the Terms of Service</span>
-      </label>
-      {error && (
-        <p className="err" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="modal-acts">
-        <button
-          type="button"
-          className="btn"
-          disabled={busy}
-          onClick={() => void signOut()}
-        >
-          Sign out
-        </button>
-        <button
-          type="button"
-          className="btn primary"
-          disabled={!checked || busy}
-          onClick={() => void accept()}
-        >
-          {busy ? "Saving…" : "Accept and continue"}
-        </button>
-      </div>
-    </Modal>
+          <div className="welcome-body">
+            <Dialog.Title asChild>
+              <h2>Welcome to Bench</h2>
+            </Dialog.Title>
+            <Dialog.Description asChild>
+              <p>
+                By clicking Enter, you confirm that you understand and accept
+                the{" "}
+                <a href="/terms" target="_blank" rel="noopener">
+                  terms of service
+                </a>
+                .
+              </p>
+            </Dialog.Description>
+            {error && (
+              <p className="err" role="alert">
+                {error}
+              </p>
+            )}
+            <button
+              ref={enterRef}
+              type="button"
+              className="btn primary welcome-enter"
+              disabled={busy !== null}
+              onClick={() => void accept()}
+            >
+              {busy === "accept"
+                ? "Saving…"
+                : busy === "leave"
+                  ? "Signing out…"
+                  : "Enter"}
+            </button>
+          </div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
@@ -451,7 +478,11 @@ function AccountSetupGate({ me }: { me: MePayload }) {
  */
 export function SignUpGates() {
   const { me } = useSession();
+  const pathname = usePathname();
   if (!me) return null;
+  // The terms' own page, which the welcome links to, can be read before
+  // they are accepted.
+  if (pathname === "/terms") return null;
   // A key per member: nothing typed for one stays for another.
   if (!me.terms) return <TermsGate key={me.tokenNumber} />;
   if (!me.onboarded) return <AccountSetupGate key={me.tokenNumber} me={me} />;
