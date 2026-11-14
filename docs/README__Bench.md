@@ -71,13 +71,15 @@ The number of connections of a person is visible, as is how much money they are 
 
 The list opens on **Trending**: the tokens most traded in the last 24 hours first. Each row also shows the token's 7-day price line, its 24h price change and its 24h volume, and a tile above the list adds up the 24h volume. These come from Birdeye, on mainnet; on devnet they show "—".
 
-Users can see when a connection of theirs is connected to a person. E.g. I am connected to @peter. I see a live token TT 34 with 12 connections. I see @peter is one of these connections since I am connected with him. I don't see the handles of the other 11 connections since I am not connected with them. I don't see the identity of TT 34.
+Users can see when a connection of theirs is connected to a person. E.g. I am connected to @peter. I see a live token TT 34 with 12 connections. I see @peter is one of these connections since I am connected with him. I see the TT numbers of the other 11 connections, and how much each of them is trusted with, but not their handles, since I am not connected with them. I don't see the identity of TT 34. A token's page shows the first 5 of its connections (mine first, then by what they are trusted with) and all of them on request.
+
+An owner who has pulled liquidity once has a red circle around their image, from the second pull a darker red one; hovering the image says "Rugged once", "Rugged twice" and so on, or "Never rugged".
 
 Each token has its dedicated token page where the token can be bought and sold.
 
 The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here, with the price's 24h change beside it and the 24h volume. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart or listed: the red circle around the owner's image says it. Under the chart, two tabs show the token's trades and its largest holders. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
 
-Amounts are typed in dollars: what a buy pays, what a sale should bring. They're typed with a dot and without commas (1679.20). Before every buy a pop-up says what the token's creator can do. A token's own owner can't trade it. The trading history names each trader by their token number, or by their wallet where it owns no Bench token; the person behind a number shows only to those who may see them.
+Amounts are typed in dollars: what a buy pays, what a sale should bring. They're typed with a dot and without commas (1679.20). The field shows the SOL the amount comes to, and under it the tokens it buys or sells; Max fills in all a buy can pay, or all a sale can sell. Once there is an amount, the box says what the member receives, the share of the supply and the fee, and the button names the amount ("Buy TT 12 | $50.00 (0.667 SOL)"). Before every buy a pop-up says what the token's creator can do. A token's own owner can't trade it. The trading history names each trader by their token number, or by their wallet where it owns no Bench token; the person behind a number shows only to those who may see them.
 
 Presales are never publicly tradable. They are always only for connections of that person.
 
@@ -89,7 +91,7 @@ The profile is further divided into two parts: **My Token** and **My Portfolio**
 
 #### My Token
 
-The My Token section shows the claimable fees, the amount of money a person is trusted with, the market cap of the user's token and the number of holders. Below that, it has three buttons:
+The My Token section (its tab names the token: "My Token (TT 9)") shows the token's full address in a box of its own, then the claimable fees, the market cap of the user's token, the amount of money a person is trusted with and the number of holders. Below that, it has three buttons:
 
 1a. **Close trusted sale.** This can only be pressed once Bench has opened launches and while the trusted sale holds SOL, and stays off once pressed. It only comes back if an outage kept the token from launching for 7 days. It needs a passkey set up in Settings, though closing itself doesn't ask for it.
 1b. **Claim fees.** This is naturally only possible after the token is live, so the button for closing the trusted sale can turn into this one once it is pressed.
