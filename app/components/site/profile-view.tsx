@@ -23,7 +23,8 @@ import { refreshHoldings, usePortfolio } from "@/app/lib/hooks/use-portfolio";
 import { fetchSaleParticipants } from "@/app/lib/market/client";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
 import {
-  formatSolPrecise,
+  balanceLabel,
+  formatSol,
   lamportsLabel,
   lamportsRounded,
   money,
@@ -34,7 +35,11 @@ import {
   PullEndedError,
   runMyTokenAction,
 } from "@/app/lib/my-token/errors";
-import type { MyHolder } from "@/app/lib/my-token/holders";
+import {
+  holderGroups,
+  type HolderGroups,
+  type MyHolder,
+} from "@/app/lib/my-token/holders";
 import {
   claimBoxOf,
   closeBoxOf,
@@ -47,7 +52,7 @@ import {
   pullWalletShortText,
   type MyTokenView,
 } from "@/app/lib/my-token/screen";
-import { handleOf, tokenLabel } from "@/app/lib/people/join";
+import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { pullLiquidity } from "@/app/lib/pull/client";
 import { isQuiet, setQuiet } from "@/app/lib/quiet";
 import { useSession } from "@/app/lib/session/session";
@@ -58,6 +63,8 @@ import {
   AnonAvatar,
   Avatar,
   CopyAddress,
+  LoadingSign,
+  LockedTab,
   Modal,
   useToast,
   XLink,
@@ -144,26 +151,32 @@ function useNow(): number {
 
 /**
  * One of the profile's two figures (docs/README__Bench.md, Profile): in
- * dollars, with the SOL underneath; in SOL alone without a rate.
+ * dollars, with the SOL underneath to three decimals; in SOL alone without
+ * a rate. The loading sign stays until the rate is in too, as in the
+ * header, so the figure doesn't turn from SOL into dollars.
  */
 function ProfileFigure({
   label,
   lamports,
   solUsd,
+  rateRead,
 }: {
   label: string;
   /** Null while it isn't read yet. */
   lamports: bigint | null;
   solUsd: number | null;
+  /** Whether the market's answer, with its rate or without one, has come. */
+  rateRead: boolean;
 }) {
+  const ready = lamports !== null && rateRead;
   return (
     <div className="ph-fig">
       <small>{label}</small>
       <b className="num">
-        {lamports === null ? "…" : lamportsLabel(lamports, solUsd)}
+        {ready ? balanceLabel(lamports, solUsd) : <LoadingSign />}
       </b>
-      {lamports !== null && solUsd !== null && (
-        <span className="note num">{formatSolPrecise(lamports)}</span>
+      {ready && solUsd !== null && (
+        <span className="note num">{formatSol(lamports)}</span>
       )}
     </div>
   );
@@ -175,7 +188,7 @@ function SignedInProfile({ me }: { me: MePayload }) {
     me.network ? "token" : "portfolio"
   );
   const { read, config, failed, refresh } = useMyToken(me.wallet);
-  const { holdings, worth, solUsd } = usePortfolio(me.wallet);
+  const { holdings, worth, solUsd, rateRead } = usePortfolio(me.wallet);
   const now = useNow();
   const view = read ? myTokenOf(read.readiness, Math.floor(now / 1000)) : null;
   const pulls = view?.kind === "live" ? view.pulls : 0;
@@ -190,9 +203,11 @@ function SignedInProfile({ me }: { me: MePayload }) {
             {me.name ?? "Your profile"}
             <XLink handle={me.xHandle} />
           </h1>
+          {/* The Bench handle, then where the token stands, then who sees whose it is. */}
           <div className="line">
-            <span className="ph-pt">{isPublic ? "Public" : "Private"}</span>
+            <span className="ph-handle">@{me.handle}</span>
             {view && <TokenPill view={view} />}
+            <span className="ph-pt">{isPublic ? "Public" : "Private"}</span>
           </div>
         </div>
         {me.wallet && (
@@ -201,20 +216,31 @@ function SignedInProfile({ me }: { me: MePayload }) {
               label="Balance"
               lamports={holdings?.lamports ?? null}
               solUsd={solUsd}
+              rateRead={rateRead}
             />
-            <ProfileFigure label="Portfolio" lamports={worth} solUsd={solUsd} />
+            <ProfileFigure
+              label="Portfolio"
+              lamports={worth}
+              solUsd={solUsd}
+              rateRead={rateRead}
+            />
           </div>
         )}
       </div>
       <nav className="subnav" role="tablist" aria-label="Profile sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "token"}
-          onClick={() => setTab("token")}
-        >
-          My Token
-        </button>
+        {me.network ? (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "token"}
+            onClick={() => setTab("token")}
+          >
+            My Token
+          </button>
+        ) : (
+          // Opens with the first invite, as Connections does.
+          <LockedTab label="My Token" role="tab" />
+        )}
         <button
           type="button"
           role="tab"
@@ -265,23 +291,16 @@ function SignedInProfile({ me }: { me: MePayload }) {
   );
 }
 
+/**
+ * Where the token stands, in two words: its trusted sale until it is live
+ * (a closed sale that is launching included), then a live token, pulled or
+ * not: the red circle around the picture says that (decided 2026-11-14).
+ */
 function TokenPill({ view }: { view: MyTokenView }) {
-  if (view.kind === "live" && view.pulls > 0)
-    return (
-      <span className="pill" style={{ color: "var(--down)" }}>
-        Liquidity pulled
-      </span>
-    );
   if (view.kind === "live")
-    return <span className="pill live">Live token</span>;
-  if (view.kind === "launching")
-    return <span className="pill presale">Launching</span>;
-  if (view.kind === "sale")
-    return (
-      <span className="pill presale">
-        {view.phase === "closed" ? "Launching" : "Trusted sale"}
-      </span>
-    );
+    return <span className="pill live">Live Token</span>;
+  if (view.kind === "launching" || view.kind === "sale")
+    return <span className="pill presale">Trusted Sale</span>;
   return null;
 }
 
@@ -685,12 +704,6 @@ function MyTokenSection({
           </div>
         </div>
       )}
-      {live && live.pulls > 0 && (
-        <div className="callout bad">
-          You pulled the liquidity out of your token. Your profile is public.
-          Holders keep their tokens.
-        </div>
-      )}
       <div className="ctl-grid" role="group" aria-label="Controls">
         {close && (
           <div className="ctl">
@@ -927,101 +940,97 @@ function MyTokenSection({
   );
 }
 
-/**
- * How a holder came by their tokens: paid out by the trusted sale, or not
- * (bought on the market, or sent to them by someone).
- */
-const VIA: Record<NonNullable<MyHolder["via"]>, string> = {
-  trusted_sale: "Through your trusted sale",
-  market: "Bought or received outside the sale",
-};
+/** My Token's tabs over the owner's holders (decided 2026-11-14). */
+const HOLDER_GROUPS = [
+  { key: "all", label: "All" },
+  { key: "connections", label: "Connections" },
+  { key: "market", label: "Market buyers" },
+] as const;
+
+function HolderRow({ row, people }: { row: MyHolder; people: People }) {
+  const person = "tt" in row.party ? people.get(row.party.tt) : undefined;
+  return (
+    <div className="row">
+      {person ? (
+        <Avatar handle={`@${handleOf(person)}`} url={person.avatarUrl} />
+      ) : (
+        <AnonAvatar />
+      )}
+      <div className="who">
+        <b>
+          {"tt" in row.party ? (
+            tokenLabel(row.party.tt, person)
+          ) : (
+            <span className="mono">{`${row.party.wallet.slice(0, 4)}…${row.party.wallet.slice(-4)}`}</span>
+          )}
+        </b>
+      </div>
+      <div className="amt num">
+        <b>{supplyShareLabel(row.amount)}</b>
+        <small>of supply</small>
+      </div>
+    </div>
+  );
+}
 
 function HoldersList({ wallet }: { wallet: string }) {
   const { holders, failed } = useMyHolders(true, wallet);
-  const { people } = usePeople();
-  const [group, setGroup] = useState<"all" | "trusted_sale" | "market">("all");
-  const rows = holders?.holders ?? [];
-  const shown =
-    group === "all" ? rows : rows.filter((row) => row.via === group);
-  const count = (via: MyHolder["via"]) =>
-    rows.filter((row) => row.via === via).length;
+  const { people, mineLoaded } = usePeople();
+  const [group, setGroup] = useState<keyof HolderGroups>("all");
+  // Who is a connection comes from the owner's own list: until it has
+  // come, the two groups wait, and nobody is called a stranger.
+  const groups = holderGroups(
+    holders?.holders ?? [],
+    mineLoaded ? (tt) => people.get(tt)?.relation === "connection" : null
+  );
+  const known = (key: keyof HolderGroups) => key === "all" || mineLoaded;
+  const keyOf = (row: MyHolder) =>
+    "tt" in row.party ? `tt${row.party.tt}` : row.party.wallet;
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
       <div className="sec-head">
-        <div>
-          <h2>Holders</h2>
-          <span className="note">Only you see this list.</span>
-        </div>
+        <h2>Holders</h2>
         <div className="seg" role="group" aria-label="Holder type">
-          <button
-            type="button"
-            aria-pressed={group === "all"}
-            onClick={() => setGroup("all")}
-          >
-            All ({rows.length})
-          </button>
-          <button
-            type="button"
-            aria-pressed={group === "trusted_sale"}
-            onClick={() => setGroup("trusted_sale")}
-          >
-            Trusted sale ({count("trusted_sale")})
-          </button>
-          <button
-            type="button"
-            aria-pressed={group === "market"}
-            onClick={() => setGroup("market")}
-          >
-            Others ({count("market")})
-          </button>
+          {HOLDER_GROUPS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={group === key}
+              onClick={() => setGroup(key)}
+            >
+              {label} ({known(key) ? groups[key].length : "…"})
+            </button>
+          ))}
         </div>
       </div>
-      <div className="list">
-        {shown.map((row) => {
-          const person =
-            "tt" in row.party ? people.get(row.party.tt) : undefined;
-          return (
-            <div
-              className="row"
-              key={"tt" in row.party ? `tt${row.party.tt}` : row.party.wallet}
-            >
-              {person ? (
-                <Avatar
-                  handle={`@${handleOf(person)}`}
-                  url={person.avatarUrl}
-                />
-              ) : (
-                <AnonAvatar />
+      {holders ? (
+        // The three lists stand in one place and only the chosen one is
+        // shown: the room is the longest list's, so switching tabs doesn't
+        // move the page (bench.css: .hl-stack).
+        <div className="hl-stack">
+          {HOLDER_GROUPS.map(({ key }) => (
+            <div key={key} className="list" data-shown={group === key}>
+              {groups[key].map((row) => (
+                <HolderRow key={keyOf(row)} row={row} people={people} />
+              ))}
+              {groups[key].length === 0 && (
+                <div className="empty" role={known(key) ? undefined : "status"}>
+                  {known(key) ? "No holders in this group." : "Loading…"}
+                </div>
               )}
-              <div className="who">
-                <b>
-                  {"tt" in row.party ? (
-                    tokenLabel(row.party.tt, person)
-                  ) : (
-                    <span className="mono">{`${row.party.wallet.slice(0, 4)}…${row.party.wallet.slice(-4)}`}</span>
-                  )}
-                </b>
-                <small>{row.via ? VIA[row.via] : " "}</small>
-              </div>
-              <div className="amt num">
-                <b>{supplyShareLabel(row.amount)}</b>
-                <small>of supply</small>
-              </div>
             </div>
-          );
-        })}
-        {holders && shown.length === 0 && (
-          <div className="empty">No holders in this group.</div>
-        )}
-        {!holders && (
+          ))}
+        </div>
+      ) : (
+        <div className="list">
           <div className="empty" role="status">
             {failed ? "Your holders can't be read right now." : "Loading…"}
           </div>
-        )}
-      </div>
-      {holders && holders.total > rows.length && (
+        </div>
+      )}
+      {holders && holders.total > holders.holders.length && (
         <p className="note">
-          The largest {rows.length} of {holders.total} are shown.
+          The largest {holders.holders.length} of {holders.total} are shown.
         </p>
       )}
     </div>

@@ -110,7 +110,7 @@ A pull means the owner betrays the trust placed in them: they take every SOL tha
         - **The launch record** (`["launch", mint]`) gained `restart_pending`, the number of pulls and the time of the last one, out of reserved bytes: records from before still load.
         - **Measured** (LiteSVM): a pull uses 158,000–161,000 compute units for launches from 0.001 SOL to 10,000 SOL, 23 of the 64 entries of the instruction trace, and is 1,208 bytes as a version 1 transaction with every account inline, before the Jito tip. A pull into outside liquidity uses 125,000 (no restart), `reseed` 87,000.
         - **Tested with outside liquidity:** an outsider's position absorbed the half of the vault the drop may sell; the restart stayed owed, a second pull was refused, `reseed` was refused until holders had sold the price to within 0.1% of the vault of the minimum, then landed exactly on it; its SOL went to the owner with their next pull.
-        - **Right after a pull nobody can sell.** At exactly the minimum price the pool holds no SOL, and DAMM v2 refuses a sell there (`PriceRangeViolation`), as it does at a launch's starting price. Selling works again as soon as someone has bought, up to the SOL buyers have put in. "The token keeps trading" means that: the UI should say so on a token whose price sits at the minimum.
+        - **Right after a pull nobody can sell.** At exactly the minimum price the pool holds no SOL, and DAMM v2 refuses a sell there (`PriceRangeViolation`), as it does at a launch's starting price. Selling works again as soon as someone has bought, up to the SOL buyers have put in. "The token keeps trading" means that: the UI should say so on a token whose price sits at the minimum. (Since 2026-11-14 the trade box says so when a holder tries to sell; the token's page has no notice of its own any more.)
         - **The backend finishes a restart (built 2026-11-10).** The settle job (`npm run settle-sales`; `app/lib/server/pull-upkeep.ts`) lists the live tokens whose record says a restart is owed, simulates `reseed` for each and sends it only if the simulation passes. While the price is still too far above the minimum, the program's own refusal (`PriceNotAtMinimum`) is the answer: the job counts the restart as waiting and tries again on its next run. Anyone else can send `reseed` too.
         - **Tested end to end on Surfpool against mainnet's DAMM v2 build** (`tests/e2e/pull.e2e.test.ts`), each pull made the way the owner's browser makes it and sent through Bench's relay:
             - After a deposit of 0.02 SOL and a holder's buy of 2 SOL, the pull paid the owner 2.0018 SOL; the rest was trading fees. The price was exactly the pool's minimum, the position was restarted, and the vault kept less than 0.001 token of dust. The same signed pull sent again was refused in Bench's simulation, and nothing was submitted. A second pull after another buy landed the same way.
@@ -407,7 +407,7 @@ Every token uses the same template, so the same SOL in a token means the same pr
 
 **Transparency (must implement in the UI):**
 - During the trusted sale, show live the projected opening market cap and the share of supply the trusted sale will hold.
-- On the token page, show the share of supply bought in the trusted sale.
+- ~~On the token page, show the share of supply bought in the trusted sale.~~ **Dropped 2026-11-14 (the user's decision):** a live token's page no longer shows it. While the sale runs, its page still shows the share the sale would hold (above).
 
 ## Presale and launch (must implement)
 

@@ -5,12 +5,14 @@ import {
   fetchMarketToken,
   fetchMarketTokens,
   fetchSaleParticipants,
+  fetchTokenHolders,
   MarketRequestError,
   type FetchLike,
 } from "./client";
 import type {
   LeaderboardPayload,
   LeaderboardRow,
+  MarketHoldersPayload,
   MarketParticipantsPayload,
   MarketSale,
   MarketToken,
@@ -383,5 +385,187 @@ describe("the leaderboard in the browser", () => {
           (error: unknown) => error
         )
       ).toMatchObject({ code: "request_failed" });
+  });
+});
+
+describe("a live token's holders in the browser", () => {
+  const WALLET = "hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t";
+  const OTHER = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a";
+  const LIST: MarketHoldersPayload = {
+    readAt: 1_762_810_835,
+    stale: false,
+    total: 1_234,
+    holders: [
+      { party: { tt: 9 }, amount: "796036174716" },
+      { party: { wallet: WALLET }, amount: "18446744073709551615" },
+      { party: { tt: 0 }, amount: "1" },
+    ],
+  };
+
+  test("the largest holders of a token, by its number: one plain GET, each a number or a wallet with its tokens", async () => {
+    const b = bench(() => json(LIST));
+    expect(await fetchTokenHolders(12, { fetch: b.fetch })).toEqual(LIST);
+    expect(b.calls).toEqual([
+      { path: "/api/market/tokens/12/holders", init: { method: "GET" } },
+    ]);
+    await fetchTokenHolders(0, { fetch: b.fetch });
+    await fetchTokenHolders(4_294_967_295, { fetch: b.fetch });
+    expect(b.calls.slice(1).map((call) => call.path)).toEqual([
+      "/api/market/tokens/0/holders",
+      "/api/market/tokens/4294967295/holders",
+    ]);
+    // A token nobody holds is an answer like any other.
+    const empty = bench(() =>
+      json({ readAt: 1_762_810_835, stale: false, total: 0, holders: [] })
+    );
+    expect(await fetchTokenHolders(12, { fetch: empty.fetch })).toEqual({
+      readAt: 1_762_810_835,
+      stale: false,
+      total: 0,
+      holders: [],
+    });
+  });
+
+  test("only what the route answers reaches the page; a stale that isn't true is false", async () => {
+    const b = bench(() =>
+      json({
+        ...LIST,
+        stale: "true",
+        owner: OTHER,
+        holders: [
+          { party: { tt: 9 }, amount: "5", name: "Lena", wallet: OTHER },
+          { party: { wallet: WALLET }, amount: "4", handle: "lena" },
+        ],
+      })
+    );
+    const answer = await fetchTokenHolders(12, { fetch: b.fetch });
+    expect(answer).toEqual({
+      readAt: LIST.readAt,
+      stale: false,
+      total: LIST.total,
+      holders: [
+        { party: { tt: 9 }, amount: "5" },
+        { party: { wallet: WALLET }, amount: "4" },
+      ],
+    });
+    expect(JSON.stringify(answer)).not.toMatch(/Lena|lena|7T4Ja/);
+    for (const stale of [undefined, 1, "yes", null])
+      expect(
+        (
+          await fetchTokenHolders(12, {
+            fetch: bench(() => json({ ...LIST, stale })).fetch,
+          })
+        ).stale
+      ).toBe(false);
+    expect(
+      (
+        await fetchTokenHolders(12, {
+          fetch: bench(() => json({ ...LIST, stale: true })).fetch,
+        })
+      ).stale
+    ).toBe(true);
+  });
+
+  test("what isn't a token number isn't asked for", async () => {
+    const b = bench(() => json(LIST));
+    for (const bad of [-1, 1.5, NaN, Infinity, 2 ** 53, 1e21, "12", null]) {
+      const error = await failure(
+        fetchTokenHolders(bad as number, { fetch: b.fetch })
+      );
+      expect(error).toBeInstanceOf(MarketRequestError);
+      expect(error).toMatchObject({ code: "bad_request", status: 0 });
+    }
+    expect(b.calls).toHaveLength(0);
+  });
+
+  test("a refusal throws with the server's code, message and status", async () => {
+    for (const [status, code, message] of [
+      [404, "not_found", "No live token has this number"],
+      [503, "unavailable", "The holders can't be read right now"],
+      [400, "bad_request", "Name the token by its number"],
+    ] as const) {
+      const b = bench(() => json({ error: { code, message } }, status));
+      const error = await failure(fetchTokenHolders(31, { fetch: b.fetch }));
+      expect(error).toBeInstanceOf(MarketRequestError);
+      expect(error).toMatchObject({ code, message, status });
+    }
+    const down = bench(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(
+      await failure(fetchTokenHolders(12, { fetch: down.fetch }))
+    ).toMatchObject({ code: "request_failed", status: 0 });
+  });
+
+  test("an answer that isn't such a list is no list: one holder that can't be read makes the whole answer unreadable", async () => {
+    const holder = (one: unknown) => ({
+      ...LIST,
+      holders: [LIST.holders[0], one],
+    });
+    const unreadable: unknown[] = [
+      null,
+      "holders",
+      [],
+      {},
+      { readAt: 1, total: 1 },
+      { readAt: 1, holders: [] },
+      { total: 0, holders: [] },
+      { readAt: "1", total: 0, holders: [] },
+      { ...LIST, total: -1 },
+      { ...LIST, total: 1.5 },
+      { ...LIST, total: "1234" },
+      { ...LIST, holders: "none" },
+      { ...LIST, holders: { tt: 9 } },
+      // Holders that aren't holders.
+      holder(null),
+      holder("TT 9"),
+      holder([]),
+      holder({ party: { tt: 9 } }),
+      holder({ party: { tt: 9 }, amount: 5 }),
+      holder({ party: { tt: 9 }, amount: "1.5" }),
+      holder({ party: { tt: 9 }, amount: "-1" }),
+      holder({ party: { tt: 9 }, amount: "" }),
+      holder({ party: { tt: 9 }, amount: "1e9" }),
+      holder({ party: { tt: 9 }, amount: " 5" }),
+      holder({ party: { tt: 9 }, amount: "1".repeat(21) }),
+      // Parties that aren't one of the two.
+      holder({ amount: "5" }),
+      holder({ party: null, amount: "5" }),
+      holder({ party: "TT 9", amount: "5" }),
+      holder({ party: {}, amount: "5" }),
+      holder({ party: { tt: -1 }, amount: "5" }),
+      holder({ party: { tt: 1.5 }, amount: "5" }),
+      holder({ party: { tt: "9" }, amount: "5" }),
+      holder({ party: { tt: null }, amount: "5" }),
+      holder({ party: { wallet: "" }, amount: "5" }),
+      holder({ party: { wallet: "7T4J…Vn7a" }, amount: "5" }),
+      holder({ party: { wallet: `${WALLET}0` }, amount: "5" }),
+      holder({ party: { wallet: 12 }, amount: "5" }),
+      // A number never comes with its wallet, nor with anything else.
+      holder({ party: { tt: 9, wallet: WALLET }, amount: "5" }),
+      holder({ party: { tt: 9, name: "Lena" }, amount: "5" }),
+      holder({ party: { wallet: WALLET, handle: "lena" }, amount: "5" }),
+    ];
+    for (const answer of unreadable)
+      expect([
+        answer,
+        await failure(
+          fetchTokenHolders(12, { fetch: bench(() => json(answer)).fetch })
+        ),
+      ]).toMatchObject([
+        answer,
+        {
+          code: "request_failed",
+          message: "Bench's answer can't be read",
+          status: 0,
+        },
+      ]);
+    expect(
+      await failure(
+        fetchTokenHolders(12, {
+          fetch: bench(() => new Response("<html>", { status: 200 })).fetch,
+        })
+      )
+    ).toMatchObject({ code: "request_failed", status: 0 });
   });
 });

@@ -6,6 +6,9 @@
  * `sign_transaction` adding only the wallet's signature.
  */
 import { beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   generateKeyPair,
   getAddressFromPublicKey,
@@ -19,6 +22,7 @@ import { serverEnv } from "./env";
 import {
   FAKE_X_CLIENT_ID,
   fakeTurnkeyServer,
+  fakeTurnkeySessionsFile,
   fakeTurnkeyWalletDetails,
   fakeWalletAddress,
   fakeXAuthorizationCode,
@@ -264,6 +268,66 @@ describe("the browser API: stamps and signing", () => {
       organizationId: mira.organizationId,
     });
     expect(otherOrg.status).toBe(403);
+  });
+
+  test("sessions saved to a file come back after a restart; expired or malformed entries don't", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "bench-fake-sessions-"));
+    try {
+      const file = join(dir, "sessions.json");
+      const lena = await signIn("lena");
+      const body = { organizationId: lena.organizationId };
+      fakeTurnkeySessionsFile.save(file);
+
+      // A restart: everything in memory is gone, so the browser's key is refused.
+      resetFakeTurnkey();
+      expect(
+        (await stamped("public/v1/query/list_wallets", lena.key, body)).status
+      ).toBe(401);
+
+      fakeTurnkeySessionsFile.load(file);
+      expect(
+        (await stamped("public/v1/query/list_wallets", lena.key, body)).status
+      ).toBe(200);
+
+      // An expired entry, one whose ids don't belong together, and junk add nothing.
+      const saved = JSON.parse(readFileSync(file, "utf8")) as {
+        sessions: [string, Record<string, unknown>][];
+      };
+      const [[publicKey, session]] = saved.sessions;
+      const mira = await signIn("mira");
+      writeFileSync(
+        file,
+        JSON.stringify({
+          sessions: [
+            [publicKey, { ...session, expiresAt: Date.now() - 1 }],
+            [mira.key.publicKey, { ...session, xUserId: fakeXUserId("mira") }],
+            ["not a key", session],
+            "junk",
+          ],
+        })
+      );
+      resetFakeTurnkey();
+      fakeTurnkeySessionsFile.load(file);
+      expect(
+        (await stamped("public/v1/query/list_wallets", lena.key, body)).status
+      ).toBe(401);
+      expect(
+        (
+          await stamped("public/v1/query/list_wallets", mira.key, {
+            organizationId: mira.organizationId,
+          })
+        ).status
+      ).toBe(401);
+
+      // A file that isn't JSON, or isn't there, is no error.
+      writeFileSync(file, "{ not json");
+      expect(() => fakeTurnkeySessionsFile.load(file)).not.toThrow();
+      expect(() =>
+        fakeTurnkeySessionsFile.load(join(dir, "missing.json"))
+      ).not.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("a new sign-in ends the member's other session (one signing device)", async () => {

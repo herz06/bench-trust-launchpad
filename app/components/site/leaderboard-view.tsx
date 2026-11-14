@@ -58,14 +58,6 @@ function Who({
         ) : (
           wallet && <CopyAddress address={wallet} label="Wallet address" />
         )}
-        {person?.relation === "connection" && (
-          <>
-            {" "}
-            <span className="pill live plain" style={{ fontSize: 10.5 }}>
-              Connection
-            </span>
-          </>
-        )}
       </div>
     </div>
   );
@@ -267,26 +259,23 @@ export function LeaderboardView() {
             </button>
           </div>
         )}
-        <p className="note">
-          Portfolio value adds up the live Bench tokens a wallet holds at
-          today&apos;s price and its trusted-sale deposits. Trusted with is the
-          SOL behind the wallet owner&apos;s own token. Only you, your
-          connections, people who invited you and public profiles are shown by
-          name.
-          {first?.storedSince != null && (
-            <>
-              {" "}
-              Holders as Bench last read them, on {readTime(first.storedSince)}.
-            </>
-          )}
-          {first && !first.complete && (
-            <>
-              {" "}
-              Not every token&apos;s holders could be read in full: some figures
-              may be too low.
-            </>
-          )}
-        </p>
+        {/* Only when it applies: how old the holders are, or that some couldn't be read. */}
+        {(first?.storedSince != null || (first && !first.complete)) && (
+          <p className="note" role="status">
+            {first?.storedSince != null && (
+              <>
+                Holders as Bench last read them, on{" "}
+                {readTime(first.storedSince)}.{" "}
+              </>
+            )}
+            {first && !first.complete && (
+              <>
+                Not every token&apos;s holders could be read in full: some
+                figures may be too low.
+              </>
+            )}
+          </p>
+        )}
       </section>
     </AppShell>
   );

@@ -1,5 +1,4 @@
 import { TOTAL_SUPPLY } from "../launch-template";
-import type { MarketPull } from "./types";
 
 /**
  * What a token's page works out in the browser from what the routes give
@@ -11,8 +10,9 @@ import type { MarketPull } from "./types";
  * "3.79%", rounded down to hundredths of a percent; "<0.01%" for less than
  * that; "0%" for none. "—" if it is no amount.
  *
- * A token's page must show the share its trusted sale bought
- * (docs/creator-withdrawal-model.md, Template, Transparency).
+ * A sale's page shows the share its trusted sale would hold
+ * (docs/creator-withdrawal-model.md, Template, Transparency); My Token and a
+ * token's top holders show each holder's share.
  */
 export function supplyShareLabel(baseUnits: string): string {
   if (!/^[0-9]+$/.test(baseUnits)) return "—";
@@ -22,17 +22,4 @@ export function supplyShareLabel(baseUnits: string): string {
   if (hundredths === 0n) return "<0.01%";
   const rest = (hundredths % 100n).toString().padStart(2, "0");
   return `${hundredths / 100n}.${rest}%`;
-}
-
-/**
- * A token's pulls as its page lists them: the newest first. Null while
- * Bench's record of them can't be read.
- */
-export function pullsNewestFirst(
-  history: readonly MarketPull[] | null
-): MarketPull[] | null {
-  if (history === null) return null;
-  return [...history].sort(
-    (a, b) => b.at - a.at || (b.number ?? 0) - (a.number ?? 0)
-  );
 }

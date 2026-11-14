@@ -156,6 +156,17 @@ export function lamportsLabel(lamports: bigint, solUsd: number | null): string {
   })}`;
 }
 
+/**
+ * A balance as the header and the profile show it: dollars at `solUsd`, as
+ * `lamportsLabel` writes them, or SOL to three decimal places where Bench
+ * has no rate (decided 2026-11-14: a SOL balance shows at most three).
+ */
+export function balanceLabel(lamports: bigint, solUsd: number | null): string {
+  if (solUsd === null || !Number.isFinite(solUsd) || solUsd <= 0)
+    return formatSol(lamports);
+  return lamportsLabel(lamports, solUsd);
+}
+
 /** A price in SOL per token, as the routes give it, cut to three significant digits. */
 export function formatSolPrice(sol: string): string {
   const value = Number(sol);

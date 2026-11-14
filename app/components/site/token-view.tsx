@@ -6,10 +6,6 @@ import { useMarketToken, useMarketTrades } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
 import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import type { KnownPerson } from "@/app/lib/identity/types";
-import {
-  pullsNewestFirst,
-  supplyShareLabel,
-} from "@/app/lib/market/token-page";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { tradeKey } from "@/app/lib/market/trades-list";
 import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
@@ -32,6 +28,7 @@ import { AnonAvatar, Avatar, CopyAddress, Modal, XLink } from "./bench-ui";
 import { SaleNotOpen, SalePage } from "./sale-view";
 import { TokenAvatar } from "./token-avatar";
 import { BackLink, type From } from "./token-back-link";
+import { TopHoldersList } from "./top-holders";
 import { TradeBox } from "./trade-box";
 
 export type { From };
@@ -107,11 +104,6 @@ function ConnectionBox({
             ))}
         </div>
       )}
-      <p className="note" style={{ margin: 0 }}>
-        {count === null
-          ? "How many people this token's owner is connected with can't be told right now."
-          : "The people this token's owner is connected with. Who they are stays private: you see the ones you are connected with yourself."}
-      </p>
       <Modal
         open={allOpen}
         onClose={() => setAllOpen(false)}
@@ -144,71 +136,6 @@ function ConnectionBox({
   );
 }
 
-/**
- * Each time the owner took the SOL out of the token, the newest first, as
- * Bench has it on record (docs/docs-index.md, step 8: a pull is listed, not
- * drawn on the chart). Amounts in SOL: the dollar rate of that moment isn't
- * kept.
- */
-function PullsList({ market }: { market: MarketLiveTokenPayload }) {
-  const { token, readAt } = market;
-  const pulls = pullsNewestFirst(market.pullHistory);
-  if (token.pulls === 0) return null;
-  return (
-    <div className="tp-trades">
-      <h2>Pulls</h2>
-      <div className="tablewrap">
-        <table className="trades">
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>Pull</th>
-              <th>Paid to the owner</th>
-              <th>Transaction</th>
-            </tr>
-          </thead>
-          <tbody>
-            {pulls?.map((pull) => (
-              <tr key={pull.signature}>
-                <td title={new Date(pull.at * 1_000).toUTCString()}>
-                  {agoLabel(pull.at, readAt)}
-                </td>
-                <td className="num">
-                  {pull.number === null ? "—" : `#${pull.number}`}
-                </td>
-                <td className="num">
-                  {pull.paid
-                    ? formatSol(BigInt(pull.paid.lamports))
-                    : "not on record"}
-                </td>
-                <td>
-                  <CopyAddress address={pull.signature} label="Transaction" />
-                </td>
-              </tr>
-            ))}
-            {(pulls === null || pulls.length === 0) && (
-              <tr>
-                <td
-                  colSpan={4}
-                  style={{
-                    textAlign: "center",
-                    color: "var(--muted)",
-                    padding: 28,
-                  }}
-                >
-                  {pulls === null
-                    ? "The list of pulls can't be read right now."
-                    : "The pull is listed once it is final, a few seconds after it happened."}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
 /** An amount as a route writes it, a whole number in full; 0 for anything else. */
 const units = (text: string): bigint =>
   /^[0-9]+$/.test(text) ? BigInt(text) : 0n;
@@ -233,8 +160,7 @@ function TradesList({
   const { trades, more, loadMore, loadingMore, error } =
     useMarketTrades(number);
   return (
-    <div className="tp-trades">
-      <h2>Trades</h2>
+    <>
       <div className="tablewrap">
         <table className="trades">
           <thead>
@@ -315,6 +241,65 @@ function TradesList({
           </button>
         </div>
       )}
+    </>
+  );
+}
+
+/**
+ * Under the chart, one tab each: the token's trades, and its largest
+ * holders (decided 2026-11-14). Top holders is read once its tab is first
+ * opened; from then on both stay on the page, in one place with only the
+ * chosen one shown, so switching tabs doesn't move the page (bench.css:
+ * .hl-stack).
+ */
+function TokenActivity({
+  number,
+  readAt,
+  people,
+}: {
+  number: number;
+  readAt: number;
+  people: People;
+}) {
+  const [tab, setTab] = useState<"trades" | "holders">("trades");
+  const [holdersOpened, setHoldersOpened] = useState(false);
+  return (
+    <div className="tp-trades">
+      <nav className="subnav" role="tablist" aria-label="Trades and holders">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "trades"}
+          onClick={() => setTab("trades")}
+        >
+          Trades
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "holders"}
+          onClick={() => {
+            setTab("holders");
+            setHoldersOpened(true);
+          }}
+        >
+          Top holders
+        </button>
+      </nav>
+      <div className="hl-stack">
+        <div role="tabpanel" aria-label="Trades" data-shown={tab === "trades"}>
+          <TradesList number={number} readAt={readAt} people={people} />
+        </div>
+        {holdersOpened && (
+          <div
+            role="tabpanel"
+            aria-label="Top holders"
+            data-shown={tab === "holders"}
+          >
+            <TopHoldersList number={number} people={people} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }
@@ -383,7 +368,7 @@ function LivePage({
           <span className="price num">{priceLabel(token.price)}</span>
         </div>
       </div>
-      <div className="tp-strip five">
+      <div className="tp-strip ts-strip">
         <div>
           <small>Market cap</small>
           <b className="num">{money(token.marketCap)}</b>
@@ -404,26 +389,16 @@ function LivePage({
           <small>Connections</small>
           <b className="num">{token.connections ?? "—"}</b>
         </div>
-        <div>
-          <small>Bought in the trusted sale</small>
-          <b className="num">
-            {supplyShareLabel(token.presaleTokens)} of supply
-          </b>
-        </div>
       </div>
-      {token.atMinimum && (
-        <div className="callout" role="status">
-          Nobody can sell this token right now. At its lowest price the pool
-          holds no SOL to pay a seller with: that changes with the next buy.
-        </div>
-      )}
       <div className="tp-grid">
         <div className="tp-chart">
+          {/* As tall as the trade box and the connections beside it (bench.css). */}
           <TokenChart
             source={market.chart}
             mint={token.mint}
             pool={token.pool}
             theme="light"
+            className="h-full min-h-[420px] w-full"
           />
         </div>
         <aside className="tp-side">
@@ -435,13 +410,12 @@ function LivePage({
           />
         </aside>
       </div>
-      <TradesList
+      <TokenActivity
         key={token.number}
         number={token.number}
         readAt={market.readAt}
         people={people}
       />
-      <PullsList market={market} />
       {market.solUsd === null && (
         <span className="note">Prices are shown in SOL for now.</span>
       )}

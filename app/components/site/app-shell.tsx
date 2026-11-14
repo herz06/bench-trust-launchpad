@@ -3,16 +3,17 @@
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
-import { lamportsLabel } from "@/app/lib/money";
+import { balanceLabel } from "@/app/lib/money";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { useLogin } from "@/app/lib/session/use-login";
-import { XLogoIcon } from "./bench-ui";
+import { LoadingSign, LockedTab, XLogoIcon } from "./bench-ui";
 import { DepositDialog } from "./deposit-dialog";
 import { ProfileMenu } from "./profile-menu";
 import { Logo } from "./shared";
 
-export type AppView = "connect" | "trade" | "leaderboard" | "profile" | "token";
+export type AppView =
+  "connect" | "trade" | "leaderboard" | "profile" | "token" | "terms";
 
 /** The header's tabs, named as docs/README__Bench.md names them. */
 const TABS = [
@@ -92,11 +93,26 @@ function WalletTopRight({
   profileActive: boolean;
 }) {
   const [depositOpen, setDepositOpen] = useState(false);
-  const { holdings, worth, solUsd, setup, failed } = usePortfolio(wallet);
-  // "…" while the first read is on its way, "—" while it can't be read.
-  const unknown = failed ? "—" : "…";
-  const balance = holdings ? lamportsLabel(holdings.lamports, solUsd) : unknown;
-  const portfolio = worth === null ? unknown : lamportsLabel(worth, solUsd);
+  const { holdings, worth, solUsd, rateRead, setup, failed } =
+    usePortfolio(wallet);
+  // In dollars from the first figure on: the loading sign stays until the
+  // dollar rate is in as well, so a figure doesn't turn from SOL into
+  // dollars (decided 2026-11-14). SOL, to three decimals, only where Bench
+  // has no rate; "—" while a figure can't be read.
+  const figure = (lamports: bigint | null): ReactNode =>
+    lamports === null ? (
+      failed ? (
+        "—"
+      ) : (
+        <LoadingSign />
+      )
+    ) : rateRead || failed ? (
+      balanceLabel(lamports, solUsd)
+    ) : (
+      <LoadingSign />
+    );
+  const balance = figure(holdings?.lamports ?? null);
+  const portfolio = figure(worth);
   return (
     <div className="top-right">
       <button
@@ -159,24 +175,32 @@ export function AppShell({
   children: ReactNode;
 }) {
   const selected = tab ?? view;
+  const { me } = useSession();
+  // Connections opens with the first invite: until then its tab is locked.
+  const locked = (key: string) =>
+    key === "connect" && me !== null && !me.network;
   return (
     <div className={`v-${view}`}>
       <header className="top">
         <div className="wrap">
           <Logo />
           <nav className="tabs" aria-label="Main navigation">
-            {TABS.map((item) => (
-              <Link
-                prefetch={false}
-                key={item.key}
-                href={item.href}
-                className="tab"
-                aria-current={selected === item.key ? "page" : undefined}
-                style={{ textDecoration: "none" }}
-              >
-                {item.label}
-              </Link>
-            ))}
+            {TABS.map((item) =>
+              locked(item.key) ? (
+                <LockedTab key={item.key} label={item.label} className="tab" />
+              ) : (
+                <Link
+                  prefetch={false}
+                  key={item.key}
+                  href={item.href}
+                  className="tab"
+                  aria-current={selected === item.key ? "page" : undefined}
+                  style={{ textDecoration: "none" }}
+                >
+                  {item.label}
+                </Link>
+              )
+            )}
           </nav>
           {/* Profile lives in the account menu, which lights up on the profile and its token pages. */}
           <TopRight profileActive={selected === "profile"} />

@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
 import { useSession } from "@/app/lib/session/session";
 import { Avatar } from "./bench-ui";
 import { WithdrawDialog } from "./withdraw-dialog";
 
 function shortWallet(address: string) {
-  return `${address.slice(0, 8)}...${address.slice(-8)}`;
+  return `${address.slice(0, 6)}…${address.slice(-6)}`;
 }
 
 export function ProfileMenu({
@@ -29,7 +29,7 @@ export function ProfileMenu({
    * (bench.css: .pmenu-deposit), where the header has no room for its
    * button (app-shell.tsx). Opens the header's deposit dialog.
    */
-  deposit?: { balance: string; open(): void };
+  deposit?: { balance: ReactNode; open(): void };
 }) {
   const { signOut } = useSession();
   const [withdrawOpen, setWithdrawOpen] = useState(false);
@@ -118,11 +118,18 @@ export function ProfileMenu({
                   void copyWallet();
                 }}
               >
-                <span className="pmenu-wallet">
-                  <small>{copied ? "Copied" : "Wallet"}</small>
-                  <span className="mono" title={walletAddress}>
-                    {shortWallet(walletAddress)}
-                  </span>
+                {/* One line, as tall as the other rows. */}
+                <svg
+                  className="pmenu-start"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="4" width="12" height="9.5" rx="2" />
+                  <path d="M4.5 4V3.5A1.5 1.5 0 0 1 6 2h5.5M10.5 8.75h1" />
+                </svg>
+                <b>{copied ? "Copied" : "Wallet"}</b>
+                <span className="mono pmenu-addr" title={walletAddress}>
+                  {shortWallet(walletAddress)}
                 </span>
                 <svg
                   className="pmenu-end"
