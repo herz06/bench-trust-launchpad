@@ -127,10 +127,11 @@ export function stageOf(
 export function rowAction(
   tokenNumber: number,
   stage: TokenStage
-): { label: "Buy" | "Deposit"; href: string } | null {
+): { label: "Trade" | "Deposit"; href: string } | null {
   if (stage.kind === "unknown") return null;
   return {
-    label: stage.kind === "live" ? "Buy" : "Deposit",
+    // "Trade" since 2026-11-14, as the user's design has it.
+    label: stage.kind === "live" ? "Trade" : "Deposit",
     href: `/token/${tokenNumber}?from=connect`,
   };
 }

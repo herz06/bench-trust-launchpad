@@ -1,7 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import useSWR from "swr";
 import {
   acceptInvite,
   ConnectionsRequestError,
@@ -32,15 +40,20 @@ import type {
 import { useConnections } from "@/app/lib/hooks/use-connections";
 import { useMarketTokens } from "@/app/lib/hooks/use-market";
 import type { MarketToken } from "@/app/lib/market/types";
-import { agoLabel, money } from "@/app/lib/money";
+import { theyHoldByNumber, youHoldByNumber } from "@/app/lib/connections/holds";
+import { useMyHolders } from "@/app/lib/hooks/use-my-token";
+import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
+import { fetchSaleParticipants } from "@/app/lib/market/client";
+import { agoLabel, balanceLabel, money } from "@/app/lib/money";
 import type { MePayload } from "@/app/lib/session/types";
-import { Avatar, useToast } from "./bench-ui";
+import { Avatar, useToast, XLink } from "./bench-ui";
 import {
   ConnectConfirmDialog,
   type ConnectConfirmTarget,
 } from "./connect-confirm-dialog";
 import { HowItWorksDialog } from "./how-it-works-dialog";
 import { Mark } from "./shared";
+import { TokenAvatar } from "./token-avatar";
 
 /** How long after the last keystroke the suggestions are asked for. */
 const SEARCH_DEBOUNCE_MS = 350;
@@ -154,34 +167,97 @@ function SentRow({ invite, now }: { invite: Sent; now: number }) {
   );
 }
 
+/** An amount on a connection's row: "$0" where there is none, "…" while it isn't read. */
+function HoldFigure({
+  label,
+  lamports,
+  solUsd,
+}: {
+  label: string;
+  lamports: bigint | null | undefined;
+  solUsd: number | null;
+}) {
+  const zero = lamports === 0n || lamports === undefined;
+  return (
+    <div>
+      <small>{label}</small>
+      <b className={`num${zero ? " zero" : ""}`}>
+        {lamports === null
+          ? "…"
+          : zero
+            ? solUsd === null
+              ? "0 SOL"
+              : "$0"
+            : balanceLabel(lamports, solUsd)}
+      </b>
+    </div>
+  );
+}
+
+/**
+ * A connection, as the user's design has it (2026-11-14): the picture
+ * (the token's, with its red circle once pulled), the Bench handle with
+ * where the token stands (Live or Trusted Sale) and its number, the X
+ * handle under it; when they connected; what the viewer holds of their
+ * token and what they hold of the viewer's; and the way to their token.
+ */
 function ConnectedRow({
   connection,
   stage,
+  pulls,
   now,
+  youHold,
+  theyHold,
+  solUsd,
 }: {
   connection: Connected;
   stage: TokenStage;
+  /** How often their token's owner has pulled; 0 for a token that isn't live. */
+  pulls: number;
   now: number;
+  /** In lamports; null while not read, undefined where nothing is held. */
+  youHold: bigint | null | undefined;
+  theyHold: bigint | null | undefined;
+  solUsd: number | null;
 }) {
   const { person } = connection;
   const action = rowAction(person.tokenNumber, stage);
   return (
-    <div className="cl-row">
-      <Avatar handle={person.xHandle} url={person.avatarUrl} size="cl" />
+    <div className="cl-row cl-conn">
+      <TokenAvatar
+        owner={{ ...person, relation: "connection" }}
+        pulls={pulls}
+        size="cl"
+      />
       <div className="cl-id">
         <div className="cl-top">
-          <HandleLink handle={person.xHandle} />
+          <span className="cl-name">
+            @{person.benchHandle ?? person.xHandle}
+          </span>
+          {stage.kind === "live" ? (
+            <span className="pill live">Live</span>
+          ) : stage.kind === "sale" ? (
+            <span className="pill presale">Trusted Sale</span>
+          ) : null}
+          <span className="cl-tt num">TT {person.tokenNumber}</span>
         </div>
         <div className="cl-sub">
-          <TokenLine person={person} stage={stage} />
-          <span>· Connected {agoLabel(connection.at, now)}</span>
+          <span>@{person.xHandle}</span>
+          <XLink handle={person.xHandle} />
         </div>
       </div>
-      <div className="cl-status" />
+      <div className="cl-status cl-when">
+        <span>Connected</span>
+        <small>{agoLabel(connection.at, now)}</small>
+      </div>
+      <div className="cl-hold">
+        <HoldFigure label="You hold" lamports={youHold} solUsd={solUsd} />
+        <HoldFigure label="They hold" lamports={theyHold} solUsd={solUsd} />
+      </div>
       <div className="cl-acts">
         {action && (
           <Link
-            className="btn primary"
+            className="btn cl-go"
             href={action.href}
             style={{ textDecoration: "none" }}
           >
@@ -235,6 +311,41 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
         : null,
     [market]
   );
+  // What the member holds of each connection's token, read by their own
+  // browser, and what each connection holds of the member's: from the
+  // member's list of holders once their token is live, from their sale's
+  // deposits while it runs (app/lib/connections/holds.ts).
+  const { positions, solUsd } = usePortfolio(me.wallet);
+  const myToken = live?.get(me.tokenNumber) ?? null;
+  const { holders: myHolders } = useMyHolders(myToken !== null, me.wallet);
+  const { data: mySale } = useSWR(
+    live && !myToken && me.network
+      ? (["market", "participants", me.tokenNumber] as const)
+      : null,
+    ([, , number]) => fetchSaleParticipants(number),
+    { refreshInterval: 30_000, revalidateOnFocus: true }
+  );
+  const youHold = useMemo(() => youHoldByNumber(positions), [positions]);
+  const theyHold = useMemo(
+    () =>
+      live === null
+        ? null
+        : theyHoldByNumber({
+            myToken,
+            holders: myHolders?.holders ?? null,
+            participants: mySale?.participants ?? null,
+          }),
+    [live, myToken, myHolders, mySale]
+  );
+  // The list's room never shrinks during a visit, so switching tabs doesn't
+  // move the page (instead of a list as tall as the window, which left a
+  // short one in blank room: decided 2026-11-14).
+  const listRef = useRef<HTMLDivElement>(null);
+  const [listRoom, setListRoom] = useState(0);
+  useLayoutEffect(() => {
+    const height = listRef.current?.offsetHeight ?? 0;
+    if (height > listRoom) setListRoom(height);
+  });
 
   // A link from a token's page names who to invite: the field starts with
   // them. Nothing is sent until the member presses Invite and confirms, and
@@ -497,7 +608,11 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
             </button>
           ))}
         </nav>
-        <div className="cx-list">
+        <div
+          className="cx-list"
+          ref={listRef}
+          style={{ minHeight: listRoom || undefined }}
+        >
           {!overview ? (
             <div className="empty">
               {error ? "Could not load your connections." : "Loading…"}
@@ -525,7 +640,19 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
                 key={connection.person.tokenNumber}
                 connection={connection}
                 stage={stageOf(connection.person.tokenNumber, live, true)}
+                pulls={live?.get(connection.person.tokenNumber)?.pulls ?? 0}
                 now={now}
+                youHold={
+                  youHold === null
+                    ? null
+                    : youHold.get(connection.person.tokenNumber)
+                }
+                theyHold={
+                  theyHold === null
+                    ? null
+                    : theyHold.get(connection.person.tokenNumber)
+                }
+                solUsd={solUsd}
               />
             ))
           )}

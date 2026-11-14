@@ -26,7 +26,11 @@ export default async function Page({
   return (
     <TokenView
       number={Number(number)}
-      from={from === "connect" || from === "profile" ? from : "trade"}
+      from={
+        from === "connect" || from === "profile" || from === "portfolio"
+          ? from
+          : "trade"
+      }
     />
   );
 }

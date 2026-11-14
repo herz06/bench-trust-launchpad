@@ -59,7 +59,7 @@ Any X account can sign up. Getting into the network takes an invitation (see Con
 
 Users can send connection requests to other X accounts. These invitations are permanent and reveal their token number and how much money they are trusted with to the person they invite.
 
-Connections can be accepted or ignored. Only Accept is an action. When an invitation is accepted it becomes a connection. Connections are permanent and cannot be removed.
+Connections can be accepted or ignored. Only Accept is an action. When an invitation is accepted it becomes a connection. Connections are permanent and cannot be removed. Each connection is listed with their Bench and X handles, whether their token is Live or in its Trusted Sale, when you connected, what you hold of their token and what they hold of yours, and a button to their token (Trade, or Deposit while its sale runs).
 
 Users that are connected with each other see who is behind each other's token (e.g. TT 5 (@benchdotmarkets) instead of just TT 5) and can participate in each other's trusted sale while it is open. They also see what the other invests in: if I'm connected to Peter (TT 3), I see that he invests in TT 7, so investment decisions can follow what your network is invested in. Connections can be made at any time, also after one or both trusted sales are closed. A closed trusted sale can't be entered anymore, but the connection still shows whose token it is, so each can buy the other's live token knowing whose trust it represents: a targeted buy.
 
@@ -77,7 +77,7 @@ An owner who has pulled liquidity once has a red circle around their image, from
 
 Each token has its dedicated token page where the token can be bought and sold.
 
-The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here, with the price's 24h change beside it and the 24h volume. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart or listed: the red circle around the owner's image says it. Under the chart, two tabs show the token's trades and its largest holders. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
+The usual things like market cap, liquidity, number of holders, trading history and a trading chart are shown here, with the price's 24h change under it. The price and the market cap are shown in dollars. The chart is Birdeye's, embedded in the page. A pull by the owner isn't marked on the chart or listed: the red circle around the owner's image says it. Under the chart, two tabs show the token's trades and its largest holders. A buy or sell that would fill more than 2.5% worse than quoted doesn't go through.
 
 Amounts are typed in dollars: what a buy pays, what a sale should bring. They're typed with a dot and without commas (1679.20). The field shows the SOL the amount comes to, and under it the tokens it buys or sells; Max fills in all a buy can pay, or all a sale can sell. Once there is an amount, the box says what the member receives, the share of the supply and the fee, and the button names the amount ("Buy TT 12 | $50.00 (0.667 SOL)"). Before every buy a pop-up says what the token's creator can do. A token's own owner can't trade it. The trading history names each trader by their token number, or by their wallet where it owns no Bench token; the person behind a number shows only to those who may see them.
 

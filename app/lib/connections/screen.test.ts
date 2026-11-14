@@ -182,14 +182,14 @@ describe("what a row says about the other's token", () => {
     expect(stageOf(9, null, false)).toEqual({ kind: "unknown" });
   });
 
-  test("the row's button: Buy once the token is live, Deposit while it isn't, both to the token's page, which leads back here; none where nothing is known", () => {
+  test("the row's button: Trade once the token is live, Deposit while it isn't, both to the token's page, which leads back here; none where nothing is known", () => {
     expect(rowAction(9, stageOf(9, live, true))).toEqual({
-      label: "Buy",
+      label: "Trade",
       href: "/token/9?from=connect",
     });
     // A pulled token still trades.
     expect(rowAction(12, stageOf(12, live, true))).toEqual({
-      label: "Buy",
+      label: "Trade",
       href: "/token/12?from=connect",
     });
     expect(rowAction(31, stageOf(31, live, true))).toEqual({

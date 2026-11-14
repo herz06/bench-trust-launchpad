@@ -195,7 +195,7 @@ function PositionRow({
             <Link
               prefetch={false}
               className="btn sm"
-              href={`/token/${position.number}`}
+              href={`/token/${position.number}?from=portfolio`}
               style={{ textDecoration: "none" }}
             >
               View
@@ -254,7 +254,7 @@ function PositionRow({
         <Link
           prefetch={false}
           className="btn sm"
-          href={`/token/${token.number}`}
+          href={`/token/${token.number}?from=portfolio`}
           style={{ textDecoration: "none" }}
         >
           View

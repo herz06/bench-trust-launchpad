@@ -37,7 +37,7 @@ A live token is public: anyone can trade it, and a connection needs no approval 
 | Close lapsed after 7 days (outage) | Same as open |
 | Live | Targeted buys and sells on the market, like any trader; tokens from an earlier deposit arrive automatically |
 
-On the Connections page, the button on a connection's row is Buy once the token is live and Deposit while it isn't. Both lead to the token's page, which follows this table and says the reason where nothing can be done. (Changed 2026-11-12, step 9, part 4. Before: the row's button itself followed the table, "otherwise disabled with the reason". The Connections page knows which tokens are live, not where a sale stands; the token's page does.) A row says nothing about a token, and offers no button, while Bench hasn't confirmed that the live token with the person's number is theirs.
+On the Connections page, the button on a connection's row is Trade once the token is live (Buy until 2026-11-14) and Deposit while it isn't; the row also says what each holds of the other's token. Both lead to the token's page, which follows this table and says the reason where nothing can be done. (Changed 2026-11-12, step 9, part 4. Before: the row's button itself followed the table, "otherwise disabled with the reason". The Connections page knows which tokens are live, not where a sale stands; the token's page does.) A row says nothing about a token, and offers no button, while Bench hasn't confirmed that the live token with the person's number is theirs.
 
 **Connections can be made at any time.** Access is checked at each deposit, not fixed when a trusted sale opens:
 - **Both trusted sales open:** each can deposit into the other's sale right away.

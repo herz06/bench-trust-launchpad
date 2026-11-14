@@ -271,10 +271,13 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const quote = plan?.quote ?? null;
   const refusal = plan?.refusal ?? null;
   // A refusal stops the button; its words show, but for an amount above
-  // what a sale can bring, where Max says it (decided 2026-11-14).
+  // what a sale can bring and for a wallet short of SOL: there the button
+  // is only off, and Max says what is possible (decided 2026-11-14).
   const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
   const saidRefusal =
-    shownRefusal && shownRefusal.code !== "more_than_it_brings"
+    shownRefusal &&
+    shownRefusal.code !== "more_than_it_brings" &&
+    shownRefusal.code !== "not_enough_sol"
       ? shownRefusal
       : null;
   const mostToBuy = setup ? maxBuyLamports(member, setup.rents) : null;
@@ -349,7 +352,11 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
           }
           placeholder="0"
           value={fieldValue}
-          onChange={(event) => type(event.target.value)}
+          onChange={(event) => {
+            // Figures only (decided 2026-11-14): a letter isn't taken. A
+            // comma is, so that its refusal can say why (amounts.ts).
+            if (/^[0-9.,]*$/.test(event.target.value)) type(event.target.value);
+          }}
         />
         {/* In dollars, the SOL they come to; in SOL, the unit. */}
         <span className="note num">

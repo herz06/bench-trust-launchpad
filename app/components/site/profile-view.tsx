@@ -90,7 +90,12 @@ import { useTransactionPopup } from "./transaction-popup-provider";
  * again from the pop-up. What the controls offer is worked out in
  * app/lib/my-token/screen.ts, what a failure says in errors.ts.
  */
-export function ProfileView() {
+export function ProfileView({
+  tab,
+}: {
+  /** The tab to open on; by default My Token for a member in the network. */
+  tab?: "portfolio";
+} = {}) {
   const { me } = useSession();
   const { login, pending } = useLogin();
   return (
@@ -124,7 +129,7 @@ export function ProfileView() {
             </div>
           </>
         ) : (
-          <SignedInProfile me={me} />
+          <SignedInProfile me={me} startTab={tab} />
         )}
       </section>
     </AppShell>
@@ -182,10 +187,17 @@ function ProfileFigure({
   );
 }
 
-function SignedInProfile({ me }: { me: MePayload }) {
-  // Someone without a token yet starts on what they hold.
+function SignedInProfile({
+  me,
+  startTab,
+}: {
+  me: MePayload;
+  startTab?: "portfolio";
+}) {
+  // Someone without a token yet starts on what they hold, and so does a
+  // visit back from a token opened in My Portfolio.
   const [tab, setTab] = useState<"token" | "portfolio">(
-    me.network ? "token" : "portfolio"
+    startTab ?? (me.network ? "token" : "portfolio")
   );
   const { read, config, failed, refresh } = useMyToken(me.wallet);
   const { holdings, worth, solUsd, rateRead } = usePortfolio(me.wallet);
@@ -641,14 +653,6 @@ function MyTokenSection({
       {/* While a pull runs, the page can't be used: nothing is clicked or
           hovered that would ask anyone anything before the pull has ended. */}
       {pulling && <div className="pull-veil" aria-hidden="true" />}
-      <div className="addr-box">
-        <small>
-          <span className="num">TT {me.tokenNumber}</span> · Token address
-        </small>
-        <div>
-          <CopyAddress address={view.mint} label="Token address" full />
-        </div>
-      </div>
       {failed && (
         <div className="callout" role="status">
           Your token can&apos;t be read right now. What is shown is what was
@@ -656,55 +660,71 @@ function MyTokenSection({
         </div>
       )}
       {view.kind === "sale" || view.kind === "launching" ? (
-        <div className="stats">
-          <div className="stat">
-            <small>Committed in your trusted sale</small>
-            <b className="num">
-              {view.kind === "sale" ? lamports(view.sale.presaleTotal) : "—"}
-            </b>
+        <div className="mt-box">
+          <div className="mt-head">
+            <span className="num">TT {me.tokenNumber}</span>
+            <span>Token address</span>
+            <CopyAddress address={view.mint} label="Token address" full />
           </div>
-          <div className="stat">
-            <small>Depositors</small>
-            <b className="num">
-              {view.kind === "sale" ? view.sale.depositors : "—"}
-            </b>
-          </div>
-          <div className="stat">
-            <small>Projected opening market cap</small>
-            <b className="num">
-              {marketSale?.projected
-                ? money(marketSale.projected.marketCap)
-                : "—"}
-            </b>
-          </div>
-          <div className="stat">
-            <small>The sale would hold</small>
-            <b className="num">
-              {marketSale?.projected
-                ? `${supplyShareLabel(marketSale.projected.tokens)} of supply`
-                : "—"}
-            </b>
+          <div className="stats">
+            <div className="stat">
+              <small>Committed in your trusted sale</small>
+              <b className="num">
+                {view.kind === "sale" ? lamports(view.sale.presaleTotal) : "—"}
+              </b>
+            </div>
+            <div className="stat">
+              <small>Depositors</small>
+              <b className="num">
+                {view.kind === "sale" ? view.sale.depositors : "—"}
+              </b>
+            </div>
+            <div className="stat">
+              <small>Projected opening market cap</small>
+              <b className="num">
+                {marketSale?.projected
+                  ? money(marketSale.projected.marketCap)
+                  : "—"}
+              </b>
+            </div>
+            <div className="stat">
+              <small>The sale would hold</small>
+              <b className="num">
+                {marketSale?.projected
+                  ? `${supplyShareLabel(marketSale.projected.tokens)} of supply`
+                  : "—"}
+              </b>
+            </div>
           </div>
         </div>
       ) : (
-        <div className="stats">
-          <div className="stat">
-            <small>Claimable fees</small>
-            <b className="num">{claimable ? lamports(claimable.owner) : "—"}</b>
+        <div className="mt-box">
+          <div className="mt-head">
+            <span className="num">TT {me.tokenNumber}</span>
+            <span>Token address</span>
+            <CopyAddress address={view.mint} label="Token address" full />
           </div>
-          <div className="stat">
-            <small>Market cap</small>
-            <b className="num">{marketCap}</b>
-          </div>
-          <div className="stat">
-            <small>You&apos;re trusted with</small>
-            <b className="num">{trustedWith}</b>
-          </div>
-          <div className="stat">
-            <small>Holders</small>
-            <b className="num">
-              {marketToken ? (market?.holders ?? "—") : "—"}
-            </b>
+          <div className="stats">
+            <div className="stat">
+              <small>Claimable fees</small>
+              <b className="num">
+                {claimable ? lamports(claimable.owner) : "—"}
+              </b>
+            </div>
+            <div className="stat">
+              <small>Market cap</small>
+              <b className="num">{marketCap}</b>
+            </div>
+            <div className="stat">
+              <small>You&apos;re trusted with</small>
+              <b className="num">{trustedWith}</b>
+            </div>
+            <div className="stat">
+              <small>Holders</small>
+              <b className="num">
+                {marketToken ? (market?.holders ?? "—") : "—"}
+              </b>
+            </div>
           </div>
         </div>
       )}
