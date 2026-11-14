@@ -11,13 +11,7 @@ import type {
   MarketParticipantsPayload,
   MarketSaleTokenPayload,
 } from "@/app/lib/market/types";
-import {
-  agoLabel,
-  formatSol,
-  formatSolExact,
-  lamportsLabel,
-  money,
-} from "@/app/lib/money";
+import { agoLabel, formatSol, lamportsLabel, money } from "@/app/lib/money";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
 import { useSession } from "@/app/lib/session/session";
 import { useLogin } from "@/app/lib/session/use-login";
@@ -33,7 +27,6 @@ import {
   depositWords,
   figuresTooOld,
   mayTakeBack,
-  MIN_DEPOSIT_LAMPORTS,
   notOpenedOf,
   saleViewerOf,
   shareLabel,
@@ -220,11 +213,12 @@ function DepositBox({
 
   const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
   // The dollars are worked out with a rate that isn't the chain's, so the
-  // SOL that moves stands beside them, to the lamport.
+  // SOL that moves stands beside them, to three decimals (decided
+  // 2026-11-14).
   const moved = (lamports: bigint) =>
     solUsd === null
-      ? formatSolExact(lamports)
-      : `${lamportsLabel(lamports, solUsd)} (${formatSolExact(lamports)})`;
+      ? formatSol(lamports)
+      : `${lamportsLabel(lamports, solUsd)} (${formatSol(lamports)})`;
 
   switch (box.kind) {
     case "launched":
@@ -233,7 +227,7 @@ function DepositBox({
       );
     case "closed":
       return (
-        <BoxNote text="The owner has closed this sale, and the token is launching. Nothing can be deposited or taken back now.">
+        <BoxNote text="The owner has closed this sale, and the token is launching. Nothing can be deposited or withdrawn now.">
           {box.deposit !== null && box.deposit > 0n && (
             <p className="note" style={{ margin: 0 }}>
               Your deposit of {moved(box.deposit)} buys tokens at the launch.
@@ -344,7 +338,7 @@ function DepositBox({
       .run({
         label: deposits
           ? `Deposit into ${label}'s trusted sale`
-          : `Take back from ${label}'s trusted sale`,
+          : `Withdraw from ${label}'s trusted sale`,
         run: (reached) =>
           runSaleAction(
             action,
@@ -399,7 +393,7 @@ function DepositBox({
 
   return (
     <div className="trade-box">
-      <div className="seg" role="group" aria-label="Deposit or take back">
+      <div className="seg" role="group" aria-label="Deposit or withdraw">
         <button
           type="button"
           aria-pressed={side === "deposit"}
@@ -412,7 +406,7 @@ function DepositBox({
           aria-pressed={side === "withdraw"}
           onClick={() => setSide("withdraw")}
         >
-          Take back
+          Withdraw
         </button>
       </div>
       {box.kind === "form" && box.lapsed && (
@@ -425,7 +419,7 @@ function DepositBox({
         depositsPaused ? (
           <p className="note" style={{ margin: 0 }} role="status">
             The sale&apos;s figures can&apos;t be read right now, so deposits
-            wait until they can. Taking a deposit back still works.
+            wait until they can. Withdrawing a deposit still works.
           </p>
         ) : (
           <>
@@ -441,9 +435,20 @@ function DepositBox({
                 }
                 placeholder="0"
                 value={fieldValue}
-                onChange={(event) => type(event.target.value)}
+                onChange={(event) => {
+                  // Figures only, as in the trade box.
+                  if (/^[0-9.,]*$/.test(event.target.value))
+                    type(event.target.value);
+                }}
               />
-              <span className="note">{unit === "usd" ? "USD" : "SOL"}</span>
+              {/* In dollars, the SOL they come to; in SOL, the unit. */}
+              <span className="note num">
+                {unit === "sol"
+                  ? "SOL"
+                  : plan.lamports !== null && plan.lamports > 0n
+                    ? `~${formatSol(plan.lamports)}`
+                    : ""}
+              </span>
             </label>
             <div className="chips">
               {AMOUNT_CHIPS[unit].map((chip) => (
@@ -497,21 +502,13 @@ function DepositBox({
             >
               Deposit
             </button>
-            <div className="note num">
-              Your wallet holds {money(position.walletLamports)}
-              {deposit > 0n ? `, and ${money(deposit)} is in this sale` : ""}.
-            </div>
-            <div className="note">
-              A deposit is at least {formatSol(MIN_DEPOSIT_LAMPORTS)}. Bench
-              pays the network fee.
-            </div>
           </>
         )
       ) : (
         <>
           <p className="note" style={{ margin: 0 }} aria-live="polite">
             {deposit > 0n
-              ? `You have ${moved(deposit)} in this sale. Taking it back returns all of it to your wallet, and you can deposit again afterwards.`
+              ? `You have ${moved(deposit)} in this sale. Withdrawing returns all of it to your wallet, and you can deposit again afterwards.`
               : "You have no deposit in this sale."}
           </p>
           <button
@@ -523,9 +520,8 @@ function DepositBox({
             }
             onClick={() => act("withdraw", deposit)}
           >
-            {deposit > 0n ? `Take back ${money(deposit)}` : "Take back"}
+            {deposit > 0n ? `Withdraw ${money(deposit)}` : "Withdraw"}
           </button>
-          <div className="note">Bench pays the network fee.</div>
         </>
       )}
       <DepositConfirmation
@@ -800,6 +796,26 @@ export function SalePage({
       </div>
       <div className="tp-grid">
         <div className="ts-main">
+          <Participants
+            list={participants.list}
+            failed={participants.error !== undefined}
+            committed={units(sale.committed.lamports)}
+            people={people}
+            nowSeconds={nowSeconds}
+          />
+        </div>
+        <aside className="tp-side">
+          <DepositBox
+            // A box per token and member: nothing typed for one stays for another.
+            key={`${sale.number}-${me?.tokenNumber ?? "visitor"}`}
+            market={market}
+            box={box}
+            owner={owner}
+            label={label}
+            own={own}
+            onMoved={readAgain}
+          />
+          {/* Under the deposit box (decided 2026-11-14), the participants first on the left. */}
           <div className="panel ts-panel">
             <h3>Trusted sale</h3>
             <p className="note ts-info" style={{ margin: 0 }}>
@@ -820,33 +836,11 @@ export function SalePage({
                 {launched
                   ? "The token has launched: everything committed bought tokens at the opening, and each depositor's share is being paid out to their wallet."
                   : closed
-                    ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or taken back now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be taken back again.`
-                    : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches: everything committed buys tokens at the opening, at the same price for every depositor, and each gets their share of them by what they deposited. The more is committed, the higher the opening price. A deposit can be taken back in full until the owner closes the sale.`}
-                {sale.startingMarketCap && !launched
-                  ? ` With nothing committed a token opens at a market cap of ${money(sale.startingMarketCap)}.`
-                  : ""}
+                    ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`
+                    : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches. The more is committed, the higher the opening price. A deposit can be withdrawn in full until the owner closes the sale.`}
               </span>
             </p>
           </div>
-          <Participants
-            list={participants.list}
-            failed={participants.error !== undefined}
-            committed={units(sale.committed.lamports)}
-            people={people}
-            nowSeconds={nowSeconds}
-          />
-        </div>
-        <aside className="tp-side">
-          <DepositBox
-            // A box per token and member: nothing typed for one stays for another.
-            key={`${sale.number}-${me?.tokenNumber ?? "visitor"}`}
-            market={market}
-            box={box}
-            owner={owner}
-            label={label}
-            own={own}
-            onMoved={readAgain}
-          />
         </aside>
       </div>
       {market.solUsd === null && (

@@ -337,7 +337,7 @@ export function mayTakeBack(input: {
  * wording").
  */
 export const DEPOSIT_DISCLOSURE =
-  "Your SOL is used to buy at launch. You can take it back until the owner closes the trusted sale. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
+  "Your SOL is used to buy at launch. You can withdraw it until the owner closes the trusted sale. The creator can withdraw all SOL in the pool right after launch, which drops the price to near zero. You keep your tokens.";
 
 /** A participant's share of what is committed, as a list writes it: one decimal, "<0.1%" for less. */
 export function shareLabel(lamports: bigint, total: bigint): string {

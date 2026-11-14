@@ -367,16 +367,17 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
               : ""}
         </span>
       </label>
-      {/* The tokens the amount buys or sells, right under it. */}
-      <div className="note num tb-est" aria-live="polite">
-        {!plan
-          ? failed
-            ? "The network can't be read right now. Trying again."
-            : "Loading…"
-          : tokensMoved !== null
-            ? `≈ ${formatTokensFine(tokensMoved)} ${label}`
-            : " "}
-      </div>
+      {/* The tokens the amount buys or sells, right under it; nothing
+          while there is no amount, so the amounts follow the field closely. */}
+      {(!plan || tokensMoved !== null) && (
+        <div className="note num tb-est" aria-live="polite">
+          {!plan
+            ? failed
+              ? "The network can't be read right now. Trying again."
+              : "Loading…"
+            : `≈ ${formatTokensFine(tokensMoved ?? 0n)} ${label}`}
+        </div>
+      )}
       <div className="chips">
         {AMOUNT_CHIPS[unit].map((chip) => (
           <button
