@@ -132,7 +132,8 @@ describe("how a failed action ended", () => {
     for (const [action, cause, code] of [
       ["close", close("no_pull_key"), "no_pull_key"],
       ["close", close("not_set_up", 403), "not_set_up"],
-      ["close", close("stale_nonce"), "stale_nonce"],
+      ["close", close("empty_sale"), "empty_sale"],
+      ["close", close("rate_limited", 429), "rate_limited"],
       ["claim", claim("nothing_to_claim"), "nothing_to_claim"],
       ["claim", claim("claim_pending"), "claim_pending"],
       ["pull", pull("restart_pending"), "restart_pending"],
@@ -155,6 +156,13 @@ describe("how a failed action ended", () => {
     for (const [action, cause] of [
       ["close", close("send_failed", 502)],
       ["close", close("request_failed", 0)],
+      ["close", close("not_confirmed", 0)],
+      // Another request of the owner's is still sending a close: not a
+      // refusal, and nothing says it won't land.
+      ["close", close("close_pending")],
+      // The durable nonce's codes are gone: not taken for a refusal.
+      ["close", close("stale_nonce")],
+      ["close", close("nonce_taken")],
       ["claim", claim("not_confirmed", 504)],
       ["claim", claim("send_failed", 502)],
       ["claim", claim("request_failed", 0)],
@@ -167,6 +175,24 @@ describe("how a failed action ended", () => {
       expect(myTokenFailureOf(failed(action, "confirming", cause))).toEqual({
         kind: "maybe_sent",
       });
+  });
+
+  test("a close whose every try ran out before a block took it: nothing changed", () => {
+    for (const stage of ["confirming", "preparing", "signing"] as const)
+      expect(
+        myTokenFailureOf(failed("close", stage, close("expired")))
+      ).toEqual({ kind: "expired" });
+    // Only a close's: the claim's relay has no such answer.
+    expect(
+      myTokenFailureOf(failed("claim", "confirming", claim("expired")))
+    ).toEqual({ kind: "maybe_sent" });
+  });
+
+  test("a close whose time was up while Bench's answers left it open may still land, at any stage it came in", () => {
+    for (const stage of ["confirming", "preparing", "signing", null] as const)
+      expect(
+        myTokenFailureOf(failed("close", stage, close("not_confirmed", 0)))
+      ).toEqual({ kind: "maybe_sent" });
   });
 
   test("a pull's relay answered how it ended", () => {
@@ -202,6 +228,8 @@ describe("what the owner is told", () => {
       for (const stage of [null, "preparing", "signing", "confirming"] as const)
         for (const cause of [
           close("send_failed", 502),
+          close("expired"),
+          close("not_confirmed", 0),
           claim("whatever_new"),
           pull("not_sent", 503),
           new Error(SECRET),
@@ -251,12 +279,33 @@ describe("what the owner is told", () => {
     );
   });
 
-  test("what may still land is never said to have failed", () => {
-    const close_ = myTokenErrorMessage(
-      failed("close", "confirming", close("request_failed", 0))
+  test("a close that ran out each time it was sent: sent, but nothing changed", () => {
+    const told = myTokenErrorMessage(
+      failed("close", "confirming", close("expired"))
     );
-    expect(close_).toContain("It may still land");
-    expect(close_).not.toContain("Nothing");
+    expect(told).toBe(
+      "The network didn't take your close, so nothing changed. Try again."
+    );
+    expect(told).not.toContain("Nothing was sent");
+  });
+
+  test("what may still land is never said to have failed", () => {
+    // The close client asks again on request_failed, send_failed and
+    // close_pending (another request of the owner's still sending a close),
+    // and ends as not_confirmed: were one of them to come through, it is
+    // read the same way.
+    for (const cause of [
+      close("request_failed", 0),
+      close("send_failed", 502),
+      close("close_pending"),
+      close("not_confirmed", 0),
+    ]) {
+      const close_ = myTokenErrorMessage(failed("close", "confirming", cause));
+      expect(close_).toBe(
+        "Your close was handed to Bench, but whether it landed isn't known yet. It may still land in the next minute or two: reload the page then."
+      );
+      expect(close_).not.toContain("Nothing");
+    }
     expect(
       myTokenErrorMessage(
         failed("claim", "confirming", claim("not_confirmed", 504))
@@ -292,6 +341,8 @@ describe("whether the pop-up offers to try again", () => {
 
   test("never what may still land or did land", () => {
     expect(may("close", "confirming", close("send_failed", 502))).toBe(false);
+    expect(may("close", "confirming", close("not_confirmed", 0))).toBe(false);
+    expect(may("close", "confirming", close("close_pending"))).toBe(false);
     expect(may("claim", "confirming", claim("not_confirmed", 504))).toBe(false);
     expect(may("pull", "confirming", pull("request_failed", 0))).toBe(false);
     expect(may("close", "confirming", close("close_failed"))).toBe(false);
@@ -311,8 +362,10 @@ describe("whether the pop-up offers to try again", () => {
     expect(may("close", "preparing", close("wrong_transaction", 0))).toBe(
       false
     );
-    expect(may("close", "preparing", close("no_free_nonce"))).toBe(true);
-    expect(may("close", "confirming", close("stale_nonce"))).toBe(true);
+    expect(may("close", "preparing", close("payer_low", 503))).toBe(true);
+    expect(may("close", "confirming", close("unavailable", 503))).toBe(true);
+    // The durable nonce's codes are gone: nothing about them is passing.
+    expect(may("close", "preparing", close("no_free_nonce", 503))).toBe(false);
     // The pop-up would ask again with what the page read before: Close asks
     // with the next read instead.
     expect(may("close", null, close("settings_unread", 0))).toBe(false);
@@ -346,5 +399,10 @@ describe("whether the pop-up offers to try again", () => {
   test("after a wallet that didn't sign, or Bench out of reach before anything was sent", () => {
     expect(may("claim", "signing", new Error(SECRET))).toBe(true);
     expect(may("close", "preparing", close("request_failed", 0))).toBe(true);
+  });
+
+  test("after a close that ran out each time it was sent: it can never land, so a new one may be tried", () => {
+    for (const stage of ["confirming", "preparing", "signing"] as const)
+      expect(may("close", stage, close("expired"))).toBe(true);
   });
 });

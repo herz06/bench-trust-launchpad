@@ -1,22 +1,21 @@
 /**
  * The catch-up job for closed sales (app/lib/server/launcher.ts;
- * docs/creator-withdrawal-model.md, Closing the trusted sale): resends the
- * owners' closes that haven't landed, launches every closed sale, pays out
- * the depositors of every live token, and closes the empty tickets whose
- * approval has expired. A close's own follow-up does the same right away;
- * this settles whatever that left unfinished.
+ * docs/creator-withdrawal-model.md, Closing the trusted sale): launches
+ * every closed sale, pays out the depositors of every live token, and closes
+ * the empty tickets whose approval has expired; then restarts, fee
+ * collections and the treasury. A close's own follow-up launches and pays out
+ * right away; this settles whatever that left unfinished.
  *
  *   npm run settle-sales -- --dry-run
  *   npm run settle-sales -- --run --max-sol 0.5
  *
  * Runs under node, with the server's settings from the environment or
- * .env.local (SOLANA_RPC_URL, BENCH_PAYER_KEYPAIR_PATH, and DATABASE_URL for
- * the pending closes: without the database the job says so, ends not ok, and
- * still does everything it reads from the chain). Prints counts only:
+ * .env.local (SOLANA_RPC_URL and BENCH_PAYER_KEYPAIR_PATH; the settings ask
+ * for DATABASE_URL too, but the job never connects to it: everything is read
+ * from the chain). Prints counts only:
  * no wallet, mint, member or signature. Exit code 0 when everything checked
  * out (dry run) or nothing failed (run), 1 otherwise, 2 for a usage error.
  */
-import { createPendingCloses } from "../app/lib/server/close-sale-runtime";
 import { serverEnv } from "../app/lib/server/env";
 import {
   parseSettleSalesArguments,
@@ -55,16 +54,12 @@ if (parsed.help) {
 let code = 1;
 try {
   const report = await settleSales(
-    await createSettleDependencies({
-      // The owners' signed closes that haven't landed: the pending_closes table.
-      pendingCloses: createPendingCloses(),
-      print: (line) => console.log(line),
-    }),
+    await createSettleDependencies({ print: (line) => console.log(line) }),
     parsed.options
   );
   code = report.ok ? 0 : 1;
 } catch (error) {
   console.error(`[settle-sales] stopped: ${redacted(error)}`);
 }
-// The database pool would keep the process alive.
+// An RPC connection kept alive would hold the process open.
 process.exit(code);

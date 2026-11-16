@@ -1,5 +1,9 @@
 import "server-only";
-import { createSolanaRpc, type Signature } from "@solana/kit";
+import {
+  createSolanaRpc,
+  type Base64EncodedWireTransaction,
+  type Signature,
+} from "@solana/kit";
 import type { RelayRpc, RelayStatusRpc } from "./pull-key-relay";
 
 /**
@@ -19,7 +23,7 @@ import type { RelayRpc, RelayStatusRpc } from "./pull-key-relay";
  *   still land;
  * - a single look at a signature's status, or at whether a blockhash is
  *   still valid (what follows a pull-key change after the answer,
- *   pull-key-relay.ts: followSentChange; a close's standing,
+ *   pull-key-relay.ts: followSentChange; a close as the sender follows it,
  *   close-sale-runtime.ts), 10 seconds as a poll, or less where its caller
  *   has less time left;
  * - a recent blockhash for a transaction Bench prepares, 10 seconds.
@@ -40,6 +44,8 @@ export const RELAY_SEND_TIMEOUT_MS = 15_000;
 export const RELAY_STATUS_TIMEOUT_MS = 10_000;
 /** How long the node gets to answer for a recent blockhash. */
 export const RELAY_BLOCKHASH_TIMEOUT_MS = 10_000;
+/** How long the node gets to answer an account read of the close's and the claim's relays (token-chain.ts: createAccountReader). */
+export const RELAY_READ_TIMEOUT_MS = 10_000;
 /** How long a transaction gets to be confirmed, all polls together. */
 export const RELAY_CONFIRM_TIMEOUT_MS = 45_000;
 /** The pause between two polls. */
@@ -103,7 +109,22 @@ export type RelayRpcOptions = {
   statusTimeoutMs?: number;
   /** Default: RELAY_BLOCKHASH_TIMEOUT_MS. */
   blockhashTimeoutMs?: number;
+  /**
+   * How often the node itself sends a transaction again. Default 5. The
+   * close's sender sends it again every 2 seconds itself, as the pull's plain
+   * path does (pull-submitter.ts), so the close asks for none (0).
+   */
+  sendMaxRetries?: bigint;
 };
+
+/**
+ * A simulation that runs on the node's own latest blockhash in place of the
+ * transaction's: only for a check of a transaction Bench just built and
+ * hasn't handed out yet (the close's prepare, close-sale-relay.ts), where a
+ * node of a pooled RPC that hasn't seen that blockhash yet would answer
+ * BlockhashNotFound. A relay simulates what it will sign as it is.
+ */
+export type RelaySimulateOptions = { replaceRecentBlockhash?: boolean };
 
 /** A recent blockhash, for a transaction Bench prepares. */
 export type RelayBlockhashRpc = {
@@ -117,7 +138,14 @@ export type RelayBlockhashRpc = {
 export function createRelayRpc(
   rpcUrl: string,
   options: RelayRpcOptions = {}
-): RelayRpc & RelayStatusRpc & RelayBlockhashRpc {
+): RelayRpc &
+  RelayStatusRpc &
+  RelayBlockhashRpc & {
+    simulate(
+      transaction: Base64EncodedWireTransaction,
+      options?: RelaySimulateOptions
+    ): ReturnType<RelayRpc["simulate"]>;
+  } {
   const rpc = createSolanaRpc(rpcUrl);
   const confirmTimeoutMs = options.confirmTimeoutMs ?? RELAY_CONFIRM_TIMEOUT_MS;
   const pollIntervalMs = options.pollIntervalMs ?? RELAY_POLL_INTERVAL_MS;
@@ -127,19 +155,28 @@ export function createRelayRpc(
   const statusTimeoutMs = options.statusTimeoutMs ?? RELAY_STATUS_TIMEOUT_MS;
   const blockhashTimeoutMs =
     options.blockhashTimeoutMs ?? RELAY_BLOCKHASH_TIMEOUT_MS;
+  const sendMaxRetries = options.sendMaxRetries ?? 5n;
   /** A look's time: a poll's, or the caller's where that is shorter (a millisecond at least). */
   const lookTimeoutMs = (callerMs: number | undefined) =>
     callerMs !== undefined && callerMs < statusTimeoutMs
       ? Math.max(1, callerMs)
       : statusTimeoutMs;
   return {
-    async simulate(transaction) {
+    async simulate(
+      transaction: Base64EncodedWireTransaction,
+      options?: RelaySimulateOptions
+    ) {
       const { value } = await inTime(simulateTimeoutMs, (abortSignal) =>
         rpc
           .simulateTransaction(transaction, {
             encoding: "base64",
             // Bench's payer hasn't signed it yet, by design (see above).
             sigVerify: false,
+            // Only where asked: every relay simulates what it will sign as
+            // it is, on the transaction's own blockhash.
+            ...(options?.replaceRecentBlockhash
+              ? { replaceRecentBlockhash: true }
+              : {}),
             commitment: "confirmed",
           })
           .send({ abortSignal })
@@ -153,7 +190,7 @@ export function createRelayRpc(
             encoding: "base64",
             // Simulated just before; the relay checked every signature.
             skipPreflight: true,
-            maxRetries: 5n,
+            maxRetries: sendMaxRetries,
           })
           .send({ abortSignal })
       );

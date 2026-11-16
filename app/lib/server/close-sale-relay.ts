@@ -7,11 +7,10 @@ import {
   getCompiledTransactionMessageEncoder,
   getPublicKeyFromAddress,
   getSignatureFromTransaction,
-  isAdvanceNonceAccountInstruction,
   verifySignature,
   type Address,
   type Base64EncodedWireTransaction,
-  type Nonce,
+  type Blockhash,
   type ReadonlyUint8Array,
   type Signature,
   type SignatureBytes,
@@ -42,27 +41,11 @@ import {
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../close-sale/transactions";
-import type { MessageSigner } from "./bench-payer";
-import {
-  closeNonceAddresses,
-  decodeNonceAccount,
-  listCloseNonces,
-  RECENT_BLOCKHASHES_SYSVAR_ADDRESS,
-  type AccountsReader,
-  type NonceAccount,
-} from "./close-nonces";
 import { closableFrom } from "../market/sale";
+import type { MessageSigner } from "./bench-payer";
 import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
-import type {
-  PendingClose,
-  PendingCloseClaim,
-  PendingCloseStore,
-} from "./pending-closes";
-import {
-  decodeWireTransaction,
-  malformedV1Message,
-  SYSTEM_PROGRAM_ADDRESS,
-} from "./pull-key-relay";
+import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
+import { EXPIRY_GRACE_MS, type PullSubmitter } from "./pull-submitter";
 import {
   LAMPORTS_PER_SIGNATURE,
   type AccountReader,
@@ -76,29 +59,34 @@ import {
  *
  * - `prepareCloseSale` checks what the program will check, so the owner reads
  *   a clear refusal before signing, and that bench_payer can pay for the
- *   launch that follows. It picks a free nonce account and builds the
- *   unsigned version 1 transaction `[AdvanceNonceAccount, close_sale]`:
- *   bench_payer is the fee payer and the nonce's authority, the owner's
- *   wallet the other signer, and the durable nonce stands where a blockhash
- *   would. It reserves nothing. The builder is browser-safe
- *   (../close-sale/transactions.ts): the owner's browser builds the same
- *   close from their own wallet and signs only that.
+ *   launch that follows. It builds the unsigned version 1 transaction
+ *   `[close_sale]` on a recent blockhash: bench_payer is the fee payer, the
+ *   owner's wallet the other signer. It simulates it and reserves nothing.
+ *   The builder is browser-safe (../close-sale/transactions.ts): the owner's
+ *   browser builds the same close from their own wallet and signs only that.
  * - The owner signs it in their browser with their Turnkey wallet.
- * - `relayCloseSale` trusts nothing from prepare. It checks the exact
- *   message, for the member's own wallet, on one of Bench's nonce accounts at
- *   its current value, within the budget, with the member's valid signature.
- *   Then it simulates, adds bench_payer's signature, claims the nonce account
- *   in `pending_closes`, and sends the same bytes again and again until they
- *   land; then it asks for the launch. If they haven't landed in time, the
- *   row stays and the settle job goes on (`resendPendingCloses`).
+ * - `relayCloseSale` trusts nothing from prepare. It builds the close again
+ *   for the member's own wallet on the blockhash the message names, and takes
+ *   only a message that is the same byte for byte, with the member's valid
+ *   signature. It simulates the close as the member sent it, adds
+ *   bench_payer's signature, and sends the same bytes every 2 seconds until
+ *   they land or their blockhash runs out (pull-submitter.ts, its plain
+ *   path); then it asks for the launch.
  *
- * A durable transaction stays valid until its nonce advances. So bench_payer
- * signs only a close that just passed simulation, the signed bytes leave the
- * server only to be sent, and a row goes only when its close can never land
- * again: its signature is confirmed, or its nonce has moved on. A close that
- * another one got ahead of is no exception. Forgotten, it would stay valid,
- * and could close the sale once more after a lapse; so Bench sends it until
- * the program has refused it, which uses up its nonce.
+ * A signed close can land only while its blockhash is valid, about a minute
+ * after prepare, so nothing is kept. A close that ran out ("expired") can
+ * never land, and the owner's browser prepares a new one and signs it,
+ * without asking the owner again. So "ran out" takes two looks at the
+ * blockhash, CLOSE_EXPIRY_GRACE_MS apart: a node of a pooled RPC that hasn't
+ * seen the block behind a fresh blockhash yet answers "not valid" too, and a
+ * close it misjudged could still land beside the new one (afterRunOut). Until 2026-11-15 the close ran on a
+ * durable nonce, which stays valid until it is used, and Bench had to keep
+ * every signed close and send it until it could no longer land.
+ *
+ * Asking about the same signed close again is always safe: bench_payer signs
+ * the same message the same way (Ed25519), so it is the very same
+ * transaction, which lands at most once. The owner's browser does that when
+ * an answer is lost.
  *
  * Nothing here logs, and refusals name no wallet, member or token.
  */
@@ -124,12 +112,16 @@ export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
 export const MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE =
   LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS;
 
-/** The relay sends the signed close again, and looks whether it landed, this often. */
-export const CLOSE_RESEND_INTERVAL_MS = 2_000;
-/** After this long without a landing the relay answers "pending"; the settle job goes on. */
-export const CLOSE_CONFIRM_TIMEOUT_MS = 45_000;
 /** How long the relay's answer waits for the launch; a slower launch is reported as pending. */
 export const LAUNCH_WAIT_MS = 30_000;
+
+/**
+ * Once a close's blockhash has run out without its landing being seen, the
+ * token is read again this much later: a block may have taken the close just
+ * before, and not every node of the RPC may have that block yet (as the
+ * sender's own wait, pull-submitter.ts: EXPIRY_GRACE_MS).
+ */
+export const CLOSE_EXPIRY_GRACE_MS = EXPIRY_GRACE_MS;
 
 /** The signed-in member, from Bench's session. */
 export type CloseSaleMember = { id: string };
@@ -137,33 +129,32 @@ export type CloseSaleMember = { id: string };
 /** What the launch that follows a close came to. */
 export type LaunchOutcome = "launched" | "pending" | "failed";
 
-/**
- * Reads the chain at "confirmed": one account (token-chain.ts:
- * createAccountReader), or several in one request, which shows them at one
- * and the same moment (close-nonces.ts: createAccountsReader).
- */
-export type CloseSaleAccounts = AccountReader & AccountsReader;
+/** Reads the chain at "confirmed" (token-chain.ts: createAccountReader). */
+export type CloseSaleAccounts = AccountReader;
 
-/** The RPC calls a close makes; tests replace them. */
+/** The RPC calls a close makes besides sending it; tests replace them. */
 export type CloseSaleRpc = {
+  /** A recent blockhash, at "confirmed". */
+  latestBlockhash(): Promise<{
+    blockhash: string;
+    lastValidBlockHeight: bigint;
+  }>;
   /**
    * Without signature checks: prepare simulates the unsigned close, the relay
-   * the one only the member has signed. At "confirmed".
+   * the one only the member has signed. At "confirmed". Prepare's runs on the
+   * node's own latest blockhash (`replaceRecentBlockhash`): it only checks
+   * that the close would pass, and a node of a pooled RPC that hasn't seen
+   * the blockhash prepare just got would answer BlockhashNotFound.
    */
-  simulate(transaction: Base64EncodedWireTransaction): Promise<{
+  simulate(
+    transaction: Base64EncodedWireTransaction,
+    options?: { replaceRecentBlockhash?: boolean }
+  ): Promise<{
     err: unknown;
     logs: readonly string[] | null;
   }>;
-  /** skipPreflight: simulated just before, and the same bytes are sent many times. */
-  send(transaction: Base64EncodedWireTransaction): Promise<void>;
-  /**
-   * null while the cluster doesn't know the signature. `searchHistory` looks
-   * beyond the recent slots too, for a close that was sent long ago.
-   */
-  signatureStatus(
-    signature: Signature,
-    searchHistory: boolean
-  ): Promise<{ confirmed: boolean; err: unknown } | null>;
+  /** Whether a transaction with this blockhash can still land, at "confirmed". */
+  blockhashValid(blockhash: Blockhash): Promise<boolean>;
 };
 
 export type CloseSaleDependencies = {
@@ -172,40 +163,54 @@ export type CloseSaleDependencies = {
   memberWallet(memberId: string): Promise<Address | null>;
   /** Rate limit per member (close-sale-runtime.ts). */
   allow?(memberId: string): boolean;
-  /** Fee payer and nonce authority of every close; signs in the relay only. */
+  /**
+   * One relayed close per member at a time (close-sale-runtime.ts): `begin`
+   * answers false while an earlier one of theirs hasn't ended, and `end`
+   * releases it. Asked before the rate limit: the owner's browser asks about
+   * its close again while an earlier request is still sending it, and those
+   * questions mustn't use the limit up. Two closes relayed at once could both
+   * pass the same simulation, and one would land refused at Bench's fee.
+   */
+  inFlight?: {
+    begin(memberId: string): boolean;
+    end(memberId: string): void;
+  };
+  /** Fee payer of every close; signs in the relay only, after the simulation. */
   benchPayer: MessageSigner;
   rpc: CloseSaleRpc;
-  /** The `pending_closes` table (pending-closes.ts). */
-  pending: PendingCloseStore;
+  /**
+   * Hands a signed close to the cluster and follows it until it has landed or
+   * its blockhash has run out: the same bytes again every 2 seconds, read
+   * back from the chain (pull-submitter.ts: createRpcPullSubmitter, the plain
+   * path, which has nothing of a pull's about it).
+   */
+  sender: PullSubmitter;
   /**
    * Launches the token whose sale just closed (the launcher). The relay
    * reports its outcome and never fails on it: the close has landed, and the
    * settle job launches whatever is still closed. It is asked on every
    * request that finds the sale closed, also by requests posted at once (the
-   * same close relayed twice, or any close of the owner's), so it must take
-   * that: the route's runs one follow-up per token at a time
+   * owner's browser asking again, or another close of the owner's), so it
+   * must take that: the route's runs one follow-up per token at a time
    * (close-sale-runtime.ts: createCloseFollowUp).
    */
   launch(token: { owner: Address; mint: Address }): Promise<LaunchOutcome>;
   /** Unix seconds; tests inject. */
   now?: () => bigint;
   programAddress?: Address;
-  /** Picks one of `count` free nonce accounts; at random by default. */
-  pick?(count: number): number;
   /** Tests shorten the waits. */
   timing?: {
-    resendIntervalMs?: number;
-    confirmTimeoutMs?: number;
     launchWaitMs?: number;
+    expiryGraceMs?: number;
     sleep?(ms: number): Promise<void>;
-    /** Milliseconds. */
-    clock?(): number;
   };
 };
 
 export type CloseSaleErrorCode =
   | "signed_out"
   | "rate_limited"
+  /** A relayed close of this member's hasn't ended yet: ask again with the same close in a few seconds. */
+  | "close_pending"
   | "no_wallet"
   /** The member has no token on-chain: it opens with their first connection. */
   | "no_token"
@@ -216,17 +221,12 @@ export type CloseSaleErrorCode =
   | "reopened"
   | "empty_sale"
   | "no_pull_key"
-  /** A close of this member's is still on its way. */
-  | "close_pending"
   /** bench_payer holds too little for the launch that follows. */
   | "payer_low"
-  | "no_free_nonce"
   | "bad_transaction"
   | "not_own_wallet"
-  /** Another close holds the nonce account: prepare again. */
-  | "nonce_taken"
-  /** The nonce has moved on since prepare: prepare again. */
-  | "stale_nonce"
+  /** The close's blockhash ran out before it landed: it can never land. Prepare it again. */
+  | "expired"
   | "simulation_failed"
   /** The close landed, and the program refused it. */
   | "close_failed"
@@ -236,6 +236,7 @@ export type CloseSaleErrorCode =
 export const CLOSE_SALE_STATUS: Record<CloseSaleErrorCode, number> = {
   signed_out: 401,
   rate_limited: 429,
+  close_pending: 409,
   no_wallet: 403,
   no_token: 404,
   launches_not_open: 409,
@@ -243,23 +244,17 @@ export const CLOSE_SALE_STATUS: Record<CloseSaleErrorCode, number> = {
   reopened: 409,
   empty_sale: 409,
   no_pull_key: 409,
-  close_pending: 409,
   payer_low: 503,
-  no_free_nonce: 503,
   bad_transaction: 400,
   not_own_wallet: 403,
-  nonce_taken: 409,
-  stale_nonce: 409,
+  expired: 409,
   simulation_failed: 422,
   close_failed: 409,
   send_failed: 502,
 };
 
-/** The refusals that mean "this signed close can't land: prepare a new one". */
-export const PREPARE_AGAIN_CODES: readonly CloseSaleErrorCode[] = [
-  "nonce_taken",
-  "stale_nonce",
-];
+/** The refusals that mean "this signed close can never land: prepare a new one". */
+export const PREPARE_AGAIN_CODES: readonly CloseSaleErrorCode[] = ["expired"];
 
 export class CloseSaleError extends Error {
   readonly status: number;
@@ -277,22 +272,28 @@ export class CloseSaleError extends Error {
 export type CloseSaleResult =
   /** The sale is closed. `signature` is this close's, when it is known to be the one that landed. */
   | { status: "closed"; signature?: Signature; launch: LaunchOutcome }
-  /** Sent, not landed yet: Bench keeps sending it. */
-  | { status: "pending"; signature: Signature };
+  /**
+   * What became of the close isn't known yet: it was sent and the RPC
+   * stopped answering before it was seen to land (`signature` is this
+   * close's), or one look said its blockhash ran out and the next didn't. It
+   * may still land until its blockhash runs out. Asked again with the same
+   * close, the relay says what became of it.
+   */
+  | { status: "pending"; signature?: Signature };
 
 const badTransaction = (message: string) =>
   new CloseSaleError("bad_transaction", message);
 
-const nonceTaken = () =>
+const closeFailed = () =>
   new CloseSaleError(
-    "nonce_taken",
-    "Another close took this nonce; prepare the close again"
+    "close_failed",
+    "The close was refused on-chain and nothing changed; try again"
   );
 
-const staleNonce = () =>
+const expired = () =>
   new CloseSaleError(
-    "stale_nonce",
-    "The nonce has moved on, so this close can't land; prepare it again"
+    "expired",
+    "The close's blockhash ran out before it landed, so it can't land any more; prepare it again"
   );
 
 const nowSeconds = (deps: { now?: () => bigint }) =>
@@ -304,8 +305,11 @@ const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
 const defaultSleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** AdvanceNonceAccount's data: the System Program's instruction 4, a u32. */
-const ADVANCE_NONCE_ACCOUNT_DATA = new Uint8Array([4, 0, 0, 0]);
+/** The error an RPC answers for a transaction whose blockhash it doesn't know (any more). */
+const BLOCKHASH_NOT_FOUND = "BlockhashNotFound";
+
+/** The error a simulation answers for a transaction that has landed already, refused or not. */
+const ALREADY_PROCESSED = "AlreadyProcessed";
 
 // ---------------------------------------------------------------- the chain
 
@@ -364,34 +368,13 @@ async function readOwnToken(
   );
 }
 
-/**
- * A close's nonce account and its owner's token, in one read: one moment of
- * the chain. A landing advances the nonce and closes the sale at once, so it
- * shows in both or in neither.
- */
-async function readCloseState(
+/** The same, where a failed read is no answer: undefined. */
+const readOwnTokenIfAnswered = (
   deps: Pick<CloseSaleDependencies, "accounts">,
-  close: { nonceAccount: Address; owner: Address },
+  wallet: Address,
   programAddress: Address
-): Promise<{ nonce: NonceAccount | null; token: OwnToken | null }> {
-  const [tokenAddress] = await findTokenStatePda(
-    { owner: close.owner },
-    { programAddress }
-  );
-  const [nonce, token] = await deps.accounts.getAccounts([
-    close.nonceAccount,
-    tokenAddress,
-  ]);
-  return {
-    nonce: decodeNonceAccount(nonce ?? null),
-    token: decodeOwnToken(
-      token ?? null,
-      tokenAddress,
-      close.owner,
-      programAddress
-    ),
-  };
-}
+): Promise<OwnToken | null | undefined> =>
+  readOwnToken(deps, wallet, programAddress).catch(() => undefined);
 
 /** Closed (and not lapsed) or live: a close has nothing left to do. */
 const isClosed = (token: OwnToken, deps: { now?: () => bigint }) =>
@@ -405,13 +388,6 @@ const saleNotOpen = (token: OwnToken) =>
       ? "Your token is already live"
       : "Your trusted sale is already closed; its launch follows"
   );
-
-/** Whether the nonce account still holds the value a close was signed for. */
-const holdsNonce = (
-  account: NonceAccount | null,
-  authority: Address,
-  nonce: Nonce
-) => !!account && account.authority === authority && account.nonce === nonce;
 
 /**
  * What `close_sale` checks besides the phase (close_sale.rs), so the member
@@ -484,60 +460,6 @@ async function checkClosePreconditions(
 
 // ---------------------------------------------------------------- the transaction
 
-/** A signed close as its row and the relay's memory hold it. */
-type SignedClose = {
-  transaction: Transaction;
-  /** The fee payer's signature: the transaction's id. */
-  signature: Signature;
-  /** `close_sale`'s first account: the owner's wallet. */
-  owner: Address;
-  nonceAccount: Address;
-  nonceAuthority: Address;
-  /** The value the transaction is valid for. */
-  nonce: Nonce;
-};
-
-/** A row and the close it holds. */
-type ClaimedClose = { row: PendingCloseClaim; close: SignedClose };
-
-/**
- * Reads a row as a signed close on the row's own nonce account:
- * `[AdvanceNonceAccount, close_sale]` with the fee payer's signature. Null
- * for anything else. The relay checked every row fully before writing it;
- * this only reads back what the resend needs.
- */
-function readPendingClose(row: PendingCloseClaim): SignedClose | null {
-  try {
-    const transaction = decodeWireTransaction(row.transaction);
-    const compiled = getCompiledTransactionMessageDecoder().decode(
-      transaction.messageBytes
-    );
-    if (compiled.version !== 1) return null;
-    const { instructions } = decompileTransactionMessage(compiled);
-    if (instructions.length !== 2) return null;
-    const [advance, close] = instructions;
-    const owner = close.accounts?.[0]?.address;
-    if (
-      !isAdvanceNonceAccountInstruction(advance) ||
-      advance.accounts[0].address !== row.nonceAccount ||
-      !sameBytes(close.data ?? new Uint8Array(), CLOSE_SALE_DISCRIMINATOR) ||
-      !owner
-    )
-      return null;
-    return {
-      transaction,
-      // Throws without the fee payer's signature.
-      signature: getSignatureFromTransaction(transaction),
-      owner,
-      nonceAccount: advance.accounts[0].address,
-      nonceAuthority: advance.accounts[2].address,
-      nonce: compiled.lifetimeToken as string as Nonce,
-    };
-  } catch {
-    return null;
-  }
-}
-
 /** Refuses a budget that's missing, over the caps, or asks for more heap. */
 function checkBudget(
   config: V1TransactionConfig | undefined
@@ -576,18 +498,18 @@ function checkBudget(
  * - a version 1 message a cluster can read as kit does (malformedV1Message),
  *   paid by bench_payer, stating exactly the close's budget
  *   (CLOSE_SALE_BUDGET: no priority fee);
- * - exactly AdvanceNonceAccount, on one of the pool's nonce accounts with
- *   bench_payer as the authority, then `close_sale` with the member's wallet
- *   as owner;
+ * - exactly one instruction, `close_sale` with the member's wallet as owner;
  * - and nothing else: the message must be, byte for byte, the one Bench
- *   builds from those parts, which settles every account, role and order
- *   (the token state and pull keys derived from the wallet included).
- * Returns the nonce account and the value the transaction is valid for.
+ *   builds from those parts on the blockhash the message names, which
+ *   settles every account, role and order (the token state and pull keys
+ *   derived from the wallet included). A durable nonce can't pass: it needs
+ *   an instruction before the close.
+ * Returns the blockhash the transaction is valid for.
  */
 async function checkCloseSaleTransaction(
   transaction: Transaction,
   expected: { wallet: Address; benchPayer: Address; programAddress: Address }
-): Promise<{ nonceAccount: Address; nonce: Nonce }> {
+): Promise<{ blockhash: Blockhash }> {
   const { wallet, benchPayer, programAddress } = expected;
   let compiled;
   try {
@@ -626,30 +548,14 @@ async function checkCloseSaleTransaction(
     );
 
   const instructions = message.instructions;
-  if (instructions.length !== 2)
-    throw badTransaction(
-      "A close is exactly AdvanceNonceAccount and close_sale"
-    );
-  const [advance, close] = instructions;
-  const advanced = (advance.accounts ?? []).map((meta) => meta.address);
-  if (
-    advance.programAddress !== SYSTEM_PROGRAM_ADDRESS ||
-    !sameBytes(advance.data ?? new Uint8Array(), ADVANCE_NONCE_ACCOUNT_DATA) ||
-    advanced.length !== 3 ||
-    advanced[1] !== RECENT_BLOCKHASHES_SYSVAR_ADDRESS
-  )
-    throw badTransaction("The first instruction must be AdvanceNonceAccount");
-  const nonceAccount = advanced[0];
-  if (!(await closeNonceAddresses(benchPayer)).includes(nonceAccount))
-    throw badTransaction("The nonce account isn't one of Bench's");
-  if (advanced[2] !== benchPayer)
-    throw badTransaction("The nonce's authority must be Bench's payer");
-
+  if (instructions.length !== 1)
+    throw badTransaction("A close is exactly close_sale, and nothing else");
+  const [close] = instructions;
   if (
     close.programAddress !== programAddress ||
     !sameBytes(close.data ?? new Uint8Array(), CLOSE_SALE_DISCRIMINATOR)
   )
-    throw badTransaction("The second instruction must be close_sale");
+    throw badTransaction("The instruction must be close_sale");
   const named = (close.accounts ?? []).map((meta) => meta.address);
   if (named.length !== 4)
     throw badTransaction("The close_sale instruction has unexpected accounts");
@@ -659,18 +565,18 @@ async function checkCloseSaleTransaction(
       "You can only close your own trusted sale"
     );
 
-  const nonce = compiled.lifetimeToken as string as Nonce;
+  const blockhash = compiled.lifetimeToken as string as Blockhash;
   const prepared = await buildCloseSaleTransaction({
     benchPayer,
     owner: wallet,
-    nonceAccount,
-    nonce,
+    // Not part of the message: it only tells a client when to give up.
+    lifetime: { blockhash, lastValidBlockHeight: 0n },
     config: CLOSE_SALE_BUDGET,
     programAddress,
   });
   if (!sameBytes(prepared.messageBytes, transaction.messageBytes))
     throw badTransaction("The transaction isn't the close Bench prepared");
-  return { nonceAccount, nonce };
+  return { blockhash };
 }
 
 /** The member's own signature, made in their browser; bench_payer's slot still empty. */
@@ -701,66 +607,6 @@ async function checkMemberSignature(
   if (!valid) throw badTransaction("Your signature is missing or invalid");
 }
 
-// ---------------------------------------------------------------- where a signed close stands
-
-/**
- * What the owner is told:
- * - landed: this close is confirmed, or the sale is closed or live anyway;
- * - failed: this close landed and the program refused it;
- * - expired: its nonce has moved on without it;
- * - pending: it can still land, and the sale is still open.
- * `ours`: this close's own signature is the confirmed one.
- *
- * What happens to its row:
- * `alive`: the close can still land: its signature isn't confirmed and its
- * nonce is unused. Its row stays and its bytes are sent again. Every pending
- * close is alive, and so is a landed one that another close got ahead of:
- * sent again, the program refuses it, and that uses up its nonce.
- */
-type CloseStanding = {
-  outcome: "landed" | "failed" | "expired" | "pending";
-  ours: boolean;
-  alive: boolean;
-};
-
-const STILL_PENDING: CloseStanding = {
-  outcome: "pending",
-  ours: false,
-  alive: true,
-};
-
-/**
- * Where a signed close stands: its signature's status, and the nonce account
- * and the owner's token as one moment of the chain shows them. The status
- * not answering leaves the chain's own word.
- */
-async function closeStanding(
-  close: SignedClose,
-  deps: Pick<CloseSaleDependencies, "accounts" | "rpc" | "now">,
-  programAddress: Address,
-  searchHistory: boolean
-): Promise<CloseStanding> {
-  const { nonce, token } = await readCloseState(deps, close, programAddress);
-  const status = await deps.rpc
-    .signatureStatus(close.signature, searchHistory)
-    .catch(() => null);
-  if (status?.confirmed && !status.err)
-    return { outcome: "landed", ours: true, alive: false };
-  // A confirmed signature never lands a second time, and no close lands once
-  // its nonce has moved on.
-  const alive =
-    !status?.confirmed && holdsNonce(nonce, close.nonceAuthority, close.nonce);
-  // Another close of the owner's got there first, which is success for the
-  // owner. This one "fails harmlessly" when it lands; until then it is alive.
-  if (token && isClosed(token, deps))
-    return { outcome: "landed", ours: false, alive };
-  if (status?.confirmed)
-    return { outcome: "failed", ours: false, alive: false };
-  return alive
-    ? STILL_PENDING
-    : { outcome: "expired", ours: false, alive: false };
-}
-
 // ---------------------------------------------------------------- prepare
 
 async function ownWallet(
@@ -780,44 +626,10 @@ async function ownWallet(
 }
 
 /**
- * Refuses while another close of this owner's is still on its way: Bench
- * keeps sending that one, and a second would only take a nonce account from
- * someone else. A row of theirs whose close can't land anymore goes instead,
- * so it never blocks the owner. One that another close got ahead of keeps its
- * row, and with it its nonce account, until it has used up its nonce.
- * Returns the rows that remain.
- */
-async function refuseSecondClose(
-  wallet: Address,
-  rows: readonly PendingClose[],
-  deps: Pick<CloseSaleDependencies, "accounts" | "rpc" | "now" | "pending">,
-  programAddress: Address
-): Promise<PendingClose[]> {
-  const remaining: PendingClose[] = [];
-  for (const row of rows) {
-    const close = readPendingClose(row);
-    if (close?.owner !== wallet) {
-      remaining.push(row);
-      continue;
-    }
-    const standing = await closeStanding(close, deps, programAddress, true);
-    if (standing.outcome === "pending")
-      throw new CloseSaleError(
-        "close_pending",
-        "Your close is already on its way; Bench keeps sending it until it lands"
-      );
-    if (standing.alive) remaining.push(row);
-    else await deps.pending.release(row);
-  }
-  return remaining;
-}
-
-/**
  * Builds the unsigned close for the signed-in member's own token: the
- * program's preconditions and bench_payer's balance first, then a free nonce
- * account with its current value, then `[AdvanceNonceAccount, close_sale]`,
- * simulated. Returns base64 wire bytes with empty signatures. Nothing is
- * reserved: the relay claims the nonce account.
+ * program's preconditions and bench_payer's balance first, then
+ * `[close_sale]` on a recent blockhash, simulated. Returns base64 wire bytes
+ * with empty signatures. Nothing is reserved or stored.
  */
 export async function prepareCloseSale(
   member: CloseSaleMember | null,
@@ -836,40 +648,32 @@ export async function prepareCloseSale(
   if (isClosed(token, deps)) throw saleNotOpen(token);
   await checkClosePreconditions(wallet, token, deps, programAddress);
 
-  const rows = await refuseSecondClose(
-    wallet,
-    await deps.pending.list(),
-    deps,
-    programAddress
-  );
-
-  // A free nonce account, at random: prepare reserves nothing, so two owners
-  // preparing at once should rarely pick the same one.
-  const claimed = new Set(rows.map((row) => row.nonceAccount));
-  const free = (await listCloseNonces(deps.accounts, benchPayer)).filter(
-    (nonce) => !claimed.has(nonce.address)
-  );
-  if (free.length === 0)
+  let lifetime;
+  try {
+    lifetime = await deps.rpc.latestBlockhash();
+  } catch {
     throw new CloseSaleError(
-      "no_free_nonce",
-      "Bench is busy with other closes right now; try again in a moment"
+      "send_failed",
+      "The RPC didn't answer with a blockhash"
     );
-  const pick = deps.pick ?? ((count) => Math.floor(Math.random() * count));
-  const chosen = free[pick(free.length)];
-
+  }
   const transaction = getBase64EncodedWireTransaction(
     await buildCloseSaleTransaction({
       benchPayer,
       owner: wallet,
-      nonceAccount: chosen.address,
-      nonce: chosen.nonce,
+      lifetime: {
+        blockhash: lifetime.blockhash as Blockhash,
+        lastValidBlockHeight: lifetime.lastValidBlockHeight,
+      },
       config: CLOSE_SALE_BUDGET,
       programAddress,
     })
   );
   let simulation;
   try {
-    simulation = await deps.rpc.simulate(transaction);
+    simulation = await deps.rpc.simulate(transaction, {
+      replaceRecentBlockhash: true,
+    });
   } catch {
     throw new CloseSaleError(
       "send_failed",
@@ -878,9 +682,7 @@ export async function prepareCloseSale(
   }
   if (simulation.err) {
     // Another close of the owner's may have landed a moment ago.
-    const now = await readOwnToken(deps, wallet, programAddress).catch(
-      () => null
-    );
+    const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
     if (now && isClosed(now, deps)) throw saleNotOpen(now);
     throw new CloseSaleError(
       "simulation_failed",
@@ -938,91 +740,81 @@ async function closedResult(
 }
 
 /**
- * Answers for a claimed close once it is known where it stands. The row goes
- * unless the close can still land; then it stays for the settle job, which
- * sends it again: until it lands, or, where another close got ahead of it,
- * until the program has refused it.
+ * The answer for a close whose blockhash one look said had run out, without
+ * its landing being seen. One look isn't enough: a block may have taken the
+ * close in the last moment, and a node of a pooled RPC that hasn't seen the
+ * block behind a fresh blockhash yet answers "not valid" too. So
+ * CLOSE_EXPIRY_GRACE_MS after the first look (`wait`, where nobody has waited
+ * since it; the sender has), the token is read and the blockhash looked at
+ * again:
+ * - closed by then, by this close or another: "closed";
+ * - the blockhash still not valid: `expired`, this close never landed and
+ *   never will, and the owner's browser prepares a new one;
+ * - valid after all, or no answer: "pending" (`signature` where it was sent),
+ *   and the owner's browser asks again with the same close.
  */
-async function answerClaimed(
-  standing: CloseStanding,
-  claimed: ClaimedClose,
-  token: OwnToken,
-  deps: Pick<CloseSaleDependencies, "pending" | "launch" | "timing">
-): Promise<CloseSaleResult> {
-  const { signature } = claimed.close;
-  if (standing.outcome === "pending") return { status: "pending", signature };
-  // The settle job removes the row if this fails.
-  if (!standing.alive)
-    await deps.pending.release(claimed.row).catch(() => false);
-  if (standing.outcome === "landed")
-    return await closedResult(
-      token,
-      standing.ours ? signature : undefined,
-      deps
-    );
-  if (standing.outcome === "failed")
-    throw new CloseSaleError(
-      "close_failed",
-      "The close was refused on-chain and nothing changed; try again"
-    );
-  throw staleNonce();
-}
-
-/**
- * Sends a claimed close again and again, looking each time where it stands,
- * until it has landed, can't land anymore, or time runs out. Then answers.
- */
-async function sendUntilSettled(
-  claimed: ClaimedClose,
-  token: OwnToken,
+async function afterRunOut(
+  wallet: Address,
+  blockhash: Blockhash,
   deps: CloseSaleDependencies,
-  programAddress: Address
+  programAddress: Address,
+  { wait, signature }: { wait: boolean; signature?: Signature }
 ): Promise<CloseSaleResult> {
-  const sleep = deps.timing?.sleep ?? defaultSleep;
-  const clock = deps.timing?.clock ?? Date.now;
-  const interval = deps.timing?.resendIntervalMs ?? CLOSE_RESEND_INTERVAL_MS;
-  const deadline =
-    clock() + (deps.timing?.confirmTimeoutMs ?? CLOSE_CONFIRM_TIMEOUT_MS);
-  const wire = claimed.row.transaction as Base64EncodedWireTransaction;
-
-  let standing = STILL_PENDING;
-  for (;;) {
-    try {
-      await deps.rpc.send(wire);
-    } catch {
-      // Sent again at the next interval.
-    }
-    await sleep(Math.max(0, Math.min(interval, deadline - clock())));
-    // The chain not answering leaves the row: the settle job goes on.
-    standing = await closeStanding(
-      claimed.close,
-      deps,
-      programAddress,
-      false
-    ).catch(() => STILL_PENDING);
-    if (standing.outcome !== "pending" || clock() >= deadline) break;
-  }
-  return await answerClaimed(standing, claimed, token, deps);
+  if (wait)
+    await (deps.timing?.sleep ?? defaultSleep)(
+      deps.timing?.expiryGraceMs ?? CLOSE_EXPIRY_GRACE_MS
+    );
+  const token = await readOwnTokenIfAnswered(deps, wallet, programAddress);
+  if (token === undefined)
+    throw new CloseSaleError("send_failed", "The chain couldn't be read");
+  if (token && isClosed(token, deps))
+    return await closedResult(token, undefined, deps);
+  const valid = await deps.rpc.blockhashValid(blockhash).catch(() => null);
+  if (valid === false) throw expired();
+  return { status: "pending", ...(signature ? { signature } : {}) };
 }
 
 /**
  * Relays the member's signed close. It checks everything again, trusting
  * nothing from prepare:
  * - v1, fee payer bench_payer, exactly the close's budget;
- * - exactly `[AdvanceNonceAccount, close_sale]`, byte for byte the message
- *   Bench builds for the member's own wallet on one of its nonce accounts;
+ * - exactly `close_sale`, byte for byte the message Bench builds for the
+ *   member's own wallet on the blockhash the message names;
  * - the member's signature valid, bench_payer's slot empty;
- * - the nonce the account's current value;
  * - the program's preconditions and bench_payer's balance.
- * Then it simulates, adds bench_payer's signature, claims the nonce account
- * and sends until the close lands; then it asks for the launch.
+ * Then it simulates, adds bench_payer's signature and sends until the close
+ * lands or its blockhash runs out; then it asks for the launch.
+ *
+ * One relayed close per member at a time (`deps.inFlight`): one asked for
+ * meanwhile is refused as "close_pending" before anything is read.
  *
  * Idempotent: once the sale is closed or live it answers "closed" (and asks
- * for the launch of a closed one), and the same signed close sent again
- * while it is on its way joins it instead of starting anything new.
+ * for the launch of a closed one) without signing anything, and a close
+ * whose blockhash has run out is answered "closed" or "expired" without
+ * signing anything. So the owner's browser may ask about the same close as
+ * often as it needs to.
  */
 export async function relayCloseSale(
   member: CloseSaleMember | null,
+  transaction: string,
+  deps: CloseSaleDependencies
+): Promise<CloseSaleResult> {
+  if (!member) throw new CloseSaleError("signed_out", "Sign in first");
+  if (deps.inFlight && !deps.inFlight.begin(member.id))
+    throw new CloseSaleError(
+      "close_pending",
+      "A close of yours is still on its way; ask again in a few seconds"
+    );
+  try {
+    return await relayOwnClose(member, transaction, deps);
+  } finally {
+    deps.inFlight?.end(member.id);
+  }
+}
+
+/** The relay itself, for the signed-in member (relayCloseSale). */
+async function relayOwnClose(
+  member: CloseSaleMember,
   transaction: string,
   deps: CloseSaleDependencies
 ): Promise<CloseSaleResult> {
@@ -1037,58 +829,27 @@ export async function relayCloseSale(
   }
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const benchPayer = deps.benchPayer.address;
-  const { nonceAccount, nonce } = await checkCloseSaleTransaction(decoded, {
+  const { blockhash } = await checkCloseSaleTransaction(decoded, {
     wallet,
     benchPayer,
     programAddress,
   });
   await checkMemberSignature(decoded, wallet, benchPayer);
 
-  const state = await readCloseState(
-    deps,
-    { nonceAccount, owner: wallet },
-    programAddress
-  );
-  const { token } = state;
+  const token = await readOwnToken(deps, wallet, programAddress);
   if (!token) throw new CloseSaleError("no_token", "You have no token yet");
-
-  /** The row, if it holds this very close. */
-  const sameClose = (row: PendingClose | null): ClaimedClose | null => {
-    const close = row ? readPendingClose(row) : null;
-    return row &&
-      close &&
-      sameBytes(close.transaction.messageBytes, decoded.messageBytes)
-      ? { row, close }
-      : null;
-  };
-  const held = await deps.pending.find(nonceAccount);
-  const onItsWay = sameClose(held);
-
-  if (onItsWay) {
-    // Relayed before: say what became of it, or go on sending it. Its row
-    // goes only once it can't land anymore, also where the sale is closed.
-    const standing = await closeStanding(
-      onItsWay.close,
-      deps,
-      programAddress,
-      true
-    );
-    return standing.outcome === "pending"
-      ? await sendUntilSettled(onItsWay, token, deps, programAddress)
-      : await answerClaimed(standing, onItsWay, token, deps);
-  }
-  // Closed already, by another close: "fails harmlessly" is success. This one
-  // lacks bench_payer's signature, so it can't land and nothing is kept.
+  // Closed already: by this close, asked about again, or by another one.
+  // Nothing is signed; the launch follows.
   if (isClosed(token, deps)) return await closedResult(token, undefined, deps);
-  if (held) throw nonceTaken();
-  if (!holdsNonce(state.nonce, benchPayer, nonce)) throw staleNonce();
+  // A close whose blockhash has run out can never land: nothing is signed,
+  // and Bench says what became of it. An RPC that doesn't answer leaves it
+  // to the simulation below.
+  const valid = await deps.rpc.blockhashValid(blockhash).catch(() => null);
+  if (valid === false)
+    return await afterRunOut(wallet, blockhash, deps, programAddress, {
+      wait: true,
+    });
 
-  await refuseSecondClose(
-    wallet,
-    await deps.pending.list(),
-    deps,
-    programAddress
-  );
   await checkClosePreconditions(wallet, token, deps, programAddress);
 
   // Simulated as the member sent it: bench_payer signs only what passed, and
@@ -1105,15 +866,29 @@ export async function relayCloseSale(
     );
   }
   if (simulation.err) {
-    // Another close may have landed, or the nonce moved on, a moment ago.
-    const now = await readCloseState(
-      deps,
-      { nonceAccount, owner: wallet },
-      programAddress
-    );
-    if (now.token && isClosed(now.token, deps))
-      return await closedResult(now.token, undefined, deps);
-    if (!holdsNonce(now.nonce, benchPayer, nonce)) throw staleNonce();
+    // Another close may have landed a moment ago, or the blockhash run out.
+    const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
+    if (now && isClosed(now, deps))
+      return await closedResult(now, undefined, deps);
+    // A look like any other: the simulation's node may be behind too.
+    if (simulation.err === BLOCKHASH_NOT_FOUND)
+      return await afterRunOut(wallet, blockhash, deps, programAddress, {
+        wait: true,
+      });
+    // This very close landed already, and the answer about it was lost: a
+    // close that landed refused leaves the sale open. A moment later the
+    // token says which, also where the RPC's node was behind.
+    if (simulation.err === ALREADY_PROCESSED) {
+      await (deps.timing?.sleep ?? defaultSleep)(
+        deps.timing?.expiryGraceMs ?? CLOSE_EXPIRY_GRACE_MS
+      );
+      const later = await readOwnTokenIfAnswered(deps, wallet, programAddress);
+      if (later === undefined)
+        throw new CloseSaleError("send_failed", "The chain couldn't be read");
+      if (later && isClosed(later, deps))
+        return await closedResult(later, undefined, deps);
+      throw closeFailed();
+    }
     throw new CloseSaleError(
       "simulation_failed",
       "The close failed in simulation",
@@ -1125,7 +900,7 @@ export async function relayCloseSale(
     new Uint8Array(decoded.messageBytes)
   );
   // Checked here, since no RPC verifies it before the send: a close with a
-  // bad signature would be sent forever without landing.
+  // bad signature would be sent until its blockhash ran out, for nothing.
   if (
     !(await verifySignature(
       await getPublicKeyFromAddress(benchPayer),
@@ -1138,79 +913,29 @@ export async function relayCloseSale(
     ...decoded,
     signatures: { ...decoded.signatures, [benchPayer]: payerSignature },
   };
-  const claimed: ClaimedClose = {
-    row: {
-      nonceAccount,
-      transaction: getBase64EncodedWireTransaction(signed),
-    },
-    close: {
-      transaction: signed,
-      signature: getSignatureFromTransaction(signed),
-      owner: wallet,
-      nonceAccount,
-      nonceAuthority: benchPayer,
-      nonce,
-    },
-  };
+  const signature = getSignatureFromTransaction(signed);
 
-  // The claim, before the first send: from here on the row carries the close.
-  if (!(await deps.pending.claim(claimed.row))) {
-    // Lost the race for the nonce account: to this same close relayed twice
-    // at once, or to another one.
-    const winner = sameClose(await deps.pending.find(nonceAccount));
-    if (winner)
-      return await sendUntilSettled(winner, token, deps, programAddress);
-    const tokenNow = await readOwnToken(deps, wallet, programAddress);
-    if (tokenNow && isClosed(tokenNow, deps))
-      return await closedResult(tokenNow, undefined, deps);
-    throw nonceTaken();
-  }
-  return await sendUntilSettled(claimed, token, deps, programAddress);
-}
-
-// ---------------------------------------------------------------- the settle job
-
-/**
- * Goes through every pending close, for the settle job:
- * - it can still land (its signature isn't confirmed and its nonce is
- *   unused): the stored bytes are sent again and the row stays, counted as
- *   pending. That holds too where another close has closed the sale in the
- *   meantime: sent again, the program refuses this one, which uses up its
- *   nonce, and the next run finds it done;
- * - landed (its signature is confirmed without an error, or the sale is
- *   closed or live and this close can't land anymore): the row goes;
- * - can't land anymore otherwise (it failed on-chain, its nonce moved on
- *   without it, or the row isn't a signed close): the row is dropped.
- * Returns counts only and logs nothing: a row names its owner's wallet.
- */
-export async function resendPendingCloses(
-  deps: Pick<
-    CloseSaleDependencies,
-    "accounts" | "rpc" | "pending" | "now" | "programAddress"
-  >
-): Promise<{ landed: number; pending: number; dropped: number }> {
-  const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  const counts = { landed: 0, pending: 0, dropped: 0 };
-  for (const row of await deps.pending.list()) {
-    const close = readPendingClose(row);
-    const standing: CloseStanding = close
-      ? // The chain not answering leaves the row; sending it again is harmless.
-        await closeStanding(close, deps, programAddress, true).catch(
-          () => STILL_PENDING
-        )
-      : { outcome: "expired", ours: false, alive: false };
-    if (standing.alive) {
-      try {
-        await deps.rpc.send(row.transaction as Base64EncodedWireTransaction);
-      } catch {
-        // Sent again by the next run.
-      }
-      counts.pending += 1;
-      continue;
-    }
-    await deps.pending.release(row);
-    if (standing.outcome === "landed") counts.landed += 1;
-    else counts.dropped += 1;
-  }
-  return counts;
+  const outcome = await deps.sender.submit({
+    wire: getBase64EncodedWireTransaction(signed),
+    signature,
+    blockhash,
+  });
+  if (outcome.status === "landed")
+    return await closedResult(token, signature, deps);
+  if (outcome.status === "expired")
+    // The sender looked at the blockhash and waited the grace already: the
+    // token and a second look say the rest.
+    return await afterRunOut(wallet, blockhash, deps, programAddress, {
+      wait: false,
+      signature,
+    });
+  // Landed and refused, or not seen to land while the RPC stopped answering:
+  // another close of the owner's may have got there first.
+  const now = await readOwnTokenIfAnswered(deps, wallet, programAddress);
+  if (now && isClosed(now, deps))
+    return await closedResult(now, undefined, deps);
+  if (outcome.status === "landed-with-error") throw closeFailed();
+  // It may still land until its blockhash runs out. Asked again with the
+  // same close, the relay says what became of it.
+  return { status: "pending", signature };
 }

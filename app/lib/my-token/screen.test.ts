@@ -129,7 +129,6 @@ describe("the close's control", () => {
       view: v,
       launchesOpen: true,
       hasPasskey: true,
-      pendingClose: false,
       nowSeconds: NOW,
       ...over,
     });
@@ -146,7 +145,8 @@ describe("the close's control", () => {
     // The lapse is now: a day to wait, whatever else holds.
     expect(
       box(view({ phase: SalePhase.Closed, closedAt: BigInt(NOW - 7 * DAY) }), {
-        pendingClose: true,
+        launchesOpen: false,
+        hasPasskey: false,
       })
     ).toEqual({ kind: "reopened", from: BigInt(NOW + DAY) });
     // Reopened half a day ago by a withdrawal, which stored the lapse's time.
@@ -165,17 +165,17 @@ describe("the close's control", () => {
     expect(box(view(), { hasPasskey: false })).toEqual({ kind: "no_passkey" });
   });
 
-  test("nothing committed, launches closed, a close on its way, a sale already closed", () => {
+  test("nothing committed, launches closed, a sale already closed", () => {
     expect(box(view({ presaleTotal: 0n, depositors: 0 }))).toEqual({
       kind: "empty",
     });
     expect(box(view(), { launchesOpen: false })).toEqual({
       kind: "launches_closed",
     });
-    expect(box(view(), { pendingClose: true })).toEqual({ kind: "pending" });
     expect(
       box(view({ phase: SalePhase.Closed, closedAt: BigInt(NOW - DAY) }), {
-        pendingClose: true,
+        launchesOpen: false,
+        hasPasskey: false,
       })
     ).toEqual({ kind: "closed" });
   });
