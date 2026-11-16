@@ -3,7 +3,6 @@ export {
   connectionRequestStatus,
   connectionRequests,
   connections,
-  pendingCloses,
   pullCheckOutflows,
   pullChecks,
   sessions,
