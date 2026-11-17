@@ -54,7 +54,6 @@ describe("migration 0012", () => {
     expect({ idx: own.idx, tag: own.tag }).toEqual({ idx: 12, tag: "0012_token_holders" });
     // Drizzle applies a migration only if it is newer than the last one the database recorded.
     for (const entry of journal.entries.slice(0, 12)) expect(entry.when).toBeLessThan(own.when);
-    expect(journal.entries).toHaveLength(13);
   });
 
   test("creates the two tables, a holder's reference to its token's read and the app's grants, and touches nothing else", () => {

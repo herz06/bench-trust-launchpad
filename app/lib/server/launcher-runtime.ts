@@ -10,11 +10,7 @@ import {
   listUnpaidLaunches,
   listUnpaidTickets,
 } from "./launch-chain";
-import type {
-  LauncherDependencies,
-  PendingCloses,
-  SettleDependencies,
-} from "./launcher";
+import type { LauncherDependencies, SettleDependencies } from "./launcher";
 import { createAccountReader } from "./token-chain";
 
 /**
@@ -46,20 +42,15 @@ export async function createLauncherDependencies(
 }
 
 /**
- * The catch-up job's dependencies (scripts/settle-sales.ts). The owners'
- * pending closes come from the close flow, which keeps them; everything else
- * is listed from the chain.
+ * The catch-up job's dependencies (scripts/settle-sales.ts): everything it
+ * works on is listed from the chain.
  */
 export async function createSettleDependencies(
-  options: LauncherRuntimeOptions & {
-    pendingCloses: PendingCloses;
-    print(line: string): void;
-  }
+  options: LauncherRuntimeOptions & { print(line: string): void }
 ): Promise<SettleDependencies> {
   const rpcUrl = options.rpcUrl ?? serverEnv.SOLANA_RPC_URL;
   return {
     ...(await createLauncherDependencies({ ...options, rpcUrl })),
-    pendingCloses: options.pendingCloses,
     listClosedSales: () => listSalesInPhase(rpcUrl, SalePhase.Closed),
     listUnpaidLaunches: () => listUnpaidLaunches(rpcUrl),
     listEmptyTickets: () => listEmptyTickets(rpcUrl),

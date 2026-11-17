@@ -8,7 +8,6 @@ import { claimFees } from "@/app/lib/claim-fees/client";
 import {
   closeTrustedSale,
   CloseSaleRequestError,
-  resumeCloseSale,
   type CloseSaleOutcome,
 } from "@/app/lib/close-sale/client";
 import { useMarketToken } from "@/app/lib/hooks/use-market";
@@ -135,14 +134,6 @@ export function ProfileView({
     </AppShell>
   );
 }
-
-/** What a relay answers about a close that can't land any more, or that landed and was refused: it is let go. */
-const CANT_LAND: ReadonlySet<string> = new Set([
-  "stale_nonce",
-  "nonce_taken",
-  "close_failed",
-  "sale_not_open",
-]);
 
 /** The clock in milliseconds, read again every five seconds. */
 function useNow(): number {
@@ -392,37 +383,6 @@ function MyTokenSection({
     wallet,
     live ? { mint: live.mint, pool: live.pool } : null
   );
-  // A signed close that may be on its way, kept for this tab across a
-  // reload, per wallet: it is asked about again without a second signature.
-  const closeKey = `bench-close:${wallet}`;
-  const [pendingClose, setPendingCloseState] = useState<string | null>(() => {
-    try {
-      return window.sessionStorage.getItem(closeKey);
-    } catch {
-      return null;
-    }
-  });
-  const setPendingClose = (value: string | null) => {
-    setPendingCloseState(value);
-    try {
-      if (value === null) window.sessionStorage.removeItem(closeKey);
-      else window.sessionStorage.setItem(closeKey, value);
-    } catch {
-      // Kept for this page only.
-    }
-  };
-  // Once the sale is closed or live, there is no close to ask about: what
-  // was kept is let go.
-  const saleOpen = view.kind === "sale" && view.phase !== "closed";
-  const openClose = saleOpen ? pendingClose : null;
-  useEffect(() => {
-    if (saleOpen) return;
-    try {
-      window.sessionStorage.removeItem(closeKey);
-    } catch {
-      // Nothing kept.
-    }
-  }, [saleOpen, closeKey]);
   const [asking, setAsking] = useState<
     "close" | "publish" | "publish_again" | "pull" | null
   >(null);
@@ -433,7 +393,6 @@ function MyTokenSection({
     view,
     launchesOpen: read.launchesOpen,
     hasPasskey: read.hasPasskey,
-    pendingClose: openClose !== null,
     nowSeconds: Math.floor(now / 1000),
   });
   const claim = claimBoxOf(view, claimable, lamports);
@@ -462,14 +421,6 @@ function MyTokenSection({
 
   /** What a close came to, said once it is known. */
   function closed(outcome: CloseSaleOutcome) {
-    if (outcome.status === "pending") {
-      setPendingClose(outcome.transaction);
-      toast(
-        "Your close is on its way. Press Ask again to see where it stands."
-      );
-      return;
-    }
-    setPendingClose(null);
     toast(
       outcome.launch === "launched"
         ? "Your trusted sale is closed and your token is live."
@@ -479,18 +430,13 @@ function MyTokenSection({
 
   function runClose() {
     setAsking(null);
-    const resume = openClose;
     popup
       .run({
-        label: resume ? "Ask about your close" : "Close your trusted sale",
+        label: "Close your trusted sale",
         run: (reached) =>
           runMyTokenAction(
             "close",
             async (onStage) => {
-              if (resume) {
-                onStage("confirming");
-                return closed(await resumeCloseSale(resume));
-              }
               // Bench's payer as this browser read it from the chain: the
               // only key the close Bench prepares may be paid by.
               const benchPayer = read.benchPayer;
@@ -508,23 +454,9 @@ function MyTokenSection({
               );
             },
             reached
-          ).catch((error: unknown) => {
-            const cause = (error as { cause?: unknown }).cause;
-            // A close that may be on its way is asked about again, never signed twice.
-            if (cause instanceof CloseSaleRequestError && cause.signedClose)
-              setPendingClose(cause.signedClose);
-            // One that can't land any more is let go: a new close is offered.
-            else if (
-              resume &&
-              cause instanceof CloseSaleRequestError &&
-              CANT_LAND.has(cause.code)
-            )
-              setPendingClose(null);
-            throw error;
-          }),
+          ),
         explain: myTokenErrorMessage,
-        // Asking about a close again is the same close again: not from the pop-up.
-        mayRetry: resume ? () => false : myTokenMayBeRetried,
+        mayRetry: myTokenMayBeRetried,
       })
       .then(
         () => {},
@@ -735,17 +667,15 @@ function MyTokenSection({
             <p>
               {close.kind === "offer"
                 ? `Launch your token: everything committed, ${lamports(close.committed)} now, buys tokens at the opening. Nothing can be deposited or taken back after this. One signature, no passkey.`
-                : close.kind === "pending"
-                  ? "Your close was sent and may land at any moment. Ask again to see where it stands."
-                  : close.kind === "closed"
-                    ? "Your trusted sale is closed. Your token is launching."
-                    : close.kind === "reopened"
-                      ? `Your sale opened again because the launch didn't come within 7 days. Depositors get a day to take their SOL back: you can close it again from ${closableTime(close.from)}.`
-                      : close.kind === "launches_closed"
-                        ? "Bench hasn't opened launches yet."
-                        : close.kind === "empty"
-                          ? "Nothing is committed yet: a sale closes once something is in it."
-                          : "Closing needs a passkey to be set up first: it is what a pull asks for later."}
+                : close.kind === "closed"
+                  ? "Your trusted sale is closed. Your token is launching."
+                  : close.kind === "reopened"
+                    ? `Your sale opened again because the launch didn't come within 7 days. Depositors get a day to take their SOL back: you can close it again from ${closableTime(close.from)}.`
+                    : close.kind === "launches_closed"
+                      ? "Bench hasn't opened launches yet."
+                      : close.kind === "empty"
+                        ? "Nothing is committed yet: a sale closes once something is in it."
+                        : "Closing needs a passkey to be set up first: it is what a pull asks for later."}
             </p>
             {close.kind === "no_passkey" ? (
               <Link className="btn primary" href="/settings">
@@ -755,14 +685,10 @@ function MyTokenSection({
               <button
                 type="button"
                 className="btn primary"
-                disabled={
-                  busy || (close.kind !== "offer" && close.kind !== "pending")
-                }
-                onClick={() =>
-                  close.kind === "pending" ? runClose() : setAsking("close")
-                }
+                disabled={busy || close.kind !== "offer"}
+                onClick={() => setAsking("close")}
               >
-                {close.kind === "pending" ? "Ask again" : "Close trusted sale"}
+                Close trusted sale
               </button>
             )}
           </div>

@@ -135,7 +135,6 @@ import {
   verifyLaunch,
   type LaunchCheck,
   type LauncherDependencies,
-  type PendingCloses,
   type SettleDependencies,
   type SettleOptions,
   type TokenRef,
@@ -3258,26 +3257,17 @@ function scan<T>(w: World, read: (ledger: Ledger, at: Address) => T | null) {
 }
 
 /**
- * The job over a world: the real launcher on the chain in memory, the lists
- * as the chain has them at the moment they're asked for, and a close flow
- * that only counts. `calls` notes each list and the closes, with how many
- * transactions had been sent by then.
+ * The job over a world: the real launcher on the chain in memory, and the
+ * lists as the chain has them at the moment they're asked for. `calls` notes
+ * each list, with how many transactions had been sent by then.
  */
 function job(w: World, overrides: Partial<SettleDependencies> = {}) {
   const lines: string[] = [];
   const calls: string[] = [];
   const note = (what: string) =>
     calls.push(`${what} (after ${w.rpc.sends.length} sends)`);
-  const closes = { landed: 1, pending: 2, dropped: 0 };
-  const pendingCloses: PendingCloses = {
-    resendAll: async () => {
-      note("resend closes");
-      return closes;
-    },
-  };
   const deps: SettleDependencies = {
     ...w.deps,
-    pendingCloses,
     listClosedSales: async (): Promise<SaleSummary[]> => {
       note("list closed sales");
       return scan(w, readState)
@@ -3421,10 +3411,8 @@ describe("settleSales: run", () => {
     const j = job(w);
     const report = await j.run(RUN);
 
-    // The order: nothing is sent before the closes are resent, and each list
-    // is read when its turn comes.
+    // The order: each list is read when its turn comes.
     expect(j.calls).toEqual([
-      "resend closes (after 1 sends)",
       "list closed sales (after 1 sends)",
       "list unpaid launches (after 3 sends)",
       "list empty tickets (after 6 sends)",
@@ -3462,7 +3450,6 @@ describe("settleSales: run", () => {
     expect(report).toEqual({
       mode: "run",
       ok: true,
-      closes: { landed: 1, pending: 2, dropped: 0 },
       closedSales: 3,
       lapsedCloses: 1,
       launched: 2,
@@ -3514,7 +3501,6 @@ describe("settleSales: run", () => {
     expect(j.lines).toEqual([
       "[settle-sales] run: spending at most 1 SOL",
       "[settle-sales] preflight: ok",
-      "[settle-sales] pending closes: landed 1, still waiting 2, dropped 0",
       "[settle-sales] closed sales: 3 (to launch 2, lapsed 1)",
       "[settle-sales] launches: launched 2, already live 0, failed 0",
       "[settle-sales] tokens with unpaid tickets: 3 (7 tickets)",
@@ -3619,66 +3605,6 @@ describe("settleSales: run", () => {
     });
   });
 
-  test("closes that can't be resent don't hold up what the chain shows; the job just isn't ok", async () => {
-    const b = await busyWorld();
-    const j = job(b.w, {
-      pendingCloses: {
-        resendAll: async () => {
-          throw new Error(`${SECRET_RPC_URL}: the database is down`);
-        },
-      },
-    });
-    const report = await j.run(RUN);
-    expect(report).toMatchObject({
-      ok: false,
-      launched: 2,
-      payoutsComplete: 3,
-      ticketsClosed: 1,
-    });
-    expect(report.stopped).toBeUndefined();
-    expect(report.closes).toBeUndefined();
-    expect(j.lines).toContain(
-      "[settle-sales] pending closes: resending them failed"
-    );
-    expectCountsOnly(j.lines);
-  });
-
-  test("what the close flow reports is printed only if it is counts", async () => {
-    const wallet = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T";
-    for (const landed of [wallet, -1, 1.5, Number.NaN]) {
-      const w = await world();
-      const j = job(w, {
-        pendingCloses: {
-          resendAll: async () => ({
-            landed: landed as number,
-            pending: 0,
-            dropped: 0,
-          }),
-        },
-      });
-      const report = await j.run(RUN);
-      expect(report.ok).toBe(false);
-      expect(report.closes).toBeUndefined();
-      expect(j.lines).toContain(
-        "[settle-sales] pending closes: resending them failed"
-      );
-      expectCountsOnly(j.lines);
-    }
-    // The dry run's count as well.
-    const w = await world();
-    const j = job(w, {
-      pendingCloses: {
-        resendAll: async () => ({ landed: 0, pending: 0, dropped: 0 }),
-        count: async () => wallet as unknown as number,
-      },
-    });
-    expect((await j.run({ mode: "dry-run" })).ok).toBe(false);
-    expect(j.lines).toContain(
-      "[settle-sales] pending closes: counting them failed"
-    );
-    expectCountsOnly(j.lines);
-  });
-
   test("one sale's refused launch doesn't hold up the others", async () => {
     const b = await busyWorld();
     b.w.rpc.options.simulationError = (sent) =>
@@ -3724,7 +3650,6 @@ describe("settleSales: run", () => {
     // Nothing was simulated, and the second sale wasn't tried.
     expect(w.rpc.simulations).toHaveLength(0);
     expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
-      "resend closes",
       "list closed sales",
     ]);
     expect(j.lines.slice(-3)).toEqual([
@@ -4081,22 +4006,10 @@ describe("settleSales: dry run", () => {
     const b = await busyWorld();
     const { w } = b;
     const balance = w.balance();
-    let counted = 0;
-    const j = job(w, {
-      pendingCloses: {
-        resendAll: async () => {
-          throw new Error("a dry run must not resend");
-        },
-        count: async () => {
-          counted++;
-          return 2;
-        },
-      },
-    });
+    const j = job(w);
     const report = await j.run({ mode: "dry-run" });
 
     expect(b.sent()).toHaveLength(0);
-    expect(counted).toBe(1);
     expect(w.balance()).toBe(balance);
     // Each launch a run would send, signed and simulated: the older close first.
     const simulated = b.simulated();
@@ -4114,7 +4027,6 @@ describe("settleSales: dry run", () => {
     expect(report).toEqual({
       mode: "dry-run",
       ok: true,
-      pendingCloses: 2,
       closedSales: 3,
       lapsedCloses: 1,
       launched: 0,
@@ -4151,7 +4063,6 @@ describe("settleSales: dry run", () => {
     expect(j.lines).toEqual([
       "[settle-sales] dry run: nothing is sent",
       "[settle-sales] preflight: ok",
-      "[settle-sales] pending closes: 2 waiting (a dry run resends none)",
       "[settle-sales] closed sales: 3 (to launch 2, lapsed 1)",
       "[settle-sales] launch simulations: ok 2, failed 0",
       "[settle-sales] tokens with unpaid tickets: 1 (2 tickets)",
@@ -4162,20 +4073,6 @@ describe("settleSales: dry run", () => {
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
     ]);
     expectCountsOnly(j.lines);
-  });
-
-  test("a close flow that doesn't count its closes: said so, and nothing is resent", async () => {
-    const b = await busyWorld();
-    const j = job(b.w);
-    const report = await j.run({ mode: "dry-run" });
-    expect(report.ok).toBe(true);
-    expect(report.pendingCloses).toBeUndefined();
-    expect(j.calls.map((call) => call.split(" (")[0])).not.toContain(
-      "resend closes"
-    );
-    expect(j.lines).toContain(
-      "[settle-sales] pending closes: not counted (a dry run resends none)"
-    );
   });
 
   test("a launch the cluster would refuse, or a balance short of the cost: not ok, still nothing sent", async () => {
@@ -4222,7 +4119,6 @@ describe("settleSales: dry run", () => {
     expect(j.lines).toEqual([
       "[settle-sales] dry run: nothing is sent",
       "[settle-sales] preflight: ok",
-      "[settle-sales] pending closes: not counted (a dry run resends none)",
       "[settle-sales] closed sales: 0 (to launch 0, lapsed 0)",
       "[settle-sales] tokens with unpaid tickets: 0 (0 tickets)",
       "[settle-sales] empty tickets: 0 (due 0)",
@@ -4549,7 +4445,6 @@ describe("settleSales: restarts and fees", () => {
     const report = await j.run(RUN);
 
     expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
-      "resend closes",
       "list closed sales",
       "list unpaid launches",
       "list empty tickets",
@@ -4611,11 +4506,7 @@ describe("settleSales: restarts and fees", () => {
     const a = await afterPulls();
     const { w } = a;
     const balance = w.balance();
-    const j = job(w, {
-      pendingCloses: {
-        resendAll: async () => ({ landed: 0, pending: 0, dropped: 0 }),
-      },
-    });
+    const j = job(w);
     const report = await j.run({ mode: "dry-run" });
 
     const cost =
@@ -5114,7 +5005,6 @@ describe("settleSales: collections", () => {
 
     // After the restarts, before the fees are forwarded.
     expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
-      "resend closes",
       "list closed sales",
       "list unpaid launches",
       "list empty tickets",
@@ -5806,14 +5696,10 @@ describe("the launcher's dependencies from the settings", () => {
     await new Promise<void>((done) => node.listen(0, "127.0.0.1", done));
     try {
       const { port } = node.address() as AddressInfo;
-      const pendingCloses: PendingCloses = {
-        resendAll: async () => ({ landed: 0, pending: 0, dropped: 0 }),
-      };
       const lines: string[] = [];
       const deps = await createSettleDependencies({
         benchPayer: await testPayer(),
         rpcUrl: `http://127.0.0.1:${port}`,
-        pendingCloses,
         print: (line) => lines.push(line),
       });
       expect(await deps.listClosedSales()).toEqual([
@@ -5842,7 +5728,6 @@ describe("the launcher's dependencies from the settings", () => {
         "getProgramAccounts",
         "getMultipleAccounts",
       ]);
-      expect(deps.pendingCloses).toBe(pendingCloses);
       deps.print("a line");
       expect(lines).toEqual(["a line"]);
     } finally {

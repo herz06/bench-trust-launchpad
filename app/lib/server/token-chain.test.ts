@@ -1,5 +1,5 @@
-import "./test-env";
-import { describe, expect, test } from "bun:test";
+import { SECRET_RPC_URL } from "./test-env";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   AccountRole,
   generateKeyPairSigner,
@@ -24,6 +24,7 @@ import { grindMint } from "./mint-grinding";
 import {
   buildCreateTokenInstruction,
   checkTokenPreflight,
+  createAccountReader,
   decodeMetadataAccount,
   estimateTokenCreationLamports,
   LAMPORTS_PER_SIGNATURE,
@@ -635,5 +636,47 @@ describe("the job's chain checks", () => {
     // At 5,080 lamports per byte: 0.0192 SOL, what bench_payer spent on a
     // surfnet (2026-11-09), to the lamport.
     expect(await estimateTokenCreationLamports(chain.reader)).toBe(19_230_200n);
+  });
+});
+
+describe("the account reader's time limit", () => {
+  test("with one, a read the node never answers fails at that time, whatever is read, and names no URL", async () => {
+    const signals: Array<AbortSignal | null | undefined> = [];
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      if (String(input) !== SECRET_RPC_URL)
+        throw new Error("A request left for somewhere else");
+      signals.push(init?.signal);
+      // Never answers, and gives up when the request is aborted.
+      return new Promise((_, reject) =>
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("The operation was aborted", "AbortError"))
+        )
+      );
+    }) as typeof fetch);
+    try {
+      const reader = createAccountReader(SECRET_RPC_URL, { timeoutMs: 40 });
+      const { address } = await generateKeyPairSigner();
+      for (const read of [
+        () => reader.getAccount(address),
+        () => reader.getAccounts([address]),
+        () => reader.minimumBalance(165),
+      ]) {
+        const started = Date.now();
+        const error = await read().then(
+          () => null,
+          (caught: unknown) => caught
+        );
+        expect(error).toBeInstanceOf(Error);
+        expect(Date.now() - started).toBeLessThan(1_000);
+        expect((error as Error).message).not.toContain("api-key");
+      }
+      expect(signals).toHaveLength(3);
+      for (const signal of signals) expect(signal?.aborted).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

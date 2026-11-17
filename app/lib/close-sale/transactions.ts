@@ -3,12 +3,10 @@
  * (docs/creator-withdrawal-model.md, Closing the trusted sale and Launch
  * reliability). Its shape:
  *
- * - a version 1 message, fee payer `bench_payer`, a durable nonce where a
- *   blockhash would stand
+ * - a version 1 message, fee payer `bench_payer`, a recent blockhash
  * - both resource limits in the message config, and no priority fee
- * - `[AdvanceNonceAccount, close_sale]`: bench_payer the nonce's authority,
- *   and `close_sale` for the owner's wallet, whose token state and pull keys
- *   follow from it
+ * - `close_sale` for the owner's wallet, whose token state and pull keys
+ *   follow from it, and nothing else
  * - signers: `bench_payer` and the owner's wallet
  *
  * Bench's server builds it (prepare), the owner's browser builds it again
@@ -16,7 +14,12 @@
  * ./client.ts), and Bench's relay builds it again before it adds its
  * signature (app/lib/server/close-sale-relay.ts). Each takes only a message
  * that is the same byte for byte. So nothing here varies but Bench's payer,
- * the owner, the nonce account and its value.
+ * the owner and the blockhash.
+ *
+ * Until 2026-11-15 the close ran on one of Bench's durable nonce accounts.
+ * On a recent blockhash a signed close can land only until that blockhash
+ * runs out, about a minute after it was prepared: none can be kept and
+ * landed later.
  *
  * The signers are no-op signers: every signature stays empty here. Nothing
  * here reads the chain, and there is no server-only code.
@@ -29,9 +32,9 @@ import {
   pipe,
   setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingDurableNonce,
+  setTransactionMessageLifetimeUsingBlockhash,
   type Address,
-  type Nonce,
+  type Blockhash,
   type Transaction,
   type V1TransactionConfig,
 } from "@solana/kit";
@@ -43,9 +46,9 @@ import {
 /**
  * The close's budget, stated in its v1 message config (on v1 an unset limit
  * means zero). `close_sale` used 9,006 compute units in the program's tests
- * (LiteSVM, 2026-11-09) and AdvanceNonceAccount adds the System Program's
- * 150; the limit leaves about three times that. Loaded account data is
- * Bench's program (about 0.65 MB after step 5) and a few small accounts.
+ * (LiteSVM, 2026-11-09); the limit leaves about three times that. Loaded
+ * account data is Bench's program (about 0.9 MB since step 10) and a few
+ * small accounts.
  */
 export const CLOSE_SALE_COMPUTE_UNIT_LIMIT = 30_000;
 export const CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
@@ -58,21 +61,24 @@ export const CLOSE_SALE_BUDGET: V1TransactionConfig = Object.freeze({
 
 /** What a close's transaction is built from. */
 export type CloseSaleTransactionInput = {
-  /** `bench_payer`: pays the fee, and is the nonce's authority. */
+  /** `bench_payer`: pays the fee. */
   benchPayer: Address;
   /** The owner's wallet: the other signer, whose sale closes. */
   owner: Address;
-  /** One of Bench's nonce accounts, and the value it holds. */
-  nonceAccount: Address;
-  nonce: Nonce;
+  /**
+   * A recent blockhash. `lastValidBlockHeight` isn't part of the message: it
+   * only tells a client when to give up, so a check that builds the close
+   * again may pass anything there.
+   */
+  lifetime: { blockhash: Blockhash; lastValidBlockHeight: bigint };
   config: V1TransactionConfig;
   programAddress?: Address;
 };
 
 /**
  * The close as a compiled version 1 transaction, without signatures:
- * `[AdvanceNonceAccount, close_sale]`, bench_payer the fee payer and the
- * nonce's authority, `nonce` in the lifetime field, the budget in the config.
+ * `close_sale` alone, bench_payer the fee payer, the blockhash in the
+ * lifetime field, the budget in the config.
  */
 export async function buildCloseSaleTransaction(
   input: CloseSaleTransactionInput
@@ -88,17 +94,8 @@ export async function buildCloseSaleTransaction(
         createNoopSigner(input.benchPayer),
         m
       ),
+    (m) => setTransactionMessageLifetimeUsingBlockhash(input.lifetime, m),
     (m) => appendTransactionMessageInstruction(close, m),
-    // Puts AdvanceNonceAccount first and the nonce where a blockhash would go.
-    (m) =>
-      setTransactionMessageLifetimeUsingDurableNonce(
-        {
-          nonce: input.nonce,
-          nonceAccountAddress: input.nonceAccount,
-          nonceAuthorityAddress: input.benchPayer,
-        },
-        m
-      ),
     (m) => setTransactionMessageConfig(input.config, m)
   );
   return compileTransaction(message);

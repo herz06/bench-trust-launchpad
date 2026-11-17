@@ -9,7 +9,6 @@ import {
   decompileTransactionMessage,
   generateKeyPair,
   getAddressDecoder,
-  getAddressEncoder,
   getAddressFromPublicKey,
   getBase64Decoder,
   getBase64EncodedWireTransaction,
@@ -25,7 +24,6 @@ import {
   signBytes,
   verifySignature,
   type Address,
-  type Base64EncodedWireTransaction,
   type Blockhash,
   type Instruction,
   type Signature,
@@ -53,12 +51,7 @@ import {
 } from "../../generated/bench";
 import type { MessageSigner } from "./bench-payer";
 import {
-  closeNonceAddresses,
-  NONCE_ACCOUNT_SIZE,
-  readNonceAccount,
-  RECENT_BLOCKHASHES_SYSVAR_ADDRESS,
-} from "./close-nonces";
-import {
+  CLOSE_EXPIRY_GRACE_MS,
   CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   CloseSaleError,
@@ -66,8 +59,6 @@ import {
   PREPARE_AGAIN_CODES,
   prepareCloseSale,
   relayCloseSale,
-  resendPendingCloses,
-  type CloseSaleAccounts,
   type CloseSaleDependencies,
   type CloseSaleMember,
   type CloseSaleRpc,
@@ -75,9 +66,12 @@ import {
 } from "./close-sale-relay";
 import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
 import {
-  createMemoryPendingCloseStore,
-  type PendingCloseStore,
-} from "./pending-closes";
+  createRpcPullSubmitter,
+  type PullOutcome,
+  type PullRpc,
+  type PullSubmitter,
+} from "./pull-submitter";
+import { createInFlight } from "./rate-limit";
 import {
   createFakeChain,
   deployPrograms,
@@ -92,6 +86,8 @@ const addressOf = (seed: number): Address =>
   getAddressDecoder().decode(new Uint8Array(32).fill(seed));
 
 const SYSTEM = "11111111111111111111111111111111" as Address;
+const RECENT_BLOCKHASHES =
+  "SysvarRecentB1ockHashes11111111111111111111" as Address;
 const NOW = 1_800_000_000n;
 const MINT = addressOf(44);
 const MINT2 = addressOf(46);
@@ -99,8 +95,6 @@ const URI = `https://arweave.net/${"A".repeat(43)}`;
 const OWNER_ID = "11111111-1111-4111-8111-111111111111";
 const OTHER_ID = "22222222-2222-4222-8222-222222222222";
 const SOL = 1_000_000_000n;
-/** Nonce accounts the tests create: the pool's first three. */
-const POOL_SIZE = 3;
 
 type Wallet = MessageSigner;
 
@@ -120,46 +114,26 @@ let chain: FakeChain;
 let payer: Awaited<ReturnType<typeof testPayer>>;
 let owner: Wallet;
 let other: Wallet;
-let pool: Address[];
-let pending: PendingCloseStore;
 let rpc: FakeRpc;
+let guard: ReturnType<typeof createInFlight>;
 let launches: Array<{ owner: Address; mint: Address }>;
 let launchOutcome: () => Promise<LaunchOutcome>;
 /** The fake clock, in milliseconds: sleeping moves it. */
 let time: number;
-let nonceCounter: number;
+/** Blockhashes a transaction can still land with. */
+let validBlockhashes: Set<string>;
+/** What the RPC answers for a recent blockhash now. */
+let currentBlockhash: Blockhash;
+let blockhashCounter: number;
 
-/** A fresh nonce value (32 bytes in base58, like a blockhash). */
-function nextNonce(): Address {
-  nonceCounter += 1;
+/** A fresh blockhash, valid from now on, and the one the RPC gives out next. */
+function freshBlockhash(): Blockhash {
+  blockhashCounter += 1;
   const bytes = new Uint8Array(32).fill(200);
-  new DataView(bytes.buffer).setUint32(0, nonceCounter);
-  return getAddressDecoder().decode(bytes);
-}
-
-function writeNonceAccount(
-  address: Address,
-  authority: Address,
-  nonce: Address = nextNonce()
-) {
-  const data = new Uint8Array(NONCE_ACCOUNT_SIZE);
-  const view = new DataView(data.buffer);
-  view.setUint32(0, 1, true);
-  view.setUint32(4, 1, true);
-  data.set(getAddressEncoder().encode(authority), 8);
-  data.set(getAddressEncoder().encode(nonce), 40);
-  view.setBigUint64(72, 5_000n, true);
-  chain.set({
-    address,
-    owner: SYSTEM,
-    lamports: rentFor(NONCE_ACCOUNT_SIZE),
-    executable: false,
-    data,
-  });
-}
-
-async function nonceOf(address: Address) {
-  return (await readNonceAccount(chain.reader, address))?.nonce;
+  new DataView(bytes.buffer).setUint32(0, blockhashCounter);
+  currentBlockhash = getAddressDecoder().decode(bytes) as string as Blockhash;
+  validBlockhashes.add(currentBlockhash);
+  return currentBlockhash;
 }
 
 async function setLaunchesOpen(open: boolean) {
@@ -247,90 +221,119 @@ function messageOf(wire: string) {
   return { compiled, message: decompileTransactionMessage(compiled) };
 }
 
-/** What a close names: its nonce account and value, and its owner. */
+/** What a close names: its blockhash, and its owner. */
 function closeOf(wire: string) {
   const { compiled, message } = messageOf(wire);
   return {
-    nonceAccount: message.instructions[0].accounts![0].address,
-    nonce: compiled.lifetimeToken as string,
-    owner: message.instructions[1].accounts![0].address,
+    blockhash: compiled.lifetimeToken as string,
+    owner: message.instructions[0].accounts![0].address,
   };
 }
 
-const PROGRAM_ERROR = { InstructionError: [1, { Custom: 6053 }] };
+const PROGRAM_ERROR = { InstructionError: [0, { Custom: 6053 }] };
 
-type FakeRpc = CloseSaleRpc & {
-  simulations: string[];
-  sends: string[];
-  /** Whether the nonce account's row existed at each send. */
-  claimedAtSend: boolean[];
-  /** Each status question: the signature and whether the history was searched. */
-  statusQuestions: Array<[Signature, boolean]>;
-  simulationError?: unknown;
-  simulateThrows?: boolean;
-  sendThrows?: boolean;
-  statusThrows?: boolean;
-  /** Which send lands, counting from 1; 0: none. */
-  landOnSend: number;
-  /** The landing close is refused by the program. */
-  landWithError?: boolean;
-  /** A refused close leaves the nonce as it was (Surfpool 1.7.0 does). */
-  failureKeepsNonce?: boolean;
-  /** The landing's status never shows (an RPC that lost it). */
-  hideStatus?: boolean;
-  /** Runs inside a send, before anything lands. */
-  beforeLanding?: () => Promise<void> | void;
-};
+type FakeRpc = CloseSaleRpc &
+  PullRpc & {
+    simulations: string[];
+    /** Whether each simulation ran on the node's own latest blockhash. */
+    replacedBlockhash: boolean[];
+    /**
+     * The simulation's node is behind: it doesn't know the close's blockhash
+     * yet, so only a simulation on its own latest blockhash runs.
+     */
+    simulationBehind?: boolean;
+    sends: string[];
+    statusQuestions: Signature[];
+    blockhashQuestions: string[];
+    simulationError?: unknown;
+    simulateThrows?: boolean;
+    latestThrows?: boolean;
+    sendThrows?: boolean;
+    statusThrows?: boolean;
+    blockhashThrows?: boolean;
+    /** Which send lands, counting from 1; 0: none. */
+    landOnSend: number;
+    /** Every send lands, each signature once: for closes relayed side by side. */
+    landEvery?: boolean;
+    /** The blockhash runs out right after this send, counting from 1; 0: never. */
+    expireOnSend: number;
+    /** The landing close is refused by the program. */
+    landWithError?: boolean;
+    /** The landing's status never shows (an RPC that lost it). */
+    hideStatus?: boolean;
+    /** Runs inside a send, before anything lands. */
+    beforeLanding?: () => Promise<void> | void;
+  };
 
 /**
  * Runs a sent close on the fake chain the way a cluster does: only while its
- * nonce is the account's current value; a landing advances the nonce and
- * closes the sale, or, refused by the program, advances the nonce only. The
- * program refuses a close of a sale that isn't open, as close_sale does.
+ * blockhash is valid, and once. A landing closes the sale; refused by the
+ * program, it changes nothing. The program refuses a close of a sale that
+ * isn't open, as close_sale does.
  */
 function fakeRpc(): FakeRpc {
   const statuses = new Map<Signature, { confirmed: boolean; err: unknown }>();
+  /** A cluster runs a transaction once: these have run. */
+  const ran = new Set<Signature>();
   const fake: FakeRpc = {
     simulations: [],
+    replacedBlockhash: [],
     sends: [],
-    claimedAtSend: [],
     statusQuestions: [],
+    blockhashQuestions: [],
     landOnSend: 1,
-    async simulate(transaction) {
+    expireOnSend: 0,
+    async latestBlockhash() {
+      if (fake.latestThrows) throw new Error("The RPC is down");
+      return { blockhash: currentBlockhash, lastValidBlockHeight: 1_000n };
+    },
+    async simulate(transaction, options) {
       if (fake.simulateThrows) throw new Error("The RPC is down");
       fake.simulations.push(transaction);
+      const replaced = options?.replaceRecentBlockhash === true;
+      fake.replacedBlockhash.push(replaced);
+      if (
+        !replaced &&
+        (fake.simulationBehind ||
+          !validBlockhashes.has(closeOf(transaction).blockhash))
+      )
+        return { err: "BlockhashNotFound", logs: null };
       return fake.simulationError
         ? { err: fake.simulationError, logs: ["Program log: refused"] }
         : { err: null, logs: ["Program log: Instruction: CloseSale"] };
+    },
+    async blockhashValid(blockhash) {
+      fake.blockhashQuestions.push(blockhash);
+      if (fake.blockhashThrows) throw new Error("The RPC is down");
+      return validBlockhashes.has(blockhash);
     },
     async send(transaction) {
       if (fake.sendThrows) throw new Error("The RPC is down");
       fake.sends.push(transaction);
       const close = closeOf(transaction);
-      fake.claimedAtSend.push(
-        (await pending.find(close.nonceAccount)) !== null
-      );
-      await fake.beforeLanding?.();
-      if (fake.landOnSend === 0 || fake.sends.length !== fake.landOnSend)
-        return;
-      // A stale nonce: the cluster drops the transaction.
-      if ((await nonceOf(close.nonceAccount)) !== close.nonce) return;
       const signature = getSignatureFromTransaction(decode(transaction));
+      await fake.beforeLanding?.();
+      const lands =
+        !ran.has(signature) &&
+        (fake.landEvery ||
+          (fake.landOnSend !== 0 && fake.sends.length === fake.landOnSend)) &&
+        validBlockhashes.has(close.blockhash);
+      if (fake.expireOnSend !== 0 && fake.sends.length >= fake.expireOnSend)
+        validBlockhashes.delete(close.blockhash);
+      if (!lands) return;
+      ran.add(signature);
       const open =
         effectivePhase(await saleOf(close.owner), NOW) === SalePhase.Open;
       if (fake.landWithError || !open) {
-        if (!fake.failureKeepsNonce)
-          writeNonceAccount(close.nonceAccount, payer.address);
         statuses.set(signature, { confirmed: true, err: PROGRAM_ERROR });
         return;
       }
-      writeNonceAccount(close.nonceAccount, payer.address);
       await setSale(close.owner, { phase: SalePhase.Closed, closedAt: NOW });
       if (!fake.hideStatus)
         statuses.set(signature, { confirmed: true, err: null });
     },
-    async signatureStatus(signature, searchHistory) {
-      fake.statusQuestions.push([signature, searchHistory]);
+    async signatureStatus(signature) {
+      fake.statusQuestions.push(signature);
       if (fake.statusThrows) throw new Error("The RPC is down");
       return statuses.get(signature) ?? null;
     },
@@ -338,14 +341,13 @@ function fakeRpc(): FakeRpc {
   return fake;
 }
 
-/** The fake chain, read one account at a time or several at once. */
-function chainAccounts(): CloseSaleAccounts {
-  return {
-    ...chain.reader,
-    getAccounts: (addresses) =>
-      Promise.all(addresses.map((address) => chain.reader.getAccount(address))),
-  };
-}
+const sleep = async (ms: number) => {
+  time += ms;
+};
+
+/** The real sender (pull-submitter.ts, its plain path) on the fake RPC and clock. */
+const sender = (): PullSubmitter =>
+  createRpcPullSubmitter({ rpc }, { sleep, now: () => time });
 
 function deps(
   overrides: Partial<CloseSaleDependencies> = {}
@@ -355,27 +357,22 @@ function deps(
     [OTHER_ID]: other.address,
   };
   return {
-    accounts: chainAccounts(),
+    accounts: chain.reader,
     memberWallet: async (id) => wallets[id] ?? null,
     allow: () => true,
+    inFlight: guard,
     benchPayer: payer,
     rpc,
-    pending,
+    sender: sender(),
     launch: async (token) => {
       launches.push(token);
       return launchOutcome();
     },
     now: () => NOW,
-    pick: () => 0,
     timing: {
-      resendIntervalMs: 2_000,
-      confirmTimeoutMs: 10_000,
       // A real timer, never reached unless a test's launch hangs.
       launchWaitMs: 5_000,
-      sleep: async (ms) => {
-        time += ms;
-      },
-      clock: () => time,
+      sleep,
     },
     ...overrides,
   };
@@ -389,12 +386,14 @@ beforeEach(async () => {
   payer = await testPayer();
   owner = await wallet();
   other = await wallet();
-  pending = createMemoryPendingCloseStore(() => new Date(time));
+  validBlockhashes = new Set();
+  blockhashCounter = 0;
+  freshBlockhash();
   rpc = fakeRpc();
+  guard = createInFlight();
   launches = [];
   launchOutcome = async () => "launched";
   time = 1_000_000;
-  nonceCounter = 0;
 
   await deployPrograms(chain, { benchPayer: payer.address });
   await setLaunchesOpen(true);
@@ -414,8 +413,6 @@ beforeEach(async () => {
     await setSale(member.address, { presaleTotal: 5n * SOL, depositors: 2 });
     await writePullKeys(member.address);
   }
-  pool = (await closeNonceAddresses(payer.address)).slice(0, POOL_SIZE);
-  for (const address of pool) writeNonceAccount(address, payer.address);
 
   // Nothing here may log: a close names its owner's wallet.
   logged = [];
@@ -456,8 +453,8 @@ async function refused(
   }
   expect(error).toBeInstanceOf(CloseSaleError);
   expect((error as CloseSaleError).code).toBe(code as never);
-  // No refusal names a wallet, a token or a nonce account.
-  for (const named of [owner.address, other.address, MINT, ...pool])
+  // No refusal names a wallet or a token.
+  for (const named of [owner.address, other.address, MINT])
     expect((error as CloseSaleError).message).not.toContain(named);
   return error as CloseSaleError;
 }
@@ -474,19 +471,6 @@ const BUDGET: V1TransactionConfig = {
   computeUnitLimit: CLOSE_SALE_COMPUTE_UNIT_LIMIT,
   loadedAccountsDataSizeLimit: CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 };
-
-const advanceInstruction = (
-  nonceAccount: Address,
-  authority: Address
-): Instruction => ({
-  programAddress: SYSTEM,
-  accounts: [
-    { address: nonceAccount, role: AccountRole.WRITABLE },
-    { address: RECENT_BLOCKHASHES_SYSVAR_ADDRESS, role: AccountRole.READONLY },
-    { address: authority, role: AccountRole.READONLY_SIGNER },
-  ],
-  data: new Uint8Array([4, 0, 0, 0]),
-});
 
 /** `close_sale` for `wallet`, each account as the program derives it unless a test replaces one. */
 async function closeInstruction(
@@ -506,19 +490,14 @@ async function closeInstruction(
   });
 }
 
-/**
- * A hand-built v1 transaction, unsigned. On the wire a durable nonce sits in
- * the blockhash field, so `nonce` goes in as one and the instructions are
- * exactly the ones given (Kit's durable-nonce setter would add its own
- * AdvanceNonceAccount).
- */
+/** A hand-built v1 transaction, unsigned, with exactly the instructions given. */
 function craft(
   instructions: Instruction[],
   options: {
-    nonce: string;
+    blockhash?: string;
     feePayer?: Address;
     config?: V1TransactionConfig;
-  }
+  } = {}
 ): string {
   const message = pipe(
     createTransactionMessage({ version: 1 }),
@@ -530,7 +509,7 @@ function craft(
     (m) =>
       setTransactionMessageLifetimeUsingBlockhash(
         {
-          blockhash: options.nonce as Blockhash,
+          blockhash: (options.blockhash ?? currentBlockhash) as Blockhash,
           lastValidBlockHeight: 1_000n,
         },
         m
@@ -541,24 +520,17 @@ function craft(
   return getBase64EncodedWireTransaction(compileTransaction(message));
 }
 
-/** The owner's close on the pool's first account, built by hand. */
+/** The owner's close on the current blockhash, built by hand. */
 async function craftedClose(
   change: {
     instructions?: (standard: Instruction[]) => Instruction[];
     feePayer?: Address;
     config?: V1TransactionConfig;
-    nonce?: string;
+    blockhash?: string;
   } = {}
 ): Promise<string> {
-  const standard = [
-    advanceInstruction(pool[0], payer.address),
-    await closeInstruction(owner.address),
-  ];
-  return craft(change.instructions?.(standard) ?? standard, {
-    nonce: change.nonce ?? (await nonceOf(pool[0]))!,
-    feePayer: change.feePayer,
-    config: change.config,
-  });
+  const standard = [await closeInstruction(owner.address)];
+  return craft(change.instructions?.(standard) ?? standard, change);
 }
 
 async function expectBothSignatures(wire: string, member: Wallet = owner) {
@@ -585,7 +557,7 @@ function expectNothingSent() {
 // ---------------------------------------------------------------- prepare
 
 describe("prepare", () => {
-  test("AdvanceNonceAccount and close_sale on a free nonce account, paid by Bench's payer, nothing signed and nothing reserved", async () => {
+  test("close_sale alone on a recent blockhash, paid by Bench's payer: nothing signed, nothing kept", async () => {
     const { transaction } = await prepareCloseSale(ownerMember(), deps());
     const { compiled, message } = messageOf(transaction);
     expect(compiled.version).toBe(1);
@@ -597,26 +569,11 @@ describe("prepare", () => {
       ].sort() as never
     );
     expect(message.config).toEqual(BUDGET);
+    // The blockhash the RPC gave, where a durable nonce stood until 2026-11-15.
+    expect(compiled.lifetimeToken as string).toBe(currentBlockhash);
 
-    expect(message.instructions).toHaveLength(2);
-    const [advance, close] = message.instructions;
-    expect(advance.programAddress).toBe(SYSTEM);
-    expect([...advance.data!]).toEqual([4, 0, 0, 0]);
-    expect(advance.accounts).toEqual([
-      { address: pool[0], role: AccountRole.WRITABLE },
-      {
-        address: RECENT_BLOCKHASHES_SYSVAR_ADDRESS,
-        role: AccountRole.READONLY,
-      },
-      // The nonce's authority, and the fee payer: writable in the message.
-      { address: payer.address, role: AccountRole.WRITABLE_SIGNER },
-    ]);
-    // The durable nonce stands where a blockhash would.
-    expect(compiled.lifetimeToken as string).toBe((await nonceOf(pool[0]))!);
-    expect(message.lifetimeConstraint).toEqual({
-      nonce: (await nonceOf(pool[0]))!,
-    } as never);
-
+    expect(message.instructions).toHaveLength(1);
+    const [close] = message.instructions;
     const expected = await closeInstruction(owner.address);
     expect(close.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
     expect(close.data).toEqual(expected.data);
@@ -633,10 +590,20 @@ describe("prepare", () => {
       },
     ]);
 
-    // Simulated, unsigned; nothing sent, signed or claimed.
+    // Simulated, unsigned; nothing sent or signed.
     expect(rpc.simulations).toEqual([transaction]);
     expectNothingSent();
-    expect(await pending.list()).toEqual([]);
+  });
+
+  test("each prepare is on the blockhash of its moment, and keeps nothing", async () => {
+    const first = await prepareCloseSale(ownerMember(), deps());
+    const blockhash = currentBlockhash;
+    freshBlockhash();
+    const second = await prepareCloseSale(ownerMember(), deps());
+    expect(closeOf(first.transaction).blockhash).toBe(blockhash);
+    expect(closeOf(second.transaction).blockhash).toBe(currentBlockhash);
+    expect(second.transaction).not.toBe(first.transaction);
+    expectNothingSent();
   });
 
   test("the owner's browser builds the same close from their own wallet and the payer the chain names, so it signs it; another member's browser doesn't", async () => {
@@ -658,7 +625,7 @@ describe("prepare", () => {
   test("only for the member's own token: the wallet comes from their session, never from a request", async () => {
     const { transaction } = await prepareCloseSale(memberOf(OTHER_ID), deps());
     expect(closeOf(transaction).owner).toBe(other.address);
-    expect(messageOf(transaction).message.instructions[1].accounts![2]).toEqual(
+    expect(messageOf(transaction).message.instructions[0].accounts![2]).toEqual(
       {
         address: (await findTokenStatePda({ owner: other.address }))[0],
         role: AccountRole.WRITABLE,
@@ -774,43 +741,14 @@ describe("prepare", () => {
     await prepareCloseSale(ownerMember(), deps());
   });
 
-  test("picks among the nonce accounts no pending close holds", async () => {
-    await pending.claim({ nonceAccount: pool[0], transaction: "another" });
-    const picked: number[] = [];
-    const pick = (count: number) => {
-      picked.push(count);
-      return count - 1;
-    };
-    const { transaction } = await prepareCloseSale(
-      ownerMember(),
-      deps({ pick })
+  test("an RPC that gives no blockhash: refused, nothing simulated", async () => {
+    rpc.latestThrows = true;
+    const error = await refused(
+      prepareCloseSale(ownerMember(), deps()),
+      "send_failed"
     );
-    // Two of the three are free; the last of them was picked.
-    expect(picked).toEqual([2]);
-    expect(closeOf(transaction).nonceAccount).toBe(pool[2]);
-    expect(closeOf(transaction).nonce).toBe((await nonceOf(pool[2]))!);
-  });
-
-  test("picks at random by default, and only accounts that are Bench's nonce accounts", async () => {
-    // The first isn't initialized under Bench's payer; the third isn't there.
-    writeNonceAccount(pool[0], other.address);
-    chain.accounts.delete(pool[2]);
-    for (let i = 0; i < 5; i++) {
-      const { transaction } = await prepareCloseSale(
-        ownerMember(),
-        deps({ pick: undefined })
-      );
-      expect(closeOf(transaction).nonceAccount).toBe(pool[1]);
-    }
-  });
-
-  test("refuses when every nonce account is taken, or none exists", async () => {
-    for (const address of pool)
-      await pending.claim({ nonceAccount: address, transaction: "another" });
-    await refused(prepareCloseSale(ownerMember(), deps()), "no_free_nonce");
-    pending = createMemoryPendingCloseStore();
-    for (const address of pool) chain.accounts.delete(address);
-    await refused(prepareCloseSale(ownerMember(), deps()), "no_free_nonce");
+    expect(error.message).toContain("blockhash");
+    expect(rpc.simulations).toHaveLength(0);
   });
 
   test("a failed simulation is refused with its logs; an RPC that doesn't answer, without", async () => {
@@ -849,69 +787,13 @@ describe("prepare", () => {
     await refused(prepareCloseSale(ownerMember(), deps()), "simulation_failed");
     chain.failReads = false;
   });
-
-  test("refuses while a close of the member's is still on its way", async () => {
-    rpc.landOnSend = 0;
-    const result = await relayCloseSale(
-      ownerMember(),
-      await signedClose(),
-      deps()
-    );
-    expect(result.status).toBe("pending");
-    await refused(prepareCloseSale(ownerMember(), deps()), "close_pending");
-    // Another member isn't held up by it.
-    await prepareCloseSale(memberOf(OTHER_ID), deps());
-  });
-
-  test("a close of theirs that can't land anymore doesn't hold the member up", async () => {
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), await signedClose(), deps());
-    expect(await pending.list()).toHaveLength(1);
-    // The nonce moved on without the close: it is dead.
-    writeNonceAccount(pool[0], payer.address);
-    const { transaction } = await prepareCloseSale(ownerMember(), deps());
-    expect(await pending.list()).toEqual([]);
-    // Its nonce account is free again, with the new value.
-    expect(closeOf(transaction)).toEqual({
-      nonceAccount: pool[0],
-      nonce: (await nonceOf(pool[0]))!,
-      owner: owner.address,
-    });
-  });
-
-  test("a close of theirs that another one got ahead of keeps its row and its nonce account", async () => {
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), await signedClose(), deps());
-    const [row] = await pending.list();
-    // Another close of the owner's closes the sale while they prepare one
-    // more. The first one's nonce is unused: it can still land.
-    const closing: PendingCloseStore = {
-      ...pending,
-      list: async () => {
-        await setSale(owner.address, {
-          phase: SalePhase.Closed,
-          closedAt: NOW,
-        });
-        return pending.list();
-      },
-    };
-    rpc.simulationError = PROGRAM_ERROR;
-    await refused(
-      prepareCloseSale(ownerMember(), deps({ pending: closing })),
-      "sale_not_open"
-    );
-    // Its row stays, and its nonce account wasn't offered a second time.
-    expect(await pending.list()).toEqual([row]);
-    expect(closeOf(rpc.simulations.at(-1)!).nonceAccount).toBe(pool[1]);
-  });
 });
 
 // ---------------------------------------------------------------- the relay
 
 describe("relay", () => {
-  test("the member's signed close: simulated, signed by Bench's payer, claimed, sent, confirmed, launched", async () => {
+  test("the member's signed close: simulated, signed by Bench's payer, sent, landed, launched", async () => {
     const signed = await signedClose();
-    const nonceBefore = await nonceOf(pool[0]);
     const result = await relayCloseSale(ownerMember(), signed, deps());
 
     // Simulated exactly as the member sent it: without Bench's signature.
@@ -922,13 +804,12 @@ describe("relay", () => {
     expect(payer.signed[0]).toEqual(
       new Uint8Array(decode(signed).messageBytes)
     );
-    // Sent once, fully signed, the same message, and only after the claim.
+    // Sent once, fully signed, the same message.
     expect(rpc.sends).toHaveLength(1);
     await expectBothSignatures(rpc.sends[0]);
     expect(decode(rpc.sends[0]).messageBytes).toEqual(
       decode(signed).messageBytes
     );
-    expect(rpc.claimedAtSend).toEqual([true]);
 
     expect(result).toEqual({
       status: "closed",
@@ -936,9 +817,7 @@ describe("relay", () => {
       launch: "launched",
     });
     expect((await saleOf(owner.address)).phase).toBe(SalePhase.Closed);
-    expect(await nonceOf(pool[0])).not.toBe(nonceBefore);
-    // The row is gone, and the launch was asked for this owner's token.
-    expect(await pending.list()).toEqual([]);
+    // The launch was asked for this owner's token.
     expect(launches).toEqual([{ owner: owner.address, mint: MINT }]);
   });
 
@@ -953,17 +832,9 @@ describe("relay", () => {
     expect(rpc.sends).toHaveLength(3);
     expect(new Set(rpc.sends).size).toBe(1);
     expect(payer.signed).toHaveLength(1);
-    // The row holds exactly those bytes while they are on their way.
-    expect(rpc.claimedAtSend).toEqual([true, true, true]);
-    // The wait asks the recent statuses only.
-    expect(rpc.statusQuestions.map(([, history]) => history)).toEqual([
-      false,
-      false,
-      false,
-    ]);
   });
 
-  test("a send the RPC refuses is tried again at the next interval", async () => {
+  test("a send the RPC refuses is tried again", async () => {
     let calls = 0;
     const send = rpc.send;
     rpc.send = async (transaction) => {
@@ -980,29 +851,293 @@ describe("relay", () => {
     expect(calls).toBe(3);
   });
 
-  test("not confirmed in time: answers pending and leaves the row for the settle job", async () => {
+  test("the blockhash runs out before the close lands: expired, once the last blocks are in; prepare again", async () => {
     rpc.landOnSend = 0;
+    rpc.expireOnSend = 3;
+    const started = time;
+    const error = await refused(
+      relayCloseSale(ownerMember(), await signedClose(), deps()),
+      "expired"
+    );
+    expect(PREPARE_AGAIN_CODES).toContain(error.code);
+    expect(rpc.sends).toHaveLength(3);
+    expect(new Set(rpc.sends).size).toBe(1);
+    // The sender waited for the last blocks before it gave up.
+    expect(time - started).toBeGreaterThanOrEqual(CLOSE_EXPIRY_GRACE_MS);
+    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Open);
+    expect(launches).toEqual([]);
+
+    // A fresh close, prepared and signed again, goes through.
+    freshBlockhash();
+    rpc.landOnSend = rpc.sends.length + 1;
+    rpc.expireOnSend = 0;
     const result = await relayCloseSale(
       ownerMember(),
       await signedClose(),
       deps()
     );
-    // 10 seconds at one send every 2.
-    expect(rpc.sends).toHaveLength(5);
-    expect(new Set(rpc.sends).size).toBe(1);
-    expect(result).toEqual({
+    expect(result.status).toBe("closed");
+  });
+
+  test("a close that landed in the last moment, without its status ever showing, is found in the token state", async () => {
+    rpc.landOnSend = 3;
+    rpc.expireOnSend = 3;
+    rpc.hideStatus = true;
+    const result = await relayCloseSale(
+      ownerMember(),
+      await signedClose(),
+      deps()
+    );
+    // Closed, but not known to be by this signature.
+    expect(result).toEqual({ status: "closed", launch: "launched" });
+    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Closed);
+    expect(launches).toHaveLength(1);
+  });
+
+  test("an RPC that stops answering mid-send: pending; asked again with the same close, the relay says what became of it", async () => {
+    const signed = await signedClose();
+    rpc.landOnSend = 0;
+    rpc.beforeLanding = () => {
+      rpc.statusThrows = true;
+      rpc.blockhashThrows = true;
+    };
+    const first = await relayCloseSale(ownerMember(), signed, deps());
+    expect(first).toEqual({
       status: "pending",
       signature: getSignatureFromTransaction(decode(rpc.sends[0])),
     });
-    expect(await pending.list()).toEqual([
-      {
-        nonceAccount: pool[0],
-        transaction: rpc.sends[0],
-        createdAt: expect.any(Date) as never,
-      },
-    ]);
-    expect(launches).toEqual([]);
     expect((await saleOf(owner.address)).phase).toBe(SalePhase.Open);
+    expect(launches).toEqual([]);
+
+    // The RPC is back. The same close, asked about again: Bench's payer signs
+    // it the same way, so it is the very same transaction, and it lands.
+    rpc.beforeLanding = undefined;
+    rpc.statusThrows = false;
+    rpc.blockhashThrows = false;
+    rpc.landOnSend = rpc.sends.length + 1;
+    const second = await relayCloseSale(ownerMember(), signed, deps());
+    expect(second).toEqual({
+      status: "closed",
+      signature: (first as { signature: Signature }).signature,
+      launch: "launched",
+    });
+    expect(new Set(rpc.sends).size).toBe(1);
+  });
+
+  test("asked about again once it ran out: expired, with nothing signed or sent, after the last blocks", async () => {
+    const signed = await signedClose();
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    const started = time;
+    const error = await refused(
+      relayCloseSale(ownerMember(), signed, deps()),
+      "expired"
+    );
+    expect(error.message).toContain("prepare it again");
+    expect(time - started).toBe(CLOSE_EXPIRY_GRACE_MS);
+    expect(rpc.simulations).toHaveLength(1); // prepare's
+    expectNothingSent();
+  });
+
+  test("asked about again once it ran out, having landed in the last moment: closed", async () => {
+    const signed = await signedClose();
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    // The landing reaches the RPC's nodes only during the wait.
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({
+        timing: {
+          launchWaitMs: 5_000,
+          sleep: async (ms) => {
+            time += ms;
+            await setSale(owner.address, {
+              phase: SalePhase.Closed,
+              closedAt: NOW,
+            });
+          },
+        },
+      })
+    );
+    expect(result).toEqual({ status: "closed", launch: "launched" });
+    expectNothingSent();
+  });
+
+  test("a simulation that doesn't know the blockhash, while a look the grace later calls it valid: pending, with nothing signed or sent", async () => {
+    // The simulation's node is behind, or the blockhash is in its last
+    // blocks, which a simulation refuses already: a close the browser took
+    // for run out could still land beside a new one. So it is asked about
+    // again.
+    rpc.simulationBehind = true;
+    // Prepare's simulation runs on the node's own latest blockhash, so the
+    // node being behind doesn't stop it; the relay's runs on the close's.
+    const signed = await signedClose();
+    const started = time;
+    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+      status: "pending",
+    });
+    expect(rpc.replacedBlockhash).toEqual([true, false]);
+    expect(time - started).toBe(CLOSE_EXPIRY_GRACE_MS);
+    expectNothingSent();
+    // Asked again once the simulation's node has caught up: it lands.
+    rpc.simulationBehind = false;
+    const result = await relayCloseSale(ownerMember(), signed, deps());
+    expect(result).toMatchObject({ status: "closed", launch: "launched" });
+    expect(rpc.sends).toHaveLength(1);
+  });
+
+  test("a simulation that doesn't know the blockhash, and a look the grace later that agrees: expired, with nothing signed or sent", async () => {
+    const signed = await signedClose();
+    // The relay's own first look comes from a node that still has the
+    // blockhash; the simulation and the next look don't.
+    const blockhashValid = rpc.blockhashValid;
+    let looks = 0;
+    rpc.blockhashValid = async (blockhash) =>
+      ++looks === 1 ? true : await blockhashValid(blockhash);
+    validBlockhashes.delete(closeOf(signed).blockhash);
+    await refused(relayCloseSale(ownerMember(), signed, deps()), "expired");
+    rpc.blockhashValid = blockhashValid;
+    expect(looks).toBe(2);
+    expectNothingSent();
+  });
+
+  test("one look calls the blockhash run out and the look the grace later doesn't: pending, with nothing signed or sent", async () => {
+    // A node of a pooled RPC that hasn't seen the block behind a fresh
+    // blockhash yet answers "not valid" too.
+    const signed = await signedClose();
+    const blockhashValid = rpc.blockhashValid;
+    let looks = 0;
+    rpc.blockhashValid = async (blockhash) =>
+      ++looks === 1 ? false : await blockhashValid(blockhash);
+    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+      status: "pending",
+    });
+    expect(looks).toBe(2);
+    expect(rpc.simulations).toHaveLength(1); // prepare's
+    expectNothingSent();
+    // Asked again: the close is signed, sent and lands.
+    const result = await relayCloseSale(ownerMember(), signed, deps());
+    rpc.blockhashValid = blockhashValid;
+    expect(result).toMatchObject({ status: "closed", launch: "launched" });
+  });
+
+  test("one look calls the blockhash run out and the look the grace later gets no answer: pending, with nothing signed or sent", async () => {
+    // No answer says nothing about the close: it may still land.
+    const signed = await signedClose();
+    const blockhashValid = rpc.blockhashValid;
+    let looks = 0;
+    rpc.blockhashValid = async (blockhash) => {
+      looks += 1;
+      if (looks === 1) return false;
+      if (looks === 2) throw new Error("The RPC is down");
+      return await blockhashValid(blockhash);
+    };
+    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
+      status: "pending",
+    });
+    rpc.blockhashValid = blockhashValid;
+    expect(looks).toBe(2);
+    expect(rpc.simulations).toHaveLength(1); // prepare's
+    expectNothingSent();
+  });
+
+  test("the sender saw the blockhash run out, and the look the grace later gets no answer: pending, with this close's signature", async () => {
+    const signed = await signedClose();
+    let submitted: Signature | undefined;
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({
+        sender: {
+          async submit(submission) {
+            submitted = submission.signature;
+            rpc.blockhashThrows = true;
+            return { status: "expired" };
+          },
+        },
+      })
+    );
+    expect(submitted).toBeDefined();
+    expect(result).toEqual({ status: "pending", signature: submitted });
+  });
+
+  test("the sender saw the blockhash run out, and the look the grace later calls it valid: pending, with this close's signature", async () => {
+    const signed = await signedClose();
+    let submitted: Signature | undefined;
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({
+        sender: {
+          async submit(submission) {
+            submitted = submission.signature;
+            return { status: "expired" };
+          },
+        },
+      })
+    );
+    // The very close Bench signed and handed to the sender: it may still land.
+    expect(submitted).toBeDefined();
+    expect(result).toEqual({ status: "pending", signature: submitted });
+  });
+
+  test("the sender saw the blockhash run out, and the look the grace later agrees: expired", async () => {
+    const signed = await signedClose();
+    await refused(
+      relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({
+          sender: stubSender({ status: "expired" }, () => {
+            validBlockhashes.delete(closeOf(signed).blockhash);
+          }),
+        })
+      ),
+      "expired"
+    );
+  });
+
+  test("asked again about a close that landed already (the simulation says AlreadyProcessed): closed where the token is, close_failed where it stayed open", async () => {
+    const signed = await signedClose();
+    rpc.simulationError = "AlreadyProcessed";
+    // Landed: the token shows it a moment later, also on a node behind.
+    const landed = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({
+        timing: {
+          launchWaitMs: 5_000,
+          sleep: async (ms) => {
+            time += ms;
+            await setSale(owner.address, {
+              phase: SalePhase.Closed,
+              closedAt: NOW,
+            });
+          },
+        },
+      })
+    );
+    expect(landed).toEqual({ status: "closed", launch: "launched" });
+    expectNothingSent();
+
+    // Landed refused: the sale stayed open.
+    await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
+    const started = time;
+    await refused(
+      relayCloseSale(ownerMember(), signed, deps()),
+      "close_failed"
+    );
+    expect(time - started).toBe(CLOSE_EXPIRY_GRACE_MS);
+    expectNothingSent();
+  });
+
+  test("a blockhash check the RPC doesn't answer leaves it to the simulation", async () => {
+    rpc.blockhashThrows = true;
+    const result = await relayCloseSale(
+      ownerMember(),
+      await signedClose(),
+      deps({ sender: stubSender({ status: "landed" }) })
+    );
+    expect(result.status).toBe("closed");
   });
 
   test("refuses who isn't signed in, a flood, a member without a wallet, and what isn't a transaction", async () => {
@@ -1064,7 +1199,6 @@ describe("relay", () => {
       "bad_transaction"
     );
     expectNothingSent();
-    expect(await pending.list()).toEqual([]);
   });
 
   test("refuses another member relaying the owner's close, and a close of another member's sale", async () => {
@@ -1074,12 +1208,9 @@ describe("relay", () => {
       "not_own_wallet"
     );
     // The other member's own signature on a close of the owner's sale.
-    const crafted = craft(
-      [
-        advanceInstruction(pool[0], payer.address),
-        await closeInstruction(owner.address),
-      ],
-      { nonce: (await nonceOf(pool[0]))! }
+    const crafted = await signAs(
+      craft([await closeInstruction(owner.address)]),
+      other
     );
     await refused(
       relayCloseSale(memberOf(OTHER_ID), crafted, deps()),
@@ -1106,15 +1237,20 @@ describe("relay", () => {
         setTransactionMessageFeePayerSigner(createNoopSigner(payer.address), m),
       (m) =>
         setTransactionMessageLifetimeUsingBlockhash(
-          {
-            blockhash: addressOf(9) as string as Blockhash,
-            lastValidBlockHeight: 1_000n,
-          },
+          { blockhash: currentBlockhash, lastValidBlockHeight: 1_000n },
           m
         ),
       (m) =>
         appendTransactionMessageInstructions(
-          [advanceInstruction(pool[0], payer.address)],
+          [
+            {
+              programAddress: SYSTEM,
+              accounts: [
+                { address: payer.address, role: AccountRole.WRITABLE_SIGNER },
+              ],
+              data: new Uint8Array([2, 0, 0, 0]),
+            },
+          ],
           m
         )
     );
@@ -1130,7 +1266,7 @@ describe("relay", () => {
   });
 
   test("refuses another fee payer", async () => {
-    // The member pays: Bench's payer would still sign as the nonce's authority.
+    // The member pays: Bench would pay nothing, but nor would it sign.
     const error = await refused(
       relayCloseSale(
         ownerMember(),
@@ -1212,7 +1348,7 @@ describe("relay", () => {
   });
 
   test("refuses anything riding along", async () => {
-    // A transfer from Bench's payer, before, between or after.
+    // A transfer from Bench's payer, before or after.
     const ride: Instruction = {
       programAddress: SYSTEM,
       accounts: [
@@ -1222,14 +1358,13 @@ describe("relay", () => {
       data: new Uint8Array([2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]),
     };
     const shapes: Array<(standard: Instruction[]) => Instruction[]> = [
-      ([advance, close]) => [ride, advance, close],
-      ([advance, close]) => [advance, ride, close],
-      ([advance, close]) => [advance, close, ride],
-      ([advance]) => [advance],
-      ([advance, close]) => [advance, close, close],
+      ([close]) => [ride, close],
+      ([close]) => [close, ride],
+      ([close]) => [close, close],
+      () => [ride],
     ];
     for (const instructions of shapes) {
-      await refused(
+      const error = await refused(
         relayCloseSale(
           ownerMember(),
           await signAs(await craftedClose({ instructions }), owner),
@@ -1237,114 +1372,32 @@ describe("relay", () => {
         ),
         "bad_transaction"
       );
+      expect(error.message).toMatch(/close_sale/);
     }
     expectNothingSent();
   });
 
-  test("refuses a close without AdvanceNonceAccount first, or with something else in its place", async () => {
-    const shapes: Array<(standard: Instruction[]) => Instruction[]> = [
-      // A plain blockhash transaction: close_sale alone, or in front.
-      ([, close]) => [close],
-      ([advance, close]) => [close, advance],
-      // Another System instruction (a transfer's index) on the same accounts.
-      ([advance, close]) => [
-        { ...advance, data: new Uint8Array([2, 0, 0, 0]) },
-        close,
+  test("refuses a close on a durable nonce: a nonce's advance before it is something riding along", async () => {
+    const advance: Instruction = {
+      programAddress: SYSTEM,
+      accounts: [
+        { address: addressOf(88), role: AccountRole.WRITABLE },
+        { address: RECENT_BLOCKHASHES, role: AccountRole.READONLY },
+        { address: payer.address, role: AccountRole.READONLY_SIGNER },
       ],
-      // Trailing bytes after the instruction's index.
-      ([advance, close]) => [
-        { ...advance, data: new Uint8Array([4, 0, 0, 0, 0]) },
-        close,
-      ],
-      // Not the recent-blockhashes sysvar.
-      ([advance, close]) => [
-        {
-          ...advance,
-          accounts: [
-            advance.accounts![0],
-            { address: addressOf(77), role: AccountRole.READONLY },
-            advance.accounts![2],
-          ],
-        },
-        close,
-      ],
-    ];
-    for (const instructions of shapes) {
-      await refused(
-        relayCloseSale(
-          ownerMember(),
-          await signAs(await craftedClose({ instructions }), owner),
-          deps()
-        ),
-        "bad_transaction"
-      );
-    }
-    expectNothingSent();
-  });
-
-  test("refuses a nonce account that isn't one of the pool's", async () => {
-    // A real nonce account under Bench's payer, but not at a derived address.
-    const outside = addressOf(88);
-    writeNonceAccount(outside, payer.address);
-    const error = await refused(
-      relayCloseSale(
-        ownerMember(),
-        await signAs(
-          craft(
-            [
-              advanceInstruction(outside, payer.address),
-              await closeInstruction(owner.address),
-            ],
-            { nonce: (await nonceOf(outside))! }
-          ),
-          owner
-        ),
-        deps()
-      ),
-      "bad_transaction"
-    );
-    expect(error.message).toContain("nonce account");
-    // Nor another payer's pool.
-    const [foreign] = await closeNonceAddresses(other.address);
-    writeNonceAccount(foreign, payer.address);
+      data: new Uint8Array([4, 0, 0, 0]),
+    };
     await refused(
       relayCloseSale(
         ownerMember(),
         await signAs(
-          craft(
-            [
-              advanceInstruction(foreign, payer.address),
-              await closeInstruction(owner.address),
-            ],
-            { nonce: (await nonceOf(foreign))! }
-          ),
+          await craftedClose({ instructions: ([close]) => [advance, close] }),
           owner
         ),
         deps()
       ),
       "bad_transaction"
     );
-    expectNothingSent();
-  });
-
-  test("refuses another nonce authority than Bench's payer", async () => {
-    const error = await refused(
-      relayCloseSale(
-        ownerMember(),
-        await signAs(
-          await craftedClose({
-            instructions: ([, close]) => [
-              advanceInstruction(pool[0], owner.address),
-              close,
-            ],
-          }),
-          owner
-        ),
-        deps()
-      ),
-      "bad_transaction"
-    );
-    expect(error.message).toContain("authority");
     expectNothingSent();
   });
 
@@ -1396,9 +1449,7 @@ describe("relay", () => {
         relayCloseSale(
           ownerMember(),
           await signAs(
-            await craftedClose({
-              instructions: ([advance]) => [advance, close],
-            }),
+            await craftedClose({ instructions: () => [close] }),
             owner
           ),
           deps()
@@ -1407,59 +1458,6 @@ describe("relay", () => {
       );
     }
     expectNothingSent();
-  });
-
-  test("refuses a nonce that isn't the account's current value: prepare again", async () => {
-    const signed = await signedClose();
-    // Another close used the nonce account in the meantime.
-    writeNonceAccount(pool[0], payer.address);
-    const error = await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
-      "stale_nonce"
-    );
-    expect(PREPARE_AGAIN_CODES).toContain(error.code);
-    expect(rpc.simulations).toHaveLength(1); // prepare's
-    expectNothingSent();
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("refuses a nonce account that is gone or no longer under Bench's payer", async () => {
-    const signed = await signedClose();
-    const nonce = (await nonceOf(pool[0]))!;
-    writeNonceAccount(pool[0], other.address, nonce as string as Address);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "stale_nonce");
-    chain.accounts.delete(pool[0]);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "stale_nonce");
-    expectNothingSent();
-  });
-
-  test("refuses a nonce account another close holds: prepare again", async () => {
-    const signed = await signedClose();
-    // Two owners prepared on the same nonce; the other's close got there first.
-    rpc.landOnSend = 0;
-    const others = await signedClose(memberOf(OTHER_ID), other);
-    expect(closeOf(others).nonceAccount).toBe(pool[0]);
-    await relayCloseSale(memberOf(OTHER_ID), others, deps());
-    const sent = rpc.sends.length;
-    payer.signed.length = 0;
-
-    const error = await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
-      "nonce_taken"
-    );
-    expect(PREPARE_AGAIN_CODES).toContain(error.code);
-    expect(rpc.sends).toHaveLength(sent);
-    expect(payer.signed).toHaveLength(0);
-    // The other member's claim is untouched.
-    expect((await pending.list()).map((row) => row.nonceAccount)).toEqual([
-      pool[0],
-    ]);
-    // Preparing again gives the owner another nonce account.
-    const { transaction } = await prepareCloseSale(
-      ownerMember(),
-      deps({ pick: () => 0 })
-    );
-    expect(closeOf(transaction).nonceAccount).toBe(pool[1]);
   });
 
   test("checks the program's preconditions and the payer's balance again", async () => {
@@ -1491,10 +1489,9 @@ describe("relay", () => {
 
     expect(rpc.simulations).toHaveLength(1); // prepare's
     expectNothingSent();
-    expect(await pending.list()).toEqual([]);
   });
 
-  test("a failed simulation: Bench's payer signs nothing, nothing is claimed, nothing is sent", async () => {
+  test("a failed simulation: Bench's payer signs nothing, nothing is sent", async () => {
     const signed = await signedClose();
     rpc.simulationError = PROGRAM_ERROR;
     const error = await refused(
@@ -1503,39 +1500,29 @@ describe("relay", () => {
     );
     expect(error.logs).toEqual(["Program log: refused"]);
     expectNothingSent();
-    expect(await pending.list()).toEqual([]);
-    // The nonce is unused: the same signed close goes through afterwards.
+    // Nothing was kept: the same signed close goes through afterwards.
     rpc.simulationError = undefined;
     const result = await relayCloseSale(ownerMember(), signed, deps());
     expect(result.status).toBe("closed");
   });
 
-  test("an RPC that doesn't answer the simulation: nothing signed, claimed or sent", async () => {
+  test("an RPC that doesn't answer the simulation: nothing signed or sent", async () => {
     const signed = await signedClose();
     rpc.simulateThrows = true;
     await refused(relayCloseSale(ownerMember(), signed, deps()), "send_failed");
     expectNothingSent();
-    expect(await pending.list()).toEqual([]);
   });
 
-  test("a simulation that failed because the sale closed or the nonce moved a moment ago says so", async () => {
+  test("a simulation that failed because the sale closed a moment ago says so", async () => {
     const signed = await signedClose();
-    // The nonce moved on between the relay's read and its simulation.
+    // Another close of the owner's landed between the relay's read and its
+    // simulation.
     const simulate = rpc.simulate;
-    rpc.simulate = async (transaction) => {
-      writeNonceAccount(pool[0], payer.address);
-      return { ...(await simulate(transaction)), err: "BlockhashNotFound" };
-    };
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "stale_nonce");
-
-    // Another close of the owner's landed between the two.
-    rpc.simulate = simulate;
-    const again = await signedClose();
     rpc.simulate = async (transaction) => {
       await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
       return { ...(await simulate(transaction)), err: PROGRAM_ERROR };
     };
-    expect(await relayCloseSale(ownerMember(), again, deps())).toEqual({
+    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
       status: "closed",
       launch: "launched",
     });
@@ -1553,14 +1540,13 @@ describe("relay", () => {
       "send_failed"
     );
     expect(rpc.sends).toHaveLength(0);
-    expect(await pending.list()).toEqual([]);
   });
 
-  test("a sale that is closed already is success: nothing is sent, and the launch is asked for", async () => {
+  test("a sale that is closed already is success: nothing is signed or sent, and the launch is asked for", async () => {
     const signed = await signedClose();
     await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
-    // Its nonce is long gone, as after its own landing.
-    writeNonceAccount(pool[0], payer.address);
+    // Its blockhash long gone, as after its own landing.
+    validBlockhashes.delete(closeOf(signed).blockhash);
     expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
       status: "closed",
       launch: "launched",
@@ -1581,164 +1567,132 @@ describe("relay", () => {
     expectNothingSent();
   });
 
-  test("the same signed close relayed again while it is on its way joins it", async () => {
+  test("the same signed close relayed again after it landed: closed, nothing signed or sent again", async () => {
     const signed = await signedClose();
-    rpc.landOnSend = 0;
     const first = await relayCloseSale(ownerMember(), signed, deps());
-    expect(first.status).toBe("pending");
-    const [row] = await pending.list();
-    const simulations = rpc.simulations.length;
+    expect(first.status).toBe("closed");
     const sends = rpc.sends.length;
-
-    // The member asks again with the same transaction: no second claim, no
-    // new signature, no simulation; the stored bytes go out again and land.
-    rpc.landOnSend = sends + 2;
-    const second = await relayCloseSale(ownerMember(), signed, deps());
-    expect(second).toEqual({
-      status: "closed",
-      signature: (first as { signature: Signature }).signature,
-      launch: "launched",
-    });
-    expect(payer.signed).toHaveLength(1);
-    expect(rpc.simulations).toHaveLength(simulations);
-    expect(rpc.sends.slice(sends)).toEqual([row.transaction, row.transaction]);
-    expect(await pending.list()).toEqual([]);
-    expect(launches).toHaveLength(1);
-  });
-
-  test("relayed again after it landed in the meantime: closed, and its row goes", async () => {
-    const signed = await signedClose();
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), signed, deps());
-    // It lands later, from the settle job's resend; the row is still there.
-    const [row] = await pending.list();
-    rpc.landOnSend = rpc.sends.length + 1;
-    await rpc.send(row.transaction as Base64EncodedWireTransaction);
-    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Closed);
-
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
-      status: "closed",
-      signature: getSignatureFromTransaction(decode(row.transaction)),
-      launch: "launched",
-    });
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("relayed again after another close got ahead of it: closed, and its row stays until its nonce is used up", async () => {
-    const signed = await signedClose();
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), signed, deps());
-    const [row] = await pending.list();
-    // Another close of the owner's closed the sale: one they sent themselves,
-    // say. This one's nonce is unused, so it can still land.
-    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
-    const sends = rpc.sends.length;
-
+    payer.signed.length = 0;
     expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
       status: "closed",
       launch: "launched",
     });
-    expect(launches).toEqual([{ owner: owner.address, mint: MINT }]);
     expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([row]);
-
-    // The settle job sends it. The program refuses it, which uses up its
-    // nonce; the next run finds it done.
-    rpc.landOnSend = rpc.sends.length + 1;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 1,
-      dropped: 0,
-    });
-    expect(rpc.sends.slice(sends)).toEqual([row.transaction]);
-    expect(await nonceOf(pool[0])).not.toBe(closeOf(row.transaction).nonce);
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 0,
-      dropped: 0,
-    });
-    expect(await pending.list()).toEqual([]);
-    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Closed);
-
-    // Relayed once more: closed still, and nothing kept or sent.
-    expect(await relayCloseSale(ownerMember(), signed, deps())).toEqual({
-      status: "closed",
-      launch: "launched",
-    });
-    expect(rpc.sends).toHaveLength(sends + 1);
-    expect(await pending.list()).toEqual([]);
+    expect(payer.signed).toHaveLength(0);
   });
 
-  test("another close closes the sale while this one waits: closed at once, and its row stays", async () => {
-    rpc.landOnSend = 0;
-    rpc.beforeLanding = async () => {
-      if (rpc.sends.length === 2)
-        await setSale(owner.address, {
-          phase: SalePhase.Closed,
-          closedAt: NOW,
-        });
+  test("Bench's payer signs the same close the same way: asked again, it is the very same transaction", async () => {
+    const signed = await signedClose();
+    const wires: string[] = [];
+    const capture: PullSubmitter = {
+      async submit(submission) {
+        wires.push(submission.wire);
+        return { status: "unknown" };
+      },
+    };
+    await relayCloseSale(ownerMember(), signed, deps({ sender: capture }));
+    await relayCloseSale(ownerMember(), signed, deps({ sender: capture }));
+    expect(wires).toHaveLength(2);
+    expect(wires[1]).toBe(wires[0]);
+  });
+
+  test("asked again while an earlier request still sends it: close_pending, before the limit or anything else is asked", async () => {
+    const signed = await signedClose();
+    let allowed = 0;
+    const counting = () => {
+      allowed += 1;
+      return true;
+    };
+    // What the request asked about meanwhile looks up or reads: nothing.
+    const asked: string[] = [];
+    const watched = deps({
+      allow: counting,
+      memberWallet: async () => {
+        asked.push("the member's wallet");
+        return owner.address;
+      },
+      accounts: {
+        getAccount: async (address) => {
+          asked.push("an account");
+          return chain.reader.getAccount(address);
+        },
+        getAccounts: async (addresses) => {
+          asked.push("accounts");
+          return chain.reader.getAccounts(addresses);
+        },
+        minimumBalance: async (space) => {
+          asked.push("the rent");
+          return chain.reader.minimumBalance(space);
+        },
+      },
+      rpc: {
+        latestBlockhash: async () => {
+          asked.push("a blockhash");
+          return rpc.latestBlockhash();
+        },
+        simulate: async (transaction, options) => {
+          asked.push("a simulation");
+          return rpc.simulate(transaction, options);
+        },
+        blockhashValid: async (blockhash) => {
+          asked.push("whether the blockhash is valid");
+          return rpc.blockhashValid(blockhash);
+        },
+      },
+    });
+    let during: Promise<unknown> | undefined;
+    rpc.beforeLanding = () => {
+      rpc.beforeLanding = undefined;
+      during = refused(
+        relayCloseSale(ownerMember(), signed, watched),
+        "close_pending"
+      );
+    };
+    const result = await relayCloseSale(
+      ownerMember(),
+      signed,
+      deps({ allow: counting })
+    );
+    await during;
+    expect(result.status).toBe("closed");
+    expect(asked).toEqual([]);
+    // Only the first request was counted, and sent.
+    expect(allowed).toBe(1);
+    expect(payer.signed).toHaveLength(1);
+    // The owner is free again once a request has ended, however it ended.
+    await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
+    const refusedOne = await signedClose();
+    rpc.simulationError = PROGRAM_ERROR;
+    await refused(
+      relayCloseSale(ownerMember(), refusedOne, deps()),
+      "simulation_failed"
+    );
+    rpc.simulationError = undefined;
+    rpc.landOnSend = rpc.sends.length + 1;
+    expect(
+      (await relayCloseSale(ownerMember(), await signedClose(), deps())).status
+    ).toBe("closed");
+  });
+
+  test("another member's close isn't held up by the owner's", async () => {
+    const others = await signedClose(memberOf(OTHER_ID), other);
+    rpc.landEvery = true;
+    let during: Promise<unknown> | undefined;
+    rpc.beforeLanding = () => {
+      rpc.beforeLanding = undefined;
+      during = relayCloseSale(memberOf(OTHER_ID), others, deps());
     };
     const result = await relayCloseSale(
       ownerMember(),
       await signedClose(),
       deps()
     );
-    // Closed, but not by this signature.
-    expect(result).toEqual({ status: "closed", launch: "launched" });
-    expect(rpc.sends).toHaveLength(2);
-    expect(await pending.list()).toHaveLength(1);
-    expect(launches).toHaveLength(1);
+    expect(result.status).toBe("closed");
+    expect(await during).toMatchObject({ status: "closed" });
+    expect((await saleOf(other.address)).phase).toBe(SalePhase.Closed);
   });
 
-  test("a second close relayed while another closes the sale: closed, and the first one's row stays", async () => {
-    // Prepared twice before either was relayed: two nonce accounts.
-    const first = await signedClose();
-    const { transaction } = await prepareCloseSale(
-      ownerMember(),
-      deps({ pick: () => 1 })
-    );
-    const second = await signAs(transaction, owner);
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), first, deps());
-    const [row] = await pending.list();
-    const sends = rpc.sends.length;
-    payer.signed.length = 0;
-
-    // The sale closes while the second is relayed, by neither of the two.
-    const closing: PendingCloseStore = {
-      ...pending,
-      list: async () => {
-        await setSale(owner.address, {
-          phase: SalePhase.Closed,
-          closedAt: NOW,
-        });
-        return pending.list();
-      },
-    };
-    rpc.simulationError = PROGRAM_ERROR;
-    expect(
-      await relayCloseSale(ownerMember(), second, deps({ pending: closing }))
-    ).toEqual({ status: "closed", launch: "launched" });
-    // The second was never signed by Bench's payer; the first still can land.
-    expect(payer.signed).toHaveLength(0);
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([row]);
-  });
-
-  test("relayed again after its nonce moved on without it: the row goes, prepare again", async () => {
-    const signed = await signedClose();
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), signed, deps());
-    const sends = rpc.sends.length;
-    writeNonceAccount(pool[0], payer.address);
-    await refused(relayCloseSale(ownerMember(), signed, deps()), "stale_nonce");
-    // Dead bytes aren't sent again.
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([]);
-    expect(launches).toEqual([]);
-  });
-
-  test("a close the program refuses on-chain: reported, its row gone, no launch", async () => {
+  test("a close the program refuses on-chain: reported, no launch", async () => {
     rpc.landWithError = true;
     const error = await refused(
       relayCloseSale(ownerMember(), await signedClose(), deps()),
@@ -1746,116 +1700,78 @@ describe("relay", () => {
     );
     expect(error.message).toContain("refused on-chain");
     expect(rpc.sends).toHaveLength(1);
-    expect(await pending.list()).toEqual([]);
     expect(launches).toEqual([]);
     expect((await saleOf(owner.address)).phase).toBe(SalePhase.Open);
   });
 
-  test("a refused close on a chain that leaves the nonce as it was is reported the same way", async () => {
-    rpc.landWithError = true;
-    rpc.failureKeepsNonce = true;
-    await refused(
-      relayCloseSale(ownerMember(), await signedClose(), deps()),
-      "close_failed"
-    );
-    expect(await pending.list()).toEqual([]);
-  });
-
   test("a close that failed because another one closed the sale first is success", async () => {
-    rpc.landWithError = true;
     // Another close of the owner's landed in the same moment.
     rpc.beforeLanding = () =>
       setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
     expect(
       await relayCloseSale(ownerMember(), await signedClose(), deps())
     ).toEqual({ status: "closed", launch: "launched" });
-    expect(await pending.list()).toEqual([]);
     expect(launches).toHaveLength(1);
   });
 
-  test("a landing whose status never shows is found in the token state, at once", async () => {
-    rpc.hideStatus = true;
+  test("what the sender reports: pending while it may still land, closed where the sale is", async () => {
+    const outcomes: PullOutcome[] = [
+      { status: "unknown" },
+      { status: "not-sent", reason: "unreachable" },
+    ];
+    for (const outcome of outcomes) {
+      const signed = await signedClose();
+      const result = await relayCloseSale(
+        ownerMember(),
+        signed,
+        deps({ sender: stubSender(outcome) })
+      );
+      expect(result).toEqual({
+        status: "pending",
+        signature: expect.any(String) as never,
+      });
+    }
+    // The sale closed while the RPC wasn't answering: closed.
+    const signed = await signedClose();
     const result = await relayCloseSale(
       ownerMember(),
-      await signedClose(),
-      deps()
-    );
-    // Closed, but not known to be by this signature.
-    expect(result).toEqual({ status: "closed", launch: "launched" });
-    expect(await pending.list()).toEqual([]);
-    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Closed);
-    expect(rpc.sends).toHaveLength(1);
-  });
-
-  test("the nonce account and the token state are read as one moment of the chain", async () => {
-    const batches: Address[][] = [];
-    const accounts = chainAccounts();
-    const [tokenState] = await findTokenStatePda({ owner: owner.address });
-    await relayCloseSale(
-      ownerMember(),
-      await signedClose(),
+      signed,
       deps({
-        accounts: {
-          ...accounts,
-          getAccounts: (addresses) => {
-            batches.push([...addresses]);
-            return accounts.getAccounts(addresses);
-          },
-        },
+        sender: stubSender({ status: "unknown" }, () =>
+          setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW })
+        ),
       })
     );
-    // Before the simulation and after the send: both accounts in one request
-    // each. In between, the preconditions' three accounts in one.
-    expect(batches).toEqual([
-      [pool[0], tokenState],
-      [
-        (await findGlobalPda())[0],
-        (await findPullKeysPda({ owner: owner.address }))[0],
-        payer.address,
-      ],
-      [pool[0], tokenState],
-    ]);
-  });
-
-  test("a nonce that moves on while the close waits: the wait ends, the row goes, prepare again", async () => {
-    rpc.landOnSend = 0;
-    rpc.beforeLanding = () => {
-      if (rpc.sends.length === 2) writeNonceAccount(pool[0], payer.address);
-    };
+    expect(result).toEqual({ status: "closed", launch: "launched" });
+    // Landed and refused, with the chain unreadable afterwards: refused.
+    await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
     await refused(
-      relayCloseSale(ownerMember(), await signedClose(), deps()),
-      "stale_nonce"
+      relayCloseSale(
+        ownerMember(),
+        await signedClose(),
+        deps({
+          sender: stubSender({ status: "landed-with-error" }, () => {
+            chain.failReads = true;
+          }),
+        })
+      ),
+      "close_failed"
     );
-    expect(rpc.sends).toHaveLength(2);
-    expect(await pending.list()).toEqual([]);
-    expect(launches).toEqual([]);
-  });
-
-  test("an RPC that stops answering leaves the row: pending", async () => {
-    // No status, then no account reads either.
-    for (const stop of [
-      () => {
-        rpc.statusThrows = true;
-      },
-      () => {
-        chain.failReads = true;
-      },
-    ]) {
-      await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
-      const signed = await signedClose();
-      rpc.landOnSend = 0;
-      rpc.beforeLanding = stop;
-      const result = await relayCloseSale(ownerMember(), signed, deps());
-      expect(result.status).toBe("pending");
-      const rows = await pending.list();
-      expect(rows).toHaveLength(1);
-      // For the next round: the row goes, the chain answers again.
-      await pending.release(rows[0]);
-      rpc.beforeLanding = undefined;
-      rpc.statusThrows = false;
-      chain.failReads = false;
-      writeNonceAccount(pool[0], payer.address);
-    }
+    chain.failReads = false;
+    // Ran out, with the chain unreadable afterwards: nothing can be said yet.
+    await refused(
+      relayCloseSale(
+        ownerMember(),
+        await signedClose(),
+        deps({
+          sender: stubSender({ status: "expired" }, () => {
+            chain.failReads = true;
+          }),
+        })
+      ),
+      "send_failed"
+    );
+    chain.failReads = false;
   });
 
   test("a failed, throwing or slow launch never fails the answer", async () => {
@@ -1880,137 +1796,10 @@ describe("relay", () => {
       const result = await relayCloseSale(
         ownerMember(),
         await signedClose(),
-        deps({ timing: { ...deps().timing, launchWaitMs: 20 } })
+        deps({ timing: { launchWaitMs: 20, sleep } })
       );
       expect(result).toMatchObject({ status: "closed", launch: expected });
-      expect(await pending.list()).toEqual([]);
     }
-  });
-
-  test("a second close while one of the member's is on its way is refused", async () => {
-    // Prepared twice before either was relayed: two nonce accounts.
-    const first = await signedClose();
-    const { transaction } = await prepareCloseSale(
-      ownerMember(),
-      deps({ pick: () => 1 })
-    );
-    const second = await signAs(transaction, owner);
-    expect(closeOf(second).nonceAccount).toBe(pool[1]);
-
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), first, deps());
-    const sends = rpc.sends.length;
-    payer.signed.length = 0;
-    await refused(
-      relayCloseSale(ownerMember(), second, deps()),
-      "close_pending"
-    );
-    expect(rpc.sends).toHaveLength(sends);
-    expect(payer.signed).toHaveLength(0);
-    expect((await pending.list()).map((row) => row.nonceAccount)).toEqual([
-      pool[0],
-    ]);
-  });
-
-  test("losing the claim to the same close sent twice joins it; to another close, prepare again", async () => {
-    const signed = await signedClose();
-    // The same close, claimed by a request that ran a moment ahead.
-    let ahead: string | undefined;
-    const racing: PendingCloseStore = {
-      ...pending,
-      claim: async (claim) => {
-        ahead = claim.transaction;
-        await pending.claim(claim);
-        return false;
-      },
-    };
-    const result = await relayCloseSale(
-      ownerMember(),
-      signed,
-      deps({ pending: racing })
-    );
-    expect(result.status).toBe("closed");
-    expect(rpc.sends).toEqual([ahead!]);
-    expect(await pending.list()).toEqual([]);
-
-    // Another close got the nonce account between the look and the claim.
-    await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
-    const again = await signedClose();
-    const lost: PendingCloseStore = {
-      ...pending,
-      claim: async (claim) => {
-        await pending.claim({ ...claim, transaction: "another" });
-        return false;
-      },
-    };
-    const sends = rpc.sends.length;
-    await refused(
-      relayCloseSale(ownerMember(), again, deps({ pending: lost })),
-      "nonce_taken"
-    );
-    expect(rpc.sends).toHaveLength(sends);
-  });
-
-  test("losing the claim to a close that has landed and gone by now is success", async () => {
-    const signed = await signedClose();
-    // The same close, relayed twice at once: the other request claimed it,
-    // landed it and removed its row before this one's claim came back.
-    const late: PendingCloseStore = {
-      ...pending,
-      claim: async () => {
-        await setSale(owner.address, {
-          phase: SalePhase.Closed,
-          closedAt: NOW,
-        });
-        return false;
-      },
-    };
-    expect(
-      await relayCloseSale(ownerMember(), signed, deps({ pending: late }))
-    ).toEqual({ status: "closed", launch: "launched" });
-    expect(rpc.sends).toHaveLength(0);
-  });
-
-  test("relayed again after the program refused it, on a chain that left its nonce: reported, the row gone, nothing sent", async () => {
-    const signed = await signedClose();
-    rpc.landOnSend = 0;
-    await relayCloseSale(ownerMember(), signed, deps());
-    const [row] = await pending.list();
-    // The settle job's resend landed it, and the program refused it.
-    rpc.landWithError = true;
-    rpc.failureKeepsNonce = true;
-    rpc.landOnSend = rpc.sends.length + 1;
-    await rpc.send(row.transaction as Base64EncodedWireTransaction);
-    const sends = rpc.sends.length;
-
-    await refused(
-      relayCloseSale(ownerMember(), signed, deps()),
-      "close_failed"
-    );
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([]);
-    // The look at an earlier relay's close searches the history.
-    expect(rpc.statusQuestions.at(-1)?.[1]).toBe(true);
-  });
-
-  test("a row that can't be removed after the landing doesn't fail the answer", async () => {
-    const stuck: PendingCloseStore = {
-      ...pending,
-      release: () => Promise.reject(new Error("The database is down")),
-    };
-    const result = await relayCloseSale(
-      ownerMember(),
-      await signedClose(),
-      deps({ pending: stuck })
-    );
-    expect(result).toMatchObject({ status: "closed", launch: "launched" });
-    // The settle job finds the row and removes it.
-    expect(await pending.list()).toHaveLength(1);
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 0,
-      dropped: 0,
-    });
   });
 
   test("a close after a lapse goes through like the first, a day after it", async () => {
@@ -2029,7 +1818,18 @@ describe("relay", () => {
   });
 });
 
-// ---------------------------------------------------------------- the settle job
+/** A sender that answers `outcome`, after `first` ran, and sends nothing. */
+function stubSender(
+  outcome: PullOutcome,
+  first?: () => Promise<void> | void
+): PullSubmitter {
+  return {
+    async submit() {
+      await first?.();
+      return outcome;
+    },
+  };
+}
 
 describe("relay: what step 10's fuzzing added", () => {
   /** The owner's close rewritten by `edit` (testing/v1-wire.ts reads and writes it), then signed by the owner. */
@@ -2041,25 +1841,19 @@ describe("relay: what step 10's fuzzing added", () => {
     return signAs(getBase64Decoder().decode(encodeV1(edit(parsed.tx))), owner);
   }
 
-  test("an index past the accounts, in either instruction: 400, not a crash the route answers 502", async () => {
-    for (const which of [0, 1]) {
-      const wire = await rewritten((tx) => ({
-        ...tx,
-        instructions: tx.instructions.map((ix, i) =>
-          i === which
-            ? {
-                ...ix,
-                accounts: [tx.accounts.length + 2, ...ix.accounts.slice(1)],
-              }
-            : ix
-        ),
-      }));
-      const error = await refused(
-        relayCloseSale(ownerMember(), wire, deps()),
-        "bad_transaction"
-      );
-      expect(error.message).toContain("doesn't have");
-    }
+  test("an index past the accounts: 400, not a crash the route answers 502", async () => {
+    const wire = await rewritten((tx) => ({
+      ...tx,
+      instructions: tx.instructions.map((ix) => ({
+        ...ix,
+        accounts: [tx.accounts.length + 2, ...ix.accounts.slice(1)],
+      })),
+    }));
+    const error = await refused(
+      relayCloseSale(ownerMember(), wire, deps()),
+      "bad_transaction"
+    );
+    expect(error.message).toContain("doesn't have");
     expectNothingSent();
   });
 
@@ -2081,273 +1875,5 @@ describe("relay: what step 10's fuzzing added", () => {
       );
     }
     expectNothingSent();
-  });
-});
-
-describe("resendPendingCloses", () => {
-  /** A pending close of `member`'s: relayed, not landed. */
-  async function leavePending(member: CloseSaleMember, signer: Wallet) {
-    rpc.landOnSend = 0;
-    const result = await relayCloseSale(
-      member,
-      await signedClose(member, signer),
-      deps()
-    );
-    expect(result.status).toBe("pending");
-    return (await pending.list()).at(-1)!;
-  }
-
-  test("nothing pending: nothing to do", async () => {
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 0,
-      dropped: 0,
-    });
-    expect(rpc.sends).toHaveLength(0);
-  });
-
-  test("a close that can still land is sent again, byte for byte, and stays", async () => {
-    const row = await leavePending(ownerMember(), owner);
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 1,
-      dropped: 0,
-    });
-    expect(rpc.sends.slice(sends)).toEqual([row.transaction]);
-    expect(await pending.list()).toEqual([row]);
-    // Its status was looked up in the history: the row can be old.
-    expect(rpc.statusQuestions.at(-1)?.[1]).toBe(true);
-    // The resend can land it; the next run then finds it landed.
-    rpc.landOnSend = rpc.sends.length + 1;
-    await resendPendingCloses(deps());
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 0,
-      dropped: 0,
-    });
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("landed: the sale is closed and the close can't land anymore, so the row goes without another send", async () => {
-    const row = await leavePending(ownerMember(), owner);
-    // It landed, on a node that never shows its status.
-    rpc.hideStatus = true;
-    rpc.landOnSend = rpc.sends.length + 1;
-    await rpc.send(row.transaction as Base64EncodedWireTransaction);
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 0,
-      dropped: 0,
-    });
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("a close another one got ahead of is sent until the program has refused it; then its row goes", async () => {
-    await leavePending(ownerMember(), owner);
-    await leavePending(memberOf(OTHER_ID), other);
-    const rows = await pending.list();
-    // Other closes of theirs closed both sales, and one token is live by now.
-    // Neither of these two has used its nonce: both can still land.
-    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
-    await setSale(other.address, { phase: SalePhase.Live, closedAt: NOW });
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 2,
-      dropped: 0,
-    });
-    expect(rpc.sends.slice(sends)).toEqual(rows.map((row) => row.transaction));
-    expect(await pending.list()).toEqual(rows);
-
-    // The owner's lands in the next run: the program refuses it, and that
-    // uses up its nonce.
-    rpc.landOnSend = rpc.sends.length + 1;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 2,
-      dropped: 0,
-    });
-    expect(await nonceOf(pool[0])).not.toBe(closeOf(rows[0].transaction).nonce);
-    expect((await saleOf(owner.address)).phase).toBe(SalePhase.Closed);
-
-    // Now it can't land anymore: its row goes without another send. The
-    // other one is still sent.
-    const sent = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 1,
-      dropped: 0,
-    });
-    expect(rpc.sends.slice(sent)).toEqual([rows[1].transaction]);
-    expect(await pending.list()).toEqual([rows[1]]);
-  });
-
-  test("a refused close on a chain that leaves the nonce as it was is done all the same", async () => {
-    const row = await leavePending(ownerMember(), owner);
-    await setSale(owner.address, { phase: SalePhase.Closed, closedAt: NOW });
-    // Surfpool 1.7.0: the refused close is confirmed, its nonce unchanged.
-    rpc.failureKeepsNonce = true;
-    rpc.landOnSend = rpc.sends.length + 1;
-    await resendPendingCloses(deps());
-    expect<string | undefined>(await nonceOf(pool[0])).toBe(
-      closeOf(row.transaction).nonce
-    );
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 0,
-      dropped: 0,
-    });
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("landed: the signature is confirmed, even where the token state isn't read as closed yet", async () => {
-    const row = await leavePending(ownerMember(), owner);
-    rpc.landOnSend = rpc.sends.length + 1;
-    await rpc.send(row.transaction as Base64EncodedWireTransaction);
-    // A node that still serves the old token state.
-    await setSale(owner.address, { phase: SalePhase.Open, closedAt: 0n });
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 1,
-      pending: 0,
-      dropped: 0,
-    });
-  });
-
-  test("dropped: the nonce moved on without the close", async () => {
-    await leavePending(ownerMember(), owner);
-    writeNonceAccount(pool[0], payer.address);
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 0,
-      dropped: 1,
-    });
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("dropped: the nonce account is gone, or under another authority", async () => {
-    await leavePending(ownerMember(), owner);
-    await leavePending(memberOf(OTHER_ID), other);
-    const [first, second] = await pending.list();
-    chain.accounts.delete(first.nonceAccount as Address);
-    writeNonceAccount(
-      second.nonceAccount as Address,
-      other.address,
-      (await nonceOf(second.nonceAccount as Address))! as string as Address
-    );
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 0,
-      dropped: 2,
-    });
-  });
-
-  test("dropped: the close landed and the program refused it, whether or not the nonce moved", async () => {
-    for (const keepsNonce of [false, true]) {
-      const row = await leavePending(ownerMember(), owner);
-      rpc.landWithError = true;
-      rpc.failureKeepsNonce = keepsNonce;
-      rpc.landOnSend = rpc.sends.length + 1;
-      await rpc.send(row.transaction as Base64EncodedWireTransaction);
-      const sends = rpc.sends.length;
-      expect(await resendPendingCloses(deps())).toEqual({
-        landed: 0,
-        pending: 0,
-        dropped: 1,
-      });
-      expect(rpc.sends).toHaveLength(sends);
-      expect(await pending.list()).toEqual([]);
-      rpc.landWithError = false;
-    }
-  });
-
-  test("dropped: a row that isn't a signed close on its own nonce account", async () => {
-    const row = await leavePending(ownerMember(), owner);
-    await pending.release(row);
-    // Not a transaction; a close stored under another nonce account; a close
-    // without Bench's signature.
-    await pending.claim({ nonceAccount: pool[1], transaction: "not base64!" });
-    await pending.claim({
-      nonceAccount: pool[2],
-      transaction: row.transaction,
-    });
-    const unsigned = decode(row.transaction);
-    await pending.claim({
-      nonceAccount: pool[0],
-      transaction: getBase64EncodedWireTransaction({
-        ...unsigned,
-        signatures: { ...unsigned.signatures, [payer.address]: null },
-      } as Transaction),
-    });
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 0,
-      dropped: 3,
-    });
-    expect(rpc.sends).toHaveLength(sends);
-    expect(await pending.list()).toEqual([]);
-  });
-
-  test("a chain that doesn't answer leaves every row, and each is still sent again", async () => {
-    await leavePending(ownerMember(), owner);
-    await leavePending(memberOf(OTHER_ID), other);
-    const rows = await pending.list();
-    chain.failReads = true;
-    const sends = rpc.sends.length;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 2,
-      dropped: 0,
-    });
-    expect(rpc.sends.slice(sends)).toEqual(rows.map((row) => row.transaction));
-    // Nor does an RPC that refuses the send remove anything.
-    rpc.sendThrows = true;
-    expect(await resendPendingCloses(deps())).toEqual({
-      landed: 0,
-      pending: 2,
-      dropped: 0,
-    });
-    expect(await pending.list()).toEqual(rows);
-  });
-
-  test("every row is judged on its own: counts only, and nothing logged", async () => {
-    const row = await leavePending(ownerMember(), owner);
-    await leavePending(memberOf(OTHER_ID), other);
-    await pending.claim({ nonceAccount: pool[2], transaction: "junk" });
-    // The owner's has landed, the other's is on its way, the third is junk.
-    rpc.landOnSend = rpc.sends.length + 1;
-    await rpc.send(row.transaction as Base64EncodedWireTransaction);
-    const counts = await resendPendingCloses(deps());
-    expect(counts).toEqual({ landed: 1, pending: 1, dropped: 1 });
-    expect(Object.keys(counts).sort()).toEqual([
-      "dropped",
-      "landed",
-      "pending",
-    ]);
-    expect((await pending.list()).map((row) => row.nonceAccount)).toEqual([
-      pool[1],
-    ]);
-    expect(logged).toEqual([]);
-  });
-
-  test("it needs neither Bench's payer nor a member: only the chain, the RPC and the rows", async () => {
-    await leavePending(ownerMember(), owner);
-    payer.signed.length = 0;
-    expect(
-      await resendPendingCloses({
-        accounts: chainAccounts(),
-        rpc,
-        pending,
-        now: () => NOW,
-      })
-    ).toEqual({ landed: 0, pending: 1, dropped: 0 });
-    expect(payer.signed).toHaveLength(0);
   });
 });

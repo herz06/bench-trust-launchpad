@@ -1,71 +1,78 @@
 import "server-only";
 import { benchPayer } from "./bench-payer";
-import { createAccountsReader } from "./close-nonces";
-import {
-  resendPendingCloses,
-  type CloseSaleAccounts,
-  type CloseSaleDependencies,
-  type CloseSaleRpc,
-  type LaunchOutcome,
+import type {
+  CloseSaleDependencies,
+  CloseSaleRpc,
+  LaunchOutcome,
 } from "./close-sale-relay";
 import { serverEnv } from "./env";
-import {
-  followClose,
-  isLive,
-  type LauncherDependencies,
-  type PendingCloses,
-} from "./launcher";
+import { followClose, isLive, type LauncherDependencies } from "./launcher";
 import { createLauncherDependencies } from "./launcher-runtime";
-import { createPendingCloseStore } from "./pending-closes";
-import { createRateLimiter } from "./rate-limit";
-import { createRelayRpc, type RelayRpcOptions } from "./relay-rpc";
+import { createRpcPullSubmitter, type PullRpc } from "./pull-submitter";
+import { createInFlight, createRateLimiter } from "./rate-limit";
+import {
+  createRelayRpc,
+  RELAY_READ_TIMEOUT_MS,
+  type RelayRpcOptions,
+} from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { memberWallet } from "./wallets";
 
 /**
  * The close-sale routes' dependencies from the server's settings: the chain
  * and the RPC on SOLANA_RPC_URL (it may carry an API key: never log it or
- * its errors), bench_payer, the members' wallets and the `pending_closes`
- * table in the database, and each route's rate limit.
+ * its errors), bench_payer, the members' wallets in the database, and each
+ * route's rate limit. Nothing about a close is stored: it runs on a recent
+ * blockhash (close-sale-relay.ts).
  */
 
 /**
  * Prepared closes: 10 per member per 10 minutes. A member closes once (again
- * only after a lapse); the rest is room for a nonce another close took first.
+ * only after a lapse); the rest is room for closes whose blockhash ran out
+ * before they landed, which the owner's browser prepares again.
  */
 export const allowCloseSalePrepare = createRateLimiter(10, 10 * 60_000);
 
 /**
- * Relayed closes, whose fee Bench pays, and the launches they ask for: 10 per
- * member per 10 minutes. Asking again about a close that is still on its way
- * counts too.
+ * Relayed closes, whose fee Bench pays, and the launches they ask for: 30 per
+ * member per 10 minutes. The owner's browser asks about its close again when
+ * an answer is lost, and those count; the ones refused while another relay
+ * of theirs is still running don't (closeSaleInFlight comes first).
  */
-export const allowCloseSaleRelay = createRateLimiter(10, 10 * 60_000);
-
-/** CloseSaleAccounts for an RPC URL: single reads and several accounts in one request. */
-export function createCloseSaleAccounts(rpcUrl: string): CloseSaleAccounts {
-  return { ...createAccountReader(rpcUrl), ...createAccountsReader(rpcUrl) };
-}
+export const allowCloseSaleRelay = createRateLimiter(30, 10 * 60_000);
 
 /**
- * CloseSaleRpc for an RPC URL (may carry an API key: never put its errors in
- * a log or an answer). Every request is the relays' own, within its time
- * limit (relay-rpc.ts): a node that hangs can't hold an owner's close, or
- * the settle job, for minutes. The simulation checks no signature: Bench's
- * isn't there yet, by design (close-sale-relay.ts), and the relay checks the
- * member's and its own itself. A send is skipPreflight, and the node retries
- * a few times. `options` shortens the limits, for tests.
+ * One relayed close per member at a time (close-sale-relay.ts). In memory,
+ * so per server instance, like the rate limits: two closes relayed at once
+ * would both pass the same simulation, and one would land refused at Bench's
+ * fee.
+ */
+export const closeSaleInFlight = createInFlight();
+
+/**
+ * The close's RPC for an RPC URL (may carry an API key: never put its errors
+ * in a log or an answer): a recent blockhash, the simulation, whether a
+ * blockhash is still valid, and what the sender asks (a send, a signature's
+ * status). Every request is the relays' own, within its time limit
+ * (relay-rpc.ts): a node that hangs can't hold an owner's close for minutes.
+ * The simulation checks no signature: Bench's isn't there yet, by design
+ * (close-sale-relay.ts), and the relay checks the member's and its own
+ * itself. A send is skipPreflight and without the node's own retries: the
+ * sender sends again itself. `options` shortens the limits, for tests.
  */
 export function createCloseSaleRpc(
   rpcUrl: string,
   options?: RelayRpcOptions
-): CloseSaleRpc {
-  const relay = createRelayRpc(rpcUrl, options);
+): CloseSaleRpc & PullRpc {
+  // The sender sends the close again itself, as the pull's plain path does:
+  // the node doesn't (pull-submitter.ts, PullRpc.send).
+  const relay = createRelayRpc(rpcUrl, { sendMaxRetries: 0n, ...options });
   return {
-    simulate: relay.simulate,
+    latestBlockhash: relay.latestBlockhash,
+    simulate: (transaction, options) => relay.simulate(transaction, options),
+    blockhashValid: (blockhash) => relay.blockhashValid(blockhash),
+    signatureStatus: (signature) => relay.signatureStatus(signature),
     send: relay.send,
-    signatureStatus: (signature, searchHistory) =>
-      relay.signatureStatus(signature, { searchHistory }),
   };
 }
 
@@ -168,44 +175,26 @@ export function createCloseFollowUp(
   };
 }
 
-/** The dependencies of `prepareCloseSale` and `relayCloseSale`, with the route's rate limit. */
+/**
+ * The dependencies of `prepareCloseSale` and `relayCloseSale`, with the
+ * route's rate limit. The relay hands a signed close to the sender: the same
+ * bytes every 2 seconds until it has landed or its blockhash has run out
+ * (pull-submitter.ts: createRpcPullSubmitter, the plain path).
+ */
 export async function createCloseSaleDependencies(
   allow: (memberId: string) => boolean,
   launch: CloseSaleDependencies["launch"] = launchBySettleJob
 ): Promise<CloseSaleDependencies> {
   const rpcUrl = serverEnv.SOLANA_RPC_URL;
+  const rpc = createCloseSaleRpc(rpcUrl);
   return {
-    accounts: createCloseSaleAccounts(rpcUrl),
+    accounts: createAccountReader(rpcUrl, { timeoutMs: RELAY_READ_TIMEOUT_MS }),
     memberWallet: (memberId) => memberWallet(memberId),
     allow,
+    inFlight: closeSaleInFlight,
     benchPayer: await benchPayer(),
-    rpc: createCloseSaleRpc(rpcUrl),
-    pending: createPendingCloseStore(),
+    rpc,
+    sender: createRpcPullSubmitter({ rpc }),
     launch,
-  };
-}
-
-/** The dependencies of `resendPendingCloses`, for the settle job: no key and no member. */
-export function createResendDependencies(): Parameters<
-  typeof resendPendingCloses
->[0] {
-  const rpcUrl = serverEnv.SOLANA_RPC_URL;
-  return {
-    accounts: createCloseSaleAccounts(rpcUrl),
-    rpc: createCloseSaleRpc(rpcUrl),
-    pending: createPendingCloseStore(),
-  };
-}
-
-/**
- * The owners' pending closes as the settle job takes them (launcher.ts:
- * PendingCloses): the `pending_closes` table, each row sent again until its
- * close can't land anymore. They need the database; the job's other steps
- * read the chain alone and go on without it.
- */
-export function createPendingCloses(): PendingCloses {
-  return {
-    resendAll: () => resendPendingCloses(createResendDependencies()),
-    count: async () => (await createPendingCloseStore().list()).length,
   };
 }

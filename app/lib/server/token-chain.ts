@@ -80,9 +80,22 @@ export type AccountReader = {
   minimumBalance(space: number): Promise<bigint>;
 };
 
-/** AccountReader for SOLANA_RPC_URL (may carry an API key: never put its errors in a log or a result). */
-export function createAccountReader(rpcUrl: string): AccountReader {
+/**
+ * AccountReader for SOLANA_RPC_URL (may carry an API key: never put its
+ * errors in a log or a result). With `timeoutMs`, a read the node hasn't
+ * answered by then is aborted and fails: for a relay that holds a member's
+ * request (and its one-at-a-time guard) while it reads, so a node that hangs
+ * can't hold it for minutes.
+ */
+export function createAccountReader(
+  rpcUrl: string,
+  options: { timeoutMs?: number } = {}
+): AccountReader {
   const rpc = createSolanaRpc(rpcUrl);
+  const limit = () =>
+    options.timeoutMs === undefined
+      ? {}
+      : { abortSignal: AbortSignal.timeout(options.timeoutMs) };
   const base64 = getBase64Encoder();
   // Rent doesn't change within a run.
   const minimums = new Map<number, Promise<bigint>>();
@@ -93,7 +106,7 @@ export function createAccountReader(rpcUrl: string): AccountReader {
           encoding: "base64",
           commitment: "confirmed",
         })
-        .send();
+        .send(limit());
       if (!value) return null;
       return {
         address: account,
@@ -110,7 +123,7 @@ export function createAccountReader(rpcUrl: string): AccountReader {
           encoding: "base64",
           commitment: "confirmed",
         })
-        .send();
+        .send(limit());
       return value.map((account, index) =>
         account
           ? {
@@ -130,7 +143,7 @@ export function createAccountReader(rpcUrl: string): AccountReader {
           .getMinimumBalanceForRentExemption(BigInt(space), {
             commitment: "confirmed",
           })
-          .send()
+          .send(limit())
           .then((lamports) => BigInt(lamports));
         minimum.catch(() => minimums.delete(space));
         minimums.set(space, minimum);

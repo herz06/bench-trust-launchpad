@@ -55,7 +55,6 @@ import {
   handleSignUpProfile,
   type OnboardingHandlerDependencies,
 } from "./onboarding-handlers";
-import { createMemoryPendingCloseStore } from "./pending-closes";
 import {
   handlePublishProfile,
   type ProfileHandlerDependencies,
@@ -1112,42 +1111,34 @@ describe("POST /api/close-sale/prepare and /relay", () => {
       executable: false,
       data: new Uint8Array(),
     });
-    let time = 1_000_000;
     relayDeps = {
-      accounts: {
-        ...chain.reader,
-        getAccounts: (addresses) =>
-          Promise.all(addresses.map((at) => chain.reader.getAccount(at))),
-      },
+      accounts: chain.reader,
       memberWallet: async (id) => (id === ME ? owner.address : null),
       allow: () => true,
       benchPayer: countingSigner(payer, counts),
-      pending: createMemoryPendingCloseStore(() => new Date(time)),
       rpc: {
+        latestBlockhash: async () => ({
+          blockhash: "11111111111111111111111111111111",
+          lastValidBlockHeight: 1_000n,
+        }),
         simulate: async () => {
           counts.simulated += 1;
           return { err: null, logs: [] };
         },
-        send: async () => {
+        blockhashValid: async () => true,
+      },
+      sender: {
+        submit: async () => {
           counts.sent += 1;
+          return { status: "unknown" };
         },
-        signatureStatus: async () => null,
       },
       launch: async () => {
         counts.launched += 1;
         return "launched";
       },
       now: () => 1_800_000_000n,
-      pick: () => 0,
-      timing: {
-        resendIntervalMs: 2_000,
-        confirmTimeoutMs: 10_000,
-        launchWaitMs: 5_000,
-        sleep: async (ms) => {
-          time += ms;
-        },
-        clock: () => time,
-      },
+      timing: { launchWaitMs: 5_000, sleep: async () => {} },
     };
   });
 

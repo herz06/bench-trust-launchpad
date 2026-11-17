@@ -186,20 +186,6 @@ export const accessRequests = pgTable("access_requests", {
 });
 
 /**
- * Phase 2: owners' signed `close_sale` transactions that Bench is still resending. Each one
- * uses one of Bench's durable nonce accounts, and the primary key lets only one transaction
- * hold a nonce account at a time. A row goes when its transaction has landed or can't land
- * anymore. Deliberately no member id: the signed transaction is all the resend needs.
- */
-export const pendingCloses = pgTable("pending_closes", {
-  /** The durable nonce account the transaction uses (a Solana address). */
-  nonceAccount: text("nonce_account").primaryKey(),
-  /** The fully signed transaction, as base64 wire bytes: resent exactly as stored. */
-  transaction: text().notNull(),
-  createdAt: createdAt(),
-});
-
-/**
  * Phase 2: what Bench's own program did on live tokens, read from the chain: every pull, every
  * restart finished by `reseed`, every fee claim and every collection. A copy of public chain
  * data, kept so a token's history and Bench's accounting don't have to be read from the chain

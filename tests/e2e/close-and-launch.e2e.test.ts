@@ -2,22 +2,23 @@
  * The close, the launch and the payout end to end on a surfnet (build step
  * 5), through Bench's own backend code: connections deposit into three
  * owners' trusted sales, the admin opens launches, each owner closes with one
- * signature on a durable nonce (prepare, sign, relay), and Bench's payer
+ * signature on a recent blockhash (prepare, sign, relay), and Bench's payer
  * launches the token on the real Meteora DAMM v2 program, reads the launch
  * back and pays the depositors out (the launcher, the relay's follow-up and
  * the settle job). The members sign as their fake-Turnkey wallets. No
- * database: members and connections are injected, the pending closes are
- * kept in memory, and tokens are opened with step 3's opener.
+ * database: members and connections are injected, and tokens are opened
+ * with step 3's opener.
  *
  * The three owners:
  * - the first closes through the relay at the first send; the launcher then
  *   launches and pays out, one call each;
- * - the second's close doesn't reach the cluster at first: Bench keeps the
- *   signed bytes, the resend lands them, and the relay's own follow-up
- *   launches and pays out;
- * - the third's sale is closed another way while their relayed close still
- *   waits: that close is sent until the program has refused it, and the
- *   settle job launches and pays out.
+ * - the second's first close never reaches the cluster and its blockhash
+ *   runs out: the browser's own code (app/lib/close-sale/client.ts) prepares
+ *   and signs a fresh one, which lands, and the relay's follow-up launches
+ *   and pays out;
+ * - the third's sale is closed another way while their relayed close is
+ *   being sent: closed all the same, and the settle job launches and pays
+ *   out.
  *
  * Runs against the surfnet in CLOSE_LAUNCH_E2E_RPC and skips without it. It
  * uses Surfpool's cheatcodes, so a surfnet only, never devnet itself:
@@ -28,8 +29,8 @@
  *   run, as CI runs them).
  * The global settings are created if missing; if they exist, the test makes
  * its own key their admin (surfnet_setAccount), then sets its own bench_payer
- * and approval key, the DAMM v2 config and the template, and creates its
- * payer's close nonce accounts. Opening launches can't be undone, so on a
+ * and approval key, the DAMM v2 config and the template. Opening launches
+ * can't be undone, so on a
  * surfnet where an earlier run opened them the refusal before the switch
  * can't be shown again and is skipped. The settle job settles whatever it
  * finds on the surfnet, earlier runs' leftovers included, so the test only
@@ -63,7 +64,6 @@ import {
   getBase64Decoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
-  getCompiledTransactionMessageDecoder,
   getSignatureFromTransaction,
   getTransactionDecoder,
   getTransactionEncoder,
@@ -123,22 +123,18 @@ import {
   sendBenchTransaction,
   type SendOutcome,
 } from "@/app/lib/server/bench-sender";
+import { closeTrustedSale } from "@/app/lib/close-sale/client";
 import {
-  buildCreateCloseNonceInstructions,
-  closeNonceAddresses,
-  NONCE_ACCOUNT_SIZE,
-  readNonceAccount,
-} from "@/app/lib/server/close-nonces";
+  handleCloseSalePrepare,
+  handleCloseSaleRelay,
+} from "@/app/lib/server/close-sale-handlers";
 import {
   prepareCloseSale,
   relayCloseSale,
-  resendPendingCloses,
   type CloseSaleDependencies,
-  type CloseSaleRpc,
 } from "@/app/lib/server/close-sale-relay";
 import {
   createCloseFollowUp,
-  createCloseSaleAccounts,
   createCloseSaleRpc,
 } from "@/app/lib/server/close-sale-runtime";
 import {
@@ -168,9 +164,9 @@ import {
   createLauncherDependencies,
   createSettleDependencies,
 } from "@/app/lib/server/launcher-runtime";
-import { createMemoryPendingCloseStore } from "@/app/lib/server/pending-closes";
 import { createFakePermanentStorage } from "@/app/lib/server/permanent-storage-fake.dev";
 import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
+import { createRpcPullSubmitter } from "@/app/lib/server/pull-submitter";
 import { createRelayRpc } from "@/app/lib/server/relay-rpc";
 import {
   createAccountReader,
@@ -214,18 +210,12 @@ const DEPOSIT_A = 20_000_000n;
 const DEPOSIT_B = 10_000_001n;
 /** The one deposit into the third owner's sale. */
 const DEPOSIT_THIRD = 5_000_000n;
-/** How many of its payer's close nonce accounts the test creates: one per close on its way at once, and one to spare. */
-const CLOSE_NONCES = 2;
-/** The relay's waits while its sends don't reach the cluster: it answers "pending" after two seconds. */
-const SHORT_WAIT = { resendIntervalMs: 250, confirmTimeoutMs: 2_000 };
 /** The Clock sysvar: unix_timestamp is the i64 at bytes 32..40. */
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
 const SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 const PAYOUT_COMPUTE_UNIT_LIMIT = 200_000;
 const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
-/** Two System Program instructions: 150 compute units each. */
-const CREATE_NONCE_COMPUTE_UNIT_LIMIT = 1_000;
 
 const suite = RPC ? describe : describe.skip;
 
@@ -247,6 +237,8 @@ suite(
     const sent: Signature[] = [];
     /** Signatures of everything Bench's sender and close relay sent; some never landed (a later blockhash's did). */
     const seen = new Set<Signature>();
+    /** How many sends Bench's sender and close relay made, the same bytes again included. */
+    let sends = 0;
 
     /** This run's members (memory only), their signers, and who is connected to whom. */
     const members = new Map<string, OpeningMember>();
@@ -396,6 +388,7 @@ suite(
     ): T => ({
       ...rpc,
       send: async (transaction) => {
+        sends += 1;
         seen.add(
           getSignatureFromTransaction(
             getTransactionDecoder().decode(
@@ -425,41 +418,72 @@ suite(
       now: () => clock,
     });
 
-    /** The owners' signed closes that haven't landed: in memory here, the pending_closes table in the app. */
-    const pendingCloses = createMemoryPendingCloseStore();
     /** What the relay's follow-up handed over to be kept alive (next/server's `after` in the app). */
     const followUps: Promise<unknown>[] = [];
-    const closeRpc = (): CloseSaleRpc => recording(createCloseSaleRpc(RPC!));
-    /** A close relay whose sends never reach the cluster. */
-    const unheardRpc = (): CloseSaleRpc => ({
-      ...createCloseSaleRpc(RPC!),
-      send: async () => {},
-    });
 
-    /** What the close flow runs on here: the real chain and RPC, injected members. */
+    /** What the close flow runs on here: the real chain, RPC and sender, injected members. */
     const closeDeps = (
       overrides: Partial<CloseSaleDependencies> = {}
-    ): CloseSaleDependencies => ({
-      accounts: createCloseSaleAccounts(RPC!),
-      memberWallet: async (id) => walletOf(id),
-      allow: () => true,
-      benchPayer: payer,
-      rpc: closeRpc(),
-      pending: pendingCloses,
-      // As where the launch is left to the settle job. The tests that follow
-      // a close with its launch pass the relay's real follow-up.
-      launch: async () => "pending",
-      now: () => clock,
-      ...overrides,
-    });
-    /** The settle job's resend of the pending closes: no key, no member. */
-    const resendCloses = () =>
-      resendPendingCloses({
-        accounts: createCloseSaleAccounts(RPC!),
-        rpc: closeRpc(),
-        pending: pendingCloses,
+    ): CloseSaleDependencies => {
+      const rpc = recording(createCloseSaleRpc(RPC!));
+      return {
+        accounts: createAccountReader(RPC!),
+        memberWallet: async (id) => walletOf(id),
+        allow: () => true,
+        benchPayer: payer,
+        rpc,
+        sender: createRpcPullSubmitter({ rpc }),
+        // As where the launch is left to the settle job. The tests that follow
+        // a close with its launch pass the relay's real follow-up.
+        launch: async () => "pending",
         now: () => clock,
-      });
+        ...overrides,
+      };
+    };
+    /**
+     * A close whose sends never reach the cluster, and whose blockhash runs
+     * out at the sender's first look (the relay's own look before it signs
+     * still finds it valid): what congestion does, without waiting a minute
+     * for a real blockhash to run out. The bytes went nowhere, so nothing
+     * can land.
+     */
+    const unheardDeps = (): CloseSaleDependencies => {
+      const real = createCloseSaleRpc(RPC!);
+      let looks = 0;
+      const rpc = {
+        ...real,
+        send: async () => {},
+        blockhashValid: async (
+          blockhash: Parameters<typeof real.blockhashValid>[0]
+        ) => (++looks === 1 ? real.blockhashValid(blockhash) : false),
+      };
+      return closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) });
+    };
+    /**
+     * The owner's browser's requests (`closeTrustedSale`), handed to the
+     * routes' handlers as the routes wire them, with the dependencies
+     * `depsFor` gives for the path asked: the member's session and sign-up as
+     * the routes check them.
+     */
+    const browserFetch =
+      (ownerId: string, depsFor: (path: string) => CloseSaleDependencies) =>
+      async (path: string, init: RequestInit): Promise<Response> => {
+        const request = new Request(`${FRESH_ORIGIN}${path}`, init);
+        const handlerDeps = {
+          sameOrigin: () => true,
+          sessionUser: async () => ({
+            id: ownerId,
+            xUserId: members.get(ownerId)!.xUserId,
+            onboardedAt: new Date(),
+          }),
+          isNetworkMember: async () => true,
+          acceptedTerms: async () => true,
+          dependencies: async () => depsFor(path),
+        };
+        return path.endsWith("/prepare")
+          ? await handleCloseSalePrepare(request, handlerDeps)
+          : await handleCloseSaleRelay(request, handlerDeps);
+      };
 
     let openingDeps: OpeningDependencies | undefined;
     const opening = (): OpeningDependencies =>
@@ -611,39 +635,20 @@ suite(
       return await signAsMember(ownerId, transaction);
     }
 
-    /** The nonce account a close uses, and the value it is valid for. */
-    async function nonceOf(wire: string) {
-      const compiled = getCompiledTransactionMessageDecoder().decode(
-        getTransactionDecoder().decode(getBase64Encoder().encode(wire))
-          .messageBytes
-      );
-      if (compiled.version !== 1) throw new Error("not a version 1 message");
-      const value = compiled.lifetimeToken as string;
-      const reader = createAccountReader(RPC!);
-      for (const address of await closeNonceAddresses(
-        payer.address,
-        CLOSE_NONCES
-      )) {
-        if ((await readNonceAccount(reader, address))?.nonce === value)
-          return { address, value };
-      }
-      throw new Error("the close names none of the payer's nonce values");
-    }
-    const nonceAt = async (address: Address) =>
-      (await readNonceAccount(createAccountReader(RPC!), address))?.nonce as
-        string | undefined;
-
     /**
      * `close_sale` straight to the program, with a blockhash: signed by the
      * owner and paid by Bench's payer. A close that reaches the chain another
      * way than Bench's relay, and how the program's own refusals are shown.
      */
-    async function closeDirectly(ownerId: string): Promise<SendOutcome> {
+    async function closeDirectly(
+      ownerId: string,
+      computeUnitLimit: number = CLOSE_COMPUTE_UNIT_LIMIT
+    ): Promise<SendOutcome> {
       const outcome = await sendBenchTransaction(
         {
           instructions: [await buildCloseSaleInstruction(walletOf(ownerId))],
           signers: [signerOf(ownerId)],
-          computeUnitLimit: CLOSE_COMPUTE_UNIT_LIMIT,
+          computeUnitLimit,
           loadedAccountsDataSizeLimit: SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
           landed: async () => false,
         },
@@ -651,24 +656,6 @@ suite(
       );
       if (outcome.status === "confirmed") sent.push(outcome.signature);
       return outcome;
-    }
-
-    /** A signature's status once the cluster has confirmed it, an error included. */
-    async function settledStatus(signature: Signature) {
-      for (let attempt = 0; attempt < 120; attempt += 1) {
-        const {
-          value: [status],
-        } = await rpc
-          .getSignatureStatuses([signature], { searchTransactionHistory: true })
-          .send();
-        if (
-          status?.confirmationStatus === "confirmed" ||
-          status?.confirmationStatus === "finalized"
-        )
-          return status;
-        await new Promise((resolve) => setTimeout(resolve, 500));
-      }
-      throw new Error(`${signature} wasn't confirmed`);
     }
 
     /** `launch` straight to the program, without the launcher: for the program's own refusal of a second one. */
@@ -823,32 +810,6 @@ suite(
       launchesWereOpen = (await fetchGlobal(rpc, global, atConfirmed)).data
         .launchesOpen;
 
-      // The payer's close nonce accounts, as scripts/create-close-nonces.ts
-      // creates them: derived from its address, with itself as the authority.
-      const nonceRent = await rpc
-        .getMinimumBalanceForRentExemption(BigInt(NONCE_ACCOUNT_SIZE))
-        .send();
-      for (let index = 0; index < CLOSE_NONCES; index += 1) {
-        const { instructions } = await buildCreateCloseNonceInstructions({
-          benchPayer: payer.address,
-          index,
-          lamports: nonceRent,
-        });
-        const created = await sendBenchTransaction(
-          {
-            instructions,
-            signers: [],
-            computeUnitLimit: CREATE_NONCE_COMPUTE_UNIT_LIMIT,
-            loadedAccountsDataSizeLimit: SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-            landed: async () => false,
-          },
-          sender()
-        );
-        if (created.status !== "confirmed")
-          throw new Error(`close nonce ${index} wasn't created`);
-        sent.push(created.signature);
-      }
-
       // The members: three owners and two depositors. Both depositors are
       // connected to the first owner, the first to the second owner, the
       // second to the third.
@@ -948,7 +909,7 @@ suite(
     );
 
     test(
-      "the owner closes with one signature on a durable nonce, through prepare and the relay, and the close freezes the sale",
+      "the owner closes with one signature on a recent blockhash, through prepare and the relay, and the close freezes the sale",
       async () => {
         const before = await tokenState(ids.owner);
         expect(before.presaleTotal).toBe(DEPOSIT_A + DEPOSIT_B);
@@ -958,7 +919,6 @@ suite(
         // Prepared by Bench (simulated without any signature), signed once by
         // the owner. Bench's payer hasn't signed yet.
         const signed = await signedClose(ids.owner);
-        const nonce = await nonceOf(signed);
         const result = await relayCloseSale(
           { id: ids.owner },
           signed,
@@ -977,16 +937,16 @@ suite(
         expect(state.phase).toBe(SalePhase.Closed);
         expect(state.presaleTotal).toBe(DEPOSIT_A + DEPOSIT_B);
         expect(state.closedAt > 0n).toBe(true);
-        // Its nonce is used up, its row is gone, and it cost two signatures.
-        expect(await nonceAt(nonce.address)).not.toBe(nonce.value);
-        expect(await pendingCloses.list()).toEqual([]);
+        // It cost two signatures.
         expect(payerBefore - (await balance(payer.address))).toBe(10_000n);
 
         // The same signed close relayed again: closed, and nothing is sent.
         clock = await chainNow();
+        const sendsBefore = sends;
         expect(
           await relayCloseSale({ id: ids.owner }, signed, closeDeps())
         ).toEqual({ status: "closed", launch: "pending" });
+        expect(sends).toBe(sendsBefore);
         // No second close, and no more deposits: Bench's own code refuses
         // before anything is signed.
         await expect(
@@ -1138,70 +1098,83 @@ suite(
     );
 
     test(
-      "a close that doesn't reach the cluster is kept and sent again until it lands; then the relay's follow-up launches the smallest sale and pays it out",
+      "a close whose blockhash runs out before it reaches the cluster: the browser's code prepares and signs a fresh one by itself, which lands; then the relay's follow-up launches the smallest sale and pays it out",
       async () => {
         await registerPullKey(ids.small);
-        // The third owner too: they prepare a close further down.
+        // The third owner too: they close further down.
         await registerPullKey(ids.third);
-        const signed = await signedClose(ids.small);
-        const nonce = await nonceOf(signed);
 
-        // The relay signs, claims the nonce account and sends, but nothing
-        // gets through: it answers "pending" and keeps the signed bytes.
-        const waiting = await relayCloseSale(
-          { id: ids.small },
-          signed,
-          closeDeps({ rpc: unheardRpc(), timing: SHORT_WAIT })
-        );
-        expect(waiting.status).toBe("pending");
-        if (waiting.status !== "pending") return;
-        expect((await tokenState(ids.small)).phase).toBe(SalePhase.Open);
-        expect(
-          (await pendingCloses.list()).map((row) => row.nonceAccount)
-        ).toEqual([nonce.address]);
-        // No second close while this one is on its way.
-        await expect(
-          prepareCloseSale({ id: ids.small }, closeDeps())
-        ).rejects.toMatchObject({ code: "close_pending" });
-        // Another owner isn't held up, and gets another nonce account.
-        expect((await nonceOf(await signedClose(ids.third))).address).not.toBe(
-          nonce.address
-        );
-
-        // The settle job's resend: the same signed bytes, no key.
-        expect(await resendCloses()).toEqual({
-          landed: 0,
-          pending: 1,
-          dropped: 0,
-        });
-
-        // The owner's page asks again with the same transaction, which has
-        // landed by now; then the relay's own follow-up launches the token
-        // and goes on to pay its depositor. (Asked in the very moment of the
-        // landing, the relay can find the sale closed before the cluster
-        // reports the signature, and then answers "closed" without naming
-        // it. So the test waits for the cluster's word first.)
-        expect((await settledStatus(waiting.signature)).err).toBeNull();
+        // As the owner's browser runs it (app/lib/close-sale/client.ts),
+        // through the routes' handlers. The first relay's close never
+        // reaches the cluster and runs out; the second relay is the real one,
+        // with the relay's own follow-up.
+        const relays = [
+          unheardDeps,
+          () =>
+            closeDeps({
+              launch: createCloseFollowUp(
+                (work) => followUps.push(work),
+                launcher
+              ),
+            }),
+        ];
+        let relayed = 0;
+        const signedCloses: string[] = [];
+        const stages: string[] = [];
         clock = await chainNow();
-        const result = await relayCloseSale(
-          { id: ids.small },
-          signed,
-          closeDeps({
-            launch: createCloseFollowUp(
-              (work) => followUps.push(work),
-              launcher
+        const outcome = await closeTrustedSale(
+          { wallet: walletOf(ids.small), benchPayer: payer.address },
+          {
+            fetch: browserFetch(ids.small, (path) =>
+              path.endsWith("/prepare")
+                ? closeDeps()
+                : relays[Math.min(relayed++, relays.length - 1)]()
             ),
-          })
+            signTransaction: async (wire) => {
+              const signed = await signAsMember(ids.small, wire);
+              signedCloses.push(signed);
+              return signed;
+            },
+            onStage: (stage) => stages.push(stage),
+          }
         );
-        expect(result).toEqual({
+        // Two closes signed, each checked by the browser before it signed:
+        // the owner pressed once.
+        expect(signedCloses).toHaveLength(2);
+        expect(stages).toEqual([
+          "preparing",
+          "signing",
+          "confirming",
+          "preparing",
+          "signing",
+          "confirming",
+        ]);
+        expect(outcome).toEqual({
           status: "closed",
-          signature: waiting.signature,
+          signature: expect.any(String) as never,
           launch: "launched",
         });
-        if (result.status === "closed" && result.signature)
-          sent.push(result.signature);
-        expect(await pendingCloses.list()).toEqual([]);
-        expect(await nonceAt(nonce.address)).not.toBe(nonce.value);
+        if (outcome.status === "closed" && outcome.signature)
+          sent.push(outcome.signature as Signature);
+        // The first close never landed, and never will: its bytes went
+        // nowhere. A close's signature is its fee payer's, Bench's payer's,
+        // which signs the same way each time: this is what the first close
+        // would have landed as.
+        const first = getTransactionDecoder().decode(
+          getBase64Encoder().encode(signedCloses[0])
+        );
+        const firstSignature = getSignatureFromTransaction({
+          ...first,
+          signatures: {
+            ...first.signatures,
+            [payer.address]: await payer.sign(
+              new Uint8Array(first.messageBytes)
+            ),
+          },
+        });
+        expect(outcome.status === "closed" && outcome.signature).not.toBe(
+          firstSignature
+        );
 
         // What the server is kept alive for after the answer: the payouts.
         expect(followUps).toHaveLength(1);
@@ -1223,38 +1196,46 @@ suite(
     );
 
     test(
-      "a close another one got ahead of is sent until the program has refused it, and the settle job launches the sale and pays it out",
+      "a sale closed another way while the relay sends: closed all the same, and the settle job launches it and pays it out",
       async () => {
         const signed = await signedClose(ids.third);
-        const nonce = await nonceOf(signed);
-        const waiting = await relayCloseSale(
-          { id: ids.third },
-          signed,
-          closeDeps({ rpc: unheardRpc(), timing: SHORT_WAIT })
-        );
-        expect(waiting.status).toBe("pending");
-        if (waiting.status !== "pending") return;
-
-        // Meanwhile the sale is closed another way: by a close of the
-        // owner's that never went through Bench's relay.
-        expect((await closeDirectly(ids.third)).status).toBe("confirmed");
-        // Asked again, Bench says closed: not by this signature. The signed
-        // close could still land, so its row stays.
+        // The relay's sends never reach the cluster, and its blockhash runs
+        // out at the sender's first look. Meanwhile, at the relay's first
+        // send, the sale is closed another way: by a close of the owner's
+        // that never went through Bench's relay.
+        const real = createCloseSaleRpc(RPC!);
+        let looks = 0;
+        let direct: SendOutcome | undefined;
+        const rpc = {
+          ...real,
+          send: async () => {
+            // Another transaction than the relay's, whatever the blockhash:
+            // built from the same parts on the same blockhash, it would be
+            // the very same close, with the same signature, and the relay
+            // would rightly say its own close landed.
+            direct ??= await closeDirectly(
+              ids.third,
+              CLOSE_COMPUTE_UNIT_LIMIT - 1
+            );
+          },
+          blockhashValid: async (
+            blockhash: Parameters<typeof real.blockhashValid>[0]
+          ) => (++looks === 1 ? real.blockhashValid(blockhash) : false),
+        };
         clock = await chainNow();
         expect(
           await relayCloseSale(
             { id: ids.third },
             signed,
-            closeDeps({ rpc: unheardRpc(), timing: SHORT_WAIT })
+            closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) })
           )
         ).toEqual({ status: "closed", launch: "pending" });
-        expect(
-          (await pendingCloses.list()).map((row) => row.nonceAccount)
-        ).toEqual([nonce.address]);
+        expect(direct?.status).toBe("confirmed");
+        expect((await tokenState(ids.third)).phase).toBe(SalePhase.Closed);
 
         // The settle job, as `npm run settle-sales -- --run` runs it: it
-        // sends the waiting close again, launches the closed sale and pays
-        // its depositor.
+        // launches the closed sale and pays its depositor. Nothing of the
+        // close is kept anywhere for it to send again.
         const lines: string[] = [];
         const job = async (mode: "run" | "dry-run") => {
           clock = await chainNow();
@@ -1263,10 +1244,6 @@ suite(
               ...(await createSettleDependencies({
                 benchPayer: payer,
                 rpcUrl: RPC!,
-                pendingCloses: {
-                  resendAll: resendCloses,
-                  count: async () => (await pendingCloses.list()).length,
-                },
                 print: (line) => lines.push(line),
               })),
               sender: sender(),
@@ -1278,7 +1255,6 @@ suite(
         const first = await job("run");
         console.log(lines.map((line) => `[e2e] ${line}`).join("\n"));
         expect(first.stopped).toBeUndefined();
-        expect(first.closes).toEqual({ landed: 0, pending: 1, dropped: 0 });
         expect(first.launched).toBeGreaterThanOrEqual(1);
 
         expect((await tokenState(ids.third)).phase).toBe(SalePhase.Live);
@@ -1293,26 +1269,14 @@ suite(
         expect(
           await verifyLaunch(createAccountReader(RPC!), tokenRef(ids.third))
         ).toEqual({ ok: true });
-
-        // The waiting close has landed, and the program refused it: it
-        // "fails harmlessly", and can't land a second time. The next run
-        // finds it done and drops its row.
-        const status = await settledStatus(waiting.signature);
-        expect(status.err).not.toBeNull();
-        sent.push(waiting.signature);
-        lines.length = 0;
-        const second = await job("run");
-        expect(second.closes).toEqual({ landed: 1, pending: 0, dropped: 0 });
-        expect(await pendingCloses.list()).toEqual([]);
         expect((await tokenState(ids.third)).presaleTotal).toBe(DEPOSIT_THIRD);
 
-        // A dry run afterwards sends nothing and finds no close waiting.
+        // A dry run afterwards sends nothing.
         lines.length = 0;
         const sentBefore = seen.size;
         const dry = await job("dry-run");
         console.log(lines.map((line) => `[e2e] ${line}`).join("\n"));
         expect(dry.stopped).toBeUndefined();
-        expect(dry.pendingCloses).toBe(0);
         expect(seen.size).toBe(sentBefore);
       },
       TIMEOUT_MS
@@ -1341,9 +1305,8 @@ suite(
           expect(version).toBe(1);
           landed += 1;
         }
-        // At least: two nonce accounts, three closes, three launches and
-        // three payouts.
-        expect(landed).toBeGreaterThanOrEqual(11);
+        // At least: three closes, three launches and three payouts.
+        expect(landed).toBeGreaterThanOrEqual(9);
         for (const owner of [ids.owner, ids.small, ids.third]) {
           const [pullKeys] = await findPullKeysPda({ owner: walletOf(owner) });
           expect(

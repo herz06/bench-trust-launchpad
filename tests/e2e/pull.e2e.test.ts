@@ -964,10 +964,6 @@ suite(
           ...(await createSettleDependencies({
             benchPayer: payer,
             rpcUrl: RPC!,
-            pendingCloses: {
-              resendAll: async () => ({ landed: 0, pending: 0, dropped: 0 }),
-              count: async () => 0,
-            },
             print: (line) => lines.push(line),
           })),
           sender: noting,

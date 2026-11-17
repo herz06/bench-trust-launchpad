@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   getBase58Decoder,
   type Base64EncodedWireTransaction,
+  type Blockhash,
   type Signature,
 } from "@solana/kit";
 import { createCloseSaleRpc } from "./close-sale-runtime";
@@ -11,13 +12,14 @@ import { RelayTimeoutError } from "./relay-rpc";
 /**
  * The close's RPC calls (close-sale-runtime.ts: createCloseSaleRpc) are the
  * relays' own, each within its time limit (relay-rpc.ts): a node that hangs
- * can't hold an owner's close, or the settle job, for minutes.
+ * can't hold an owner's close for minutes.
  */
 
 const WIRE = "AQID" as Base64EncodedWireTransaction;
 const SIGNATURE = getBase58Decoder().decode(
   new Uint8Array(64).fill(7)
 ) as Signature;
+const BLOCKHASH = getBase58Decoder().decode(new Uint8Array(32).fill(9));
 
 type Call = { method: string; params: unknown; signal?: AbortSignal | null };
 let calls: Call[];
@@ -66,58 +68,105 @@ afterEach(() => {
 });
 
 describe("the close's RPC calls", () => {
-  test("each goes out with a time limit of its own; the simulation checks no signature, and a status may search the history", async () => {
+  test("each goes out with a time limit of its own; the simulation checks no signature", async () => {
     node((method) =>
-      method === "simulateTransaction"
+      method === "getLatestBlockhash"
         ? {
             context: { slot: 1 },
-            value: { err: null, logs: [], accounts: null, returnData: null },
+            value: { blockhash: BLOCKHASH, lastValidBlockHeight: 150 },
           }
-        : method === "sendTransaction"
-          ? SIGNATURE
-          : {
+        : method === "simulateTransaction"
+          ? {
               context: { slot: 1 },
-              value: [
-                {
-                  slot: 1,
-                  confirmations: null,
-                  err: null,
-                  confirmationStatus: "confirmed",
-                },
-              ],
+              value: { err: null, logs: [], accounts: null, returnData: null },
             }
+          : method === "isBlockhashValid"
+            ? { context: { slot: 1 }, value: true }
+            : method === "sendTransaction"
+              ? SIGNATURE
+              : {
+                  context: { slot: 1 },
+                  value: [
+                    {
+                      slot: 1,
+                      confirmations: null,
+                      err: null,
+                      confirmationStatus: "confirmed",
+                    },
+                  ],
+                }
     );
     const rpc = createCloseSaleRpc(SECRET_RPC_URL);
+    expect(await rpc.latestBlockhash()).toEqual({
+      blockhash: BLOCKHASH,
+      lastValidBlockHeight: 150n,
+    });
     expect(await rpc.simulate(WIRE)).toEqual({ err: null, logs: [] });
+    expect(await rpc.blockhashValid(BLOCKHASH as Blockhash)).toBe(true);
     await rpc.send(WIRE);
-    expect(await rpc.signatureStatus(SIGNATURE, true)).toEqual({
+    expect(await rpc.signatureStatus(SIGNATURE)).toEqual({
       confirmed: true,
       err: null,
     });
     expect(calls.map((call) => call.method)).toEqual([
+      "getLatestBlockhash",
       "simulateTransaction",
+      "isBlockhashValid",
       "sendTransaction",
       "getSignatureStatuses",
     ]);
-    expect(calls[0].params).toMatchObject([WIRE, { sigVerify: false }]);
-    expect(calls[2].params).toEqual([
+    expect(calls[1].params).toMatchObject([WIRE, { sigVerify: false }]);
+    expect(calls[2].params).toEqual([BLOCKHASH, { commitment: "confirmed" }]);
+    // The sender asks about a close it sent a moment ago: the recent statuses.
+    expect(calls[4].params).toEqual([
       [SIGNATURE],
-      { searchTransactionHistory: true },
+      { searchTransactionHistory: false },
     ]);
     for (const call of calls) expect(call.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test("a send asks the node for no retries of its own and skips the preflight: the sender sends the same bytes again itself", async () => {
+    node(() => SIGNATURE);
+    await createCloseSaleRpc(SECRET_RPC_URL).send(WIRE);
+    expect(calls.map((call) => call.method)).toEqual(["sendTransaction"]);
+    expect(calls[0].params).toMatchObject([
+      WIRE,
+      { encoding: "base64", skipPreflight: true, maxRetries: 0 },
+    ]);
+  });
+
+  test("prepare's simulation runs on the node's own latest blockhash, where asked; the relay's on the close's own", async () => {
+    node(() => ({
+      context: { slot: 1 },
+      value: { err: null, logs: [], accounts: null, returnData: null },
+    }));
+    const rpc = createCloseSaleRpc(SECRET_RPC_URL);
+    await rpc.simulate(WIRE, { replaceRecentBlockhash: true });
+    await rpc.simulate(WIRE);
+    const optionsOf = (call: Call) =>
+      (call.params as [unknown, Record<string, unknown>])[1];
+    expect(optionsOf(calls[0])).toMatchObject({
+      sigVerify: false,
+      replaceRecentBlockhash: true,
+    });
+    expect(optionsOf(calls[1])).toMatchObject({ sigVerify: false });
+    expect(optionsOf(calls[1])).not.toHaveProperty("replaceRecentBlockhash");
   });
 
   test("a node that hangs is given up at each request's time, and what is said names no URL", async () => {
     node("hangs");
     const rpc = createCloseSaleRpc(SECRET_RPC_URL, {
+      blockhashTimeoutMs: 40,
       simulateTimeoutMs: 40,
       sendTimeoutMs: 40,
       statusTimeoutMs: 40,
     });
     for (const request of [
+      () => rpc.latestBlockhash(),
       () => rpc.simulate(WIRE),
+      () => rpc.blockhashValid(BLOCKHASH as Blockhash),
       () => rpc.send(WIRE),
-      () => rpc.signatureStatus(SIGNATURE, false),
+      () => rpc.signatureStatus(SIGNATURE),
     ]) {
       const started = Date.now();
       const error = await request().then(
@@ -128,6 +177,7 @@ describe("the close's RPC calls", () => {
       expect(Date.now() - started).toBeLessThan(1_000);
       expect((error as Error).message).not.toContain("api-key");
     }
+    expect(calls).toHaveLength(5);
     for (const call of calls) expect(call.signal?.aborted).toBe(true);
   });
 });

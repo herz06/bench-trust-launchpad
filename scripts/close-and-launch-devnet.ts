@@ -40,11 +40,14 @@
  *
  * What stands in for what:
  * - The owner signs their close with their fake-Turnkey wallet, where their
- *   browser would sign with its Turnkey session. Everything else about the
- *   close is the app's own: Bench prepares it on one of its durable nonce
- *   accounts, the relay checks it again, adds bench_payer's signature, keeps
- *   it in `pending_closes` and sends it until it lands
- *   (app/lib/server/close-sale-relay.ts).
+ *   browser would sign with its Turnkey session, and the browser's own
+ *   client (app/lib/close-sale/client.ts) hands its requests to the routes'
+ *   handlers in this process, where its browser would post them. Everything
+ *   else about the close is the app's own: Bench prepares it on a recent
+ *   blockhash, the relay checks it again, adds bench_payer's signature and
+ *   sends it until it lands or its blockhash runs out
+ *   (app/lib/server/close-sale-relay.ts), and the client asks again, or
+ *   prepares and signs again, by the browser's rules.
  * - The pull key is a software passkey derived from the owner's X id
  *   (software-passkey.dev.ts), so a later script can approve a pull with it.
  *   Anyone could: generated members only.
@@ -53,9 +56,7 @@
  *   reads everything back itself, with its own checks.
  *
  * It never opens launches: that is `scripts/open-launches.ts`, which can't be
- * undone. A close needs Bench's close nonce accounts on the cluster
- * (`scripts/create-close-nonces.ts`) and the `pending_closes` table in the
- * database (migration 0008).
+ * undone.
  *
  * Settings come from .env.local (SOLANA_RPC_URL, BENCH_PAYER_KEYPAIR_PATH,
  * DATABASE_URL, and for `--deposit` and `--withdraw`
@@ -92,6 +93,11 @@ import {
   SalePhase,
   type Global,
 } from "../app/generated/bench";
+import {
+  closeTrustedSale,
+  CloseSaleRequestError,
+  type FetchLike,
+} from "../app/lib/close-sale/client";
 import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
 import {
   DAMM_V2_PROGRAM_ADDRESS,
@@ -126,8 +132,12 @@ import {
 import {
   CloseSaleError,
   prepareCloseSale,
-  relayCloseSale,
 } from "../app/lib/server/close-sale-relay";
+import {
+  handleCloseSalePrepare,
+  handleCloseSaleRelay,
+  type CloseSaleHandlerDependencies,
+} from "../app/lib/server/close-sale-handlers";
 import { createCloseSaleDependencies } from "../app/lib/server/close-sale-runtime";
 import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
@@ -173,8 +183,6 @@ const USAGE =
  */
 const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
 const CLOSE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
-/** How often the script asks the relay again about a close that is still on its way (45 seconds each). */
-const CLOSE_ASKS = 4;
 
 const say = (line: string) => console.log(`[${TAG}] ${line}`);
 function refuse(message: string): never {
@@ -647,48 +655,94 @@ async function expectRefusal(owner: GeneratedMember) {
 // ---------------------------------------------------------------- close, launch, pay out, read back
 
 /**
- * The owner's close through Bench's own prepare and relay, as the routes wire
- * them (no rate limit for this script): a durable nonce, the owner's one
- * signature, bench_payer's after the relay's checks, and the row in
- * `pending_closes` until it has landed. Nothing launches from this relay: the
- * script launches through the launcher below, to tell the costs apart.
+ * The owner's close as their browser runs it (app/lib/close-sale/client.ts:
+ * closeTrustedSale), its requests handed to the routes' handlers with
+ * Bench's own prepare and relay (no rate limit for this script): a recent
+ * blockhash, the owner's one signature, bench_payer's after the relay's
+ * checks. The browser's own rules, as they are: each close prepared is held
+ * to the owner's wallet and Bench's payer as the chain's settings name it
+ * (`global`) before it is signed; an answer that leaves the close open is
+ * asked about again 5 seconds later with the same bytes; a close whose
+ * blockhash ran out is prepared and signed again, three at most; a new close
+ * refused because the sale closed meanwhile asks about the last one. Nothing
+ * launches from this relay: the script launches through the launcher below,
+ * to tell the costs apart.
  */
-async function closeThroughRelay(owner: GeneratedMember): Promise<boolean> {
-  try {
-    const deps = await createCloseSaleDependencies(() => true);
-    const { transaction } = await prepareCloseSale(owner, deps);
-    const signed = await signAsMember(owner, transaction);
-    let result = await relayCloseSale(owner, signed, deps);
-    // Still on its way: ask again with the same signed bytes, as the owner's page does.
-    for (
-      let asked = 1;
-      result.status === "pending" && asked < CLOSE_ASKS;
-      asked++
-    ) {
-      say(`close: still on its way (${result.signature}); asking again`);
-      result = await relayCloseSale(owner, signed, deps);
-    }
-    if (result.status === "pending") {
-      say(
-        `close: not landed yet (${result.signature}). Bench keeps the signed close and settle-sales sends it again; run this step again later`
+async function closeThroughRelay(
+  owner: GeneratedMember,
+  wallet: Address,
+  global: Global
+): Promise<boolean> {
+  const handlerDeps: CloseSaleHandlerDependencies = {
+    sameOrigin: () => true,
+    // Generated members have finished signing up and accepted the terms.
+    sessionUser: async () => ({
+      id: owner.id,
+      xUserId: owner.xUserId,
+      onboardedAt: new Date(),
+    }),
+    isNetworkMember: async () => true,
+    acceptedTerms: async () => true,
+    dependencies: () => createCloseSaleDependencies(() => true),
+  };
+  // The browser's requests, as the routes take them. A request's own time
+  // limit ends it, as in the browser: the relay goes on meanwhile.
+  const fetch: FetchLike = async (path, init) => {
+    const request = new Request(`http://localhost${path}`, init);
+    const handled =
+      path === "/api/close-sale/prepare"
+        ? handleCloseSalePrepare(request, handlerDeps)
+        : path === "/api/close-sale/relay"
+          ? handleCloseSaleRelay(request, handlerDeps)
+          : Promise.reject(new Error(`no route ${path}`));
+    const response = await new Promise<Response>((resolve, reject) => {
+      init.signal?.addEventListener(
+        "abort",
+        () => reject(init.signal?.reason),
+        { once: true }
       );
-      failures.push("close");
-      return false;
-    }
+      handled.then(resolve, reject);
+    });
+    const body = (await response
+      .clone()
+      .json()
+      .catch(() => null)) as {
+      status?: string;
+      error?: { code?: string };
+    } | null;
     say(
-      result.signature
-        ? `close: ${result.signature} (${await measured(result.signature)})`
+      `close: ${path.endsWith("/prepare") ? "prepare" : "relay"} answered ${response.status} ${body?.error?.code ?? body?.status ?? (path.endsWith("/prepare") ? "prepared" : "?")}`
+    );
+    return response;
+  };
+  try {
+    const outcome = await closeTrustedSale(
+      { wallet, benchPayer: global.benchPayer },
+      {
+        fetch,
+        signTransaction: (wire) => signAsMember(owner, wire),
+      }
+    );
+    say(
+      outcome.signature
+        ? `close: ${outcome.signature} (${await measured(outcome.signature as Signature)})`
         : "close: the sale is closed (not known to be by this signature)"
     );
     return true;
   } catch (error) {
-    say(`close: FAILED (${reasonOf(error)})`);
-    if (error instanceof CloseSaleError) {
-      for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
-      if (error.code === "no_free_nonce")
-        say(
-          "    Bench's close nonce accounts: bun scripts/create-close-nonces.ts <rpc-url> <bench-payer-keypair.json> <count>"
-        );
+    if (
+      error instanceof CloseSaleRequestError &&
+      error.code === "not_confirmed"
+    )
+      say(
+        "close: whether it landed isn't known. It can land until its blockhash runs out, about a minute: run this step again then"
+      );
+    else {
+      say(
+        `close: FAILED (${error instanceof CloseSaleRequestError ? error.code : reasonOf(error)})`
+      );
+      if (error instanceof CloseSaleRequestError)
+        for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
     }
     failures.push("close");
     return false;
@@ -716,7 +770,7 @@ async function closeSale(owner: GeneratedMember) {
     return check("the trusted sale is open", false, "nothing to close");
   if (presale === 0n)
     return check("the trusted sale holds deposits", false, "it's empty");
-  if (!(await closeThroughRelay(owner))) return;
+  if (!(await closeThroughRelay(owner, token.wallet, global))) return;
   const state = await tokenStateAt(token.statePda);
   check("the sale is closed", state?.phase === SalePhase.Closed);
   check("the close froze the amount", state?.presaleTotal === presale);
@@ -745,8 +799,8 @@ async function launchSale(owner: GeneratedMember) {
   if (!(await ensurePullKey(owner, wallet, global))) return;
   const afterKey = await balance(payer.address);
 
-  // 2. The close: prepared and relayed by Bench on a durable nonce, signed
-  //    once by the owner; Bench's payer pays the fee.
+  // 2. The close: prepared and relayed by Bench on a recent blockhash,
+  //    signed once by the owner; Bench's payer pays the fee.
   let state = (await readState()) ?? token.state;
   const presale = state.presaleTotal;
   say(
@@ -755,7 +809,7 @@ async function launchSale(owner: GeneratedMember) {
   if (effectivePhase(state, now()) === SalePhase.Open) {
     if (presale === 0n)
       return check("the trusted sale holds deposits", false, "it's empty");
-    if (!(await closeThroughRelay(owner))) return;
+    if (!(await closeThroughRelay(owner, wallet, global))) return;
     state = (await readState()) ?? state;
     check("the sale is closed", state.phase === SalePhase.Closed);
     check("the close froze the amount", state.presaleTotal === presale);

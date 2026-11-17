@@ -4,14 +4,11 @@ import fc from "fast-check";
 import {
   address,
   getAddressDecoder,
-  getAddressEncoder,
   getBase64Decoder,
   getBase64Encoder,
   getBase64EncodedWireTransaction,
-  getSignatureFromTransaction,
-  getTransactionDecoder,
   type Address,
-  type Nonce,
+  type Blockhash,
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -63,14 +60,11 @@ import {
   type TestKey,
   type V1,
 } from "../testing/v1-wire";
-import { closeNonceAddresses, NONCE_ACCOUNT_SIZE } from "./close-nonces";
 import {
   CloseSaleError,
   relayCloseSale,
-  type CloseSaleAccounts,
   type CloseSaleDependencies,
 } from "./close-sale-relay";
-import { createMemoryPendingCloseStore } from "./pending-closes";
 import {
   createFakeChain,
   deployPrograms,
@@ -83,10 +77,10 @@ import {
  * The close relay against an independent statement of what it allows
  * (docs/creator-withdrawal-model.md, Closing the trusted sale and Launch
  * reliability 1; ../close-sale/transactions.ts). A signed-in owner takes a
- * close on one of Bench's nonce accounts, changes it in any way the
- * catalogue knows, signs it again with their own wallet (or not), and sends
- * it. The statement builds the one close Bench takes with its own writer
- * (testing/v1-wire.ts), not with Bench's builder.
+ * close on a recent blockhash, changes it in any way the catalogue knows,
+ * signs it again with their own wallet (or not), and sends it. The statement
+ * builds the one close Bench takes with its own writer (testing/v1-wire.ts),
+ * not with Bench's builder.
  */
 
 const NOW = 1_800_000_000n;
@@ -109,39 +103,15 @@ const ID: Record<Name, string> = {
 let payerKey: TestKey;
 let keys: Record<Name, TestKey>;
 let chain: FakeChain;
-/** Bench's nonce accounts on the chain (the pool's first three) and one that isn't Bench's. */
-let pool: Address[];
-let outsider: Address;
 let context: (wallet: Address) => ChangeContext;
 
-function writeNonce(at: Address, authority: Address, seed: number) {
-  const data = new Uint8Array(NONCE_ACCOUNT_SIZE);
-  const view = new DataView(data.buffer);
-  view.setUint32(0, 1, true);
-  view.setUint32(4, 1, true);
-  data.set(getAddressEncoder().encode(authority), 8);
-  data.set(new Uint8Array(32).fill(seed), 40);
-  view.setBigUint64(72, 5_000n, true);
-  chain.set({
-    address: at,
-    owner: SYSTEM,
-    lamports: rentFor(NONCE_ACCOUNT_SIZE),
-    executable: false,
-    data,
-  });
-}
-
-/** The value a nonce account holds now, as its 32 bytes; null if it isn't a nonce of Bench's payer. */
-function nonceOf(at: Address): Uint8Array | null {
-  const account = chain.accounts.get(at);
-  if (!account || account.data.length !== NONCE_ACCOUNT_SIZE) return null;
-  if (
-    getAddressDecoder().decode(account.data.subarray(8, 40)) !==
-    payerKey.address
-  )
-    return null;
-  return Uint8Array.from(account.data.subarray(40, 72));
-}
+/** Recent blockhashes: the first three can still land, the last has run out. */
+const BLOCKHASHES = [201, 202, 203, 250].map((seed) =>
+  new Uint8Array(32).fill(seed)
+);
+const VALID = new Set<string>(
+  BLOCKHASHES.slice(0, 3).map((bytes) => getAddressDecoder().decode(bytes))
+);
 
 beforeAll(async () => {
   payerKey = await testKey(1);
@@ -213,12 +183,6 @@ beforeAll(async () => {
       ),
     });
   }
-  pool = (await closeNonceAddresses(payerKey.address)).slice(0, 3);
-  pool.forEach((at, i) => writeNonce(at, payerKey.address, 200 + i));
-  // A nonce account of Bench's payer at an address that isn't one of the pool's.
-  outsider = (await testKey(777)).address;
-  writeNonce(outsider, payerKey.address, 250);
-
   const programs = [
     SYSTEM,
     BENCH_PROGRAM_ADDRESS,
@@ -231,9 +195,9 @@ beforeAll(async () => {
     keys.owner.address,
     keys.other.address,
     globalAddress,
+    // What a durable nonce's advance would name.
     RECENT_BLOCKHASHES,
-    outsider,
-    ...pool,
+    (await testKey(777)).address,
     ...programs,
   ];
   for (const name of ["owner", "other"] as const) {
@@ -264,13 +228,6 @@ const collate = new Intl.Collator("en", {
   usage: "sort",
 }).compare;
 
-/**
- * The close Bench takes from `owner` on `nonceAccount` at `nonce`, written
- * from what it is: [AdvanceNonceAccount(nonce account, recent blockhashes,
- * Bench's payer as authority), close_sale(owner signing, global, the
- * owner's token state writable, their pull keys)], Bench's payer paying,
- * the nonce where a blockhash would be, the budget every close states.
- */
 /** An owner's accounts a close names, worked out once per owner. */
 const accountsOf = remembered(async (owner: Address) => ({
   global: (await findGlobalPda())[0],
@@ -278,38 +235,31 @@ const accountsOf = remembered(async (owner: Address) => ({
   pullKeys: (await findPullKeysPda({ owner }))[0],
 }));
 
+/**
+ * The close Bench takes from `owner` on `blockhash`, written from what it
+ * is: close_sale(owner signing, global, the owner's token state writable,
+ * their pull keys) and nothing else, Bench's payer paying, the budget every
+ * close states.
+ */
 async function theClose(
   owner: Address,
-  nonceAccount: Address,
-  nonce: Uint8Array
+  blockhash: Uint8Array
 ): Promise<Uint8Array> {
   const payer = payerKey.address;
   const { global, tokenState, pullKeys } = await accountsOf(owner);
-  const writable = [nonceAccount, tokenState].sort(collate);
-  const readonly = [
-    RECENT_BLOCKHASHES,
-    SYSTEM,
-    global,
-    pullKeys,
-    BENCH_PROGRAM_ADDRESS,
-  ].sort(collate);
-  const order: Address[] = [payer, owner, ...writable, ...readonly];
+  const readonly = [global, pullKeys, BENCH_PROGRAM_ADDRESS].sort(collate);
+  const order: Address[] = [payer, owner, tokenState, ...readonly];
   const at = (account: Address) => order.indexOf(account);
   const tx: Omit<V1, "signatures"> = {
-    header: { signers: 2, readonlySigners: 1, readonlyNonSigners: 5 },
+    header: { signers: 2, readonlySigners: 1, readonlyNonSigners: 3 },
     configMask: 0b1100,
     config: {
       computeUnitLimit: CLOSE_CU,
       loadedAccountsDataSizeLimit: CLOSE_LOADED,
     },
-    lifetime: nonce,
+    lifetime: blockhash,
     accounts: order.map(bytesOf),
     instructions: [
-      {
-        program: at(SYSTEM),
-        accounts: [at(nonceAccount), at(RECENT_BLOCKHASHES), at(payer)],
-        data: Uint8Array.from([4, 0, 0, 0]),
-      },
       {
         program: at(BENCH_PROGRAM_ADDRESS),
         accounts: [at(owner), at(global), at(tokenState), at(pullKeys)],
@@ -323,23 +273,19 @@ async function theClose(
 const no = (why: string): Verdict => ({ allowed: false, why });
 
 /**
- * What the relay may sign for `owner`: byte for byte the close above, on one
- * of Bench's nonce accounts at the value it holds now, with Bench's payer's
- * slot empty and the owner's signature valid. The world's sales are all
- * open, hold deposits, and have a pull key; launches are open and the payer
- * is funded.
+ * What the relay may sign for `owner`: byte for byte the close above, on a
+ * blockhash that can still land, with Bench's payer's slot empty and the
+ * owner's signature valid. The world's sales are all open, hold deposits,
+ * and have a pull key; launches are open and the payer is funded.
  */
 async function allowed(wire: Uint8Array, owner: Address): Promise<Verdict> {
   if (wire.length > 4096) return no("too large");
   const parsed = parseV1(wire);
   if (!parsed.ok) return no(parsed.why);
   const message = wire.subarray(0, parsed.messageLength);
-  let close: Address | null = null;
-  for (const nonceAccount of pool) {
-    const nonce = nonceOf(nonceAccount);
-    if (nonce && sameBytes(message, await theClose(owner, nonceAccount, nonce)))
-      close = nonceAccount;
-  }
+  let close = false;
+  for (const blockhash of BLOCKHASHES.slice(0, 3))
+    if (sameBytes(message, await theClose(owner, blockhash))) close = true;
   if (!close) return no("not the close");
   const accounts = addressesOf(parsed.tx);
   if (parsed.tx.signatures[0].some((byte) => byte !== 0))
@@ -357,19 +303,12 @@ async function allowed(wire: Uint8Array, owner: Address): Promise<Verdict> {
 
 // ---------------------------------------------------------------- the relay
 
-/** Bench's side: the payer, the RPC (a close lands as soon as it is sent) and the launch record what reaches them. */
+/** Bench's side: the payer, the RPC, the sender (a close lands as soon as it is sent) and the launch record what reaches them. */
 function bench() {
   const payer = recordingSigner(payerKey);
   const seen = { simulated: [] as string[], sent: [] as string[], launched: 0 };
-  const landed = new Set<string>();
-  const accounts: CloseSaleAccounts = {
-    ...chain.reader,
-    getAccounts: (addresses) =>
-      Promise.all(addresses.map((at) => chain.reader.getAccount(at))),
-  };
-  let time = 1_000_000;
   const deps: CloseSaleDependencies = {
-    accounts,
+    accounts: chain.reader,
     memberWallet: async (id) =>
       id === ID.owner
         ? keys.owner.address
@@ -378,38 +317,29 @@ function bench() {
           : null,
     allow: () => true,
     benchPayer: payer,
-    pending: createMemoryPendingCloseStore(() => new Date(time)),
     rpc: {
+      latestBlockhash: async () => ({
+        blockhash: getAddressDecoder().decode(BLOCKHASHES[0]),
+        lastValidBlockHeight: 1_000n,
+      }),
       simulate: async (wire) => {
         seen.simulated.push(wire);
         return { err: null, logs: [] };
       },
-      send: async (wire) => {
+      blockhashValid: async (blockhash) => VALID.has(blockhash),
+    },
+    sender: {
+      submit: async ({ wire }) => {
         seen.sent.push(wire);
-        landed.add(
-          getSignatureFromTransaction(
-            getTransactionDecoder().decode(getBase64Encoder().encode(wire))
-          )
-        );
+        return { status: "landed" };
       },
-      signatureStatus: async (signature) =>
-        landed.has(signature) ? { confirmed: true, err: null } : null,
     },
     launch: async () => {
       seen.launched += 1;
       return "launched";
     },
     now: () => NOW,
-    pick: () => 0,
-    timing: {
-      resendIntervalMs: 2_000,
-      confirmTimeoutMs: 10_000,
-      launchWaitMs: 5_000,
-      sleep: async (ms) => {
-        time += ms;
-      },
-      clock: () => time,
-    },
+    timing: { launchWaitMs: 5_000, sleep: async () => {} },
   };
   return { deps, payer, seen };
 }
@@ -424,20 +354,14 @@ const send = (name: Name, wire: Uint8Array, deps: CloseSaleDependencies) =>
 // ---------------------------------------------------------------- the owner's close, as prepare builds it
 
 /**
- * What may vary: whose close, and the nonce account and value it is signed
- * for. Now and then a nonce account of Bench's payer outside the pool (anyone
- * can make one: a nonce's authority needn't sign its creation), or a value
- * the account doesn't hold any more.
+ * What may vary: whose close, and the blockhash it is signed for. Now and
+ * then one that has run out.
  */
 const closeOfTheirs = fc.record({
   owner: fc.constantFrom<Name>("owner", "other"),
-  nonce: fc.oneof(
+  blockhash: fc.oneof(
     { weight: 9, arbitrary: fc.nat({ max: 2 }) },
     { weight: 1, arbitrary: fc.constant(3) }
-  ),
-  stale: fc.oneof(
-    { weight: 9, arbitrary: fc.constant(null) },
-    { weight: 1, arbitrary: fc.uint8Array({ minLength: 32, maxLength: 32 }) }
   ),
 });
 type CloseOfTheirs =
@@ -447,14 +371,15 @@ type CloseOfTheirs =
 const build = remembered(async function build(
   input: CloseOfTheirs
 ): Promise<Uint8Array> {
-  const nonceAccount = input.nonce < pool.length ? pool[input.nonce] : outsider;
   const transaction = await buildCloseSaleTransaction({
     benchPayer: payerKey.address,
     owner: keys[input.owner].address,
-    nonceAccount,
-    nonce: getAddressDecoder().decode(
-      input.stale ?? nonceOf(nonceAccount)!
-    ) as string as Nonce,
+    lifetime: {
+      blockhash: getAddressDecoder().decode(
+        BLOCKHASHES[input.blockhash]
+      ) as string as Blockhash,
+      lastValidBlockHeight: 0n,
+    },
     config: {
       computeUnitLimit: CLOSE_CU,
       loadedAccountsDataSizeLimit: CLOSE_LOADED,
@@ -507,7 +432,7 @@ async function oneCase(
       ? await sentAsSigned(seen.sent.slice(0, 1), wire, payerKey.address)
       : null);
   if (!wrong) return null;
-  const report = `${wrong}: ${input.owner} nonce ${input.nonce} ${describeChange(change)} signAgain=${signAgain} → statement: ${verdict.allowed ? "allowed" : `refused (${verdict.why})`}; relay: ${describeOutcome(outcome)}`;
+  const report = `${wrong}: ${input.owner} blockhash ${input.blockhash} ${describeChange(change)} signAgain=${signAgain} → statement: ${verdict.allowed ? "allowed" : `refused (${verdict.why})`}; relay: ${describeOutcome(outcome)}`;
   survey.note(
     `${wrong} | ${change.kind} | ${verdict.why} | ${outcome.kind === "refused" ? outcome.code : outcome.kind}`,
     report
@@ -567,8 +492,7 @@ describe("the close relay, against what it may sign", () => {
         fc.asyncProperty(closeOfTheirs, async (input) => {
           const wire = await build({
             ...input,
-            nonce: input.nonce % 3,
-            stale: null,
+            blockhash: input.blockhash % 3,
           });
           expect(await allowed(wire, keys[input.owner].address)).toEqual({
             allowed: true,
@@ -584,7 +508,7 @@ describe("the close relay, against what it may sign", () => {
   );
 
   test(
-    "whatever an owner signs, unchanged: whose close, on which nonce account, at which value; relayed exactly when the statement allows",
+    "whatever an owner signs, unchanged: whose close, on which blockhash; relayed exactly when the statement allows",
     async () => {
       await fc.assert(
         fc.asyncProperty(closeOfTheirs, async (input) => {
