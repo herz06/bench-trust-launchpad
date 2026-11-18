@@ -3,15 +3,12 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   generateKeyPair,
   getAddressDecoder,
-  getAddressEncoder,
   getAddressFromPublicKey,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
-  getSignatureFromTransaction,
   getTransactionDecoder,
   signBytes,
   type Address,
-  type Signature,
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -23,19 +20,15 @@ import {
   getPullKeysEncoder,
   getTokenStateDecoder,
   getTokenStateEncoder,
+  SalePhase,
 } from "../../generated/bench";
 import type { MessageSigner } from "./bench-payer";
-import { closeNonceAddress, NONCE_ACCOUNT_SIZE } from "./close-nonces";
 import {
   handleCloseSalePrepare,
   handleCloseSaleRelay,
   type CloseSaleHandlerDependencies,
 } from "./close-sale-handlers";
 import type { CloseSaleDependencies, LaunchOutcome } from "./close-sale-relay";
-import {
-  createMemoryPendingCloseStore,
-  type PendingCloseStore,
-} from "./pending-closes";
 import {
   createFakeChain,
   deployPrograms,
@@ -54,15 +47,16 @@ const NOW = 1_800_000_000n;
 const MINT = addressOf(44);
 const OWNER_ID = "11111111-1111-4111-8111-111111111111";
 const SOL = 1_000_000_000n;
+/** The recent blockhash the fake RPC gives out. */
+const BLOCKHASH = addressOf(9) as string;
 
 type SessionUser = { id: string; xUserId: string; onboardedAt: Date | null };
 const SIGNED_UP = new Date("2026-11-01T00:00:00Z");
 
 let chain: FakeChain;
 let owner: MessageSigner;
-let pending: PendingCloseStore;
 let sends: string[];
-/** Whether a sent close gets confirmed. */
+/** Whether a sent close lands, or the RPC loses track of it. */
 let lands: boolean;
 let launch: () => Promise<LaunchOutcome>;
 let member: SessionUser | null;
@@ -106,66 +100,52 @@ async function closeDeps(
     executable: false,
     data: new Uint8Array(0),
   });
-  // One nonce account under this payer.
-  const nonce = new Uint8Array(NONCE_ACCOUNT_SIZE);
-  const view = new DataView(nonce.buffer);
-  view.setUint32(0, 1, true);
-  view.setUint32(4, 1, true);
-  nonce.set(getAddressEncoder().encode(payer.address), 8);
-  nonce.set(new Uint8Array(32).fill(9), 40);
-  chain.set({
-    address: await closeNonceAddress(payer.address, 0),
-    owner: SYSTEM,
-    lamports: rentFor(NONCE_ACCOUNT_SIZE),
-    executable: false,
-    data: nonce,
-  });
-
-  const confirmed = new Set<Signature>();
   return {
-    accounts: {
-      ...chain.reader,
-      getAccounts: (addresses) =>
-        Promise.all(
-          addresses.map((address) => chain.reader.getAccount(address))
-        ),
-    },
+    accounts: chain.reader,
     memberWallet: async (id) => (id === OWNER_ID ? owner.address : null),
     allow: () => true,
     benchPayer: payer,
     rpc: {
+      async latestBlockhash() {
+        return { blockhash: BLOCKHASH, lastValidBlockHeight: 1_000n };
+      },
       async simulate() {
         return { err: null, logs: [] };
       },
-      async send(transaction) {
-        sends.push(transaction);
-        if (lands)
-          confirmed.add(
-            getSignatureFromTransaction(
-              getTransactionDecoder().decode(
-                getBase64Encoder().encode(transaction)
-              )
-            )
-          );
-      },
-      async signatureStatus(signature) {
-        return confirmed.has(signature) ? { confirmed: true, err: null } : null;
+      async blockhashValid() {
+        return true;
       },
     },
-    pending,
+    // Lands at once, or isn't seen to: the RPC stopped answering.
+    sender: {
+      async submit({ wire }) {
+        sends.push(wire);
+        if (!lands) return { status: "unknown" };
+        await closeOwnersSale();
+        return { status: "landed" };
+      },
+    },
     launch: () => launch(),
     now: () => NOW,
-    timing: {
-      confirmTimeoutMs: 4_000,
-      launchWaitMs: 5_000,
-      sleep: async () => {},
-      clock: (() => {
-        let time = 0;
-        return () => (time += 1_000);
-      })(),
-    },
+    timing: { launchWaitMs: 5_000, sleep: async () => {} },
     ...overrides,
   };
+}
+
+/** The owner's sale as a landed close leaves it. */
+async function closeOwnersSale() {
+  const [address] = await findTokenStatePda({ owner: owner.address });
+  const account = chain.accounts.get(address)!;
+  chain.set({
+    ...account,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({
+        ...getTokenStateDecoder().decode(account.data),
+        phase: SalePhase.Closed,
+        closedAt: NOW,
+      })
+    ),
+  });
 }
 
 function handlerDeps(
@@ -219,7 +199,6 @@ async function signedClose(deps: CloseSaleDependencies): Promise<string> {
 beforeEach(async () => {
   chain = createFakeChain();
   owner = await wallet();
-  pending = createMemoryPendingCloseStore();
   sends = [];
   lands = true;
   launch = async () => "launched";
@@ -468,11 +447,10 @@ describe("POST /api/close-sale/relay", () => {
       launch: "launched",
     });
     expect(sends).toHaveLength(1);
-    expect(await pending.list()).toEqual([]);
     expect(errors).toEqual([]);
   });
 
-  test("a close that is still on its way answers 202 pending, and the same request asks again", async () => {
+  test("a close the RPC lost track of answers 202 pending, and the same request asks again", async () => {
     const deps = await closeDeps();
     const transaction = await signedClose(deps);
     lands = false;
@@ -486,7 +464,6 @@ describe("POST /api/close-sale/relay", () => {
       status: "pending",
       signature: expect.any(String),
     });
-    expect(await pending.list()).toHaveLength(1);
 
     lands = true;
     response = await handleCloseSaleRelay(
@@ -499,7 +476,9 @@ describe("POST /api/close-sale/relay", () => {
       signature: pendingBody.signature,
       launch: "launched",
     });
-    expect(await pending.list()).toEqual([]);
+    // The very same transaction both times: Bench's payer signs it the same way.
+    expect(sends).toHaveLength(2);
+    expect(sends[1]).toBe(sends[0]);
   });
 
   test("a failed launch is still 200: the close stands, and the log says so without naming anyone", async () => {
@@ -626,10 +605,12 @@ describe("POST /api/close-sale/relay", () => {
       post({ transaction }),
       handlerDeps(async () => ({
         ...deps,
-        pending: {
-          ...pending,
-          find: () =>
-            Promise.reject(new Error("postgres://app:secret@db/bench")),
+        accounts: {
+          ...deps.accounts,
+          getAccount: () =>
+            Promise.reject(
+              new Error("https://rpc.example.com/?api-key=secret")
+            ),
         },
       }))
     );

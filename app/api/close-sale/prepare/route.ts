@@ -11,7 +11,7 @@ import { getSessionUser } from "@/app/lib/server/session";
 
 /**
  * Prepares the signed-in member's close of their own trusted sale: the
- * unsigned transaction on a durable nonce that their browser signs with
+ * unsigned transaction on a recent blockhash that their browser signs with
  * Turnkey (close-sale-handlers.ts, close-sale-relay.ts).
  */
 export async function POST(request: Request) {

@@ -3,7 +3,11 @@ import { benchPayer } from "./bench-payer";
 import type { ClaimFeesDependencies, ClaimFeesRpc } from "./claim-fees-relay";
 import { serverEnv } from "./env";
 import { createInFlight, createRateLimiter } from "./rate-limit";
-import { createRelayRpc, type RelayRpcOptions } from "./relay-rpc";
+import {
+  createRelayRpc,
+  RELAY_READ_TIMEOUT_MS,
+  type RelayRpcOptions,
+} from "./relay-rpc";
 import { createAccountReader } from "./token-chain";
 import { memberWallet } from "./wallets";
 
@@ -61,7 +65,7 @@ export async function createClaimFeesDependencies(
 ): Promise<ClaimFeesDependencies> {
   const rpcUrl = serverEnv.SOLANA_RPC_URL;
   return {
-    accounts: createAccountReader(rpcUrl),
+    accounts: createAccountReader(rpcUrl, { timeoutMs: RELAY_READ_TIMEOUT_MS }),
     memberWallet: (memberId) => memberWallet(memberId),
     allow,
     inFlight: claimFeesInFlight,

@@ -101,8 +101,6 @@ export function myTokenOf(
 /** What the close's control offers. */
 export type CloseBox =
   | { kind: "offer"; committed: bigint }
-  /** A signed close of the owner's is on its way: the page asks about it again, with no new signature. */
-  | { kind: "pending" }
   /** Closed: the launch is on its way, nothing moves. */
   | { kind: "closed" }
   /** Open again after a lapse, and closable only from `from` (unix time): depositors get a day first. */
@@ -120,8 +118,6 @@ export function closeBoxOf(input: {
   launchesOpen: boolean | null;
   /** Whether the owner has a passkey (a pull key) set up; null while not known. */
   hasPasskey: boolean | null;
-  /** A signed close of this page's that is still on its way. */
-  pendingClose: boolean;
   /** Unix time now. */
   nowSeconds: number;
 }): CloseBox | null {
@@ -130,7 +126,6 @@ export function closeBoxOf(input: {
   if (view.phase === "closed") return { kind: "closed" };
   const from = closableFrom(view.sale);
   if (from > BigInt(input.nowSeconds)) return { kind: "reopened", from };
-  if (input.pendingClose) return { kind: "pending" };
   if (input.launchesOpen === false) return { kind: "launches_closed" };
   if (view.sale.presaleTotal === 0n) return { kind: "empty" };
   if (input.hasPasskey === false) return { kind: "no_passkey" };

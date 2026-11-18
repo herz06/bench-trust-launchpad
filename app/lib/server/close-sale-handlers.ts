@@ -26,8 +26,11 @@ import {
  * - relay: `{ transaction }`, signed by the member. Answers 200
  *   `{ status: "closed", signature?, launch }` once the sale is closed
  *   (`launch` says what the launch that follows came to), or 202
- *   `{ status: "pending", signature }` while the close is still on its way:
- *   Bench keeps sending it, and the same request asks again.
+ *   `{ status: "pending", signature? }` where what became of the close isn't
+ *   known yet (the RPC stopped answering before the close was seen to land,
+ *   or one look said its blockhash ran out and the next didn't): it may
+ *   still land until its blockhash runs out, and the same request, asked
+ *   again, says what became of it.
  *
  * Errors answer `{ error: { code, message, logs? } }`. Logs carry codes only,
  * never a member, a wallet or a token.
@@ -155,7 +158,10 @@ export function handleCloseSaleRelay(
     );
     if (result.status === "pending")
       return Response.json(
-        { status: "pending", signature: result.signature },
+        {
+          status: "pending",
+          ...(result.signature ? { signature: result.signature } : {}),
+        },
         { status: 202 }
       );
     // The close stands either way; the settle job launches what is still closed.

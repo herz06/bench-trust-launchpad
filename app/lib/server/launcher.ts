@@ -992,20 +992,7 @@ export async function launchAndPayOut(
 
 // ---------------------------------------------------------------- the catch-up job
 
-/**
- * The owners' signed `close_sale` transactions that haven't landed yet: kept
- * and resent by the close flow (each uses a durable nonce, so it stays valid
- * until it lands).
- */
-export type PendingCloses = {
-  /** Resends every one of them once: how many have landed, how many still wait, how many were given up for good. */
-  resendAll(): Promise<{ landed: number; pending: number; dropped: number }>;
-  /** How many wait, for the dry run, which resends none. Optional. */
-  count?(): Promise<number>;
-};
-
 export type SettleDependencies = LauncherDependencies & {
-  pendingCloses: PendingCloses;
   /** Every token whose sale is stored as closed (launch-chain.ts: listSalesInPhase). */
   listClosedSales(): Promise<SaleSummary[]>;
   /** The live tokens with tickets left to pay (launch-chain.ts: listUnpaidLaunches). */
@@ -1036,10 +1023,6 @@ export type SettleReport = {
   ok: boolean;
   /** Why the job stopped before the end. Names no token. */
   stopped?: string;
-  /** Run: what resending the owners' closes did. */
-  closes?: { landed: number; pending: number; dropped: number };
-  /** Dry run: the closes waiting, if the close flow counts them. */
-  pendingCloses?: number;
   /** Sales stored as closed, and how many of those closes have lapsed. */
   closedSales: number;
   lapsedCloses: number;
@@ -1180,30 +1163,32 @@ export async function checkSettlePreflight(
  * The catch-up job (scripts/settle-sales.ts): whatever a close's own
  * follow-up left unfinished, in this order.
  *
- *   a. Resends the owners' closes that haven't landed (`pendingCloses`).
- *   b. Launches every sale that is closed and whose close hasn't lapsed, the
+ *   a. Launches every sale that is closed and whose close hasn't lapsed, the
  *      oldest close first.
- *   c. Pays out every live token whose launch record still counts unpaid
- *      tickets (those launched in b. included).
- *   d. Closes the empty tickets whose last approval expired at least a minute
+ *   b. Pays out every live token whose launch record still counts unpaid
+ *      tickets (those launched in a. included).
+ *   c. Closes the empty tickets whose last approval expired at least a minute
  *      ago; their rent goes back to bench_payer.
- *   e. Restarts the position of every live token whose last pull left that
+ *   d. Restarts the position of every live token whose last pull left that
  *      to `reseed`, where the program allows it: where the price isn't back
  *      at the pool's minimum yet, it refuses, and the next run tries again.
- *   f. Collects Bench's half of the trading fees of every live token where
+ *   e. Collects Bench's half of the trading fees of every live token where
  *      that half has reached 0.01 SOL (`collect_fees`). The owner's half
  *      then waits in the token's SOL vault for their next claim or pull. A
- *      token whose fees can't be read is counted and passed over; g. doesn't
+ *      token whose fees can't be read is counted and passed over; f. doesn't
  *      depend on any of them.
- *   g. Forwards Bench's share of the fees to the treasury, once at least
- *      0.05 SOL has collected: what f. just brought in included.
+ *   f. Forwards Bench's share of the fees to the treasury, once at least
+ *      0.05 SOL has collected: what e. just brought in included.
+ *
+ * The owners' closes themselves are no step of it: a close runs on a recent
+ * blockhash, so one that didn't land can't land later, and there is nothing
+ * to send again (until 2026-11-15 a close ran on a durable nonce, and this
+ * job resent the ones that hadn't landed).
  *
  * - **Dry run:** sends nothing. It lists what a run would do, simulates each
  *   launch, and compares the most a run could cost with bench_payer's balance.
  * - **Run:** stops before bench_payer would have spent more than
- *   `maxLamports`, by how far its balance has gone down since the start. The
- *   closes in a. are the owners' own transactions with their fee fixed when
- *   they signed: they're counted afterwards, not held back.
+ *   `maxLamports`, by how far its balance has gone down since the start.
  * - One token's failure doesn't hold up the others. A failure the next token
  *   would meet too (bench_payer short, a transaction that doesn't land, an
  *   RPC that doesn't answer) stops the job; the next run goes on from there.
@@ -1335,48 +1320,7 @@ export async function settleSales(
   const COLLECT_COST =
     LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.maxLamports;
 
-  // a. The owners' closes that haven't landed.
-  async function closes() {
-    /** What the close flow reports is printed, so it has to be a count and nothing else. */
-    const counted = (value: unknown): number => {
-      if (!Number.isSafeInteger(value) || (value as number) < 0)
-        throw new Error("Not a count");
-      return value as number;
-    };
-    try {
-      if (dryRun) {
-        if (!deps.pendingCloses.count) {
-          say("pending closes: not counted (a dry run resends none)");
-          return;
-        }
-        report.pendingCloses = counted(await deps.pendingCloses.count());
-        say(
-          `pending closes: ${report.pendingCloses} waiting (a dry run resends none)`
-        );
-        return;
-      }
-      const resent = await deps.pendingCloses.resendAll();
-      const [landed, pending, dropped] = [
-        counted(resent.landed),
-        counted(resent.pending),
-        counted(resent.dropped),
-      ];
-      report.closes = { landed, pending, dropped };
-      say(
-        `pending closes: landed ${landed}, still waiting ${pending}, dropped ${dropped}`
-      );
-    } catch {
-      // The launches and payouts below don't depend on it.
-      problems++;
-      say(
-        dryRun
-          ? "pending closes: counting them failed"
-          : "pending closes: resending them failed"
-      );
-    }
-  }
-
-  // b. Every sale that is closed, and whose close hasn't lapsed.
+  // a. Every sale that is closed, and whose close hasn't lapsed.
   async function launches() {
     const closed = await step("listing the closed sales", () =>
       deps.listClosedSales()
@@ -1452,7 +1396,7 @@ export async function settleSales(
       say(`read-back failed: ${listed(report.failedChecks)}`);
   }
 
-  // c. Every live token whose launch record still counts unpaid tickets.
+  // b. Every live token whose launch record still counts unpaid tickets.
   async function payouts() {
     const unpaid = await step(
       "listing the live tokens with unpaid tickets",
@@ -1528,7 +1472,7 @@ export async function settleSales(
       say(`payout failed: ${listed(report.payoutFailures)}`);
   }
 
-  // d. The empty tickets whose last approval has expired.
+  // c. The empty tickets whose last approval has expired.
   async function tickets() {
     const empty = await step("listing the empty tickets", () =>
       deps.listEmptyTickets()
@@ -1575,7 +1519,7 @@ export async function settleSales(
     );
   }
 
-  // e. The live tokens whose last pull left its restart to `reseed`.
+  // d. The live tokens whose last pull left its restart to `reseed`.
   async function restarts() {
     const pending = await step("listing the pending restarts", () =>
       deps.listPendingRestarts()
@@ -1618,9 +1562,9 @@ export async function settleSales(
       say(`restart failed: ${listed(report.reseedFailures)}`);
   }
 
-  // f. Bench's half of the fees of every live token, where it is worth a collection.
+  // e. Bench's half of the fees of every live token, where it is worth a collection.
   async function collections() {
-    // Forwarding what has collected (g.) needs none of these reads. So what
+    // Forwarding what has collected (f.) needs none of these reads. So what
     // can't be listed or read here is this step's own problem, counted, and
     // the job goes on. No error's text is printed: it could name the RPC.
     let live: TokenRef[];
@@ -1699,7 +1643,7 @@ export async function settleSales(
       say(`collection failed: ${listed(report.collectionFailures)}`);
   }
 
-  // g. Bench's share of the fees, to the treasury.
+  // f. Bench's share of the fees, to the treasury.
   async function fees() {
     const collected = await step("reading the collected fees", () =>
       readCollectedFees(upkeep())
@@ -1789,8 +1733,7 @@ export async function settleSales(
     }
   }
 
-  await closes();
-  if (!halted()) await launches();
+  await launches();
   if (!halted()) await payouts();
   if (!halted()) await tickets();
   if (!halted()) await restarts();
@@ -1819,9 +1762,9 @@ export async function settleSales(
 
 // ---------------------------------------------------------------- the command line
 
-export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: resends the owners' closes that haven't
-landed, launches every closed sale, pays out the depositors of every live token,
-and closes the empty tickets whose approval has expired. Then what pulls leave:
+export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: launches every closed sale, pays out
+the depositors of every live token, and closes the empty tickets whose approval
+has expired. Then what pulls leave:
 it restarts the positions the program lets it restart (reseed). Then the fees:
 it collects Bench's half from every live token where that half has reached
 0.01 SOL (collect_fees), and forwards Bench's share to the treasury once

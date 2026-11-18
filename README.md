@@ -197,7 +197,7 @@ It rebuilds the program with its debug information, runs every test with LiteSVM
 
 ## Database
 
-`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench is still sending; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back), `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token") and `0012_token_holders` (who holds each live token, as the holders job read it; see Leaderboard). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
+`packages/db` is phase 1's database package (Drizzle, Postgres), copied unchanged from `Bench-games/frontend_demo` at `d2a0b91`, so phase 2 continues the live database and its migration history. Phase 2 adds migrations on top: `0006_permanent_connections` (connections and invites can't be changed or removed), `0007_app_role` (the `bench_app` role the app connects as), `0008_pending_closes` (the owners' signed closes Bench was still sending, when a close ran on a durable nonce; see Close and launch), `0009_token_events` (what Bench's program did on live tokens, and each pull's check; see Market data), `0010_whole_slot_cursors` (no table changed: it put each stored cursor one slot back), `0011_onboarding_and_publishing` (when a member published their profile, and which version of the terms a member accepted; see Market data, "Who is behind a token"), `0012_token_holders` (who holds each live token, as the holders job read it; see Leaderboard) and `0013_drop_pending_closes` (drops 0008's table again: since 2026-11-15 a close runs on a recent blockhash, and nothing about it is kept). The rules are in `docs/connections-and-approvals.md`, Storage. Never edit migrations 0000–0005: a test checks them against phase 1's hashes.
 
 Local Postgres runs in WSL on port **5433**, reachable as `localhost:5433` from WSL and Windows alike (`sudo service postgresql start` if it isn't running). Port 5432 on Windows may be another server, such as phase 1's own local one. Run the database tests in WSL with Bun; they hang under Bun on Windows. The URL must be a superuser's, since the tests create and drop their own databases:
 
@@ -220,7 +220,7 @@ The Settings page (`/settings`, from the account menu) holds a member's passkeys
 
 `/profile` is the member's own page (`docs/README__Bench.md`, Profile; `docs/docs-index.md`, step 9, part 7). My Token reads everything a pull is built from in the member's browser when the page opens and every 20 seconds (`app/lib/my-token/load.ts`), and offers the close, the fee claim, publishing and the pull (`app/lib/my-token/screen.ts`).
 
-- **Close and claim:** the browser builds the transaction Bench prepared again and signs only the same bytes (`checkPreparedClose`, `checkPreparedClaim`). The close's fee payer must be the payer the global settings on the chain name, and its nonce account one of that payer's (step 10, part 6). The close's routes ask for the finished sign-up and the accepted terms.
+- **Close and claim:** the browser builds the transaction Bench prepared again and signs only the same bytes (`checkPreparedClose`, `checkPreparedClaim`). The close's fee payer must be the payer the global settings on the chain name (step 10, part 6). The close's routes ask for the finished sign-up and the accepted terms.
 - **Publish:** `POST /api/profile/publish` sets `users.profile_published_at` once (`app/lib/server/profile*.ts`); `GET /api/me` says `published`.
 - **Holders:** `GET /api/my-token/holders`, the signed-in owner's own: the holders book's holders, each a token number or a wallet, with `via` read from the payouts' transfers out of the sale's payout vault (`app/lib/server/sale-payouts.ts`).
 - **The pull:** while it is being confirmed the site starts no request (`app/lib/quiet.ts` pauses every SWR read until the pull has ended; Pull is offered only once the passkey's and the wallet's code are loaded; a veil covers the page while it runs). It starts only from what was read at most 45 seconds earlier, and its first request to Bench is `POST /api/pull/relay`.
@@ -439,7 +439,7 @@ CI's "Program" job runs it after the pull-key and token-creation tests, on the s
 
 Once Bench has opened launches, an owner closes their trusted sale with one signature. A permissionless `launch` then creates the token's Meteora DAMM v2 pool, locks the position's anchor and buys with the presale, all in one instruction, and the depositors' tokens are paid out in batches (`docs/creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `docs/damm-v2.md`).
 
-In the app, the close is two endpoints and a browser helper, like a deposit: `POST /api/close-sale/prepare` builds the owner's close on one of Bench's durable nonce accounts, the browser signs it (`app/lib/close-sale/client.ts`), and `POST /api/close-sale/relay` checks it again, adds `bench_payer`'s signature and sends it until it lands. Until then the signed close waits in the `pending_closes` table (migration `0008`). The relay then launches the token and pays its depositors (`app/lib/server/launcher.ts`); the settle job below finishes whatever that left.
+In the app, the close is two endpoints and a browser helper, like a deposit: `POST /api/close-sale/prepare` builds the owner's close on a recent blockhash, the browser signs it (`app/lib/close-sale/client.ts`), and `POST /api/close-sale/relay` checks it again, adds `bench_payer`'s signature and sends it until it lands or its blockhash runs out. If the blockhash runs out first, the browser prepares a fresh close and signs it by itself, three closes at most; after a lost answer it asks again with the same signed close. Nothing about a close is kept (until 2026-11-15 it ran on one of Bench's durable nonce accounts and waited in a table). The relay then launches the token and pays its depositors (`app/lib/server/launcher.ts`); the settle job below finishes whatever that left.
 
 1. **The launch settings.** The admin keypair sets them, one script each, from the repository root. Each prints the settings before and after:
 
@@ -455,19 +455,13 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    - Launches open only once the config, the template and the treasury are set. Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live.
    - Devnet's config is `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`. The program accepts only a dynamic DAMM v2 config whose pool creator authority is its own PDA.
 
-2. **Bench's close nonce accounts.** Each owner's close uses one until it lands, so `<count>` is how many closes can be on their way at once (at most 32). They are derived from `bench_payer`'s address, which pays their rent (about 0.001 SOL each). Run it once per cluster; it creates only the missing ones, so it is safe to run again or with a larger count:
-
-   ```bash
-   bun scripts/create-close-nonces.ts <rpc-url> <bench-payer-keypair.json> 4
-   ```
-
-3. **A local surfnet** that doesn't fork a cluster has neither Meteora's program nor Bench's config. Load both from the test fixtures, then set the config as above:
+2. **A local surfnet** that doesn't fork a cluster has neither Meteora's program nor Bench's config. Load both from the test fixtures, then set the config as above:
 
    ```bash
    bun scripts/surfnet-load-damm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
    ```
 
-4. **The settle job** finishes what a close's own follow-up left unfinished: it sends the pending closes again, launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also finishes the restarts that pulls left owed and forwards Bench's share of the fees (The pull, below), and since step 7 it collects Bench's half of the trading fees first (Claiming fees, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL`, `BENCH_PAYER_KEYPAIR_PATH`, and `DATABASE_URL` for the pending closes) and prints counts only. Run it on Windows, where Node is:
+3. **The settle job** finishes what a close's own follow-up left unfinished: it launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also finishes the restarts that pulls left owed and forwards Bench's share of the fees (The pull, below), and since step 7 it collects Bench's half of the trading fees first (Claiming fees, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL` and `BENCH_PAYER_KEYPAIR_PATH`; the settings ask for `DATABASE_URL` too, but the job never connects to it) and prints counts only. Run it on Windows, where Node is:
 
    ```bash
    npm run settle-sales -- --dry-run            # lists what a run would do and simulates each launch; sends nothing
@@ -477,7 +471,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    - Everything is decided from the chain's state, so it can run next to the app, and again at any time. It isn't scheduled yet.
    - Exit code 0 when nothing failed, 1 otherwise, 2 for a usage error.
 
-5. **A run on a real cluster** (devnet), with the generated members in a local database, through the same backend code as the app. Run it on Windows, where Node is:
+4. **A run on a real cluster** (devnet), with the generated members in a local database, through the same backend code as the app. Run it on Windows, where Node is:
 
    ```bash
    npm run close-and-launch:devnet                              # a survey: settings, sales, wallets, connections. Sends nothing
@@ -487,22 +481,21 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    npm run close-and-launch:devnet -- --close dn3               # pull key and close only: the settle job launches and pays
    ```
 
-   - A close needs the nonce accounts on that cluster (item 2) and migration `0008` in the local database.
    - `--deposit` needs `APPROVAL_SIGNER_KEYPAIR_PATH`. A variable set on the command line wins over `.env.local`, so a rehearsal on a surfnet that forks devnet is the same commands with `SOLANA_RPC_URL=http://127.0.0.1:8899` in front.
-   - The owner signs their close with their fake-Turnkey wallet, where a browser would sign with its Turnkey session. Everything else is the app's: prepare, the relay with `pending_closes`, the launcher.
+   - The owner signs their close with their fake-Turnkey wallet, where a browser would sign with its Turnkey session, and the browser's own client (`closeTrustedSale`) hands its requests to the routes' handlers in the script's process. Everything else is the app's: prepare, the relay, the launcher; the client asks again, or prepares and signs a fresh close, by the browser's rules.
    - The owner's pull key is a software passkey derived from their X id, so a later run can approve with it again. Anyone could compute it: generated members only.
    - `--launch` can be run again: it picks up where an earlier run stopped, and on a finished launch (also one the settle job made) it only reads back.
    - A second opinion on what it reads back: `spike/scripts/15-check-launch.ts <mint>` checks a launched token with Meteora's own SDK. Run it in `spike/` with the public devnet RPC or a local chain, never an RPC URL that carries a key: its results file records the URL.
 
 ### End-to-end test
 
-`tests/e2e/close-and-launch.e2e.test.ts` loads Meteora DAMM v2 and Bench's config from the fixtures into the surfnet, creates its payer's close nonce accounts, lets connections deposit into three owners' sales, and checks that a close is refused until the admin has set the config and the template and opened launches. Then it runs the backend's own code against the real programs:
+`tests/e2e/close-and-launch.e2e.test.ts` loads Meteora DAMM v2 and Bench's config from the fixtures into the surfnet, lets connections deposit into three owners' sales, and checks that a close is refused until the admin has set the config and the template and opened launches. Then it runs the backend's own code against the real programs:
 
 - The first owner closes through prepare and the relay; the launcher launches, reads the launch back and pays the depositors. The test reads back the pool, the position, the tokens bought, the opening price and every depositor's share itself.
-- The second owner's close doesn't reach the cluster at first: Bench keeps the signed bytes, a resend lands them, and the relay's own follow-up launches and pays out.
-- The third owner's sale is closed another way while their relayed close still waits: that close is sent until the program has refused it, and the settle job launches the sale and pays it out.
+- The second owner's first close never reaches the cluster and its blockhash is reported as run out (a stand-in for the RPC's looks at it; the real run-out is in the unit tests): the browser's own code (`closeTrustedSale`, through the routes' handlers) prepares and signs a fresh one, which lands, and the relay's own follow-up launches and pays out.
+- The third owner's sale is closed another way while the relay sends their close: it answers "closed" all the same, and the settle job launches the sale and pays it out.
 
-The pending closes are kept in memory there (the table has its own database tests). It skips unless `CLOSE_LAUNCH_E2E_RPC` names a surfnet:
+It skips unless `CLOSE_LAUNCH_E2E_RPC` names a surfnet:
 
 ```bash
 CLOSE_LAUNCH_E2E_RPC=http://127.0.0.1:8899 CLOSE_LAUNCH_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e

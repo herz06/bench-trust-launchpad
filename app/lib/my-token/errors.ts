@@ -11,8 +11,9 @@
  * failure means follows from the stage it came in:
  * - while preparing or signing, nothing was sent;
  * - at the relay, Bench either refused before sending, which its codes say,
- *   the transaction landed and the program refused it (nothing moved), or
- *   it may have been sent and may still land. That last is never offered
+ *   the transaction landed and the program refused it (nothing moved), it
+ *   ran out before a block took it (a close or a pull: nothing moved), or it
+ *   may have been sent and may still land. That last is never offered
  *   again: a second close, claim or pull beside it isn't what was asked.
  *
  * A pull's relay answers how it ended (app/lib/pull/client.ts: PullOutcome);
@@ -88,10 +89,12 @@ function codeOf(cause: unknown): string | null {
  * - `unreachable`: Bench or the network couldn't be asked, before anything
  *   was signed;
  * - `landed_refused`: it landed, and the program refused it: nothing moved;
- * - `expired`: a pull no block took before its blockhash ran out: nothing
- *   happened;
+ * - `expired`: a pull, or a close, that no block took before its blockhash
+ *   ran out: nothing happened (the close client prepares and sends a new
+ *   close up to three times before it gives up: close-sale/client.ts);
  * - `maybe_sent`: it was handed to Bench's relay, and what became of it
- *   isn't known.
+ *   isn't known (for a close, `not_confirmed`: the client asked until its
+ *   time was up).
  */
 export type MyTokenFailure =
   | { kind: "refused"; code: string }
@@ -119,13 +122,9 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "reopened",
     "empty_sale",
     "no_pull_key",
-    "close_pending",
     "payer_low",
-    "no_free_nonce",
     "bad_transaction",
     "not_own_wallet",
-    "nonce_taken",
-    "stale_nonce",
     "simulation_failed",
   ]),
   claim: new Set([
@@ -206,6 +205,12 @@ export function myTokenFailureOf(error: unknown): MyTokenFailure {
   const code = codeOf(cause);
   // Stopped before the relay: what it was built from had run out.
   if (code === "too_slow") return { kind: "refused", code };
+  if (action === "close") {
+    // Each close it sent ran out unlanded: it can never land.
+    if (code === "expired") return { kind: "expired" };
+    // Its time was up while Bench's answers still left the close open.
+    if (code === "not_confirmed") return { kind: "maybe_sent" };
+  }
   if (stage === "confirming") {
     if (code !== null && LANDED_REFUSED.has(code))
       return { kind: "landed_refused" };
@@ -282,17 +287,10 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "Nothing is committed in your trusted sale yet.";
     case "no_pull_key":
       return "Set up a passkey in Settings first: a sale can't be closed without one.";
-    case "close_pending":
-      return "Your close is already on its way and can still land.";
     case "payer_low":
       return action === "close"
         ? "Bench can't pay for launches right now. Try again later."
         : "Bench can't pay for claims right now. Try again later.";
-    case "no_free_nonce":
-      return "Bench is busy with other closes right now. Try again in a moment.";
-    case "nonce_taken":
-    case "stale_nonce":
-      return "Another close took Bench's turn. Try again.";
     // The claim.
     case "claim_pending":
       return "Your last claim is still on its way.";
@@ -343,10 +341,12 @@ export function myTokenErrorMessage(error: unknown): string {
           ? "The claim landed, and the program refused it: nothing was paid."
           : "The pull landed, and the program refused it: nothing was pulled.";
     case "expired":
-      return "No block took the pull before it ran out, so nothing happened. You can pull again.";
+      return action === "close"
+        ? "The network didn't take your close, so nothing changed. Try again."
+        : "No block took the pull before it ran out, so nothing happened. You can pull again.";
     case "maybe_sent":
       return action === "close"
-        ? "Your close was handed to Bench, but its answer didn't come back. It may still land: this page asks Bench about it again."
+        ? "Your close was handed to Bench, but whether it landed isn't known yet. It may still land in the next minute or two: reload the page then."
         : action === "claim"
           ? "The claim was handed to Bench, but its confirmation didn't come back. It may still land: look at what is left to claim before you claim again."
           : "The pull was handed to Bench, but whether it landed isn't known. Reload the page before you pull again.";
@@ -356,9 +356,6 @@ export function myTokenErrorMessage(error: unknown): string {
 /** Refusals another try may get past: nothing was sent, and the next try is prepared anew. */
 const PASSING: ReadonlySet<string> = new Set([
   "unavailable",
-  "no_free_nonce",
-  "nonce_taken",
-  "stale_nonce",
   "not_sent",
   "payer_low",
 ]);

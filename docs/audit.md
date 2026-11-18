@@ -62,7 +62,7 @@ The accepted ones are said where they apply. The main places:
 4. Lamports anyone can send to a program address beforehand are absorbed (the fee payer gets them back, or the owner). Can any of them skew a split or block an instruction?
 5. The admin can stop pulls through the site address and launches through the DAMM v2 config (both kept and documented). Would you recommend a time lock or a freeze?
 6. The relays decode version 1 transactions themselves. Is there a shape Solana accepts that the relays read differently?
-7. The close is a durable-nonce transaction the owner signs once and Bench sends until it lands. Can anyone hold a signed close and land it later than Bench would?
+7. The close runs on a recent blockhash (since 2026-11-15; before, on a durable nonce). For one press of the button the owner's browser may sign up to three closes, each only after Bench said the last one ran out, and it asks again with the same signed close when an answer is lost. Can two of an owner's closes both land, and does anything but Bench's fee follow from that? One way we know of: the relay calls a close run out only after two looks at its blockhash, 2.5 seconds apart (`afterRunOut` in `close-sale-relay.ts`), but two looks at lagging nodes of a pooled RPC could still call it run out while it can land; the browser then signs a fresh one beside it.
 
 ## How to build and test
 
