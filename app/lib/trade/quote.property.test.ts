@@ -13,7 +13,10 @@
  * - the most one sale can be filled for is exactly the boundary of what is
  *   quoted;
  * - the minimum a trade is sent with is the least whole amount within the
- *   slippage.
+ *   slippage;
+ * - the pull's price drop (a sale that stops at the minimum) fills as an
+ *   ordinary sale short of the minimum, lands exactly on it otherwise, and
+ *   never brings less for more.
  * No network:
  *   bun test --conditions=react-server app/lib/trade/quote.property.test.ts
  */
@@ -32,6 +35,7 @@ import {
   minimumOut,
   quoteBuy,
   quoteSell,
+  quoteSellDown,
 } from "./quote";
 import { movedPoolArb, poolArb, recordedPoolArb } from "./test-pools";
 
@@ -521,6 +525,99 @@ describe("the least a trade may bring (minimumOut)", () => {
         }
       ),
       propertyOptions(200)
+    );
+  });
+});
+
+describe("the pull's price drop (quoteSellDown)", () => {
+  /** The tokens that take the pool to its minimum, rounded up as DAMM v2 does. */
+  const toMinimum = (pool: DammPool) =>
+    (pool.liquidity * (pool.sqrtPrice - pool.sqrtMinPrice) +
+      pool.sqrtMinPrice * pool.sqrtPrice -
+      1n) /
+    (pool.sqrtMinPrice * pool.sqrtPrice);
+  /** An enabled pool with liquidity, above its minimum. */
+  const dropPoolArb = movedPoolArb.filter(
+    (pool) => pool.liquidity > 0n && pool.sqrtPrice > pool.sqrtMinPrice
+  );
+  /** A share of the way to the minimum, in parts of 10^6 (up to twice it). */
+  const shareArb = fc.bigInt({ min: 1n, max: 2_000_000n });
+
+  test("short of the minimum it fills as an ordinary sale of the same tokens", () => {
+    fc.assert(
+      fc.property(dropPoolArb, shareArb, (pool, share) => {
+        const need = toMinimum(pool);
+        const offered = (need * share) / 1_000_000n;
+        if (offered === 0n || offered >= need) return;
+        const drop = quoteSellDown(pool, offered)!;
+        expect(drop.reachesMinimum).toBe(false);
+        expect(drop.tokensSold).toBe(offered);
+        expect(drop.nextSqrtPrice > pool.sqrtMinPrice).toBe(true);
+        const sale = quoteSell(pool, offered);
+        if (sale) {
+          expect(drop.amountOut).toBe(sale.amountOut);
+          expect(drop.feeLamports).toBe(sale.feeLamports);
+          expect(drop.nextSqrtPrice).toBe(sale.nextSqrtPrice);
+        }
+      }),
+      propertyOptions(400)
+    );
+  });
+
+  test("an offer of what the minimum takes, or more, lands on it, sells only that and brings the curve's SOL less the fee", () => {
+    fc.assert(
+      fc.property(
+        dropPoolArb,
+        fc.bigInt({ min: 0n, max: 1n << 40n }),
+        (pool, extra) => {
+          const need = toMinimum(pool);
+          const drop = quoteSellDown(pool, need + extra)!;
+          expect(drop.reachesMinimum).toBe(true);
+          expect(drop.nextSqrtPrice).toBe(pool.sqrtMinPrice);
+          expect(drop.tokensSold).toBe(need);
+          const paid =
+            (pool.liquidity * (pool.sqrtPrice - pool.sqrtMinPrice)) / Q128;
+          const fee =
+            (paid * feeNumerator(pool) + FEE_DENOMINATOR - 1n) /
+            FEE_DENOMINATOR;
+          expect(drop.feeLamports).toBe(fee);
+          expect(drop.amountOut).toBe(paid - fee);
+          // One token less doesn't get there.
+          if (need > 1n)
+            expect(quoteSellDown(pool, need - 1n)!.reachesMinimum).toBe(false);
+        }
+      ),
+      propertyOptions(400)
+    );
+  });
+
+  test("more offered never brings less SOL", () => {
+    fc.assert(
+      fc.property(dropPoolArb, shareArb, shareArb, (pool, a, b) => {
+        const need = toMinimum(pool);
+        const [less, more] = (a <= b ? [a, b] : [b, a]).map(
+          (share) => (need * share) / 1_000_000n
+        );
+        if (less === 0n) return;
+        expect(
+          quoteSellDown(pool, more)!.amountOut >=
+            quoteSellDown(pool, less)!.amountOut
+        ).toBe(true);
+      }),
+      propertyOptions(400)
+    );
+  });
+
+  test("nothing sold for nothing offered, at the minimum, or in a disabled pool", () => {
+    fc.assert(
+      fc.property(dropPoolArb, (pool) => {
+        expect(quoteSellDown(pool, 0n)).toBeNull();
+        expect(
+          quoteSellDown({ ...pool, sqrtPrice: pool.sqrtMinPrice }, 1n << 50n)
+        ).toBeNull();
+        expect(quoteSellDown({ ...pool, poolStatus: 1 }, 1n << 50n)).toBeNull();
+      }),
+      propertyOptions(100)
     );
   });
 });

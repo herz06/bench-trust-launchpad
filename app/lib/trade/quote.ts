@@ -65,7 +65,8 @@ const U64_MAX = (1n << 64n) - 1n;
 const FEE_MODE_MARKET_CAP_LINEAR = 3;
 const FEE_SCHEDULER_EXPIRATION = 0xffff_ffff;
 const COLLECT_FEE_ONLY_SOL = 1;
-const POOL_ENABLED = 0;
+/** DAMM v2's status of a pool that takes trades; Meteora can disable one. */
+export const POOL_ENABLED = 0;
 
 export type TradeQuote = {
   side: "buy" | "sell";
@@ -234,6 +235,87 @@ export function maxSellTokens(pool: DammPool): bigint {
   const most = reach > U64_MAX ? U64_MAX : reach;
   // Nothing, if even that sale would bring nothing.
   return quoteSell(pool, most) === null ? 0n : most;
+}
+
+/**
+ * What `liquidity` holds at the pool's price, as DAMM v2 pays out its
+ * removal (`remove_all_liquidity`): base units of the token, for the range
+ * above the price, and lamports, for the range below it, both rounded down.
+ */
+export function liquidityAmounts(
+  pool: Pick<DammPool, "sqrtPrice" | "sqrtMinPrice" | "sqrtMaxPrice">,
+  liquidity: bigint
+): { tokens: bigint; lamports: bigint } {
+  if (liquidity <= 0n) return { tokens: 0n, lamports: 0n };
+  return {
+    tokens:
+      (liquidity * (pool.sqrtMaxPrice - pool.sqrtPrice)) /
+      (pool.sqrtPrice * pool.sqrtMaxPrice),
+    lamports: (liquidity * (pool.sqrtPrice - pool.sqrtMinPrice)) >> 128n,
+  };
+}
+
+/** What the pull's price drop does: a sale that stops at the pool's minimum price. */
+export type DropQuote = {
+  /** The tokens it takes: all that was offered, or only what reaching the minimum needs. */
+  tokensSold: bigint;
+  /** The lamports it brings, after the fee. */
+  amountOut: bigint;
+  /** The trading fee, in lamports. */
+  feeLamports: bigint;
+  /** The fee the pool charges for it, over FEE_DENOMINATOR. */
+  feeNumerator: bigint;
+  /** The pool's price after it. */
+  nextSqrtPrice: bigint;
+  /** It ends exactly at the pool's minimum price (where the pull restarts). */
+  reachesMinimum: boolean;
+};
+
+/**
+ * A sale of up to `tokensOffered` that stops at the pool's minimum price,
+ * as DAMM v2's `swap2` fills it in its PartialFill mode: the price drop of
+ * the owner's pull (the program's `sell_down`; docs/creator-withdrawal-
+ * model.md, Pull and restart 3). Null where nothing is sold: nothing
+ * offered, a pool already at its minimum (the program skips the drop), no
+ * liquidity, or a pool Meteora has disabled.
+ *
+ * Reaching the minimum takes `liquidity * (price - minimum) / (minimum *
+ * price)` base units, rounded up. An offer of at least that sells exactly
+ * that and lands on the minimum; a smaller one sells all of it and moves
+ * the price as `quoteSell` does. The pool pays `liquidity * (price - next)
+ * / 2^128` lamports, rounded down, and the fee comes off that, rounded up,
+ * at the schedule's fee for the price before the sale. Unlike a member's
+ * sale, a drop that brings no SOL still sells: the program asks for no
+ * minimum.
+ *
+ * The pull calls it once Bench's unlocked liquidity is out of the pool, so
+ * the pool given here is the one that is left: its `liquidity` is the
+ * anchor's and any outsiders' (app/lib/market/numbers.ts:
+ * trustedWithLamports).
+ */
+export function quoteSellDown(
+  pool: DammPool,
+  tokensOffered: bigint
+): DropQuote | null {
+  const numerator = feeNumerator(pool);
+  if (!takes(pool, tokensOffered) || pool.sqrtPrice <= pool.sqrtMinPrice)
+    return null;
+  const { liquidity, sqrtPrice: price, sqrtMinPrice: minimum } = pool;
+  const toMinimum = divideUp(liquidity * (price - minimum), minimum * price);
+  const reachesMinimum = tokensOffered >= toMinimum;
+  const nextSqrtPrice = reachesMinimum
+    ? minimum
+    : divideUp(liquidity * price, liquidity + tokensOffered * price);
+  const paid = (liquidity * (price - nextSqrtPrice)) >> 128n;
+  const feeLamports = divideUp(paid * numerator, FEE_DENOMINATOR);
+  return {
+    tokensSold: reachesMinimum ? toMinimum : tokensOffered,
+    amountOut: paid - feeLamports,
+    feeLamports,
+    feeNumerator: numerator,
+    nextSqrtPrice,
+    reachesMinimum,
+  };
 }
 
 /**
