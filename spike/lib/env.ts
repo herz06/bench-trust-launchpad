@@ -94,6 +94,43 @@ export async function connectDevnet(): Promise<Connection> {
   return connection;
 }
 
+export const MAINNET_GENESIS_HASH =
+  "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+
+/** Where a script that may also run on a local fork is running. */
+export type Cluster = "devnet" | "mainnet-fork";
+
+/** Whether an RPC URL is this machine's own (a local chain or fork). */
+export function isLocalRpcUrl(url: string): boolean {
+  try {
+    return ["127.0.0.1", "localhost"].includes(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Connects to RPC_URL and says which of the two it is: devnet, or a local
+ * fork of mainnet (Surfpool reports the genesis hash of the cluster it
+ * forks). Mainnet itself, any other cluster and a fork that isn't on this
+ * machine are refused: a script that sends transactions must never reach
+ * real mainnet.
+ */
+export async function connectDevnetOrLocalFork(): Promise<{
+  connection: Connection;
+  cluster: Cluster;
+}> {
+  const connection = new Connection(RPC_URL, "confirmed");
+  const genesis = await connection.getGenesisHash();
+  if (genesis === DEVNET_GENESIS_HASH) return { connection, cluster: "devnet" };
+  if (genesis === MAINNET_GENESIS_HASH && isLocalRpcUrl(RPC_URL)) {
+    return { connection, cluster: "mainnet-fork" };
+  }
+  throw new Error(
+    `RPC_URL (${rpcLabel(RPC_URL)}) is neither devnet nor a local fork of mainnet (genesis ${genesis}).`
+  );
+}
+
 export function keypairPath(role: Role): string {
   return path.join(KEYS_DIR, `${role}-keypair.json`);
 }
