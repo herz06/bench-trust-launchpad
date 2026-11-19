@@ -15,10 +15,14 @@
  * 2. The price in SOL per token, from the pool as the SDK decodes it
  *    (`getPriceFromSqrtPrice`), and the market cap: that price for the fixed
  *    supply of 21,000,000 tokens, in lamports.
- * 3. "Trusted with": the SOL in Bench's position, by the SDK's own amount
- *    formula (`getAmountBFromLiquidityDeltaForConcentratedLiquidity`) for the
- *    position's unlocked and permanently locked liquidity between the pool's
- *    minimum price and its price now, rounded down as a withdrawal is.
+ * 3. "Trusted with": what the owner's pull would take out of the pool for
+ *    them now (decided 2026-11-19; docs/creator-withdrawal-model.md, Fees),
+ *    by the SDK alone: its withdrawal quote for Bench's unlocked liquidity
+ *    (`getWithdrawQuote`), then its PartialFill swap (`getSwapResultFromPartialInput`,
+ *    what `getQuote2` runs, without the price impact that refuses a sale
+ *    bringing nothing) of the pull's price drop, which offers half the token vault after that
+ *    removal to what is left in the pool. Nothing while a restart is owed,
+ *    at the minimum, or in a disabled pool, where a pull would take nothing.
  * 4. With `--expect <file>`: the app's own answer for the same tokens, saved
  *    from `GET /api/market/tokens`, must say the same: the pool, the market
  *    cap and "trusted with" to the lamport, the price to its 15 decimal
@@ -30,6 +34,7 @@
  *        [--expect <path to the saved answer>]
  */
 import fs from "fs";
+import BN from "bn.js";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { NATIVE_MINT } from "@solana/spl-token";
 import {
@@ -37,11 +42,15 @@ import {
   derivePoolAddress,
   derivePositionAddress,
   getAmountBFromLiquidityDeltaForConcentratedLiquidity,
+  getCurrentPoint,
+  getFeeMode,
   getPriceFromSqrtPrice,
+  getSwapResultFromPartialInput,
   Rounding,
+  TradeDirection,
 } from "@meteora-ag/cp-amm-sdk";
 import { BENCH_DEVNET_CONFIG, BENCH_SPIKE_PROGRAM_ID } from "../lib/benchSpike";
-import { isPublicRpcUrl, RPC_URL } from "../lib/env";
+import { RPC_URL } from "../lib/env";
 import { Report, run } from "../lib/report";
 import {
   big,
@@ -57,6 +66,8 @@ const BENCH_PROGRAM_ID = BENCH_SPIKE_PROGRAM_ID;
 const RECORD_POOL_OFFSET = 40;
 const RECORD_POSITION_OFFSET = 72;
 const RECORD_RESTART_PENDING_OFFSET = 127;
+/** An SPL Token account's amount: after its mint and its owner. */
+const TOKEN_ACCOUNT_AMOUNT_OFFSET = 64;
 const RECORD_PULLS_OFFSET = 128;
 /** Every token's supply, in whole tokens (docs/creator-withdrawal-model.md, Template). */
 const SUPPLY_TOKENS = 21_000_000;
@@ -171,15 +182,63 @@ async function checkMint(
     `${bySdkPrice.toFixed(0)} lamports by the SDK's price`
   );
 
-  // 3. "Trusted with": the SOL in Bench's position.
-  const liquidity = position.unlockedLiquidity.add(
-    position.permanentLockedLiquidity
+  // 3. "Trusted with": what the owner's pull would take out of the pool.
+  const [vaultAddress] = PublicKey.findProgramAddressSync(
+    [Buffer.from("token_vault"), mint.toBuffer()],
+    BENCH_PROGRAM_ID
   );
-  const trustedWith = big(
+  const vault = await connection.getAccountInfo(vaultAddress, "confirmed");
+  if (!vault) {
+    report.check(item, "Bench's token vault can be read", false, "no vault");
+    return;
+  }
+  const vaultTokens = vault.data.readBigUInt64LE(TOKEN_ACCOUNT_AMOUNT_OFFSET);
+  const unlocked = position.unlockedLiquidity;
+  let removedSol = 0n;
+  let removedTokens = 0n;
+  let dropSol = 0n;
+  let dropTokens = 0n;
+  let dropReachesMinimum = false;
+  if (
+    !restartPending &&
+    !unlocked.isZero() &&
+    !atMinimum &&
+    state.poolStatus === 0
+  ) {
+    const withdrawal = cpAmm.getWithdrawQuote({
+      liquidityDelta: unlocked,
+      minSqrtPrice: state.sqrtMinPrice,
+      maxSqrtPrice: state.sqrtMaxPrice,
+      sqrtPrice: state.sqrtPrice,
+      collectFeeMode: state.collectFeeMode,
+      tokenAAmount: state.tokenAAmount,
+      tokenBAmount: state.tokenBAmount,
+      liquidity: state.liquidity,
+    });
+    removedSol = big(withdrawal.outAmountB);
+    removedTokens = big(withdrawal.outAmountA);
+    const offered = (vaultTokens + removedTokens) / 2n;
+    if (offered > 0n) {
+      const drop = getSwapResultFromPartialInput(
+        { ...state, liquidity: state.liquidity.sub(unlocked) },
+        new BN(offered.toString()),
+        getFeeMode(state.collectFeeMode, TradeDirection.AtoB, false),
+        TradeDirection.AtoB,
+        await getCurrentPoint(connection, state.activationType)
+      );
+      dropSol = big(drop.outputAmount);
+      dropTokens = offered - big(drop.amountLeft);
+      dropReachesMinimum = drop.nextSqrtPrice.eq(state.sqrtMinPrice);
+    }
+  }
+  const trustedWith = removedSol + dropSol;
+  // What today's figure was until 2026-11-19, for comparison: the SOL in
+  // Bench's position, the anchor included.
+  const inPosition = big(
     getAmountBFromLiquidityDeltaForConcentratedLiquidity(
       state.sqrtMinPrice,
       state.sqrtPrice,
-      liquidity,
+      unlocked.add(position.permanentLockedLiquidity),
       Rounding.Down
     )
   );
@@ -193,14 +252,21 @@ async function checkMint(
   );
   report.measure(
     item,
-    'Bench\'s position: "trusted with"',
-    `${fmtSol(trustedWith)} (${trustedWith} lamports), of which ${locked} lamports in the locked anchor; ${pulls} pull(s) so far${restartPending ? ", a restart is owed" : ""}`,
+    '"trusted with": what a pull would take out of the pool',
+    `${fmtSol(trustedWith)} (${trustedWith} lamports): ${removedSol} from Bench's unlocked liquidity, ${dropSol} from the price drop, which sells ${dropTokens} base units${dropReachesMinimum ? " and reaches the minimum" : " and stops above the minimum"}; the position holds ${inPosition} lamports, ${locked} of them in the locked anchor; the pool's liquidity besides Bench's: ${state.liquidity.sub(unlocked).sub(position.permanentLockedLiquidity).toString()}; ${pulls} pull(s) so far${restartPending ? ", a restart is owed" : ""}`,
     {
       position: benchPosition,
       unlockedLiquidity: position.unlockedLiquidity,
       permanentLockedLiquidity: position.permanentLockedLiquidity,
       vestedLiquidity: position.vestedLiquidity,
+      poolLiquidity: state.liquidity,
+      vaultTokens,
+      removedSolLamports: removedSol,
+      dropSolLamports: dropSol,
+      dropTokens,
+      dropReachesMinimum,
       trustedWithLamports: trustedWith,
+      positionSolLamports: inPosition,
       lockedAnchorLamports: locked,
       pulls,
       restartPending,
@@ -249,13 +315,17 @@ async function checkMint(
     new Decimal(app.price.sol).minus(sdkPrice).abs().lte(ONE_IN_THE_LAST_PLACE),
     `the app says ${app.price.sol} SOL per token, the SDK ${sdkPrice.toFixed(APP_PRICE_DECIMALS)}`
   );
+  // The app's "at the minimum" means nobody can sell (app/lib/market/
+  // numbers.ts: nobodyCanSell): at the minimum itself, and a hair above it
+  // where no sale brings a lamport. So a pool at its minimum must be one to
+  // the app; one a hair above may be too.
   report.check(
     item,
     "the app counts the same pulls and shows the same flags",
     app.pulls === pulls &&
       app.restartPending === restartPending &&
-      app.atMinimum === atMinimum,
-    `the app says ${app.pulls} pull(s), restart owed ${app.restartPending}, at the minimum ${app.atMinimum}`
+      (!atMinimum || app.atMinimum),
+    `the app says ${app.pulls} pull(s), restart owed ${app.restartPending}, nobody can sell ${app.atMinimum}; the SDK's price is${atMinimum ? "" : " not"} the minimum`
   );
 }
 
@@ -286,13 +356,6 @@ async function main(): Promise<void> {
     return;
   }
   // The results file records the RPC URL: never one that could carry a key.
-  if (!isPublicRpcUrl(RPC_URL)) {
-    console.error(
-      "RPC_URL isn't Solana's public RPC or a local chain: a provider's URL can carry a key, and the results file records it"
-    );
-    process.exitCode = 1;
-    return;
-  }
   const expected = args.expect ? readExpected(args.expect) : undefined;
   const connection = new Connection(RPC_URL, "confirmed");
   const cpAmm = new CpAmm(connection);

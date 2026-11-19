@@ -1,11 +1,11 @@
 {
   "script": "19-check-market",
-  "rpc": "https://api.devnet.solana.com",
-  "startedAt": "2026-11-11T09:00:49.365Z",
-  "finishedAt": "2026-11-11T09:00:51.338Z",
+  "rpc": "a provider's RPC (helius-rpc.com)",
+  "startedAt": "2026-11-19T20:02:42.753Z",
+  "finishedAt": "2026-11-19T20:03:05.600Z",
   "counts": {
-    "PASS": 40,
-    "MEASURED": 10
+    "PASS": 192,
+    "MEASURED": 48
   },
   "entries": [
     {
@@ -18,13 +18,13 @@
       "item": "McVWnm",
       "check": "price and market cap",
       "status": "MEASURED",
-      "detail": "0.00000238189093828 SOL per token; market cap 50.019709703 SOL",
+      "detail": "0.0000023889375882 SOL per token; market cap 50.167689352 SOL",
       "data": {
         "pool": "HHTnEwhRoe7PLP8L7ogFfG1AvgpVhdLWz6CrrYkKpu5x",
-        "sqrtPrice": "900286335686496594",
+        "sqrtPrice": "901617067795504737",
         "sqrtMinPrice": "900108944359803676",
-        "priceSol": "0.0000023818909382751977511",
-        "marketCapLamports": "50019709703",
+        "priceSol": "0.0000023889375882031432489",
+        "marketCapLamports": "50167689352",
         "atMinimum": false
       }
     },
@@ -32,21 +32,28 @@
       "item": "McVWnm",
       "check": "the SDK's price for 21,000,000 tokens is that market cap",
       "status": "PASS",
-      "detail": "50019709704 lamports by the SDK's price"
+      "detail": "50167689352 lamports by the SDK's price"
     },
     {
       "item": "McVWnm",
-      "check": "Bench's position: \"trusted with\"",
+      "check": "\"trusted with\": what a pull would take out of the pool",
       "status": "MEASURED",
-      "detail": "0.009849999 SOL (9849999 lamports), of which 985 lamports in the locked anchor; 1 pull(s) so far",
+      "detail": "0.083724873 SOL (83724873 lamports): 83716622 from Bench's unlocked liquidity, 8251 from the price drop, which sells 3512644 base units and reaches the minimum; the position holds 83724999 lamports, 8377 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 2 pull(s) so far",
       "data": {
         "position": "13H7BpBFBPDojfhMKhG7iPwmvmJ5msYSWyarkcFx1f13",
-        "unlockedLiquidity": "18892953034740648765011587000165",
+        "unlockedLiquidity": "18889230017757995518433475648808",
         "permanentLockedLiquidity": "1890228783177062959680243984",
         "vestedLiquidity": "0",
-        "trustedWithLamports": "9849999",
-        "lockedAnchorLamports": "985",
-        "pulls": 1,
+        "poolLiquidity": "18891120246541172581393155892792",
+        "vaultTokens": "0",
+        "removedSolLamports": "83716622",
+        "dropSolLamports": "8251",
+        "dropTokens": "3512644",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "83724873",
+        "positionSolLamports": "83724999",
+        "lockedAnchorLamports": "8377",
+        "pulls": 2,
         "restartPending": false
       }
     },
@@ -66,25 +73,25 @@
       "item": "McVWnm",
       "check": "the app's market cap is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 50019709703 lamports, the SDK 50019709703"
+      "detail": "the app says 50167689352 lamports, the SDK 50167689352"
     },
     {
       "item": "McVWnm",
       "check": "the app's \"trusted with\" is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 9849999 lamports, the SDK 9849999"
+      "detail": "the app says 83724873 lamports, the SDK 83724873"
     },
     {
       "item": "McVWnm",
       "check": "the app's price is the SDK's, to 15 decimal places",
       "status": "PASS",
-      "detail": "the app says 0.000002381890938 SOL per token, the SDK 0.000002381890938"
+      "detail": "the app says 0.000002388937588 SOL per token, the SDK 0.000002388937588"
     },
     {
       "item": "McVWnm",
       "check": "the app counts the same pulls and shows the same flags",
       "status": "PASS",
-      "detail": "the app says 1 pull(s), restart owed false, at the minimum false"
+      "detail": "the app says 2 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
     },
     {
       "item": "9wvkEK",
@@ -96,13 +103,13 @@
       "item": "9wvkEK",
       "check": "price and market cap",
       "status": "MEASURED",
-      "detail": "0.00000238298887056 SOL per token; market cap 50.042766281 SOL",
+      "detail": "0.00000238095238095 SOL per token; market cap 50 SOL",
       "data": {
         "pool": "HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC",
-        "sqrtPrice": "900493805209516284",
+        "sqrtPrice": "900108944359858605",
         "sqrtMinPrice": "900108944359803676",
-        "priceSol": "0.0000023829888705608922083",
-        "marketCapLamports": "50042766281",
+        "priceSol": "0.0000023809523809526715431",
+        "marketCapLamports": "50000000000",
         "atMinimum": false
       }
     },
@@ -110,20 +117,27 @@
       "item": "9wvkEK",
       "check": "the SDK's price for 21,000,000 tokens is that market cap",
       "status": "PASS",
-      "detail": "50042766282 lamports by the SDK's price"
+      "detail": "50000000000 lamports by the SDK's price"
     },
     {
       "item": "9wvkEK",
-      "check": "Bench's position: \"trusted with\"",
+      "check": "\"trusted with\": what a pull would take out of the pool",
       "status": "MEASURED",
-      "detail": "0.019699999 SOL (19699999 lamports), of which 2137 lamports in the locked anchor; 3 pull(s) so far",
+      "detail": "0 SOL (0 lamports): 0 from Bench's unlocked liquidity, 0 from the price drop, which sells 1 base units and reaches the minimum; the position holds 0 lamports, 0 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 3 pull(s) so far",
       "data": {
         "position": "DAj3pw2BfFS4NbK3zV6mQUA44FjzuihgiWV9Wa4aoeRP",
         "unlockedLiquidity": "17416256182701169141402914481769",
         "permanentLockedLiquidity": "1890228783177062959680243984",
         "vestedLiquidity": "0",
-        "trustedWithLamports": "19699999",
-        "lockedAnchorLamports": "2137",
+        "poolLiquidity": "17418146411484346204362594725753",
+        "vaultTokens": "0",
+        "removedSolLamports": "0",
+        "dropSolLamports": "0",
+        "dropTokens": "1",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "0",
+        "positionSolLamports": "0",
+        "lockedAnchorLamports": "0",
         "pulls": 3,
         "restartPending": false
       }
@@ -144,25 +158,110 @@
       "item": "9wvkEK",
       "check": "the app's market cap is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 50042766281 lamports, the SDK 50042766281"
+      "detail": "the app says 50000000000 lamports, the SDK 50000000000"
     },
     {
       "item": "9wvkEK",
       "check": "the app's \"trusted with\" is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 19699999 lamports, the SDK 19699999"
+      "detail": "the app says 0 lamports, the SDK 0"
     },
     {
       "item": "9wvkEK",
       "check": "the app's price is the SDK's, to 15 decimal places",
       "status": "PASS",
-      "detail": "the app says 0.000002382988870 SOL per token, the SDK 0.000002382988870"
+      "detail": "the app says 0.000002380952380 SOL per token, the SDK 0.000002380952380"
     },
     {
       "item": "9wvkEK",
       "check": "the app counts the same pulls and shows the same flags",
       "status": "PASS",
-      "detail": "the app says 3 pull(s), restart owed false, at the minimum false"
+      "detail": "the app says 3 pull(s), restart owed false, nobody can sell true; the SDK's price is not the minimum"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 3Tv947ZJaQvzYPuGpxiZHwgPBUpANTUmxSz75Qr7hw7C, Bench's position 6RYrKnDYx8VUVyvMr4uXS1PUaY1J39bqcHduMPWgzsdh"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000244519823223 SOL per token; market cap 51.349162876 SOL",
+      "data": {
+        "pool": "3Tv947ZJaQvzYPuGpxiZHwgPBUpANTUmxSz75Qr7hw7C",
+        "sqrtPrice": "912172046302306401",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000024451982322335795381",
+        "marketCapLamports": "51349162876",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "51349162877 lamports by the SDK's price"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.670090209 SOL (670090209 lamports): 670024206 from Bench's unlocked liquidity, 66003 from the price drop, which sells 27771641 base units and reaches the minimum; the position holds 670091216 lamports, 67009 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "6RYrKnDYx8VUVyvMr4uXS1PUaY1J39bqcHduMPWgzsdh",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "670024206",
+        "dropSolLamports": "66003",
+        "dropTokens": "27771641",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "670090209",
+        "positionSolLamports": "670091216",
+        "lockedAnchorLamports": "67009",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 3Tv947ZJaQvzYPuGpxiZHwgPBUpANTUmxSz75Qr7hw7C"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 51349162876 lamports, the SDK 51349162876"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 670090209 lamports, the SDK 670090209"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002445198232 SOL per token, the SDK 0.000002445198232"
+    },
+    {
+      "item": "LzAzWJ",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
     },
     {
       "item": "NtkBEN",
@@ -174,14 +273,14 @@
       "item": "NtkBEN",
       "check": "price and market cap",
       "status": "MEASURED",
-      "detail": "0.00000238095238095 SOL per token; market cap 49.999999999 SOL; the price is the pool's minimum",
+      "detail": "0.00000238095238095 SOL per token; market cap 50 SOL",
       "data": {
         "pool": "6q6SrDLW4uAkFn1b9DHmzLLk4Wh9EBUvYB8P1CTcw8wg",
-        "sqrtPrice": "900108944359803676",
+        "sqrtPrice": "900108944359887575",
         "sqrtMinPrice": "900108944359803676",
-        "priceSol": "0.0000023809523809523809487",
-        "marketCapLamports": "49999999999",
-        "atMinimum": true
+        "priceSol": "0.000002380952380952824805",
+        "marketCapLamports": "50000000000",
+        "atMinimum": false
       }
     },
     {
@@ -192,15 +291,22 @@
     },
     {
       "item": "NtkBEN",
-      "check": "Bench's position: \"trusted with\"",
+      "check": "\"trusted with\": what a pull would take out of the pool",
       "status": "MEASURED",
-      "detail": "0 SOL (0 lamports), of which 0 lamports in the locked anchor; 2 pull(s) so far",
+      "detail": "0 SOL (0 lamports): 0 from Bench's unlocked liquidity, 0 from the price drop, which sells 1 base units and reaches the minimum; the position holds 0 lamports, 0 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 2 pull(s) so far",
       "data": {
         "position": "HCdXwNYt7hHHbQMfsyEAsoiCo2mGY2PkdLAsEFpLe5FK",
         "unlockedLiquidity": "18706109454630135767955938035065",
         "permanentLockedLiquidity": "1890228783177062959680243984",
         "vestedLiquidity": "0",
+        "poolLiquidity": "18707999683413312830915618279049",
+        "vaultTokens": "0",
+        "removedSolLamports": "0",
+        "dropSolLamports": "0",
+        "dropTokens": "1",
+        "dropReachesMinimum": true,
         "trustedWithLamports": "0",
+        "positionSolLamports": "0",
         "lockedAnchorLamports": "0",
         "pulls": 2,
         "restartPending": false
@@ -210,7 +316,7 @@
       "item": "NtkBEN",
       "check": "at the pool's minimum nothing is trusted with the owner",
       "status": "PASS",
-      "detail": "0 lamports at the minimum"
+      "detail": "above the minimum"
     },
     {
       "item": "NtkBEN",
@@ -222,7 +328,7 @@
       "item": "NtkBEN",
       "check": "the app's market cap is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 49999999999 lamports, the SDK 49999999999"
+      "detail": "the app says 50000000000 lamports, the SDK 50000000000"
     },
     {
       "item": "NtkBEN",
@@ -240,7 +346,177 @@
       "item": "NtkBEN",
       "check": "the app counts the same pulls and shows the same flags",
       "status": "PASS",
-      "detail": "the app says 2 pull(s), restart owed false, at the minimum true"
+      "detail": "the app says 2 pull(s), restart owed false, nobody can sell true; the SDK's price is not the minimum"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool FpuEvQP6qxLyS6mWrpHgxyjfpPkd2QE7mpAUkyLtLLfZ, Bench's position 4sLMg7XZyYV313eZsYQRPeHUDcWDjZVyKLDKeWSjVLBh"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000244592202889 SOL per token; market cap 51.364362606 SOL",
+      "data": {
+        "pool": "FpuEvQP6qxLyS6mWrpHgxyjfpPkd2QE7mpAUkyLtLLfZ",
+        "sqrtPrice": "912307041129886034",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000024459220288912176327",
+        "marketCapLamports": "51364362606",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "51364362607 lamports by the SDK's price"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.677589003 SOL (677589003 lamports): 677522261 from Bench's unlocked liquidity, 66742 from the price drop, which sells 28078270 base units and reaches the minimum; the position holds 677590020 lamports, 67759 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "4sLMg7XZyYV313eZsYQRPeHUDcWDjZVyKLDKeWSjVLBh",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "677522261",
+        "dropSolLamports": "66742",
+        "dropTokens": "28078270",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "677589003",
+        "positionSolLamports": "677590020",
+        "lockedAnchorLamports": "67759",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "KwiRbU",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says FpuEvQP6qxLyS6mWrpHgxyjfpPkd2QE7mpAUkyLtLLfZ"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 51364362606 lamports, the SDK 51364362606"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 677589003 lamports, the SDK 677589003"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002445922028 SOL per token, the SDK 0.000002445922028"
+    },
+    {
+      "item": "KwiRbU",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "133EWA",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool Fy5zvQgwKvigBitLmeNLPPNz57UrM8ax9bxoDpEkfHrF, Bench's position G3UdzX8Lv95qfPccK2988tBWLdTpW8F2vo6ZwTPfH4PY"
+    },
+    {
+      "item": "133EWA",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000244831048124 SOL per token; market cap 51.414520105 SOL",
+      "data": {
+        "pool": "Fy5zvQgwKvigBitLmeNLPPNz57UrM8ax9bxoDpEkfHrF",
+        "sqrtPrice": "912752368121872025",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000024483104812352870797",
+        "marketCapLamports": "51414520105",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "133EWA",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "51414520106 lamports by the SDK's price"
+    },
+    {
+      "item": "133EWA",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.70232636 SOL (702326360 lamports): 702257182 from Bench's unlocked liquidity, 69178 from the price drop, which sells 29089150 base units and reaches the minimum; the position holds 702327414 lamports, 70232 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "G3UdzX8Lv95qfPccK2988tBWLdTpW8F2vo6ZwTPfH4PY",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "702257182",
+        "dropSolLamports": "69178",
+        "dropTokens": "29089150",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "702326360",
+        "positionSolLamports": "702327414",
+        "lockedAnchorLamports": "70232",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "133EWA",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "133EWA",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says Fy5zvQgwKvigBitLmeNLPPNz57UrM8ax9bxoDpEkfHrF"
+    },
+    {
+      "item": "133EWA",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 51414520105 lamports, the SDK 51414520105"
+    },
+    {
+      "item": "133EWA",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 702326360 lamports, the SDK 702326360"
+    },
+    {
+      "item": "133EWA",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002448310481 SOL per token, the SDK 0.000002448310481"
+    },
+    {
+      "item": "133EWA",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
     },
     {
       "item": "KQZ5a3",
@@ -252,13 +528,13 @@
       "item": "KQZ5a3",
       "check": "price and market cap",
       "status": "MEASURED",
-      "detail": "2.51849822295e-8 SOL per token; market cap 0.528884626 SOL",
+      "detail": "2.44731219698e-8 SOL per token; market cap 0.513935561 SOL",
       "data": {
         "pool": "CcSrTcAgAMeG7KkHnxkMcZvtz23nJJRxc5Q1G5B1gtQ",
-        "sqrtPrice": "92574323459074569",
+        "sqrtPrice": "91256626443383795",
         "sqrtMinPrice": "90010894435980367",
-        "priceSol": "2.5184982229468644395e-8",
-        "marketCapLamports": "528884626",
+        "priceSol": "2.4473121969796857364e-8",
+        "marketCapLamports": "513935561",
         "atMinimum": false
       }
     },
@@ -266,20 +542,27 @@
       "item": "KQZ5a3",
       "check": "the SDK's price for 21,000,000 tokens is that market cap",
       "status": "PASS",
-      "detail": "528884627 lamports by the SDK's price"
+      "detail": "513935561 lamports by the SDK's price"
     },
     {
       "item": "KQZ5a3",
-      "check": "Bench's position: \"trusted with\"",
+      "check": "\"trusted with\": what a pull would take out of the pool",
       "status": "MEASURED",
-      "detail": "0.002109188 SOL (2109188 lamports), of which 1423 lamports in the locked anchor; 2 pull(s) so far",
+      "detail": "0.004730298 SOL (4730298 lamports): 1024295 from Bench's unlocked liquidity, 3706003 from the price drop, which sells 155865373689 base units and reaches the minimum; the position holds 1024987 lamports, 691 of them in the locked anchor; the pool's liquidity besides Bench's: 1027553933471858425169127709965; 2 pull(s) so far",
       "data": {
         "position": "81AUXh7wuiC8j1TPuGCzJ9gGWjYfN3BcW1LbL45cubku",
         "unlockedLiquidity": "279795221603922813456195374706",
         "permanentLockedLiquidity": "189022878315773523100800243",
         "vestedLiquidity": "0",
-        "trustedWithLamports": "2109188",
-        "lockedAnchorLamports": "1423",
+        "poolLiquidity": "1307538177954097012148423884914",
+        "vaultTokens": "0",
+        "removedSolLamports": "1024295",
+        "dropSolLamports": "3706003",
+        "dropTokens": "155865373689",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "4730298",
+        "positionSolLamports": "1024987",
+        "lockedAnchorLamports": "691",
         "pulls": 2,
         "restartPending": false
       }
@@ -300,25 +583,110 @@
       "item": "KQZ5a3",
       "check": "the app's market cap is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 528884626 lamports, the SDK 528884626"
+      "detail": "the app says 513935561 lamports, the SDK 513935561"
     },
     {
       "item": "KQZ5a3",
       "check": "the app's \"trusted with\" is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 2109188 lamports, the SDK 2109188"
+      "detail": "the app says 4730298 lamports, the SDK 4730298"
     },
     {
       "item": "KQZ5a3",
       "check": "the app's price is the SDK's, to 15 decimal places",
       "status": "PASS",
-      "detail": "the app says 0.000000025184982 SOL per token, the SDK 0.000000025184982"
+      "detail": "the app says 0.000000024473121 SOL per token, the SDK 0.000000024473121"
     },
     {
       "item": "KQZ5a3",
       "check": "the app counts the same pulls and shows the same flags",
       "status": "PASS",
-      "detail": "the app says 2 pull(s), restart owed false, at the minimum false"
+      "detail": "the app says 2 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 8hyRiHkm83f5WywHRFnvKY3xuc7Gr1yqffnu97QuYpDp, Bench's position 97gGQaJ6a6NRaD1bwADAUA2sV7AX2q3UXfH9RXaEQpvA"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238095238095 SOL per token; market cap 49.999999999 SOL; the price is the pool's minimum",
+      "data": {
+        "pool": "8hyRiHkm83f5WywHRFnvKY3xuc7Gr1yqffnu97QuYpDp",
+        "sqrtPrice": "900108944359803676",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023809523809523809487",
+        "marketCapLamports": "49999999999",
+        "atMinimum": true
+      }
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50000000000 lamports by the SDK's price"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0 SOL (0 lamports): 0 from Bench's unlocked liquidity, 0 from the price drop, which sells 0 base units and stops above the minimum; the position holds 0 lamports, 0 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 1 pull(s) so far",
+      "data": {
+        "position": "97gGQaJ6a6NRaD1bwADAUA2sV7AX2q3UXfH9RXaEQpvA",
+        "unlockedLiquidity": "18896674585713163989288758532431",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18898564814496341052248438776415",
+        "vaultTokens": "5",
+        "removedSolLamports": "0",
+        "dropSolLamports": "0",
+        "dropTokens": "0",
+        "dropReachesMinimum": false,
+        "trustedWithLamports": "0",
+        "positionSolLamports": "0",
+        "lockedAnchorLamports": "0",
+        "pulls": 1,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "0 lamports at the minimum"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 8hyRiHkm83f5WywHRFnvKY3xuc7Gr1yqffnu97QuYpDp"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 49999999999 lamports, the SDK 49999999999"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 0 lamports, the SDK 0"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002380952380 SOL per token, the SDK 0.000002380952380"
+    },
+    {
+      "item": "Q2NwkH",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 1 pull(s), restart owed false, nobody can sell true; the SDK's price is the minimum"
     },
     {
       "item": "9XH54o",
@@ -330,14 +698,14 @@
       "item": "9XH54o",
       "check": "price and market cap",
       "status": "MEASURED",
-      "detail": "0.00000238095238095 SOL per token; market cap 49.999999999 SOL; the price is the pool's minimum",
+      "detail": "0.00000238095238095 SOL per token; market cap 50 SOL",
       "data": {
         "pool": "HfK74UGi8Ke928aNorEBwCKjcwc89FFHEK8uCuHAJFNv",
-        "sqrtPrice": "900108944359803676",
+        "sqrtPrice": "900108944359886969",
         "sqrtMinPrice": "900108944359803676",
-        "priceSol": "0.0000023809523809523809487",
-        "marketCapLamports": "49999999999",
-        "atMinimum": true
+        "priceSol": "0.000002380952380952821599",
+        "marketCapLamports": "50000000000",
+        "atMinimum": false
       }
     },
     {
@@ -348,15 +716,22 @@
     },
     {
       "item": "9XH54o",
-      "check": "Bench's position: \"trusted with\"",
+      "check": "\"trusted with\": what a pull would take out of the pool",
       "status": "MEASURED",
-      "detail": "0 SOL (0 lamports), of which 0 lamports in the locked anchor; 2 pull(s) so far",
+      "detail": "0 SOL (0 lamports): 0 from Bench's unlocked liquidity, 0 from the price drop, which sells 1 base units and reaches the minimum; the position holds 0 lamports, 0 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 2 pull(s) so far",
       "data": {
         "position": "FT9pGJTMV7LndBGEP8mZD1aJL7pvQELhxgrkkoRkokVz",
         "unlockedLiquidity": "17448535900581588542838461885446",
         "permanentLockedLiquidity": "1890228783177062959680243984",
         "vestedLiquidity": "0",
+        "poolLiquidity": "17450426129364765605798142129430",
+        "vaultTokens": "0",
+        "removedSolLamports": "0",
+        "dropSolLamports": "0",
+        "dropTokens": "1",
+        "dropReachesMinimum": true,
         "trustedWithLamports": "0",
+        "positionSolLamports": "0",
         "lockedAnchorLamports": "0",
         "pulls": 2,
         "restartPending": false
@@ -366,7 +741,7 @@
       "item": "9XH54o",
       "check": "at the pool's minimum nothing is trusted with the owner",
       "status": "PASS",
-      "detail": "0 lamports at the minimum"
+      "detail": "above the minimum"
     },
     {
       "item": "9XH54o",
@@ -378,7 +753,7 @@
       "item": "9XH54o",
       "check": "the app's market cap is the SDK's, to the lamport",
       "status": "PASS",
-      "detail": "the app says 49999999999 lamports, the SDK 49999999999"
+      "detail": "the app says 50000000000 lamports, the SDK 50000000000"
     },
     {
       "item": "9XH54o",
@@ -396,15 +771,1309 @@
       "item": "9XH54o",
       "check": "the app counts the same pulls and shows the same flags",
       "status": "PASS",
-      "detail": "the app says 2 pull(s), restart owed false, at the minimum true"
+      "detail": "the app says 2 pull(s), restart owed false, nobody can sell true; the SDK's price is not the minimum"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HywyAE8CnRpXzEorryYdLpgWLVUrasFrENmFyDuZUYWC, Bench's position 2TNjaCzD9DT8ZthxfE8UbSXjhBoYdk4ZbcScDDcwE4fQ"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000263805169278 SOL per token; market cap 55.399085548 SOL",
+      "data": {
+        "pool": "HywyAE8CnRpXzEorryYdLpgWLVUrasFrENmFyDuZUYWC",
+        "sqrtPrice": "947461067316303321",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000026380516927834731837",
+        "marketCapLamports": "55399085548",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "55399085548 lamports by the SDK's price"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "2.630351148 SOL (2630351148 lamports): 2630092059 from Bench's unlocked liquidity, 259089 from the price drop, which sells 104953609 base units and reaches the minimum; the position holds 2630355094 lamports, 263035 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "2TNjaCzD9DT8ZthxfE8UbSXjhBoYdk4ZbcScDDcwE4fQ",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "2630092059",
+        "dropSolLamports": "259089",
+        "dropTokens": "104953609",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "2630351148",
+        "positionSolLamports": "2630355094",
+        "lockedAnchorLamports": "263035",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "KxHvCo",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says HywyAE8CnRpXzEorryYdLpgWLVUrasFrENmFyDuZUYWC"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 55399085548 lamports, the SDK 55399085548"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 2630351148 lamports, the SDK 2630351148"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002638051692 SOL per token, the SDK 0.000002638051692"
+    },
+    {
+      "item": "KxHvCo",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "1256a1",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool HvNLrko5aBdqawg4Rf9cWd5Jr7CUExg28Fv7Qt63WPu6, Bench's position GW46pTxzFABtnNfsVKtkZCwwR9BM74sRrPa5o8uXZoYY"
+    },
+    {
+      "item": "1256a1",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000240022216543 SOL per token; market cap 50.404665474 SOL",
+      "data": {
+        "pool": "HvNLrko5aBdqawg4Rf9cWd5Jr7CUExg28Fv7Qt63WPu6",
+        "sqrtPrice": "903744034331723149",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000024002221654345787546",
+        "marketCapLamports": "50404665474",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "1256a1",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50404665474 lamports by the SDK's price"
+    },
+    {
+      "item": "1256a1",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.201924696 SOL (201924696 lamports): 201904807 from Bench's unlocked liquidity, 19889 from the price drop, which sells 8446738 base units and reaches the minimum; the position holds 201925000 lamports, 20192 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "GW46pTxzFABtnNfsVKtkZCwwR9BM74sRrPa5o8uXZoYY",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "201904807",
+        "dropSolLamports": "19889",
+        "dropTokens": "8446738",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "201924696",
+        "positionSolLamports": "201925000",
+        "lockedAnchorLamports": "20192",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "1256a1",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "1256a1",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says HvNLrko5aBdqawg4Rf9cWd5Jr7CUExg28Fv7Qt63WPu6"
+    },
+    {
+      "item": "1256a1",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50404665474 lamports, the SDK 50404665474"
+    },
+    {
+      "item": "1256a1",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 201924696 lamports, the SDK 201924696"
+    },
+    {
+      "item": "1256a1",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002400222165 SOL per token, the SDK 0.000002400222165"
+    },
+    {
+      "item": "1256a1",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool BGzRxF6SKUJkG3jyyjLP4iTfinoZRJyfxLiB9hnAWxFe, Bench's position 63DCJ5YnFyBoLPyTjNaQxohTKaZ525z668LccUfWh6qW"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "BGzRxF6SKUJkG3jyyjLP4iTfinoZRJyfxLiB9hnAWxFe",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "63DCJ5YnFyBoLPyTjNaQxohTKaZ525z668LccUfWh6qW",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "HE9k4D",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says BGzRxF6SKUJkG3jyyjLP4iTfinoZRJyfxLiB9hnAWxFe"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "HE9k4D",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 3X6dAxQ4nGTjHxvdMncwEqKz28VxUQ5Jxgxwyv8nUiPs, Bench's position 43WUshpVLbQXgxNrDGN1UrfqN7RR75jwnkF7ikE1zHtm"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "3X6dAxQ4nGTjHxvdMncwEqKz28VxUQ5Jxgxwyv8nUiPs",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "43WUshpVLbQXgxNrDGN1UrfqN7RR75jwnkF7ikE1zHtm",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "14Vsf1",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 3X6dAxQ4nGTjHxvdMncwEqKz28VxUQ5Jxgxwyv8nUiPs"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "14Vsf1",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 3VAN1RCy6n451hbBUHEbxEV6BV15Z9vW3JkaFPt7jtCo, Bench's position DwSc2x4c4o1fahpvxRJKwe42P4HwWeP2YEbKkU6NRjsC"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "3VAN1RCy6n451hbBUHEbxEV6BV15Z9vW3JkaFPt7jtCo",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "DwSc2x4c4o1fahpvxRJKwe42P4HwWeP2YEbKkU6NRjsC",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "9qqUGX",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 3VAN1RCy6n451hbBUHEbxEV6BV15Z9vW3JkaFPt7jtCo"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "9qqUGX",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool CriMjBqHyZEBvqwgxjSVojuWuHJc6vi35PRD8x2Ec9ir, Bench's position F3ECfPpMBAWEJfmkFDcdsiqMyzFEXVVxrg4Rmn65E8XJ"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "CriMjBqHyZEBvqwgxjSVojuWuHJc6vi35PRD8x2Ec9ir",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "F3ECfPpMBAWEJfmkFDcdsiqMyzFEXVVxrg4Rmn65E8XJ",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Pst2NT",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says CriMjBqHyZEBvqwgxjSVojuWuHJc6vi35PRD8x2Ec9ir"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "Pst2NT",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "5nSDek",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 8xnKv4zhMm2QrzZ8VwCH1at9go5a4qpieGiK9Xqfdswu, Bench's position FBDWZMi7nwg78a5Ekm4QnDoWB31VL2X9qBHhCMwMCqyN"
+    },
+    {
+      "item": "5nSDek",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "8xnKv4zhMm2QrzZ8VwCH1at9go5a4qpieGiK9Xqfdswu",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "5nSDek",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "5nSDek",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "FBDWZMi7nwg78a5Ekm4QnDoWB31VL2X9qBHhCMwMCqyN",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "5nSDek",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "5nSDek",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 8xnKv4zhMm2QrzZ8VwCH1at9go5a4qpieGiK9Xqfdswu"
+    },
+    {
+      "item": "5nSDek",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "5nSDek",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "5nSDek",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "5nSDek",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "5McCJX",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool GS2u7Rpt8ExF7YpTTZnsEbkVNAG6VgYBeQu95s5Zo2cC, Bench's position aKcM7n6K6qCDVE8E6gVhrhpuj2rtdGTWCUbNBA4kvzj"
+    },
+    {
+      "item": "5McCJX",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "GS2u7Rpt8ExF7YpTTZnsEbkVNAG6VgYBeQu95s5Zo2cC",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "5McCJX",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "5McCJX",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "aKcM7n6K6qCDVE8E6gVhrhpuj2rtdGTWCUbNBA4kvzj",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "5McCJX",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "5McCJX",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says GS2u7Rpt8ExF7YpTTZnsEbkVNAG6VgYBeQu95s5Zo2cC"
+    },
+    {
+      "item": "5McCJX",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "5McCJX",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "5McCJX",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "5McCJX",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "12S7YB",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 4zq88uuZQJrVkns8xdXBn4ACmspMWjgD1pXNHiKZoF3f, Bench's position 2bayPASpCZF6ytuK7aVMvzZut6wGkC5jFy5VizeGzeCH"
+    },
+    {
+      "item": "12S7YB",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238189056859 SOL per token; market cap 50.01970194 SOL",
+      "data": {
+        "pool": "4zq88uuZQJrVkns8xdXBn4ACmspMWjgD1pXNHiKZoF3f",
+        "sqrtPrice": "900286265821840542",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023818905685928464752",
+        "marketCapLamports": "50019701940",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "12S7YB",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50019701940 lamports by the SDK's price"
+    },
+    {
+      "item": "12S7YB",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.009849983 SOL (9849983 lamports): 9849014 from Bench's unlocked liquidity, 969 from the price drop, which sells 413619 base units and reaches the minimum; the position holds 9849999 lamports, 984 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "2bayPASpCZF6ytuK7aVMvzZut6wGkC5jFy5VizeGzeCH",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "9849014",
+        "dropSolLamports": "969",
+        "dropTokens": "413619",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "9849983",
+        "positionSolLamports": "9849999",
+        "lockedAnchorLamports": "984",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "12S7YB",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "12S7YB",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 4zq88uuZQJrVkns8xdXBn4ACmspMWjgD1pXNHiKZoF3f"
+    },
+    {
+      "item": "12S7YB",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50019701940 lamports, the SDK 50019701940"
+    },
+    {
+      "item": "12S7YB",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 9849983 lamports, the SDK 9849983"
+    },
+    {
+      "item": "12S7YB",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002381890568 SOL per token, the SDK 0.000002381890568"
+    },
+    {
+      "item": "12S7YB",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "5obX34",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool FoNvdhdQUm52Rd14DszZ2r4mf8VUnZB4SSonNsiNfTqi, Bench's position 9ZPdTELMW4ESL73jVavS2DPKYiybu36SzhJhCgwjSUoB"
+    },
+    {
+      "item": "5obX34",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238189056859 SOL per token; market cap 50.01970194 SOL",
+      "data": {
+        "pool": "FoNvdhdQUm52Rd14DszZ2r4mf8VUnZB4SSonNsiNfTqi",
+        "sqrtPrice": "900286265821840542",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023818905685928464752",
+        "marketCapLamports": "50019701940",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "5obX34",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50019701940 lamports by the SDK's price"
+    },
+    {
+      "item": "5obX34",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.009849983 SOL (9849983 lamports): 9849014 from Bench's unlocked liquidity, 969 from the price drop, which sells 413619 base units and reaches the minimum; the position holds 9849999 lamports, 984 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "9ZPdTELMW4ESL73jVavS2DPKYiybu36SzhJhCgwjSUoB",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "9849014",
+        "dropSolLamports": "969",
+        "dropTokens": "413619",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "9849983",
+        "positionSolLamports": "9849999",
+        "lockedAnchorLamports": "984",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "5obX34",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "5obX34",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says FoNvdhdQUm52Rd14DszZ2r4mf8VUnZB4SSonNsiNfTqi"
+    },
+    {
+      "item": "5obX34",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50019701940 lamports, the SDK 50019701940"
+    },
+    {
+      "item": "5obX34",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 9849983 lamports, the SDK 9849983"
+    },
+    {
+      "item": "5obX34",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002381890568 SOL per token, the SDK 0.000002381890568"
+    },
+    {
+      "item": "5obX34",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool AKU5gcWosfHGcuMZ8GfxD521HG6kHhcsFfZpGE9BXcpd, Bench's position BBnVc3e8HLG7joxTgJCBPEPjZsP5GxWbAVHT5Td3onvT"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238189056859 SOL per token; market cap 50.01970194 SOL",
+      "data": {
+        "pool": "AKU5gcWosfHGcuMZ8GfxD521HG6kHhcsFfZpGE9BXcpd",
+        "sqrtPrice": "900286265821840542",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023818905685928464752",
+        "marketCapLamports": "50019701940",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50019701940 lamports by the SDK's price"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.009849983 SOL (9849983 lamports): 9849014 from Bench's unlocked liquidity, 969 from the price drop, which sells 413619 base units and reaches the minimum; the position holds 9849999 lamports, 984 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "BBnVc3e8HLG7joxTgJCBPEPjZsP5GxWbAVHT5Td3onvT",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "9849014",
+        "dropSolLamports": "969",
+        "dropTokens": "413619",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "9849983",
+        "positionSolLamports": "9849999",
+        "lockedAnchorLamports": "984",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says AKU5gcWosfHGcuMZ8GfxD521HG6kHhcsFfZpGE9BXcpd"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50019701940 lamports, the SDK 50019701940"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 9849983 lamports, the SDK 9849983"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002381890568 SOL per token, the SDK 0.000002381890568"
+    },
+    {
+      "item": "Pk5RjA",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 7iuzxJxsdhTkfLAuq18jJpv3J9vrMs18nVNtiL57RuEa, Bench's position 6UbQGVXJMGTibJBf7GStFS2oxv19eJz1MhUG1XNEyfZB"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238189056859 SOL per token; market cap 50.01970194 SOL",
+      "data": {
+        "pool": "7iuzxJxsdhTkfLAuq18jJpv3J9vrMs18nVNtiL57RuEa",
+        "sqrtPrice": "900286265821840542",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023818905685928464752",
+        "marketCapLamports": "50019701940",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50019701940 lamports by the SDK's price"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.009849983 SOL (9849983 lamports): 9849014 from Bench's unlocked liquidity, 969 from the price drop, which sells 413619 base units and reaches the minimum; the position holds 9849999 lamports, 984 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "6UbQGVXJMGTibJBf7GStFS2oxv19eJz1MhUG1XNEyfZB",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "9849014",
+        "dropSolLamports": "969",
+        "dropTokens": "413619",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "9849983",
+        "positionSolLamports": "9849999",
+        "lockedAnchorLamports": "984",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 7iuzxJxsdhTkfLAuq18jJpv3J9vrMs18nVNtiL57RuEa"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50019701940 lamports, the SDK 50019701940"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 9849983 lamports, the SDK 9849983"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002381890568 SOL per token, the SDK 0.000002381890568"
+    },
+    {
+      "item": "Ays5Vi",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 6TVRg4MmknYAxitw8DBgWGbnMtx49ZJt7rAPtTfFAsML, Bench's position EAsJuG9P5TWdwF8GepJdwfT7BVCURzGCYjTQU6CwLMYT"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "4.76190476194e-9 SOL per token; market cap 0.1 SOL",
+      "data": {
+        "pool": "6TVRg4MmknYAxitw8DBgWGbnMtx49ZJt7rAPtTfFAsML",
+        "sqrtPrice": "40254095735010460",
+        "sqrtMinPrice": "40254095734881938",
+        "priceSol": "4.7619047619351690158e-9",
+        "marketCapLamports": "100000000",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "100000000 lamports by the SDK's price"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0 SOL (0 lamports): 0 from Bench's unlocked liquidity, 0 from the price drop, which sells 1 base units and reaches the minimum; the position holds 0 lamports, 0 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 1 pull(s) so far",
+      "data": {
+        "position": "EAsJuG9P5TWdwF8GepJdwfT7BVCURzGCYjTQU6CwLMYT",
+        "unlockedLiquidity": "8267200666807378633567774778",
+        "permanentLockedLiquidity": "84533601043295020280160021",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "8351734267850673653847934799",
+        "vaultTokens": "5",
+        "removedSolLamports": "0",
+        "dropSolLamports": "0",
+        "dropTokens": "1",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "0",
+        "positionSolLamports": "0",
+        "lockedAnchorLamports": "0",
+        "pulls": 1,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 6TVRg4MmknYAxitw8DBgWGbnMtx49ZJt7rAPtTfFAsML"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 100000000 lamports, the SDK 100000000"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 0 lamports, the SDK 0"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000000004761904 SOL per token, the SDK 0.000000004761904"
+    },
+    {
+      "item": "Kj5SCF",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 1 pull(s), restart owed false, nobody can sell true; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 7fLWrUdntNeBoi3WF6vrhviLT1L8ixeTdrJ8z1j3HgSy, Bench's position EK36Nq16XkD7W88AH3TmCNyGMe55Mpj4H4jDAktqeJwE"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.0000023810461914 SOL per token; market cap 50.001970019 SOL",
+      "data": {
+        "pool": "7fLWrUdntNeBoi3WF6vrhviLT1L8ixeTdrJ8z1j3HgSy",
+        "sqrtPrice": "900126676506007362",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023810461914002132126",
+        "marketCapLamports": "50001970019",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50001970019 lamports by the SDK's price"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.000984997 SOL (984997 lamports): 984901 from Bench's unlocked liquidity, 96 from the price drop, which sells 41370 base units and reaches the minimum; the position holds 984999 lamports, 98 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "EK36Nq16XkD7W88AH3TmCNyGMe55Mpj4H4jDAktqeJwE",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "984901",
+        "dropSolLamports": "96",
+        "dropTokens": "41370",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "984997",
+        "positionSolLamports": "984999",
+        "lockedAnchorLamports": "98",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Rgqowt",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 7fLWrUdntNeBoi3WF6vrhviLT1L8ixeTdrJ8z1j3HgSy"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50001970019 lamports, the SDK 50001970019"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 984997 lamports, the SDK 984997"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002381046191 SOL per token, the SDK 0.000002381046191"
+    },
+    {
+      "item": "Rgqowt",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the SDK's addresses are the launch record's",
+      "status": "PASS",
+      "detail": "pool 5cDrWcUjnncbcpkGqDQZydDqCLncvLG4TeGib2sin9jE, Bench's position BcMwwmRMhDWQsX97ZzWe44ndowx261vhM4K1S5aFx2JV"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "price and market cap",
+      "status": "MEASURED",
+      "detail": "0.00000238282894104 SOL per token; market cap 50.039407761 SOL",
+      "data": {
+        "pool": "5cDrWcUjnncbcpkGqDQZydDqCLncvLG4TeGib2sin9jE",
+        "sqrtPrice": "900463587283877408",
+        "sqrtMinPrice": "900108944359803676",
+        "priceSol": "0.0000023828289410380739024",
+        "marketCapLamports": "50039407761",
+        "atMinimum": false
+      }
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the SDK's price for 21,000,000 tokens is that market cap",
+      "status": "PASS",
+      "detail": "50039407762 lamports by the SDK's price"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "\"trusted with\": what a pull would take out of the pool",
+      "status": "MEASURED",
+      "detail": "0.019699968 SOL (19699968 lamports): 19698029 from Bench's unlocked liquidity, 1939 from the price drop, which sells 827075 base units and reaches the minimum; the position holds 19699999 lamports, 1969 of them in the locked anchor; the pool's liquidity besides Bench's: 0; 0 pull(s) so far",
+      "data": {
+        "position": "BcMwwmRMhDWQsX97ZzWe44ndowx261vhM4K1S5aFx2JV",
+        "unlockedLiquidity": "18900397602987452533842759597568",
+        "permanentLockedLiquidity": "1890228783177062959680243984",
+        "vestedLiquidity": "0",
+        "poolLiquidity": "18902287831770629596802439841552",
+        "vaultTokens": "0",
+        "removedSolLamports": "19698029",
+        "dropSolLamports": "1939",
+        "dropTokens": "827075",
+        "dropReachesMinimum": true,
+        "trustedWithLamports": "19699968",
+        "positionSolLamports": "19699999",
+        "lockedAnchorLamports": "1969",
+        "pulls": 0,
+        "restartPending": false
+      }
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "at the pool's minimum nothing is trusted with the owner",
+      "status": "PASS",
+      "detail": "above the minimum"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the app names the same pool",
+      "status": "PASS",
+      "detail": "the app says 5cDrWcUjnncbcpkGqDQZydDqCLncvLG4TeGib2sin9jE"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the app's market cap is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 50039407761 lamports, the SDK 50039407761"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the app's \"trusted with\" is the SDK's, to the lamport",
+      "status": "PASS",
+      "detail": "the app says 19699968 lamports, the SDK 19699968"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the app's price is the SDK's, to 15 decimal places",
+      "status": "PASS",
+      "detail": "the app says 0.000002382828941 SOL per token, the SDK 0.000002382828941"
+    },
+    {
+      "item": "Fmg5AP",
+      "check": "the app counts the same pulls and shows the same flags",
+      "status": "PASS",
+      "detail": "the app says 0 pull(s), restart owed false, nobody can sell false; the SDK's price is not the minimum"
     }
   ],
   "mints": [
     "McVWnmamC2GbXyFM2m6nayyjWy6a9K14NXTx9MEcYMr",
     "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy",
+    "LzAzWJ7w3SDisopHxTmW9kPPWC8YhfDy4248eMs5zsK",
     "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck",
+    "KwiRbUWnft2NhpkvNYx59diQmFsRuT3raKLkLD3tma6",
+    "133EWA1E2k3JB7cRcRqBuXiP7os8sbgY7jSh5j1vZKVs",
     "KQZ5a3Uqi1YGv5TQuc3iP4FPnX1qTUZUvPosQuesVPv",
-    "9XH54oF1ZvC9hBsi8DmiHPUTCJQmwS9TJ5423wj2USt"
+    "Q2NwkHV8ygL2WyPdSMFEQAEpsS9SWNW5LotbYhYE9Hb",
+    "9XH54oF1ZvC9hBsi8DmiHPUTCJQmwS9TJ5423wj2USt",
+    "KxHvCoeNCnaUVvqarbqoxwC7GLNNy57XqZbQCeLtfCR",
+    "1256a1h6wCUUPx68tPT71f5FczEdER32Ei3jBEdBACcM",
+    "HE9k4DKnD93Su54D98nzMPjESDxQk7ids7DjAC5PKVj",
+    "14Vsf1mHCMYwxe4brvxGpgaBCsUfdHXRAaSnAPXMb7AS",
+    "9qqUGXMVwrzoPsHCn1oihXkYnLPvG1h64otjaJzih6e",
+    "Pst2NTcwaWPB7CZjqVnu57TTj9UFQ7ehYhPbBB5pXod",
+    "5nSDekVq8HTc59yHohyLaJxApPj3goknr5higBTuL7i",
+    "5McCJX8QJHF36EwKRyiVcSpKczidVC9j5kRFw1LxZFF",
+    "12S7YBtfWzsQC7MEauVtn9Wv1V7xr2aghjBWiRixyiKB",
+    "5obX34AhwYXZhWsyvZkVTD8y324PALjSRzRLkHtf97d",
+    "Pk5RjAV568V3FXWoq6MXaDaxm1xxJ1TPmF55cD2WesZ",
+    "Ays5VioxiS2zvDu2zHCHogh1ZtNWy9sR3TB6wgpe73c",
+    "Kj5SCFMDy5Dfh39Uxsa2Ruat2FCLrxZH5tNtWGQW7tp",
+    "RgqowtDyxpsVZrmnc8f5tLy7CaTgoujSrkieM6grW9t",
+    "Fmg5APvN5hMKioo4AoyaqpvEJcdhpF9SgVg48Bbepnw"
   ],
   "comparedWithTheApp": true
 }

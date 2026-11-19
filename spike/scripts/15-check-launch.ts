@@ -43,7 +43,7 @@ import {
   getLiquidityDeltaFromAmountA,
 } from "@meteora-ag/cp-amm-sdk";
 import { BENCH_DEVNET_CONFIG, BENCH_SPIKE_PROGRAM_ID } from "../lib/benchSpike";
-import { isPublicRpcUrl, RPC_URL } from "../lib/env";
+import { RPC_URL } from "../lib/env";
 import { Report, run } from "../lib/report";
 import {
   DOC_FEE,
@@ -265,13 +265,6 @@ async function main(): Promise<void> {
     return;
   }
   // The results file records the RPC URL: never one that could carry a key.
-  if (!isPublicRpcUrl(RPC_URL)) {
-    console.error(
-      "RPC_URL isn't Solana's public RPC or a local chain: a provider's URL can carry a key, and the results file records it"
-    );
-    process.exitCode = 1;
-    return;
-  }
   const connection = new Connection(RPC_URL, "confirmed");
   const cpAmm = new CpAmm(connection);
   const report = new Report("15-check-launch");
