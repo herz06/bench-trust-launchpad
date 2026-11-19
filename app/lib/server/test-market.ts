@@ -355,7 +355,8 @@ export async function writeTicket(
 
 /**
  * Writes the program's global settings onto `chain` with the launch
- * template of `startingMarketCap` lamports (default: the docs' 50 SOL), as
+ * template of `startingMarketCap` lamports (default: 50 SOL, the template
+ * until 2026-11-19; the docs' is 100 SOL since), as
  * `set_template` leaves them; 0 for settings without a template. Returns
  * the settings' address.
  */

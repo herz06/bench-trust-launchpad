@@ -32,39 +32,41 @@ With a fixed supply, market cap = price × supply, so a price-based schedule **i
 | `cliff_fee_numerator` | 15,000,000 (1.50%) |
 | `number_of_period` | 19 |
 | `reduction_factor` | 600,000 (0.06% per step) |
-| `sqrt_price_step_bps` | `(√(98,240 / M0) − 1) × 10,000 / 19`, where `M0` = starting market cap in SOL. For `M0` = 50 SOL: **22,803** |
+| `sqrt_price_step_bps` | `(√(98,240 / M0) − 1) × 10,000 / 19`, where `M0` = starting market cap in SOL. For `M0` = 100 SOL: **15,970** (22,803 for 50 SOL, the template until 2026-11-19) |
 | `scheduler_expiration_duration` | The maximum the program allows: u32::MAX = 4,294,967,295 s, about 136 years with timestamp activation **[VERIFIED on devnet 2026-11-08]**, see section 5 |
 | Collect fee mode | `OnlyB` (SOL) |
 | Dynamic (volatility) fee | Off |
 
-The starting market cap is `M0` = 50 SOL (template in `creator-withdrawal-model.md`). The total supply (21M) doesn't affect the schedule, because the scheduler works on price ratios. If `M0` ever changes before launch, recompute `sqrt_price_step_bps` with the formula.
+The starting market cap is `M0` = 100 SOL since 2026-11-19, 50 SOL before (template in `creator-withdrawal-model.md`). The total supply (21M) doesn't affect the schedule, because the scheduler works on price ratios. If `M0` ever changes before launch, recompute `sqrt_price_step_bps` with the formula.
 
-### Resulting tiers (`M0` = 50 SOL)
+### Resulting tiers (`M0` = 100 SOL)
 
-The native scheduler places tier boundaries at `M0 × (1 + k × s)²`, with `s` = `(√(98,240 / M0) − 1) / 19`.
+The native scheduler places tier boundaries at `M0 × (1 + k × s)²`, with `s` = `(√(98,240 / M0) − 1) / 19` (in practice the stored step, 15,970, over 10,000).
 
 | Tier | From market cap (SOL) | Fee |
 |---|---|---|
 | 0 | start | **1.50%** |
-| 1 | 538 | **1.44%** |
-| 2 | 1,546 | **1.38%** |
-| 3 | 3,074 | **1.32%** |
-| 4 | 5,122 | **1.26%** |
-| 5 | 7,690 | **1.20%** |
-| 6 | 10,778 | **1.14%** |
-| 7 | 14,386 | **1.08%** |
-| 8 | 18,513 | **1.02%** |
-| 9 | 23,161 | **0.96%** |
-| 10 | 28,329 | **0.90%** |
-| 11 | 34,017 | **0.84%** |
-| 12 | 40,225 | **0.78%** |
-| 13 | 46,952 | **0.72%** |
-| 14 | 54,200 | **0.66%** |
-| 15 | 61,968 | **0.60%** |
-| 16 | 70,256 | **0.54%** |
-| 17 | 79,063 | **0.48%** |
-| 18 | 88,391 | **0.42%** |
+| 1 | 674 | **1.44%** |
+| 2 | 1,759 | **1.38%** |
+| 3 | 3,354 | **1.32%** |
+| 4 | 5,458 | **1.26%** |
+| 5 | 8,073 | **1.20%** |
+| 6 | 11,198 | **1.14%** |
+| 7 | 14,833 | **1.08%** |
+| 8 | 18,978 | **1.02%** |
+| 9 | 23,633 | **0.96%** |
+| 10 | 28,798 | **0.90%** |
+| 11 | 34,473 | **0.84%** |
+| 12 | 40,659 | **0.78%** |
+| 13 | 47,354 | **0.72%** |
+| 14 | 54,560 | **0.66%** |
+| 15 | 62,275 | **0.60%** |
+| 16 | 70,501 | **0.54%** |
+| 17 | 79,237 | **0.48%** |
+| 18 | 88,482 | **0.42%** |
 | 19 | 98,238 and above | **0.36%** |
+
+In terms of the SOL in the owner's position: a token holding 1,000 SOL (market cap 12,100 SOL) charges 1.14%, and the floor comes at about 3,000 SOL. Under the 50 SOL template the boundaries were 538, 1,546, 3,074 … 98,238 SOL: 1,000 SOL charged 1.02%, and the floor came at about 2,200 SOL.
 
 ## 2. Behavior across pulls
 
@@ -95,9 +97,9 @@ Pass Bench as the referral account on trades made through Bench, so Bench also r
 
 1. [x] **Scheduler expiration.** After `scheduler_expiration_duration`, the fee drops to the minimum **permanently, even if the price later falls**. That would break "fee returns to the top after a pull". Set it to the maximum the program accepts and confirm the maximum is long enough (years). **Verified on devnet 2026-11-08** (`spike/scripts/02-fee-expiration.ts`): the maximum is u32::MAX (about 136 years), and a 90-second schedule did expire to 0.36% at the start price.
 2. [x] The market cap scheduler can be used on our pool type (custom concentrated range, `OnlyB`), not only on Meteora's launch-pool configs. **Verified on devnet 2026-11-08** on a customizable pool (`spike/scripts/01-concentrated-pool.ts`); Bench's dedicated config is checked with `damm-v2.md` §4 item 9.
-3. [x] Parameter limits: `number_of_period` = 19 and `sqrt_price_step_bps` = 22,803 accepted. **Verified on devnet 2026-11-08**: stored exactly as given.
+3. [x] Parameter limits: `number_of_period` = 19 and `sqrt_price_step_bps` = 22,803 accepted. **Verified on devnet 2026-11-08**: stored exactly as given. The 100 SOL template's step, 15,970, was accepted by the program's `set_template` on devnet on 2026-11-19; **[VERIFY]** DAMM v2 taking it at the first launch under that template (`creator-withdrawal-model.md`, Template, Calibration).
 4. [x] After a pull, the fee returns to the cliff fee once the price is back at the start. **Verified on devnet 2026-11-08** (`spike/scripts/04-price-drop.ts`): 1.44% before the pull (tier 1), 1.50% after the price drop.
-5. [x] Which price the fee is computed at for a single large swap. If at the pre-swap price, a large presale buy pays the starting fee (1.50%) on its whole amount, slightly more than the same SOL spread over many public buys. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): the pre-swap price. One buy from the start to 78.9x paid 1.50% on all of it; the same SOL spread over 7 buys paid 1.423% on average. Every trade paid its tier from the table above.
+5. [x] Which price the fee is computed at for a single large swap. If at the pre-swap price, a large presale buy pays the starting fee (1.50%) on its whole amount, slightly more than the same SOL spread over many public buys. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): the pre-swap price. One buy from the start to 78.9x paid 1.50% on all of it; the same SOL spread over 7 buys paid 1.423% on average. Every trade paid its tier from the table above (the 50 SOL template's then).
 6. [x] Bench as referral account on its own trades. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): Bench's WSOL account receives 20% of the protocol fee (4% of each fee) on buys and sells; the LP keeps 80%. The referral account must be a WSOL account (a token-A account is rejected).
 7. [x] The fee a page quotes is the fee the pool charges. **Verified 2026-11-11** against the DAMM v2 build that runs on mainnet (`anchor/programs/bench/tests/quote_vectors.rs`): at each of the twenty steps, one price unit below every edge and on it, on pools of three templates, the fee worked out from the pool account (`app/lib/trade/quote.ts`) is the fee charged, to the lamport. The fee is the schedule's at the price before the trade, however many steps the trade crosses; a buy pays it from the SOL going in, a sale from the SOL coming out. The program's floor after the schedule's expiry applies only once 2^32 - 1 seconds have passed since the pool's activation (item 1). A pool with DAMM v2's dynamic (volatility) fee would be charged more than the schedule says: no Bench pool has one, and the page refuses to quote a pool that has (Questions for Meteora 3 in `docs-index.md`).
 
