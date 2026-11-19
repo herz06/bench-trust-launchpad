@@ -57,6 +57,7 @@ import {
   READ_BEHIND_MAX_BLOCKS,
   READ_BEHIND_MAX_LISTED,
   READ_BEHIND_MAX_TRANSACTIONS,
+  solUsdHoursDependencies,
   STORED_PULLS_REFRESH_MS,
   STORED_PULLS_TIMEOUT_MS,
   tradesMark,
@@ -3386,10 +3387,10 @@ describe("Birdeye on this server", () => {
       .replace(/^\s*\/\/.*$/gm, "")
       .replace(/\s+/g, " ");
 
-  test("one gate for every request to Birdeye in the process, kept on globalThis, and the rate's and the trends' sources wait in it", () => {
+  test("one gate for every request to Birdeye in the process, kept on globalThis, and the rate's, the trends' and SOL's hours' sources wait in it", () => {
     // Made on first use in market-runtime.ts, which no unit test runs with
     // a key: what is held here is that there is one gate, kept for the
-    // process as the rate's source is, and that both sources are given it.
+    // process as the rate's source is, and that every source is given it.
     const source = runtime();
     expect(source).toContain(
       "const processBirdeye = globalThis as typeof globalThis & {"
@@ -3407,7 +3408,15 @@ describe("Birdeye on this server", () => {
     expect(source).toContain(
       "function sharedTrends(): MarketTrends { return (processBirdeye.benchMarketTrends ??= createMarketTrends({ apiKey: serverEnv.BIRDEYE_API_KEY, chart: CHART_SOURCES[serverEnv.SOLANA_CLUSTER], gate: sharedBirdeyeGate(), })); }"
     );
-    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(3);
+    expect(source.match(/\bcreateSolUsdHours\(/g)).toHaveLength(1);
+    // SOL's price is the same on every cluster: fetched wherever there is a key.
+    expect(source).toContain(
+      "function sharedSolUsdHours(): SolUsdHours { return (processBirdeye.benchSolUsdHours ??= createSolUsdHours({ apiKey: serverEnv.BIRDEYE_API_KEY, gate: sharedBirdeyeGate(), })); }"
+    );
+    expect(source).toContain(
+      "export const solUsdHoursDependencies: SolUsdHoursDependencies = { prices: (hours) => sharedSolUsdHours().prices(hours), now: () => Date.now(), };"
+    );
+    expect(source.match(/\bsharedBirdeyeGate\(\)/g)).toHaveLength(4);
     // Nothing here asks Birdeye itself.
     expect(source).not.toContain("birdeye.so");
   });
@@ -3450,6 +3459,36 @@ describe("Birdeye on this server", () => {
       await marketDependencies.solUsd();
       expect(kept.benchBirdeyeGate).toBe(gate);
       expect(kept.benchMarketTrends).toBe(trends);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  test("SOL's hours on the tests' settings, no key: no prices, every answer complete, nobody asked, and one source for the process", async () => {
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((() => {
+      throw new Error("The market fetched something");
+    }) as unknown as typeof fetch);
+    try {
+      const hour = Math.floor(Date.now() / 3_600_000) * 3_600 - 7_200;
+      for (let i = 0; i < 3; i++)
+        expect(solUsdHoursDependencies.prices([hour - 3_600, hour])).toEqual({
+          hours: [],
+          complete: true,
+        });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fetchSpy).not.toHaveBeenCalled();
+      const kept = globalThis as typeof globalThis & {
+        benchSolUsdHours?: unknown;
+      };
+      const hours = kept.benchSolUsdHours;
+      expect(hours).toBeDefined();
+      solUsdHoursDependencies.prices([hour]);
+      expect(kept.benchSolUsdHours).toBe(hours);
+      // The route's clock is the wall clock.
+      const before = Date.now();
+      const now = solUsdHoursDependencies.now();
+      expect(now).toBeGreaterThanOrEqual(before);
+      expect(now).toBeLessThanOrEqual(Date.now());
     } finally {
       fetchSpy.mockRestore();
     }

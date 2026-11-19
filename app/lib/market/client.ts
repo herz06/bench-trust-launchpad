@@ -14,6 +14,7 @@
  *   fetchLeaderboard(page)        → { readAt, storedSince, complete, solUsd,
  *                                     total, rows }
  *   fetchLeaderboardValues()      → { readAt, values }
+ *   fetchSolUsdHours(hours)       → { hours, complete }
  *
  * Whatever Bench refuses or fails at throws `MarketRequestError`: with the
  * server's code ("not_found" for a number no token has, "unavailable"
@@ -27,6 +28,7 @@
  */
 import { isAddress } from "@solana/kit";
 import type { FetchLike } from "../trusted-sale/client";
+import { HOUR_SECONDS, SOL_USD_HOURS_MAX_ASKED } from "./hour-rates";
 import type {
   LeaderboardPayload,
   LeaderboardValuesPayload,
@@ -37,6 +39,8 @@ import type {
   MarketTokenPayload,
   MarketTokensPayload,
   MarketTradesPayload,
+  SolUsdHour,
+  SolUsdHoursPayload,
 } from "./types";
 
 export type { FetchLike };
@@ -308,4 +312,83 @@ export async function fetchLeaderboardValues(
   )
     throw unreadable();
   return answer as LeaderboardValuesPayload;
+}
+
+/** Whether `value` names an hour: its start, in unix seconds, above 0. */
+const isHourStart = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isSafeInteger(value) &&
+  value > 0 &&
+  value % HOUR_SECONDS === 0;
+
+/**
+ * One answer of the SOL hours route to a request for `asked`, written out
+ * field by field; null where it isn't one: each hour one of those asked,
+ * once and in order, with a finite price above 0, and whether the answer
+ * is complete.
+ */
+function solUsdHoursOf(
+  answer: unknown,
+  asked: readonly number[]
+): SolUsdHoursPayload | null {
+  if (!isObject(answer)) return null;
+  const { hours, complete } = answer as { hours?: unknown; complete?: unknown };
+  if (!Array.isArray(hours) || typeof complete !== "boolean") return null;
+  const named = new Set(asked);
+  const found: SolUsdHour[] = [];
+  for (const hour of hours) {
+    if (!isObject(hour)) return null;
+    const { at, usd } = hour as { at?: unknown; usd?: unknown };
+    if (typeof at !== "number" || !named.has(at)) return null;
+    if (typeof usd !== "number" || !Number.isFinite(usd) || usd <= 0)
+      return null;
+    if (found.length > 0 && at <= found[found.length - 1].at) return null;
+    found.push({ at, usd });
+  }
+  return { hours: found, complete };
+}
+
+/**
+ * SOL's price in dollars over each of `hours` (their starts, in unix
+ * seconds, oldest first, each once) that Bench's server has from Birdeye
+ * (app/lib/server/sol-usd-hours.ts), oldest first, and whether that is all
+ * it will have of them for now (`complete`): while it isn't, the server is
+ * fetching the rest, or an hour isn't over yet, and a page asks again
+ * (app/lib/hooks/use-market.ts: useSolUsdHours). More hours than one
+ * request may name (200) are asked for in several, at once. No hours: none,
+ * complete, and nobody is asked. Throws `MarketRequestError` with
+ * "bad_request" for what isn't such a list, without asking, and with
+ * "request_failed" for an answer that isn't one: one hour that can't be
+ * read makes the whole answer unreadable.
+ */
+export async function fetchSolUsdHours(
+  hours: readonly number[],
+  deps: MarketClientDeps = {}
+): Promise<SolUsdHoursPayload> {
+  if (
+    !Array.isArray(hours) ||
+    !hours.every(
+      (hour, index) =>
+        isHourStart(hour) && (index === 0 || hours[index - 1] < hour)
+    )
+  )
+    throw new MarketRequestError("bad_request", "Not a list of hours", 0);
+  const fetchImpl = deps.fetch ?? defaultFetch;
+  const parts: number[][] = [];
+  for (let i = 0; i < hours.length; i += SOL_USD_HOURS_MAX_ASKED)
+    parts.push(hours.slice(i, i + SOL_USD_HOURS_MAX_ASKED));
+  const answers = await Promise.all(
+    parts.map(async (part) => {
+      const answer = solUsdHoursOf(
+        await get(fetchImpl, `/api/market/sol-usd/hours?at=${part.join(",")}`),
+        part
+      );
+      if (!answer) throw unreadable();
+      return answer;
+    })
+  );
+  return {
+    hours: answers.flatMap((answer) => answer.hours),
+    complete: answers.every((answer) => answer.complete),
+  };
 }

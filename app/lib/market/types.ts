@@ -7,6 +7,7 @@
  *   GET /api/market/tokens/<number>/participants → MarketParticipantsPayload
  *   GET /api/market/tokens/<number>/holders      → MarketHoldersPayload
  *   GET /api/market/tokens/<number>/connections  → MarketConnectionsPayload
+ *   GET /api/market/sol-usd/hours?at=<hours>     → SolUsdHoursPayload
  *
  * Every figure comes in dollars and in SOL. The SOL figures are read from
  * the chain. The dollar figures are those at the SOL/USD rate in the same
@@ -30,6 +31,35 @@ export type SolUsdRate = {
   asOf: number;
   /** The source didn't answer when it was last asked: this is the last rate it gave before. */
   stale: boolean;
+};
+
+/**
+ * SOL's price in dollars over one whole hour, as Bench's server keeps it
+ * from Birdeye (app/lib/server/sol-usd-hours.ts): what a trade of that hour
+ * is shown in dollars at (decided 2026-11-18; hour-rates.ts).
+ */
+export type SolUsdHour = {
+  /** Unix time, in seconds, of the hour's start: a whole hour of UTC. */
+  at: number;
+  /** Dollars per SOL in that hour, as Birdeye gives it. */
+  usd: number;
+};
+
+/**
+ * What `GET /api/market/sol-usd/hours?at=<hour>,<hour>,…` answers for the
+ * hours it names (their starts, oldest first, 200 at the most).
+ */
+export type SolUsdHoursPayload = {
+  /** Those of the hours named whose price the server has, oldest first. */
+  hours: SolUsdHour[];
+  /**
+   * Asking again won't bring more for now: every hour named that is over
+   * is here, or has no price to be had (older than the year the server
+   * keeps, or Birdeye had none within the last hour). False while the
+   * server fetches the rest, and while an hour named isn't over yet, or
+   * has been over for less than 5 minutes: a page asks again then.
+   */
+  complete: boolean;
 };
 
 /** A token's price per whole token. */
@@ -126,7 +156,12 @@ export type MarketTrend = {
   spark7d: number[] | null;
 };
 
-/** An amount of SOL at a past moment. In SOL only: the dollar rate of that moment isn't kept. */
+/**
+ * An amount of SOL at a past moment, in SOL only. A page shows a trade's
+ * amount in dollars at SOL's price of the trade's hour, which comes apart
+ * (`SolUsdHoursPayload`, hour-rates.ts); the dollar rate of a pull's moment
+ * isn't kept.
+ */
 export type MarketPastAmount = {
   /** In SOL, with all nine decimal places. */
   sol: string;
