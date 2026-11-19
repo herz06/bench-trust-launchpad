@@ -19,7 +19,7 @@ Every person that signs up gets a token attached to them. The token number is as
 
 The token is named as TT followed by the sign-up number, e.g. TT 1, TT 45, etc.
 
-Every token has a fixed supply of 21,000,000 that can never be increased, and every token starts at the same market cap of 50 SOL.
+Every token has a fixed supply of 21,000,000 that can never be increased, and every token starts at the same market cap of 100 SOL.
 
 The token's stage is divided into two parts: a trusted sale and the live token.
 

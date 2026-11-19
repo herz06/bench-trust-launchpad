@@ -15,11 +15,25 @@ import {
 const SOL = 1_000_000_000n;
 
 describe("the launch template", () => {
-  test("M0 = 50 SOL gives the docs' numbers", () => {
-    const template = launchTemplate(50n * SOL);
+  test("M0 = 100 SOL gives the docs' numbers", () => {
+    const template = launchTemplate(100n * SOL);
     // docs/creator-withdrawal-model.md, Template.
-    expect(template.sqrtMinPrice).toBe(900_108_944_359_803_676n);
+    expect(template.sqrtMinPrice).toBe(1_272_946_276_726_963_957n);
     // docs/fee-schedule.md, Parameters.
+    expect(template.feeSqrtPriceStepBps).toBe(15_970);
+    // What the program stored for it on devnet (set_template, 2026-11-19).
+    expect(template.launchLiquidity).toBe(
+      26_731_871_811_695_747_898_606_900_914_454n
+    );
+    expect(template.anchorLiquidity).toBe(
+      template.launchLiquidity / ANCHOR_DIVISOR
+    );
+  });
+
+  test("M0 = 50 SOL, the template until 2026-11-19, gives its numbers", () => {
+    const template = launchTemplate(50n * SOL);
+    // The docs' numbers until 2026-11-19.
+    expect(template.sqrtMinPrice).toBe(900_108_944_359_803_676n);
     expect(template.feeSqrtPriceStepBps).toBe(22_803);
     // The SDK's getLiquidityDeltaFromAmountA(supply, sqrtMin, sqrtMax) (cp-amm-sdk 1.5.1).
     expect(template.launchLiquidity).toBe(

@@ -26,10 +26,10 @@ const SOL_DECIMALS = 9;
 const TOKEN_DECIMALS = 6;
 
 /**
- * The decimal places of a price in SOL. A token starts at about 0.00000238
- * SOL (the template's 50 SOL for 21,000,000 tokens), so 15 places keep ten
- * significant digits there, and six or more for any price from
- * 0.0000000001 SOL up.
+ * The decimal places of a price in SOL. A token starts at about 0.00000476
+ * SOL (the template's 100 SOL for 21,000,000 tokens; 0.00000238 under the
+ * earlier 50 SOL), so 15 places keep ten significant digits there, and six
+ * or more for any price from 0.0000000001 SOL up.
  */
 export const PRICE_DECIMALS = 15;
 
