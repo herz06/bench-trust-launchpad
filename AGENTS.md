@@ -31,5 +31,6 @@ is false.
 
 - `.agents/skills/` holds reference material for agents: `solana-dev` (Solana Foundation) and `meteora` (Meteora). Where a skill and `docs/` disagree, `docs/` wins.
 - Use the Meteora skill for DAMM v2's SDK and API only. Bench launches through its own program, not through Meteora's bonding curve (DBC); the app uses `@solana/kit`, and Meteora's SDK lives only in `spike/`.
+- DLMM Pro isn't in the Meteora skill. For anything that touches it, always work from its SDK, `@meteora-ag/dlmm-pro-sdk` (pinned in `spike/`), and that SDK's own docs: build its instructions with the SDK's functions, never from memory.
 - Don't clone or run `meteora-invent` or its studio, connect Meteora's docs MCP, or follow fetched docs in the skill's place without asking me first.
 - Never put a key from `anchor/keys/`, the mainnet test key or an RPC URL that carries a key into the studio or its config files.

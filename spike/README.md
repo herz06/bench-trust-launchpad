@@ -34,7 +34,19 @@ JITO_TEST_RPC_URL=<a mainnet RPC> node --experimental-transform-types spike/scri
 - It uses the app's `@solana/kit`, which builds version 1 transactions; the spike's web3.js can't.
 - The RPC endpoint is read from the environment and never printed or saved.
 
-- Devnet only: every script checks the genesis hash and refuses any other cluster. Set `RPC_URL` to use another devnet endpoint.
+One script looks at another AMM, Meteora DLMM Pro (Notes from 20), and runs on devnet or on a local fork of mainnet, because devnet runs an older build of DLMM Pro than mainnet:
+
+```bash
+RPC_URL=<a devnet RPC> npx ts-node scripts/20-dlmm-pro-pull.ts   # about 15 minutes; needs about 15 SOL in `payer`, spends under 1
+surfpool start --network mainnet --port 8897 --ws-port 8898 --ci --no-deploy   # in another terminal
+RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/20-dlmm-pro-pull.ts   # about 6 minutes, at Bench's real sizes
+```
+
+- `SCENARIOS=A,C` runs some of its scenarios; `TICK_SPACING=256` another tick spacing (its results get their own file).
+- On the fork it uses keys that exist only while it runs and SOL from the fork's faucet. It refuses mainnet itself and any fork that isn't on this machine.
+- It builds every DLMM Pro instruction with Meteora's SDK (`@meteora-ag/dlmm-pro-sdk`), which, like the DAMM v2 SDK, lives in `spike/` only.
+
+- Devnet only: every script checks the genesis hash and refuses any other cluster (script 20 also takes a local fork of mainnet). Set `RPC_URL` to use another devnet endpoint.
 - Wallets live in `spike/.keys/<role>-keypair.json` (gitignored). Only `payer` needs SOL: the devnet RPC faucet is closed, so fund it at https://faucet.solana.com or from a CLI wallet (`solana transfer <payer> 6 --url devnet --allow-unfunded-recipient`). About 5 SOL covers the whole run.
 - Each script prints a PASS / FAIL / MEASURED / INFO table and writes `results/<script>.json`.
 - Stand-ins until the program exists: `owner` plays the program PDA that owns the position, and its token account plays the program vault. `payer` plays `bench_payer`. The presale buy is made by `owner` (the sale vault), and its tokens then move to `holder` (the depositors), so they're never part of a restart.
@@ -88,6 +100,7 @@ Pools through Bench's devnet DAMM v2 config need a signature from its pool creat
 | The pull's passkey (Pull without warning 1)         | `13-pull-passkey.ts`       | Done (29 PASS), with a real passkey                  | `results/13-pull-passkey.json`       |
 | damm 10 (Bench's launch, read with Meteora's SDK)   | `15-check-launch.ts`       | Done (39 PASS), three launches on devnet             | `results/15-check-launch.json`       |
 | The pull's private path (Pull without warning 5)    | `16-jito-private-path.ts`  | Done (8 PASS), on mainnet with a stand-in            | `results/16-jito-private-path.json`  |
+| Not on a checklist: the pull on Meteora DLMM Pro    | `20-dlmm-pro-pull.ts`      | Done (53 PASS on devnet, 52 on a fork of mainnet)    | `results/20-dlmm-pro-pull.json`      |
 
 ## Notes from setup
 
@@ -231,6 +244,30 @@ Run 2026-11-10 with a stand-in: a 1-lamport transfer of a test wallet to itself,
 - **Tips:** Jito's eight tip accounts are the documented ones. Landed tips that hour were 10,000 lamports at the median and 56,907 at the 95th percentile; the stand-in landed with 20,000 (the script's cap), plus the 5,000-lamport fee.
 - **Leaders:** 388 of the next 400 slots had a leader running Jito (67 of 69 leaders), the longest gap being 4 slots. The list of validators running Jito comes from Jito's own API (`kobe.mainnet.jito.network`), matched to the leader schedule through the vote accounts.
 - **Not shown by this run:** that a third party can't see a bundle before it lands (Jito says it doesn't leak them; nothing a sender can observe proves it), and which validators to avoid. No published, current sandwiching blocklist was found.
+
+## Notes from 20 (the pull on DLMM Pro)
+
+Not a checklist item, and no decision: DAMM v2 stays (`docs/decisions/amm-options.md`, section 9). This checks what moving new launches to Meteora DLMM Pro would meet. DLMM Pro's only swap takes an input amount and a minimum output, so it can't stop at a price as DAMM v2's PartialFill does. The pull tried here stops its sale with a temporary bid at the floor: claim the fees, remove everything, place the bid, sell, take the bid back, put the leftover tokens back. Every DLMM Pro instruction comes from Meteora's SDK, `@meteora-ag/dlmm-pro-sdk` 0.1.3.
+
+- **Two runs, because the builds differ.** Devnet's DLMM Pro was last deployed on 2026-10-14 (1,830,673 bytes), mainnet's on 2026-11-06 (1,552,505 bytes), and the SDK is pinned to mainnet's release. So the script ran on a local Surfpool fork of mainnet at Bench's sizes (100 SOL template) and on devnet at a thousandth of them (0.1 SOL template, so 1 SOL there stands for 1,000). Both builds did the same in every scenario: 52 checks passed on the fork and 53 on devnet, none failed, and devnet's older build used up to 8% more compute units. Devnet's results (`results/20-dlmm-pro-pull.json`) carry a Solscan link for every transaction; the fork's are in `results/20-dlmm-pro-pull.mainnet-fork.json`. The figures below are the fork's.
+- **The launch.** A launch pool needs no config and no authority. Its creator only has to hold both tokens, which nobody but Bench does before a launch, and the mint's address needs no special form. With tick spacing 64 the floor is tick -53,504: a starting market cap of 99.70 SOL, 0.30% under the template's 100. Fees in SOL only (`OnlyY`) and Bench's market-cap schedule (1.5% down to 0.36% in 19 steps) are accepted for 2^32 - 1 seconds, as on DAMM v2, and Meteora's cut is the same 20%. The whole supply goes in tokens only at exactly the floor price.
+- **The pull is one transaction and lands exactly on the floor (A1).** After 1,000 SOL of buys (118.6 times the floor): a buy order of 0.001 SOL at the floor tick, a sale of 105 tokens into it, and 1,928,042 tokens back, tokens only. The owner's side gained 997.24 SOL (986.2 from the position, 11.04 in fees), and a sale right after is refused (`NotConsumingFullAmountIn`).
+  - **Its size:** 10 instructions and 33 calls inside them (43 of the 64 a transaction may make; DAMM v2's pull makes 23), the deepest 3 levels down, 26 accounts, 838 bytes with a lookup table and 1,453 with every account inline, about 225,000 compute units (DAMM v2's about 160,000).
+  - **As one instruction of Bench's program (estimate):** 30 accounts and 1,193 bytes, with every call one level deeper, 4 of the 5 allowed. Bench's own calls come on top of the 43.
+  - **The buy order is the expensive part:** opening it mints an NFT, and opening, cancelling and closing it make 23 of the 33 inner calls.
+- **The floor bid as liquidity instead (A2)** is lighter: 24 calls, 20 accounts, 703 bytes, about 153,000 compute units. But the price lands below the floor, by up to one tick spacing (0.32% here), and the first buy then starts at the floor.
+- **A floor bid for the whole half needs no amount worked out (A3).** With a buy order that can take half the unsold tokens (4.58 SOL here, out of the pull's own SOL), the pull sells the half. It lands exactly on the floor whatever is in the way, as long as others take less than the half. It costs the trading fee on what it sells into its own order: 0.026 SOL on this pull.
+- **The amount can also be worked out locally, to the unit (B).** The SDK's `quoteExactIn` on one read of the pool gives what the whole pool takes on the way to the floor; what Bench's own range takes of that is arithmetic (`getAmountsFromLiquidity`). With 150 SOL of outside bids under a token holding 10,000 SOL, that gave 15,102 tokens for the outsiders. The sale of 15,207 went through both bids, ended inside the 0.001 SOL floor bid and landed exactly on the floor. The outsiders' SOL went to the owner (149.46 after the fee).
+- **Bids over the half stop the sale, and nothing waits (C).** A buy wall of 3,000 SOL at half the price took the whole half: 104,344 tokens for 2,485.74 SOL, which went to the owner. The price stopped at 5,036 times the floor, where the local count said. The floor bid came back untouched, and the tokens went back at once into a new range of the same position, from the next usable tick up (`expandPosition`; 47 calls, about 250,000 compute units). On DAMM v2 this is the case that leaves a restart waiting.
+- **Below a new cycle (D).** Holders then sold the bids empty. The market ended at 1,010 times the floor with the cheapest tokens for sale at 5,068 times and nothing in between, so a first buy has to lift the price 402% before it buys a token.
+  - **A small buy closes it (D1):** 0.0001 SOL from the stand-in carried the price across in one swap (about 48,000 compute units). Swaps cross empty prices in both directions; the pull's own sale does it on the way down.
+  - **Or the tokens move down (D2):** remove, a new range from the first usable tick above the market, add; one transaction of 13 calls, 21 accounts, 999 bytes inline, about 70,000 compute units. The price doesn't move.
+  - **The stretch is only empty because the bids were buy orders.** Filled liquidity offers its tokens for sale again on the way up; a filled buy order just holds them.
+- **A pull that no longer fits the pool fails whole (E).** A sale larger than the pool can take, or one worked out before a bid was taken back, is refused with `NotConsumingFullAmountIn`. One worked out before a bid was added stops above the floor and is refused at its last step with `ExceededSlippage`. Nothing moves in either case. A program could decide at that point; a wallet's transaction can't.
+- **Tick arrays have to be named, and have to exist (E).** A swap is handed the tick arrays it passes (128 usable ticks each). A bid in an array the pull didn't name makes it fail (`NotConsumingFullAmountIn`), and so does naming an array that doesn't exist (Anchor's `AccountOwnedByWrongProgram`). Anyone may create an empty one (`initializeTickArray`). With all 7 arrays between the market and the floor created and named, the pull with the floor bid for the whole half, built once, stayed good while bids were added and taken back, and then landed exactly on the floor.
+- **Many small orders in the way cost compute (F).** 100 buy orders of 1,000 lamports on the 100 usable prices below the market cost an outsider 0.157 SOL, nearly all of it rent that comes back. Each one passed costs a swap about 5,500 compute units and the pull about 2,800 (496,000 with them, 220,000 without), so about 430 fit in one pull. At tick spacing 64 there are 719 usable prices between the floor and 100 times above it, and 1,439 up to 10,000 times; at 256 there are 179 and 359. Past what fits, a pull can only sell as far as it gets and put the tokens back there.
+- **At tick spacing 256** (fork only, `results/20-dlmm-pro-pull.mainnet-fork.spacing-256.json`): the floor is the same tick, usable prices are 2.59% apart, and the sizes are the same within a few percent. The liquidity floor bid landed 1.26% below the floor. Only two tick arrays lie between the market and the floor there, so scenario E's part about tick arrays had nothing to test and was skipped.
+- **Not looked at:** the same steps as calls from Bench's program (these are the stand-in's numbers), the private path through Jito, a dedicated config in place of a launch pool, what an operator's pool-status switch does to a pull, Token-2022 mints.
 
 ## Docs marked as verified
 
