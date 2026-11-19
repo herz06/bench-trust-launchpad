@@ -1,8 +1,8 @@
 import "server-only";
 import { createSolanaRpc, type Address } from "@solana/kit";
-import { DEFAULT_TIP_LAMPORTS } from "../pull/jito";
 import { benchPayer } from "./bench-payer";
 import { serverEnv, type Cluster } from "./env";
+import { pullTipLamports, readJitoTipFigures } from "./jito-tips";
 import { createLeaderFilter, type LeaderRpc } from "./leader-filter";
 import type { PullRelayDependencies, PullRelayRpc } from "./pull-relay";
 import {
@@ -159,8 +159,10 @@ export type PullConfig = {
   origin: string;
   /**
    * Where pulls go through Jito: what a pull tips, in lamports (a string: it
-   * travels as JSON). Null elsewhere. Jito's tip accounts and its marker are
-   * constants of the page's own code (app/lib/pull/jito.ts).
+   * travels as JSON), from Jito's live figures (jito-tips.ts: the 99th
+   * percentile, within 0.0001 to 0.005 SOL). Null elsewhere. Jito's tip
+   * accounts and its marker are constants of the page's own code
+   * (app/lib/jito/tip.ts).
    */
   tip: { lamports: string } | null;
 };
@@ -176,7 +178,9 @@ export async function readPullConfig(programId: Address): Promise<PullConfig> {
     origin: serverEnv.PASSKEY_ORIGIN,
     tip:
       PULL_PATHS[serverEnv.SOLANA_CLUSTER] === "jito"
-        ? { lamports: DEFAULT_TIP_LAMPORTS.toString() }
+        ? {
+            lamports: pullTipLamports(await readJitoTipFigures()).toString(),
+          }
         : null,
   };
 }
