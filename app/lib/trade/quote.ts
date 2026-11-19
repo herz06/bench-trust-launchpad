@@ -35,8 +35,27 @@ import type { DammPool } from "../damm-pool";
 
 /** DAMM v2 writes a fee as parts in 10^9: 15,000,000 is 1.5%. */
 export const FEE_DENOMINATOR = 1_000_000_000n;
-/** A trade that would fill more than this much worse than quoted doesn't go through: 2.5%. */
-export const MAX_SLIPPAGE_BPS = 250n;
+
+/**
+ * How much worse than quoted a trade may fill, in basis points: the
+ * member's own setting (slippage-setting.ts), from 0.1% to 25%
+ * (docs/creator-withdrawal-model.md, Fees: Slippage).
+ */
+export const MIN_SLIPPAGE_BPS = 10n;
+export const MAX_SLIPPAGE_BPS = 2_500n;
+/**
+ * The slippage of a member who hasn't set one: 2.5%, the fixed rule of
+ * 2026-11-11. [DECIDE] in the docs: the user chooses the default later.
+ */
+export const DEFAULT_SLIPPAGE_BPS = 250n;
+/** What the trade box offers with one press: 0.5%, 1%, 2.5%, 5% and 10%. */
+export const SLIPPAGE_PRESETS_BPS: readonly bigint[] = [
+  50n,
+  100n,
+  250n,
+  500n,
+  1_000n,
+];
 
 const BASIS_POINTS = 10_000n;
 /** The most a token account holds, so the most a trade can pay or bring. */
@@ -221,23 +240,23 @@ export function maxSellTokens(pool: DammPool): bigint {
  * The least a trade may bring before the program refuses it: `amountOut`
  * less the slippage, rounded up. It goes into the trade as `swap2`'s
  * minimum, which the program holds against what the trader receives after
- * the fee. The slippage is 2.5% unless a smaller one is given: a wider one
- * isn't a trade Bench makes (docs/creator-withdrawal-model.md, Fees:
- * Slippage).
+ * the fee. The slippage is the member's, from 0.1% to 25%, and 2.5% where
+ * none is given: any other isn't a trade Bench makes
+ * (docs/creator-withdrawal-model.md, Fees: Slippage).
  *
  * Rounded up, so the rule holds to the unit: a fill more than 2.5% worse
- * than quoted is refused, however small the amount (97 for a quote of 100
- * is 3% worse, and the minimum is 98). And a trade that is quoted to bring
- * anything is never filled for nothing: the minimum of 1 is 1, where the
- * program would otherwise take a trader's lamport or tokens and give
+ * than quoted is refused at 2.5%, however small the amount (97 for a quote
+ * of 100 is 3% worse, and the minimum is 98). And a trade that is quoted to
+ * bring anything is never filled for nothing: the minimum of 1 is 1, where
+ * the program would otherwise take a trader's lamport or tokens and give
  * nothing back.
  */
 export function minimumOut(
   amountOut: bigint,
-  slippageBps: bigint = MAX_SLIPPAGE_BPS
+  slippageBps: bigint = DEFAULT_SLIPPAGE_BPS
 ): bigint {
   if (amountOut < 0n) throw new RangeError("An amount can't be negative");
-  if (slippageBps < 0n || slippageBps > MAX_SLIPPAGE_BPS)
-    throw new RangeError("The slippage is 2.5% at most");
+  if (slippageBps < MIN_SLIPPAGE_BPS || slippageBps > MAX_SLIPPAGE_BPS)
+    throw new RangeError("The slippage is between 0.1% and 25%");
   return divideUp(amountOut * (BASIS_POINTS - slippageBps), BASIS_POINTS);
 }

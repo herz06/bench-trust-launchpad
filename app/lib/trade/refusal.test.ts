@@ -183,6 +183,42 @@ describe("why the trade box won't send a trade", () => {
     expect(tradeRefusal(buy({ walletLamports: SOL + 4_083_560n }))).toBeNull();
   });
 
+  test("a large trade's tip counts as network fee: in what is needed, and in the words, which never name it", () => {
+    // The fee and a tip of 90,000 lamports; both accounts are there.
+    const costs = { needed: 95_000n, returned: 0n };
+    const tipped = (walletLamports: bigint) =>
+      tradeRefusal(buy({ costs, tipLamports: 90_000n, walletLamports }));
+    expect(tipped(SOL + 95_000n)).toBeNull();
+    const short = tipped(SOL + 94_999n);
+    expect(short?.message).toBe(
+      `Not enough SOL. This buy needs ${SOL + 95_000n} lamports in your wallet, and you have ${SOL + 94_999n} lamports. The network fee comes on top of the amount.`
+    );
+    expect(short?.message).not.toMatch(/tip|Jito|private/i);
+    // With the token account's rent besides, the fee isn't all that comes on
+    // top, tip or none.
+    expect(
+      tradeRefusal(
+        buy({
+          costs: { needed: 95_000n + 2_039_280n, returned: 0n },
+          tipLamports: 90_000n,
+          walletLamports: SOL + 95_000n,
+        })
+      )?.message
+    ).toBe(
+      `Not enough SOL. This buy needs ${SOL + 2_134_280n} lamports in your wallet, and you have ${SOL + 95_000n} lamports.`
+    );
+    // A sale whose tip is less than the wallet's own minimum needs that
+    // minimum and the fee, as any sale does.
+    expect(
+      tradeRefusal(
+        sell({ costs, tipLamports: 90_000n, walletLamports: 895_880n })
+      )
+    ).toBeNull();
+    expect(
+      code(sell({ costs, tipLamports: 90_000n, walletLamports: 895_879n }))
+    ).toBe("not_enough_sol");
+  });
+
   test("figures that would read the same are told apart: what is needed rounded up, what is held down (step 10)", () => {
     // At $500 a SOL a buy of the whole wallet needs 5,000 lamports more,
     // a quarter of a cent: to the nearest cent both would read $500.00.

@@ -7,14 +7,23 @@ import { TradeSendError } from "./send";
 const SIGNATURE = "sig" as Signature;
 
 describe("what a member is told when a trade didn't go through", () => {
-  test("the price moved more than the slippage: said so, with what it cost", () => {
+  test("the price moved more than the member's slippage: said so, that a retry or more slippage may get it through, and what it cost", () => {
+    const moved =
+      "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through.";
     expect(tradeErrorMessage(new TradeSendError("refused", 6002))).toBe(
-      "The price moved more than 2.5% against you before the trade could be made, so it wasn't made. Nothing was signed, and nothing was paid."
+      `${moved} Nothing was signed, and nothing was paid.`
+    );
+    expect(tradeErrorMessage(new TradeSendError("not_sent", 6002))).toBe(
+      `${moved} Nothing was traded.`
     );
     expect(
       tradeErrorMessage(new TradeSendError("failed", 6002, SIGNATURE))
-    ).toBe(
-      "The price moved more than 2.5% against you before the trade could be made, so it wasn't made. Only the network fee was paid."
+    ).toBe(`${moved} Only the network fee was paid.`);
+    // A trade that ended that way may be tried again from the pop-up.
+    expect(tradeMayBeRetried(new TradeSendError("refused", 6002))).toBe(true);
+    // No slippage figure of its own: the member's may be any.
+    expect(tradeErrorMessage(new TradeSendError("refused", 6002))).not.toMatch(
+      /[0-9]%/
     );
   });
 

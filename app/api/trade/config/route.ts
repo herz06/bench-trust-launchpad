@@ -1,15 +1,20 @@
 import { BENCH_PROGRAM_ADDRESS } from "@/app/generated/bench";
 import { serverEnv } from "@/app/lib/server/env";
+import { readJitoTipFigures, tradeTipBand } from "@/app/lib/server/jito-tips";
+import { TRADE_PATHS } from "@/app/lib/server/trade-paths";
 
 // Read from the environment on every request, never at build time.
 export const dynamic = "force-dynamic";
 
 /**
  * What a browser needs to trade, besides what it reads from the chain
- * itself: which cluster, which RPC to read and send through, and Bench's
+ * itself: which cluster, which RPC to read and send through, Bench's
  * program (whose settings name the treasury, and so the referral account:
- * app/lib/trade/referral.ts). Public values only: `rpcUrl` is the browser's
- * RPC (PUBLIC_SOLANA_RPC_URL or the cluster's public endpoint), never the
+ * app/lib/trade/referral.ts), and where large trades go privately through
+ * Jito, the band their tip is drawn from (`protection`, from Jito's live
+ * figures: app/lib/server/jito-tips.ts; null on a cluster that sends every
+ * trade the normal way). Public values only: `rpcUrl` is the browser's RPC
+ * (PUBLIC_SOLANA_RPC_URL or the cluster's public endpoint), never the
  * server's SOLANA_RPC_URL, which may carry an API key.
  *
  * A page loads this with everything else. It is the only thing a trade
@@ -18,13 +23,23 @@ export const dynamic = "force-dynamic";
  */
 export async function GET() {
   try {
+    const cluster = serverEnv.SOLANA_CLUSTER;
+    const band =
+      TRADE_PATHS[cluster] === "jito"
+        ? tradeTipBand(await readJitoTipFigures())
+        : null;
     return Response.json(
       {
-        cluster: serverEnv.SOLANA_CLUSTER,
+        cluster,
         rpcUrl: serverEnv.PUBLIC_SOLANA_RPC_URL,
         programId: BENCH_PROGRAM_ADDRESS,
+        protection: band && {
+          tipLowLamports: Number(band.low),
+          tipHighLamports: Number(band.high),
+        },
       },
-      // The same for everyone, and it changes only with a deploy.
+      // The same for everyone; the tip band follows Jito's figures, which
+      // are read at most once a minute anyway.
       { headers: { "cache-control": "public, max-age=60, s-maxage=60" } }
     );
   } catch {

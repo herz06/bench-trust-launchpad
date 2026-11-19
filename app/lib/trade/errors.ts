@@ -19,8 +19,9 @@ const NOT_ENOUGH = 1;
 /** What a program's refusal means for the member; null for one this page doesn't know. */
 function refusalOf(programError: number | null): string | null {
   switch (programError) {
+    // The member's own slippage (slippage-setting.ts), which they can widen.
     case DAMM_EXCEEDED_SLIPPAGE:
-      return "The price moved more than 2.5% against you before the trade could be made, so it wasn't made.";
+      return "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through.";
     case DAMM_PRICE_RANGE_VIOLATION:
       return "The pool can't fill a trade of this size right now. Try a smaller amount.";
     case DAMM_POOL_DISABLED:

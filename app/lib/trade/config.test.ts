@@ -21,6 +21,7 @@ const GOOD = {
   cluster: "devnet",
   rpcUrl: "https://api.devnet.solana.com",
   programId: BENCH_PROGRAM_ADDRESS,
+  protection: null,
 };
 /** Some other program: the System Program. */
 const ANOTHER_PROGRAM = "11111111111111111111111111111111";
@@ -83,5 +84,34 @@ describe("what a browser needs to trade", () => {
     expect((refused as TradeConfigError).message).toBe(
       "Could not load what trading needs (503)"
     );
+  });
+
+  test("a tip band within the page's own limits is taken, as lamports", async () => {
+    expect(
+      await fetchTradeConfig(
+        route({
+          ...GOOD,
+          protection: { tipLowLamports: 10_000, tipHighLamports: 90_000 },
+        })
+      )
+    ).toEqual({
+      ...GOOD,
+      protection: { tipLowLamports: 10_000n, tipHighLamports: 90_000n },
+    });
+  });
+
+  test("a band outside the page's limits, upside down or not whole numbers means the normal way", async () => {
+    for (const protection of [
+      { tipLowLamports: 999, tipHighLamports: 90_000 },
+      { tipLowLamports: 10_000, tipHighLamports: 500_001 },
+      { tipLowLamports: 90_000, tipHighLamports: 10_000 },
+      { tipLowLamports: 10_000.5, tipHighLamports: 90_000 },
+      { tipLowLamports: "10000", tipHighLamports: "90000" },
+      "jito",
+      [],
+    ])
+      expect(
+        (await fetchTradeConfig(route({ ...GOOD, protection }))).protection
+      ).toBeNull();
   });
 });

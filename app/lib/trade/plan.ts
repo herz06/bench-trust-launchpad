@@ -1,7 +1,9 @@
 import type { DammPool } from "../damm-pool";
 import { tokensForProceeds, typedLamports, type AmountUnit } from "./amounts";
 import type { TradeState } from "./chain";
+import type { TradeProtectionConfig } from "./config";
 import { tradeCosts } from "./instructions";
+import { largeTradeFrom, tipToCount } from "./protection";
 import {
   maxSellTokens,
   minimumOut,
@@ -51,10 +53,20 @@ export type TradeForm = {
  * token account it opens and of the wrapped-SOL account it borrows: the
  * same costs the refusal counts, refusal.ts). Null for a visitor, or where
  * nothing is left to pay with.
+ *
+ * Where large trades go privately, a buy that large pays the most its tip
+ * can be from the same SOL (protection.ts). The most is then a buy that
+ * still goes privately with that put aside, or else the largest buy that
+ * goes the normal way: a lamport below the line.
  */
 export function maxBuyLamports(
   member: TradeState["member"],
-  rents: TradeRents
+  rents: TradeRents,
+  /** The pool, and the band of a private trade's tip where there is one (the trade config). */
+  privately: {
+    pool: DammPool;
+    protection: TradeProtectionConfig | null;
+  } | null = null
 ): bigint | null {
   if (!member) return null;
   const { needed } = tradeCosts({
@@ -64,7 +76,20 @@ export function maxBuyLamports(
     tokenAccountRent: rents.tokenAccount,
   });
   const most = member.walletLamports - needed;
-  return most > 0n ? most : null;
+  if (most <= 0n) return null;
+  if (!privately) return most;
+  const tipOn = (lamports: bigint) =>
+    tipToCount({
+      pool: privately.pool,
+      lamports,
+      config: privately.protection,
+    });
+  const tip = tipOn(most);
+  if (tip === 0n) return most;
+  const paying = most - tip;
+  if (paying > 0n && tipOn(paying) > 0n) return paying;
+  const below = (largeTradeFrom(privately.pool) ?? 0n) - 1n;
+  return below > 0n ? below : null;
 }
 
 /** What a cluster asks an account to hold (its rent minimum), for the two kinds a trade touches. */
@@ -85,6 +110,13 @@ type TradeSetting = {
   rents: TradeRents;
   /** How the box writes an amount of SOL in a refusal: a least amount up, a most amount down. */
   words: TradeWords;
+  /**
+   * Where large trades go privately (the trade config, config.ts): the band
+   * of their tip, which counts as network fee at the most it can be, as the
+   * amount is drawn only at the press (protection.ts). None by default:
+   * every trade goes the normal way.
+   */
+  protection?: TradeProtectionConfig | null;
 };
 
 export type TradeCheck = {
@@ -122,6 +154,13 @@ export function checkTrade(
     return { quote: null, refusal: NOT_TRADED_HERE };
   }
   if (!member) return { quote, refusal: null };
+  // The SOL the trade moves decides whether it would go privately: a buy's
+  // amount, a sale's quoted proceeds.
+  const moves = side === "buy" ? amountIn : (quote?.amountOut ?? null);
+  const tipLamports =
+    moves === null
+      ? 0n
+      : tipToCount({ pool, lamports: moves, config: input.protection ?? null });
   return {
     quote,
     refusal: tradeRefusal({
@@ -138,7 +177,9 @@ export function checkTrade(
         hasTokenAccount: member.hasTokenAccount,
         hasWsolAccount: member.hasWsolAccount,
         tokenAccountRent: input.rents.tokenAccount,
+        tipLamports,
       }),
+      tipLamports,
       walletMinimum: input.rents.wallet,
       words: input.words,
     }),
@@ -187,7 +228,12 @@ export function planTrade(
       ? { quote: null, refusal: notAnAmountRefusal(form.text, form.unit) }
       : check;
   if (form.side === "buy") {
-    const amountIn = buyAll ? maxBuyLamports(member, input.rents) : typed;
+    const amountIn = buyAll
+      ? maxBuyLamports(member, input.rents, {
+          pool,
+          protection: input.protection ?? null,
+        })
+      : typed;
     return {
       side: "buy",
       amountIn,
@@ -224,20 +270,31 @@ export type TradeOrder = {
   side: "buy" | "sell";
   /** Lamports for a buy, the token's base units for a sale. */
   amountIn: bigint;
-  /** The least the trade may bring: 2.5% below the quote the member saw (quote.ts: minimumOut). */
+  /** The least the trade may bring: the member's slippage below the quote they saw (quote.ts: minimumOut). */
   minimumOut: bigint;
+  /**
+   * The member's slippage, in basis points (slippage-setting.ts): the one
+   * the minimum was taken with, and the one taken below a fresher quote at
+   * the press (client.ts). Where none is named, as in the scripts' and the
+   * tests' orders, the default (quote.ts: DEFAULT_SLIPPAGE_BPS).
+   */
+  slippageBps?: bigint;
 };
 
 /**
  * The order for a plan, as the member saw it when they pressed the button:
- * its amount, for at least 2.5% less than its quote. Null if the plan
- * can't be sent.
+ * its amount, for at least their slippage less than its quote. Null if the
+ * plan can't be sent.
  */
-export function orderOf(plan: TradePlan): TradeOrder | null {
+export function orderOf(
+  plan: TradePlan,
+  slippageBps: bigint
+): TradeOrder | null {
   if (plan.refusal || !plan.quote || plan.amountIn === null) return null;
   return {
     side: plan.side,
     amountIn: plan.amountIn,
-    minimumOut: minimumOut(plan.quote.amountOut),
+    minimumOut: minimumOut(plan.quote.amountOut, slippageBps),
+    slippageBps,
   };
 }

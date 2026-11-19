@@ -37,6 +37,40 @@
  * answer that it won't take the transaction, on the first try, ends a
  * trade as not sent.
  *
+ * **A large trade goes privately through Jito first**
+ * (docs/creator-withdrawal-model.md, Fees: large trades; protection.ts says
+ * which), where `privately` is given. Steps 1 to 3 are the same, and so is
+ * following it: only the way it goes out differs, and nothing of it is
+ * shown.
+ * - The signed transaction is offered at once to three of Jito's endpoints
+ *   in parallel, as a bundle of one (jito/block-engine.ts), then about once
+ *   a second to the next one in turn. Without a key each takes a request a
+ *   second from one address, so none is asked more often, none again before
+ *   it has answered, and one that said it was busy is left alone a little
+ *   longer.
+ * - Jito drops a transaction that would fail instead of landing it, so a
+ *   trade whose price has moved past the member's minimum would never land,
+ *   and the member would wait a minute for nothing. So on every round the
+ *   signed transaction is simulated again on the browser's RPC. If a
+ *   program now refuses it, and the chain hasn't seen it, it is stopped
+ *   (below).
+ * - If it hasn't landed within PRIVATE_WINDOW_MS, the very same signed
+ *   transaction also goes out the normal way, while Jito is still offered
+ *   it. It is one transaction with one signature: it can land only once,
+ *   whichever way gets it into a block first. A second version is never
+ *   signed. Once the browser's RPC may hold it, the chain alone says what
+ *   became of it, as for any trade, and it isn't simulated again.
+ * - A node that won't take it then doesn't mean that it wasn't traded:
+ *   Jito may have landed it already, which a node refuses as processed.
+ *   Only a program's refusal in the node's own simulation, on the first
+ *   try and while the chain hasn't seen it, stops it.
+ * - **A stopped trade** is offered and sent no more. A copy Jito took a
+ *   moment before could still land, so its status is read for
+ *   PRIVATE_STOP_GRACE_ROUNDS more rounds first: one that shows up is
+ *   followed to its outcome as any trade is. Only one that stays unseen
+ *   ends, as not sent, with the program's error: it was signed, and
+ *   nothing was traded.
+ *
  * What goes wrong is said as a `TradeSendError` that names the stage and,
  * where a program refused, its error's number (errors.ts turns that into
  * words). No error's own text is shown to anyone: it can carry whatever a
@@ -70,6 +104,12 @@ import {
   type Signature,
   type TransactionSigner,
 } from "@solana/kit";
+import {
+  PRIVATE_WINDOW_MS,
+  type BlockEngineAnswer,
+  type BlockEngineClient,
+  type PrivateSend,
+} from "../jito/block-engine";
 import { computeUnitBudget, loadedDataBudget } from "../pull-keys/transactions";
 
 /** Where a trade stands, for the page to say. */
@@ -83,7 +123,11 @@ export type TradeStage = "simulating" | "signing" | "sending" | "confirming";
  *   was signed or sent;
  * - `not_signed`: the wallet didn't sign (the signing session has ended,
  *   say), or what it returned isn't the transaction it was given;
- * - `not_sent`: the node answered that it won't take the transaction;
+ * - `not_sent`: the node answered that it won't take the transaction. For a
+ *   private trade: a program refused the signed transaction (simulated
+ *   again, or in the node's own simulation) while only Jito could land it,
+ *   which then doesn't (it drops what would fail), and the chain didn't
+ *   show it within the grace after that;
  * - `failed`: it landed and the program refused it: only the fee was paid;
  * - `expired`: it wasn't seen before its blockhash expired, and can't land
  *   any more;
@@ -168,8 +212,16 @@ export type TradeNetwork = {
     slot: bigint;
     status: { confirmed: boolean; err: unknown } | null;
   }>;
-  /** The chain's tip at "confirmed": its slot and its block height, from one answer. */
-  tip(): Promise<{ slot: bigint; blockHeight: bigint }>;
+  /** The chain's head at "confirmed": its slot and its block height, from one answer. */
+  head(): Promise<{ slot: bigint; blockHeight: bigint }>;
+  /**
+   * Simulates a signed transaction as it is, on the chain at "confirmed":
+   * with its own blockhash, and without checking its signature again.
+   * Resolves with what it failed with (`err` is null where it would go
+   * through); rejects where the simulation couldn't be run. A private
+   * trade is asked after this way on every round (sendTrade).
+   */
+  simulateSigned(wire: Base64EncodedWireTransaction): Promise<{ err: unknown }>;
 };
 
 /**
@@ -250,11 +302,26 @@ export function createTradeNetwork(
           : null,
       };
     },
-    async tip() {
+    async head() {
       const info = await rpc
         .getEpochInfo({ commitment: "confirmed" })
         .send(inTime());
       return { slot: info.absoluteSlot, blockHeight: info.blockHeight };
+    },
+    async simulateSigned(wire) {
+      const { value } = await rpc
+        .simulateTransaction(wire, {
+          encoding: "base64",
+          commitment: "confirmed",
+          // The transaction as it was signed: a blockhash the chain has
+          // passed, or a transaction it has processed already, shows as
+          // such instead of being simulated afresh.
+          replaceRecentBlockhash: false,
+          // What it would do is asked, not whether its signature verifies.
+          sigVerify: false,
+        })
+        .send(inTime());
+      return { err: value.err };
     },
   };
 }
@@ -310,6 +377,86 @@ export const TRADE_SEND_ATTEMPTS = 3;
  * the trade's last block, before it counts as expired.
  */
 const EXPIRED_AFTER = 2;
+/** How many of Jito's endpoints a private trade is offered to at once, first. */
+export const PRIVATE_FIRST_OFFERS = 3;
+/**
+ * How often a private trade is offered to Jito again, to one endpoint at a
+ * time, and how often one endpoint is asked at the most: without a key,
+ * Jito takes a request a second from one address.
+ */
+export const PRIVATE_OFFER_MS = 1_000;
+/** How long an endpoint that answered that it was busy is left alone. */
+export const PRIVATE_BUSY_WAIT_MS = 1_200;
+/**
+ * How many more rounds a stopped private trade is looked for on the chain
+ * before it ends as not sent: a copy Jito took a moment before the stop
+ * could still land.
+ */
+export const PRIVATE_STOP_GRACE_ROUNDS = 3;
+
+/**
+ * Offers one signed transaction to Jito's endpoints, for a private trade
+ * (see above): `first` to the first few at once, then `next`, once a
+ * round, to the next one in turn that may be asked again: not within
+ * PRIVATE_OFFER_MS of the last request, not before it has answered that
+ * one, and not within PRIVATE_BUSY_WAIT_MS of a request it answered as
+ * busy. An endpoint's answer decides only that: whether the trade landed
+ * is read from the chain.
+ */
+function jitoOffers(
+  engine: BlockEngineClient,
+  wire: Base64EncodedWireTransaction,
+  now: () => number
+) {
+  const { endpoints } = engine;
+  const each = endpoints.map(() => ({
+    answering: false,
+    askAgainAt: Number.NEGATIVE_INFINITY,
+  }));
+  /** The endpoint whose turn it is. */
+  let turn = 0;
+  let nextAt = Number.NEGATIVE_INFINITY;
+  const offer = (index: number) => {
+    const endpoint = each[index];
+    const askedAt = now();
+    endpoint.answering = true;
+    endpoint.askAgainAt = askedAt + PRIVATE_OFFER_MS;
+    let answer: Promise<BlockEngineAnswer>;
+    try {
+      answer = engine.sendTransaction(endpoints[index], wire);
+    } catch {
+      answer = Promise.resolve("busy");
+    }
+    // Not waited for: an endpoint that is slow to answer holds up neither
+    // the others nor the reading of the chain.
+    void answer
+      .catch((): BlockEngineAnswer => "busy")
+      .then((answered) => {
+        endpoint.answering = false;
+        if (answered === "busy")
+          endpoint.askAgainAt = askedAt + PRIVATE_BUSY_WAIT_MS;
+      });
+  };
+  return {
+    first() {
+      const count = Math.min(PRIVATE_FIRST_OFFERS, endpoints.length);
+      for (let index = 0; index < count; index++) offer(index);
+      turn = count < endpoints.length ? count : 0;
+      nextAt = now() + PRIVATE_OFFER_MS;
+    },
+    next() {
+      if (now() < nextAt) return;
+      for (let step = 0; step < endpoints.length; step++) {
+        const index = (turn + step) % endpoints.length;
+        if (each[index].answering || now() < each[index].askAgainAt) continue;
+        offer(index);
+        turn = (index + 1) % endpoints.length;
+        nextAt = now() + PRIVATE_OFFER_MS;
+        return;
+      }
+    },
+  };
+}
 
 /** Whether two byte strings are the same. */
 function sameBytes(
@@ -345,6 +492,11 @@ export async function sendTrade(
   input: {
     wallet: Address;
     instructions(trader: TransactionSigner): Promise<readonly Instruction[]>;
+    /**
+     * Where the trade goes privately through Jito first (a large trade on a
+     * Jito cluster: protection.ts); null or absent for the normal way.
+     */
+    privately?: PrivateSend | null;
   }
 ): Promise<Signature> {
   const { network } = deps;
@@ -411,42 +563,76 @@ export async function sendTrade(
   }
 
   deps.onStage?.("sending");
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await network.send(signed);
-      break;
-    } catch (error) {
-      if (error instanceof NotTakenError) {
-        // The first answer of all: nothing has left the node. (It simulates
-        // once more before it takes a transaction.)
-        if (attempt === 1)
-          throw new TradeSendError("not_sent", programErrorOf(error.reason));
-        // After a send that went unanswered the node may hold the
-        // transaction already, and refuse it for that. What became of it
-        // is on the chain.
+  /** Jito's offers, for a trade that goes privately; null for the normal way. */
+  const jito = input.privately
+    ? jitoOffers(input.privately.engine, signed, now)
+    : null;
+  if (jito) {
+    jito.first();
+  } else {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await network.send(signed);
         break;
+      } catch (error) {
+        if (error instanceof NotTakenError) {
+          // The first answer of all: nothing has left the node. (It
+          // simulates once more before it takes a transaction.)
+          if (attempt === 1)
+            throw new TradeSendError("not_sent", programErrorOf(error.reason));
+          // After a send that went unanswered the node may hold the
+          // transaction already, and refuse it for that. What became of it
+          // is on the chain.
+          break;
+        }
+        if (attempt >= TRADE_SEND_ATTEMPTS) break;
+        await sleep(TRADE_POLL_MS);
       }
-      if (attempt >= TRADE_SEND_ATTEMPTS) break;
-      await sleep(TRADE_POLL_MS);
     }
   }
 
   deps.onStage?.("confirming");
   const startedAt = now();
+  /** How long a private trade is Jito's alone (measured from its first offers, just made). */
+  const windowMs = input.privately?.windowMs ?? PRIVATE_WINDOW_MS;
+  /**
+   * A private trade's normal send: whether the browser's RPC may hold the
+   * trade too (until then only Jito can land it), how often it was handed
+   * the trade, and whether it is done with.
+   */
+  let rpcMayHoldIt = false;
+  let rpcTries = 0;
+  let rpcDone = false;
+  /** Whether a private trade is still offered: to Jito, and to the browser's RPC once the window has passed. */
+  let offering = jito !== null;
+  /**
+   * A stopped private trade's grace (see above): the program's error it
+   * ends with, and how many rounds it has left to show up. Null while
+   * there is none.
+   */
+  let grace: { programError: number; roundsLeft: number } | null = null;
   /** The slot at which the chain was first seen past the trade's last block. */
   let pastTheEndAt: bigint | null = null;
   let unseenPastTheEnd = 0;
   for (;;) {
+    // While only Jito may hold a private trade that is still offered, it
+    // is simulated again on each round, signed, beside what every trade is
+    // followed by. A simulation that couldn't be run says nothing.
+    const resimulation =
+      offering && !rpcMayHoldIt
+        ? network.simulateSigned(signed).catch(() => null)
+        : null;
     let seen: Awaited<ReturnType<TradeNetwork["status"]>> | null = null;
-    let tip: Awaited<ReturnType<TradeNetwork["tip"]>> | null = null;
+    let head: Awaited<ReturnType<TradeNetwork["head"]>> | null = null;
     try {
-      [seen, tip] = await Promise.all([
+      [seen, head] = await Promise.all([
         network.status(signature),
-        network.tip(),
+        network.head(),
       ]);
     } catch {
       // A request that failed says nothing about the trade: ask again.
     }
+    const resimulated = await resimulation;
     // Only a confirmed answer counts, for a failure too: one from a block
     // that is still being voted on can be taken back.
     if (seen?.status?.confirmed) {
@@ -460,10 +646,41 @@ export async function sendTrade(
     }
     if (
       pastTheEndAt === null &&
-      tip !== null &&
-      tip.blockHeight > lastValidBlockHeight
+      head !== null &&
+      head.blockHeight > lastValidBlockHeight
     )
-      pastTheEndAt = tip.slot;
+      pastTheEndAt = head.slot;
+    /** The node answered, and it hasn't seen the trade. */
+    const unseen = seen?.status === null;
+    if (grace) {
+      if (seen?.status) {
+        // A copy Jito took before the stop is in a block: from here it is
+        // followed as any trade is, though offered and sent no more.
+        grace = null;
+      } else {
+        // Unseen, or its status couldn't be read: a round of the grace is
+        // gone. It is waited out in full either way.
+        grace.roundsLeft -= 1;
+        if (grace.roundsLeft <= 0)
+          throw new TradeSendError("not_sent", grace.programError);
+        await sleep(TRADE_POLL_MS);
+        continue;
+      }
+    }
+    // A private trade that a program would now refuse can't land through
+    // Jito, which drops what would fail, and no other node holds it: it is
+    // stopped. One the chain may have seen is followed on.
+    const refusedNow =
+      resimulated && unseen ? programErrorOf(resimulated.err) : null;
+    if (refusedNow !== null) {
+      offering = false;
+      grace = {
+        programError: refusedNow,
+        roundsLeft: PRIVATE_STOP_GRACE_ROUNDS,
+      };
+      await sleep(TRADE_POLL_MS);
+      continue;
+    }
     // Not seen by a node that is itself past the last block it could land
     // in: a node that is behind can't say that.
     unseenPastTheEnd =
@@ -477,6 +694,38 @@ export async function sendTrade(
       throw new TradeSendError("expired", null, signature);
     if (now() - startedAt >= TRADE_FOLLOW_MS)
       throw new TradeSendError("unknown", null, signature);
+    if (jito && offering) {
+      // Not landed within the window: the very same signed transaction goes
+      // the normal way too, tried as a normal send is (on the rounds that
+      // follow, where a try gets no answer).
+      if (!rpcDone && now() - startedAt >= windowMs) {
+        rpcTries += 1;
+        try {
+          await network.send(signed);
+          rpcMayHoldIt = true;
+          rpcDone = true;
+        } catch (error) {
+          if (error instanceof NotTakenError) {
+            rpcDone = true;
+            // A program refused it in the node's own simulation, on the
+            // first try, and the chain hasn't seen it: it is stopped, as a
+            // normal send ends. Anything else the node says, that it has
+            // processed the transaction already among them, says nothing
+            // of Jito's copy.
+            const programError = programErrorOf(error.reason);
+            if (rpcTries === 1 && unseen && programError !== null) {
+              offering = false;
+              grace = { programError, roundsLeft: PRIVATE_STOP_GRACE_ROUNDS };
+            }
+          } else {
+            // No answer: the node may hold it all the same.
+            rpcMayHoldIt = true;
+            rpcDone = rpcTries >= TRADE_SEND_ATTEMPTS;
+          }
+        }
+      }
+      if (offering) jito.next();
+    }
     await sleep(TRADE_POLL_MS);
   }
 }

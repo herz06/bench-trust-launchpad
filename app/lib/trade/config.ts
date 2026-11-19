@@ -1,5 +1,16 @@
 import type { Address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { TRADE_MAX_TIP_LAMPORTS, TRADE_MIN_TIP_LAMPORTS } from "../jito/tip";
+
+/**
+ * Where large trades go privately through Jito
+ * (docs/creator-withdrawal-model.md, Fees: large trades): the band a
+ * private trade's tip is drawn from, in lamports (protection.ts).
+ */
+export type TradeProtectionConfig = {
+  tipLowLamports: bigint;
+  tipHighLamports: bigint;
+};
 
 /**
  * `GET /api/trade/config`: what a browser needs to trade besides what it
@@ -16,7 +27,37 @@ export type TradeConfig = {
    * that names another.
    */
   programId: Address;
+  /**
+   * Null where the cluster sends every trade the normal way. Also null
+   * where the route's band isn't within the page's own limits
+   * (TRADE_MIN_TIP_LAMPORTS to TRADE_MAX_TIP_LAMPORTS, low at most high):
+   * the page then sends large trades the normal way too, so a wrong answer
+   * can't make a member tip more than the limit.
+   */
+  protection: TradeProtectionConfig | null;
 };
+
+/** The route's band as the page may use it, or null (see `TradeConfig.protection`). */
+function protectionOf(value: unknown): TradeProtectionConfig | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { tipLowLamports, tipHighLamports } = value as Record<string, unknown>;
+  if (
+    typeof tipLowLamports !== "number" ||
+    typeof tipHighLamports !== "number" ||
+    !Number.isSafeInteger(tipLowLamports) ||
+    !Number.isSafeInteger(tipHighLamports)
+  )
+    return null;
+  const low = BigInt(tipLowLamports);
+  const high = BigInt(tipHighLamports);
+  if (
+    low < TRADE_MIN_TIP_LAMPORTS ||
+    high > TRADE_MAX_TIP_LAMPORTS ||
+    low > high
+  )
+    return null;
+  return { tipLowLamports: low, tipHighLamports: high };
+}
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -41,7 +82,9 @@ export async function fetchTradeConfig(
 ): Promise<TradeConfig> {
   const response = await (deps.fetch ?? fetch)("/api/trade/config");
   if (!response.ok) throw new TradeConfigError(response.status);
-  const body = (await response.json()) as Partial<TradeConfig>;
+  const body = (await response.json()) as Partial<
+    Omit<TradeConfig, "protection">
+  > & { protection?: unknown };
   if (
     typeof body.cluster !== "string" ||
     typeof body.rpcUrl !== "string" ||
@@ -52,5 +95,6 @@ export async function fetchTradeConfig(
     cluster: body.cluster,
     rpcUrl: body.rpcUrl,
     programId: BENCH_PROGRAM_ADDRESS,
+    protection: protectionOf(body.protection),
   };
 }

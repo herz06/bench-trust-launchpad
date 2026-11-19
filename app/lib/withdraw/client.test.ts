@@ -115,8 +115,11 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
     async status() {
       return { slot: 5_000n, status: seen };
     },
-    async tip() {
+    async head() {
       return { slot: 5_000n, blockHeight: 1_000n };
+    },
+    async simulateSigned() {
+      return { err: null };
     },
   };
   const withdraw = (request: Partial<WithdrawRequest> = {}) =>

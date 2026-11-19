@@ -22,8 +22,11 @@ import fc from "fast-check";
 import type { DammPool } from "../damm-pool";
 import { propertyOptions } from "../property-testing";
 import {
+  DEFAULT_SLIPPAGE_BPS,
   FEE_DENOMINATOR,
   MAX_SLIPPAGE_BPS,
+  MIN_SLIPPAGE_BPS,
+  SLIPPAGE_PRESETS_BPS,
   feeNumerator,
   maxSellTokens,
   minimumOut,
@@ -476,8 +479,10 @@ describe("the least a trade may bring (minimumOut)", () => {
           fc.bigInt({ min: 0n, max: U64_MAX })
         ),
         fc.oneof(
-          fc.constant(MAX_SLIPPAGE_BPS),
-          fc.bigInt({ min: 0n, max: MAX_SLIPPAGE_BPS })
+          fc.constant(DEFAULT_SLIPPAGE_BPS),
+          fc.constantFrom(MIN_SLIPPAGE_BPS, MAX_SLIPPAGE_BPS),
+          fc.constantFrom(...SLIPPAGE_PRESETS_BPS),
+          fc.bigInt({ min: MIN_SLIPPAGE_BPS, max: MAX_SLIPPAGE_BPS })
         ),
         (out, slippage) => {
           const least = minimumOut(out, slippage);
@@ -488,25 +493,30 @@ describe("the least a trade may bring (minimumOut)", () => {
               true
             );
           if (out >= 1n) expect(least >= 1n).toBe(true);
-          // The default is the 2.5% the docs set.
-          if (slippage === MAX_SLIPPAGE_BPS)
+          // The default is the 2.5% the docs set until the user decides.
+          if (slippage === DEFAULT_SLIPPAGE_BPS)
             expect(minimumOut(out)).toBe(least);
+          // More slippage never asks for more.
+          if (slippage < MAX_SLIPPAGE_BPS)
+            expect(minimumOut(out, slippage + 1n) <= least).toBe(true);
         }
       ),
       propertyOptions(500)
     );
   });
 
-  test("no wider slippage than 2.5%, and no negative amount", () => {
+  test("no slippage outside 0.1% to 25%, and no negative amount", () => {
     fc.assert(
       fc.property(
         fc.bigInt({ min: 0n, max: U64_MAX }),
         fc.oneof(
           fc.bigInt({ min: MAX_SLIPPAGE_BPS + 1n, max: 1n << 20n }),
-          fc.bigInt({ min: -(1n << 20n), max: -1n })
+          fc.bigInt({ min: -(1n << 20n), max: MIN_SLIPPAGE_BPS - 1n })
         ),
         (out, slippage) => {
-          expect(() => minimumOut(out, slippage)).toThrow("2.5% at most");
+          expect(() => minimumOut(out, slippage)).toThrow(
+            "between 0.1% and 25%"
+          );
           expect(() => minimumOut(-out - 1n)).toThrow("can't be negative");
         }
       ),
