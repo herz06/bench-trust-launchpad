@@ -154,11 +154,12 @@ describe("how this test reads sources", () => {
 describe("the routes under /api/market/", () => {
   const routes = routeFiles("app/api/market");
 
-  test("there are the nine", () => {
+  test("there are the ten", () => {
     expect(routes).toEqual([
       "app/api/market/leaderboard/route.ts",
       "app/api/market/leaderboard/values/route.ts",
       "app/api/market/people/route.ts",
+      "app/api/market/sol-usd/hours/route.ts",
       "app/api/market/tokens/[number]/connections/route.ts",
       "app/api/market/tokens/[number]/holders/route.ts",
       "app/api/market/tokens/[number]/participants/route.ts",
@@ -194,11 +195,13 @@ describe("the routes under /api/market/", () => {
   /**
    * What a market route reads of a request besides its path: which page is
    * asked for, the trades route's cursor and the leaderboard's offset and
-   * limit. Nothing that says who asks.
+   * limit, and the hours SOL's past prices are asked for. Nothing that says
+   * who asks.
    */
   const QUERY: Record<string, readonly string[]> = {
     "app/api/market/tokens/[number]/trades/route.ts": ["before"],
     "app/api/market/leaderboard/route.ts": ["offset", "limit"],
+    "app/api/market/sol-usd/hours/route.ts": ["at"],
   };
 
   test("a route takes nothing from the request but what its path names, and a page's place in a list", () => {

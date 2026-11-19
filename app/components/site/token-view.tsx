@@ -6,19 +6,24 @@ import {
   useMarketToken,
   useMarketTokens,
   useMarketTrades,
+  useSolUsdHours,
   useTokenConnections,
 } from "@/app/lib/hooks/use-market";
 import { usePeople } from "@/app/lib/hooks/use-people";
 import { useHoldings } from "@/app/lib/hooks/use-portfolio";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import { ownerOf } from "@/app/lib/market/trade-rows";
+import { tradeAmountLabel, tradeUsdRate } from "@/app/lib/market/hour-rates";
 import { tradeKey } from "@/app/lib/market/trades-list";
-import type { MarketLiveTokenPayload } from "@/app/lib/market/types";
+import type {
+  MarketLiveTokenPayload,
+  SolUsdRate,
+} from "@/app/lib/market/types";
 import {
   ago,
   agoLabel,
   formatPct,
-  formatSol,
+  formatUsd,
   lamportsLabel,
   money,
   priceLabel,
@@ -34,7 +39,7 @@ import { useSession } from "@/app/lib/session/session";
 import { formatTokens } from "@/app/lib/trade/amounts";
 import { TokenChart } from "../token-chart";
 import { AppShell } from "./app-shell";
-import { CopyAddress, Modal, TapTooltip, XLink } from "./bench-ui";
+import { CopyAddress, TapTooltip, XLink } from "./bench-ui";
 import { SaleNotOpen, SalePage } from "./sale-view";
 import { TokenAvatar } from "./token-avatar";
 import { BackLink, type From } from "./token-back-link";
@@ -68,9 +73,10 @@ function ConnectionCircleView({ circle }: { circle: ConnectionCircle }) {
 /**
  * The people the token's owner is connected with, by TT number, for
  * everyone (decided 2026-11-14): the viewer's own first, then by what each
- * one's owner is trusted with; the first 5 here and all of them in a
- * pop-up. Names only where the viewer may see the person
- * (app/lib/people/token-connections.ts).
+ * one's owner is trusted with. One line of the first 5, and "Show more"
+ * beside the count opens all of them in the box itself, which grows down
+ * its column (decided 2026-11-18: no pop-up). Names only where the viewer
+ * may see the person (app/lib/people/token-connections.ts).
  */
 function ConnectionBox({
   number,
@@ -84,7 +90,7 @@ function ConnectionBox({
   mutual: readonly number[];
   people: People;
 }) {
-  const [allOpen, setAllOpen] = useState(false);
+  const [allShown, setAllShown] = useState(false);
   const { list } = useTokenConnections(number);
   const { market: tokens } = useMarketTokens();
   const circles = list
@@ -96,54 +102,41 @@ function ConnectionBox({
       })
     : null;
   const total = list?.total ?? count;
+  const more = circles !== null && circles.length > CONNECTIONS_SHOWN;
+  const shown =
+    circles === null || (more && !allShown)
+      ? circles?.slice(0, CONNECTIONS_SHOWN)
+      : circles;
   return (
-    <div className="panel">
+    <div className="panel cn-box">
       <div className="sec-head">
         <h3>Connections</h3>
-        <span className="note num">{total ?? "—"}</span>
-      </div>
-      {circles && circles.length > 0 && (
-        <div className="cn-avs">
-          {circles.slice(0, CONNECTIONS_SHOWN).map((circle) => (
-            <ConnectionCircleView key={circle.number} circle={circle} />
-          ))}
-          {circles.length > CONNECTIONS_SHOWN && (
+        <span className="cn-head-end">
+          <span className="note num">{total ?? "—"}</span>
+          {more && (
             <button
               type="button"
               className="btn sm cn-showmore"
-              onClick={() => setAllOpen(true)}
+              aria-expanded={allShown}
+              onClick={() => setAllShown((open) => !open)}
             >
-              Show more
+              {allShown ? "Show less" : "Show more"}
             </button>
           )}
-        </div>
-      )}
-      <Modal
-        open={allOpen}
-        onClose={() => setAllOpen(false)}
-        title={`Connections (${total ?? circles?.length ?? 0})`}
-        wide
-      >
-        <div className="cn-avs cn-grid">
-          {circles?.map((circle) => (
+        </span>
+      </div>
+      {shown && shown.length > 0 && (
+        <div className={`cn-avs${allShown ? " cn-grid" : ""}`}>
+          {shown.map((circle) => (
             <ConnectionCircleView key={circle.number} circle={circle} />
           ))}
         </div>
-        {list && list.total > list.numbers.length && (
-          <p className="note">
-            The first {list.numbers.length} of {list.total} are shown.
-          </p>
-        )}
-        <div className="modal-acts">
-          <button
-            type="button"
-            className="btn primary rd"
-            onClick={() => setAllOpen(false)}
-          >
-            Close
-          </button>
-        </div>
-      </Modal>
+      )}
+      {allShown && list && list.total > list.numbers.length && (
+        <p className="note">
+          The first {list.numbers.length} of {list.total} are shown.
+        </p>
+      )}
     </div>
   );
 }
@@ -157,20 +150,26 @@ const units = (text: string): bigint =>
  * (app/lib/server/pool-trades.ts): each with its time, what was paid or
  * received and who traded. A trader is a token number, with the person
  * behind it where the viewer may see them, or a bare wallet. Amounts in
- * SOL: the dollar rate of that moment isn't kept.
+ * dollars at SOL's price in the trade's hour, the SOL in brackets (decided
+ * 2026-11-18; app/lib/market/hour-rates.ts); in SOL alone where that hour's
+ * price isn't known.
  */
 function TradesList({
   number,
   readAt,
+  solUsd,
   people,
 }: {
   number: number;
   /** Unix time, in seconds, of the page's newest numbers: what "ago" counts from. */
   readAt: number;
+  /** Today's rate: for a trade of the last two hours whose hour has no price yet. */
+  solUsd: SolUsdRate | null;
   people: People;
 }) {
   const { trades, more, loadMore, loadingMore, error } =
     useMarketTrades(number);
+  const { rates } = useSolUsdHours(trades);
   return (
     <>
       <div className="tablewrap">
@@ -201,7 +200,10 @@ function TradesList({
                   {trade.side === "buy" ? "Buy" : "Sell"}
                 </td>
                 <td className="num">
-                  {formatSol(units(trade.amount.lamports))}
+                  {tradeAmountLabel(
+                    trade.amount,
+                    tradeUsdRate(trade.at, rates, solUsd, readAt)
+                  )}
                 </td>
                 <td className="num">{formatTokens(units(trade.tokens))}</td>
                 <td>
@@ -267,10 +269,12 @@ function TradesList({
 function TokenActivity({
   number,
   readAt,
+  solUsd,
   people,
 }: {
   number: number;
   readAt: number;
+  solUsd: SolUsdRate | null;
   people: People;
 }) {
   const [tab, setTab] = useState<"trades" | "holders">("trades");
@@ -300,7 +304,12 @@ function TokenActivity({
       </nav>
       <div className="hl-stack">
         <div role="tabpanel" aria-label="Trades" data-shown={tab === "trades"}>
-          <TradesList number={number} readAt={readAt} people={people} />
+          <TradesList
+            number={number}
+            readAt={readAt}
+            solUsd={solUsd}
+            people={people}
+          />
         </div>
         {holdersOpened && (
           <div
@@ -413,19 +422,26 @@ function LivePage({
           </b>
         </div>
         <div>
-          <small>Connections</small>
-          <b className="num">{token.connections ?? "—"}</b>
+          {/* In place of the connections' count, which their box shows (decided 2026-11-18). */}
+          <small>Volume (24h)</small>
+          <b className="num">
+            {token.trend?.volume24hUsd == null
+              ? "—"
+              : formatUsd(token.trend.volume24hUsd)}
+          </b>
         </div>
       </div>
-      <div className="tp-grid">
+      {/* The chart in Birdeye's own shape, the trades right under it, the
+          trade box and the connections beside them (bench.css: .tp-live;
+          decided 2026-11-18). */}
+      <div className="tp-grid tp-live">
         <div className="tp-chart">
-          {/* As tall as the trade box and the connections beside it (bench.css). */}
           <TokenChart
             source={market.chart}
             mint={token.mint}
             pool={token.pool}
             theme="light"
-            className="h-full min-h-[420px] w-full"
+            className="h-full w-full"
           />
         </div>
         <aside className="tp-side">
@@ -437,13 +453,14 @@ function LivePage({
             people={people}
           />
         </aside>
+        <TokenActivity
+          key={token.number}
+          number={token.number}
+          readAt={market.readAt}
+          solUsd={market.solUsd}
+          people={people}
+        />
       </div>
-      <TokenActivity
-        key={token.number}
-        number={token.number}
-        readAt={market.readAt}
-        people={people}
-      />
       {market.solUsd === null && (
         <span className="note">Prices are shown in SOL for now.</span>
       )}

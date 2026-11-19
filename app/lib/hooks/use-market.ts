@@ -1,16 +1,19 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import useSWR, { type Revalidator, type RevalidatorOptions } from "swr";
 import {
   fetchMarketToken,
   fetchMarketTokens,
   fetchMarketTrades,
+  fetchSolUsdHours,
   fetchTokenConnections,
   fetchTokenHolders,
   MarketRequestError,
 } from "../market/client";
+import { hourRates, tradeHours, type HourRates } from "../market/hour-rates";
 import { withNewest, withOlder, type TradesList } from "../market/trades-list";
+import type { MarketTrade } from "../market/types";
 
 /**
  * How often a page asks Bench for the market's numbers again: as often as
@@ -155,6 +158,41 @@ export function useMarketTrades(number: number) {
     /** Asks for the newest trades now: after a trade of one's own. */
     refresh: mutate,
   };
+}
+
+/**
+ * SOL's price in dollars by the hour, for the hours of `trades` (those a
+ * page shows: `useMarketTrades`'s `trades`), as Bench's server keeps it
+ * from Birdeye (GET /api/market/sol-usd/hours): what a page shows each
+ * trade in the dollars of its own hour with (app/lib/market/hour-rates.ts:
+ * tradeUsdRate, tradeAmountLabel).
+ *
+ * Asked again every five seconds while the answer isn't complete (the
+ * server is still fetching hours it didn't have, or a trade's hour isn't
+ * over yet), and when the tab comes back into view; not while it is
+ * complete. When the trades' hours change (a new trade, an older page
+ * loaded), the hours already had stay until the answer for the new ones is
+ * in. Nothing is asked while no trade has a time.
+ *
+ * `rates` is empty until the first answer, and keeps the last one while
+ * Bench can't be asked.
+ */
+export function useSolUsdHours(
+  trades: readonly Pick<MarketTrade, "at">[] | null | undefined
+): { rates: HourRates } {
+  const asked = tradeHours(trades).join(",");
+  const { data } = useSWR(
+    asked === "" ? null : (["market", "sol-usd-hours", asked] as const),
+    ([, , hours]) => fetchSolUsdHours(hours.split(",").map(Number)),
+    {
+      refreshInterval: (latest) => (latest?.complete ? 0 : MARKET_POLL_MS),
+      revalidateOnFocus: true,
+      onErrorRetry: retryWithNextPoll,
+      keepPreviousData: true,
+    }
+  );
+  const rates = useMemo(() => hourRates(data), [data]);
+  return { rates };
 }
 
 /**

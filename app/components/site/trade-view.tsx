@@ -35,6 +35,8 @@ const FILTERS: Array<[TradeFilter, string]> = [
 ];
 
 const COLUMNS = 8;
+/** How many tokens the list shows at first, and how many more each "Load more" adds. */
+const ROWS_PAGE = 25;
 
 /**
  * A token's 24h change and volume, from Birdeye (decided 2026-11-14): "—"
@@ -135,6 +137,12 @@ export function TradeView() {
         : null,
     [market, people, publicNumbers, mutual, filter, search]
   );
+  // The first 25 rows, and 25 more for each "Load more" (decided
+  // 2026-11-18); another filter or search starts again from 25.
+  const view = `${filter}|${search}`;
+  const [paging, setPaging] = useState({ view, count: ROWS_PAGE });
+  const count = paging.view === view ? paging.count : ROWS_PAGE;
+  const remaining = rows ? rows.length - count : 0;
 
   return (
     <AppShell view="trade">
@@ -207,7 +215,7 @@ export function TradeView() {
               </thead>
               <tbody>
                 {market &&
-                  rows?.map((row) => {
+                  rows?.slice(0, count).map((row) => {
                     const { token } = row;
                     const href = `/token/${token.number}`;
                     return (
@@ -297,6 +305,17 @@ export function TradeView() {
               </tbody>
             </table>
           </div>
+          {remaining > 0 && (
+            <div className="cx-more">
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setPaging({ view, count: count + ROWS_PAGE })}
+              >
+                Load more ({Math.min(ROWS_PAGE, remaining)})
+              </button>
+            </div>
+          )}
         </div>
         {market && market.solUsd === null && (
           <p className="note" role="status">

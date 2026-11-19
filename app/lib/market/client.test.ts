@@ -5,6 +5,7 @@ import {
   fetchMarketToken,
   fetchMarketTokens,
   fetchSaleParticipants,
+  fetchSolUsdHours,
   fetchTokenConnections,
   fetchTokenHolders,
   MarketRequestError,
@@ -20,6 +21,7 @@ import type {
   MarketToken,
   MarketTokenPayload,
   MarketTokensPayload,
+  SolUsdHoursPayload,
 } from "./types";
 
 type Call = { path: string; init: RequestInit };
@@ -721,6 +723,191 @@ describe("a live token's connections in the browser", () => {
       await failure(
         fetchTokenConnections(12, {
           fetch: bench(() => new Response("<html>", { status: 200 })).fetch,
+        })
+      )
+    ).toMatchObject({ code: "request_failed", status: 0 });
+  });
+});
+
+describe("SOL's price by the hour in the browser", () => {
+  /** 2026-11-18 12:00 UTC, in unix seconds. */
+  const NOW_HOUR = 1_795_003_200;
+  const H = 3_600;
+  const ago = (n: number) => NOW_HOUR - n * H;
+  const HOURS: SolUsdHoursPayload = {
+    hours: [
+      { at: ago(5), usd: 151.25 },
+      { at: ago(1), usd: 152 },
+    ],
+    complete: false,
+  };
+  /** Bench's server answering each request with the hours named that are at least `over` hours back. */
+  const server = (over = 1, complete = true) =>
+    bench((call) => {
+      const named = new URL(call.path, "http://bench").searchParams
+        .get("at")!
+        .split(",")
+        .map(Number);
+      return json({
+        hours: named
+          .filter((hour) => hour <= ago(over))
+          .map((at) => ({ at, usd: 150 + (NOW_HOUR - at) / H })),
+        complete,
+      });
+    });
+
+  test("the hours, oldest first, in one plain GET: the hours named that have a price, and whether that is all", async () => {
+    const b = bench(() => json(HOURS));
+    expect(
+      await fetchSolUsdHours([ago(5), ago(1), ago(0)], { fetch: b.fetch })
+    ).toEqual(HOURS);
+    expect(b.calls).toEqual([
+      {
+        path: `/api/market/sol-usd/hours?at=${ago(5)},${ago(1)},${ago(0)}`,
+        init: { method: "GET" },
+      },
+    ]);
+  });
+
+  test("more than 200 hours: several requests at once, 200 at the most each, put back together; complete only if every one is", async () => {
+    const hours = Array.from({ length: 450 }, (_, i) => ago(450 - i));
+    const b = server();
+    const answer = await fetchSolUsdHours(hours, { fetch: b.fetch });
+    expect(b.calls.map((call) => call.path)).toEqual([
+      `/api/market/sol-usd/hours?at=${hours.slice(0, 200).join(",")}`,
+      `/api/market/sol-usd/hours?at=${hours.slice(200, 400).join(",")}`,
+      `/api/market/sol-usd/hours?at=${hours.slice(400).join(",")}`,
+    ]);
+    expect(answer.complete).toBe(true);
+    expect(answer.hours.map((hour) => hour.at)).toEqual(hours);
+    let calls = 0;
+    const partly = bench(() => json({ hours: [], complete: ++calls !== 2 }));
+    expect(
+      (await fetchSolUsdHours(hours, { fetch: partly.fetch })).complete
+    ).toBe(false);
+  });
+
+  test("no hours: none, complete, and nobody asked; what isn't a list of hours, oldest first, each once, isn't asked for", async () => {
+    const b = server();
+    expect(await fetchSolUsdHours([], { fetch: b.fetch })).toEqual({
+      hours: [],
+      complete: true,
+    });
+    for (const bad of [
+      [ago(1), ago(2)],
+      [ago(1), ago(1)],
+      [ago(1) + 1],
+      [0],
+      [-H],
+      [NaN],
+      [`${ago(1)}`],
+      [null],
+      "3600",
+      null,
+    ]) {
+      const error = await failure(
+        fetchSolUsdHours(bad as unknown as number[], { fetch: b.fetch })
+      );
+      expect(error).toBeInstanceOf(MarketRequestError);
+      expect(error).toMatchObject({ code: "bad_request", status: 0 });
+    }
+    expect(b.calls).toHaveLength(0);
+  });
+
+  test("a refusal throws with the server's code, message and status", async () => {
+    for (const [status, code, message] of [
+      [400, "bad_request", "An hour that hasn't begun"],
+      [503, "unavailable", "SOL's past prices can't be read right now"],
+    ] as const) {
+      const b = bench(() => json({ error: { code, message } }, status));
+      expect(
+        await failure(fetchSolUsdHours([ago(1)], { fetch: b.fetch }))
+      ).toMatchObject({ code, message, status });
+    }
+    const down = bench(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(
+      await failure(fetchSolUsdHours([ago(1)], { fetch: down.fetch }))
+    ).toMatchObject({ code: "request_failed", status: 0 });
+  });
+
+  test("only the hours and whether that is all reach the page: nothing else of the answer", async () => {
+    const answer = await fetchSolUsdHours([ago(5), ago(1)], {
+      fetch: bench(() =>
+        json({
+          hours: HOURS.hours.map((hour) => ({ ...hour, source: "birdeye" })),
+          complete: false,
+          key: "secret",
+        })
+      ).fetch,
+    });
+    expect(answer).toEqual(HOURS);
+    expect(Object.keys(answer).sort()).toEqual(["complete", "hours"]);
+    expect(Object.keys(answer.hours[0]).sort()).toEqual(["at", "usd"]);
+    expect(JSON.stringify(answer)).not.toMatch(/secret|birdeye/);
+  });
+
+  test("an answer that isn't such a list is no list: one hour that can't be read makes the whole answer unreadable", async () => {
+    const hours = (list: unknown) => ({ hours: list, complete: true });
+    const unreadable: unknown[] = [
+      null,
+      [],
+      "hours",
+      {},
+      { hours: [] },
+      { complete: true },
+      { hours: [], complete: "true" },
+      { hours: [], complete: null },
+      hours(null),
+      hours({ 0: { at: ago(1), usd: 152 } }),
+      // An hour not asked for.
+      hours([{ at: ago(9), usd: 152 }]),
+      hours([{ at: `${ago(1)}`, usd: 152 }]),
+      // A price that isn't one.
+      hours([{ at: ago(1), usd: 0 }]),
+      hours([{ at: ago(1), usd: -152 }]),
+      hours([{ at: ago(1), usd: "152" }]),
+      hours([{ at: ago(1), usd: null }]),
+      hours([{ at: ago(1) }]),
+      hours([null]),
+      hours([[ago(1), 152]]),
+      // Out of order, or one hour twice.
+      hours([
+        { at: ago(1), usd: 152 },
+        { at: ago(5), usd: 151 },
+      ]),
+      hours([
+        { at: ago(1), usd: 152 },
+        { at: ago(1), usd: 152 },
+      ]),
+    ];
+    for (const answer of unreadable)
+      expect([
+        answer,
+        await failure(
+          fetchSolUsdHours([ago(5), ago(1)], {
+            fetch: bench(() => json(answer)).fetch,
+          })
+        ),
+      ]).toMatchObject([
+        answer,
+        {
+          code: "request_failed",
+          message: "Bench's answer can't be read",
+          status: 0,
+        },
+      ]);
+    // Too large to be a number: JSON reads it as Infinity.
+    expect(
+      await failure(
+        fetchSolUsdHours([ago(1)], {
+          fetch: bench(
+            () =>
+              new Response(
+                `{"hours":[{"at":${ago(1)},"usd":1e999}],"complete":true}`
+              )
+          ).fetch,
         })
       )
     ).toMatchObject({ code: "request_failed", status: 0 });

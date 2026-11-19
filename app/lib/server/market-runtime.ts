@@ -56,6 +56,8 @@ import {
   type SaleFiguresRead,
 } from "./sale-book";
 import { createSolUsdSource, type SolUsdSource } from "./sol-usd";
+import { createSolUsdHours, type SolUsdHours } from "./sol-usd-hours";
+import type { SolUsdHoursDependencies } from "./sol-usd-hours-handlers";
 import { createAccountReader, type AccountReader } from "./token-chain";
 import { createTokenHoldersStore } from "./token-holders-store";
 import {
@@ -77,9 +79,9 @@ import { within } from "./within";
 /**
  * The market routes' dependencies from the server's settings: the chain on
  * SOLANA_RPC_URL (it may carry an API key: never log it or its errors), the
- * SOL/USD rate and, on mainnet, the live tokens' trends from Birdeye with
- * BIRDEYE_API_KEY (a secret too), and the one snapshot of every live token
- * that both routes answer from.
+ * SOL/USD rate, SOL's past prices by the hour and, on mainnet, the live
+ * tokens' trends from Birdeye with BIRDEYE_API_KEY (a secret too), and the
+ * one snapshot of every live token that both routes answer from.
  *
  * The snapshot is kept here so that the server's RPC is asked the same
  * whether one person looks or a thousand:
@@ -417,18 +419,23 @@ export function createMarketSnapshots(deps: {
  * no rate and showed SOL until the next answer (seen 2026-11-14). Kept on
  * `globalThis`, as db.ts keeps its pool.
  * - The gate (birdeye-gate.ts): every request to Birdeye waits its turn
- *   there, the rate's and the trends', one at a time and 1.1 seconds apart.
+ *   there, the rate's, the trends' and SOL's past hours', one at a time and
+ *   1.1 seconds apart.
  * - The SOL/USD rate (sol-usd.ts): every route that answers in dollars asks
  *   the same cache, so Birdeye is asked for it once a minute at most in all.
  * - The live tokens' trends (market-trends.ts): each token's 24-hour figures
  *   every hour and its 7-day line every 4 hours, asked for behind the
  *   answers, and only where the cluster's charts are Birdeye's: on devnet
  *   and a local chain nothing is fetched.
+ * - SOL's price by the hour (sol-usd-hours.ts): the hours a page shows
+ *   trades of, each asked for once and kept for a year, behind the answers;
+ *   on every cluster, SOL's price being the same on all of them.
  */
 const processBirdeye = globalThis as typeof globalThis & {
   benchBirdeyeGate?: BirdeyeGate;
   benchSolUsd?: SolUsdSource;
   benchMarketTrends?: MarketTrends;
+  benchSolUsdHours?: SolUsdHours;
 };
 function sharedBirdeyeGate(): BirdeyeGate {
   return (processBirdeye.benchBirdeyeGate ??= createBirdeyeGate());
@@ -446,6 +453,21 @@ function sharedTrends(): MarketTrends {
     gate: sharedBirdeyeGate(),
   }));
 }
+function sharedSolUsdHours(): SolUsdHours {
+  return (processBirdeye.benchSolUsdHours ??= createSolUsdHours({
+    apiKey: serverEnv.BIRDEYE_API_KEY,
+    gate: sharedBirdeyeGate(),
+  }));
+}
+
+/**
+ * The SOL hours route's dependencies for this server: the one store of
+ * SOL's past prices of the process (above), and the wall clock.
+ */
+export const solUsdHoursDependencies: SolUsdHoursDependencies = {
+  prices: (hours) => sharedSolUsdHours().prices(hours),
+  now: () => Date.now(),
+};
 
 /**
  * This server's snapshot, SOL/USD rate and token directory: made on first
