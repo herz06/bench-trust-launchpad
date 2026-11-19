@@ -14,7 +14,7 @@ export const RESULTS_DIR = path.join(SPIKE_DIR, "results");
 export const RPC_URL = process.env.RPC_URL ?? "https://api.devnet.solana.com";
 
 /**
- * Whether an RPC URL may be written into a results file: Solana's own public
+ * Whether an RPC URL may be written out as it is: Solana's own public
  * endpoints and a local chain, and nothing else. A provider's URL can carry
  * its key in the query string, in the path or in the host name, so no
  * pattern tells a keyed one apart.
@@ -37,6 +37,23 @@ export function isPublicRpcUrl(url: string): boolean {
     "api.mainnet-beta.solana.com",
   ].includes(parsed.hostname);
 }
+/**
+ * How results files and messages name an RPC (since 2026-11-19): a public
+ * one or a local chain by its URL, any other by its provider's domain alone,
+ * the last two labels of its host. So a provider's RPC with its key, such as
+ * Bench's Helius RPC in `.env.local`, can be used here: its key is never
+ * written down or printed.
+ */
+export function rpcLabel(url: string): string {
+  if (isPublicRpcUrl(url)) return url;
+  try {
+    const labels = new URL(url).hostname.split(".");
+    return `a provider's RPC (${labels.slice(-2).join(".")})`;
+  } catch {
+    return "an RPC";
+  }
+}
+
 export const MAINNET_RPC_URL =
   process.env.MAINNET_RPC_URL ?? "https://api.mainnet-beta.solana.com";
 
@@ -71,7 +88,7 @@ export async function connectDevnet(): Promise<Connection> {
   const genesis = await connection.getGenesisHash();
   if (genesis !== DEVNET_GENESIS_HASH) {
     throw new Error(
-      `RPC_URL ${RPC_URL} is not devnet (genesis ${genesis}). These scripts only run on devnet.`
+      `RPC_URL (${rpcLabel(RPC_URL)}) is not devnet (genesis ${genesis}). These scripts only run on devnet.`
     );
   }
   return connection;

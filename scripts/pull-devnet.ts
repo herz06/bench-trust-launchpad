@@ -610,16 +610,25 @@ async function market(token: LiveToken) {
     throw new Error("the pool or the position can't be read");
   const pool = decodeDammPool(poolAccount.data);
   const position = decodeDammPosition(positionAccount.data);
+  const vault = await tokenAmount(a.tokenVault);
   return {
     pool,
     position,
     /** The unsold tokens in the program's vault. */
-    vault: await tokenAmount(a.tokenVault),
+    vault,
     /** What the pool holds in SOL, Meteora's own share of the fees included. */
     poolSol: await tokenAmount(a.dammTokenBVault),
     saleVault: await balance(a.saleVault),
-    /** The SOL in the owner's position: its liquidity times the price's distance from the minimum. */
-    trustedWith: trustedWithLamports(pool, position),
+    /**
+     * "Trusted with": what the owner's pull would take out of the pool for
+     * them now, besides the fees it claims (app/lib/market/numbers.ts).
+     */
+    trustedWith: trustedWithLamports({
+      pool,
+      position,
+      vaultTokens: vault,
+      restartPending: token.record.restartPending,
+    }),
   };
 }
 
@@ -675,9 +684,9 @@ async function survey() {
         .slice(0, pullKeys.data.keyCount)
         .some((key) => sameKey(Uint8Array.from(key), passkey.publicKey));
     say(
-      `${member.handle} (member ${member.id}): TT ${token.number}, price ${priceLine(m.pool)}, ${formatSol(
+      `${member.handle} (member ${member.id}): TT ${token.number}, price ${priceLine(m.pool)}, trusted with ${formatSol(
         m.trustedWith
-      )} SOL in the position, ${formatTokens(m.vault)} tokens in the vault, pulls ${token.record.pulls}${
+      )} SOL (what a pull would take), ${formatTokens(m.vault)} tokens in the vault, pulls ${token.record.pulls}${
         token.record.restartPending ? ", RESTART OWED" : ""
       }, pull keys ${
         pullKeys.exists
@@ -996,7 +1005,7 @@ async function pull(owner: GeneratedMember) {
     benchFees: await balance(benchFees),
   };
   say(
-    `before: price ${priceLine(before.market.pool)}, ${formatSol(before.market.trustedWith)} SOL in the position, ${formatSol(
+    `before: price ${priceLine(before.market.pool)}, trusted with ${formatSol(before.market.trustedWith)} SOL, ${formatSol(
       before.market.poolSol
     )} SOL in the pool, ${formatTokens(before.market.vault)} tokens in the vault, pulls ${token.record.pulls}, counter ${loaded.input.pullKeys.counter}`
   );
@@ -1048,6 +1057,12 @@ async function pull(owner: GeneratedMember) {
     event.mint === token.mint &&
       event.owner === token.wallet &&
       event.pulls === token.record.pulls + 1
+  );
+  check(
+    "the pool paid out exactly what 'trusted with' said before the pull, besides the fees the pull claimed (no trade in between)",
+    before.market.poolSol - after.market.poolSol - event.feesClaimed ===
+      before.market.trustedWith,
+    `${before.market.poolSol - after.market.poolSol - event.feesClaimed} lamports against ${before.market.trustedWith}`
   );
   check(
     "the owner's wallet gained what the event says was paid, less the fee and the tip it paid",

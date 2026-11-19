@@ -18,7 +18,12 @@ import {
   type DammPosition,
 } from "../damm-pool";
 import { TOTAL_SUPPLY } from "../launch-template";
-import { maxSellTokens } from "../trade/quote";
+import {
+  liquidityAmounts,
+  maxSellTokens,
+  POOL_ENABLED,
+  quoteSellDown,
+} from "../trade/quote";
 
 /** A SOL is 10^9 lamports. */
 const SOL_DECIMALS = 9;
@@ -37,24 +42,52 @@ export const PRICE_DECIMALS = 15;
 export const USD_SIGNIFICANT_DIGITS = 6;
 
 /**
- * "Trusted with": the SOL in the owner's position, in lamports. A position
- * between the pool's minimum price and its maximum holds
- * `liquidity * (sqrtPrice - sqrtMinPrice) / 2^128` lamports, rounded down as
- * DAMM v2 rounds what it pays out. The position's liquidity is what a pull
- * takes out (unlocked) and the anchor slice that stays (locked for good).
+ * "Trusted with": what the owner's pull would take out of the pool for them
+ * right now, in lamports (decided 2026-11-19; docs/creator-withdrawal-
+ * model.md, Fees). Exactly what `withdraw_all` would pay from the pool, so
+ * anyone else's liquidity counts as far as the pull's price drop reaches it:
  *
- * `position` is the program's position in `pool`. A pool's price is never
- * below its minimum.
+ * 1. Removing the position's unlocked liquidity pays its SOL and puts its
+ *    tokens back into the token's vault (quote.ts: liquidityAmounts).
+ * 2. The price drop then offers half the vault, rounded down, to what is
+ *    left in the pool, the anchor and any outsiders' liquidity, and stops
+ *    at the pool's minimum price (quote.ts: quoteSellDown). Its SOL, after
+ *    the pool's fee, is the owner's too.
+ *
+ * 0 where a pull would take nothing or is refused: while a restart is owed
+ * (the program refuses a pull until `reseed` has run), without unlocked
+ * liquidity, at the pool's minimum price, or in a pool Meteora has disabled
+ * (it takes no trade, so the drop would fail, and the pull with it).
+ *
+ * Not in it: the owner's half of the fees the pull claims too, SOL already
+ * waiting for them in the token's SOL vault (My Token shows both as
+ * claimable), and what the pull costs them (its network fee and Jito's
+ * tip). `position` is the program's position in `pool`; a pool's price is
+ * never below its minimum.
  */
-export function trustedWithLamports(
-  pool: Pick<DammPool, "sqrtPrice" | "sqrtMinPrice">,
-  position: Pick<DammPosition, "unlockedLiquidity" | "permanentLockedLiquidity">
-): bigint {
-  return (
-    ((position.unlockedLiquidity + position.permanentLockedLiquidity) *
-      (pool.sqrtPrice - pool.sqrtMinPrice)) >>
-    128n
+export function trustedWithLamports(input: {
+  pool: DammPool;
+  position: Pick<DammPosition, "unlockedLiquidity">;
+  /** The token's vault (`["token_vault", mint]`): its tokens, in base units. */
+  vaultTokens: bigint;
+  /** The launch record's `restart_pending`. */
+  restartPending: boolean;
+}): bigint {
+  const { pool, vaultTokens, restartPending } = input;
+  const unlocked = input.position.unlockedLiquidity;
+  if (
+    restartPending ||
+    unlocked <= 0n ||
+    pool.poolStatus !== POOL_ENABLED ||
+    pool.sqrtPrice <= pool.sqrtMinPrice
+  )
+    return 0n;
+  const removed = liquidityAmounts(pool, unlocked);
+  const drop = quoteSellDown(
+    { ...pool, liquidity: pool.liquidity - unlocked },
+    (vaultTokens + removed.tokens) / 2n
   );
+  return removed.lamports + (drop?.amountOut ?? 0n);
 }
 
 /**

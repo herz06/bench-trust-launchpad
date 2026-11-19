@@ -256,10 +256,12 @@ const trustedAnswer = () => ({
     sol: "71.999999999",
     lamports: "71999999999",
   },
+  // What a pull would take: the position's 10 SOL, less the 1.5% fee its
+  // price drop pays on the anchor's 0.001 SOL.
   trustedWith: {
     usd: "1634.20",
-    sol: "10.000000000",
-    lamports: "10000000000",
+    sol: "9.999985000",
+    lamports: "9999985000",
   },
   launchedAt: 1_800_000_600,
   ownerConfirmed: true,
@@ -924,10 +926,12 @@ describe("GET /api/market/tokens/<number>", () => {
       sol: "199.999999999",
       lamports: "199999999999",
     });
+    // The position's 50 SOL, less the 1.5% fee the pull's price drop pays
+    // on the anchor's 0.005 SOL.
     expect(body.token.trustedWith).toEqual({
-      usd: "8171.00",
-      sol: "50.000000000",
-      lamports: "50000000000",
+      usd: "8170.99",
+      sol: "49.999925000",
+      lamports: "49999925000",
     });
     expect(body.token.price).toEqual({
       usd: "0.00155638",

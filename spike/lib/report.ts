@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import BN from "bn.js";
 import { PublicKey } from "@solana/web3.js";
-import { RESULTS_DIR, RPC_URL } from "./env";
+import { RESULTS_DIR, RPC_URL, rpcLabel } from "./env";
 
 export type Status = "PASS" | "FAIL" | "MEASURED" | "INFO";
 
@@ -78,7 +78,7 @@ export class Report {
     const file = path.join(RESULTS_DIR, `${this.script}.json`);
     const body = {
       script: this.script,
-      rpc: RPC_URL,
+      rpc: rpcLabel(RPC_URL),
       startedAt: this.startedAt.toISOString(),
       finishedAt: new Date().toISOString(),
       counts,

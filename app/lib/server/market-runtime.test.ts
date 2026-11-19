@@ -78,6 +78,7 @@ import {
   saleOwner,
   SOL,
   sqrtPriceWith,
+  trustedWithFor,
   writeLiveToken,
   writeSale,
   writeSettings,
@@ -247,17 +248,23 @@ describe("the server's snapshot", () => {
     const start = w.state.time;
     const first = await writeLiveToken(w.chain, { number: 7, sol: SOL });
     w.state.live = [first];
-    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(SOL);
+    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(
+      trustedWithFor({ sol: SOL })
+    );
 
     // A buy, and another token's launch, two seconds later.
     w.state.time = start + 2_000;
     trade(w.chain, first, 3n * SOL);
     w.state.live.push(await writeLiveToken(w.chain, { number: 12 }));
-    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(SOL);
+    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(
+      trustedWithFor({ sol: SOL })
+    );
 
     w.state.time = start + 5_000;
     const next = await w.snapshot();
-    expect(next?.tokens[0].trustedWithLamports).toBe(3n * SOL);
+    expect(next?.tokens[0].trustedWithLamports).toBe(
+      trustedWithFor({ sol: 3n * SOL })
+    );
     expect(next?.tokens.map((token) => token.number)).toEqual([7]);
 
     w.state.time = start + 55_000;
@@ -378,14 +385,18 @@ describe("the server's snapshot", () => {
     trade(w.chain, token, 2n * SOL);
     const next = await w.snapshot();
     expect(next?.tokens.map(({ number }) => number)).toEqual([7]);
-    expect(next?.tokens[0].trustedWithLamports).toBe(2n * SOL);
+    expect(next?.tokens[0].trustedWithLamports).toBe(
+      trustedWithFor({ sol: 2n * SOL })
+    );
     expect(w.state.lists).toBe(2);
     expect(errors).toEqual(["[market] live-tokens: unreadable"]);
 
     // With a list in hand it is tried again a minute later, not with every snapshot.
     w.state.time = start + 115_000;
     trade(w.chain, token, 4n * SOL);
-    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(4n * SOL);
+    expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(
+      trustedWithFor({ sol: 4n * SOL })
+    );
     expect(w.state.lists).toBe(2);
     w.state.time = start + 120_000;
     await w.snapshot();
@@ -621,10 +632,12 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
             sol: "71.999999999",
             lamports: "71999999999",
           },
+          // The position's 10 SOL, less the 1.5% fee the pull's price drop
+          // pays on the anchor's 0.001 SOL.
           trustedWith: {
             usd: null,
-            sol: "10.000000000",
-            lamports: "10000000000",
+            sol: "9.999985000",
+            lamports: "9999985000",
           },
           launchedAt: 1_800_000_600,
           presaleTokens: "796036174716",
@@ -774,7 +787,9 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       const bought = (await (
         await tokenRoute("12")
       ).json()) as MarketLiveTokenPayload;
-      expect(bought.token.trustedWith.lamports).toBe("1000000000");
+      expect(bought.token.trustedWith.lamports).toBe(
+        trustedWithFor({ sol: SOL }).toString()
+      );
       expect(bought.token.atMinimum).toBe(false);
       expect(bought.holders).toBe(0);
       expect(methods(node.calls).slice(8)).toEqual([

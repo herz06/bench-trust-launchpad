@@ -22,6 +22,7 @@ import {
   ROLES,
   ROLE_INFO,
   RPC_URL,
+  rpcLabel,
   SPIKE_DIR,
   Role,
   connectDevnet,
@@ -153,7 +154,7 @@ run(async () => {
     "setup",
     "RPC is devnet",
     true,
-    `${RPC_URL} (genesis hash is devnet's)`
+    `${rpcLabel(RPC_URL)} (genesis hash is devnet's)`
   );
 
   // 2. Wallets

@@ -1,7 +1,13 @@
 import "server-only";
 import type { Address } from "@solana/kit";
 import {
+  getTokenDecoder,
+  getTokenSize,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token";
+import {
   BENCH_PROGRAM_ADDRESS,
+  findTokenVaultPda,
   getLaunchRecordDecoder,
   getLaunchRecordSize,
   LAUNCH_RECORD_DISCRIMINATOR,
@@ -28,9 +34,10 @@ import type { AccountReader, ChainAccount } from "./token-chain";
 /**
  * Every live token's numbers, as the chain shows them to anyone: the price
  * and the market cap from the token's pool, what its owner is "trusted with"
- * from the program's position in that pool, and the pulls from its launch
- * record (docs/creator-withdrawal-model.md, Template and Fees). Bench's
- * market routes answer from one such snapshot (market-handlers.ts,
+ * (what a pull would take out of that pool for them) from the pool, the
+ * program's position in it and the token's vault, and the pulls from its
+ * launch record (docs/creator-withdrawal-model.md, Template and Fees).
+ * Bench's market routes answer from one such snapshot (market-handlers.ts,
  * market-runtime.ts).
  *
  * Nothing here signs or sends, and nothing is taken from a request: the
@@ -56,7 +63,7 @@ export type TokenMarket = {
   feesTaken: bigint;
   /** The price times the fixed supply. */
   marketCapLamports: bigint;
-  /** The SOL in the owner's position (app/lib/market/numbers.ts). */
+  /** What the owner's pull would take out of the pool for them right now (app/lib/market/numbers.ts). */
   trustedWithLamports: bigint;
   /** Unix time of the launch, in seconds, by the program's clock. */
   launchedAt: number;
@@ -100,29 +107,40 @@ export type MarketChainDependencies = {
 
 /** How many addresses one `getMultipleAccounts` call may name. */
 const ACCOUNTS_PER_READ = 100;
-/** A token's pool and its position always go into the same call. */
-const TOKENS_PER_READ = ACCOUNTS_PER_READ / 2;
+/** A token's pool, its position and its vault always go into the same call. */
+const TOKENS_PER_READ = Math.floor(ACCOUNTS_PER_READ / 3);
 
 /**
- * Where each mint's launch record is. The address follows from the mint and
- * never changes, and working one out takes about a millisecond, so each is
- * worked out once: the snapshot is read every few seconds.
+ * Where each mint's launch record and vault are. The addresses follow from
+ * the mint and never change, and working one out takes about a
+ * millisecond, so each is worked out once: the snapshot is read every few
+ * seconds.
  */
-const launchRecordAddresses = new Map<string, Promise<Address>>();
+const knownAddresses = new Map<string, Promise<Address>>();
 
-function launchRecordAddress(
-  mint: Address,
-  programAddress: Address
+function addressOnce(
+  key: string,
+  find: () => Promise<Address>
 ): Promise<Address> {
-  const key = `${programAddress}/${mint}`;
-  let found = launchRecordAddresses.get(key);
+  let found = knownAddresses.get(key);
   if (!found) {
-    found = findLaunchRecordAddress(mint, programAddress);
-    found.catch(() => launchRecordAddresses.delete(key));
-    launchRecordAddresses.set(key, found);
+    found = find();
+    found.catch(() => knownAddresses.delete(key));
+    knownAddresses.set(key, found);
   }
   return found;
 }
+
+const launchRecordAddress = (mint: Address, programAddress: Address) =>
+  addressOnce(`launch/${programAddress}/${mint}`, () =>
+    findLaunchRecordAddress(mint, programAddress)
+  );
+
+const tokenVaultAddress = (mint: Address, programAddress: Address) =>
+  addressOnce(`vault/${programAddress}/${mint}`, async () => {
+    const [vault] = await findTokenVaultPda({ mint }, { programAddress });
+    return vault;
+  });
 
 /** The launch record in `account` if it is the program's own, with a record's size and discriminator; else null. */
 function launchRecordOf(
@@ -170,23 +188,53 @@ async function read(
   return accounts;
 }
 
-/** A live token whose launch record was read. */
-type Launched = { number: number; mint: Address; record: LaunchRecord };
+/**
+ * The tokens in the token's vault, if `account` is an SPL Token account of
+ * that mint (the program makes it at the vault's address when it creates
+ * the token); else null.
+ */
+function vaultTokensOf(
+  account: ChainAccount | null,
+  mint: Address
+): bigint | null {
+  if (
+    !account ||
+    account.owner !== TOKEN_PROGRAM_ADDRESS ||
+    account.data.length !== getTokenSize()
+  )
+    return null;
+  try {
+    const vault = getTokenDecoder().decode(account.data);
+    return vault.mint === mint ? vault.amount : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A live token whose launch record was read, with its vault's address. */
+type Launched = {
+  number: number;
+  mint: Address;
+  record: LaunchRecord;
+  vault: Address;
+};
 
 /**
- * The token's numbers from its pool and position, or null if they aren't
- * what the numbers take them for: the token's own pool, with the token as
- * token A and wrapped SOL as token B (the price is SOL per token only then),
- * and the position in that pool.
+ * The token's numbers from its pool, position and vault, or null if they
+ * aren't what the numbers take them for: the token's own pool, with the
+ * token as token A and wrapped SOL as token B (the price is SOL per token
+ * only then), the position in that pool, and the vault of that token.
  */
 function marketOf(
   token: Launched,
   pool: DammPool | null,
-  position: DammPosition | null
+  position: DammPosition | null,
+  vaultTokens: bigint | null
 ): TokenMarket | null {
   if (
     !pool ||
     !position ||
+    vaultTokens === null ||
     position.pool !== token.record.pool ||
     pool.tokenAMint !== token.mint ||
     pool.tokenBMint !== WSOL_MINT_ADDRESS ||
@@ -200,7 +248,12 @@ function marketOf(
     sqrtPrice: pool.sqrtPrice,
     feesTaken: pool.feeBPerLiquidity,
     marketCapLamports: tokenMarketCapLamports(pool.sqrtPrice),
-    trustedWithLamports: trustedWithLamports(pool, position),
+    trustedWithLamports: trustedWithLamports({
+      pool,
+      position,
+      vaultTokens,
+      restartPending: token.record.restartPending,
+    }),
     launchedAt: Number(token.record.launchedAt),
     presaleTokens: token.record.tokensBought,
     unpaidTickets: token.record.unpaidTickets,
@@ -217,18 +270,21 @@ function marketOf(
  *
  * 1. the live tokens, from `listLiveTokens`;
  * 2. their launch records (`["launch", mint]`), up to 100 a request: each
- *    names the token's pool and the program's position, and counts its pulls;
- * 3. each token's pool and position, up to 50 tokens a request.
+ *    names the token's pool and the program's position, counts its pulls and
+ *    says whether a restart is owed;
+ * 3. each token's pool, position and vault (`["token_vault", mint]`), up to
+ *    33 tokens a request.
  *
- * A token's pool and position always come from one request, so they are one
- * moment of the chain (the rule in fee-chain.ts): read apart, a position
- * could be answered from a later slot than its pool, and just after a pull
- * the old price would meet the new liquidity. The launch record is read
- * before them, so right after a pull a snapshot can show the new price with
- * the old count of pulls; the next one has both.
+ * A token's pool, position and vault always come from one request, so they
+ * are one moment of the chain (the rule in fee-chain.ts): read apart, a
+ * position could be answered from a later slot than its pool, and just
+ * after a pull the old price would meet the new liquidity. The launch
+ * record is read before them, so right after a pull a snapshot can show the
+ * new price with the old count of pulls; the next one has both.
  *
- * A token whose record, pool or position is missing, isn't the program's or
- * DAMM v2's, or doesn't decode is left out and counted (`leftOut`).
+ * A token whose record, pool, position or vault is missing, isn't the
+ * program's, DAMM v2's or SPL Token's, or doesn't decode is left out and
+ * counted (`leftOut`).
  *
  * Rejects if the tokens can't be listed or a request fails: a snapshot never
  * comes back short. Such an error can carry the RPC's own text, so callers
@@ -239,9 +295,14 @@ export async function readMarketSnapshot(
 ): Promise<MarketSnapshot> {
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const live = await deps.listLiveTokens();
-  const records = await Promise.all(
-    live.map(({ mint }) => launchRecordAddress(mint, programAddress))
-  );
+  const [records, vaults] = await Promise.all([
+    Promise.all(
+      live.map(({ mint }) => launchRecordAddress(mint, programAddress))
+    ),
+    Promise.all(
+      live.map(({ mint }) => tokenVaultAddress(mint, programAddress))
+    ),
+  ]);
 
   const launched: Launched[] = [];
   for (let i = 0; i < live.length; i += ACCOUNTS_PER_READ) {
@@ -253,7 +314,7 @@ export async function readMarketSnapshot(
       const { number, mint } = live[i + index];
       const record = launchRecordOf(account, programAddress);
       if (record && record.mint === mint)
-        launched.push({ number, mint, record });
+        launched.push({ number, mint, record, vault: vaults[i + index] });
     });
   }
 
@@ -262,13 +323,18 @@ export async function readMarketSnapshot(
     const batch = launched.slice(i, i + TOKENS_PER_READ);
     const accounts = await read(
       deps.reader,
-      batch.flatMap(({ record }) => [record.pool, record.position])
+      batch.flatMap(({ record, vault }) => [
+        record.pool,
+        record.position,
+        vault,
+      ])
     );
     batch.forEach((token, index) => {
       const market = marketOf(
         token,
-        dammAccount(accounts[2 * index], decodeDammPool),
-        dammAccount(accounts[2 * index + 1], decodeDammPosition)
+        dammAccount(accounts[3 * index], decodeDammPool),
+        dammAccount(accounts[3 * index + 1], decodeDammPosition),
+        vaultTokensOf(accounts[3 * index + 2], token.mint)
       );
       if (market) tokens.push(market);
     });

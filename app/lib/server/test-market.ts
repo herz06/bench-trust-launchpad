@@ -3,12 +3,19 @@ import {
   getAddressEncoder,
   getProgramDerivedAddress,
   getU128Encoder,
+  none,
   type Address,
 } from "@solana/kit";
+import {
+  AccountState,
+  getTokenEncoder,
+  TOKEN_PROGRAM_ADDRESS,
+} from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findTokenStatePda,
+  findTokenVaultPda,
   getGlobalEncoder,
   getLaunchRecordEncoder,
   getTicketEncoder,
@@ -17,21 +24,23 @@ import {
   TICKET_SEED,
 } from "../../generated/bench";
 import { poolData, positionData } from "../claim-fees/test-accounts";
+import { decodeDammPool } from "../damm-pool";
 import {
   DAMM_V2_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
 import { DAMM_MAX_SQRT_PRICE, launchTemplate } from "../launch-template";
+import { trustedWithLamports } from "../market/numbers";
 import { findLaunchRecordAddress } from "./launch-chain";
 import { rentFor, type FakeChain } from "./test-token-chain";
 
 /**
  * What the market's server tests share (market-chain.test.ts,
  * market-handlers.test.ts, market-runtime.test.ts): live tokens on a fake
- * chain, each with the three accounts a snapshot reads: its launch record,
- * its pool and the program's position in that pool. The pool and the
- * position are written at the offsets `app/lib/damm-pool.ts` reads them
- * from. And a token's state, for tests that list the live tokens the way
+ * chain, each with the four accounts a snapshot reads: its launch record,
+ * its pool, the program's position in that pool and the token's vault. The
+ * pool and the position are written at the offsets `app/lib/damm-pool.ts`
+ * reads them from. And a token's state, for tests that list the live tokens the way
  * the server does.
  *
  * And what a token's page reads while its trusted sale runs
@@ -116,28 +125,77 @@ export type MarketTestToken = {
   launchRecord: Address;
   pool: Address;
   position: Address;
+  /** The token's vault (`["token_vault", mint]`). */
+  vault: Address;
 };
 
+/** What a test token is made of; every field but `number` has a default. */
+export type MarketTestTokenFields = {
+  number: number;
+  /** Lamports in the position. Default 0: the price is the pool's minimum. */
+  sol?: bigint;
+  pulls?: number;
+  lastPullAt?: bigint;
+  restartPending?: boolean;
+  /** Unix time of the launch. Default: 1,800,000,600. */
+  launchedAt?: bigint;
+  /** The position's unlocked liquidity. Default: the launch's, less the anchor. */
+  unlocked?: bigint;
+  /** The position's locked liquidity, the anchor. Default: the launch's anchor. */
+  locked?: bigint;
+  /** Liquidity of other people's positions in the pool. Default: none. */
+  outside?: bigint;
+  /** The pool's liquidity. Default: the position's and the outsiders' together. */
+  poolLiquidity?: bigint;
+  /** The tokens in the token's vault. Default: none. */
+  vaultTokens?: bigint;
+  programAddress?: Address;
+};
+
+/** The position's liquidity and the pool's, as `writeLiveToken` writes them. */
+function liquidityOf(fields: MarketTestTokenFields) {
+  const unlocked =
+    fields.unlocked ?? TEMPLATE.launchLiquidity - TEMPLATE.anchorLiquidity;
+  const locked = fields.locked ?? TEMPLATE.anchorLiquidity;
+  return {
+    unlocked,
+    locked,
+    pool: fields.poolLiquidity ?? unlocked + locked + (fields.outside ?? 0n),
+  };
+}
+
 /**
- * Writes a live token's launch record, pool and position onto `chain`: a
- * token of the template with `sol` lamports in the program's position, which
- * holds the launch liquidity unless `unlocked` and `locked` say otherwise.
+ * The "trusted with" of a token `writeLiveToken` writes with `fields`, as
+ * app/lib/market/numbers.ts works it out (numbers.test.ts holds that to the
+ * program): for the tests of what carries it, which needn't redo its math.
+ */
+export function trustedWithFor(
+  fields: Omit<MarketTestTokenFields, "number">
+): bigint {
+  const liquidity = liquidityOf({ number: 0, ...fields });
+  return trustedWithLamports({
+    pool: decodeDammPool(
+      marketPoolData({
+        mint: addressOf(1, 0),
+        sqrtPrice: sqrtPriceWith(fields.sol ?? 0n),
+        liquidity: liquidity.pool,
+      })
+    ),
+    position: { unlockedLiquidity: liquidity.unlocked },
+    vaultTokens: fields.vaultTokens ?? 0n,
+    restartPending: fields.restartPending ?? false,
+  });
+}
+
+/**
+ * Writes a live token's launch record, pool, position and vault onto
+ * `chain`: a token of the template with `sol` lamports in the program's
+ * position, which holds the launch liquidity unless `unlocked` and `locked`
+ * say otherwise, alone in its pool unless `outside` says otherwise.
  */
 export async function writeLiveToken(
   chain: FakeChain,
-  fields: {
-    number: number;
-    /** Lamports in the position. Default 0: the price is the pool's minimum. */
-    sol?: bigint;
-    pulls?: number;
-    lastPullAt?: bigint;
-    restartPending?: boolean;
-    /** Unix time of the launch. Default: 1,800,000,600. */
-    launchedAt?: bigint;
-    unlocked?: bigint;
-    locked?: bigint;
-    programAddress?: Address;
-  }
+  fields: MarketTestTokenFields
 ): Promise<MarketTestToken> {
   const programAddress = fields.programAddress ?? BENCH_PROGRAM_ADDRESS;
   const mint = addressOf(1, fields.number);
@@ -175,20 +233,45 @@ export async function writeLiveToken(
       executable: false,
       data,
     });
+  const liquidity = liquidityOf(fields);
   damm(
     pool,
-    marketPoolData({ mint, sqrtPrice: sqrtPriceWith(fields.sol ?? 0n) })
+    marketPoolData({
+      mint,
+      sqrtPrice: sqrtPriceWith(fields.sol ?? 0n),
+      liquidity: liquidity.pool,
+    })
   );
   damm(
     position,
     positionData({
       pool,
-      unlocked:
-        fields.unlocked ?? TEMPLATE.launchLiquidity - TEMPLATE.anchorLiquidity,
-      locked: fields.locked ?? TEMPLATE.anchorLiquidity,
+      unlocked: liquidity.unlocked,
+      locked: liquidity.locked,
     })
   );
-  return { number: fields.number, mint, launchRecord, pool, position };
+  const [vault] = await findTokenVaultPda({ mint }, { programAddress });
+  const vaultData = Uint8Array.from(
+    getTokenEncoder().encode({
+      mint,
+      // The token's state owns the vault; a stand-in, which no snapshot reads.
+      owner: addressOf(4, fields.number),
+      amount: fields.vaultTokens ?? 0n,
+      delegate: none(),
+      state: AccountState.Initialized,
+      isNative: none(),
+      delegatedAmount: 0n,
+      closeAuthority: none(),
+    })
+  );
+  chain.set({
+    address: vault,
+    owner: TOKEN_PROGRAM_ADDRESS,
+    lamports: rentFor(vaultData.length),
+    executable: false,
+    data: vaultData,
+  });
+  return { number: fields.number, mint, launchRecord, pool, position, vault };
 }
 
 /**
