@@ -73,7 +73,7 @@ In terms of the SOL in the owner's position: a token holding 1,000 SOL (market c
 - **First cycle:** before any pull, the fee is a direct function of the SOL in the owner's position, so tokens with the same SOL pay the same fee.
 - **After a pull:** the price drops to near the start, so the fee returns to 1.50%.
 - **Later cycles:** with fewer tokens in the position, the price (and market cap) rises faster per SOL, so the fee also falls faster per SOL than in the first cycle. It follows market cap, as intended.
-- **"Trusted with"** (display, leaderboard) stays the SOL in the owner's position.
+- **"Trusted with"** (display, leaderboard) stays SOL-based: what the owner's pull would take out of the pool for them right now (since 2026-11-19; until then the SOL in the owner's position; `creator-withdrawal-model.md`, Fees).
 
 ## 3. Where the fee goes
 
