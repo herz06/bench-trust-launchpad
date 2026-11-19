@@ -472,6 +472,18 @@ describe("Jito's block engine", () => {
     });
   });
 
+  test("sent with the client a member's browser uses: one header, and a time limit on the request", async () => {
+    const f = fetcher(() => json({ result: "id" }));
+    await createBlockEngine(undefined, f.impl).sendBundle(SUBMISSION.wire);
+    expect(f.calls[0].url).toBe(
+      `${JITO_MAINNET_BLOCK_ENGINE_URL}/api/v1/bundles`
+    );
+    expect(f.calls[0].init.headers).toEqual({
+      "content-type": "application/json",
+    });
+    expect(f.calls[0].init.signal).toBeInstanceOf(AbortSignal);
+  });
+
   test("a trailing slash on the URL changes nothing", async () => {
     const f = fetcher(() => json({ result: "id" }));
     await createBlockEngine("https://ny.example/", f.impl).sendBundle(

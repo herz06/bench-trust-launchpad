@@ -30,7 +30,12 @@ import {
 } from "../launch-addresses";
 import { propertyOptions } from "../property-testing";
 import { findPullAccounts } from "../pull/accounts";
-import { JITO_DONT_FRONT_ADDRESS, JITO_TIP_ACCOUNTS } from "../pull/jito";
+import {
+  JITO_DONT_FRONT_ADDRESS,
+  JITO_TIP_ACCOUNTS,
+  MAX_TIP_LAMPORTS,
+  MIN_TIP_LAMPORTS,
+} from "../pull/jito";
 import { buildWithdrawAllInstruction } from "../pull/transactions";
 import {
   anchorDiscriminator,
@@ -96,8 +101,9 @@ const CU_CAP = 400_000;
 const LOADED_CAP = 8 * 1024 * 1024;
 /** The cap the relays had until 2026-11-13: still a value worth trying. */
 const PRIORITY_CAP = 20_000n;
-const MIN_TIP = 1_000n;
-const MAX_TIP = 1_000_000n;
+/** The tip's limits as the relay enforces them (0.005 SOL at the most since 2026-11-19). */
+const MIN_TIP = MIN_TIP_LAMPORTS;
+const MAX_TIP = MAX_TIP_LAMPORTS;
 /** An SPL Token account's rent at 5,080 lamports a byte and 128 bytes more: what Bench's payer lends for the wrapped-SOL account. */
 const WSOL_RENT = (128n + 165n) * 5_080n;
 const SYSTEM = address("11111111111111111111111111111111");
