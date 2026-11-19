@@ -211,7 +211,6 @@ function DepositBox({
   /** The deposit its pop-up asks about, in lamports. */
   const [asking, setAsking] = useState<bigint | null>(null);
 
-  const money = (lamports: bigint) => lamportsLabel(lamports, solUsd);
   // The dollars are worked out with a rate that isn't the chain's, so the
   // SOL that moves stands beside them, to three decimals (decided
   // 2026-11-14).
@@ -326,6 +325,19 @@ function DepositBox({
   const fieldValue = all
     ? lamportsAsTyped(position.walletLamports, unit, solUsd)
     : text;
+  // What the deposit button names, as the buy button does (decided
+  // 2026-11-18): in dollars the field's own figure, so the two never differ
+  // by a cent, then the SOL.
+  const typedDollars = unit === "usd" ? Number(fieldValue) : Number.NaN;
+  const buttonAmount =
+    plan.lamports === null || plan.lamports <= 0n
+      ? null
+      : Number.isFinite(typedDollars) && typedDollars > 0
+        ? `$${typedDollars.toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })} (${formatSol(plan.lamports)})`
+        : moved(plan.lamports);
 
   function type(next: string) {
     setAll(false);
@@ -501,6 +513,7 @@ function DepositBox({
               onClick={submit}
             >
               Deposit
+              {buttonAmount ? ` | ${buttonAmount}` : ""}
             </button>
           </>
         )
@@ -520,7 +533,8 @@ function DepositBox({
             }
             onClick={() => act("withdraw", deposit)}
           >
-            {deposit > 0n ? `Withdraw ${money(deposit)}` : "Withdraw"}
+            {/* What is deposited, as the buy button names its amount (decided 2026-11-18). */}
+            {deposit > 0n ? `Withdraw | ${moved(deposit)}` : "Withdraw"}
           </button>
         </>
       )}
