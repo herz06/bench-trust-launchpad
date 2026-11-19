@@ -1,0 +1,1286 @@
+{
+  "script": "20-dlmm-pro-pull",
+  "rpc": "a provider's RPC (helius-rpc.com)",
+  "startedAt": "2026-11-19T22:57:23.850Z",
+  "finishedAt": "2026-11-19T23:08:10.353Z",
+  "counts": {
+    "INFO": 16,
+    "PASS": 53,
+    "MEASURED": 14
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "where this runs",
+      "status": "INFO",
+      "detail": "devnet, at a thousandth of Bench's sizes: 1 SOL here stands for 1,000"
+    },
+    {
+      "item": "setup",
+      "check": "Meteora's SDK",
+      "status": "INFO",
+      "detail": "every DLMM Pro instruction here is built by @meteora-ag/dlmm-pro-sdk 0.1.3"
+    },
+    {
+      "item": "setup",
+      "check": "DLMM Pro is deployed here",
+      "status": "PASS",
+      "detail": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n: last deployed at slot 510944085, 1830673 bytes, sha256 dffd932a790d1d38…",
+      "data": {
+        "executable": true,
+        "lastDeploySlot": 510944085,
+        "upgradeAuthority": "DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX",
+        "elfBytes": 1830673,
+        "elfSha256": "dffd932a790d1d38bd5cffbc891bf4eff30a14d4a4a891ae12ad53c035fcf1e7"
+      }
+    },
+    {
+      "item": "setup",
+      "check": "devnet's build against mainnet's",
+      "status": "INFO",
+      "detail": "DIFFERENT builds: mainnet's was last deployed at slot 465954434 (1552505 bytes, sha256 c3bdbd628810307f…). What devnet shows may not hold on mainnet; the run on the local fork of mainnet is the one on mainnet's build.",
+      "data": {
+        "devnet": {
+          "executable": true,
+          "lastDeploySlot": 510944085,
+          "upgradeAuthority": "DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX",
+          "elfBytes": 1830673,
+          "elfSha256": "dffd932a790d1d38bd5cffbc891bf4eff30a14d4a4a891ae12ad53c035fcf1e7"
+        },
+        "mainnet": {
+          "executable": true,
+          "lastDeploySlot": 465954434,
+          "upgradeAuthority": "JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd",
+          "elfBytes": 1552505,
+          "elfSha256": "c3bdbd628810307feaee6bb275427db922bf77e655c436fa2f08d713724d5ebf"
+        }
+      }
+    },
+    {
+      "item": "setup",
+      "check": "the floor on DLMM Pro's price grid",
+      "status": "MEASURED",
+      "detail": "tick spacing 64: usable prices are 0.64% apart. The template's starting price is tick -122555; the nearest usable tick is -122560, a starting market cap of 99.9476 SOL (-0.052% against the template's 100 SOL). The range's top is tick 443584."
+    },
+    {
+      "item": "setup",
+      "check": "the payer holds enough devnet SOL",
+      "status": "PASS",
+      "detail": "17.813 SOL (about 14 are in use at the peak; nearly all of it comes back)"
+    },
+    {
+      "item": "setup",
+      "check": "Bench's fee schedule exists on DLMM Pro, for as long as on DAMM v2",
+      "status": "PASS",
+      "detail": "the pool stores a market-cap schedule: 1.50% at the start, 19 steps of 0.06% down to 0.36%, one step for every 15970 basis points the sqrt price has risen; it runs for 4,294,967,295 seconds (about 136 years), the longest a u32 holds. Meteora's cut of the fees is 20% in a launch pool, as on DAMM v2 today",
+      "data": {
+        "mode": 3,
+        "cliffFeeNumerator": "15000000",
+        "reductionFactor": "600000",
+        "sqrtPriceStepBps": 15970,
+        "schedulerExpirationDuration": 4294967295,
+        "numberOfPeriod": 19
+      }
+    },
+    {
+      "item": "A1",
+      "check": "A1: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/2VckJfR49etCyWrGuE3ra9EGpMv3JrR6MPd8hERwokxTzPMpZS6X2vjeSgUyixYWkyYhcGTJwMmJSviu2vGubMaL?cluster=devnet, position https://solscan.io/tx/Tqr991Q5Dsi38BZcBE1a1yFpHBLEemhkK1QSRDDqbYd7yN1cQwonxU1b9G228nXb3uWWmvjRTa2wNc6CEeX3rqn?cluster=devnet, supply https://solscan.io/tx/3JCAv5Fc2fZiGwcSoNZ3skAB55imwLabBfbBKbXDYVoBkDvfJE1nZfugiUgSn4Pt6Mtxaf3KCjztEtck4zsW8Mrr?cluster=devnet",
+      "data": {
+        "pool": "E3f5Vb4QkdjNEbFWUzJtPzYAdczi5PBLr9wNP5UEWeFR",
+        "mint": "C2mcTYvUitKhKZD9ftdjmPxSBesFX1XwifhJ5AVG1C3S",
+        "computeUnits": {
+          "createPool": 48123,
+          "openPosition": 101236,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "A1",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "1,000 SOL in 5 buys: the price is 118.10 times the floor, the market cap 11,803 SOL"
+    },
+    {
+      "item": "A1",
+      "check": "the sale's amount, worked out locally from one read of the pool",
+      "status": "INFO",
+      "detail": "1,932,425.24 tokens are unsold, so at most 966,212.62 may be sold. The whole pool takes 19,067,574.76 on the way to the floor, Bench's own position 19,067,574.76 of that, other people's bids 0. The floor bid holds 0.001 SOL; the sale is 105.06 tokens",
+      "data": {
+        "count": {
+          "vaultTokens": "1932425243120",
+          "cap": "966212621560",
+          "wholePoolToFloor": "19067574756586",
+          "ownShare": "19067574756585",
+          "othersToFloor": "1",
+          "reachesFloor": true,
+          "saleInput": "105055080",
+          "floorFill": "105055079",
+          "stop": null
+        },
+        "bidLamports": "1000",
+        "saleInput": "105055080"
+      }
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): the whole pull is one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/8u23KhGy8S5jtULhh9Yi3QqPnZ5JyAVSeg22KZorCY99LWyxitDj4J1XakUGxFPnXNFt9rD8GQP9cANkPCy12C5?cluster=devnet: 10 instructions and 33 calls inside them (43 of 64; DAMM v2's pull 23), the deepest 3 levels down (4 of 5 once Bench's program makes the calls), 26 accounts of 64, 3 signatures, 838 bytes with a lookup table, 1453 of 4096 with every account inline, 241,345 compute units (DAMM v2's 160,000)",
+      "data": {
+        "instructions": 10,
+        "innerInstructions": 33,
+        "trace": 43,
+        "depth": 3,
+        "accounts": 26,
+        "signatures": 3,
+        "bytesWithTable": 838,
+        "bytesInline": 1453,
+        "computeUnits": 241345,
+        "asOneInstructionAccounts": 30,
+        "asOneInstructionBytes": 1193
+      }
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): the same work as one instruction of Bench's program (estimate)",
+      "status": "MEASURED",
+      "detail": "30 accounts, 2 signatures, 1193 bytes inline (DAMM v2's pull is 1208)"
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): the SOL goes to the owner, and the tokens go back",
+      "status": "PASS",
+      "detail": "the owner's side gained 997.239995 SOL: fees 11.039999 SOL, the position's SOL 986.199999 SOL, the sale of 105.06 tokens 0.000494 SOL, the floor bid 0.001 SOL out and 0.000503 SOL back. 1,932,425.24 tokens went back, tokens only; 134 base units stayed outside",
+      "data": {
+        "parts": {
+          "claimed": "11039999",
+          "removedSol": "986199999",
+          "removedTokens": "1932425243120",
+          "saleIn": "105055080",
+          "saleOut": "494",
+          "bidPlaced": "1000",
+          "bidBack": "503",
+          "tokensBack": "1932425243279"
+        },
+        "gained": "997239995",
+        "expected": "997239995",
+        "tokensLeft": "134"
+      }
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): the price lands exactly on the floor",
+      "status": "PASS",
+      "detail": "from 118.10 times the floor (market cap 11,803 SOL) to 1.000000 times (tick -122560), a fall of 99.153%: exactly the floor"
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): what the floor bid cost",
+      "status": "MEASURED",
+      "detail": "0.000003 SOL: the pull sells 105.06 tokens into its own bid and gets its SOL back less the trading fee on that part",
+      "data": {
+        "cost": "3"
+      }
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): no SOL is left in the pool for anyone to sell into",
+      "status": "PASS",
+      "detail": "the pool's SOL account holds 2.760005 SOL: Meteora's cut of the trading fees, waiting for Meteora, and what Bench's position can still claim, together 2.760003 SOL",
+      "data": {
+        "reserve": "2760005",
+        "owed": "2760003"
+      }
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): right after the pull nobody can sell",
+      "status": "PASS",
+      "detail": "the program: NotConsumingFullAmountIn (6020)"
+    },
+    {
+      "item": "A1",
+      "check": "A1 (floor bid: a buy order at the floor, amount worked out): the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "0.01 SOL bought 2,067.37 tokens and left the price at 1.0021 times the floor: 98.50% of what the curve gives from exactly the floor to there, the rest being the trading fee. https://solscan.io/tx/3X31mvUpYLnCg7VtiWXo94QLHQTkw1NKxjaDMz376MusLn6xyJW6eR3MEJqhskFdvksUdxpK1L6Xo6oka766D7gJ?cluster=devnet"
+    },
+    {
+      "item": "A2",
+      "check": "A2: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/DCsM26htfqvGKfyeaoRyuPJei3TPfASRd3HbskbK8Tqhu5QdQFBwTGNSkkQmxTRGEjKGWyUZALbYx6p4nfpJrgw?cluster=devnet, position https://solscan.io/tx/24BrJ2DEwChkkXHqfkr1L6ftbe9JP3k8JYTgsqtayTikyjKcW7aX19C8DGQq5CqjpsVXmgV4C7popghKJQJh1NHT?cluster=devnet, supply https://solscan.io/tx/4oYf73fK4SH9nv9GY5ay3yNy8zi74uo9LzwnaKYtvz5AJqmmHAKtMh7nKjyEZQd83MhvrmoUBXupraj9kMfA6H1k?cluster=devnet",
+      "data": {
+        "pool": "CMTnHsDb1M4NDzjZvaoarxNoxP79BYvxAPnxS7yU4DTh",
+        "mint": "GH7NweMCYTfZj4a94RwSZg5p38CuwtgJFNS7NsgQ7b2f",
+        "computeUnits": {
+          "createPool": 42123,
+          "openPosition": 93736,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "A2",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "1,000 SOL in 5 buys: the price is 118.10 times the floor, the market cap 11,803 SOL"
+    },
+    {
+      "item": "A2",
+      "check": "the sale's amount, worked out locally from one read of the pool",
+      "status": "INFO",
+      "detail": "1,932,425.24 tokens are unsold, so at most 966,212.62 may be sold. The whole pool takes 19,067,574.76 on the way to the floor, Bench's own position 19,067,574.76 of that, other people's bids 0. The floor bid holds 0.001 SOL; the sale is 105.06 tokens",
+      "data": {
+        "count": {
+          "vaultTokens": "1932425243120",
+          "cap": "966212621560",
+          "wholePoolToFloor": "19067574756586",
+          "ownShare": "19067574756585",
+          "othersToFloor": "1",
+          "reachesFloor": true,
+          "saleInput": "105055080",
+          "floorFill": "105055079",
+          "stop": null
+        },
+        "bidLamports": "1000",
+        "saleInput": "105055080"
+      }
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): the whole pull is one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/5vCXdouHxQqp64xVKufHvCAtTAewD1D2vFwCQjTdddHbmS83gmVLCfuxJjCacdCoTTJauvnXUbKzU2EMs9hA2gHq?cluster=devnet: 9 instructions and 15 calls inside them (24 of 64; DAMM v2's pull 23), the deepest 2 levels down (3 of 5 once Bench's program makes the calls), 20 accounts of 64, 2 signatures, 703 bytes with a lookup table, 1163 of 4096 with every account inline, 164,092 compute units (DAMM v2's 160,000)",
+      "data": {
+        "instructions": 9,
+        "innerInstructions": 15,
+        "trace": 24,
+        "depth": 2,
+        "accounts": 20,
+        "signatures": 2,
+        "bytesWithTable": 703,
+        "bytesInline": 1163,
+        "computeUnits": 164092,
+        "asOneInstructionAccounts": 24,
+        "asOneInstructionBytes": 994
+      }
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): the same work as one instruction of Bench's program (estimate)",
+      "status": "MEASURED",
+      "detail": "24 accounts, 2 signatures, 994 bytes inline (DAMM v2's pull is 1208)"
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): the SOL goes to the owner, and the tokens go back",
+      "status": "PASS",
+      "detail": "the owner's side gained 997.239991 SOL: fees 11.039999 SOL, the position's SOL 986.199999 SOL, the sale of 105.06 tokens 0.000493 SOL, the floor bid 0.001 SOL out and 0.0005 SOL back. 1,932,425.24 tokens went back, tokens only; 134 base units stayed outside",
+      "data": {
+        "parts": {
+          "claimed": "11039999",
+          "removedSol": "986199999",
+          "removedTokens": "1932425243120",
+          "saleIn": "105055080",
+          "saleOut": "493",
+          "bidPlaced": "1000",
+          "bidBack": "500",
+          "tokensBack": "1932425243279"
+        },
+        "gained": "997239991",
+        "expected": "997239991",
+        "tokensLeft": "134"
+      }
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): the price lands within one step below the floor",
+      "status": "PASS",
+      "detail": "from 118.10 times the floor (market cap 11,803 SOL) to 0.996813 times (tick -122592), a fall of 99.156%: 0.3187% below the floor"
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): what the floor bid cost",
+      "status": "MEASURED",
+      "detail": "0.000007 SOL: the pull sells 105.06 tokens into its own bid and gets its SOL back less the trading fee on that part (most of that fee stays claimable by the position)",
+      "data": {
+        "cost": "7"
+      }
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): no SOL is left in the pool for anyone to sell into",
+      "status": "PASS",
+      "detail": "the pool's SOL account holds 2.760009 SOL: Meteora's cut of the trading fees, waiting for Meteora, and what Bench's position can still claim, together 2.760005 SOL",
+      "data": {
+        "reserve": "2760009",
+        "owed": "2760005"
+      }
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): right after the pull nobody can sell",
+      "status": "PASS",
+      "detail": "the program: NotConsumingFullAmountIn (6020)"
+    },
+    {
+      "item": "A2",
+      "check": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out): the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "0.01 SOL bought 2,067.37 tokens and left the price at 1.0021 times the floor: 98.50% of what the curve gives from exactly the floor to there, the rest being the trading fee. https://solscan.io/tx/4FPENxeToS7g28AKqSuP1STwREHxQ1EvbKRtSkpXHtEnqbzvi2BSsXRVVFX5L3A7Kt1ndKpZgqEckvsFZ91vqeEC?cluster=devnet"
+    },
+    {
+      "item": "A3",
+      "check": "A3: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/3hQFweHepgFhYdz3DiwSH7XJCoD9PK7QxQDa2z829AsbNowYtLNcz7ZkjRN1KcgXE5SJQobN5i5aBtUyTinWQCyA?cluster=devnet, position https://solscan.io/tx/4M1XTstntb3v9pKsbX26rPVqKyFNH3GLwsQFYXi3FpRPtk9s661SDZHeNbXqYAT12ja5bma3d8bgrZVK9CtatgXW?cluster=devnet, supply https://solscan.io/tx/4m32BytW9L1Qvgy1cWAC241ovtaXua6rSMRsuYPYnjfMHTXE64rBEvsiCS4GxnEU1BdFZaKUqVdwxfXsyii8QDR3?cluster=devnet",
+      "data": {
+        "pool": "HsxcMJi7CuiEN1efym3xzuaQbXzBEf2tUxFYgrzb6kVM",
+        "mint": "76ou24B3APozy5ur8CLsm8j3v4VQUPJxApXfxc6xZ59B",
+        "computeUnits": {
+          "createPool": 45123,
+          "openPosition": 102736,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "A3",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "1,000 SOL in 5 buys: the price is 118.10 times the floor, the market cap 11,803 SOL"
+    },
+    {
+      "item": "A3",
+      "check": "the sale's amount, worked out locally from one read of the pool",
+      "status": "INFO",
+      "detail": "1,932,425.24 tokens are unsold, so at most 966,212.62 may be sold. The whole pool takes 19,067,574.76 on the way to the floor, Bench's own position 19,067,574.76 of that, other people's bids 0. The floor bid holds 4.5996 SOL; the sale is 966,212.62 tokens",
+      "data": {
+        "count": {
+          "vaultTokens": "1932425243120",
+          "cap": "966212621560",
+          "wholePoolToFloor": "19067574756586",
+          "ownShare": "19067574756585",
+          "othersToFloor": "1",
+          "reachesFloor": true,
+          "saleInput": "105055080",
+          "floorFill": "105055079",
+          "stop": null
+        },
+        "bidLamports": "4599600",
+        "saleInput": "966212621560"
+      }
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): the whole pull is one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/2fvcp8EY7efxTDfiAdkMBBE4z2UrW69FhTWtLEevyAwyMdVSvY16bSgBLTbtLMThjExJLzNU8DT2WsCZpf9MB1Yu?cluster=devnet: 10 instructions and 33 calls inside them (43 of 64; DAMM v2's pull 23), the deepest 3 levels down (4 of 5 once Bench's program makes the calls), 26 accounts of 64, 3 signatures, 838 bytes with a lookup table, 1453 of 4096 with every account inline, 239,844 compute units (DAMM v2's 160,000)",
+      "data": {
+        "instructions": 10,
+        "innerInstructions": 33,
+        "trace": 43,
+        "depth": 3,
+        "accounts": 26,
+        "signatures": 3,
+        "bytesWithTable": 838,
+        "bytesInline": 1453,
+        "computeUnits": 239844,
+        "asOneInstructionAccounts": 30,
+        "asOneInstructionBytes": 1193
+      }
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): the same work as one instruction of Bench's program (estimate)",
+      "status": "MEASURED",
+      "detail": "30 accounts, 2 signatures, 1193 bytes inline (DAMM v2's pull is 1208)"
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): the SOL goes to the owner, and the tokens go back",
+      "status": "PASS",
+      "detail": "the owner's side gained 997.213786 SOL: fees 11.039999 SOL, the position's SOL 986.199999 SOL, the sale of 966,212.62 tokens 4.546175 SOL, the floor bid 4.5996 SOL out and 0.027213 SOL back. 1,932,425.2 tokens went back, tokens only; 335 base units stayed outside",
+      "data": {
+        "parts": {
+          "claimed": "11039999",
+          "removedSol": "986199999",
+          "removedTokens": "1932425243120",
+          "saleIn": "966212621560",
+          "saleOut": "4546175",
+          "bidPlaced": "4599600",
+          "bidBack": "27213",
+          "tokensBack": "1932425200649"
+        },
+        "gained": "997213786",
+        "expected": "997213786",
+        "tokensLeft": "335"
+      }
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): the price lands exactly on the floor",
+      "status": "PASS",
+      "detail": "from 118.10 times the floor (market cap 11,803 SOL) to 1.000000 times (tick -122560), a fall of 99.153%: exactly the floor"
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): what the floor bid cost",
+      "status": "MEASURED",
+      "detail": "0.026212 SOL: the pull sells 966,212.62 tokens into its own bid and gets its SOL back less the trading fee on that part",
+      "data": {
+        "cost": "26212"
+      }
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): no SOL is left in the pool for anyone to sell into",
+      "status": "PASS",
+      "detail": "the pool's SOL account holds 2.786214 SOL: Meteora's cut of the trading fees, waiting for Meteora, and what Bench's position can still claim, together 2.786212 SOL",
+      "data": {
+        "reserve": "2786214",
+        "owed": "2786212"
+      }
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): right after the pull nobody can sell",
+      "status": "PASS",
+      "detail": "the program: NotConsumingFullAmountIn (6020)"
+    },
+    {
+      "item": "A3",
+      "check": "A3 (floor bid: a buy order at the floor, big enough for the whole half): the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "0.01 SOL bought 2,067.37 tokens and left the price at 1.0021 times the floor: 98.50% of what the curve gives from exactly the floor to there, the rest being the trading fee. https://solscan.io/tx/5dZxNgmTwn7G51pVXM5hxusPUfp9YQNGcBUGJBwPaf6DhHViRLQPWsd6R98JHiTpZpTtVtmbL2ncKA2eitEd7fPe?cluster=devnet"
+    },
+    {
+      "item": "B",
+      "check": "B: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/2fHyYkCtenyXF5ZCijhpyaFypsPJSiDd5CiyLrssvgExbwXDSzW8P9K9FRLfYRpXUxkjbhKHnn4CgLuEN5Ecr7y2?cluster=devnet, position https://solscan.io/tx/5ph6iHTQgMRxb9neWqHeicwr2vcmgjoDmC6SqVY2Ljo54tbc9XW6Bj68QpeREatqrSWh8sLduWkYDoCEBazK4GsW?cluster=devnet, supply https://solscan.io/tx/2JPSv376WWhXqErJfaPZbASFFDKAGniFFMQpNQEeBrfrEEwEpBxR7NCb6vF4FC38xTg9a166Cp6jaSvSHXoReUWX?cluster=devnet",
+      "data": {
+        "pool": "9UUNrd27UV8g8Ao9YyCScWtRb5GUeMr9RwPYqQvKEpBq",
+        "mint": "CBvA5sXHvbnzZwnKUMZVQUGfrbGhxKzHArt9ZajtLHqE",
+        "computeUnits": {
+          "createPool": 46623,
+          "openPosition": 92236,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "B",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "10,000 SOL in 5 buys: the price is 10076.17 times the floor, the market cap 1,007,088 SOL"
+    },
+    {
+      "item": "B",
+      "check": "outsiders bid below the market",
+      "status": "INFO",
+      "detail": "100 SOL as liquidity between 40% and 50% of the price (ticks -39552 to -37312): https://solscan.io/tx/4cMysFfR4ouS8Nqjipos5HqwRWastwpsqude1v9YzYKVFzeSpHkP1KPkgKJtxTuMHEp3yKJpjdivTe9E4ZaTpkkb?cluster=devnet; and 50 SOL as a buy order at 10% of the price (tick -53440): https://solscan.io/tx/5GpyCuvzxTtSVmjvmMBXCAd6hDemxveaJQqDhyVENZc8d36pc7VNLySZPfv9Xhgb86krRSRsp8TfdTgQtNeBdq6C?cluster=devnet"
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): worked out locally, the bids take less than half",
+      "status": "PASS",
+      "detail": "209,204.8 tokens are unsold, so at most 104,602.4 may be sold. The whole pool takes 20,805,926.38 on the way to the floor, Bench's own position 20,790,795.2 of that, other people's bids 15,131.19. The floor bid holds 0.001 SOL; the sale is 15,236.24 tokens",
+      "data": {
+        "count": {
+          "vaultTokens": "209204803407",
+          "cap": "104602401703",
+          "wholePoolToFloor": "20805926384228",
+          "ownShare": "20790795196298",
+          "othersToFloor": "15131187930",
+          "reachesFloor": true,
+          "saleInput": "15236243009",
+          "floorFill": "105055079",
+          "stop": null
+        }
+      }
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): the whole pull is one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/4LL8nwC5N2vXt19Q2W338RCZpK6ZoRipA5Ym7idbcCGkwEu3KZH6PvCyTZP7LeRni4UCcC697Wf5RrPcJQdCk5iC?cluster=devnet: 10 instructions and 33 calls inside them (43 of 64; DAMM v2's pull 23), the deepest 3 levels down (4 of 5 once Bench's program makes the calls), 28 accounts of 64, 3 signatures, 842 bytes with a lookup table, 1519 of 4096 with every account inline, 245,311 compute units (DAMM v2's 160,000)",
+      "data": {
+        "instructions": 10,
+        "innerInstructions": 33,
+        "trace": 43,
+        "depth": 3,
+        "accounts": 28,
+        "signatures": 3,
+        "bytesWithTable": 842,
+        "bytesInline": 1519,
+        "computeUnits": 245311,
+        "asOneInstructionAccounts": 32,
+        "asOneInstructionBytes": 1259
+      }
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): the same work as one instruction of Bench's program (estimate)",
+      "status": "MEASURED",
+      "detail": "32 accounts, 2 signatures, 1259 bytes inline (DAMM v2's pull is 1208)"
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): the SOL goes to the owner, and the tokens go back",
+      "status": "PASS",
+      "detail": "the owner's side gained 10,136.019996 SOL: fees 53.759999 SOL, the position's SOL 9,932.799999 SOL, the sale of 15,236.24 tokens 149.460497 SOL, the floor bid 0.001 SOL out and 0.000501 SOL back. 194,073.62 tokens went back, tokens only; 102 base units stayed outside",
+      "data": {
+        "parts": {
+          "claimed": "53759999",
+          "removedSol": "9932799999",
+          "removedTokens": "209204803407",
+          "saleIn": "15236243009",
+          "saleOut": "149460497",
+          "bidPlaced": "1000",
+          "bidBack": "501",
+          "tokensBack": "194073615669"
+        },
+        "gained": "10136019996",
+        "expected": "10136019996",
+        "tokensLeft": "102"
+      }
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): the sale goes through their bids and lands exactly on the floor",
+      "status": "PASS",
+      "detail": "from 10076.17 times the floor (market cap 1,007,088 SOL) to 1.000000 times (tick -122560), a fall of 99.990%. The sale of 15,236.24 tokens brought 149.4605 SOL: the outsiders' 150 SOL, less the trading fee, went to the owner"
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): the amount worked out beforehand was right to the unit",
+      "status": "PASS",
+      "detail": "the sale ended inside the floor bid: 0.000501 SOL of its 0.001 SOL came back unspent, the rest bought the last 105.06 tokens"
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): what is left in the pool's SOL account",
+      "status": "MEASURED",
+      "detail": "the pool's SOL account holds 13.980004 SOL: Meteora's cut of the trading fees, waiting for Meteora, and what Bench's position can still claim, together 13.602001 SOL; the other 0.378003 SOL is the trading fee the outsiders' bids earned on the pull's sale, theirs to claim. None of it is a bid anyone can sell into",
+      "data": {
+        "reserve": "13980004",
+        "owed": "13602001",
+        "outsidersFees": "378003"
+      }
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): right after the pull nobody can sell",
+      "status": "PASS",
+      "detail": "the program: NotConsumingFullAmountIn (6020)"
+    },
+    {
+      "item": "B",
+      "check": "B (outsiders' bids under the half): the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "0.01 SOL bought 2,047.75 tokens and left the price at 1.0214 times the floor: 98.50% of what the curve gives from exactly the floor to there, the rest being the trading fee. https://solscan.io/tx/5igDFH29FsZmnA2kWyLdXF3gHWdDJhi7mDFMn1jY6eJgRe9ARfhR8ZF9vPmg44AbenR2PeVjoF8kzZJFTvFZS6Qo?cluster=devnet"
+    },
+    {
+      "item": "C",
+      "check": "C: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/4mAx8UVEgD7Usxt9zcnS6VN9gmW5JmPwrmbtH53r8nUo2cZQ4rzNWkgEpL7My9UjZvBcWqotqpnUZQueorRQ33Wm?cluster=devnet, position https://solscan.io/tx/42cEhMshmC23dthiwqFBCBBWdFSoSU4x2x3fsrqM2RrWQ2sCbotGhdywXXLVPXwoKKR5auS2NXQ21w9fJS5VpLqY?cluster=devnet, supply https://solscan.io/tx/5GXtVbhg9aTm7jBg7kwzdpcY1ue6umh11PZz1srVWrjVnVqCzZB98UMuapYD2Ycfm3Qdjg9yWomqtX65S6dJMsVq?cluster=devnet",
+      "data": {
+        "pool": "CggmHXChUoJX5ZEZNzjAwjqfS5nvrEEJzaNbMpG4Yphi",
+        "mint": "GW2ULDsLQkFGRyYq4dSjH7Hi3TJCq7KU4u1vgXW4N4sd",
+        "computeUnits": {
+          "createPool": 48123,
+          "openPosition": 96736,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "C",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "10,000 SOL in 5 buys: the price is 10076.17 times the floor, the market cap 1,007,088 SOL"
+    },
+    {
+      "item": "C",
+      "check": "outsiders bid below the market",
+      "status": "INFO",
+      "detail": "a buy wall of 3,000 SOL at half the price (tick -37312): https://solscan.io/tx/2GiJowtMmYebK7jgj7SpxjRKXFMW5jPQBg1zNNqvSuP26BwyCWmK9Cke8K7cZ5tYW4w1kMaNZYizRHxrGa9A1a5i?cluster=devnet; and a buy order of 100 SOL at 10% of the price (tick -53440): https://solscan.io/tx/2Cu5FH8oNWH9jjGMkR4zj5CosXb9o7n5Y1kVFxfvm49FBj1JLGuJcsyEgLCpTD87FJoRfPCfZvEv1A7hAWHkZ1MB?cluster=devnet"
+    },
+    {
+      "item": "C",
+      "check": "C (outsiders' bids over the half): worked out locally, the bids take more than half",
+      "status": "PASS",
+      "detail": "209,204.8 tokens are unsold, so at most 104,602.4 may be sold. The whole pool takes 20,936,888.55 on the way to the floor, Bench's own position 20,790,795.2 of that, other people's bids 146,093.36. The floor bid holds 0.001 SOL; the sale is 104,602.4 tokens. The sale is expected to stop at 5036.03 times the floor (tick -37312)",
+      "data": {
+        "count": {
+          "vaultTokens": "209204803407",
+          "cap": "104602401703",
+          "wholePoolToFloor": "20936888554883",
+          "ownShare": "20790795196298",
+          "othersToFloor": "146093358585",
+          "reachesFloor": false,
+          "saleInput": "104602401703",
+          "floorFill": "0",
+          "stop": {
+            "sqrtPrice": "2855883224112112071",
+            "tickId": -37312
+          }
+        }
+      }
+    },
+    {
+      "item": "C",
+      "check": "C (outsiders' bids over the half): the whole pull is one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/cG3gCg5wPkfkGRqpmKYRKWY3PvmJTRTCJnioszbtDm1PsEA78TrSx9CHeUbQwHDhc16DCnJQVTQq8umQsoFzL91?cluster=devnet: 11 instructions and 36 calls inside them (47 of 64; DAMM v2's pull 23), the deepest 3 levels down (4 of 5 once Bench's program makes the calls), 28 accounts of 64, 3 signatures, 875 bytes with a lookup table, 1552 of 4096 with every account inline, 256,853 compute units (DAMM v2's 160,000)",
+      "data": {
+        "instructions": 11,
+        "innerInstructions": 36,
+        "trace": 47,
+        "depth": 3,
+        "accounts": 28,
+        "signatures": 3,
+        "bytesWithTable": 875,
+        "bytesInline": 1552,
+        "computeUnits": 256853,
+        "asOneInstructionAccounts": 32,
+        "asOneInstructionBytes": 1259
+      }
+    },
+    {
+      "item": "C",
+      "check": "C (outsiders' bids over the half): the same work as one instruction of Bench's program (estimate)",
+      "status": "MEASURED",
+      "detail": "32 accounts, 2 signatures, 1259 bytes inline (DAMM v2's pull is 1208)"
+    },
+    {
+      "item": "C",
+      "check": "C (outsiders' bids over the half): the SOL goes to the owner, and the tokens go back",
+      "status": "PASS",
+      "detail": "the owner's side gained 12,484.70027 SOL: fees 53.759999 SOL, the position's SOL 9,932.799999 SOL, the sale of 104,602.4 tokens 2,498.140272 SOL, the floor bid 0.001 SOL out and 0.001 SOL back. 104,602.4 tokens went back, tokens only; 1 base units stayed outside",
+      "data": {
+        "parts": {
+          "claimed": "53759999",
+          "removedSol": "9932799999",
+          "removedTokens": "209204803407",
+          "saleIn": "104602401703",
+          "saleOut": "2498140272",
+          "bidPlaced": "1000",
+          "bidBack": "1000",
+          "tokensBack": "104602401997"
+        },
+        "gained": "12484700270",
+        "expected": "12484700270",
+        "tokensLeft": "1"
+      }
+    },
+    {
+      "item": "C",
+      "check": "C (outsiders' bids over the half): the sale stops inside their bid, where the local count said",
+      "status": "PASS",
+      "detail": "from 10076.17 times the floor (market cap 1,007,088 SOL) to 5036.032197 times (tick -37312), a fall of 50.020%. It sold the half, 104,602.4 tokens, for 2,498.14 SOL of the outsiders' SOL, which went to the owner"
+    },
+    {
+      "item": "C",
+      "check": "C (outsiders' bids over the half): the floor bid comes back untouched, and the tokens go back at once",
+      "status": "PASS",
+      "detail": "all 0.001 SOL of the floor bid came back. 104,602.4 tokens went into a new range of the same position, from tick -37248 (5068.36 times the floor) up: nothing waits for the price to fall further"
+    },
+    {
+      "item": "D",
+      "check": "D: holders sell into what is left of the bids, and the market ends below the new cycle",
+      "status": "PASS",
+      "detail": "holders sold 41,490.96 tokens for 590.7 SOL: https://solscan.io/tx/4UAPQxXDn3JuTvmFV1RAXfPxsDYwrBF68JDxQ1oRV6r7xman78VJP3kEBkh8UmHcR8U2vxtZGsYPErvq6Pd6sfJv?cluster=devnet. Now the last trade is at 1003.91 times the floor (tick -53441) and the cheapest tokens for sale are at 5068.36 times (tick -37248), with nothing in between: a first buy lifts the price 405% before it buys a token"
+    },
+    {
+      "item": "D1",
+      "check": "D1: a buy crosses the empty prices, and the price is where the tokens are",
+      "status": "PASS",
+      "detail": "the stand-in bought 0.041289 tokens for 0.001 SOL (1000 lamports): the price went from 1003.91 to 5068.37 times the floor in one swap: https://solscan.io/tx/5yuFpLmztBG7zJKcDtzwcGQzcGEgCgfDeQfvLMjBmaTfLXDfkgacazaC8vx5ZAhF7GENnPq6PQmJ38uoSGa6EM5M?cluster=devnet. 47,447 compute units, 14 calls",
+      "data": {
+        "lamports": "1000",
+        "computeUnits": 47447,
+        "trace": 14,
+        "from": -53441,
+        "to": -37248
+      }
+    },
+    {
+      "item": "D2",
+      "check": "D2: the market is below the cycle again",
+      "status": "PASS",
+      "detail": "after another buy order at tick -53504 and holders' sales into it, the last trade is at 997.50 times the floor (tick -53505)"
+    },
+    {
+      "item": "D2",
+      "check": "D2: the unsold tokens move down to the market in one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/2Djpo76Uc3pwBFzFhyA61NtJqxQ2iLjAh7c2QMZvWrSe6GTQynraRztJHmgHApyEE6Qm63KKGvCjffAsXLSfUZeh?cluster=devnet: the tokens left the range from tick -37248 and went into a new one from tick -53504 (997.50 times the floor), the first usable price above the market; the price didn't move. 5 instructions and 8 calls inside them, 21 accounts, 508 bytes with a lookup table (999 inline), 74,901 compute units. The SOL that buyers had paid into the old range, 0 SOL, came out to the owner's side",
+      "data": {
+        "computeUnits": 74901,
+        "trace": 13,
+        "accounts": 21,
+        "bytesInline": 999,
+        "moved": {
+          "tickLowerId": -53504,
+          "tickUpperId": 443584
+        }
+      }
+    },
+    {
+      "item": "D2",
+      "check": "D2: the next buy starts right above the market",
+      "status": "PASS",
+      "detail": "0.01 SOL bought 2.0987 tokens and lifted the price 0.00%: https://solscan.io/tx/5k4kuMNsHQghcdr763aq46kyMYb7D3h151Pow6mMVRhgbx5zePpLaUw22UmgbTt1EehjKWNCXL4pNvSHMKHhfkTo?cluster=devnet"
+    },
+    {
+      "item": "E",
+      "check": "E: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/51dpKEi7qTCh8wttpvuLsS9cphAu8NQ1BfrkHJatPbMAfDT7DfGVqg7HYUR3QE2d8RvB1xQiHYYSUWZY67RRUj2m?cluster=devnet, position https://solscan.io/tx/26wMWdmr6A72Lbx5ZrMpx6Vvhx71o1yCHeBnLb2bVyr1tXyQ5okwZAB7aLxFBigKLK2sjkeWxFwmUymfMuy7qsU1?cluster=devnet, supply https://solscan.io/tx/2Zj7Eju7hpoik1z3u5KTkERuQtc1skVm9jjnGW2SnQgt8cR74CL5pax33fixMgv3uUK2dGaV81Tgp5USri7LbsPB?cluster=devnet",
+      "data": {
+        "pool": "EndRE667vHYrzbnrJuqecmQPKwPy3oPHfoHDfcx9STyS",
+        "mint": "E6zhjLEW9E7remUB6AnV4pVwRD3rHr1B1B83BxYmyUue",
+        "computeUnits": {
+          "createPool": 45123,
+          "openPosition": 98236,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "E",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "1,000 SOL in 5 buys: the price is 118.10 times the floor, the market cap 11,803 SOL"
+    },
+    {
+      "item": "E",
+      "check": "E: a sale larger than the pool can take fails whole",
+      "status": "PASS",
+      "detail": "with a floor bid of 0.001 SOL, which takes 210.11 tokens: the amount worked out (79,844.35 tokens) lands on the floor in a simulation. 80,264.57 tokens, more than the bid can take, is refused with NotConsumingFullAmountIn (6020): the pool can't take the whole sale with the tick arrays the pull names. Nothing moves"
+    },
+    {
+      "item": "E",
+      "check": "E: a bid added after the amount was worked out makes the pull fail whole",
+      "status": "PASS",
+      "detail": "an outsider added 20 SOL of bids (https://solscan.io/tx/3tuvuBQRPz98poQCnjWkKfJKFc5UPAd6SdKwKcJwiWyebnBxK3Ma2FrmXimR5dtXnbzTF9sJQ5hvsV3Fxs7GUUL4?cluster=devnet). The pull built before is refused with ExceededSlippage (6019): the sale stops above the floor, and the tokens can't go back at the floor, tokens only, from there. Nothing moves, and a pull built again goes through. A program could decide there instead of failing; a wallet's transaction can't"
+    },
+    {
+      "item": "E",
+      "check": "E: a bid removed after the amount was worked out makes the pull fail whole",
+      "status": "PASS",
+      "detail": "the pull worked out with both bids in the pool (170,762.16 tokens) lands on the floor in a simulation. After the outsider took one bid back (https://solscan.io/tx/462tdDbXhNqowydkrfNBCDuYFhMJYU2thmtLF7H5dAuLA2yZYQfU775eDZFe9pc2E7mqRDE5cKo7baDaLA6dCxVU?cluster=devnet), the same pull carries the tokens that bid would have taken into the small floor bid, and is refused with NotConsumingFullAmountIn (6020): the pool can't take the whole sale with the tick arrays the pull names"
+    },
+    {
+      "item": "E",
+      "check": "E: a floor bid for the whole half, naming the tick arrays that hold bids",
+      "status": "MEASURED",
+      "detail": "one pull, built once: it sells the half (966,212.62 tokens) into whatever bids are there and its own floor bid of 4.5996 SOL. As built: lands on the floor. After an outsider placed a bid in a tick array nothing was in (https://solscan.io/tx/22ZZEgA9AJqdfCWNfnghcVQvsx71f5kck5MS8UqZ4AyXaVTZhyfaVC4nVZtQBZQfAzMDRoZHiWUYLPuTYhfQkUSf?cluster=devnet): refused with NotConsumingFullAmountIn (6020): the pool can't take the whole sale with the tick arrays the pull names. After every outside bid was taken back: lands on the floor",
+      "data": {
+        "asBuilt": {
+          "ok": true,
+          "error": null,
+          "onFloor": true,
+          "computeUnits": 248260
+        },
+        "afterAdd": {
+          "ok": false,
+          "error": "NotConsumingFullAmountIn (6020)",
+          "onFloor": false,
+          "computeUnits": 160881
+        },
+        "afterRemoval": {
+          "ok": true,
+          "error": null,
+          "onFloor": true,
+          "computeUnits": 242174
+        }
+      }
+    },
+    {
+      "item": "E",
+      "check": "E: a floor bid for the whole half, naming every tick array down to the floor, stays good while bids come and go",
+      "status": "PASS",
+      "detail": "the same pull, but naming all 6 tick arrays between the market and the floor (3 of them didn't exist when it was built; naming an array that doesn't exist is refused with Anchor's AccountOwnedByWrongProgram (3007), so 3 empty ones were created first, which anyone may do). As built: lands on the floor. After the bid in the empty tick array: lands on the floor. After every outside bid was taken back: lands on the floor. Nothing has to be worked out beforehand; it holds as long as outside bids take less than the half",
+      "data": {
+        "arrays": 6,
+        "missingWhenBuilt": 3,
+        "created": 3,
+        "asBuilt": {
+          "ok": true,
+          "error": null,
+          "onFloor": true,
+          "computeUnits": 242007
+        },
+        "afterAdd": {
+          "ok": true,
+          "error": null,
+          "onFloor": true,
+          "computeUnits": 247424
+        },
+        "afterRemoval": {
+          "ok": true,
+          "error": null,
+          "onFloor": true,
+          "computeUnits": 235919
+        }
+      }
+    },
+    {
+      "item": "E",
+      "check": "E: that pull, built before three changes of the bids, lands exactly on the floor",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/5zX1z7EU4vCucsiDVZ1nCf6GfLuALpAnLLCrinag2Nir6VkmzoYVDDfdZsr6VWisG7FNYvR7S9AgFSsVK2Z7wEvY?cluster=devnet: from 118.10 times the floor (market cap 11,803 SOL) to 1.000000 times (tick -122560), a fall of 99.153%; 235,919 compute units with 6 tick arrays named"
+    },
+    {
+      "item": "F",
+      "check": "F: launched like a Bench token",
+      "status": "PASS",
+      "detail": "a launch pool against wrapped SOL at the floor (tick -122560), fees in SOL only; the position holds 21,000,000 tokens and no SOL, from tick -122560 to 443584. Pool https://solscan.io/tx/3ZGZLRpejyBhDvsYNVYNH8eiyt7q69tRkdRiqeHEA42gDUEN63cVUzr8BhpqZGfazqgqLLtY8imD8UytyqesSdNB?cluster=devnet, position https://solscan.io/tx/4bUeuV2wzdC3hPQ4fqc9yGyJt3rnHhKZCsw164xqc3t3gv2tXgqaCHfPe2CVHfx9B3VMkkVvYdn9J77JwfVPkzg?cluster=devnet, supply https://solscan.io/tx/2vMbvdzPvWkDV1Z6XBrHC75bpq5gCMURnsf1yFsdKXZMdh1b9ThSj2jZZUCvKzKyHNLpHNYaf3KkoJhbycQZYRMn?cluster=devnet",
+      "data": {
+        "pool": "4Cez9Y68vvHneMzJN8azGHSYRvvSWRdSh1frqqRjdL4M",
+        "mint": "2ikgRmwB1MiaHBhpYTG7rpv5RXQaMHamTc2i6jsKetYw",
+        "computeUnits": {
+          "createPool": 48123,
+          "openPosition": 95236,
+          "addSupply": 31490
+        }
+      }
+    },
+    {
+      "item": "F",
+      "check": "holders bought",
+      "status": "INFO",
+      "detail": "1,000 SOL in 5 buys: the price is 118.10 times the floor, the market cap 11,803 SOL"
+    },
+    {
+      "item": "F",
+      "check": "an outsider puts many tiny buy orders in the way",
+      "status": "INFO",
+      "detail": "100 buy orders of 1000 lamports each, on the 100 usable prices just below the market, the lowest 47% below it. It cost them 0.1561 SOL (not scaled: rent is the same everywhere), nearly all of it rent they get back when they cancel"
+    },
+    {
+      "item": "F",
+      "check": "F: what one small order in the way costs a swap",
+      "status": "MEASURED",
+      "detail": "a holder's sale that stops before the first order uses 48,605 compute units, one through 50 of them 341,921, one through all 100 636,818: about 5,882 compute units for every order passed",
+      "data": {
+        "none": 48605,
+        "half": 341921,
+        "all": 636818,
+        "perStep": 5882.13
+      }
+    },
+    {
+      "item": "F",
+      "check": "F (100 small orders in the way): the whole pull is one transaction",
+      "status": "PASS",
+      "detail": "https://solscan.io/tx/sqHmRWo4dDVJ9q86oktvq9kM9wkdESMd59rroWp2M48prZWVVWQTzczfps7P6q4qWNW9TQz9PyXkWhtjfZZH5oH?cluster=devnet: 10 instructions and 33 calls inside them (43 of 64; DAMM v2's pull 23), the deepest 3 levels down (4 of 5 once Bench's program makes the calls), 27 accounts of 64, 3 signatures, 840 bytes with a lookup table, 1486 of 4096 with every account inline, 532,681 compute units (DAMM v2's 160,000)",
+      "data": {
+        "instructions": 10,
+        "innerInstructions": 33,
+        "trace": 43,
+        "depth": 3,
+        "accounts": 27,
+        "signatures": 3,
+        "bytesWithTable": 840,
+        "bytesInline": 1486,
+        "computeUnits": 532681,
+        "asOneInstructionAccounts": 31,
+        "asOneInstructionBytes": 1226
+      }
+    },
+    {
+      "item": "F",
+      "check": "F (100 small orders in the way): the same work as one instruction of Bench's program (estimate)",
+      "status": "MEASURED",
+      "detail": "31 accounts, 2 signatures, 1226 bytes inline (DAMM v2's pull is 1208)"
+    },
+    {
+      "item": "F",
+      "check": "F (100 small orders in the way): the SOL goes to the owner, and the tokens go back",
+      "status": "PASS",
+      "detail": "the owner's side gained 997.338795 SOL: fees 11.039999 SOL, the position's SOL 986.199999 SOL, the sale of 356 tokens 0.099294 SOL, the floor bid 0.001 SOL out and 0.000503 SOL back. 1,932,174.3 tokens went back, tokens only; 448 base units stayed outside",
+      "data": {
+        "parts": {
+          "claimed": "11039999",
+          "removedSol": "986199999",
+          "removedTokens": "1932425243120",
+          "saleIn": "355999165",
+          "saleOut": "99294",
+          "bidPlaced": "1000",
+          "bidBack": "503",
+          "tokensBack": "1932174298880"
+        },
+        "gained": "997338795",
+        "expected": "997338795",
+        "tokensLeft": "448"
+      }
+    },
+    {
+      "item": "F",
+      "check": "F: the pull passes all 100 small orders and lands exactly on the floor",
+      "status": "PASS",
+      "detail": "from 118.10 times the floor (market cap 11,803 SOL) to 1.000000 times (tick -122560), a fall of 99.153%; other people's bids took 250.9441 tokens"
+    },
+    {
+      "item": "F",
+      "check": "F: how many such orders one pull can pass",
+      "status": "MEASURED",
+      "detail": "the same pull with no order in the way uses 232,345 compute units in a simulation, with 100 in the way 532,681: about 3,003 for each order passed. A transaction may use 1,400,000, so about 388 orders fit in one pull. Between the floor and a price 100 times above it there are 719 usable prices at tick spacing 64 (179 at 256); up to 10,000 times, 1439 (359 at 256). Past what fits, a pull can only sell as far as it gets and stops there, as in scenario C",
+      "data": {
+        "baseline": 232345,
+        "withOrders": 532681,
+        "perOrderInPull": 3003.36,
+        "ordersThatFit": 388,
+        "usablePrices": {
+          "100x at 64": 719,
+          "100x at 256": 179,
+          "10000x at 64": 1439,
+          "10000x at 256": 359
+        }
+      }
+    }
+  ],
+  "cluster": "devnet",
+  "tickSpacing": 64,
+  "scale": "1 SOL here stands for 1,000 SOL of Bench's sizes (template 0.1 SOL)",
+  "template": {
+    "supply": "21000000000000",
+    "m0Lamports": "100000000",
+    "tickSpacing": 64,
+    "exactTick": -122555,
+    "floorTick": -122560,
+    "topTick": 443584,
+    "floorSqrtPrice": "40243541867763990",
+    "snappedM0Lamports": "99947570"
+  },
+  "scenarios": [
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F"
+  ],
+  "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
+  "deployment": {
+    "here": {
+      "executable": true,
+      "lastDeploySlot": 510944085,
+      "upgradeAuthority": "DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX",
+      "elfBytes": 1830673,
+      "elfSha256": "dffd932a790d1d38bd5cffbc891bf4eff30a14d4a4a891ae12ad53c035fcf1e7"
+    },
+    "accessRegistry": {
+      "executable": true,
+      "lastDeploySlot": 515512882,
+      "upgradeAuthority": "DHLXnJdACTY83yKwnUkeoDjqi4QBbsYGa1v8tJL76ViX",
+      "elfBytes": 139905,
+      "elfSha256": "8fccfa207965ec6ae99c09e46a00cfcccc9c01ad2773b0390190c1d37842e734"
+    },
+    "mainnet": {
+      "executable": true,
+      "lastDeploySlot": 465954434,
+      "upgradeAuthority": "JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd",
+      "elfBytes": 1552505,
+      "elfSha256": "c3bdbd628810307feaee6bb275427db922bf77e655c436fa2f08d713724d5ebf"
+    }
+  },
+  "feeSchedule": {
+    "mode": 3,
+    "cliffFeeNumerator": "15000000",
+    "reductionFactor": "600000",
+    "sqrtPriceStepBps": 15970,
+    "schedulerExpirationDuration": 4294967295,
+    "numberOfPeriod": 19
+  },
+  "A1": {
+    "name": "A1 (floor bid: a buy order at the floor, amount worked out)",
+    "pool": "E3f5Vb4QkdjNEbFWUzJtPzYAdczi5PBLr9wNP5UEWeFR",
+    "count": {
+      "vaultTokens": "1932425243120",
+      "cap": "966212621560",
+      "wholePoolToFloor": "19067574756586",
+      "ownShare": "19067574756585",
+      "othersToFloor": "1",
+      "reachesFloor": true,
+      "saleInput": "105055080",
+      "floorFill": "105055079",
+      "stop": null
+    },
+    "limits": {
+      "instructions": 10,
+      "innerInstructions": 33,
+      "trace": 43,
+      "depth": 3,
+      "accounts": 26,
+      "signatures": 3,
+      "bytesWithTable": 838,
+      "bytesInline": 1453,
+      "computeUnits": 241345,
+      "asOneInstructionAccounts": 30,
+      "asOneInstructionBytes": 1193
+    },
+    "parts": {
+      "claimed": "11039999",
+      "removedSol": "986199999",
+      "removedTokens": "1932425243120",
+      "saleIn": "105055080",
+      "saleOut": "494",
+      "bidPlaced": "1000",
+      "bidBack": "503",
+      "tokensBack": "1932425243279"
+    },
+    "floorBidCost": "3"
+  },
+  "A2": {
+    "name": "A2 (floor bid: SOL-only liquidity below the floor, amount worked out)",
+    "pool": "CMTnHsDb1M4NDzjZvaoarxNoxP79BYvxAPnxS7yU4DTh",
+    "count": {
+      "vaultTokens": "1932425243120",
+      "cap": "966212621560",
+      "wholePoolToFloor": "19067574756586",
+      "ownShare": "19067574756585",
+      "othersToFloor": "1",
+      "reachesFloor": true,
+      "saleInput": "105055080",
+      "floorFill": "105055079",
+      "stop": null
+    },
+    "limits": {
+      "instructions": 9,
+      "innerInstructions": 15,
+      "trace": 24,
+      "depth": 2,
+      "accounts": 20,
+      "signatures": 2,
+      "bytesWithTable": 703,
+      "bytesInline": 1163,
+      "computeUnits": 164092,
+      "asOneInstructionAccounts": 24,
+      "asOneInstructionBytes": 994
+    },
+    "parts": {
+      "claimed": "11039999",
+      "removedSol": "986199999",
+      "removedTokens": "1932425243120",
+      "saleIn": "105055080",
+      "saleOut": "493",
+      "bidPlaced": "1000",
+      "bidBack": "500",
+      "tokensBack": "1932425243279"
+    },
+    "floorBidCost": "7"
+  },
+  "A3": {
+    "name": "A3 (floor bid: a buy order at the floor, big enough for the whole half)",
+    "pool": "HsxcMJi7CuiEN1efym3xzuaQbXzBEf2tUxFYgrzb6kVM",
+    "count": {
+      "vaultTokens": "1932425243120",
+      "cap": "966212621560",
+      "wholePoolToFloor": "19067574756586",
+      "ownShare": "19067574756585",
+      "othersToFloor": "1",
+      "reachesFloor": true,
+      "saleInput": "105055080",
+      "floorFill": "105055079",
+      "stop": null
+    },
+    "limits": {
+      "instructions": 10,
+      "innerInstructions": 33,
+      "trace": 43,
+      "depth": 3,
+      "accounts": 26,
+      "signatures": 3,
+      "bytesWithTable": 838,
+      "bytesInline": 1453,
+      "computeUnits": 239844,
+      "asOneInstructionAccounts": 30,
+      "asOneInstructionBytes": 1193
+    },
+    "parts": {
+      "claimed": "11039999",
+      "removedSol": "986199999",
+      "removedTokens": "1932425243120",
+      "saleIn": "966212621560",
+      "saleOut": "4546175",
+      "bidPlaced": "4599600",
+      "bidBack": "27213",
+      "tokensBack": "1932425200649"
+    },
+    "floorBidCost": "26212"
+  },
+  "B": {
+    "name": "B (outsiders' bids under the half)",
+    "pool": "9UUNrd27UV8g8Ao9YyCScWtRb5GUeMr9RwPYqQvKEpBq",
+    "count": {
+      "vaultTokens": "209204803407",
+      "cap": "104602401703",
+      "wholePoolToFloor": "20805926384228",
+      "ownShare": "20790795196298",
+      "othersToFloor": "15131187930",
+      "reachesFloor": true,
+      "saleInput": "15236243009",
+      "floorFill": "105055079",
+      "stop": null
+    },
+    "limits": {
+      "instructions": 10,
+      "innerInstructions": 33,
+      "trace": 43,
+      "depth": 3,
+      "accounts": 28,
+      "signatures": 3,
+      "bytesWithTable": 842,
+      "bytesInline": 1519,
+      "computeUnits": 245311,
+      "asOneInstructionAccounts": 32,
+      "asOneInstructionBytes": 1259
+    },
+    "parts": {
+      "claimed": "53759999",
+      "removedSol": "9932799999",
+      "removedTokens": "209204803407",
+      "saleIn": "15236243009",
+      "saleOut": "149460497",
+      "bidPlaced": "1000",
+      "bidBack": "501",
+      "tokensBack": "194073615669"
+    }
+  },
+  "C": {
+    "name": "C (outsiders' bids over the half)",
+    "pool": "CggmHXChUoJX5ZEZNzjAwjqfS5nvrEEJzaNbMpG4Yphi",
+    "count": {
+      "vaultTokens": "209204803407",
+      "cap": "104602401703",
+      "wholePoolToFloor": "20936888554883",
+      "ownShare": "20790795196298",
+      "othersToFloor": "146093358585",
+      "reachesFloor": false,
+      "saleInput": "104602401703",
+      "floorFill": "0",
+      "stop": {
+        "sqrtPrice": "2855883224112112071",
+        "tickId": -37312
+      }
+    },
+    "limits": {
+      "instructions": 11,
+      "innerInstructions": 36,
+      "trace": 47,
+      "depth": 3,
+      "accounts": 28,
+      "signatures": 3,
+      "bytesWithTable": 875,
+      "bytesInline": 1552,
+      "computeUnits": 256853,
+      "asOneInstructionAccounts": 32,
+      "asOneInstructionBytes": 1259
+    },
+    "parts": {
+      "claimed": "53759999",
+      "removedSol": "9932799999",
+      "removedTokens": "209204803407",
+      "saleIn": "104602401703",
+      "saleOut": "2498140272",
+      "bidPlaced": "1000",
+      "bidBack": "1000",
+      "tokensBack": "104602401997"
+    },
+    "cycle": {
+      "tickLowerId": -37248,
+      "tickUpperId": 443584
+    }
+  },
+  "D": {
+    "firstBuy": {
+      "lamports": "1000",
+      "computeUnits": 47447,
+      "trace": 14
+    },
+    "move": {
+      "computeUnits": 74901,
+      "trace": 13,
+      "accounts": 21,
+      "bytesInline": 999
+    }
+  },
+  "E": {
+    "pool": "EndRE667vHYrzbnrJuqecmQPKwPy3oPHfoHDfcx9STyS",
+    "tooLarge": "NotConsumingFullAmountIn (6020)",
+    "bidAdded": "ExceededSlippage (6019)",
+    "bidRemoved": "NotConsumingFullAmountIn (6020)",
+    "wholeHalfNamedArrays": {
+      "asBuilt": {
+        "ok": true,
+        "error": null,
+        "onFloor": true,
+        "computeUnits": 248260
+      },
+      "afterAdd": {
+        "ok": false,
+        "error": "NotConsumingFullAmountIn (6020)",
+        "onFloor": false,
+        "computeUnits": 160881
+      },
+      "afterRemoval": {
+        "ok": true,
+        "error": null,
+        "onFloor": true,
+        "computeUnits": 242174
+      }
+    },
+    "wholeHalfEveryArray": {
+      "arrays": 6,
+      "missingWhenBuilt": 3,
+      "created": 3,
+      "asBuilt": {
+        "ok": true,
+        "error": null,
+        "onFloor": true,
+        "computeUnits": 242007
+      },
+      "afterAdd": {
+        "ok": true,
+        "error": null,
+        "onFloor": true,
+        "computeUnits": 247424
+      },
+      "afterRemoval": {
+        "ok": true,
+        "error": null,
+        "onFloor": true,
+        "computeUnits": 235919
+      }
+    }
+  },
+  "F": {
+    "pool": "4Cez9Y68vvHneMzJN8azGHSYRvvSWRdSh1frqqRjdL4M",
+    "orders": 100,
+    "computeUnitsPerOrderInASwap": 5882.13,
+    "computeUnitsPerOrderInThePull": 3003.36,
+    "ordersThatFitOnePull": 388,
+    "limits": {
+      "instructions": 10,
+      "innerInstructions": 33,
+      "trace": 43,
+      "depth": 3,
+      "accounts": 27,
+      "signatures": 3,
+      "bytesWithTable": 840,
+      "bytesInline": 1486,
+      "computeUnits": 532681,
+      "asOneInstructionAccounts": 31,
+      "asOneInstructionBytes": 1226
+    }
+  }
+}
