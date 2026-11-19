@@ -103,7 +103,10 @@ struct Holder {
 
 /// What the pool looks like now: price in SOL per token, market cap in SOL,
 /// the SOL in the owner's position (unlocked and locked liquidity, as
-/// "Trusted with" counts it), and the fee the schedule charges at this price.
+/// "Trusted with" counted it until 2026-11-19; it is now what a pull would
+/// take, which is the same here less the price drop's fee on the anchor's
+/// SOL, as no outsider is in these pools), and the fee the schedule charges
+/// at this price.
 struct Reading {
     price_sol: f64,
     mcap_sol: f64,
