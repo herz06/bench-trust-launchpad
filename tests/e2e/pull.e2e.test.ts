@@ -1343,20 +1343,23 @@ suite(
         expect(ownerGained).toBe(event.paid - PULL_FEE_LAMPORTS);
         expect((await balance(benchFees)) - feesBefore).toBe(event.benchFees);
         expect(await balance(payer.address)).toBe(payerBefore);
-        // "Trusted with", as a page showed it before the pull: the SOL in the
-        // owner's position. The pull paid it out, with the owner's half of
-        // the fees and what waited for them in the token's SOL vault. Only
-        // the trading fee on the anchor's SOL is missing, which the price
-        // drop sells into: the anchor is 0.01% of the position.
-        const trusted = trustedWithLamports(before.pool, before.position);
+        // "Trusted with", as a page showed it before the pull: what the pull
+        // would take out of the pool for the owner (app/lib/market/
+        // numbers.ts). The pull paid exactly that, with the owner's half of
+        // the fees and what waited for them in the token's SOL vault.
+        const trusted = trustedWithLamports({
+          pool: before.pool,
+          position: before.position,
+          vaultTokens: before.vault,
+          restartPending: false,
+        });
         const waited =
           saleVaultBefore > rentMinimum ? saleVaultBefore - rentMinimum : 0n;
-        const fromPosition =
+        const fromPool =
           event.paid - (event.feesClaimed - event.benchFees) - waited;
-        expect(fromPosition <= trusted).toBe(true);
-        expect(trusted - fromPosition <= trusted / 50_000n + 2n).toBe(true);
+        expect(fromPool).toBe(trusted);
         console.log(
-          `[e2e] "trusted with" before the first pull: ${trusted} lamports; the pull paid ${fromPosition} of them`
+          `[e2e] "trusted with" before the first pull: ${trusted} lamports; the pull paid exactly that from the pool`
         );
         // Everything buyers put in but the trading fees' other shares: the
         // deposit and the buy, less what they paid in fees, plus the owner's
@@ -1512,6 +1515,17 @@ suite(
         const ownerGained = (await balance(walletOf(ids.second))) - ownerBefore;
         expect(ownerGained).toBe(event.paid - PULL_FEE_LAMPORTS);
         expect(event.paid > BUY_HOLDER).toBe(true);
+        // And "trusted with" counted it before the pull: the pool paid out
+        // exactly that, besides the fees the pull claimed, though the drop
+        // stopped short of the minimum.
+        expect(before.poolSol - after.poolSol - event.feesClaimed).toBe(
+          trustedWithLamports({
+            pool: before.pool,
+            position: before.position,
+            vaultTokens: before.vault,
+            restartPending: false,
+          })
+        );
         console.log(
           `[e2e] the pull into outside liquidity paid the owner ${event.paid} lamports; the drop sold ${event.tokensSold} tokens`
         );

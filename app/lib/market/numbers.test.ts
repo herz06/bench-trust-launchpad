@@ -1,13 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { getBase64Encoder } from "@solana/kit";
 import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
-import { decodeDammPool } from "../damm-pool";
+import { decodeDammPool, type DammPool } from "../damm-pool";
 import {
   DAMM_MAX_SQRT_PRICE,
   launchTemplate,
   openingSqrtPrice,
   presaleFee,
 } from "../launch-template";
+import { addressOf, marketPoolData } from "../server/test-market";
+import {
+  FEE_DENOMINATOR,
+  feeNumerator,
+  liquidityAmounts,
+  quoteSellDown,
+} from "../trade/quote";
 import {
   atMinimum,
   lamportsToSol,
@@ -25,29 +32,50 @@ const SOL = 1_000_000_000n;
 /** The starting market cap every token launches with (docs/creator-withdrawal-model.md, Template). */
 const M0 = 50n * SOL;
 const template = launchTemplate(M0);
+/** What a pull takes out of the program's position: all but the anchor slice. */
+const unlocked = template.launchLiquidity - template.anchorLiquidity;
 
-/** The program's position as a launch leaves it: the launch liquidity, its anchor slice locked for good. */
-const launched = {
-  unlockedLiquidity: template.launchLiquidity - template.anchorLiquidity,
-  permanentLockedLiquidity: template.anchorLiquidity,
-};
-/** The position as a pull leaves it until its restart: the anchor slice alone. */
-const anchorOnly = {
-  unlockedLiquidity: 0n,
-  permanentLockedLiquidity: template.anchorLiquidity,
-};
-
-/** A pool of the template at a price. */
-const poolAt = (sqrtPrice: bigint) => ({
-  sqrtPrice,
-  sqrtMinPrice: template.sqrtMinPrice,
-});
+/**
+ * A Bench pool of the template at a price (Bench's fee schedule, fees in
+ * SOL), holding the program's launch liquidity and `outside` liquidity of
+ * other people's positions.
+ */
+const poolAt = (sqrtPrice: bigint, outside = 0n): DammPool =>
+  decodeDammPool(
+    marketPoolData({
+      mint: addressOf(1, 1),
+      sqrtPrice,
+      liquidity: template.launchLiquidity + outside,
+    })
+  );
 /**
  * The price with `s` lamports in the position. The spec's curve is
  * market cap = M0 * (1 + S / M0)^2, and the market cap goes with the square
  * of the sqrt price: sqrtPrice = sqrtMinPrice * (1 + S / M0).
  */
 const sqrtPriceWith = (s: bigint) => (template.sqrtMinPrice * (M0 + s)) / M0;
+
+/** "Trusted with" for the program's launch position in `pool`: no restart owed and an empty vault, unless said otherwise. */
+const trusted = (
+  pool: DammPool,
+  fields: {
+    unlocked?: bigint;
+    vaultTokens?: bigint;
+    restartPending?: boolean;
+  } = {}
+) =>
+  trustedWithLamports({
+    pool,
+    position: { unlockedLiquidity: fields.unlocked ?? unlocked },
+    vaultTokens: fields.vaultTokens ?? 0n,
+    restartPending: fields.restartPending ?? false,
+  });
+/** The SOL `liquidity` holds at the pool's price, rounded down, as DAMM v2 pays it out. */
+const solOf = (pool: DammPool, liquidity: bigint) =>
+  (liquidity * (pool.sqrtPrice - pool.sqrtMinPrice)) >> 128n;
+/** The pool's fee on a sale that brings `lamports`, rounded up. */
+const feeOn = (pool: DammPool, lamports: bigint) =>
+  (lamports * feeNumerator(pool) + FEE_DENOMINATOR - 1n) / FEE_DENOMINATOR;
 
 describe("a token at its starting price", () => {
   const pool = poolAt(template.sqrtMinPrice);
@@ -59,8 +87,7 @@ describe("a token at its starting price", () => {
   });
 
   test("nobody has trusted the owner with anything yet", () => {
-    expect(trustedWithLamports(pool, launched)).toBe(0n);
-    expect(trustedWithLamports(pool, anchorOnly)).toBe(0n);
+    expect(trusted(pool)).toBe(0n);
   });
 
   test("the price is the pool's minimum: 50 SOL for 21,000,000 tokens", () => {
@@ -70,10 +97,11 @@ describe("a token at its starting price", () => {
 });
 
 describe("with S SOL in the position", () => {
-  test("'trusted with' is S, and the market cap is M0 * (1 + S / M0)^2", () => {
+  test("the market cap is M0 * (1 + S / M0)^2", () => {
     for (const s of [1_000_000n, SOL, 10n * SOL, 50n * SOL]) {
       const pool = poolAt(sqrtPriceWith(s));
-      expect(trustedWithLamports(pool, launched)).toBe(s);
+      // The position holds S, to the lamport.
+      expect(solOf(pool, template.launchLiquidity)).toBe(s);
       // The curve, to the lamport the rounding takes.
       const curve = ((M0 + s) * (M0 + s)) / M0;
       const marketCap = tokenMarketCapLamports(pool.sqrtPrice);
@@ -86,14 +114,14 @@ describe("with S SOL in the position", () => {
     );
   });
 
-  test("far up the curve it is S and the little the range's top adds: at most 1.2 parts in 10^11", () => {
+  test("far up the curve the position holds S and the little the range's top adds: at most 1.2 parts in 10^11", () => {
     // The spec's curve is for a range without a top; the pool's ends at DAMM
     // v2's maximum price (docs/creator-withdrawal-model.md, Template).
     const top = (s: bigint) =>
       (s * template.sqrtMinPrice) /
       (DAMM_MAX_SQRT_PRICE - template.sqrtMinPrice);
     const over = (s: bigint) =>
-      trustedWithLamports(poolAt(sqrtPriceWith(s)), launched) - s;
+      solOf(poolAt(sqrtPriceWith(s)), template.launchLiquidity) - s;
     expect(over(150n * SOL)).toBe(1n);
     expect(over(1_000n * SOL)).toBe(11n);
     expect(over(10_000n * SOL)).toBe(113n);
@@ -102,40 +130,109 @@ describe("with S SOL in the position", () => {
       expect(top(s) * 1_000_000_000_000n <= s * 12n).toBe(true);
     }
   });
+});
 
-  test("after a launch it is the trusted sale's SOL less the pool's fee", () => {
+describe("'trusted with': what a pull would take out of the pool for the owner", () => {
+  test("alone in its pool: the position's SOL, less the fee the price drop pays on the anchor's", () => {
+    for (const s of [1_000_000n, SOL, 10n * SOL, 50n * SOL, 10_000n * SOL]) {
+      const pool = poolAt(sqrtPriceWith(s));
+      // The removal pays the unlocked part's SOL; the drop sells into the
+      // anchor alone, takes its SOL all the way to the minimum, and pays the
+      // pool's fee on it.
+      const anchorSol = solOf(pool, template.anchorLiquidity);
+      expect(trusted(pool)).toBe(
+        solOf(pool, unlocked) + anchorSol - feeOn(pool, anchorSol)
+      );
+      // So it is the whole position's SOL, less that fee and at most a
+      // lamport that the two roundings take apart.
+      const whole = solOf(pool, template.launchLiquidity);
+      const short = whole - trusted(pool) - feeOn(pool, anchorSol);
+      expect(short >= 0n && short <= 1n).toBe(true);
+    }
+  });
+
+  test("after a launch it is the trusted sale's SOL less the pool's fees", () => {
     for (const presale of [1_000_000n, SOL, 2n * SOL, 10_000n * SOL]) {
       // The price the presale buy leaves, as the program's tests measured it.
       const pool = poolAt(openingSqrtPrice(template, presale));
       const reached = presale - presaleFee(presale);
-      const trustedWith = trustedWithLamports(pool, launched);
-      // Rounded down, as DAMM v2 would pay it out.
-      expect(reached - trustedWith).toBe(1n);
+      const anchorSol = solOf(pool, template.anchorLiquidity);
+      // Rounded down, as DAMM v2 would pay it out, and the drop's fee.
+      const short = reached - trusted(pool) - feeOn(pool, anchorSol);
+      expect(short >= 1n && short <= 2n).toBe(true);
     }
   });
 
-  test("a position with only the permanently locked slice holds a ten-thousandth of it", () => {
-    for (const s of [SOL, 10n * SOL, 50n * SOL]) {
-      const pool = poolAt(sqrtPriceWith(s));
-      expect(trustedWithLamports(pool, anchorOnly)).toBe(s / 10_000n);
-      // What a pull takes out is the rest.
-      expect(
-        trustedWithLamports(pool, {
-          unlockedLiquidity: launched.unlockedLiquidity,
-          permanentLockedLiquidity: 0n,
-        })
-      ).toBe(s - s / 10_000n);
-    }
+  test("an outsider's SOL counts: where half the vault reaches the minimum, the drop takes all of it, less the fee", () => {
+    const outside = template.launchLiquidity / 100n;
+    const pool = poolAt(sqrtPriceWith(10n * SOL), outside);
+    const rest = template.anchorLiquidity + outside;
+    const restSol = solOf(pool, rest);
+    expect(trusted(pool)).toBe(
+      solOf(pool, unlocked) + restSol - feeOn(pool, restSol)
+    );
+    // About the outsider's 0.1 SOL more than alone, less 1.5%.
+    const more = trusted(pool) - trusted(poolAt(sqrtPriceWith(10n * SOL)));
+    const theirs = solOf(pool, outside);
+    expect(theirs).toBe(SOL / 10n);
+    expect(more <= theirs && more >= theirs - feeOn(pool, theirs) - 2n).toBe(
+      true
+    );
   });
 
-  test("the locked and the unlocked liquidity count alike", () => {
-    const pool = poolAt(sqrtPriceWith(10n * SOL));
+  test("a big outsider: the drop stops where half the vault runs out, above the minimum", () => {
+    const outside = 10n * template.launchLiquidity;
+    const pool = poolAt(sqrtPriceWith(10n * SOL), outside);
+    const left = { ...pool, liquidity: pool.liquidity - unlocked };
+    const offered = liquidityAmounts(pool, unlocked).tokens / 2n;
+    const drop = quoteSellDown(left, offered)!;
+    expect(drop.reachesMinimum).toBe(false);
+    expect(drop.tokensSold).toBe(offered);
+    expect(trusted(pool)).toBe(solOf(pool, unlocked) + drop.amountOut);
+    // More than alone, and less than all the SOL that is left in the pool.
+    expect(trusted(pool) > trusted(poolAt(sqrtPriceWith(10n * SOL)))).toBe(
+      true
+    );
     expect(
-      trustedWithLamports(pool, {
-        unlockedLiquidity: 0n,
-        permanentLockedLiquidity: template.launchLiquidity,
-      })
-    ).toBe(trustedWithLamports(pool, launched));
+      trusted(pool) < solOf(pool, unlocked) + solOf(pool, left.liquidity)
+    ).toBe(true);
+  });
+
+  test("tokens already in the vault go into the drop too, half of them", () => {
+    const big = poolAt(
+      sqrtPriceWith(10n * SOL),
+      10n * template.launchLiquidity
+    );
+    const extra = 1_000_000_000_000n;
+    // Where half the vault falls short of the minimum, more tokens take more SOL.
+    expect(trusted(big, { vaultTokens: extra }) > trusted(big)).toBe(true);
+    // An odd one is the half the program rounds off.
+    expect(trusted(big, { vaultTokens: 1n })).toBe(trusted(big));
+    // Alone, the drop reaches the minimum anyway: nothing changes.
+    const alone = poolAt(sqrtPriceWith(10n * SOL));
+    expect(trusted(alone, { vaultTokens: extra })).toBe(trusted(alone));
+  });
+
+  test("nothing while a restart is owed, without unlocked liquidity, or in a pool Meteora has disabled", () => {
+    const pool = poolAt(sqrtPriceWith(10n * SOL));
+    expect(trusted(pool) > 0n).toBe(true);
+    expect(trusted(pool, { restartPending: true })).toBe(0n);
+    expect(trusted(pool, { unlocked: 0n })).toBe(0n);
+    expect(trusted({ ...pool, poolStatus: 1 })).toBe(0n);
+  });
+
+  test("never more than all the SOL in the pool", () => {
+    for (const s of [SOL, 10n * SOL, 1_000n * SOL])
+      for (const outside of [
+        0n,
+        template.launchLiquidity / 1_000n,
+        template.launchLiquidity,
+        100n * template.launchLiquidity,
+      ]) {
+        const pool = poolAt(sqrtPriceWith(s), outside);
+        expect(trusted(pool) <= solOf(pool, pool.liquidity)).toBe(true);
+        expect(trusted(pool) >= solOf(pool, unlocked)).toBe(true);
+      }
   });
 });
 
@@ -145,7 +242,7 @@ describe("a price at the pool's minimum", () => {
     const above = poolAt(template.sqrtMinPrice + 1n);
     expect(atMinimum(above)).toBe(false);
     // Far less than a lamport's worth of price, though.
-    expect(trustedWithLamports(above, launched)).toBe(0n);
+    expect(trusted(above)).toBe(0n);
   });
 
   test("it is the pool's own minimum that counts, whatever the template says now", () => {
