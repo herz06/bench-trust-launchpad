@@ -4,6 +4,7 @@ import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.
 import { decodeDammPool, type DammPool } from "../damm-pool";
 import { tokensForProceeds } from "./amounts";
 import type { TradeState } from "./chain";
+import type { TradeProtectionConfig } from "./config";
 import {
   checkTrade,
   maxBuyLamports,
@@ -11,7 +12,17 @@ import {
   planTrade,
   type TradeForm,
 } from "./plan";
-import { maxSellTokens, minimumOut, quoteBuy, quoteSell } from "./quote";
+import { largeTradeFrom } from "./protection";
+import {
+  DEFAULT_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  MIN_SLIPPAGE_BPS,
+  SLIPPAGE_PRESETS_BPS,
+  maxSellTokens,
+  minimumOut,
+  quoteBuy,
+  quoteSell,
+} from "./quote";
 
 const SOL = 1_000_000_000n;
 const RENTS = { tokenAccount: 2_039_280n, wallet: 890_880n };
@@ -98,7 +109,7 @@ describe("the trade a form stands for", () => {
       const none = plan({ form: form({ text }) });
       expect(none.quote).toBeNull();
       expect(none.refusal?.code).toBe("no_amount");
-      expect(orderOf(none)).toBeNull();
+      expect(orderOf(none, DEFAULT_SLIPPAGE_BPS)).toBeNull();
     }
   });
 
@@ -127,7 +138,7 @@ describe("the trade a form stands for", () => {
         });
         expect(not.quote).toBeNull();
         expect(not.refusal).toEqual({ code: "not_an_amount", message });
-        expect(orderOf(not)).toBeNull();
+        expect(orderOf(not, DEFAULT_SLIPPAGE_BPS)).toBeNull();
       }
   });
 
@@ -141,7 +152,7 @@ describe("the trade a form stands for", () => {
             code: "not_an_amount",
             message: "Write the amount with digits and a point, like 12.50.",
           });
-          expect(orderOf(not)).toBeNull();
+          expect(orderOf(not, DEFAULT_SLIPPAGE_BPS)).toBeNull();
         }
     // With Max the text doesn't count; and what stands against the trade
     // whatever is typed comes first.
@@ -173,7 +184,7 @@ describe("the trade a form stands for", () => {
     expect(short.refusal?.code).toBe("not_enough_sol");
     // The quote is still there to show.
     expect(short.quote).toEqual(enough.quote);
-    expect(orderOf(short)).toBeNull();
+    expect(orderOf(short, DEFAULT_SLIPPAGE_BPS)).toBeNull();
     // A later buy needs one account's rent less.
     const later = plan({
       form: form({ text: "100" }),
@@ -238,7 +249,7 @@ describe("the trade a form stands for", () => {
       code: "more_than_it_brings",
       message: `You can sell for ${brings} lamports at the most right now. Max sells that much.`,
     });
-    expect(orderOf(sale)).toBeNull();
+    expect(orderOf(sale, DEFAULT_SLIPPAGE_BPS)).toBeNull();
   });
 
   test("where nobody can sell, a sale says so, with Max too; a buy goes through", () => {
@@ -299,21 +310,22 @@ describe("the trade a form stands for", () => {
         const refused = plan({ form: one, pool: other, member: who });
         expect(refused.quote).toBeNull();
         expect(refused.refusal?.code).toBe("not_traded_here");
-        expect(orderOf(refused)).toBeNull();
+        expect(orderOf(refused, DEFAULT_SLIPPAGE_BPS)).toBeNull();
       }
   });
 });
 
 describe("the order a press of the button sends", () => {
-  test("the plan's amount, for at least 2.5% less than the quote the member saw", () => {
+  test("the plan's amount, for at least 2.5% less than the quote the member saw by default", () => {
     const buy = plan({ form: form({ text: "100" }) });
-    expect(orderOf(buy)).toEqual({
+    expect(orderOf(buy, DEFAULT_SLIPPAGE_BPS)).toEqual({
       side: "buy",
       amountIn: SOL / 2n,
       minimumOut: minimumOut(buy.quote!.amountOut),
+      slippageBps: 250n,
     });
     // 2.5%, rounded up: never more than 2.5% below the quote.
-    const { minimumOut: least } = orderOf(buy)!;
+    const { minimumOut: least } = orderOf(buy, DEFAULT_SLIPPAGE_BPS)!;
     expect(least * 10_000n).toBeGreaterThanOrEqual(
       buy.quote!.amountOut * 9_750n
     );
@@ -323,11 +335,179 @@ describe("the order a press of the button sends", () => {
       form: form({ side: "sell", sellAll: true }),
       member: member({ holding: 1_000_000_000n, hasTokenAccount: true }),
     });
-    expect(orderOf(sale)).toEqual({
+    expect(orderOf(sale, DEFAULT_SLIPPAGE_BPS)).toEqual({
       side: "sell",
       amountIn: 1_000_000_000n,
       minimumOut: minimumOut(sale.quote!.amountOut),
+      slippageBps: 250n,
     });
+  });
+
+  test("with the member's own slippage: every preset and both bounds, carried with the order", () => {
+    const buy = plan({ form: form({ text: "100" }) });
+    const quoted = buy.quote!.amountOut;
+    for (const slippageBps of [
+      ...SLIPPAGE_PRESETS_BPS,
+      MIN_SLIPPAGE_BPS,
+      MAX_SLIPPAGE_BPS,
+      375n,
+    ]) {
+      const order = orderOf(buy, slippageBps)!;
+      expect(order.slippageBps).toBe(slippageBps);
+      expect(order.minimumOut).toBe(minimumOut(quoted, slippageBps));
+      // The least whole amount within that slippage of the quote.
+      expect(order.minimumOut * 10_000n).toBeGreaterThanOrEqual(
+        quoted * (10_000n - slippageBps)
+      );
+      expect((order.minimumOut - 1n) * 10_000n).toBeLessThan(
+        quoted * (10_000n - slippageBps)
+      );
+    }
+    // More slippage, a lower minimum.
+    expect(orderOf(buy, 1_000n)!.minimumOut).toBeLessThan(
+      orderOf(buy, 50n)!.minimumOut
+    );
+    // A slippage outside the bounds is no order Bench sends.
+    for (const slippageBps of [
+      0n,
+      MIN_SLIPPAGE_BPS - 1n,
+      MAX_SLIPPAGE_BPS + 1n,
+    ])
+      expect(() => orderOf(buy, slippageBps)).toThrow(RangeError);
+  });
+});
+
+describe("a large trade's tip, where large trades go privately", () => {
+  /** A band as Bench's server could give it. */
+  const BAND: TradeProtectionConfig = {
+    tipLowLamports: 10_000n,
+    tipHighLamports: 90_000n,
+  };
+  const FEE = 5_000n;
+  /** A member with both accounts: a buy needs only the fee besides its amount. */
+  const ready = (walletLamports: bigint) =>
+    member({ walletLamports, hasTokenAccount: true, hasWsolAccount: true });
+  const from = largeTradeFrom(TRADED)!;
+
+  test("counts as network fee at the band's high end, for a large trade only", () => {
+    const check = (amountIn: bigint, walletLamports: bigint) =>
+      checkTrade({
+        side: "buy",
+        amountIn,
+        pool: TRADED,
+        member: ready(walletLamports),
+        ownToken: false,
+        rents: RENTS,
+        words: EXACT,
+        protection: BAND,
+      }).refusal;
+    // A large buy needs its amount, the fee and the most the tip can be.
+    expect(check(from, from + FEE + 90_000n)).toBeNull();
+    expect(check(from, from + FEE + 89_999n)).toEqual({
+      code: "not_enough_sol",
+      message: `Not enough SOL. This buy needs ${from + FEE + 90_000n} lamports in your wallet, and you have ${from + FEE + 89_999n} lamports. The network fee comes on top of the amount.`,
+    });
+    // A lamport less is a buy that goes the normal way: no tip.
+    expect(check(from - 1n, from - 1n + FEE)).toBeNull();
+    // Without a band, nothing of it.
+    expect(
+      checkTrade({
+        side: "buy",
+        amountIn: from,
+        pool: TRADED,
+        member: ready(from + FEE),
+        ownToken: false,
+        rents: RENTS,
+        words: EXACT,
+      }).refusal
+    ).toBeNull();
+  });
+
+  test("a sale by what it brings: a large one needs the fee and the tip in the wallet", () => {
+    const tokens = tokensForProceeds(TRADED, from, 10n ** 18n)!;
+    const sale = (amountIn: bigint, walletLamports: bigint) =>
+      checkTrade({
+        side: "sell",
+        amountIn,
+        pool: TRADED,
+        member: { ...ready(walletLamports), holding: tokens },
+        ownToken: false,
+        // No wallet minimum here, so that the fee and the tip are all it needs.
+        rents: { ...RENTS, wallet: 0n },
+        words: EXACT,
+        protection: BAND,
+      }).refusal?.code ?? null;
+    expect(sale(tokens, FEE + 90_000n)).toBeNull();
+    expect(sale(tokens, FEE + 89_999n)).toBe("not_enough_sol");
+    // A base unit fewer brings less than the line: no tip.
+    expect(sale(tokens - 1n, FEE)).toBeNull();
+  });
+
+  test("Max puts the most the tip can be aside for a large buy, and the plan pays exactly that", () => {
+    const wallet = ready(10n * SOL);
+    const most = maxBuyLamports(wallet, RENTS, {
+      pool: TRADED,
+      protection: BAND,
+    })!;
+    expect(most).toBe(10n * SOL - FEE - 90_000n);
+    const all = plan({
+      member: wallet,
+      form: form({ buyAll: true }),
+      protection: BAND,
+    });
+    expect(all.amountIn).toBe(most);
+    expect(all.refusal).toBeNull();
+    // A lamport more is refused for want of SOL: Max is the most there is.
+    expect(
+      checkTrade({
+        side: "buy",
+        amountIn: most + 1n,
+        pool: TRADED,
+        member: wallet,
+        ownToken: false,
+        rents: RENTS,
+        words: EXACT,
+        protection: BAND,
+      }).refusal?.code
+    ).toBe("not_enough_sol");
+  });
+
+  test("where the tip would take a buy below the line, Max is the largest buy that goes the normal way", () => {
+    // The wallet pays for a large buy, but not for its tip besides.
+    for (const short of [1n, 45_000n, 90_000n]) {
+      const wallet = ready(from + FEE + 90_000n - short);
+      const most = maxBuyLamports(wallet, RENTS, {
+        pool: TRADED,
+        protection: BAND,
+      });
+      expect(most).toBe(from - 1n);
+      expect(
+        checkTrade({
+          side: "buy",
+          amountIn: most!,
+          pool: TRADED,
+          member: wallet,
+          ownToken: false,
+          rents: RENTS,
+          words: EXACT,
+          protection: BAND,
+        }).refusal
+      ).toBeNull();
+    }
+    // With exactly enough for it, the large buy.
+    expect(
+      maxBuyLamports(ready(from + FEE + 90_000n), RENTS, {
+        pool: TRADED,
+        protection: BAND,
+      })
+    ).toBe(from);
+    // A small wallet's buy is small: nothing put aside.
+    expect(
+      maxBuyLamports(ready(SOL / 10n), RENTS, {
+        pool: TRADED,
+        protection: BAND,
+      })
+    ).toBe(SOL / 10n - FEE);
   });
 });
 
@@ -409,7 +589,7 @@ describe("Max for a buy: all the wallet can pay", () => {
     expect(all.amountIn).toBe(most);
     expect(all.quote).toEqual(quoteBuy(TRADED, most));
     expect(all.refusal).toBeNull();
-    expect(orderOf(all)?.amountIn).toBe(most);
+    expect(orderOf(all, DEFAULT_SLIPPAGE_BPS)?.amountIn).toBe(most);
     // A lamport more is refused for want of SOL: Max is the most there is.
     const over = checkTrade({
       side: "buy",

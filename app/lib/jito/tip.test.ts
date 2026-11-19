@@ -15,7 +15,7 @@ import {
   MIN_TIP_LAMPORTS,
   parseTipInstruction,
   pickTipAccount,
-} from "./jito";
+} from "./tip";
 
 /** A distinct, valid address from a seed byte (a stand-in that never signs). */
 const addressOf = (seed: number): Address =>
@@ -198,5 +198,12 @@ describe("what isn't a tip", () => {
       parseTipInstruction(withData(good.data!.slice(0, 11) as Uint8Array))
     ).toBeNull();
     expect(parseTipInstruction({ ...good, data: undefined })).toBeNull();
+  });
+});
+
+describe("the tip account, whatever the random number", () => {
+  test("always one of Jito's accounts", () => {
+    for (const value of [0, 0.5, 0.999999, 1, 1.5, -0.1, -5, NaN, Infinity])
+      expect(JITO_TIP_ACCOUNTS).toContain(pickTipAccount(() => value));
   });
 });

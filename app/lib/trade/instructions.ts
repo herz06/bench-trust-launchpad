@@ -14,6 +14,9 @@
  *   runs, and the account is closed, which puts the SOL received into the
  *   wallet. A sale of everything the member holds closes their token account
  *   too.
+ * - A large trade, on a cluster that sends those privately through Jito
+ *   (protection.ts), ends with its tip: a transfer from the wallet to one of
+ *   Jito's tip accounts, naming the generic marker (jito/tip.ts).
  *
  * Every trade is "exact in": the whole amount for at least `minimumOut`, or
  * nothing at all. The minimum comes from the quote the member saw (quote.ts,
@@ -51,10 +54,16 @@ import {
   type TransactionSigner,
 } from "@solana/kit";
 import {
+  getTipInstruction,
+  TRADE_MAX_TIP_LAMPORTS,
+  TRADE_MIN_TIP_LAMPORTS,
+} from "../jito/tip";
+import {
   DAMM_V2_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
+import type { TradeProtection } from "./protection";
 
 const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
 /** The System Program's instruction 2: Transfer { lamports }. */
@@ -290,7 +299,43 @@ export type TradeInput = {
    * notice of it.
    */
   sellsAll?: boolean;
+  /**
+   * The tip of a trade that goes privately through Jito (protection.ts:
+   * protectionFor); null or absent for a trade that goes the normal way.
+   */
+  protection?: TradeProtection | null;
 };
+
+/**
+ * A private trade's tip (jito/tip.ts: getTipInstruction), paid from the
+ * member's wallet: named with the trade's own signer, as every other
+ * instruction of the trade names the wallet. Within a trade's own limits,
+ * which are narrower than a pull's: no tip of more is built.
+ */
+function tipOf(
+  trader: TransactionSigner,
+  protection: TradeProtection
+): Instruction {
+  if (
+    protection.tipLamports < TRADE_MIN_TIP_LAMPORTS ||
+    protection.tipLamports > TRADE_MAX_TIP_LAMPORTS
+  )
+    throw new RangeError(
+      `A trade tips between ${TRADE_MIN_TIP_LAMPORTS} and ${TRADE_MAX_TIP_LAMPORTS} lamports`
+    );
+  const tip = getTipInstruction({
+    payer: trader.address,
+    tipAccount: protection.tipAccount,
+    lamports: protection.tipLamports,
+  });
+  return {
+    ...tip,
+    accounts: [
+      signing(trader, AccountRole.WRITABLE_SIGNER),
+      ...(tip.accounts ?? []).slice(1),
+    ],
+  };
+}
 
 /**
  * The instructions of one trade, in order.
@@ -310,13 +355,18 @@ export type TradeInput = {
  *    rent, are in the wallet;
  * 4. with `sellsAll`, the token account closed: its rent comes back too.
  *
+ * With a `protection`, either ends with the tip, last in the transaction as
+ * Bench's tips always are (jito/tip.ts). It is paid only if the trade lands.
+ *
  * Both accounts are the member's associated token accounts. Each is created
  * by an instruction that does nothing where the account exists, so a trade
  * doesn't depend on what the page last read.
  *
  * Throws a RangeError for an amount or a minimum that isn't between 1 and
  * the largest u64. A minimum of 0 would let the program take the member's
- * SOL or tokens and give nothing back.
+ * SOL or tokens and give nothing back. And throws for a tip outside a
+ * trade's limits (TRADE_MIN_TIP_LAMPORTS to TRADE_MAX_TIP_LAMPORTS) or to
+ * an account that isn't one of Jito's (jito/tip.ts).
  */
 export async function getTradeInstructions(
   ref: PoolRef,
@@ -359,6 +409,7 @@ export async function getTradeInstructions(
   // member held there for another reason. That is unwrapped with the rest;
   // it is their SOL either way.
   const closeWsol = close(accounts.wsol);
+  const tip = input.protection ? [tipOf(trader, input.protection)] : [];
 
   if (side === "buy")
     return [
@@ -372,12 +423,14 @@ export async function getTradeInstructions(
       getSyncNativeInstruction({ account: accounts.wsol }),
       swap,
       closeWsol,
+      ...tip,
     ];
   return [
     create(accounts.wsol, WSOL_MINT_ADDRESS),
     swap,
     closeWsol,
     ...(input.sellsAll ? [close(accounts.tokens)] : []),
+    ...tip,
   ];
 }
 
@@ -390,7 +443,10 @@ export async function getTradeInstructions(
  * - `needed`: the network fee, and the rent of each account the trade
  *   creates: the wrapped-SOL account, and for a buy the member's token
  *   account. `tokenAccountRent` is what the cluster asks for a token
- *   account (165 bytes); both accounts are that size.
+ *   account (165 bytes); both accounts are that size. A trade that goes
+ *   privately pays its tip as well (`tipLamports`; before the press the
+ *   most it can be: protection.ts, tipToCount), which the page counts as
+ *   part of the network fee.
  * - `returned`: the part of `needed` that is in the wallet again when the
  *   trade has landed: the rent of the wrapped-SOL account it created, which
  *   it closes. So `needed - returned` is what the trade costs besides the
@@ -411,6 +467,8 @@ export function tradeCosts(input: {
   hasTokenAccount: boolean;
   hasWsolAccount: boolean;
   tokenAccountRent: bigint;
+  /** The tip of a trade that goes privately; none by default. */
+  tipLamports?: bigint;
 }): { needed: bigint; returned: bigint } {
   // A sale's token account is there, or there is nothing to sell.
   const kept =
@@ -418,5 +476,6 @@ export function tradeCosts(input: {
       ? input.tokenAccountRent
       : 0n;
   const lent = input.hasWsolAccount ? 0n : input.tokenAccountRent;
-  return { needed: TRADE_FEE_LAMPORTS + kept + lent, returned: lent };
+  const fee = TRADE_FEE_LAMPORTS + (input.tipLamports ?? 0n);
+  return { needed: fee + kept + lent, returned: lent };
 }

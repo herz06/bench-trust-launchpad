@@ -4,6 +4,10 @@ import type {
   Blockhash,
   Signature,
 } from "@solana/kit";
+import {
+  createBlockEngineClient,
+  JITO_MAINNET_ENDPOINTS,
+} from "../jito/block-engine";
 import type { LeaderFilter } from "./leader-filter";
 
 /**
@@ -298,47 +302,27 @@ export function createJitoPullSubmitter(
   };
 }
 
-/** Jito's mainnet block engine. */
-export const JITO_MAINNET_BLOCK_ENGINE_URL =
-  "https://mainnet.block-engine.jito.wtf";
+/** Jito's mainnet block engine: the global endpoint, routed to the nearest region. */
+export const JITO_MAINNET_BLOCK_ENGINE_URL = JITO_MAINNET_ENDPOINTS[0];
 
 /**
  * Jito's block engine over its JSON-RPC API (`sendBundle`, one transaction,
- * base64). Verified against mainnet on 2026-11-10 with a stand-in
+ * base64), at the one endpoint `url`, through the client a member's
+ * browser sends large trades with (app/lib/jito/block-engine.ts). Verified
+ * against mainnet on 2026-11-10 with a stand-in
  * (spike/scripts/16-jito-private-path.ts). Without an API key Jito allows one
- * request a second per region: its 429 is "busy".
+ * request a second per region: its 429 is "busy", and so is no answer
+ * within the client's time limit.
  */
 export function createBlockEngine(
   url: string = JITO_MAINNET_BLOCK_ENGINE_URL,
   fetchImpl: typeof fetch = fetch
 ): BlockEngine {
-  const endpoint = `${url.replace(/\/+$/, "")}/api/v1/bundles`;
+  const client = createBlockEngineClient({
+    endpoints: [url],
+    fetch: fetchImpl,
+  });
   return {
-    async sendBundle(transaction) {
-      let response: Response;
-      try {
-        response = await fetchImpl(endpoint, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: 1,
-            method: "sendBundle",
-            params: [[transaction], { encoding: "base64" }],
-          }),
-          cache: "no-store",
-        });
-      } catch {
-        return "busy";
-      }
-      if (response.status === 429 || response.status >= 500) return "busy";
-      const body = (await response.json().catch(() => null)) as {
-        result?: unknown;
-      } | null;
-      // The result is the bundle's id; Bench follows the signature instead.
-      return response.ok && typeof body?.result === "string"
-        ? "accepted"
-        : "refused";
-    },
+    sendBundle: (transaction) => client.sendBundle(url, [transaction]),
   };
 }

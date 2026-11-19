@@ -3,6 +3,7 @@ import {
   decompileTransactionMessage,
   getAddressEncoder,
   getBase58Encoder,
+  getBase64Decoder,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
   getProgramDerivedAddress,
@@ -26,15 +27,23 @@ import {
   SalePhase,
 } from "../../generated/bench";
 import { decodeDammPool } from "../damm-pool";
+import type {
+  BlockEngineAnswer,
+  BlockEngineClient,
+} from "../jito/block-engine";
+import { JITO_TIP_ACCOUNTS, parseTipInstruction } from "../jito/tip";
 import {
   DAMM_V2_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
+import { tokensForProceeds } from "./amounts";
 import type { TradeChainAccount, TradeChainReader } from "./chain";
-import { makeTrade, type TradeRequest } from "./client";
+import { makeTrade, type TradeDeps, type TradeRequest } from "./client";
+import type { TradeProtectionConfig } from "./config";
 import { findTraderAccounts } from "./instructions";
 import type { TradeOrder } from "./plan";
+import { largeTradeFrom } from "./protection";
 import { minimumOut, quoteBuy, quoteSell } from "./quote";
 import { findReferralAccount } from "./referral";
 import { TradeRefusedError } from "./refusal";
@@ -154,7 +163,9 @@ function signedBy(transaction: Uint8Array) {
 /**
  * The chain and the network for one trade: a member with 5 SOL and 1,000
  * tokens, the pool with its launch record, and the treasury's referral
- * account. A test changes the accounts and reads what was asked.
+ * account; and Jito's block engines, which take every offer (a trade is
+ * offered to them only with `blockEngine` given). A test changes the
+ * accounts and reads what was asked.
  */
 function world(more: Record<string, TradeChainAccount | null> = {}) {
   const accounts: Record<string, TradeChainAccount | null> = {
@@ -207,11 +218,34 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
     async status() {
       return { slot: 5_000n, status: { confirmed: true, err: null } };
     },
-    async tip() {
+    async head() {
       return { slot: 5_000n, blockHeight: 1_000n };
     },
+    async simulateSigned() {
+      return { err: null };
+    },
   };
-  const trade = (order: TradeOrder, request: Partial<TradeRequest> = {}) =>
+  /** What Jito's block engines were offered: the endpoint, and the transaction as sent. */
+  const offered: { endpoint: string; wire: string }[] = [];
+  const engine: BlockEngineClient = {
+    endpoints: [
+      "https://one.block-engine.example",
+      "https://two.block-engine.example",
+      "https://three.block-engine.example",
+    ],
+    async sendTransaction(endpoint, wire): Promise<BlockEngineAnswer> {
+      offered.push({ endpoint, wire });
+      return "accepted";
+    },
+    async sendBundle(): Promise<BlockEngineAnswer> {
+      throw new Error("a trade is never offered as a bundle");
+    },
+  };
+  const trade = (
+    order: TradeOrder,
+    request: Partial<TradeRequest> = {},
+    deps: Partial<TradeDeps> = {}
+  ) =>
     makeTrade(
       {
         reader,
@@ -221,6 +255,7 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
           signed.push(transaction);
           return signedBy(transaction);
         },
+        ...deps,
       },
       {
         programId: BENCH_PROGRAM_ADDRESS,
@@ -259,6 +294,8 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
     return {
       payer: message.feePayer.address,
       instructions,
+      /** The instructions as the transaction names them, with each account's role. */
+      built,
       swap: {
         accounts: swap.accounts,
         amountIn: view.getBigUint64(8, true),
@@ -272,6 +309,10 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
     sent,
     asked,
     reads,
+    engine,
+    offered,
+    /** The signed transaction as it went out, as a wire transaction in base64. */
+    wire: () => getBase64Decoder().decode(signedBy(signed[signed.length - 1])),
     failWith: (error: unknown) => (simulation = error),
   };
 }
@@ -344,6 +385,24 @@ describe("a trade from the press of the button to its confirmation", () => {
     expect(sale.sent().swap.minimumOut).toBe(
       minimumOut(quoteSell(pool, 500_000_000n)!.amountOut)
     );
+  });
+
+  test("the pool's own minimum is taken at the member's slippage, carried with the order; 2.5% where none is named", async () => {
+    const now = quoteBuy(pool, SOL / 2n)!.amountOut;
+    for (const slippageBps of [10n, 100n, 1_000n, 2_500n]) {
+      const w = world();
+      await w.trade({ ...BUY, minimumOut: 1n, slippageBps });
+      expect(w.sent().swap.minimumOut).toBe(minimumOut(now, slippageBps));
+    }
+    // Their own minimum still stands where it is higher, whatever the
+    // slippage: it is what they saw.
+    const higher = world();
+    await higher.trade({ ...BUY, minimumOut: now - 1n, slippageBps: 2_500n });
+    expect(higher.sent().swap.minimumOut).toBe(now - 1n);
+    // No slippage named, as in the scripts' orders: the default.
+    const unnamed = world();
+    await unnamed.trade({ ...BUY, minimumOut: 1n });
+    expect(unnamed.sent().swap.minimumOut).toBe(minimumOut(now, 250n));
   });
 
   test("a referral account that isn't there is not named: the trade is made all the same", async () => {
@@ -499,5 +558,131 @@ describe("a trade from the press of the button to its confirmation", () => {
       )
     ).rejects.toThrow("fetch failed");
     expect(w.asked).toEqual([]);
+  });
+});
+
+describe("a large trade, where large trades go privately (protection.ts)", () => {
+  /** A band as Bench's server could give it. */
+  const BAND: TradeProtectionConfig = {
+    tipLowLamports: 10_000n,
+    tipHighLamports: 90_000n,
+  };
+  /** The least SOL a large trade moves on this pool: about 0.38 SOL. */
+  const FROM = largeTradeFrom(pool)!;
+  /** The tips in a transaction, read as Jito's own reader takes them. */
+  const tipsOf = (built: readonly Instruction[]) =>
+    built.map(parseTipInstruction).filter((tip) => tip !== null);
+  /** The generic marker, never one of Bench's own. */
+  const MARKER = "jitodontfront111111111111111111111111111111";
+
+  test("carries exactly one tip, last: within the band, to one of Jito's accounts, with the generic marker; and goes to Jito, not to the browser's RPC", async () => {
+    expect(BUY.amountIn).toBeGreaterThanOrEqual(FROM);
+    const w = world();
+    expect(
+      await w.trade(BUY, {}, { protection: BAND, blockEngine: w.engine })
+    ).toBe(SIGNATURE);
+    const { built, instructions } = w.sent();
+    // The trade as ever, then the tip.
+    expect(instructions).toHaveLength(7);
+    expect(tipsOf(built)).toHaveLength(1);
+    const tip = parseTipInstruction(built[6])!;
+    expect(tip.payer).toBe(WALLET);
+    expect(JITO_TIP_ACCOUNTS).toContain(tip.tipAccount);
+    expect(tip.lamports).toBeGreaterThanOrEqual(BAND.tipLowLamports);
+    expect(tip.lamports).toBeLessThanOrEqual(BAND.tipHighLamports);
+    expect(instructions[6].accounts[2]).toBe(MARKER as Address);
+    // The tip was in what was simulated and signed (send.ts signs only
+    // what it simulated). Then the signed transaction was offered to Jito,
+    // and the browser's RPC wasn't asked to send it.
+    expect(w.asked).toEqual(["read", "blockhash", "simulate", "sign"]);
+    expect(w.offered.length).toBeGreaterThan(0);
+    for (const offer of w.offered) {
+      expect(w.engine.endpoints).toContain(offer.endpoint);
+      expect(offer.wire).toBe(w.wire());
+    }
+  });
+
+  test("a sale is large by what it brings now", async () => {
+    const tokens = tokensForProceeds(pool, FROM, 10n ** 15n)!;
+    const holding = { [TRADER.tokens]: tokenAccount(MINT, WALLET, tokens) };
+    const large = world(holding);
+    await large.trade(
+      { side: "sell", amountIn: tokens, minimumOut: 1n },
+      {},
+      { protection: BAND, blockEngine: large.engine }
+    );
+    expect(tipsOf(large.sent().built)).toHaveLength(1);
+    expect(large.offered.length).toBeGreaterThan(0);
+    // A base unit less brings less than the line: the normal way.
+    const small = world(holding);
+    await small.trade(
+      { side: "sell", amountIn: tokens - 1n, minimumOut: 1n },
+      {},
+      { protection: BAND, blockEngine: small.engine }
+    );
+    expect(tipsOf(small.sent().built)).toEqual([]);
+    expect(small.offered).toEqual([]);
+    expect(small.asked.at(-1)).toBe("send");
+  });
+
+  test("a smaller one carries none, and goes the normal way", async () => {
+    const w = world();
+    await w.trade(
+      { ...BUY, amountIn: FROM - 1n },
+      {},
+      { protection: BAND, blockEngine: w.engine }
+    );
+    expect(w.sent().instructions).toHaveLength(6);
+    expect(tipsOf(w.sent().built)).toEqual([]);
+    expect(w.asked).toEqual(["read", "blockhash", "simulate", "sign", "send"]);
+    expect(w.offered).toEqual([]);
+  });
+
+  test("without a band, or without Jito's block engines, every trade goes exactly as it always has", async () => {
+    const plain = world();
+    await plain.trade(BUY);
+    for (const deps of [
+      (engine: BlockEngineClient) => ({
+        protection: null,
+        blockEngine: engine,
+      }),
+      () => ({ protection: BAND, blockEngine: null }),
+      () => ({ protection: BAND }),
+    ]) {
+      const w = world();
+      expect(await w.trade(BUY, {}, deps(w.engine))).toBe(SIGNATURE);
+      // The very same transaction, sent the same way.
+      expect(w.wire()).toBe(plain.wire());
+      expect(w.asked).toEqual(plain.asked);
+      expect(w.offered).toEqual([]);
+    }
+  });
+
+  test("the press counts the most the tip can be: a wallet that holds the trade but not that is refused before anything is built", async () => {
+    // The buy, the fee and the wrapped-SOL account's rent: all a buy needs
+    // here the normal way.
+    const needs = BUY.amountIn + 5_000n + RENTS.tokenAccount;
+    const wallet = (lamports: bigint) => ({
+      [WALLET]: { owner: SYSTEM_PROGRAM, lamports, data: new Uint8Array(0) },
+    });
+    expect(await world(wallet(needs)).trade(BUY)).toBe(SIGNATURE);
+    const short = world(wallet(needs + 89_999n));
+    const error = await short
+      .trade(BUY, {}, { protection: BAND, blockEngine: short.engine })
+      .then(
+        () => null,
+        (thrown: unknown) => thrown
+      );
+    expect(error).toBeInstanceOf(TradeRefusedError);
+    expect((error as TradeRefusedError).refusal.code).toBe("not_enough_sol");
+    expect(short.asked).toEqual(["read"]);
+    const enough = world(wallet(needs + 90_000n));
+    expect(
+      await enough.trade(
+        BUY,
+        {},
+        { protection: BAND, blockEngine: enough.engine }
+      )
+    ).toBe(SIGNATURE);
   });
 });

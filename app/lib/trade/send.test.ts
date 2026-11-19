@@ -26,10 +26,20 @@ import {
   type SignatureBytes,
   type TransactionSigner,
 } from "@solana/kit";
+import {
+  JITO_MAINNET_ENDPOINTS,
+  PRIVATE_WINDOW_MS,
+  type BlockEngineAnswer,
+  type BlockEngineClient,
+  type PrivateSend,
+} from "../jito/block-engine";
 import { computeUnitBudget, loadedDataBudget } from "../pull-keys/transactions";
 import {
   createTradeNetwork,
   NotTakenError,
+  PRIVATE_BUSY_WAIT_MS,
+  PRIVATE_OFFER_MS,
+  PRIVATE_STOP_GRACE_ROUNDS,
   programErrorOf,
   sendTrade,
   TRADE_FOLLOW_MS,
@@ -103,9 +113,23 @@ function world() {
     ) => Uint8Array,
     /** What each send is answered with, in order; the last one repeats. Null: taken. */
     sending: [null] as unknown[],
+    /** Called for each send the node takes. */
+    onSend: () => {},
+    /** What each simulation of the signed transaction finds, in order; the last one repeats. */
+    resimulations: [{ err: null }] as Array<{ err: unknown } | "fails">,
+    /**
+     * From when the trade is confirmed whatever `statuses` says, and with
+     * what error: a trade a test lands as it goes along.
+     */
+    landsAt: null as number | null,
+    landsWith: null as unknown,
     asked: [] as string[],
     signedWith: [] as Array<{ wallet: Address; transaction: Uint8Array }>,
     sent: [] as string[],
+    /** When each send was made. */
+    sentAt: [] as number[],
+    /** The signed transactions simulated again, in order. */
+    resimulated: [] as string[],
     stages: [] as TradeStage[],
     polls: 0,
   };
@@ -123,22 +147,39 @@ function world() {
       const sends = state.asked.filter((one) => one === "send").length;
       state.asked.push("send");
       state.sent.push(wire);
+      state.sentAt.push(state.time);
       const answer = state.sending[Math.min(sends, state.sending.length - 1)];
       if (answer) throw answer;
+      state.onSend();
     },
     async status(signature) {
       expect(signature).toBe(SIGNATURE);
       const status =
         state.statuses[Math.min(state.polls, state.statuses.length - 1)];
       state.polls += 1;
+      if (state.landsAt !== null && state.time >= state.landsAt)
+        return {
+          slot: state.slot - state.statusLag,
+          status: { confirmed: true, err: state.landsWith },
+        };
       if (status === "fails") throw new Error("fetch failed: rpc-secret");
       return { slot: state.slot - state.statusLag, status };
     },
-    async tip() {
+    async head() {
       return { slot: state.slot, blockHeight: state.height };
     },
+    async simulateSigned(wire) {
+      const answer =
+        state.resimulations[
+          Math.min(state.resimulated.length, state.resimulations.length - 1)
+        ];
+      state.asked.push("resimulate");
+      state.resimulated.push(wire);
+      if (answer === "fails") throw new Error("fetch failed: rpc-secret");
+      return answer;
+    },
   };
-  const send = () =>
+  const send = (privately: PrivateSend | null = null) =>
     sendTrade(
       {
         network,
@@ -156,18 +197,79 @@ function world() {
         },
         now: () => state.time,
       },
-      { wallet: WALLET, instructions }
+      { wallet: WALLET, instructions, privately }
     );
-  const failure = async () => {
-    const error = await send().then(
+  const failure = async (privately: PrivateSend | null = null) => {
+    const error = await send(privately).then(
       () => null,
       (thrown: unknown) => thrown
     );
     expect(error).toBeInstanceOf(TradeSendError);
     return error as TradeSendError;
   };
-  return { state, send, failure };
+  return { state, send, failure, clock: { now: () => state.time } };
 }
+
+/** A world in which the trade lands only where a test says so. */
+function privateWorld() {
+  const w = world();
+  w.state.statuses = [null];
+  return w;
+}
+
+/** A program's refusal as a simulation reports it: DAMM v2's 6002, the price moved past the minimum. */
+const MOVED_TOO_FAR = { InstructionError: [3, { Custom: 6002 }] };
+
+type Offer = { endpoint: string; at: number; wire: string };
+
+/**
+ * Jito's block engine as a test scripts it: what each offer is answered,
+ * by its endpoint and how often that endpoint was asked before ("silent"
+ * for no answer at all), "accepted" where the script says nothing. Every
+ * offer is recorded with the time it was made.
+ */
+function blockEngine(
+  clock: { now(): number },
+  script: {
+    endpoints?: readonly string[];
+    answer?(endpoint: string, asked: number): BlockEngineAnswer | "silent";
+    onAccepted?(): void;
+  } = {}
+) {
+  const calls: Offer[] = [];
+  const engine: BlockEngineClient = {
+    endpoints: script.endpoints ?? JITO_MAINNET_ENDPOINTS,
+    sendTransaction(endpoint, wire) {
+      const asked = calls.filter((call) => call.endpoint === endpoint).length;
+      calls.push({ endpoint, at: clock.now(), wire });
+      const answer = script.answer?.(endpoint, asked) ?? "accepted";
+      if (answer === "silent") return new Promise<never>(() => {});
+      if (answer === "accepted") script.onAccepted?.();
+      return Promise.resolve(answer);
+    },
+    async sendBundle() {
+      throw new Error("A trade is never offered as a bundle of several");
+    },
+  };
+  return { engine, calls };
+}
+
+/** Each offer's endpoint, and its time from the first offer's. */
+const offsets = (calls: readonly Offer[]) =>
+  calls.map(({ endpoint, at }) => [endpoint, at - calls[0].at]);
+
+/** For each endpoint asked, the times between one offer to it and the next. */
+function gapsByEndpoint(calls: readonly Offer[]): number[][] {
+  const times = new Map<string, number[]>();
+  for (const { endpoint, at } of calls)
+    times.set(endpoint, [...(times.get(endpoint) ?? []), at]);
+  return [...times.values()].map((at) =>
+    at.slice(1).map((time, i) => time - at[i])
+  );
+}
+
+const [GLOBAL, NY, FRANKFURT, AMSTERDAM, LONDON, DUBLIN] =
+  JITO_MAINNET_ENDPOINTS;
 
 describe("sending a trade from the member's browser", () => {
   test("simulated, signed by the member's wallet, sent, and followed until it is confirmed", async () => {
@@ -468,6 +570,452 @@ describe("sending a trade from the member's browser", () => {
   });
 });
 
+describe("a large trade, privately through Jito first", () => {
+  test("offered at once to Jito's global endpoint and two regions, then to one a second in turn; landing within the window, it never goes through the browser's RPC", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock, {
+      onAccepted: () => {
+        w.state.landsAt ??= w.state.time + 2_000;
+      },
+    });
+    expect(await w.send({ engine: jito.engine })).toBe(SIGNATURE);
+    // Simulated again on every round, and never handed to the browser's RPC.
+    expect(w.state.asked).toEqual([
+      "blockhash",
+      "simulate",
+      "sign",
+      "resimulate",
+      "resimulate",
+      "resimulate",
+    ]);
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.stages).toEqual([
+      "simulating",
+      "signing",
+      "sending",
+      "confirming",
+    ]);
+    expect(offsets(jito.calls)).toEqual([
+      [GLOBAL, 0],
+      [NY, 0],
+      [FRANKFURT, 0],
+      [AMSTERDAM, 1_000],
+    ]);
+    // Each time the transaction the wallet signed, as it signed it, and
+    // that is what was simulated again too.
+    const [{ transaction }] = w.state.signedWith;
+    for (const wire of [
+      ...jito.calls.map((call) => call.wire),
+      ...w.state.resimulated,
+    ])
+      expect([...getBase64Encoder().encode(wire)]).toEqual([
+        ...signedBy(transaction),
+      ]);
+    expect(w.state.signedWith).toHaveLength(1);
+  });
+
+  test("the first offers go out together: endpoints that never answer hold up neither each other nor the trade", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock, { answer: () => "silent" });
+    w.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    await w.failure({ engine: jito.engine });
+    // Three at once though none has answered, and the trade was followed
+    // all the same: stopped on the next round, it ended after the grace.
+    expect(offsets(jito.calls)).toEqual([
+      [GLOBAL, 0],
+      [NY, 0],
+      [FRANKFURT, 0],
+    ]);
+    expect(w.state.polls).toBe(2 + PRIVATE_STOP_GRACE_ROUNDS);
+  });
+
+  test("an endpoint that answered that it was busy is asked again only after 1.2 s; taken then and landing, the trade never goes the normal way", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock, {
+      endpoints: [GLOBAL],
+      answer: (_endpoint, asked) => (asked === 0 ? "busy" : "accepted"),
+      onAccepted: () => {
+        w.state.landsAt ??= w.state.time + 1_000;
+      },
+    });
+    expect(await w.send({ engine: jito.engine })).toBe(SIGNATURE);
+    // Busy at once; left alone a second later; asked after that, and taken.
+    expect(offsets(jito.calls)).toEqual([
+      [GLOBAL, 0],
+      [GLOBAL, 2_000],
+    ]);
+    // It landed as the window closed: never sent the normal way.
+    expect(w.state.sent).toEqual([]);
+  });
+
+  test("refused by Jito, never answered, or taken and never landed: once the window closes the very same bytes go through the browser's RPC, once, and the trade lands there", async () => {
+    for (const answer of ["refused", "silent", "accepted"] as const) {
+      const w = privateWorld();
+      const jito = blockEngine(w.clock, { answer: () => answer });
+      w.state.onSend = () => {
+        w.state.landsAt ??= w.state.time + 1_000;
+      };
+      expect(await w.send({ engine: jito.engine })).toBe(SIGNATURE);
+      const [first] = jito.calls;
+      // Once, as the window closed: the bytes Jito was offered, signed once.
+      expect(w.state.sent).toEqual([first.wire]);
+      expect(w.state.sentAt).toEqual([first.at + PRIVATE_WINDOW_MS]);
+      expect(w.state.signedWith).toHaveLength(1);
+      // And Jito was offered them on, until they landed.
+      expect(offsets(jito.calls).map(([, at]) => at)).toEqual([
+        0, 0, 0, 1_000, 2_000, 3_000,
+      ]);
+      expect(new Set(jito.calls.map((call) => call.wire))).toEqual(
+        new Set([first.wire])
+      );
+      // Simulated again until the browser's RPC was handed it, not after.
+      expect(w.state.resimulated).toHaveLength(4);
+    }
+  });
+
+  test("the window is the one given", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock, { answer: () => "refused" });
+    w.state.onSend = () => {
+      w.state.landsAt ??= w.state.time + 1_000;
+    };
+    expect(await w.send({ engine: jito.engine, windowMs: 5_000 })).toBe(
+      SIGNATURE
+    );
+    expect(w.state.sentAt).toEqual([jito.calls[0].at + 5_000]);
+  });
+
+  test("a program that now refuses the signed transaction stops the trade within the round: nothing more goes to Jito or the browser's RPC, and unseen through the grace it ends as not sent, with that error", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock);
+    const start = w.state.time;
+    // The price moves past the member's minimum a second after the signature.
+    w.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    const error = await w.failure({ engine: jito.engine });
+    // It was signed, and nothing was traded; the program's error says why.
+    expect([error.failure, error.programError, error.signature]).toEqual([
+      "not_sent",
+      6002,
+      null,
+    ]);
+    expect(error.message).toBe("The trade ended as not_sent");
+    // Stopped on the second round, then looked for on exactly the grace's
+    // rounds, a round a second.
+    expect(w.state.polls).toBe(2 + PRIVATE_STOP_GRACE_ROUNDS);
+    expect(w.state.time - start).toBe(
+      (1 + PRIVATE_STOP_GRACE_ROUNDS) * TRADE_POLL_MS
+    );
+    // Offered at once and not again, nor sent the normal way though the
+    // window closed during the grace, nor simulated again.
+    expect(offsets(jito.calls).map(([, at]) => at)).toEqual([0, 0, 0]);
+    expect(w.state.sent).toEqual([]);
+    expect(w.state.resimulated).toHaveLength(2);
+
+    // Moved while it was being signed: stopped on the first round.
+    const atOnce = privateWorld();
+    atOnce.state.resimulations = [{ err: MOVED_TOO_FAR }];
+    const stopped = await atOnce.failure({
+      engine: blockEngine(atOnce.clock).engine,
+    });
+    expect([stopped.failure, stopped.programError]).toEqual(["not_sent", 6002]);
+    expect(atOnce.state.polls).toBe(1 + PRIVATE_STOP_GRACE_ROUNDS);
+    expect(atOnce.state.sent).toEqual([]);
+  });
+
+  test("a stopped trade that shows up during the grace is followed to its outcome as any trade: a copy Jito took before the stop has landed", async () => {
+    // Confirmed during the grace: it landed.
+    const landed = privateWorld();
+    const jito = blockEngine(landed.clock);
+    landed.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    landed.state.landsAt = landed.state.time + 3_000;
+    expect(await landed.send({ engine: jito.engine })).toBe(SIGNATURE);
+    expect(offsets(jito.calls).map(([, at]) => at)).toEqual([0, 0, 0]);
+    expect(landed.state.sent).toEqual([]);
+
+    // Seen in a block during the grace, and confirmed only after its rounds
+    // were over: followed until then, still neither offered nor sent.
+    const later = privateWorld();
+    const engine = blockEngine(later.clock);
+    later.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    const inABlock = { confirmed: false, err: null };
+    later.state.statuses = [
+      null,
+      null,
+      inABlock,
+      inABlock,
+      inABlock,
+      inABlock,
+      { confirmed: true, err: null },
+    ];
+    expect(await later.send({ engine: engine.engine })).toBe(SIGNATURE);
+    expect(later.state.polls).toBe(7);
+    expect(engine.calls).toHaveLength(3);
+    expect(later.state.sent).toEqual([]);
+    expect(later.state.resimulated).toHaveLength(2);
+
+    // And one confirmed with a program's refusal has failed, with its error.
+    const failed = privateWorld();
+    failed.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    failed.state.statuses = [
+      null,
+      null,
+      { confirmed: false, err: MOVED_TOO_FAR },
+      { confirmed: true, err: MOVED_TOO_FAR },
+    ];
+    const error = await failed.failure({
+      engine: blockEngine(failed.clock).engine,
+    });
+    expect([error.failure, error.programError, error.signature]).toEqual([
+      "failed",
+      6002,
+      SIGNATURE,
+    ]);
+  });
+
+  test("a status that can't be read during the grace counts as unseen for its round, and neither ends the grace early nor makes it longer", async () => {
+    // Unreadable on every round of the grace: it ends as not sent when the
+    // grace is over, and not before.
+    const blind = privateWorld();
+    blind.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    blind.state.statuses = [null, null, "fails"];
+    const error = await blind.failure({
+      engine: blockEngine(blind.clock).engine,
+    });
+    expect([error.failure, error.programError]).toEqual(["not_sent", 6002]);
+    expect(blind.state.polls).toBe(2 + PRIVATE_STOP_GRACE_ROUNDS);
+
+    // Unreadable once, then seen confirmed on the grace's last round.
+    const late = privateWorld();
+    late.state.resimulations = [{ err: null }, { err: MOVED_TOO_FAR }];
+    late.state.statuses = [
+      null,
+      null,
+      "fails",
+      null,
+      { confirmed: true, err: null },
+    ];
+    expect(await late.send({ engine: blockEngine(late.clock).engine })).toBe(
+      SIGNATURE
+    );
+  });
+
+  test("a simulation that fails before any program runs, or can't be run, says nothing: the trade goes on", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock, {
+      onAccepted: () => {
+        w.state.landsAt ??= w.state.time + 3_000;
+      },
+    });
+    w.state.resimulations = [
+      "fails",
+      { err: "BlockhashNotFound" },
+      { err: "AlreadyProcessed" },
+    ];
+    expect(await w.send({ engine: jito.engine })).toBe(SIGNATURE);
+    expect(w.state.resimulated).toHaveLength(4);
+  });
+
+  test("nor does a program's refusal while the chain may have the trade: seen in a block, or a node that couldn't be asked", async () => {
+    // Seen in a block that is still being voted on; a simulation at
+    // "confirmed" doesn't know of it yet.
+    const seen = privateWorld();
+    seen.state.statuses = [
+      { confirmed: false, err: null },
+      { confirmed: true, err: null },
+    ];
+    seen.state.resimulations = [{ err: MOVED_TOO_FAR }];
+    expect(await seen.send({ engine: blockEngine(seen.clock).engine })).toBe(
+      SIGNATURE
+    );
+
+    // The status couldn't be read on that round.
+    const blind = privateWorld();
+    blind.state.statuses = ["fails", { confirmed: true, err: null }];
+    blind.state.resimulations = [{ err: MOVED_TOO_FAR }];
+    expect(await blind.send({ engine: blockEngine(blind.clock).engine })).toBe(
+      SIGNATURE
+    );
+  });
+
+  test("once the browser's RPC may hold it, the chain alone says what became of it: one that lands refused has failed, as any trade", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock);
+    // The price moves past the minimum after the normal send: it isn't
+    // simulated any more, and lands with the program's refusal.
+    w.state.resimulations = [
+      { err: null },
+      { err: null },
+      { err: null },
+      { err: null },
+      { err: MOVED_TOO_FAR },
+    ];
+    w.state.onSend = () => {
+      w.state.landsAt ??= w.state.time + 2_000;
+      w.state.landsWith = MOVED_TOO_FAR;
+    };
+    const error = await w.failure({ engine: jito.engine });
+    expect([error.failure, error.programError, error.signature]).toEqual([
+      "failed",
+      6002,
+      SIGNATURE,
+    ]);
+    expect(w.state.resimulated).toHaveLength(4);
+    expect(w.state.sent).toHaveLength(1);
+  });
+
+  test("a normal send that gets no answer is tried again on the next rounds, as any is; the node may hold the trade from the first try", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock);
+    w.state.sending = [new Error("fetch failed")];
+    w.state.resimulations = [
+      { err: null },
+      { err: null },
+      { err: null },
+      { err: null },
+      { err: MOVED_TOO_FAR },
+    ];
+    const error = await w.failure({ engine: jito.engine });
+    // Never seen: it expired, as it does for any trade. A program's
+    // refusal in a simulation after the first try ended nothing: none was
+    // asked for.
+    expect([error.failure, error.signature]).toEqual(["expired", SIGNATURE]);
+    expect(w.state.sentAt.map((at) => at - jito.calls[0].at)).toEqual([
+      3_000, 4_000, 5_000,
+    ]);
+    expect(w.state.sent).toHaveLength(TRADE_SEND_ATTEMPTS);
+    expect(new Set(w.state.sent).size).toBe(1);
+    expect(w.state.resimulated).toHaveLength(4);
+  });
+
+  test("a node that won't take it after the window doesn't say that it wasn't traded: Jito may have landed it already", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock);
+    // Jito landed it as the window closed, and the node refuses it as
+    // processed.
+    w.state.sending = [new NotTakenError({ err: "AlreadyProcessed" })];
+    w.state.landsAt = w.state.time + 4_000;
+    expect(await w.send({ engine: jito.engine })).toBe(SIGNATURE);
+    // Handed to the node once, and not again.
+    expect(w.state.sent).toHaveLength(1);
+  });
+
+  test("but a program's refusal in the node's own simulation stops it too: unseen through the grace, not sent, with the program's error", async () => {
+    const refusal = () =>
+      new NotTakenError(
+        new Error(
+          "Transaction simulation failed: custom program error: 0x1772 at rpc-secret"
+        )
+      );
+    const w = privateWorld();
+    const jito = blockEngine(w.clock);
+    w.state.sending = [refusal()];
+    const error = await w.failure({ engine: jito.engine });
+    expect([error.failure, error.programError, error.signature]).toEqual([
+      "not_sent",
+      6002,
+      null,
+    ]);
+    expect(error.message).not.toContain("rpc-secret");
+    // Stopped on the round of the normal send, the fourth, then the grace.
+    expect(w.state.polls).toBe(4 + PRIVATE_STOP_GRACE_ROUNDS);
+    // Nothing more after that: not sent again, Jito not offered it again
+    // (from that round on), and not simulated again.
+    expect(w.state.sent).toHaveLength(1);
+    expect(offsets(jito.calls).map(([, at]) => at)).toEqual([
+      0, 0, 0, 1_000, 2_000,
+    ]);
+    expect(w.state.resimulated).toHaveLength(4);
+
+    // A copy Jito took landed during the grace: it is the member's trade.
+    const landed = privateWorld();
+    landed.state.sending = [refusal()];
+    landed.state.landsAt = landed.state.time + 5_000;
+    expect(
+      await landed.send({ engine: blockEngine(landed.clock).engine })
+    ).toBe(SIGNATURE);
+  });
+
+  test("no endpoint is asked more than once a second, and after the first offers one is asked a second, in turn, until the trade can't land any more", async () => {
+    for (const endpoints of [
+      JITO_MAINNET_ENDPOINTS,
+      [GLOBAL, NY],
+      [GLOBAL],
+    ] as const) {
+      const w = privateWorld();
+      const jito = blockEngine(w.clock, { endpoints });
+      const error = await w.failure({ engine: jito.engine });
+      // Followed as any trade is: expired once the chain is past its last block.
+      expect(error.failure).toBe("expired");
+      expect(w.state.polls).toBe(78);
+      for (const gaps of gapsByEndpoint(jito.calls))
+        for (const gap of gaps)
+          expect(gap).toBeGreaterThanOrEqual(PRIVATE_OFFER_MS);
+      const first = Math.min(3, endpoints.length);
+      const later = jito.calls.slice(first);
+      expect(later.length).toBeGreaterThan(70);
+      later.forEach((call, i) => {
+        expect(call.at - jito.calls[0].at).toBe((i + 1) * PRIVATE_OFFER_MS);
+        expect(call.endpoint).toBe(endpoints[(first + i) % endpoints.length]);
+      });
+    }
+    // Over all of Jito's endpoints: each region in its turn.
+    const w = privateWorld();
+    const jito = blockEngine(w.clock);
+    w.state.landsAt = w.state.time + 6_000;
+    await w.send({ engine: jito.engine });
+    expect(jito.calls.map((call) => call.endpoint)).toEqual([
+      GLOBAL,
+      NY,
+      FRANKFURT,
+      AMSTERDAM,
+      LONDON,
+      DUBLIN,
+      JITO_MAINNET_ENDPOINTS[6],
+      JITO_MAINNET_ENDPOINTS[7],
+    ]);
+  });
+
+  test("an endpoint that answered that it was busy is left alone for at least 1.2 s", async () => {
+    const w = privateWorld();
+    const jito = blockEngine(w.clock, {
+      endpoints: [GLOBAL],
+      answer: () => "busy",
+    });
+    w.state.landsAt = w.state.time + 6_000;
+    expect(await w.send({ engine: jito.engine })).toBe(SIGNATURE);
+    expect(offsets(jito.calls).map(([, at]) => at)).toEqual([0, 2_000, 4_000]);
+    for (const gap of gapsByEndpoint(jito.calls)[0])
+      expect(gap).toBeGreaterThanOrEqual(PRIVATE_BUSY_WAIT_MS);
+  });
+
+  test("up to its signature a private trade is a normal one: refused in the simulation, or not signed, it is offered to no one", async () => {
+    const refused = privateWorld();
+    const jito = blockEngine(refused.clock);
+    refused.state.simulation = Object.assign(new Error("Failed to estimate"), {
+      cause: { context: { err: MOVED_TOO_FAR } },
+    });
+    const error = await refused.failure({ engine: jito.engine });
+    expect([error.failure, error.programError]).toEqual(["refused", 6002]);
+    expect(refused.state.asked).toEqual(["blockhash", "simulate"]);
+
+    const unsigned = privateWorld();
+    const other = blockEngine(unsigned.clock);
+    unsigned.state.signing = new Error("The signing session has ended");
+    expect((await unsigned.failure({ engine: other.engine })).failure).toBe(
+      "not_signed"
+    );
+    expect([...jito.calls, ...other.calls]).toEqual([]);
+  });
+
+  test("never heard of within two minutes: unknown, with the signature, as any trade", async () => {
+    const w = privateWorld();
+    w.state.statuses = ["fails"];
+    const error = await w.failure({ engine: blockEngine(w.clock).engine });
+    expect([error.failure, error.signature]).toEqual(["unknown", SIGNATURE]);
+    expect(w.state.polls).toBe(TRADE_FOLLOW_MS / TRADE_POLL_MS + 1);
+  });
+});
+
 describe("the number of a program's own error", () => {
   test("from an instruction error, however deep it sits", () => {
     expect(programErrorOf({ InstructionError: [2, { Custom: 6002 }] })).toBe(
@@ -603,6 +1151,66 @@ describe("the browser's own network", () => {
     }
   });
 
+  test("a signed transaction is simulated again as it is: with its own blockhash, its signature not checked, at confirmed", async () => {
+    const asked: Array<{ method: string; params: unknown }> = [];
+    let answer: unknown = MOVED_TOO_FAR;
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (
+      _input: string | URL | Request,
+      init?: RequestInit
+    ) => {
+      const call = JSON.parse(String(init?.body)) as {
+        id: unknown;
+        method: string;
+        params: unknown;
+      };
+      asked.push({ method: call.method, params: call.params });
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: call.id,
+          result: {
+            context: { slot: 1 },
+            value: {
+              err: answer,
+              logs: [],
+              accounts: null,
+              unitsConsumed: 41_000,
+              returnData: null,
+              innerInstructions: null,
+              replacementBlockhash: null,
+            },
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    }) as unknown as typeof fetch);
+    try {
+      const network = createTradeNetwork("https://rpc.example");
+      const wire = "AA==" as Base64EncodedWireTransaction;
+      const refused = await network.simulateSigned(wire);
+      expect(asked).toEqual([
+        {
+          method: "simulateTransaction",
+          params: [
+            wire,
+            {
+              encoding: "base64",
+              commitment: "confirmed",
+              replaceRecentBlockhash: false,
+              sigVerify: false,
+            },
+          ],
+        },
+      ]);
+      // What it failed with, as the node wrote it: the program's error is in it.
+      expect(programErrorOf(refused.err)).toBe(6002);
+      answer = null;
+      expect(await network.simulateSigned(wire)).toEqual({ err: null });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   test("a node that doesn't answer is given up after the request's time, whatever was asked of it", async () => {
     let asked = 0;
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(((
@@ -636,7 +1244,8 @@ describe("the browser's own network", () => {
         () => network.withLimits(message),
         () => network.send("AA==" as Base64EncodedWireTransaction),
         () => network.status(SIGNATURE),
-        () => network.tip(),
+        () => network.head(),
+        () => network.simulateSigned("AA==" as Base64EncodedWireTransaction),
       ];
       const started = Date.now();
       for (const request of requests)

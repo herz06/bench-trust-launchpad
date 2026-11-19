@@ -4,11 +4,13 @@
  * rates, what the docs promise (docs/docs-index.md, step 9, part 3: "Why a
  * trade isn't sent"):
  * - an order exists exactly where there is a quote and no refusal, and it
- *   is the quote's amount for at least 2.5% less than the quote;
+ *   is the quote's amount for at least the member's slippage less than the
+ *   quote;
  * - no refusal means the wallet holds what the trade needs: what it pays,
- *   the fee and the rent of what it creates, and never less than the fee
- *   and the wallet's own rent minimum; a sale is at most what is held and
- *   what the pool pays for, and the owner never trades their own token;
+ *   the fee (with the most a large trade's tip can be, where large trades
+ *   go privately) and the rent of what it creates, and never less than the
+ *   fee and the wallet's own rent minimum; a sale is at most what is held
+ *   and what the pool pays for, and the owner never trades their own token;
  * - every refusal says something true, and the sentence names the amounts
  *   it is about;
  * - a sale typed as what it should bring sells the fewest tokens that bring
@@ -21,19 +23,73 @@
  */
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
+import type { DammPool } from "../damm-pool";
 import { propertyOptions } from "../property-testing";
 import { typedLamports } from "./amounts";
 import type { TradeState } from "./chain";
+import type { TradeProtectionConfig } from "./config";
 import { TRADE_FEE_LAMPORTS } from "./instructions";
 import { lamportsRounded } from "../money";
-import { orderOf, planTrade, type TradeForm, type TradeRents } from "./plan";
-import { maxSellTokens, minimumOut, quoteBuy, quoteSell } from "./quote";
+import {
+  orderOf,
+  planTrade,
+  type TradeForm,
+  type TradePlan,
+  type TradeRents,
+} from "./plan";
+import { sandwichSize } from "./protection";
+import {
+  DEFAULT_SLIPPAGE_BPS,
+  MAX_SLIPPAGE_BPS,
+  MIN_SLIPPAGE_BPS,
+  SLIPPAGE_PRESETS_BPS,
+  maxSellTokens,
+  minimumOut,
+  quoteBuy,
+  quoteSell,
+} from "./quote";
 import { tradeWords, type TradeWords } from "./refusal";
 import { movedPoolArb, poolArb } from "./test-pools";
 
 const SOL = 1_000_000_000n;
 
 type Member = NonNullable<TradeState["member"]>;
+
+/**
+ * Where large trades go privately: two bands Bench's server could give, or
+ * none (every cluster of the app today).
+ */
+const protectionArb: fc.Arbitrary<TradeProtectionConfig | null> = fc.option(
+  fc.constantFrom(
+    { tipLowLamports: 10_000n, tipHighLamports: 90_000n },
+    { tipLowLamports: 1_000n, tipHighLamports: 500_000n }
+  ),
+  { nil: null }
+);
+
+/** The slippage a member may set: the default, a preset, or any value within the bounds. */
+const slippageArb = fc.oneof(
+  fc.constant(DEFAULT_SLIPPAGE_BPS),
+  fc.constantFrom(...SLIPPAGE_PRESETS_BPS),
+  fc.bigInt({ min: MIN_SLIPPAGE_BPS, max: MAX_SLIPPAGE_BPS })
+);
+
+/**
+ * What a trade adds to the network fee, by the docs (Fees: large trades):
+ * where large trades go privately, the most a tip can be, for a trade whose
+ * SOL (a buy's amount, a sale's quoted proceeds) is at least half of the
+ * pool's sandwich size.
+ */
+function tipOf(
+  input: { pool: DammPool; protection: TradeProtectionConfig | null },
+  plan: Pick<TradePlan, "side" | "amountIn" | "quote">
+): bigint {
+  if (!input.protection || plan.amountIn === null) return 0n;
+  const moves = plan.side === "buy" ? plan.amountIn : plan.quote?.amountOut;
+  return moves !== undefined && 2n * moves >= sandwichSize(input.pool)
+    ? input.protection.tipHighLamports
+    : 0n;
+}
 
 /** The rents a cluster asks: those of devnet and mainnet, or others. */
 const rentsArb: fc.Arbitrary<TradeRents> = fc.oneof(
@@ -127,6 +183,8 @@ const planArb = fc
     solUsd: fc.option(rateArb, { nil: null }),
     form: formArb,
     exact: fc.boolean(),
+    protection: protectionArb,
+    slippageBps: slippageArb,
   })
   .chain((input) => {
     const { member, form, pool } = input;
@@ -155,22 +213,24 @@ const planArb = fc
 
 /**
  * What the wallet must hold for a trade, by the docs (step 9, part 3): what
- * a buy pays, the network fee, and the rent of the accounts the trade
- * creates (the token account a buy creates where there is none; the
- * wrapped-SOL account where there is none, which closes again with the
- * trade); and never less than the fee and the wallet's own rent minimum.
+ * a buy pays, the network fee (with a large trade's tip, where large trades
+ * go privately: `tipOf`), and the rent of the accounts the trade creates
+ * (the token account a buy creates where there is none; the wrapped-SOL
+ * account where there is none, which closes again with the trade); and
+ * never less than the fee and the wallet's own rent minimum.
  */
 function walletNeeds(
   side: "buy" | "sell",
   amountIn: bigint,
   member: Member,
-  rents: TradeRents
+  rents: TradeRents,
+  tip: bigint
 ): bigint {
   const creates =
     (side === "buy" && !member.hasTokenAccount ? rents.tokenAccount : 0n) +
     (member.hasWsolAccount ? 0n : rents.tokenAccount);
   const forTheTrade =
-    (side === "buy" ? amountIn : 0n) + TRADE_FEE_LAMPORTS + creates;
+    (side === "buy" ? amountIn : 0n) + TRADE_FEE_LAMPORTS + tip + creates;
   const toPayAFee = TRADE_FEE_LAMPORTS + rents.wallet;
   return forTheTrade > toPayAFee ? forTheTrade : toPayAFee;
 }
@@ -191,7 +251,8 @@ const tightArb = planArb.chain((input) => {
     input.form.side,
     plan.amountIn,
     member,
-    input.rents
+    input.rents,
+    tipOf(input, plan)
   );
   return fc.constantFrom(-1n, 0n, 1n).map((off) => ({
     ...input,
@@ -229,6 +290,8 @@ const saleArb = fc
     held: fc.integer({ min: 1, max: 2_000 }),
     typed: fc.constantFrom("part", "part", "part", "beyond", "max"),
     round: fc.constantFrom("up" as const, "down" as const),
+    protection: protectionArb,
+    slippageBps: slippageArb,
   })
   .map(
     ({
@@ -240,6 +303,8 @@ const saleArb = fc
       held,
       typed,
       round,
+      protection,
+      slippageBps,
     }) => {
       const holding = (most * BigInt(held)) / 1_000n + 1n;
       const all = holding < most ? holding : most;
@@ -260,6 +325,8 @@ const saleArb = fc
         rents,
         solUsd,
         exact,
+        protection,
+        slippageBps,
         member: {
           walletLamports: 1_000n * SOL,
           holding,
@@ -278,7 +345,7 @@ const saleArb = fc
   );
 
 describe("the trade a form stands for (planTrade, orderOf)", () => {
-  test("an order exists exactly where there is a quote and no refusal, and is the quote's amount for 2.5% less", () => {
+  test("an order exists exactly where there is a quote and no refusal, and is the quote's amount for the member's slippage less", () => {
     fc.assert(
       fc.property(planArb, (input) => {
         const plan = planTrade({
@@ -286,7 +353,7 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
           ownToken: input.member?.ownsToken ?? false,
           words: wordsOf(input),
         });
-        const order = orderOf(plan);
+        const order = orderOf(plan, input.slippageBps);
         expect(order !== null).toBe(
           plan.refusal === null && plan.quote !== null && plan.amountIn !== null
         );
@@ -304,7 +371,8 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
         expect(order).toEqual({
           side: input.form.side,
           amountIn: plan.amountIn!,
-          minimumOut: minimumOut(plan.quote!.amountOut),
+          minimumOut: minimumOut(plan.quote!.amountOut, input.slippageBps),
+          slippageBps: input.slippageBps,
         });
       }),
       propertyOptions(400)
@@ -321,7 +389,7 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
           ownToken: member.ownsToken,
           words: wordsOf(input),
         });
-        const order = orderOf(plan);
+        const order = orderOf(plan, input.slippageBps);
         if (member.ownsToken) {
           expect(plan.refusal?.code).toBe("own_token");
           expect(order).toBeNull();
@@ -334,7 +402,13 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
         }
         expect(
           member.walletLamports >=
-            walletNeeds(order.side, order.amountIn, member, input.rents)
+            walletNeeds(
+              order.side,
+              order.amountIn,
+              member,
+              input.rents,
+              tipOf(input, plan)
+            )
         ).toBe(true);
       }),
       propertyOptions(400)
@@ -354,7 +428,13 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
         if (plan.amountIn === null || plan.quote === null) return;
         const enough =
           member.walletLamports >=
-          walletNeeds(input.form.side, plan.amountIn, member, input.rents);
+          walletNeeds(
+            input.form.side,
+            plan.amountIn,
+            member,
+            input.rents,
+            tipOf(input, plan)
+          );
         expect(plan.refusal?.code ?? "none").toBe(
           enough ? "none" : "not_enough_sol"
         );
@@ -470,7 +550,7 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
             ownToken: input.member?.ownsToken ?? false,
             words: wordsOf(input),
           });
-          expect(orderOf(plan)).toBeNull();
+          expect(orderOf(plan, input.slippageBps)).toBeNull();
           expect([
             "not_an_amount",
             "own_token",

@@ -4,6 +4,11 @@ import { address, type Address } from "@solana/kit";
 import { useMemo } from "react";
 import useSWR from "swr";
 import {
+  createBlockEngineClient,
+  JITO_MAINNET_ENDPOINTS,
+  type BlockEngineClient,
+} from "../jito/block-engine";
+import {
   createTradeChainReader,
   loadTradeState,
   loadTreasury,
@@ -32,6 +37,13 @@ export type TradeSetup = {
   config: TradeConfig;
   reader: TradeChainReader;
   network: TradeNetwork;
+  /**
+   * Jito's block engines, which large trades go to privately
+   * (docs/creator-withdrawal-model.md, Fees: large trades): made at the
+   * first trade, once per visit, and only where the config sends large
+   * trades that way. Null elsewhere.
+   */
+  blockEngine(): BlockEngineClient | null;
   treasury: Address | null;
   rents: TradeRents;
 };
@@ -46,10 +58,18 @@ async function loadSetup(): Promise<TradeSetup> {
     reader.minimumBalance(TOKEN_ACCOUNT_SIZE),
     reader.minimumBalance(WALLET_SIZE),
   ]);
+  let blockEngine: BlockEngineClient | null = null;
   return {
     config,
     reader,
     network: createTradeNetwork(config.rpcUrl),
+    blockEngine() {
+      if (!config.protection) return null;
+      blockEngine ??= createBlockEngineClient({
+        endpoints: JITO_MAINNET_ENDPOINTS,
+      });
+      return blockEngine;
+    },
     treasury,
     rents: { tokenAccount, wallet },
   };

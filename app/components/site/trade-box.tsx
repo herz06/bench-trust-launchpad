@@ -1,7 +1,7 @@
 "use client";
 
 import { address } from "@solana/kit";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { useSWRConfig } from "swr";
 import { refreshHoldings } from "@/app/lib/hooks/use-portfolio";
 import { useTrade } from "@/app/lib/hooks/use-trade";
@@ -27,7 +27,17 @@ import {
   type TradeOrder,
   type TradePlan,
 } from "@/app/lib/trade/plan";
+import {
+  DEFAULT_SLIPPAGE_BPS,
+  SLIPPAGE_PRESETS_BPS,
+} from "@/app/lib/trade/quote";
 import { tradeWords, type TradeRefusalCode } from "@/app/lib/trade/refusal";
+import {
+  SLIPPAGE_WARNING_ABOVE_BPS,
+  slippageFromPercent,
+  slippageLabel,
+  slippageSetting,
+} from "@/app/lib/trade/slippage-setting";
 import { Modal, useToast } from "./bench-ui";
 import { useTransactionPopup } from "./transaction-popup-provider";
 
@@ -57,6 +67,7 @@ function BuyConfirmation({
   open,
   label,
   plan,
+  slippageBps,
   onCancel,
   onConfirm,
 }: {
@@ -64,10 +75,12 @@ function BuyConfirmation({
   label: string;
   /** The buy as it stands now: what the member reads here is what is sent. */
   plan: TradePlan | null;
+  /** The member's slippage (slippage-setting.ts). */
+  slippageBps: bigint;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const quote = plan && orderOf(plan) ? plan.quote : null;
+  const quote = plan && orderOf(plan, slippageBps) ? plan.quote : null;
   return (
     <Modal open={open} onClose={onCancel} title={`Buy ${label}?`}>
       <div className="owner-warning" role="alert">
@@ -121,9 +134,11 @@ function SignInButton() {
  * should bring. The box quotes it from the token's pool as the member's
  * own browser read it from the chain, and says why a trade can't be sent
  * before anything is built (app/lib/trade/plan.ts). A press sends the
- * trade as it stood on the screen at that moment, for at least 2.5% less
- * than that quote (app/lib/trade/client.ts): built, signed and sent in
- * this browser, with no server of Bench's in its path.
+ * trade as it stood on the screen at that moment, for at least the
+ * member's slippage less than that quote (app/lib/trade/client.ts): built,
+ * signed and sent in this browser, with no server of Bench's in its path.
+ * The slippage is the member's to set beside the quote, 2.5% until they do
+ * (app/lib/trade/slippage-setting.ts).
  */
 export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   const { token } = market;
@@ -148,6 +163,16 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   // as many tokens as can be sold for a sale.
   const [all, setAll] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  // The member's slippage as this browser keeps it; the default until the
+  // page has read it, as on the server.
+  const slippageBps = useSyncExternalStore(
+    slippageSetting.subscribe,
+    slippageSetting.read,
+    () => DEFAULT_SLIPPAGE_BPS
+  );
+  // The choice of another slippage is open, with what is typed into it.
+  const [choosingSlippage, setChoosingSlippage] = useState(false);
+  const [slippageText, setSlippageText] = useState("");
 
   const label = `TT ${token.number}`;
   const ownToken = me !== null && me.tokenNumber === token.number;
@@ -167,6 +192,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       solUsd,
       rents: setup.rents,
       words: tradeWords(solUsd),
+      protection: setup.config.protection,
     });
   }, [all, failed, ownToken, setup, side, solUsd, state, text, unit]);
   // What a trade pays or brings: the dollars are worked out with a rate
@@ -205,6 +231,9 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
                       ? "signing"
                       : "confirming"
                 ),
+              // Where large trades go privately: never shown.
+              protection: setup.config.protection,
+              blockEngine: setup.blockEngine(),
             },
             {
               programId: setup.config.programId,
@@ -245,7 +274,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       toast(`Enter an amount in ${unit === "usd" ? "dollars" : "SOL"}`);
       return;
     }
-    const order = orderOf(plan);
+    const order = orderOf(plan, slippageBps);
     if (!order) return;
     if (order.side === "buy") setConfirming(true);
     else send(order);
@@ -254,8 +283,16 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   function confirmBuy() {
     setConfirming(false);
     // The buy as it stands on the screen at this press.
-    const order = plan && plan.side === "buy" ? orderOf(plan) : null;
+    const order =
+      plan && plan.side === "buy" ? orderOf(plan, slippageBps) : null;
     if (order) send(order);
+  }
+
+  /** Keeps a slippage chosen with one press, and closes the choice. */
+  function chooseSlippage(bps: bigint) {
+    slippageSetting.write(bps);
+    setSlippageText("");
+    setChoosingSlippage(false);
   }
 
   if (state === null || !ref)
@@ -280,7 +317,13 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
     shownRefusal.code !== "not_enough_sol"
       ? shownRefusal
       : null;
-  const mostToBuy = setup ? maxBuyLamports(member, setup.rents) : null;
+  const mostToBuy =
+    setup && state
+      ? maxBuyLamports(member, setup.rents, {
+          pool: state.pool,
+          protection: setup.config.protection,
+        })
+      : null;
   // The SOL a trade moves: what a buy pays, what a sale brings, or what
   // was typed for it until there is a quote.
   const lamportsMoved =
@@ -404,24 +447,107 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
       </div>
       {quote !== null && tokensMoved !== null && (
         // What the trade comes to, once there is an amount (decided 2026-11-14).
-        <dl className="tb-sum">
-          <div>
-            <dt>You receive</dt>
-            <dd className="num">
-              {side === "buy"
-                ? `≈ ${formatTokensFine(quote.amountOut)} ${label}`
-                : `≈ ${buttonAmount ?? moved(quote.amountOut)}`}
-            </dd>
-          </div>
-          <div>
-            <dt>Share of supply</dt>
-            <dd className="num">{supplyShareLabel(tokensMoved.toString())}</dd>
-          </div>
-          <div>
-            <dt>Fee</dt>
-            <dd className="num">{formatFee(quote.feeNumerator)}</dd>
-          </div>
-        </dl>
+        <>
+          <dl className="tb-sum">
+            <div>
+              <dt>You receive</dt>
+              <dd className="num">
+                {side === "buy"
+                  ? `≈ ${formatTokensFine(quote.amountOut)} ${label}`
+                  : `≈ ${buttonAmount ?? moved(quote.amountOut)}`}
+              </dd>
+            </div>
+            <div>
+              <dt>Share of supply</dt>
+              <dd className="num">
+                {supplyShareLabel(tokensMoved.toString())}
+              </dd>
+            </div>
+            <div>
+              <dt>Fee</dt>
+              <dd className="num">{formatFee(quote.feeNumerator)}</dd>
+            </div>
+            {/* The member's own (decided 2026-11-19): a press opens the choice. */}
+            <div>
+              <dt>Slippage</dt>
+              <dd className="num">
+                <button
+                  type="button"
+                  className="linkish"
+                  aria-expanded={choosingSlippage}
+                  onClick={() => {
+                    setSlippageText("");
+                    setChoosingSlippage(!choosingSlippage);
+                  }}
+                >
+                  {slippageLabel(slippageBps)}
+                </button>
+              </dd>
+            </div>
+          </dl>
+          {choosingSlippage && (
+            <div className="chips" role="group" aria-label="Slippage">
+              {SLIPPAGE_PRESETS_BPS.map((bps) => (
+                <button
+                  key={bps.toString()}
+                  type="button"
+                  className="chip"
+                  aria-pressed={bps === slippageBps}
+                  onClick={() => chooseSlippage(bps)}
+                >
+                  {slippageLabel(bps)}
+                </button>
+              ))}
+              <label
+                className="chip"
+                style={{ display: "inline-flex", alignItems: "center" }}
+              >
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label="Slippage, in percent, from 0.1 to 25"
+                  placeholder="Other"
+                  value={slippageText}
+                  onChange={(event) => {
+                    // Figures and a point only, as in the amount field.
+                    const next = event.target.value;
+                    if (!/^[0-9.]*$/.test(next)) return;
+                    setSlippageText(next);
+                    const bps = slippageFromPercent(next);
+                    if (bps !== null) slippageSetting.write(bps);
+                  }}
+                  style={{
+                    width: "3.5em",
+                    border: 0,
+                    padding: 0,
+                    background: "none",
+                    font: "inherit",
+                    color: "inherit",
+                    outline: "none",
+                  }}
+                />
+                %
+              </label>
+            </div>
+          )}
+          {choosingSlippage &&
+            slippageText.trim() !== "" &&
+            slippageFromPercent(slippageText) === null && (
+              <div
+                className="note"
+                role="status"
+                style={{ color: "var(--down)" }}
+              >
+                Slippage is from 0.1% to 25%.
+              </div>
+            )}
+          {slippageBps > SLIPPAGE_WARNING_ABOVE_BPS && (
+            <div className="note" role="status">
+              With {slippageLabel(slippageBps)} slippage, a bot can take up to{" "}
+              {slippageLabel(slippageBps)} of this trade.
+            </div>
+          )}
+        </>
       )}
       {market.solUsd?.stale && (
         <div className="note" role="status">
@@ -467,6 +593,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
         open={confirming}
         label={label}
         plan={plan && plan.side === "buy" ? plan : null}
+        slippageBps={slippageBps}
         onCancel={() => setConfirming(false)}
         onConfirm={confirmBuy}
       />

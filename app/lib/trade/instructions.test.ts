@@ -26,6 +26,12 @@ import {
   type Blockhash,
   type Instruction,
 } from "@solana/kit";
+import {
+  JITO_TIP_ACCOUNTS,
+  parseTipInstruction,
+  TRADE_MAX_TIP_LAMPORTS,
+  TRADE_MIN_TIP_LAMPORTS,
+} from "../jito/tip";
 import { findLaunchAddresses } from "../launch-addresses";
 import {
   findPoolAccounts,
@@ -40,6 +46,7 @@ import {
   type PoolRef,
   type TradeInput,
 } from "./instructions";
+import type { TradeProtection } from "./protection";
 import { minimumOut } from "./quote";
 import { findReferralAccount } from "./referral";
 
@@ -190,6 +197,28 @@ const swap = (
 });
 /** Anchor's stand-in for an optional account that is left out: the program itself, read-only. */
 const NO_REFERRAL = reads(DAMM_V2);
+
+/** The generic marker Jito's block engine reads (jito/tip.ts), never one of Bench's own. */
+const MARKER = "jitodontfront111111111111111111111111111111";
+/** A large trade's tip: 50,000 lamports to the fourth of Jito's accounts. */
+const TIP: TradeProtection = {
+  tipLamports: 50_000n,
+  tipAccount: JITO_TIP_ACCOUNTS[3],
+};
+/**
+ * The tip as an instruction: the System Program's transfer (instruction 2,
+ * then 50,000 as a u64, 0xc350), from the wallet to Jito's account, with
+ * the marker read-only besides.
+ */
+const tipTransfer = {
+  program: SYSTEM_PROGRAM,
+  accounts: [
+    signsAndWrites(WALLET),
+    writes(JITO_TIP_ACCOUNTS[3]),
+    reads(MARKER),
+  ],
+  data: "02000000" + "50c3000000000000",
+};
 
 /**
  * `SwapParameters2` of the trades below: `amount_0` (what goes in) and
@@ -350,6 +379,76 @@ describe("a sale", () => {
   });
 });
 
+describe("a large trade's tip, where large trades go privately", () => {
+  test("a buy ends with it, after the wrapped-SOL account is closed: nothing else changes", async () => {
+    const plainBuy = await trade({ side: "buy" });
+    expect(await trade({ side: "buy", protection: TIP })).toEqual([
+      ...plainBuy,
+      tipTransfer,
+    ]);
+  });
+
+  test("a sale ends with it, after its last close", async () => {
+    expect(await trade({ ...sale, protection: TIP })).toEqual([
+      ...(await trade(sale)),
+      tipTransfer,
+    ]);
+    const everything = await trade({
+      ...sale,
+      sellsAll: true,
+      protection: TIP,
+    });
+    expect(everything.at(-2)).toEqual(closeAccount(TOKENS));
+    expect(everything.at(-1)).toEqual(tipTransfer);
+  });
+
+  test("none without a protection", async () => {
+    for (const protection of [null, undefined])
+      expect(await trade({ side: "buy", protection })).toEqual(
+        await trade({ side: "buy" })
+      );
+  });
+
+  test("is a tip as Jito's own reader takes it: one of its accounts, the amount, the generic marker", async () => {
+    for (const tipAccount of JITO_TIP_ACCOUNTS)
+      for (const tipLamports of [1_000n, 77_777n, 500_000n]) {
+        const instructions = await getTradeInstructions(
+          ref,
+          order({ side: "buy", protection: { tipAccount, tipLamports } })
+        );
+        expect(parseTipInstruction(instructions.at(-1)!)).toEqual({
+          payer: address(WALLET),
+          tipAccount,
+          lamports: tipLamports,
+        });
+      }
+  });
+
+  test("a tip to an account that isn't Jito's, or outside a trade's limits, isn't built", async () => {
+    await expect(
+      getTradeInstructions(
+        ref,
+        order({
+          side: "buy",
+          protection: { tipAccount: address(TREASURY), tipLamports: 50_000n },
+        })
+      )
+    ).rejects.toThrow("Not one of Jito's tip accounts");
+    // A trade's limits are narrower than a pull's: 0.0005 SOL at the most.
+    for (const tipLamports of [
+      TRADE_MIN_TIP_LAMPORTS - 1n,
+      TRADE_MAX_TIP_LAMPORTS + 1n,
+      1_000_000n,
+    ])
+      await expect(
+        getTradeInstructions(
+          ref,
+          order({ side: "buy", protection: { ...TIP, tipLamports } })
+        )
+      ).rejects.toThrow("A trade tips between 1000 and 500000 lamports");
+  });
+});
+
 describe("the referral account", () => {
   test("is named in swap2's optional place, writable, when the caller gives one", async () => {
     const referral = address(REFERRAL);
@@ -495,6 +594,9 @@ describe("who signs and who pays", () => {
       order({ side: "buy", referralAccount: address(REFERRAL) }),
       order(sale),
       order({ ...sale, sellsAll: true }),
+      // A large trade's tip is the wallet's too, signed the same way.
+      order({ side: "buy", protection: TIP }),
+      order({ ...sale, sellsAll: true, protection: TIP }),
     ]) {
       const instructions = await getTradeInstructions(ref, input);
       for (const instruction of instructions)
@@ -556,6 +658,38 @@ describe("who signs and who pays", () => {
           if (role !== "reads" && role !== "signs")
             expect(written).toContain(account);
       }
+  });
+
+  test("a tip adds one account written besides the member's and the pool's, Jito's, and the marker only read, both in the tip alone", async () => {
+    const written = [
+      WALLET,
+      TOKENS,
+      WSOL,
+      POOL,
+      TOKEN_VAULT,
+      SOL_VAULT,
+      JITO_TIP_ACCOUNTS[3],
+    ];
+    for (const input of [
+      { side: "buy", protection: TIP } as const,
+      { ...sale, sellsAll: true, protection: TIP },
+    ]) {
+      const instructions = await trade(input);
+      for (const instruction of instructions)
+        for (const [account, role] of instruction.accounts) {
+          if (role !== "reads" && role !== "signs")
+            expect(written).toContain(account);
+          if (account === MARKER) expect(role).toBe("reads");
+        }
+      expect(
+        instructions.filter((instruction) =>
+          instruction.accounts.some(
+            ([account]) =>
+              account === JITO_TIP_ACCOUNTS[3] || account === MARKER
+          )
+        )
+      ).toEqual([tipTransfer]);
+    }
   });
 });
 
@@ -690,6 +824,40 @@ describe("tradeCosts", () => {
           );
           expect(returned <= needed).toBe(true);
         }
+  });
+
+  test("a large trade's tip is needed on top, as network fee, and doesn't come back", () => {
+    const tipped = (
+      side: "buy" | "sell",
+      hasTokenAccount: boolean,
+      hasWsolAccount: boolean
+    ) =>
+      tradeCosts({
+        side,
+        hasTokenAccount,
+        hasWsolAccount,
+        tokenAccountRent: RENT,
+        tipLamports: 90_000n,
+      });
+    for (const side of ["buy", "sell"] as const)
+      for (const hasTokenAccount of [false, true])
+        for (const hasWsolAccount of [false, true]) {
+          const without = costs(side, hasTokenAccount, hasWsolAccount);
+          expect(tipped(side, hasTokenAccount, hasWsolAccount)).toEqual({
+            needed: without.needed + 90_000n,
+            returned: without.returned,
+          });
+        }
+    // None by default, and none for a tip of nothing.
+    expect(
+      tradeCosts({
+        side: "buy",
+        hasTokenAccount: true,
+        hasWsolAccount: true,
+        tokenAccountRent: RENT,
+        tipLamports: 0n,
+      })
+    ).toEqual({ needed: 5_000n, returned: 0n });
   });
 
   test("follows the rent it is given", () => {

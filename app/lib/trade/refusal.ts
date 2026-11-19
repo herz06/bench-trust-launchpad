@@ -89,6 +89,12 @@ export type TradeAttempt = {
    */
   costs: { needed: bigint; returned: bigint };
   /**
+   * The part of `costs.needed` that is the tip of a trade that goes
+   * privately (protection.ts: tipToCount); none by default. The words call
+   * it network fee, as the page does everywhere.
+   */
+  tipLamports?: bigint;
+  /**
    * What a wallet must hold to exist: the cluster's rent minimum for an
    * account without data. A trade that would leave less in it, and not
    * nothing, fails.
@@ -145,7 +151,8 @@ export function tradeWords(solUsd: number | null): TradeWords {
  *   is wrong with it is the wallet.
  * - **Not enough SOL.** A buy needs what it pays, the network fee and the
  *   rent of the accounts it creates, part of which comes back with the
- *   trade; a sale needs the fee and the rent it gets back. And never less
+ *   trade; a sale needs the fee and the rent it gets back. A trade that goes
+ *   privately pays a tip too, which counts as network fee. And never less
  *   than the fee and the wallet's own rent minimum: the chain takes a fee
  *   only from a wallet that keeps that minimum. This matters only to a
  *   small trade that creates no account: every trade ends by closing the
@@ -206,14 +213,13 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
     // What is needed is a least amount, what the wallet holds a most one:
     // the two never read the same. Where the wallet holds a buy's own amount
     // and the fee is all the buy needs besides, the note says so.
+    const networkFee = TRADE_FEE_LAMPORTS + (attempt.tipLamports ?? 0n);
     const note =
       forTheTrade < toPayAFee
         ? ` ${words.atLeast(walletMinimum)} of it has to stay in the wallet.`
         : costs.returned > 0n
           ? ` ${words.atMost(costs.returned)} of it comes back with the trade.`
-          : side === "buy" &&
-              amountIn <= have &&
-              costs.needed === TRADE_FEE_LAMPORTS
+          : side === "buy" && amountIn <= have && costs.needed === networkFee
             ? " The network fee comes on top of the amount."
             : "";
     const needs = words.atLeast(needed);

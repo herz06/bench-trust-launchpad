@@ -8,18 +8,26 @@
  *    (chain.ts).
  * 2. The checks that ran on the screen run again on that state, for the
  *    same amount (plan.ts). What they refuse isn't built.
- * 3. The trade is built for the amount the member saw, for at least 2.5%
- *    less than the quote that was on their screen
+ * 3. The trade is built for the amount the member saw, for at least their
+ *    slippage less than the quote that was on their screen
  *    (docs/creator-withdrawal-model.md, Fees: Slippage). If the price has
  *    moved further against them, the program refuses the trade in the
  *    simulation, and nothing is signed.
- *    - **And for at least 2.5% less than what the pool quotes now,** where
- *      that is more: the minimum is the higher of the two. A screen can be
- *      old (a tab that was in the background, a trade tried again from
- *      the pop-up a minute later), and a minimum far below what the pool
- *      gives is room for whoever orders transactions around the trade to
- *      take the difference. The member's own minimum is never lowered.
- * 4. It is simulated, signed by the member's wallet, sent and followed
+ *    - **And for at least their slippage less than what the pool quotes
+ *      now,** where that is more: the minimum is the higher of the two. A
+ *      screen can be old (a tab that was in the background, a trade tried
+ *      again from the pop-up a minute later), and a minimum far below what
+ *      the pool gives is room for whoever orders transactions around the
+ *      trade to take the difference. The member's own minimum is never
+ *      lowered.
+ * 4. **A large trade goes privately,** where the cluster sends those
+ *    through Jito (docs/creator-withdrawal-model.md, Fees: large trades):
+ *    whether it is large is decided here, from the pool and the quote of
+ *    this moment (protection.ts). It then carries a tip, drawn now, which
+ *    the simulation, the limits and the signature all cover, and goes to
+ *    Jito's block engines first (send.ts). Every other trade goes as it
+ *    always has. Nothing of it is shown.
+ * 5. It is simulated, signed by the member's wallet, sent and followed
  *    (send.ts).
  *
  * Rejects with a `TradeRefusedError` (refusal.ts) for a trade the checks
@@ -28,14 +36,17 @@
  * couldn't be read: nothing was built then either.
  */
 import type { Address, Signature } from "@solana/kit";
+import type { BlockEngineClient } from "../jito/block-engine";
 import { loadTradeState, type TradeChainReader } from "./chain";
+import type { TradeProtectionConfig } from "./config";
 import {
   findTraderAccounts,
   getTradeInstructions,
   type PoolRef,
 } from "./instructions";
 import { checkTrade, type TradeOrder, type TradeRents } from "./plan";
-import { minimumOut } from "./quote";
+import { protectionFor } from "./protection";
+import { DEFAULT_SLIPPAGE_BPS, minimumOut } from "./quote";
 import { NOT_TRADED_HERE, TradeRefusedError, type TradeWords } from "./refusal";
 import { sendTrade, type TradeNetwork, type TradeStage } from "./send";
 
@@ -50,6 +61,18 @@ export type TradeDeps = {
   onStage?(stage: TradeStage): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
+  /**
+   * Where large trades go privately (the trade config, config.ts): the band
+   * a private trade's tip is drawn from. Null or absent where every trade
+   * goes the normal way: the scripts', the tests' and a withdrawal's.
+   */
+  protection?: TradeProtectionConfig | null;
+  /**
+   * Jito's block engines, which a private trade is offered to
+   * (jito/block-engine.ts). Without them every trade goes the normal way,
+   * and carries no tip.
+   */
+  blockEngine?: BlockEngineClient | null;
 };
 
 export type TradeRequest = {
@@ -91,6 +114,10 @@ export async function makeTrade(
   });
   if (!state || !state.member) throw new TradeRefusedError(NOT_TRADED_HERE);
   const { member, referralAccount } = state;
+  // A trade goes privately only where there is somewhere to send it so:
+  // without the block engines it goes the normal way and costs no tip.
+  const engine = deps.blockEngine ?? null;
+  const protection = engine ? (deps.protection ?? null) : null;
 
   const { quote, refusal } = checkTrade({
     side: order.side,
@@ -100,14 +127,26 @@ export async function makeTrade(
     ownToken: request.ownToken || member.ownsToken,
     rents: request.rents,
     words: request.words,
+    protection,
   });
   if (refusal) throw new TradeRefusedError(refusal);
   // No refusal means there is a quote; a trade without one isn't built.
   if (!quote) throw new TradeRefusedError(NOT_TRADED_HERE);
   // The member's minimum, or the pool's own of this moment if that is
   // higher: never lower than what they saw.
-  const least = minimumOut(quote.amountOut);
+  const least = minimumOut(
+    quote.amountOut,
+    order.slippageBps ?? DEFAULT_SLIPPAGE_BPS
+  );
   const minimum = least > order.minimumOut ? least : order.minimumOut;
+  // The check above counted the most a tip can be; the one drawn here is
+  // never more.
+  const tip = protectionFor({
+    pool: state.pool,
+    side: order.side,
+    quote,
+    config: protection,
+  });
 
   // A sale of everything closes the member's token account, and its rent is
   // theirs again.
@@ -130,7 +169,9 @@ export async function makeTrade(
           minimumOut: minimum,
           referralAccount,
           sellsAll,
+          protection: tip,
         }),
+      privately: tip && engine ? { engine } : null,
     }
   );
 }
