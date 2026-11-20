@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 34 instructions a world is built where the
+//! For each of the program's 37 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -24,8 +24,9 @@
 //!   instruction in a payer's place, which holds nothing, makes the System
 //!   Program refuse to fund an account Bench creates before Bench's own check
 //!   of the payer runs;
-//! - an account only the AMM checks (DAMM v2, or DLMM Pro in a launch's first
-//!   step, which creates the pool's accounts) must be refused by someone;
+//! - an account only the AMM checks (DAMM v2, or DLMM Pro where it creates
+//!   the accounts itself: the pool's in a launch's first step, the temporary
+//!   order's in a pull) must be refused by someone;
 //! - only the accounts named as free may take something else.
 //!
 //! Every key and address a try makes up is derived from the try itself, so a
@@ -1189,6 +1190,83 @@ fn cases() -> Vec<Case> {
             other: Some(theirs),
             // Now the extension is DLMM Pro's account of this pool, and
             // Bench checks that itself before it passes it on.
+            rules: vec![("payer", Rule::Free)],
+        });
+    }
+
+    // ---- DLMM Pro: live tokens
+    // Both tokens launched on DLMM Pro; a trader bought each, so their
+    // positions hold SOL above the floor, and fees.
+    let dlmm_live_world = |with_extension: bool| {
+        let (mut pad, other, payer) = dlmm_pools_world(with_extension);
+        send_dlmm_second_step(&mut pad, &payer);
+        pad.as_token(&other, |pad| send_dlmm_second_step(pad, &payer));
+        let trader = pad.trader();
+        pad.dlmm_buy(&trader, 3 * LAMPORTS_PER_SOL);
+        let trader = pad.as_token(&other, |pad| pad.trader());
+        pad.as_token(&other, |pad| pad.dlmm_buy(&trader, 3 * LAMPORTS_PER_SOL));
+        (pad, other, payer)
+    };
+    for with_extension in [false, true] {
+        let (mut pad, other, payer) = dlmm_live_world(with_extension);
+        let (check, approval) = pad.pull_approval(&Opts::default());
+        let ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval.clone());
+        let theirs = pad.as_token(&other, |pad| pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval));
+        let mut rules = vec![
+            // Whoever pays the fee only lends rent, all of which comes back.
+            ("payer", Rule::Free),
+            // DLMM Pro creates the temporary order's two accounts at
+            // addresses it derives itself from the order's NFT mint, which
+            // is Bench's, and closes them again before the pull ends.
+            ("order_nft_account", Rule::Callee),
+            ("limit_order", Rule::Callee),
+        ];
+        if !with_extension {
+            // The pool has no bitmap extension, so whatever stands in its
+            // place isn't read or passed on.
+            rules.push(("bitmap_extension", Rule::Free));
+        }
+        cases.push(Case {
+            name: "dlmm_withdraw_all",
+            label: with_extension.then_some("the pool has a bitmap extension"),
+            keys: keys(&[&pad.owner, &other.owner]),
+            payer,
+            svm: pad.env.svm,
+            before: vec![check],
+            ix,
+            other: Some(theirs),
+            rules,
+        });
+    }
+    {
+        let (mut pad, other, payer) = dlmm_live_world(false);
+        let ix = pad.dlmm_claim_fees_ix(&payer.pubkey());
+        let theirs = pad.as_token(&other, |pad| pad.dlmm_claim_fees_ix(&payer.pubkey()));
+        cases.push(Case {
+            name: "dlmm_claim_fees",
+            label: None,
+            keys: keys(&[&pad.owner, &other.owner]),
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            rules: vec![("payer", Rule::Free)],
+        });
+    }
+    {
+        let (mut pad, other, payer) = dlmm_live_world(false);
+        let ix = pad.dlmm_collect_fees_ix(&payer.pubkey());
+        let theirs = pad.as_token(&other, |pad| pad.dlmm_collect_fees_ix(&payer.pubkey()));
+        cases.push(Case {
+            name: "dlmm_collect_fees",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
             rules: vec![("payer", Rule::Free)],
         });
     }

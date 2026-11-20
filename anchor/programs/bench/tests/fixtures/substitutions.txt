@@ -2298,3 +2298,859 @@ no data: Bench: InstructionFallbackNotFound
 data cut short: Bench: InstructionFallbackNotFound
 data one byte longer: ACCEPTED
 another discriminator: Bench: InstructionFallbackNotFound
+
+## dlmm_withdraw_all
+payer (free)
+  its data elsewhere, another owner: nobody can sign it
+  the System program: nobody can sign it
+  a stranger who signs: ACCEPTED
+  another account (owner): System: custom program error: 0x1
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): nobody can sign it
+owner (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_keys]
+  the System program: nobody can sign it
+  read-only: Bench: ConstraintMut [owner]
+  unsigned: Bench: AccountNotSigner [owner]
+  a stranger who signs: Bench: ConstraintSeeds [pull_keys]
+  another account (payer): Bench: ConstraintSeeds [pull_keys]
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): nobody can sign it
+global (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [global]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [global]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [global]
+  the System program: Bench: AccountOwnedByWrongProgram [global]
+  another account (pull_keys, token_state, launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [global]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [global]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [global]
+pull_keys (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_keys]
+  a fresh wallet: Bench: AccountNotInitialized [pull_keys]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [pull_keys]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [pull_keys]
+  the System program: Bench: AccountOwnedByWrongProgram [pull_keys]
+  read-only: Bench: ConstraintMut [pull_keys]
+  another account (global, token_state, launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [pull_keys]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [pull_keys]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [pull_keys]
+token_state (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: AccountNotInitialized [token_state]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [token_state]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_state]
+  the System program: Bench: AccountOwnedByWrongProgram [token_state]
+  another account (global, pull_keys, launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [token_state]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_state]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [token_state]
+launch_record (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [launch_record]
+  a fresh wallet: Bench: AccountNotInitialized [launch_record]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [launch_record]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [launch_record]
+  the System program: Bench: AccountOwnedByWrongProgram [launch_record]
+  read-only: Bench: ConstraintMut [launch_record]
+  another account (global, pull_keys, token_state, dlmm_pool): Bench: AccountDiscriminatorMismatch [launch_record]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [launch_record]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [launch_record]
+dlmm_pool (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [dlmm_pool]
+  a fresh wallet: Bench: AccountNotInitialized [dlmm_pool]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [dlmm_pool]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  the System program: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  another account (global, pull_keys, token_state, launch_record): Bench: AccountDiscriminatorMismatch [dlmm_pool]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [dlmm_pool]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [dlmm_pool]
+mint (checked by Bench)
+  the other token's: Bench: WrongMint [mint]
+  a fresh wallet: Bench: AccountNotInitialized [mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [mint]
+  the System program: Bench: AccountOwnedByWrongProgram [mint]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [mint]
+  another account (payer, global, pull_keys, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, oracle, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [mint]
+  another account (wsol_mint): Bench: WrongMint [mint]
+wsol_mint (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [wsol_mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  the System program: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [wsol_mint]
+  another account (payer, global, pull_keys, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, oracle, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [wsol_mint]
+  another account (mint): Bench: WrongMint [wsol_mint]
+token_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [token_vault]
+  a fresh wallet: Bench: AccountNotInitialized [token_vault]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_vault]
+  an empty token account of the same token and holder: Bench: ConstraintSeeds [token_vault]
+  the System program: Bench: AccountOwnedByWrongProgram [token_vault]
+  read-only: Bench: ConstraintMut [token_vault]
+  another account (owner, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_vault]
+  another account (payer, global, pull_keys, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, oracle, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [token_vault]
+  another account (reserve_x, reserve_y): Bench: ConstraintSeeds [token_vault]
+  another account (mint, wsol_mint): Bench: InvalidAccountData [token_vault]
+sale_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [sale_vault]
+  a fresh wallet: Bench: ConstraintSeeds [sale_vault]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [sale_vault]
+  the System program: Bench: AccountNotSystemOwned [sale_vault]
+  read-only: Bench: ConstraintMut [sale_vault]
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountNotSystemOwned [sale_vault]
+  another account (payer, owner, pull_wsol, bench_fees, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [sale_vault]
+pull_wsol (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: ConstraintSeeds [pull_wsol]
+  the System program: Bench: ConstraintSeeds [pull_wsol]
+  read-only: Bench: Cross-program invocation with unauthorized signer or writable account
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: ConstraintSeeds [pull_wsol]
+bench_fees (checked by Bench)
+  a fresh wallet: Bench: ConstraintSeeds [bench_fees]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [bench_fees]
+  the System program: Bench: AccountNotSystemOwned [bench_fees]
+  read-only: Bench: ConstraintMut [bench_fees]
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountNotSystemOwned [bench_fees]
+  another account (payer, owner, sale_vault, pull_wsol, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [bench_fees]
+pool (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [pool]
+  a fresh wallet: Bench: WrongDlmmAccount [pool]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [pool]
+  the System program: Bench: ConstraintMut [pool]
+  read-only: Bench: ConstraintMut [pool]
+  another account (system_program, instructions, program): Bench: ConstraintMut [pool]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [pool]
+oracle (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [oracle]
+  a fresh wallet: Bench: WrongDlmmAccount [oracle]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [oracle]
+  the System program: Bench: ConstraintMut [oracle]
+  read-only: Bench: ConstraintMut [oracle]
+  another account (system_program, instructions, program): Bench: ConstraintMut [oracle]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [oracle]
+reserve_x (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_x]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_x]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_x]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_x]
+  the System program: Bench: ConstraintMut [reserve_x]
+  read-only: Bench: ConstraintMut [reserve_x]
+  another account (system_program, instructions, program): Bench: ConstraintMut [reserve_x]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [reserve_x]
+reserve_y (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_y]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_y]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_y]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_y]
+  the System program: Bench: ConstraintMut [reserve_y]
+  read-only: Bench: ConstraintMut [reserve_y]
+  another account (system_program, instructions, program): Bench: ConstraintMut [reserve_y]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [reserve_y]
+position (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position]
+  a fresh wallet: Bench: WrongDlmmAccount [position]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position]
+  the System program: Bench: ConstraintMut [position]
+  read-only: Bench: ConstraintMut [position]
+  another account (system_program, instructions, program): Bench: ConstraintMut [position]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [position]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position_nft_account]
+  a fresh wallet: Bench: WrongDlmmAccount [position_nft_account]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position_nft_account]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [position_nft_account]
+  the System program: Bench: WrongDlmmAccount [position_nft_account]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [position_nft_account]
+tick_array_lower (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_lower]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_lower]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_lower]
+  the System program: Bench: ConstraintMut [tick_array_lower]
+  read-only: Bench: ConstraintMut [tick_array_lower]
+  another account (system_program, instructions, program): Bench: ConstraintMut [tick_array_lower]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [tick_array_lower]
+tick_array_upper (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_upper]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_upper]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_upper]
+  the System program: Bench: ConstraintMut [tick_array_upper]
+  read-only: Bench: ConstraintMut [tick_array_upper]
+  another account (system_program, instructions, program): Bench: ConstraintMut [tick_array_upper]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [tick_array_upper]
+bitmap_extension (free)
+  the other token's: ACCEPTED
+  a fresh wallet: ACCEPTED
+  the System program: Bench: ConstraintMut [bitmap_extension]
+  read-only: Bench: ConstraintMut [bitmap_extension]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): ACCEPTED
+  another account (system_program, instructions, program): Bench: ConstraintMut [bitmap_extension]
+order_nft_mint (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [order_nft_mint]
+  a fresh wallet: Bench: ConstraintSeeds [order_nft_mint]
+  the System program: Bench: ConstraintSeeds [order_nft_mint]
+  read-only: Bench: ConstraintMut [order_nft_mint]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: ConstraintSeeds [order_nft_mint]
+order_nft_account (checked by DLMM Pro)
+  the other token's: DLMM Pro: An account required by the instruction is missing
+  a fresh wallet: DLMM Pro: An account required by the instruction is missing
+  the System program: Bench: ConstraintMut [order_nft_account]
+  read-only: Bench: ConstraintMut [order_nft_account]
+  another account (system_program, instructions, program): Bench: ConstraintMut [order_nft_account]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): DLMM Pro: An account required by the instruction is missing
+limit_order (checked by DLMM Pro)
+  the other token's: DLMM Pro: ConstraintSeeds [limit_order]
+  a fresh wallet: DLMM Pro: ConstraintSeeds [limit_order]
+  the System program: Bench: ConstraintMut [limit_order]
+  read-only: Bench: ConstraintMut [limit_order]
+  another account (system_program, instructions, program): Bench: ConstraintMut [limit_order]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): DLMM Pro: ConstraintSeeds [limit_order]
+pool_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [pool_authority]
+  the System program: Bench: WrongDlmmAccount [pool_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [pool_authority]
+dlmm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_event_authority]
+  the System program: Bench: WrongDlmmAccount [dlmm_event_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [dlmm_event_authority]
+dlmm_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_program]
+  the System program: Bench: WrongDlmmAccount [dlmm_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [dlmm_program]
+memo_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [memo_program]
+  the System program: Bench: WrongDlmmAccount [memo_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [memo_program]
+token_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_program]
+  the System program: Bench: InvalidProgramId [token_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: InvalidProgramId [token_program]
+token_2022_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_2022_program]
+  the System program: Bench: InvalidProgramId [token_2022_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, associated_token_program, system_program, instructions, event_authority, program): Bench: InvalidProgramId [token_2022_program]
+associated_token_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [associated_token_program]
+  the System program: Bench: WrongDlmmAccount [associated_token_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [associated_token_program]
+system_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [system_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, instructions, event_authority, program): Bench: InvalidProgramId [system_program]
+instructions (checked by Bench)
+  a fresh wallet: Bench: WrongSysvar [instructions]
+  the System program: Bench: WrongSysvar [instructions]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, event_authority, program): Bench: WrongSysvar [instructions]
+event_authority (checked by Bench)
+  a fresh wallet: Bench: ConstraintAddress [event_authority]
+  the System program: Bench: ConstraintAddress [event_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: ConstraintAddress [event_authority]
+program (checked by Bench)
+  a fresh wallet: Bench: An account required by the instruction is missing
+  the System program: Bench: An account required by the instruction is missing
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority): Bench: An account required by the instruction is missing
+all of the other token's accounts: Bench: WrongPasskeyChallenge
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionDidNotDeserialize
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
+
+## dlmm_withdraw_all (the pool has a bitmap extension)
+payer (free)
+  its data elsewhere, another owner: nobody can sign it
+  the System program: nobody can sign it
+  a stranger who signs: ACCEPTED
+  another account (owner): System: custom program error: 0x1
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): nobody can sign it
+owner (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_keys]
+  the System program: nobody can sign it
+  read-only: Bench: ConstraintMut [owner]
+  unsigned: Bench: AccountNotSigner [owner]
+  a stranger who signs: Bench: ConstraintSeeds [pull_keys]
+  another account (payer): Bench: ConstraintSeeds [pull_keys]
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): nobody can sign it
+global (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [global]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [global]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [global]
+  the System program: Bench: AccountOwnedByWrongProgram [global]
+  another account (pull_keys, token_state, launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [global]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [global]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [global]
+pull_keys (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_keys]
+  a fresh wallet: Bench: AccountNotInitialized [pull_keys]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [pull_keys]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [pull_keys]
+  the System program: Bench: AccountOwnedByWrongProgram [pull_keys]
+  read-only: Bench: ConstraintMut [pull_keys]
+  another account (global, token_state, launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [pull_keys]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [pull_keys]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [pull_keys]
+token_state (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: AccountNotInitialized [token_state]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [token_state]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_state]
+  the System program: Bench: AccountOwnedByWrongProgram [token_state]
+  another account (global, pull_keys, launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [token_state]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_state]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [token_state]
+launch_record (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [launch_record]
+  a fresh wallet: Bench: AccountNotInitialized [launch_record]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [launch_record]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [launch_record]
+  the System program: Bench: AccountOwnedByWrongProgram [launch_record]
+  read-only: Bench: ConstraintMut [launch_record]
+  another account (global, pull_keys, token_state, dlmm_pool): Bench: AccountDiscriminatorMismatch [launch_record]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [launch_record]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [launch_record]
+dlmm_pool (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [dlmm_pool]
+  a fresh wallet: Bench: AccountNotInitialized [dlmm_pool]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [dlmm_pool]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  the System program: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  another account (global, pull_keys, token_state, launch_record): Bench: AccountDiscriminatorMismatch [dlmm_pool]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [dlmm_pool]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [dlmm_pool]
+mint (checked by Bench)
+  the other token's: Bench: WrongMint [mint]
+  a fresh wallet: Bench: AccountNotInitialized [mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [mint]
+  the System program: Bench: AccountOwnedByWrongProgram [mint]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [mint]
+  another account (payer, global, pull_keys, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, oracle, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [mint]
+  another account (wsol_mint): Bench: WrongMint [mint]
+wsol_mint (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [wsol_mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  the System program: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [wsol_mint]
+  another account (payer, global, pull_keys, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, oracle, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [wsol_mint]
+  another account (mint): Bench: WrongMint [wsol_mint]
+token_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [token_vault]
+  a fresh wallet: Bench: AccountNotInitialized [token_vault]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_vault]
+  an empty token account of the same token and holder: Bench: ConstraintSeeds [token_vault]
+  the System program: Bench: AccountOwnedByWrongProgram [token_vault]
+  read-only: Bench: ConstraintMut [token_vault]
+  another account (owner, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_vault]
+  another account (payer, global, pull_keys, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, oracle, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountOwnedByWrongProgram [token_vault]
+  another account (reserve_x, reserve_y): Bench: ConstraintSeeds [token_vault]
+  another account (mint, wsol_mint): Bench: InvalidAccountData [token_vault]
+sale_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [sale_vault]
+  a fresh wallet: Bench: ConstraintSeeds [sale_vault]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [sale_vault]
+  the System program: Bench: AccountNotSystemOwned [sale_vault]
+  read-only: Bench: ConstraintMut [sale_vault]
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountNotSystemOwned [sale_vault]
+  another account (payer, owner, pull_wsol, bench_fees, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [sale_vault]
+pull_wsol (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: ConstraintSeeds [pull_wsol]
+  the System program: Bench: ConstraintSeeds [pull_wsol]
+  read-only: Bench: Cross-program invocation with unauthorized signer or writable account
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: ConstraintSeeds [pull_wsol]
+bench_fees (checked by Bench)
+  a fresh wallet: Bench: ConstraintSeeds [bench_fees]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [bench_fees]
+  the System program: Bench: AccountNotSystemOwned [bench_fees]
+  read-only: Bench: ConstraintMut [bench_fees]
+  another account (global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: AccountNotSystemOwned [bench_fees]
+  another account (payer, owner, sale_vault, pull_wsol, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [bench_fees]
+pool (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [pool]
+  a fresh wallet: Bench: WrongDlmmAccount [pool]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [pool]
+  the System program: Bench: ConstraintMut [pool]
+  read-only: Bench: ConstraintMut [pool]
+  another account (system_program, instructions, program): Bench: ConstraintMut [pool]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [pool]
+oracle (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [oracle]
+  a fresh wallet: Bench: WrongDlmmAccount [oracle]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [oracle]
+  the System program: Bench: ConstraintMut [oracle]
+  read-only: Bench: ConstraintMut [oracle]
+  another account (system_program, instructions, program): Bench: ConstraintMut [oracle]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [oracle]
+reserve_x (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_x]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_x]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_x]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_x]
+  the System program: Bench: ConstraintMut [reserve_x]
+  read-only: Bench: ConstraintMut [reserve_x]
+  another account (system_program, instructions, program): Bench: ConstraintMut [reserve_x]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [reserve_x]
+reserve_y (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_y]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_y]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_y]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_y]
+  the System program: Bench: ConstraintMut [reserve_y]
+  read-only: Bench: ConstraintMut [reserve_y]
+  another account (system_program, instructions, program): Bench: ConstraintMut [reserve_y]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [reserve_y]
+position (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position]
+  a fresh wallet: Bench: WrongDlmmAccount [position]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position]
+  the System program: Bench: ConstraintMut [position]
+  read-only: Bench: ConstraintMut [position]
+  another account (system_program, instructions, program): Bench: ConstraintMut [position]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [position]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position_nft_account]
+  a fresh wallet: Bench: WrongDlmmAccount [position_nft_account]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position_nft_account]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [position_nft_account]
+  the System program: Bench: WrongDlmmAccount [position_nft_account]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [position_nft_account]
+tick_array_lower (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_lower]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_lower]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_lower]
+  the System program: Bench: ConstraintMut [tick_array_lower]
+  read-only: Bench: ConstraintMut [tick_array_lower]
+  another account (system_program, instructions, program): Bench: ConstraintMut [tick_array_lower]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [tick_array_lower]
+tick_array_upper (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_upper]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_upper]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_upper]
+  the System program: Bench: ConstraintMut [tick_array_upper]
+  read-only: Bench: ConstraintMut [tick_array_upper]
+  another account (system_program, instructions, program): Bench: ConstraintMut [tick_array_upper]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount [tick_array_upper]
+bitmap_extension (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount
+  a fresh wallet: Bench: WrongDlmmAccount
+  its data elsewhere, another owner: Bench: WrongDlmmAccount
+  the System program: Bench: ConstraintMut [bitmap_extension]
+  read-only: Bench: ConstraintMut [bitmap_extension]
+  another account (system_program, instructions, program): Bench: ConstraintMut [bitmap_extension]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): Bench: WrongDlmmAccount
+order_nft_mint (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [order_nft_mint]
+  a fresh wallet: Bench: ConstraintSeeds [order_nft_mint]
+  the System program: Bench: ConstraintSeeds [order_nft_mint]
+  read-only: Bench: ConstraintMut [order_nft_mint]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: ConstraintSeeds [order_nft_mint]
+order_nft_account (checked by DLMM Pro)
+  the other token's: DLMM Pro: An account required by the instruction is missing
+  a fresh wallet: DLMM Pro: An account required by the instruction is missing
+  the System program: Bench: ConstraintMut [order_nft_account]
+  read-only: Bench: ConstraintMut [order_nft_account]
+  another account (system_program, instructions, program): Bench: ConstraintMut [order_nft_account]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): DLMM Pro: An account required by the instruction is missing
+limit_order (checked by DLMM Pro)
+  the other token's: DLMM Pro: ConstraintSeeds [limit_order]
+  a fresh wallet: DLMM Pro: ConstraintSeeds [limit_order]
+  the System program: Bench: ConstraintMut [limit_order]
+  read-only: Bench: ConstraintMut [limit_order]
+  another account (system_program, instructions, program): Bench: ConstraintMut [limit_order]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, event_authority): DLMM Pro: ConstraintSeeds [limit_order]
+pool_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [pool_authority]
+  the System program: Bench: WrongDlmmAccount [pool_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [pool_authority]
+dlmm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_event_authority]
+  the System program: Bench: WrongDlmmAccount [dlmm_event_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [dlmm_event_authority]
+dlmm_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_program]
+  the System program: Bench: WrongDlmmAccount [dlmm_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [dlmm_program]
+memo_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [memo_program]
+  the System program: Bench: WrongDlmmAccount [memo_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [memo_program]
+token_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_program]
+  the System program: Bench: InvalidProgramId [token_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_2022_program, associated_token_program, system_program, instructions, event_authority, program): Bench: InvalidProgramId [token_program]
+token_2022_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_2022_program]
+  the System program: Bench: InvalidProgramId [token_2022_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, associated_token_program, system_program, instructions, event_authority, program): Bench: InvalidProgramId [token_2022_program]
+associated_token_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [associated_token_program]
+  the System program: Bench: WrongDlmmAccount [associated_token_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, system_program, instructions, event_authority, program): Bench: WrongDlmmAccount [associated_token_program]
+system_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [system_program]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, instructions, event_authority, program): Bench: InvalidProgramId [system_program]
+instructions (checked by Bench)
+  a fresh wallet: Bench: WrongSysvar [instructions]
+  the System program: Bench: WrongSysvar [instructions]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, event_authority, program): Bench: WrongSysvar [instructions]
+event_authority (checked by Bench)
+  a fresh wallet: Bench: ConstraintAddress [event_authority]
+  the System program: Bench: ConstraintAddress [event_authority]
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, program): Bench: ConstraintAddress [event_authority]
+program (checked by Bench)
+  a fresh wallet: Bench: An account required by the instruction is missing
+  the System program: Bench: An account required by the instruction is missing
+  another account (payer, owner, global, pull_keys, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, oracle, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, bitmap_extension, order_nft_mint, order_nft_account, limit_order, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, token_2022_program, associated_token_program, system_program, instructions, event_authority): Bench: An account required by the instruction is missing
+all of the other token's accounts: Bench: WrongPasskeyChallenge
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionDidNotDeserialize
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
+
+## dlmm_claim_fees
+payer (free)
+  its data elsewhere, another owner: nobody can sign it
+  the System program: nobody can sign it
+  a stranger who signs: ACCEPTED
+  another account (owner): System: custom program error: 0x1
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): nobody can sign it
+owner (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [token_state]
+  the System program: nobody can sign it
+  read-only: Bench: ConstraintMut [owner]
+  unsigned: Bench: AccountNotSigner [owner]
+  a stranger who signs: Bench: ConstraintSeeds [token_state]
+  another account (payer): Bench: ConstraintSeeds [token_state]
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): nobody can sign it
+token_state (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: AccountNotInitialized [token_state]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [token_state]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_state]
+  the System program: Bench: AccountOwnedByWrongProgram [token_state]
+  another account (launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [token_state]
+  another account (owner, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_state]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [token_state]
+launch_record (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [launch_record]
+  a fresh wallet: Bench: AccountNotInitialized [launch_record]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [launch_record]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [launch_record]
+  the System program: Bench: AccountOwnedByWrongProgram [launch_record]
+  another account (token_state, dlmm_pool): Bench: AccountDiscriminatorMismatch [launch_record]
+  another account (owner, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [launch_record]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [launch_record]
+dlmm_pool (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [dlmm_pool]
+  a fresh wallet: Bench: AccountNotInitialized [dlmm_pool]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [dlmm_pool]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  the System program: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  another account (token_state, launch_record): Bench: AccountDiscriminatorMismatch [dlmm_pool]
+  another account (owner, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [dlmm_pool]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [dlmm_pool]
+mint (checked by Bench)
+  the other token's: Bench: WrongMint [mint]
+  a fresh wallet: Bench: AccountNotInitialized [mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [mint]
+  the System program: Bench: AccountOwnedByWrongProgram [mint]
+  another account (owner, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [mint]
+  another account (payer, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [mint]
+  another account (wsol_mint): Bench: WrongMint [mint]
+wsol_mint (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [wsol_mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  the System program: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (owner, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [wsol_mint]
+  another account (payer, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [wsol_mint]
+  another account (mint): Bench: WrongMint [wsol_mint]
+token_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [token_vault]
+  a fresh wallet: Bench: AccountNotInitialized [token_vault]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_vault]
+  an empty token account of the same token and holder: Bench: ConstraintSeeds [token_vault]
+  the System program: Bench: AccountOwnedByWrongProgram [token_vault]
+  read-only: Bench: ConstraintMut [token_vault]
+  another account (owner, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_vault]
+  another account (payer, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [token_vault]
+  another account (reserve_x, reserve_y): Bench: ConstraintSeeds [token_vault]
+  another account (mint, wsol_mint): Bench: InvalidAccountData [token_vault]
+sale_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [sale_vault]
+  a fresh wallet: Bench: ConstraintSeeds [sale_vault]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [sale_vault]
+  the System program: Bench: AccountNotSystemOwned [sale_vault]
+  read-only: Bench: ConstraintMut [sale_vault]
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountNotSystemOwned [sale_vault]
+  another account (payer, owner, pull_wsol, bench_fees, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [sale_vault]
+pull_wsol (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: ConstraintSeeds [pull_wsol]
+  the System program: Bench: ConstraintSeeds [pull_wsol]
+  read-only: Bench: Cross-program invocation with unauthorized signer or writable account
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: ConstraintSeeds [pull_wsol]
+bench_fees (checked by Bench)
+  a fresh wallet: Bench: ConstraintSeeds [bench_fees]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [bench_fees]
+  the System program: Bench: AccountNotSystemOwned [bench_fees]
+  read-only: Bench: ConstraintMut [bench_fees]
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountNotSystemOwned [bench_fees]
+  another account (payer, owner, sale_vault, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [bench_fees]
+pool (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [pool]
+  a fresh wallet: Bench: WrongDlmmAccount [pool]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [pool]
+  the System program: Bench: ConstraintMut [pool]
+  read-only: Bench: ConstraintMut [pool]
+  another account (system_program, program): Bench: ConstraintMut [pool]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [pool]
+reserve_x (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_x]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_x]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_x]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_x]
+  the System program: Bench: ConstraintMut [reserve_x]
+  read-only: Bench: ConstraintMut [reserve_x]
+  another account (system_program, program): Bench: ConstraintMut [reserve_x]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [reserve_x]
+reserve_y (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_y]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_y]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_y]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_y]
+  the System program: Bench: ConstraintMut [reserve_y]
+  read-only: Bench: ConstraintMut [reserve_y]
+  another account (system_program, program): Bench: ConstraintMut [reserve_y]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [reserve_y]
+position (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position]
+  a fresh wallet: Bench: WrongDlmmAccount [position]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position]
+  the System program: Bench: ConstraintMut [position]
+  read-only: Bench: ConstraintMut [position]
+  another account (system_program, program): Bench: ConstraintMut [position]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [position]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position_nft_account]
+  a fresh wallet: Bench: WrongDlmmAccount [position_nft_account]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position_nft_account]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [position_nft_account]
+  the System program: Bench: WrongDlmmAccount [position_nft_account]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [position_nft_account]
+tick_array_lower (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_lower]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_lower]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_lower]
+  the System program: Bench: WrongDlmmAccount [tick_array_lower]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [tick_array_lower]
+tick_array_upper (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_upper]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_upper]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_upper]
+  the System program: Bench: WrongDlmmAccount [tick_array_upper]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [tick_array_upper]
+pool_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [pool_authority]
+  the System program: Bench: WrongDlmmAccount [pool_authority]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [pool_authority]
+dlmm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_event_authority]
+  the System program: Bench: WrongDlmmAccount [dlmm_event_authority]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [dlmm_event_authority]
+dlmm_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_program]
+  the System program: Bench: WrongDlmmAccount [dlmm_program]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [dlmm_program]
+memo_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [memo_program]
+  the System program: Bench: WrongDlmmAccount [memo_program]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [memo_program]
+token_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_program]
+  the System program: Bench: InvalidProgramId [token_program]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, system_program, event_authority, program): Bench: InvalidProgramId [token_program]
+system_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [system_program]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority, program): Bench: InvalidProgramId [system_program]
+event_authority (checked by Bench)
+  a fresh wallet: Bench: ConstraintAddress [event_authority]
+  the System program: Bench: ConstraintAddress [event_authority]
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, program): Bench: ConstraintAddress [event_authority]
+program (checked by Bench)
+  a fresh wallet: Bench: An account required by the instruction is missing
+  the System program: Bench: An account required by the instruction is missing
+  another account (payer, owner, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority): Bench: An account required by the instruction is missing
+all of the other token's accounts: ACCEPTED
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionFallbackNotFound
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
+
+## dlmm_collect_fees
+payer (free)
+  its data elsewhere, another owner: nobody can sign it
+  the System program: nobody can sign it
+  a stranger who signs: ACCEPTED
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): nobody can sign it
+token_state (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: AccountNotInitialized [token_state]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [token_state]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_state]
+  the System program: Bench: AccountOwnedByWrongProgram [token_state]
+  another account (launch_record, dlmm_pool): Bench: AccountDiscriminatorMismatch [token_state]
+  another account (pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_state]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [token_state]
+launch_record (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [launch_record]
+  a fresh wallet: Bench: AccountNotInitialized [launch_record]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [launch_record]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [launch_record]
+  the System program: Bench: AccountOwnedByWrongProgram [launch_record]
+  another account (token_state, dlmm_pool): Bench: AccountDiscriminatorMismatch [launch_record]
+  another account (pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [launch_record]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [launch_record]
+dlmm_pool (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [dlmm_pool]
+  a fresh wallet: Bench: AccountNotInitialized [dlmm_pool]
+  its data elsewhere, same owner: Bench: ConstraintSeeds [dlmm_pool]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  the System program: Bench: AccountOwnedByWrongProgram [dlmm_pool]
+  another account (token_state, launch_record): Bench: AccountDiscriminatorMismatch [dlmm_pool]
+  another account (pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [dlmm_pool]
+  another account (payer, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [dlmm_pool]
+mint (checked by Bench)
+  the other token's: Bench: WrongMint [mint]
+  a fresh wallet: Bench: AccountNotInitialized [mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [mint]
+  the System program: Bench: AccountOwnedByWrongProgram [mint]
+  another account (pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [mint]
+  another account (payer, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [mint]
+  another account (wsol_mint): Bench: WrongMint [mint]
+wsol_mint (checked by Bench)
+  a fresh wallet: Bench: AccountNotInitialized [wsol_mint]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  the System program: Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [wsol_mint]
+  another account (payer, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [wsol_mint]
+  another account (token_vault, reserve_x, reserve_y): Bench: InvalidAccountData [wsol_mint]
+  another account (mint): Bench: WrongMint [wsol_mint]
+token_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [token_vault]
+  a fresh wallet: Bench: AccountNotInitialized [token_vault]
+  its data elsewhere, another owner: Bench: AccountOwnedByWrongProgram [token_vault]
+  an empty token account of the same token and holder: Bench: ConstraintSeeds [token_vault]
+  the System program: Bench: AccountOwnedByWrongProgram [token_vault]
+  read-only: Bench: ConstraintMut [token_vault]
+  another account (pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: AccountNotInitialized [token_vault]
+  another account (payer, token_state, launch_record, dlmm_pool, sale_vault, bench_fees, pool, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountOwnedByWrongProgram [token_vault]
+  another account (reserve_x, reserve_y): Bench: ConstraintSeeds [token_vault]
+  another account (mint, wsol_mint): Bench: InvalidAccountData [token_vault]
+sale_vault (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [sale_vault]
+  a fresh wallet: Bench: ConstraintSeeds [sale_vault]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [sale_vault]
+  the System program: Bench: AccountNotSystemOwned [sale_vault]
+  read-only: Bench: ConstraintMut [sale_vault]
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountNotSystemOwned [sale_vault]
+  another account (payer, pull_wsol, bench_fees, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [sale_vault]
+pull_wsol (checked by Bench)
+  the other token's: Bench: ConstraintSeeds [pull_wsol]
+  a fresh wallet: Bench: ConstraintSeeds [pull_wsol]
+  the System program: Bench: ConstraintSeeds [pull_wsol]
+  read-only: Bench: Cross-program invocation with unauthorized signer or writable account
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: ConstraintSeeds [pull_wsol]
+bench_fees (checked by Bench)
+  a fresh wallet: Bench: ConstraintSeeds [bench_fees]
+  its data elsewhere, another owner: Bench: AccountNotSystemOwned [bench_fees]
+  the System program: Bench: AccountNotSystemOwned [bench_fees]
+  read-only: Bench: ConstraintMut [bench_fees]
+  another account (token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_program, memo_program, token_program, system_program, program): Bench: AccountNotSystemOwned [bench_fees]
+  another account (payer, sale_vault, pull_wsol, pool_authority, dlmm_event_authority, event_authority): Bench: ConstraintSeeds [bench_fees]
+pool (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [pool]
+  a fresh wallet: Bench: WrongDlmmAccount [pool]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [pool]
+  the System program: Bench: ConstraintMut [pool]
+  read-only: Bench: ConstraintMut [pool]
+  another account (system_program, program): Bench: ConstraintMut [pool]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [pool]
+reserve_x (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_x]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_x]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_x]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_x]
+  the System program: Bench: ConstraintMut [reserve_x]
+  read-only: Bench: ConstraintMut [reserve_x]
+  another account (system_program, program): Bench: ConstraintMut [reserve_x]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [reserve_x]
+reserve_y (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [reserve_y]
+  a fresh wallet: Bench: WrongDlmmAccount [reserve_y]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [reserve_y]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [reserve_y]
+  the System program: Bench: ConstraintMut [reserve_y]
+  read-only: Bench: ConstraintMut [reserve_y]
+  another account (system_program, program): Bench: ConstraintMut [reserve_y]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [reserve_y]
+position (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position]
+  a fresh wallet: Bench: WrongDlmmAccount [position]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position]
+  the System program: Bench: ConstraintMut [position]
+  read-only: Bench: ConstraintMut [position]
+  another account (system_program, program): Bench: ConstraintMut [position]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority): Bench: WrongDlmmAccount [position]
+position_nft_account (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [position_nft_account]
+  a fresh wallet: Bench: WrongDlmmAccount [position_nft_account]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [position_nft_account]
+  an empty token account of the same token and holder: Bench: WrongDlmmAccount [position_nft_account]
+  the System program: Bench: WrongDlmmAccount [position_nft_account]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [position_nft_account]
+tick_array_lower (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_lower]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_lower]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_lower]
+  the System program: Bench: WrongDlmmAccount [tick_array_lower]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [tick_array_lower]
+tick_array_upper (checked by Bench)
+  the other token's: Bench: WrongDlmmAccount [tick_array_upper]
+  a fresh wallet: Bench: WrongDlmmAccount [tick_array_upper]
+  its data elsewhere, another owner: Bench: WrongDlmmAccount [tick_array_upper]
+  the System program: Bench: WrongDlmmAccount [tick_array_upper]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [tick_array_upper]
+pool_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [pool_authority]
+  the System program: Bench: WrongDlmmAccount [pool_authority]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [pool_authority]
+dlmm_event_authority (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_event_authority]
+  the System program: Bench: WrongDlmmAccount [dlmm_event_authority]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_program, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [dlmm_event_authority]
+dlmm_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [dlmm_program]
+  the System program: Bench: WrongDlmmAccount [dlmm_program]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, memo_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [dlmm_program]
+memo_program (checked by Bench)
+  a fresh wallet: Bench: WrongDlmmAccount [memo_program]
+  the System program: Bench: WrongDlmmAccount [memo_program]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, token_program, system_program, event_authority, program): Bench: WrongDlmmAccount [memo_program]
+token_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [token_program]
+  the System program: Bench: InvalidProgramId [token_program]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, system_program, event_authority, program): Bench: InvalidProgramId [token_program]
+system_program (checked by Bench)
+  a fresh wallet: Bench: InvalidProgramId [system_program]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, event_authority, program): Bench: InvalidProgramId [system_program]
+event_authority (checked by Bench)
+  a fresh wallet: Bench: ConstraintAddress [event_authority]
+  the System program: Bench: ConstraintAddress [event_authority]
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, program): Bench: ConstraintAddress [event_authority]
+program (checked by Bench)
+  a fresh wallet: Bench: An account required by the instruction is missing
+  the System program: Bench: An account required by the instruction is missing
+  another account (payer, token_state, launch_record, dlmm_pool, mint, wsol_mint, token_vault, sale_vault, pull_wsol, bench_fees, pool, reserve_x, reserve_y, position, position_nft_account, tick_array_lower, tick_array_upper, pool_authority, dlmm_event_authority, dlmm_program, memo_program, token_program, system_program, event_authority): Bench: An account required by the instruction is missing
+all of the other token's accounts: ACCEPTED
+no data: Bench: InstructionFallbackNotFound
+data cut short: Bench: InstructionFallbackNotFound
+data one byte longer: ACCEPTED
+another discriminator: Bench: InstructionFallbackNotFound
