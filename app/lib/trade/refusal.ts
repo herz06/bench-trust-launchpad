@@ -1,7 +1,7 @@
+import type { TradeQuote } from "../amm/trade";
 import { lamportsRounded } from "../money";
 import { commaInAmount, formatTokens, type AmountUnit } from "./amounts";
 import { TRADE_FEE_LAMPORTS } from "./instructions";
-import type { TradeQuote } from "./quote";
 
 /**
  * Why the trade box won't send a trade, worked out before anything is
@@ -29,7 +29,7 @@ export type TradeRefusal = { code: TradeRefusalCode; message: string };
 /**
  * The token's pool isn't one Bench trades on: not the pool the program
  * recorded at the token's launch (chain.ts), or one whose fee Bench can't
- * quote (quote.ts: feeNumerator).
+ * quote (app/lib/amm/trade.ts: feeNumeratorOn).
  */
 export const NOT_TRADED_HERE: TradeRefusal = {
   code: "not_traded_here",
@@ -69,7 +69,7 @@ export type TradeAttempt = {
    * amount.
    */
   amountIn: bigint | null;
-  /** The quote for `amountIn` (quote.ts); null if there is none. */
+  /** The quote for `amountIn` (app/lib/amm/trade.ts); null if there is none. */
   quote: TradeQuote | null;
   /**
    * For a sale typed as what it should bring: the most a sale of the
@@ -77,7 +77,7 @@ export type TradeAttempt = {
    * they typed (plan.ts). Null otherwise.
    */
   sellsForAtMost: bigint | null;
-  /** The most tokens one sale can be filled for (quote.ts: maxSellTokens). */
+  /** The most tokens one sale can be filled for (app/lib/amm/trade.ts: maxSellTokensOn). */
   maxSell: bigint;
   /** The member's tokens, in base units. */
   holding: bigint;

@@ -27,26 +27,32 @@
  * Pure arithmetic on bigints: it runs in a browser.
  */
 import type { Address } from "@solana/kit";
-import type { DammPool } from "../damm-pool";
+import {
+  depthOn,
+  feeNumeratorOn,
+  type TradePool,
+  type TradeQuote,
+} from "../amm/trade";
 import {
   pickTipAccount,
   TRADE_MAX_TIP_LAMPORTS,
   TRADE_MIN_TIP_LAMPORTS,
 } from "../jito/tip";
 import type { TradeProtectionConfig } from "./config";
-import { FEE_DENOMINATOR, feeNumerator, type TradeQuote } from "./quote";
+import { FEE_DENOMINATOR } from "./quote";
 
 /** A private trade's tip: how much, to which of Jito's accounts. */
 export type TradeProtection = { tipLamports: bigint; tipAccount: Address };
 
 /**
  * The trade size, in lamports, above which wrapping a trade pays a bot: the
- * fee the pool charges now times its depth. Throws for a pool whose fee
- * Bench doesn't quote (quote.ts: feeNumerator).
+ * fee the pool charges now times its depth, both as the pool's AMM gives
+ * them (app/lib/amm/trade.ts). Throws for a pool whose fee Bench doesn't
+ * quote (feeNumeratorOn).
  */
-export function sandwichSize(pool: DammPool): bigint {
-  const depth = (pool.liquidity * pool.sqrtPrice) >> 128n;
-  return (feeNumerator(pool) * depth) / FEE_DENOMINATOR;
+export function sandwichSize(pool: TradePool): bigint {
+  const depth = depthOn(pool);
+  return (feeNumeratorOn(pool) * depth) / FEE_DENOMINATOR;
 }
 
 /**
@@ -54,7 +60,7 @@ export function sandwichSize(pool: DammPool): bigint {
  * rounded up. Null for a pool whose fee Bench doesn't quote: nothing is
  * traded there (plan.ts), so nothing goes privately either.
  */
-export function largeTradeFrom(pool: DammPool): bigint | null {
+export function largeTradeFrom(pool: TradePool): bigint | null {
   try {
     return (sandwichSize(pool) + 1n) / 2n;
   } catch {
@@ -70,7 +76,7 @@ export function largeTradeFrom(pool: DammPool): bigint | null {
  * spent, so no other way in can make a member tip more than the limit.
  */
 function bandFor(
-  pool: DammPool,
+  pool: TradePool,
   lamports: bigint,
   config: TradeProtectionConfig | null
 ): TradeProtectionConfig | null {
@@ -96,7 +102,7 @@ function solOf(side: "buy" | "sell", quote: TradeQuote): bigint {
  * nothing. The tip drawn at the press is never more.
  */
 export function tipToCount(input: {
-  pool: DammPool;
+  pool: TradePool;
   lamports: bigint;
   config: TradeProtectionConfig | null;
 }): bigint {
@@ -125,7 +131,7 @@ function drawTip(config: TradeProtectionConfig, random: () => number): bigint {
  * don't share one recognisable amount; the account at random among Jito's.
  */
 export function protectionFor(input: {
-  pool: DammPool;
+  pool: TradePool;
   side: "buy" | "sell";
   /** The SOL the trade moves: a buy's amount, a sale's quoted proceeds. */
   quote: TradeQuote;

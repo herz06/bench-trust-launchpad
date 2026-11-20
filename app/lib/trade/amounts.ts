@@ -1,5 +1,4 @@
-import type { DammPool } from "../damm-pool";
-import { maxSellTokens, quoteSell } from "./quote";
+import { maxSellTokensOn, quoteSellOn, type TradePool } from "../amm/trade";
 
 /**
  * What the trade box works out from what a member types, before any quote
@@ -102,15 +101,15 @@ export function lamportsAsTyped(
  * quote throws for a pool it doesn't know: so does this.
  */
 export function tokensForProceeds(
-  pool: DammPool,
+  pool: TradePool,
   lamportsWanted: bigint,
   holding: bigint
 ): bigint | null {
   if (lamportsWanted <= 0n) return null;
-  const most = maxSellTokens(pool);
+  const most = maxSellTokensOn(pool);
   const cap = holding < most ? holding : most;
   if (cap <= 0n) return null;
-  const brings = (tokens: bigint) => quoteSell(pool, tokens)?.amountOut ?? 0n;
+  const brings = (tokens: bigint) => quoteSellOn(pool, tokens)?.amountOut ?? 0n;
   if (brings(cap) < lamportsWanted) return null;
   let low = 1n;
   let high = cap;

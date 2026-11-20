@@ -36,14 +36,11 @@
  * couldn't be read: nothing was built then either.
  */
 import type { Address, Signature } from "@solana/kit";
+import { getTradeInstructionsFor } from "../amm/trade-instructions";
 import type { BlockEngineClient } from "../jito/block-engine";
 import { loadTradeState, type TradeChainReader } from "./chain";
 import type { TradeProtectionConfig } from "./config";
-import {
-  findTraderAccounts,
-  getTradeInstructions,
-  type PoolRef,
-} from "./instructions";
+import { findTraderAccounts, type PoolRef } from "./instructions";
 import { checkTrade, type TradeOrder, type TradeRents } from "./plan";
 import { protectionFor } from "./protection";
 import { DEFAULT_SLIPPAGE_BPS, minimumOut } from "./quote";
@@ -114,6 +111,9 @@ export async function makeTrade(
   });
   if (!state || !state.member) throw new TradeRefusedError(NOT_TRADED_HERE);
   const { member, referralAccount } = state;
+  // Where the token trades, as its launch record says (chain.ts): the AMM
+  // builds the trade and is the one whose refusals the words are for.
+  const { venue } = state;
   // A trade goes privately only where there is somewhere to send it so:
   // without the block engines it goes the normal way and costs no tip.
   const engine = deps.blockEngine ?? null;
@@ -162,7 +162,7 @@ export async function makeTrade(
     {
       wallet,
       instructions: (trader) =>
-        getTradeInstructions(token, {
+        getTradeInstructionsFor(venue, state.pool, {
           trader,
           side: order.side,
           amountIn: order.amountIn,
