@@ -361,6 +361,29 @@ fn a_position_with_locked_or_vesting_liquidity_isn_t_pulled() {
 }
 
 #[test]
+fn a_position_that_isn_t_dlmm_pro_s_position_any_more_isn_t_pulled() {
+    // The account is the one the token's record names; what it holds is
+    // DLMM Pro's to write. If it stops being a position array of DLMM Pro's,
+    // Bench doesn't read a liquidity out of it. (With the real DLMM Pro the
+    // fee claim before would already fail; the stand-in lets the pull get
+    // as far as Bench's own reading.)
+    let changes: &[(&str, fn(&mut Account))] = &[
+        ("another program's", |position| position.owner = Pubkey::new_from_array([7; 32])),
+        ("not a position array", |position| position.data[0] ^= 1),
+        ("no position in it", |position| position.data.truncate(POSITION_HEADER)),
+    ];
+    for (what, change) in changes.iter().copied() {
+        let mut pad = stand_in(HONEST);
+        let position = pad.dlmm_addresses().position;
+        let mut account = pad.env.svm.get_account(&position).unwrap();
+        change(&mut account);
+        pad.env.svm.set_account(position, account).unwrap();
+        eprintln!("{what}");
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::UnexpectedDlmmPool);
+    }
+}
+
+#[test]
 fn a_pool_that_isn_t_as_the_first_step_left_it_doesn_t_launch() {
     let moved: [Change; 2] = [
         ("the price isn't the floor's", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
