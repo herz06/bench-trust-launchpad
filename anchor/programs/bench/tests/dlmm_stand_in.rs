@@ -12,6 +12,11 @@
 //! The second half needs no stand-in: a pool that no longer reads as the one
 //! Bench created is refused before anything is called. The tests write the
 //! pool's bytes, as only DLMM Pro could.
+//!
+//! The last part is a launch's first step, which reads back what DLMM Pro
+//! created before it records anything. There the stand-in creates nothing:
+//! the test has written the accounts the real DLMM Pro creates (taken from a
+//! real first step on a copy of the world), one of them changed.
 
 mod common;
 
@@ -29,7 +34,7 @@ use ::dlmm_stand_in::{
     SALE_ENDS_BELOW_THE_FLOOR, SALE_LEAVES_THE_PRICE, SALE_TAKES_A_TOKEN_MORE, SALE_TAKES_WRAPPED_SOL,
     SQRT_PRICE_OFFSET,
 };
-use solana_sdk::{pubkey::Pubkey, signature::Keypair, signature::Signer};
+use solana_sdk::{account::Account, pubkey::Pubkey, signature::Keypair, signature::Signer};
 
 const SOL: u64 = LAMPORTS_PER_SOL;
 /// What the test puts into Bench's token vault, for the stand-in to take and
@@ -336,4 +341,175 @@ fn a_pool_that_isn_t_as_the_first_step_left_it_doesn_t_launch() {
         fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
         assert_eq!(pad.state().phase, bench::SalePhase::Closed);
     }
+}
+
+// ------------------------------------------------------------------ the launch's first step
+
+/// What a real first step left: the accounts DLMM Pro created, by the names
+/// Bench's instruction gives them, and Bench's record of them.
+struct Created {
+    accounts: Vec<(&'static str, Pubkey, Account)>,
+    record: Vec<u8>,
+}
+
+/// The first step on the real DLMM Pro, on a copy of the world.
+fn real_first_step(pad: &mut Launchpad, payer: &Keypair) -> Created {
+    let world = pad.env.svm.clone();
+    send_dlmm_create_pool(pad, payer);
+    let a = pad.dlmm_addresses();
+    let accounts = [
+        ("pool", a.pool),
+        ("oracle", a.oracle),
+        ("reserve_x", a.reserve_x),
+        ("reserve_y", a.reserve_y),
+        ("position", a.position),
+        ("position_nft_mint", a.position_nft_mint),
+        ("position_nft_account", a.position_nft_account),
+        ("tick_array_lower", a.tick_array_lower),
+        ("tick_array_upper", a.tick_array_upper),
+    ]
+    .into_iter()
+    .map(|(name, address)| (name, address, pad.env.svm.get_account(&address).unwrap()))
+    .collect();
+    let record = pad.env.svm.get_account(&a.dlmm_pool).unwrap().data;
+    pad.env.svm = world;
+    Created { accounts, record }
+}
+
+/// A closed token's first step against the stand-in, which creates nothing,
+/// in a world where DLMM Pro's accounts are already written: as the real
+/// program creates them, but for `change` to the account named `which`.
+fn first_step_reading(which: &str, change: fn(&mut Account)) -> (TxResult, Launchpad, Created) {
+    let mut pad = Launchpad::dlmm();
+    pad.deposit(SOL);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    let created = real_first_step(&mut pad, &payer);
+    pad.env.svm.add_program(DLMM_PRO, &dlmm_stand_in_bytes()).expect("load the stand-in");
+    let mut changed = false;
+    for (name, address, account) in &created.accounts {
+        let mut account = account.clone();
+        if *name == which {
+            change(&mut account);
+            changed = true;
+        }
+        pad.env.svm.set_account(*address, account).unwrap();
+    }
+    assert!(changed || which.is_empty(), "no account named {which}");
+    let result = try_dlmm_create_pool(&mut pad, &payer, DLMM_RENT_BUDGET);
+    (result, pad, created)
+}
+
+#[test]
+fn a_first_step_that_reads_back_what_the_real_dlmm_pro_creates_lands() {
+    // The stand-in is wired right: with the accounts exactly as the real
+    // program leaves them, the first step lands and records what it records
+    // on the real program.
+    let (result, pad, created) = first_step_reading("", |_| {});
+    ok(result);
+    let a = pad.dlmm_addresses();
+    assert_eq!(pad.env.svm.get_account(&a.dlmm_pool).unwrap().data, created.record);
+    assert_eq!(pad.state().phase, bench::SalePhase::Closed);
+}
+
+/// A pool's fields the first step reads back beyond those every instruction
+/// checks (`NOT_BENCH_S_POOL`), and the tick of its floor.
+const POOL_TOKEN_Y_MINT: usize = 40;
+const POOL_RESERVE_X: usize = 72;
+const POOL_CREATOR: usize = 136;
+const POOL_TICK_SPACING: usize = 564;
+const POOL_COLLECT_FEE_MODE: usize = 574;
+const POOL_HAS_BITMAP_EXTENSION: usize = 576;
+const ACCESS_TARGET: usize = POOL_HEADER + 120;
+/// A tick's id inside its 160 bytes.
+const TICK_ID: usize = 88;
+
+#[test]
+fn a_first_step_refuses_a_pool_that_isn_t_what_bench_asked_for() {
+    let changes: &[(&str, fn(&mut Account))] = &[
+        ("another token", |pool| pool.data[POOL_TOKEN_X_MINT] ^= 1),
+        ("not against wrapped SOL", |pool| pool.data[POOL_TOKEN_Y_MINT] ^= 1),
+        ("another token account", |pool| pool.data[POOL_RESERVE_X] ^= 1),
+        ("another SOL account", |pool| pool.data[POOL_RESERVE_Y] ^= 1),
+        ("another creator than the token state", |pool| pool.data[POOL_CREATOR] ^= 1),
+        ("a starting price that isn't the floor", |pool| write_u128(pool, INIT_SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
+        ("a price that isn't the floor", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
+        ("liquidity before the supply went in", |pool| write_u128(pool, LIQUIDITY_OFFSET, 1)),
+        ("another tick spacing", |pool| pool.data[POOL_TICK_SPACING] ^= 1),
+        ("fees in both tokens", |pool| pool.data[POOL_COLLECT_FEE_MODE] = 0),
+        ("a bitmap extension from the start", |pool| pool.data[POOL_HAS_BITMAP_EXTENSION] = 1),
+        ("another target", |pool| pool.data[ACCESS_TARGET] ^= 1),
+        ("someone else may add liquidity", |pool| pool.data[ACCESS_ADD] ^= 1),
+        ("someone else may remove liquidity", |pool| pool.data[ACCESS_REMOVE] ^= 1),
+        ("someone is named for swaps", |pool| pool.data[ACCESS_SWAP] ^= 1),
+        ("swaps aren't open from the start", |pool| pool.data[ACCESS_SLOT_0] = 1),
+        ("everything is open from the start", |pool| pool.data[ACCESS_SLOT_1] = 0),
+        ("the target counts as reached", |pool| pool.data[ACCESS_TARGET_REACHED] = 1),
+        ("another extension", |pool| pool.data[POOL_EXTENSIONS] = 3),
+        ("no extension", |pool| pool.data[POOL_EXTENSIONS] = 0),
+        ("one byte longer", |pool| pool.data.push(0)),
+        ("one byte shorter", |pool| {
+            pool.data.pop();
+        }),
+        ("not a pool", |pool| pool.data[0] ^= 1),
+        ("another program's", |pool| pool.owner = Pubkey::new_from_array([7; 32])),
+    ];
+    for (what, change) in changes.iter().copied() {
+        eprintln!("{what}");
+        let (result, pad, _) = first_step_reading("pool", change);
+        fails_bench(result, 0, BenchError::UnexpectedDlmmPool);
+        // Nothing was recorded.
+        assert!(pad.dlmm_record().is_none());
+    }
+}
+
+#[test]
+fn a_first_step_refuses_a_position_tick_arrays_or_an_oracle_that_aren_t_the_pool_s() {
+    // The floor's tick is the first of its array: its price, then its id.
+    let changes: &[(&str, &str, fn(&mut Account), BenchError)] = &[
+        ("the position is another pool's", "position", |a| a.data[8] ^= 1, BenchError::WrongDlmmAccount),
+        ("the position has another NFT", "position", |a| a.data[40] ^= 1, BenchError::WrongDlmmAccount),
+        ("the position isn't a position", "position", |a| a.data[0] ^= 1, BenchError::WrongDlmmAccount),
+        ("the position is another program's", "position", |a| a.owner = Pubkey::new_from_array([7; 32]), BenchError::WrongDlmmAccount),
+        ("the position is cut short", "position", |a| a.data.truncate(POSITION_HEADER - 1), BenchError::WrongDlmmAccount),
+        ("the NFT is another's", "position_nft_account", |a| a.data[0] ^= 1, BenchError::WrongPositionNftAccount),
+        ("the NFT is held for someone else", "position_nft_account", |a| a.data[32] ^= 1, BenchError::WrongPositionNftAccount),
+        ("the NFT account is empty", "position_nft_account", |a| a.data[64] = 0, BenchError::WrongPositionNftAccount),
+        ("the NFT account holds two", "position_nft_account", |a| a.data[64] = 2, BenchError::WrongPositionNftAccount),
+        ("the NFT account isn't Token-2022's", "position_nft_account", |a| a.owner = TOKEN_PROGRAM_ID, BenchError::WrongPositionNftAccount),
+        ("the NFT account is cut short", "position_nft_account", |a| a.data.truncate(71), BenchError::WrongPositionNftAccount),
+        ("the floor's tick array is another pool's", "tick_array_lower", |a| a.data[8] ^= 1, BenchError::WrongDlmmAccount),
+        ("the floor's tick array has another number", "tick_array_lower", |a| a.data[40] ^= 1, BenchError::WrongDlmmAccount),
+        ("the floor's tick array isn't one", "tick_array_lower", |a| a.data[0] ^= 1, BenchError::WrongDlmmAccount),
+        ("the floor's tick array is another program's", "tick_array_lower", |a| a.owner = Pubkey::new_from_array([7; 32]), BenchError::WrongDlmmAccount),
+        ("the top's tick array is another pool's", "tick_array_upper", |a| a.data[8] ^= 1, BenchError::WrongDlmmAccount),
+        ("the top's tick array has another number", "tick_array_upper", |a| a.data[40] ^= 1, BenchError::WrongDlmmAccount),
+        ("the top's tick array isn't one", "tick_array_upper", |a| a.data[0] ^= 1, BenchError::WrongDlmmAccount),
+        ("the oracle is another pool's", "oracle", |a| a.data[8] ^= 1, BenchError::WrongDlmmAccount),
+        ("the oracle isn't one", "oracle", |a| a.data[0] ^= 1, BenchError::WrongDlmmAccount),
+        ("the oracle is another program's", "oracle", |a| a.owner = Pubkey::new_from_array([7; 32]), BenchError::WrongDlmmAccount),
+        // The price DLMM Pro keeps for the floor's tick isn't the one Bench
+        // worked out, or the tick isn't there at all.
+        ("the floor's tick has another price", "tick_array_lower", |a| a.data[TICK_ARRAY_HEADER] ^= 1, BenchError::UnexpectedDlmmPool),
+        ("the floor's tick isn't in its array", "tick_array_lower", |a| a.data[TICK_ARRAY_HEADER + TICK_ID] ^= 1, BenchError::UnexpectedDlmmPool),
+        ("the floor's tick array holds no tick", "tick_array_lower", |a| a.data.truncate(TICK_ARRAY_HEADER), BenchError::UnexpectedDlmmPool),
+    ];
+    for (what, which, change, error) in changes.iter().copied() {
+        eprintln!("{what}");
+        let (result, pad, _) = first_step_reading(which, change);
+        fails_bench(result, 0, error);
+        assert!(pad.dlmm_record().is_none());
+    }
+}
+
+#[test]
+fn the_floor_s_tick_is_the_first_of_its_array_as_the_test_above_takes_it() {
+    let mut pad = Launchpad::dlmm();
+    pad.deposit(SOL);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    let (_, ticks) = read_ticks(&pad.env, &pad.dlmm_addresses().tick_array_lower);
+    assert_eq!(ticks[0].tick_id, FLOOR_TICK);
+    assert_eq!(ticks[0].sqrt_price, FLOOR_SQRT_PRICE);
 }

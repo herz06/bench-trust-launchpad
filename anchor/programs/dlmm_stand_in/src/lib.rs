@@ -14,6 +14,11 @@
 //! it breaks is the first byte of the pool's `_padding_1`, which the test
 //! writes and which neither Bench nor DLMM Pro reads (the constants below).
 //!
+//! The two calls of a launch's first step, which create the pool and the
+//! program's position, it answers by doing nothing: the test has written the
+//! accounts DLMM Pro would create, one of them wrong, and Bench must notice
+//! when it reads them back.
+//!
 //! Where it breaks none, it does the least that lets Bench's instruction
 //! land:
 //! - a fee claim pays `FEES` lamports of wrapped SOL from the pool's SOL
@@ -43,6 +48,9 @@ const SWAP: [u8; 8] = [248, 198, 158, 145, 225, 117, 135, 200];
 const CANCEL_LIMIT_ORDER: [u8; 8] = [132, 156, 132, 31, 67, 40, 232, 97];
 const CLOSE_LIMIT_ORDER: [u8; 8] = [76, 124, 128, 15, 213, 87, 37, 250];
 const ADD_LIQUIDITY_IMBALANCE: [u8; 8] = [12, 68, 222, 87, 138, 56, 203, 54];
+/// The two calls of a launch's first step.
+const INITIALIZE_POOL_WITH_DYNAMIC_CONFIG: [u8; 8] = [149, 82, 72, 197, 253, 252, 68, 15];
+const OPEN_POSITION: [u8; 8] = [135, 128, 47, 77, 15, 152, 240, 49];
 
 /// Where the pool keeps its liquidity, its starting price and its price
 /// (after the 8-byte discriminator; the interface file's `Pool`).
@@ -138,7 +146,11 @@ pub mod dlmm_stand_in {
                 .map(u64::from_le_bytes)
                 .ok_or_else(|| ProgramError::InvalidInstructionData.into())
         };
-        // The pool is the first account of all eight.
+        // A launch's first step: nothing is created here.
+        if tag == INITIALIZE_POOL_WITH_DYNAMIC_CONFIG || tag == OPEN_POSITION {
+            return Ok(());
+        }
+        // The pool is the first account of the other eight.
         let pool = account(0)?;
         let mode = pool
             .try_borrow_data()?
