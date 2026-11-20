@@ -211,6 +211,26 @@ export const BENCH_ERROR__INVALID_ADMIN = 0x17cf; // 6095
 export const BENCH_ERROR__WRONG_LAUNCH_AMM = 0x17d0; // 6096
 /** WrongAmm: The token's pool is on the other AMM: this instruction is not for it */
 export const BENCH_ERROR__WRONG_AMM = 0x17d1; // 6097
+/** InvalidLaunchAmm: Not an AMM a launch can go to */
+export const BENCH_ERROR__INVALID_LAUNCH_AMM = 0x17d2; // 6098
+/** LaunchAmmNotReady: New launches can go to DLMM Pro only once its config and its template are set for the current starting market cap */
+export const BENCH_ERROR__LAUNCH_AMM_NOT_READY = 0x17d3; // 6099
+/** InvalidDlmmConfig: Not a DLMM Pro dynamic config whose pool creator authority is this program's */
+export const BENCH_ERROR__INVALID_DLMM_CONFIG = 0x17d4; // 6100
+/** InvalidDlmmTemplate: These values aren't the DLMM Pro template for the starting market cap in the settings */
+export const BENCH_ERROR__INVALID_DLMM_TEMPLATE = 0x17d5; // 6101
+/** DlmmSettingsNotSet: Bench's DLMM Pro config and template aren't both set */
+export const BENCH_ERROR__DLMM_SETTINGS_NOT_SET = 0x17d6; // 6102
+/** DlmmTemplateStale: The DLMM Pro template was set for another starting market cap: set it again */
+export const BENCH_ERROR__DLMM_TEMPLATE_STALE = 0x17d7; // 6103
+/** WrongDlmmConfig: Not Bench's DLMM Pro config */
+export const BENCH_ERROR__WRONG_DLMM_CONFIG = 0x17d8; // 6104
+/** WrongDlmmAccount: Not the DLMM Pro account this token's record or DLMM Pro itself names */
+export const BENCH_ERROR__WRONG_DLMM_ACCOUNT = 0x17d9; // 6105
+/** UnexpectedDlmmPool: The DLMM Pro pool isn't what Bench created: its layout or its rules have changed */
+export const BENCH_ERROR__UNEXPECTED_DLMM_POOL = 0x17da; // 6106
+/** DlmmTookTooMuch: DLMM Pro took more from Bench's accounts than it was offered */
+export const BENCH_ERROR__DLMM_TOOK_TOO_MUCH = 0x17db; // 6107
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -230,12 +250,18 @@ export type BenchError =
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
+  | typeof BENCH_ERROR__DLMM_SETTINGS_NOT_SET
+  | typeof BENCH_ERROR__DLMM_TEMPLATE_STALE
+  | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
   | typeof BENCH_ERROR__EMPTY_SALE
   | typeof BENCH_ERROR__EMPTY_TICKET
   | typeof BENCH_ERROR__INVALID_ADMIN
   | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
   | typeof BENCH_ERROR__INVALID_DAMM_CONFIG
+  | typeof BENCH_ERROR__INVALID_DLMM_CONFIG
+  | typeof BENCH_ERROR__INVALID_DLMM_TEMPLATE
+  | typeof BENCH_ERROR__INVALID_LAUNCH_AMM
   | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
   | typeof BENCH_ERROR__INVALID_POOL
@@ -243,6 +269,7 @@ export type BenchError =
   | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
   | typeof BENCH_ERROR__INVALID_TREASURY
   | typeof BENCH_ERROR__LAST_PULL_KEY
+  | typeof BENCH_ERROR__LAUNCH_AMM_NOT_READY
   | typeof BENCH_ERROR__LAUNCHES_ALREADY_OPEN
   | typeof BENCH_ERROR__LAUNCHES_NOT_OPEN
   | typeof BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET
@@ -288,6 +315,7 @@ export type BenchError =
   | typeof BENCH_ERROR__TOO_MANY_PULL_KEYS
   | typeof BENCH_ERROR__TREASURY_BELOW_RENT
   | typeof BENCH_ERROR__TREASURY_NOT_SET
+  | typeof BENCH_ERROR__UNEXPECTED_DLMM_POOL
   | typeof BENCH_ERROR__UNEXPECTED_POOL_PRICES
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
   | typeof BENCH_ERROR__WRONG_AMM
@@ -295,6 +323,8 @@ export type BenchError =
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
   | typeof BENCH_ERROR__WRONG_DAMM_CONFIG
   | typeof BENCH_ERROR__WRONG_DAMM_PROGRAM
+  | typeof BENCH_ERROR__WRONG_DLMM_ACCOUNT
+  | typeof BENCH_ERROR__WRONG_DLMM_CONFIG
   | typeof BENCH_ERROR__WRONG_EVENT_AUTHORITY
   | typeof BENCH_ERROR__WRONG_LAUNCH_AMM
   | typeof BENCH_ERROR__WRONG_MINT
@@ -332,12 +362,18 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
+    [BENCH_ERROR__DLMM_SETTINGS_NOT_SET]: `Bench's DLMM Pro config and template aren't both set`,
+    [BENCH_ERROR__DLMM_TEMPLATE_STALE]: `The DLMM Pro template was set for another starting market cap: set it again`,
+    [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more from Bench's accounts than it was offered`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
     [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
     [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
+    [BENCH_ERROR__INVALID_DLMM_CONFIG]: `Not a DLMM Pro dynamic config whose pool creator authority is this program's`,
+    [BENCH_ERROR__INVALID_DLMM_TEMPLATE]: `These values aren't the DLMM Pro template for the starting market cap in the settings`,
+    [BENCH_ERROR__INVALID_LAUNCH_AMM]: `Not an AMM a launch can go to`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
     [BENCH_ERROR__INVALID_POOL]: `Not a DAMM v2 pool`,
@@ -345,6 +381,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__INVALID_TREASURY]: `The treasury can't be the zero address or the account the fees collect in`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
+    [BENCH_ERROR__LAUNCH_AMM_NOT_READY]: `New launches can go to DLMM Pro only once its config and its template are set for the current starting market cap`,
     [BENCH_ERROR__LAUNCHES_ALREADY_OPEN]: `Launches are already open`,
     [BENCH_ERROR__LAUNCHES_NOT_OPEN]: `Launches aren't open yet`,
     [BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET]: `The admin hasn't set the DAMM v2 config and the template yet`,
@@ -390,6 +427,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__TOO_MANY_PULL_KEYS]: `The owner already has the maximum number of pull keys`,
     [BENCH_ERROR__TREASURY_BELOW_RENT]: `The treasury would hold less than its rent minimum`,
     [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
+    [BENCH_ERROR__UNEXPECTED_DLMM_POOL]: `The DLMM Pro pool isn't what Bench created: its layout or its rules have changed`,
     [BENCH_ERROR__UNEXPECTED_POOL_PRICES]: `The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
     [BENCH_ERROR__WRONG_AMM]: `The token's pool is on the other AMM: this instruction is not for it`,
@@ -397,6 +435,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
     [BENCH_ERROR__WRONG_DAMM_CONFIG]: `Not Bench's DAMM v2 config`,
     [BENCH_ERROR__WRONG_DAMM_PROGRAM]: `Not the DAMM v2 program`,
+    [BENCH_ERROR__WRONG_DLMM_ACCOUNT]: `Not the DLMM Pro account this token's record or DLMM Pro itself names`,
+    [BENCH_ERROR__WRONG_DLMM_CONFIG]: `Not Bench's DLMM Pro config`,
     [BENCH_ERROR__WRONG_EVENT_AUTHORITY]: `Not DAMM v2's event authority`,
     [BENCH_ERROR__WRONG_LAUNCH_AMM]: `New launches don't go to this AMM: the settings name the other one`,
     [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,
