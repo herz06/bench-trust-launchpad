@@ -3,6 +3,7 @@
 import { address } from "@solana/kit";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useSWRConfig } from "swr";
+import { tradeErrorMessageOn } from "@/app/lib/amm/trade-errors";
 import { refreshHoldings } from "@/app/lib/hooks/use-portfolio";
 import { useTrade } from "@/app/lib/hooks/use-trade";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
@@ -19,7 +20,7 @@ import {
   type AmountUnit,
 } from "@/app/lib/trade/amounts";
 import { makeTrade } from "@/app/lib/trade/client";
-import { tradeErrorMessage, tradeMayBeRetried } from "@/app/lib/trade/errors";
+import { tradeMayBeRetried } from "@/app/lib/trade/errors";
 import {
   maxBuyLamports,
   orderOf,
@@ -209,7 +210,9 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
   }
 
   function send(order: TradeOrder) {
-    if (!setup || !ref || !wallet) return;
+    if (!setup || !ref || !wallet || !state) return;
+    // The AMM the token is on, as its launch record says (the trade state).
+    const { amm } = state.venue;
     const bought = order.side === "buy";
     popup
       .run({
@@ -248,7 +251,8 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
             }
           );
         },
-        explain: tradeErrorMessage,
+        // In the words of the AMM the token is on: each numbers its own errors.
+        explain: (error) => tradeErrorMessageOn(error, amm),
         mayRetry: tradeMayBeRetried,
       })
       .then(

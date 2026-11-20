@@ -48,18 +48,45 @@ export type IndexRuntimeOptions = {
   checkLimit?: number;
 };
 
-/** A DAMM v2 pool's token vault and wrapped-SOL vault at "finalized"; null if it can't be read. */
+/** A pool's two vaults: the one that holds the token, and the one that holds its wrapped SOL. */
+type PoolVaults = { tokenVault: Address; solVault: Address };
+
+/** What reads the two vaults out of a pool account's data; it throws for data that isn't a pool's. */
+type PoolVaultsReader = (data: Uint8Array) => PoolVaults;
+
+/** A DAMM v2 pool's two vaults. */
+const dammPoolVaults: PoolVaultsReader = (data) => {
+  // Token A is always Bench's token, token B wrapped SOL
+  // (docs/token-order-requirement.md).
+  const { tokenAVault, tokenBVault } = decodeDammPool(data);
+  return { tokenVault: tokenAVault, solVault: tokenBVault };
+};
+
+/**
+ * Each AMM's reader, by the program that owns the pool's account: a pool
+ * account is its AMM's own, so its owner says which AMM's layout its data
+ * has. A second AMM's joins here.
+ */
+const POOL_VAULTS_BY_OWNER: ReadonlyMap<Address, PoolVaultsReader> = new Map<
+  Address,
+  PoolVaultsReader
+>([[DAMM_V2_PROGRAM_ADDRESS, dammPoolVaults]]);
+
+/**
+ * A pool's token vault and wrapped-SOL vault at "finalized", on whichever
+ * AMM the pool's account belongs to; null if it can't be read, or isn't a
+ * pool of an AMM Bench's tokens are on.
+ */
 export async function readFinalizedVaults(
   history: Pick<ChainHistory, "account">,
   pool: Address
-): Promise<{ tokenVault: Address; solVault: Address } | null> {
+): Promise<PoolVaults | null> {
   const account = await history.account(pool);
-  if (!account || account.owner !== DAMM_V2_PROGRAM_ADDRESS) return null;
+  if (!account) return null;
+  const vaultsOf = POOL_VAULTS_BY_OWNER.get(account.owner);
+  if (!vaultsOf) return null;
   try {
-    // Token A is always Bench's token, token B wrapped SOL
-    // (docs/token-order-requirement.md).
-    const { tokenAVault, tokenBVault } = decodeDammPool(account.data);
-    return { tokenVault: tokenAVault, solVault: tokenBVault };
+    return vaultsOf(account.data);
   } catch {
     return null;
   }

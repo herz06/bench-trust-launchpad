@@ -1,8 +1,8 @@
 /**
  * What a fee claim or a collection would move for one live token
  * (docs/creator-withdrawal-model.md, Requirement 5 and Fees), from what the
- * chain holds: the pool, the program's position in it, the token's SOL vault
- * and the program's fee account.
+ * chain holds: the fees the program's position in the token's pool hasn't
+ * claimed, the token's SOL vault and the program's fee account.
  *
  * Both instructions take all of the position's unclaimed fees out at once and
  * split them the same way:
@@ -12,12 +12,16 @@
  * - `collect_fees` (anyone, for Bench): Bench's half goes to `["bench_fees"]`;
  *   the rest stays in the token's SOL vault, where it waits for the owner.
  *
+ * How much a position hasn't claimed is its AMM's to work out, from the
+ * pool and the position as that AMM keeps them (DAMM v2: claimable.ts,
+ * `unclaimedFees`). The split from there on is Bench's program's, the same
+ * whichever AMM the fees came from, so it takes the amount and no pool.
+ *
  * Pure arithmetic: the owner's page shows these numbers, and Bench's backend
  * checks the same ones before it pays for a transaction. `claimRefusal` is
  * the rule both use for a claim that isn't made.
  */
-import type { DammPool, DammPosition } from "../damm-pool";
-import { benchShare, unclaimedFees } from "./claimable";
+import { benchShare } from "./claimable";
 
 export type FeePreview = {
   /** The position's unclaimed fees, in lamports: what either instruction takes out. */
@@ -35,8 +39,11 @@ export type FeePreview = {
 };
 
 export type FeePreviewInput = {
-  pool: DammPool;
-  position: DammPosition;
+  /**
+   * The position's unclaimed fees, in lamports, as the token's AMM works
+   * them out from its own pool and position.
+   */
+  fees: bigint;
   /** Lamports in the token's SOL vault, `["sale_vault", mint]`. */
   saleVaultLamports: bigint;
   /** Lamports in the program's fee account, `["bench_fees"]`; 0 if it doesn't exist. */
@@ -47,7 +54,7 @@ export type FeePreviewInput = {
 
 /** What `claim_fees` and `collect_fees` would move right now. */
 export function previewFees(input: FeePreviewInput): FeePreview {
-  const fees = unclaimedFees(input.pool, input.position).lamports;
+  const { fees } = input;
   const bench = benchShare(fees, input.benchFeesLamports, input.rentMinimum);
   // Everything in the SOL vault above its own rent minimum is the owner's.
   const waiting =

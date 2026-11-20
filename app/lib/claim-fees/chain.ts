@@ -16,6 +16,7 @@ import { createSolanaRpc, getBase64Encoder, type Address } from "@solana/kit";
 import { decodeDammPool, decodeDammPosition } from "../damm-pool";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
 import { findPullAccounts } from "../pull/accounts";
+import { unclaimedFees } from "./claimable";
 import {
   claimRefusal,
   previewFees,
@@ -114,8 +115,8 @@ export async function loadClaimable(
   const decoded = decodeDammPosition(position.data);
   if (decoded.pool !== token.pool) return null;
   const preview = previewFees({
-    pool: decodeDammPool(pool.data),
-    position: decoded,
+    // What the position hasn't claimed, as DAMM v2 counts it.
+    fees: unclaimedFees(decodeDammPool(pool.data), decoded).lamports,
     saleVaultLamports: saleVault?.lamports ?? 0n,
     benchFeesLamports: benchFees?.lamports ?? 0n,
     rentMinimum,

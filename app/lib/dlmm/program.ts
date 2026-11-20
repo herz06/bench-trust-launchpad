@@ -1,0 +1,256 @@
+/**
+ * Meteora DLMM Pro as Bench's app names it: the program, the tags of the
+ * accounts, the instruction and the event the app reads or sends, its
+ * constants and its errors.
+ *
+ * Everything here is copied from DLMM Pro's interface file
+ * (anchor/idls/dlmm_pro.json, the one inside
+ * @meteora-ag/dlmm-pro-sdk 0.1.3) or from that SDK's own constants, and
+ * program.test.ts holds every value against the file and against what the
+ * SDK said (sdk-parity.vectors.json). Nothing is from memory.
+ *
+ * Written by hand, where Bench's own program has a generated client
+ * (app/generated/bench): Codama can't generate one from this interface file.
+ * - `initialize_reward` derives its reward vault from an argument it calls
+ *   `reward_index`, and the instruction's argument is named `index`.
+ * - With that put right, the renderer writes the u128 constant
+ *   `MAX_SQRT_PRICE` through a floating-point number, which isn't code.
+ * So only what the app needs is here and in accounts.ts and swap.ts: one
+ * instruction, four accounts, one event.
+ *
+ * No server-only code: it runs in a browser.
+ */
+import { address, type Address, type ReadonlyUint8Array } from "@solana/kit";
+
+/** Meteora DLMM Pro: the same address on mainnet and devnet. */
+export const DLMM_PRO_PROGRAM_ADDRESS = address(
+  "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n"
+);
+/** DLMM Pro's pool authority, `["pool_auth"]`: the same for every pool. */
+export const DLMM_POOL_AUTHORITY_ADDRESS = address(
+  "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru"
+);
+/**
+ * DLMM Pro's event authority, Anchor's `["__event_authority"]`: every
+ * instruction that reports an event names it. The interface file doesn't
+ * say it; addresses.ts derives it, and its test holds this to that and to
+ * the account the SDK's own swap names.
+ */
+export const DLMM_EVENT_AUTHORITY_ADDRESS = address(
+  "6D8NF9HL6eTrheURXz9fLvrL1L7Uzfy5JAA2bCAUEN13"
+);
+/** The Memo program, which DLMM Pro's swap names. */
+export const MEMO_PROGRAM_ADDRESS = address(
+  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+);
+
+const tag = (...bytes: number[]): ReadonlyUint8Array => new Uint8Array(bytes);
+
+/** The first 8 bytes of each account the app reads. */
+export const POOL_DISCRIMINATOR = tag(241, 154, 109, 4, 17, 177, 109, 188);
+export const POSITION_ARRAY_DISCRIMINATOR = tag(
+  191,
+  127,
+  182,
+  83,
+  240,
+  21,
+  253,
+  160
+);
+export const TICK_ARRAY_DISCRIMINATOR = tag(69, 97, 189, 190, 110, 7, 66, 187);
+export const DYNAMIC_CONFIG_DISCRIMINATOR = tag(
+  27,
+  6,
+  225,
+  85,
+  179,
+  188,
+  16,
+  62
+);
+/** The first 8 bytes of `swap`'s data. */
+export const SWAP_DISCRIMINATOR = tag(248, 198, 158, 145, 225, 117, 135, 200);
+/** The 8 bytes that mark a swap's event, `EvtSwap`. */
+export const EVT_SWAP_DISCRIMINATOR = tag(27, 60, 21, 213, 138, 170, 187, 147);
+/**
+ * Anchor's tag in front of an event that a program reports by calling
+ * itself (anchor-lang's `EVENT_IX_TAG_LE`): the first 8 bytes of
+ * sha256("anchor:event"), last byte first.
+ */
+export const EVENT_TAG = tag(228, 69, 165, 46, 81, 203, 154, 29);
+
+/** A fee is written as parts in 10^9: 15,000,000 is 1.5%. */
+export const FEE_DENOMINATOR = 1_000_000_000n;
+/** No pool charges more, whatever its schedule says: 99%. */
+export const MAX_FEE_NUMERATOR = 990_000_000n;
+export const MAX_BASIS_POINT = 10_000n;
+/** Meteora's cut of a trading fee: 10%, and 20% in a launch pool. */
+export const MM_PROTOCOL_FEE_BPS = 1_000n;
+export const MM_LAUNCH_POOL_PROTOCOL_FEE_BPS = 2_000n;
+/** The referral account's part of Meteora's cut: 20%. */
+export const HOST_FEE_BPS = 2_000n;
+
+/** The price grid's ends: no tick is lower or higher. */
+export const MIN_TICK = -443_636;
+export const MAX_TICK = 443_636;
+/** The sqrt prices of those two ticks (Q64.64). */
+export const MIN_SQRT_PRICE = 4_295_048_016n;
+export const MAX_SQRT_PRICE = 79_226_673_515_401_279_992_447_579_055n;
+/** A pool's ticks are multiples of its tick spacing, which is at most this. */
+export const MAX_TICK_SPACING = 256;
+/** A tick array covers this many usable ticks. */
+export const TICKS_PER_ARRAY = 128;
+/** A pool's own bitmap covers tick arrays -512 to 511. */
+export const BITMAP_SIZE = 512;
+
+/** `pool_type`: how the pool was created. */
+export const POOL_TYPE_STATIC = 0;
+export const POOL_TYPE_DYNAMIC = 1;
+export const POOL_TYPE_LAUNCH = 2;
+/** `collect_fee_mode`: the fee in the token a trade pays out, or always in token Y. */
+export const COLLECT_FEE_OUTPUT_TOKEN = 0;
+export const COLLECT_FEE_ONLY_Y = 1;
+/** `base_fee_mode`: Bench's is the linear market-cap schedule. */
+export const BASE_FEE_MARKET_CAP_LINEAR = 3;
+/** `activation_type`: what a pool counts its times in. */
+export const ACTIVATION_TYPE_SLOT = 0;
+export const ACTIVATION_TYPE_TIMESTAMP = 1;
+/** An activation slot's mode. */
+export const ACTIVATION_MODE_OPEN = 0;
+export const ACTIVATION_MODE_BONDING_CURVE = 1;
+export const ACTIVATION_MODE_TIME_BASED = 2;
+/** `extensions` is a set of bits: rewards (bit 0) and the access rule (bit 1). */
+export const EXTENSION_LIQUIDITY_MINING = 1 << 0;
+export const EXTENSION_ACTIVATION_ACCESS = 1 << 1;
+/**
+ * `pool_status` is a set of bits, each of which switches something off:
+ * swaps (bit 0) and adding liquidity (bit 1).
+ */
+export const POOL_STATUS_SWAPS_OFF = 1 << 0;
+export const POOL_STATUS_ADDING_OFF = 1 << 1;
+/** `token_x_flag` and `token_y_flag`: the classic Token program, or Token-2022. */
+export const TOKEN_FLAG_SPL_TOKEN = 0;
+export const TOKEN_FLAG_TOKEN_2022 = 1;
+
+/** DLMM Pro's errors, from 6000 on, in the interface file's order. */
+const ERRORS = [
+  ["MathOverflow", "Math operation overflow"],
+  ["TypeCastFailed", "Type cast error"],
+  ["InvalidAdmin", "Invalid admin"],
+  ["InvalidPermission", "Invalid permission"],
+  ["UnsupportNativeMintToken2022", "Unsupported native mint token2022"],
+  ["InvalidTokenBadge", "Invalid token badge"],
+  ["UnsupportedMint", "Unsupported mint"],
+  ["InvalidTokenOwnerProof", "Invalid token owner proof"],
+  ["UnmatchedTickIndex", "Tick index is unmatched"],
+  [
+    "ReallocExceedMaxLengthPerInstruction",
+    "Realloc exceed max length per instruction",
+  ],
+  ["TickIdIsOutOfBound", "Tick id is out of bound"],
+  ["InsufficientRemainingAccounts", "Insufficient remaining accounts"],
+  ["InvalidRemainingAccountSlice", "Invalid remaining account slice"],
+  ["DuplicatedRemainingAccountTypes", "Duplicated remaining account types"],
+  ["InvalidRewardIndex", "Invalid reward index"],
+  ["InvalidTickArray", "Invalid tick array"],
+  ["CannotFindTickFromId", "Cannot find tick from id"],
+  [
+    "MissingRemainingAccountForTransferHook",
+    "Missing remaining account for transfer hook",
+  ],
+  [
+    "NoTransferHookProgram",
+    "Remaining account was passed for transfer hook but there's no hook program",
+  ],
+  ["ExceededSlippage", "Exceeded slippage tolerance"],
+  ["NotConsumingFullAmountIn", "Not consuming full amount in"],
+  [
+    "TickArrayBitmapExtensionAccountIsNotProvided",
+    "TickArray bitmap extension account is not provided",
+  ],
+  ["LiquidityIsTooHigh", "Liquidity is too high"],
+  ["LiquidityIsZero", "Liquidity is zero"],
+  ["UndeterminedError", "Undetermined error"],
+  ["CannotFindLimitOrderByTickId", "Cannot find limit order by tick id"],
+  ["CancelNonEmptyLimitOrder", "Cancel on empty limit order"],
+  ["InvalidPoolType", "Invalid pool type"],
+  ["MissingOperatorAccount", "Missing operator account"],
+  ["RewardUninitialized", "Reward not initialized"],
+  ["InvalidRewardMint", "Invalid reward mint"],
+  ["InvalidRewardVault", "Invalid reward vault"],
+  ["IdenticalFunder", "Identical funder"],
+  ["PositionIsNotEmpty", "Position is not empty"],
+  ["LimitOrderIsNotEmpty", "Limit order is not empty"],
+  ["InvalidActivationType", "Invalid activation type"],
+  ["InvalidBaseFeeMode", "Invalid base fee mode"],
+  ["InvalidParameters", "Invalid parameters"],
+  ["InvalidAccount", "Invalid account in instruction"],
+  ["AmountIsZero", "Amount is zero"],
+  ["InvalidActivationAccess", "Invalid activation access"],
+  ["InvalidRewardState", "Invalid reward state"],
+  ["PositionAlreadyHadVesting", "Position already had vesting"],
+  ["InsufficientLiquidity", "Liquidity is insufficient"],
+  [
+    "BitmapExtensionAccountIsNotProvided",
+    "Bitmap extension account is not provided",
+  ],
+  ["CannotModifyAccount", "Cannot modify account"],
+  ["InvalidPoolCreatorAuthority", "Invalid pool creator authority"],
+  ["InvalidAuthority", "Invalid authority"],
+  ["DelegatedAmountNonZero", "Delegated amount is not zero"],
+  ["IncorrectATA", "Incorrect ATA"],
+  ["InvalidLayoutVersion", "Position layout version mismatch"],
+] as const;
+
+export type DlmmProErrorName = (typeof ERRORS)[number][0];
+
+/** The first of DLMM Pro's error codes: Anchor's first custom error. */
+const FIRST_ERROR_CODE = 6000;
+
+/** Every error of DLMM Pro: its code, its name and the program's own words. */
+export const DLMM_PRO_ERRORS: readonly {
+  code: number;
+  name: DlmmProErrorName;
+  message: string;
+}[] = ERRORS.map(([name, message], i) => ({
+  code: FIRST_ERROR_CODE + i,
+  name,
+  message,
+}));
+
+/**
+ * The errors a trade can meet. DAMM v2 uses some of the same numbers for
+ * other things (6015 is its "trade is over price range", and here an
+ * invalid tick array), so a page has to know which program refused before
+ * it reads one.
+ */
+/** The trade would bring less than its minimum: the price moved. */
+export const DLMM_EXCEEDED_SLIPPAGE = 6019;
+/** The pool can't take the whole amount with the tick arrays the trade names. */
+export const DLMM_NOT_CONSUMING_FULL_AMOUNT_IN = 6020;
+/** Nothing in the pool is on the trade's way. */
+export const DLMM_LIQUIDITY_IS_ZERO = 6023;
+/** An amount of zero. */
+export const DLMM_AMOUNT_IS_ZERO = 6039;
+/** The pool's swaps are switched off, or not open yet. */
+export const DLMM_INVALID_ACTIVATION_ACCESS = 6040;
+
+/** DLMM Pro's name for one of its error codes; null for a code it doesn't have. */
+export function dlmmProErrorName(code: number): DlmmProErrorName | null {
+  return DLMM_PRO_ERRORS[code - FIRST_ERROR_CODE]?.name ?? null;
+}
+
+/** `data` begins with `discriminator`. */
+export function hasDiscriminator(
+  data: Uint8Array,
+  discriminator: ReadonlyUint8Array
+): boolean {
+  return (
+    data.length >= discriminator.length &&
+    discriminator.every((byte, i) => data[i] === byte)
+  );
+}
+
+/** An account as the chain has it, as far as this folder reads one. */
+export type DlmmAccount = { owner: Address; data: Uint8Array };

@@ -677,8 +677,10 @@ export async function simulateLaunch(
  * Why a token's payout stopped:
  * - `no-token`: the wallet has no token state, or it's another mint's;
  * - `not-live`: the token hasn't launched, so there's no launch record;
- * - `settings-not-set`: the global settings can't be read as a launched
- *   token's;
+ * - `settings-not-set`: the global settings aren't there to read. A payout
+ *   takes one thing from them, the payer the tickets' rent goes back to;
+ *   which AMM the token is on, and whether that AMM's config is set, is
+ *   nothing to it;
  * - `tickets-missing`: the record counts unpaid tickets, but the node lists
  *   none (its index is behind, or it doesn't serve the list);
  * - `payer-short`: bench_payer can't pay the next batch's token accounts;
@@ -778,7 +780,6 @@ export async function payOutToken(
 
   // 1. A live token whose record still counts unpaid tickets, and its tickets.
   let settings: LaunchSettings;
-  let dammConfig: Address;
   let tickets: UnpaidTicket[];
   let tokenAccountRent: bigint;
   let unpaidAtStart: number;
@@ -795,9 +796,8 @@ export async function payOutToken(
     if (counted === 0) return { status: "complete", paid };
     unpaidAtStart = counted;
     const read = await readLaunchSettings(deps.accounts, programAddress);
-    if (!read?.dammConfig) return failed("settings-not-set");
+    if (!read) return failed("settings-not-set");
     settings = read;
-    dammConfig = read.dammConfig;
     tickets = await deps.listUnpaidTickets(token.mint);
     tokenAccountRent = await deps.accounts.minimumBalance(getTokenSize());
   } catch (cause) {
@@ -846,7 +846,6 @@ export async function payOutToken(
             benchPayer: settings.benchPayer,
             owner: token.owner,
             mint: token.mint,
-            dammConfig,
             pairs,
           },
           programAddress

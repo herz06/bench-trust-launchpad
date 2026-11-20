@@ -52,7 +52,7 @@ Devnet runs another build (last deployed in slot 510,944,085; 1,830,673 bytes). 
 
 What Meteora's SDK (`@meteora-ag/dlmm-pro-sdk` 0.1.3, pinned in `spike/`) works out for the program's own port of DLMM Pro's price grid (`src/instructions/dlmm/math.rs`) and for the pool Bench creates: 661 tick prices, 669 tick array indexes, 25 templates (a starting market cap and a tick spacing each: the floor tick, its price, the top, the access rule's target, the fee step, the two tick arrays), the bytes of `initialize_pool_with_dynamic_config` for the two planned pools, the fee bytes, and what the pull's temporary order takes. The file says for each value which of the SDK's functions gave it.
 
-- **Written by** `spike/scripts/22-dlmm-vectors.ts` (it arrives with the app's DLMM Pro reading code, part 5 of step 11; `--check` fails if this file isn't what it writes). It reaches no chain and reads no key.
+- **Written by** `spike/scripts/22-dlmm-vectors.ts`, together with the app's own vectors (`app/lib/dlmm/sdk-parity.vectors.json`); `--check` fails if either file isn't what it writes. It reaches no chain and reads no key.
 - **Read by** the unit tests in `src/instructions/dlmm/math.rs` and `create_pool.rs`, which must reproduce every value and the pool's bytes, and by `dlmm_settings.rs` and `dlmm_launch.rs`, which hold the instructions against it.
 - The file names the SDK's version and the hash of its interface file (`anchor/idls/dlmm_pro.json`): when the pin moves, regenerate.
 

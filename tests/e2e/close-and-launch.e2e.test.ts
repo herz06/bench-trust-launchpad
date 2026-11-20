@@ -697,7 +697,6 @@ suite(
               benchPayer: payer.address,
               owner: walletOf(ownerId),
               mint: mints.get(ownerId)!,
-              dammConfig: BENCH_DEVNET_DAMM_CONFIG,
               pairs: [],
             }),
           ],

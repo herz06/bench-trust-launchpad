@@ -1008,7 +1008,7 @@ Details and exact values live in the files above.
         - A pull leaves a pool's dust (less SOL than its temporary order needs) for the next pull; Bench's payer lends a pull only rent.
         - DLMM Pro tokens start at 100.02 SOL of market cap (tick spacing 32).
         - Carried over from the tests of 2026-11-19 and 20: through a config of Bench's, pools closed to outside liquidity and orders, today's fee schedule, no extra fee against snipers.
-    - **Parts,** one pull request each:
+    - **Parts,** one pull request each as planned. Since 2026-11-20, to save CI minutes, parts 5 and 6 come as one pull request and parts 3 and 4 as one: eight in all.
         1. The program's groundwork and the spec (below).
         2. The program: the settings, the pool, the launch.
         3. The program: fee claims and the pull.
@@ -1074,6 +1074,30 @@ Details and exact values live in the files above.
         - **Left for later parts:** the claims and the pull (part 3); outsiders' liquidity and orders against a pool Bench's program created, sequences over both AMMs, and each new check removed once (part 4); the launcher's choice between one transaction and two (part 7).
         - **CI** (decided 2026-11-20, to save runner minutes): the verifiable build starts only by hand now, no longer on pull requests, and runs once before the devnet upgrade in part 10. The program's tests are built without debug information: with it, the test binaries no longer fit on the runner's disk.
         - **For part 10:** the program is now 1,145,576 bytes (238,808 more), so devnet's program account needs extending before its upgrade. The app with the 2 MiB limits has to be the one running before the upgrade; it works with today's program too.
+    - **Parts 5 and 6 (2026-11-20), one pull request: the app reads DLMM Pro, and chooses a token's AMM in one place.** Nothing a member sees changes: no page uses the reading code yet, and DAMM v2 is the switch's only side.
+        - **Part 5, `app/lib/dlmm/`: the app's own code for DLMM Pro,** as it has its own for DAMM v2. Meteora's SDK needs web3.js v1 and stays in `spike/`.
+            - `program.ts`, `accounts.ts`, `addresses.ts`: DLMM Pro's address, discriminators and error codes, every address the SDK derives, and the decoders of a pool, a position, a tick array, a config and the swap event.
+            - `ticks.ts`, `fee.ts`, `quote.ts`, `claimable.ts`, `numbers.ts`, `launch-template.ts`: the price grid, the fee at a price and how it is split, the quote for a buy and for a sale, the fees a position is owed, the SOL in the position, and the template's values.
+            - `pool.ts`: `benchPoolOf` reads a pool from its accounts and returns it only if it is shaped like one of Bench's (one position from the floor to the top, no orders, closed to others, Bench's fee schedule); `inspectBenchPool` says why not. A page quotes nothing else.
+            - `swap.ts`: the swap instruction as the SDK builds it, with the tick arrays the SDK names.
+        - **No generated client for DLMM Pro, unlike the plan.** The generator (Codama) fails on Meteora's interface file twice: a seed names an argument the instruction doesn't have, and a constant comes out as a decimal that isn't a valid number. Generating would mean patching Meteora's file and the generator's output. The hand-written pieces are held to the interface file itself: every field's offset in the four account headers and the swap event, the discriminators, the constants, the 51 error codes, and the file's hash.
+        - **Held against Meteora's SDK** by `spike/scripts/22-dlmm-vectors.ts` (`spike/README.md`), which reaches no chain and reads no key. It writes `app/lib/dlmm/sdk-parity.vectors.json` and the program's `dlmm_math.vectors.json` from the SDK's own functions, the same on every run; `--check` fails if a committed file isn't what it writes. The app reproduces all of it exactly:
+            - 661 tick prices, 482 ticks of prices, 152 walks of a pool's index of tick arrays, every address;
+            - the fee at 273 points of price and time, and its split with and without a referral;
+            - 42 made-up pool states: fresh, after buys from 0.001 to 10,000 SOL, after a pull, sold back onto its floor, bought empty, with a stranger's extra index account, and states no Bench pool reaches;
+            - 746 trades the SDK quoted on them, to the base unit and the lamport, with the pool's state afterwards;
+            - the fees of 24 positions, 25 templates, and 11 swap instructions byte for byte.
+        - **Part 6, `app/lib/amm/`: one place reads a token's AMM.** `venueOf` reads the launch record's byte and refuses a value it doesn't know. From there:
+            - the trade box's quote, its instruction and its words for a refused trade (the two AMMs use the same error numbers for different things);
+            - the reader of a pool's swaps (`app/lib/chain/pool-swaps.ts`), for the trades list and a member's cost;
+            - the pool's own token accounts, which the holders list leaves out, and the pool's vaults in the indexer.
+
+            Each goes through a list with one entry per AMM, and DAMM v2's is the only entry. Payouts and the fee preview no longer ask for anything of DAMM v2's: a payout's three addresses follow from the mint.
+        - **Tested:**
+            - **The app's unit suite:** 4,347 tests pass, none fail (205 of them in `app/lib/dlmm`, in 12 files; the switch added 25).
+            - **Twelve defects planted in `app/lib/dlmm`, one at a time** (a seed, three roundings of the quote, three of `benchPoolOf`'s readings, two of the fees owed, Meteora's cut, an account's role in the swap): the tests caught all twelve.
+            - The type check, the production build with its check for dev code, prettier and eslint pass.
+        - **Left for the parts that run the real program:** that a swap on-chain does what the SDK's quote says (part 4's recorded swaps, part 8's end-to-end trades), and that the pools Bench's program creates read as Bench pools here (part 7's read-back).
 
 ## Questions for Meteora
 

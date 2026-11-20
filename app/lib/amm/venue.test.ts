@@ -1,0 +1,67 @@
+/**
+ * A token's venue (venue.ts): the AMM its pool is on, from its launch
+ * record. No network:
+ *   bun test --conditions=react-server app/lib/amm/venue.test.ts
+ */
+import { describe, expect, test } from "bun:test";
+import { address } from "@solana/kit";
+import { AMM_DAMM_V2, AMM_DLMM_PRO } from "../../generated/bench";
+import {
+  UnknownAmmError,
+  venueOf,
+  type AmmKind,
+  type TokenVenue,
+} from "./venue";
+
+/** TT 10 on devnet and its pool; and an address standing in for the position a record names. */
+const MINT = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
+const POOL = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
+const POSITION = address("4nABwQYpYiMWdcazU4PRrVRdL39vfPNpHcddQ7aXztin");
+
+describe("a token's venue, from its launch record", () => {
+  test("the record's mint and pool, on the AMM its byte names: DAMM v2 for 0", () => {
+    expect(AMM_DAMM_V2).toBe(0);
+    expect(venueOf({ mint: MINT, pool: POOL, amm: AMM_DAMM_V2 })).toEqual({
+      amm: "damm",
+      mint: MINT,
+      pool: POOL,
+    });
+  });
+
+  test("whatever else the record holds changes nothing, and none of it is carried along", () => {
+    // More of a launch record than the venue reads: a pull that left its
+    // restart owed, say.
+    const record = {
+      mint: MINT,
+      pool: POOL,
+      amm: AMM_DAMM_V2,
+      position: POSITION,
+      restartPending: true,
+      pulls: 2,
+    };
+    const venue: TokenVenue = venueOf(record);
+    expect(venue).toEqual({ amm: "damm", mint: MINT, pool: POOL });
+  });
+
+  test("an AMM the app has no code for is no venue: never read as DAMM v2's", () => {
+    // The program's second AMM, which the app can't use yet, and bytes the
+    // program never writes.
+    for (const amm of [AMM_DLMM_PRO, 2, 255]) {
+      let thrown: unknown = null;
+      try {
+        venueOf({ mint: MINT, pool: POOL, amm });
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(UnknownAmmError);
+      expect((thrown as UnknownAmmError).amm).toBe(amm);
+    }
+  });
+
+  test("the AMMs there are: DAMM v2 alone", () => {
+    // Every kind has to be named here: a second AMM's doesn't compile
+    // until it is, which is the moment to test its venue too.
+    const kinds: Record<AmmKind, true> = { damm: true };
+    expect(Object.keys(kinds)).toEqual(["damm"]);
+  });
+});

@@ -126,7 +126,7 @@ const [RECORD] = await getProgramDerivedAddress({
   seeds: [LAUNCH_SEED, getAddressEncoder().encode(MINT)],
 });
 function launchRecord(
-  fields: { mint?: Address; pool?: Address } = {}
+  fields: { mint?: Address; pool?: Address; amm?: number } = {}
 ): TradeChainAccount {
   return {
     owner: BENCH_PROGRAM_ADDRESS,
@@ -145,7 +145,7 @@ function launchRecord(
         restartPending: false,
         pulls: 0,
         lastPullAt: 0n,
-        amm: 0,
+        amm: fields.amm ?? 0,
         reserved: new Uint8Array(50),
       })
     ),
@@ -318,6 +318,8 @@ describe("what a trade is worked out from", () => {
   test("a visitor: the pool and the program's two records alone", async () => {
     const { state, asked } = load({}, { member: null });
     expect(await state).toEqual({
+      // Where the token trades, as its launch record says: on DAMM v2.
+      venue: { amm: "damm", mint: MINT, pool: POOL },
       pool: decodeDammPool(poolBytes),
       member: null,
       referralAccount: null,
@@ -474,6 +476,21 @@ describe("what a trade is worked out from", () => {
       expect(await load({ [RECORD]: account }).state).toBeNull();
     // The record is read for the program the page was given, not another.
     expect(await load({}, { programId: OTHER }).state).toBeNull();
+  });
+
+  test("no state where the launch record names an AMM this app has no code for", async () => {
+    // The record's AMM byte decides which AMM the pool is read as
+    // (app/lib/amm/venue.ts). A real DAMM v2 pool under a record that names
+    // the program's second AMM, or a byte the program never writes, isn't
+    // traded as DAMM v2's.
+    for (const amm of [1, 2, 255])
+      expect(await load({ [RECORD]: launchRecord({ amm }) }).state).toBeNull();
+    // Byte 0 is DAMM v2's: the state names it.
+    expect((await load({}).state)?.venue).toEqual({
+      amm: "damm",
+      mint: MINT,
+      pool: POOL,
+    });
   });
 
   test("no state where the pool isn't a pool as a quote needs it", async () => {

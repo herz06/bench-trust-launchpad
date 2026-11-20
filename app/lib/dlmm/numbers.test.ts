@@ -1,0 +1,155 @@
+/**
+ * A live token's numbers from its DLMM Pro pool, against Meteora's SDK: the
+ * SOL in the position of every made-up Bench pool is what the SDK's
+ * getAmountsFromLiquidity pays out for a removal of it
+ * (sdk-parity.vectors.json, written by spike/scripts/22-dlmm-vectors.ts).
+ * No network:
+ *   bun test --conditions=react-server app/lib/dlmm
+ */
+import { describe, expect, test } from "bun:test";
+import fc from "fast-check";
+import { marketCapLamports } from "../damm-pool";
+import { TOTAL_SUPPLY } from "../launch-template";
+import { priceSol, tokenMarketCapLamports } from "../market/numbers";
+import { propertyOptions } from "../property-testing";
+import { nobodyCanSell, onTheFloor, positionLamports } from "./numbers";
+import { maxSellTokens, quoteBuy, quoteSell } from "./quote";
+import {
+  BENCH_STATES,
+  VECTORS,
+  afterTrade,
+  movedPoolArb,
+  poolNamed,
+} from "./test-pools";
+
+const SOL = 1_000_000_000n;
+
+describe("the SOL in the position", () => {
+  test("every made-up Bench pool: what the SDK pays out for a removal", () => {
+    let some = 0;
+    for (const { state, pool } of BENCH_STATES) {
+      const { holds } = state.sdk;
+      if ("error" in holds) throw new Error(`${state.name}: no figure`);
+      expect(`${state.name}: ${positionLamports(pool)}`).toBe(
+        `${state.name}: ${holds.amountY}`
+      );
+      if (holds.amountY !== "0") some++;
+    }
+    expect(some).toBeGreaterThan(20);
+  });
+
+  test("on the floor the position is all tokens", () => {
+    for (const name of ["fresh", "crossed", "after-a-pull", "one-token"]) {
+      const pool = poolNamed(name);
+      expect(positionLamports(pool)).toBe(0n);
+      expect(onTheFloor(pool)).toBe(true);
+      expect(nobodyCanSell(pool)).toBe(true);
+    }
+  });
+
+  test("it is what was paid in, less the fees: by hand after one buy", () => {
+    // 100 SOL bought from the floor: 1.5 SOL of fee, and the rest in the
+    // range, less a lamport of rounding.
+    const pool = poolNamed("after-100-sol");
+    expect(positionLamports(pool)).toBe(98_499_999_999n);
+    expect(onTheFloor(pool)).toBe(false);
+    expect(nobodyCanSell(pool)).toBe(false);
+    expect(positionLamports(pool)).toBe(
+      (pool.liquidity * (pool.sqrtPrice - pool.floor.sqrtPrice)) >> 64n
+    );
+  });
+
+  test("a pool bought empty holds the SOL of the whole range", () => {
+    const pool = poolNamed("one-token-bought-empty");
+    expect(positionLamports(pool)).toBe(
+      (pool.liquidity * (pool.top.sqrtPrice - pool.floor.sqrtPrice)) >> 64n
+    );
+    expect(positionLamports(pool)).toBe(296_102_476_703_285n);
+    expect(onTheFloor(pool)).toBe(false);
+    // And no more where the price says more than the top's, which no
+    // Bench pool gets to.
+    const above = poolNamed("above-the-top");
+    expect(above.sqrtPrice > above.top.sqrtPrice).toBe(true);
+    expect(positionLamports(above)).toBe(positionLamports(pool));
+  });
+
+  test("a pool whose price says less than its floor holds no SOL, and nobody can sell", () => {
+    // No Bench pool gets there: nothing is ever below a floor.
+    const below = poolNamed("below-the-floor");
+    expect(below.sqrtPrice < below.floor.sqrtPrice).toBe(true);
+    expect(positionLamports(below)).toBe(0n);
+    expect(onTheFloor(below)).toBe(true);
+    expect(nobodyCanSell(below)).toBe(true);
+  });
+
+  test("it rises with every buy by no more than was paid, and the largest sale takes all of it", () => {
+    fc.assert(
+      fc.property(
+        movedPoolArb,
+        fc.bigInt({ min: 1n, max: 10n ** 13n }),
+        (pool, lamports) => {
+          const quote = quoteBuy(pool, lamports);
+          if (!quote) return;
+          const after = afterTrade(pool, quote);
+          const added = positionLamports(after) - positionLamports(pool);
+          expect(added <= lamports - quote.feeLamports).toBe(true);
+          expect(added >= 0n).toBe(true);
+          const most = maxSellTokens(after);
+          if (most === 0n || most >= (1n << 64n) - 1n) return;
+          const sale = quoteSell(after, most)!;
+          expect(sale.amountOut + sale.feeLamports).toBe(
+            positionLamports(after)
+          );
+        }
+      ),
+      propertyOptions()
+    );
+  });
+});
+
+describe("nobody can sell", () => {
+  test("on the floor, and a hair above it where a sale would bring nothing", () => {
+    // 1 lamport above nothing: the range holds too little to pay anything.
+    const fresh = poolNamed("fresh");
+    const hair = afterTrade(fresh, quoteBuy(fresh, 2n)!);
+    expect(onTheFloor(hair)).toBe(false);
+    expect(positionLamports(hair)).toBe(0n);
+    expect(nobodyCanSell(hair)).toBe(true);
+    // 1,000 lamports in: 985 in the range, of which a sale brings 969.
+    const more = poolNamed("crossed-then-1000-lamports");
+    expect(positionLamports(more)).toBe(984n);
+    expect(nobodyCanSell(more)).toBe(false);
+  });
+
+  test("it is so exactly where the largest sale is nothing", () => {
+    for (const { pool } of BENCH_STATES)
+      expect(nobodyCanSell(pool)).toBe(maxSellTokens(pool) === 0n);
+  });
+});
+
+describe("the price and the market cap need nothing of DLMM Pro's", () => {
+  test("a DLMM Pro pool keeps its price as DAMM v2 does: the template's numbers come out", () => {
+    // 100 SOL at tick spacing 32 starts at 100.017488818 SOL of market cap.
+    const fresh = poolNamed("fresh");
+    const template = VECTORS.templates[0];
+    expect(tokenMarketCapLamports(fresh.sqrtPrice)).toBe(
+      BigInt(template.snappedStartingMarketCap)
+    );
+    expect(tokenMarketCapLamports(fresh.sqrtPrice)).toBe(100_017_488_818n);
+    expect(marketCapLamports(fresh.sqrtPrice, TOTAL_SUPPLY)).toBe(
+      100_017_488_818n
+    );
+    // 0.00000476... SOL a token.
+    expect(priceSol(fresh.sqrtPrice)).toBe("0.000004762737562");
+    // And at tick spacing 64 at 99.697960348 SOL.
+    expect(tokenMarketCapLamports(poolNamed("fresh", 64).sqrtPrice)).toBe(
+      99_697_960_348n
+    );
+    // After a buy of 1,000 SOL the market cap is far above what was paid
+    // in: the price is that of the last token bought.
+    expect(
+      tokenMarketCapLamports(poolNamed("after-1000-sol").sqrtPrice) >
+        10_000n * SOL
+    ).toBe(true);
+  });
+});

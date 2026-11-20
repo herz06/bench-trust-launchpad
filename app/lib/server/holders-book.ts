@@ -266,8 +266,38 @@ export function createHoldersRpc(
  * These are the only token accounts that Bench's program and the token's
  * pool have for its mint. Somebody else's pool of the same token isn't
  * among them: what sits there is held by whoever put it there.
+ *
+ * Bench's two come first, then the pool's, AMM by AMM
+ * (`POOL_TOKEN_ACCOUNTS`). Which AMM the pool is on isn't asked: each
+ * AMM's addresses are its own program's, where nobody else can hold an
+ * account, so naming an AMM's for a pool that isn't its own leaves out
+ * nothing a holder could have.
  */
 export async function findOwnTokenAccounts(token: {
+  mint: Address;
+  pool: Address;
+}): Promise<Address[]> {
+  const [bench, ...pools] = await Promise.all([
+    benchTokenAccounts(token.mint),
+    ...POOL_TOKEN_ACCOUNTS.map((find) => find(token)),
+  ]);
+  return [...bench, ...pools.flat()];
+}
+
+/** Bench's own two: the token vault and the payout vault of `mint` (see above). */
+async function benchTokenAccounts(mint: Address): Promise<Address[]> {
+  const found = await Promise.all([
+    findTokenVaultPda({ mint }),
+    getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [PAYOUT_VAULT_SEED, getAddressEncoder().encode(mint)],
+    }),
+  ]);
+  return found.map(([address]) => address);
+}
+
+/** The token accounts a DAMM v2 pool has for the token: its token vault and its two reward vaults (see above). */
+async function dammPoolTokenAccounts(token: {
   mint: Address;
   pool: Address;
 }): Promise<Address[]> {
@@ -281,11 +311,6 @@ export async function findOwnTokenAccounts(token: {
       seeds,
     });
   const found = await Promise.all([
-    findTokenVaultPda({ mint: token.mint }),
-    getProgramDerivedAddress({
-      programAddress: BENCH_PROGRAM_ADDRESS,
-      seeds: [PAYOUT_VAULT_SEED, mint],
-    }),
     damm([text("token_vault"), mint, pool]),
     // A pool has two rewards at the most; the index is one byte.
     damm([text("reward_vault"), pool, Uint8Array.of(0)]),
@@ -293,6 +318,16 @@ export async function findOwnTokenAccounts(token: {
   ]);
   return found.map(([address]) => address);
 }
+
+/**
+ * What each AMM's pool has for a token besides what holders hold, one
+ * finder per AMM, in the order `findOwnTokenAccounts` gives them. A second
+ * AMM's joins here.
+ */
+const POOL_TOKEN_ACCOUNTS: readonly ((token: {
+  mint: Address;
+  pool: Address;
+}) => Promise<Address[]>)[] = [dammPoolTokenAccounts];
 
 // ---------------------------------------------------------------- holders from token accounts
 
