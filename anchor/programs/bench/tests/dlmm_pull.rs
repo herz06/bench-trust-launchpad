@@ -664,3 +664,64 @@ fn the_pull_fits_one_transaction() {
     assert!(out.trace <= MAX_TRACE);
     assert!(out.meta.compute_units_consumed < 400_000, "{} CU", out.meta.compute_units_consumed);
 }
+
+/// A live token in a world whose DLMM Pro template names `order` lamports
+/// for a pull's temporary order.
+fn live_with_order(order: u64, deposits: &[u64]) -> Launchpad {
+    let mut pad = Launchpad::before_launches(31);
+    pad.open_launches_at_100_sol();
+    let admin = pad.env.admin.insecure_clone();
+    let a = admin.pubkey();
+    let config = load_dlmm(&mut pad.env);
+    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+    ok(pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, order)], &[&admin]));
+    ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
+    for amount in deposits {
+        pad.deposit(*amount);
+    }
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_launch(&mut pad, &payer);
+    pad
+}
+
+#[test]
+fn a_pull_lands_on_the_floor_with_every_size_of_order() {
+    // The order's size is the template's: from one lamport to the most the
+    // program takes (0.01 SOL). A pull's own sale fills half its order, and
+    // Meteora keeps half the fee on that fill: 0.375% of the order.
+    println!("order (lamports) | the pull's sale (base units) | what the sale costs the owner | compute units");
+    for order in [1u64, 2, 10, 100, 1_000, 10_000, 100_000, 1_000_000, bench::MAX_DLMM_ORDER_LAMPORTS] {
+        let mut pad = live_with_order(order, &[SOL]);
+        let sale = pad.dlmm_record().unwrap().order_sale_tokens;
+        let most = order * 375 / 100_000 + 2;
+        let trader = pad.trader();
+        let mut costs = Vec::new();
+        let mut compute = Vec::new();
+        // A normal position, then one of 0.000985 SOL (a pull leaves it
+        // alone if it holds less than twice the order), then a large one.
+        for lamports in [3 * SOL, SOL / 1000, 40 * SOL] {
+            pad.dlmm_buy(&trader, lamports);
+            let held = position_sol(&pad);
+            let price = pad.dlmm_pool().0.sqrt_price;
+            let out = pad.dlmm_pull();
+            let event = pulled(&out.meta);
+            let paid = out.owner_gained + out.bench_gained;
+            if held >= 2 * order {
+                assert_on_the_floor(&pad);
+                assert_eq!(event.tokens_sold, sale, "order {order}");
+                let cost = held + event.fees_claimed - paid;
+                assert!(cost <= most, "order {order}: the sale cost {cost}");
+                costs.push(cost);
+                compute.push(out.meta.compute_units_consumed);
+            } else {
+                // The dust stays, with the price where it was.
+                assert_eq!(pad.dlmm_pool().0.sqrt_price, price, "order {order}");
+                assert_eq!(event.tokens_sold, 0);
+                assert_eq!(paid, event.fees_claimed);
+            }
+            assert_eq!(out.payer_spent, PULL_FEE);
+        }
+        println!("{order} | {sale} | {costs:?} | {compute:?}");
+    }
+}
