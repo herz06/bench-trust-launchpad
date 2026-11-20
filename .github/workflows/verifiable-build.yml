@@ -5,13 +5,15 @@ name: Verifiable build
 # build the auditors look at is the one deployed. The run's summary records
 # its SHA-256, the program's tests run against exactly that file, and the file
 # is kept as the run's artifact for the deploy.
+#
+# Started by hand, before a deploy and for the build an audit looks at:
+# Actions, "Run workflow", or `gh workflow run verifiable-build.yml --ref
+# <branch>`. Until 2026-11-20 it also ran on every pull request that changed
+# anchor/: about 26 runner minutes each time, for a file only a deploy uses.
+# The program's own build and tests still run on every pull request (ci.yml).
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "anchor/**"
-      - ".github/workflows/verifiable-build.yml"
 
 permissions:
   contents: read
