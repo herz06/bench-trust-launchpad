@@ -221,7 +221,8 @@ export async function writeLiveToken(
         restartPending: fields.restartPending ?? false,
         pulls: fields.pulls ?? 0,
         lastPullAt: fields.lastPullAt ?? 0n,
-        reserved: new Uint8Array(51),
+        amm: 0,
+        reserved: new Uint8Array(50),
       })
     ),
   });
@@ -473,7 +474,8 @@ export async function writeSettings(
       pendingBenchPayer: SYSTEM_PROGRAM,
       // No admin waits to confirm either.
       pendingAdmin: SYSTEM_PROGRAM,
-      reserved: new Uint8Array(17),
+      launchAmm: 0,
+      reserved: new Uint8Array(16),
     })
   );
   chain.set({

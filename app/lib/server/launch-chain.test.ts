@@ -285,7 +285,8 @@ function launchRecordData(fields: {
       restartPending: fields.restartPending ?? false,
       pulls: fields.restartPending ? 1 : 0,
       lastPullAt: fields.restartPending ? 1_800_001_000n : 0n,
-      reserved: new Uint8Array(51),
+      amm: 0,
+      reserved: new Uint8Array(50),
     })
   );
 }
@@ -397,7 +398,8 @@ describe("reading one token's accounts", () => {
           pendingBenchPayer: SYSTEM_PROGRAM,
           // No admin waits to confirm either.
           pendingAdmin: SYSTEM_PROGRAM,
-          reserved: new Uint8Array(17),
+          launchAmm: 0,
+          reserved: new Uint8Array(16),
         })
       ),
     });

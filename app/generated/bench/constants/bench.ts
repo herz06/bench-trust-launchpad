@@ -8,6 +8,10 @@
 
 import type { ReadonlyUint8Array } from "@solana/kit";
 
+export const AMM_DAMM_V2: number = 0;
+
+export const AMM_DLMM_PRO: number = 1;
+
 export const APPROVAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
   98, 101, 110, 99, 104, 45, 97, 112, 112, 114, 111, 118, 97, 108, 45, 118, 49,
 ]);

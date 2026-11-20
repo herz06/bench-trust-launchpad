@@ -91,6 +91,12 @@ export type LaunchRecord = {
   pulls: number;
   /** Unix time of the last pull; 0 before the first. */
   lastPullAt: bigint;
+  /**
+   * The AMM the token's pool is on: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
+   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a record from
+   * before reads as DAMM v2.
+   */
+  amm: number;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -126,6 +132,12 @@ export type LaunchRecordArgs = {
   pulls: number;
   /** Unix time of the last pull; 0 before the first. */
   lastPullAt: number | bigint;
+  /**
+   * The AMM the token's pool is on: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
+   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a record from
+   * before reads as DAMM v2.
+   */
+  amm: number;
   /** Room for later steps. All zero for now. */
   reserved: ReadonlyUint8Array;
 };
@@ -147,7 +159,8 @@ export function getLaunchRecordEncoder(): FixedSizeEncoder<LaunchRecordArgs> {
       ["restartPending", getBooleanEncoder()],
       ["pulls", getU32Encoder()],
       ["lastPullAt", getI64Encoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 51)],
+      ["amm", getU8Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 50)],
     ]),
     (value) => ({ ...value, discriminator: LAUNCH_RECORD_DISCRIMINATOR })
   );
@@ -169,7 +182,8 @@ export function getLaunchRecordDecoder(): FixedSizeDecoder<LaunchRecord> {
     ["restartPending", getBooleanDecoder()],
     ["pulls", getU32Decoder()],
     ["lastPullAt", getI64Decoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 51)],
+    ["amm", getU8Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 50)],
   ]);
 }
 

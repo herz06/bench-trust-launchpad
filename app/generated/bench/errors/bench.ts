@@ -207,6 +207,10 @@ export const BENCH_ERROR__NO_PENDING_ADMIN = 0x17cd; // 6093
 export const BENCH_ERROR__NOT_PENDING_ADMIN = 0x17ce; // 6094
 /** InvalidAdmin: Not an address that can be Bench's admin */
 export const BENCH_ERROR__INVALID_ADMIN = 0x17cf; // 6095
+/** WrongLaunchAmm: New launches don't go to this AMM: the settings name the other one */
+export const BENCH_ERROR__WRONG_LAUNCH_AMM = 0x17d0; // 6096
+/** WrongAmm: The token's pool is on the other AMM: this instruction is not for it */
+export const BENCH_ERROR__WRONG_AMM = 0x17d1; // 6097
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -286,11 +290,13 @@ export type BenchError =
   | typeof BENCH_ERROR__TREASURY_NOT_SET
   | typeof BENCH_ERROR__UNEXPECTED_POOL_PRICES
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
+  | typeof BENCH_ERROR__WRONG_AMM
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
   | typeof BENCH_ERROR__WRONG_DAMM_CONFIG
   | typeof BENCH_ERROR__WRONG_DAMM_PROGRAM
   | typeof BENCH_ERROR__WRONG_EVENT_AUTHORITY
+  | typeof BENCH_ERROR__WRONG_LAUNCH_AMM
   | typeof BENCH_ERROR__WRONG_MINT
   | typeof BENCH_ERROR__WRONG_OWNER
   | typeof BENCH_ERROR__WRONG_PASSKEY
@@ -386,11 +392,13 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
     [BENCH_ERROR__UNEXPECTED_POOL_PRICES]: `The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
+    [BENCH_ERROR__WRONG_AMM]: `The token's pool is on the other AMM: this instruction is not for it`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
     [BENCH_ERROR__WRONG_DAMM_CONFIG]: `Not Bench's DAMM v2 config`,
     [BENCH_ERROR__WRONG_DAMM_PROGRAM]: `Not the DAMM v2 program`,
     [BENCH_ERROR__WRONG_EVENT_AUTHORITY]: `Not DAMM v2's event authority`,
+    [BENCH_ERROR__WRONG_LAUNCH_AMM]: `New launches don't go to this AMM: the settings name the other one`,
     [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,
     [BENCH_ERROR__WRONG_OWNER]: `These pull keys belong to another owner`,
     [BENCH_ERROR__WRONG_PASSKEY]: `The proof is not signed by the key being registered`,
