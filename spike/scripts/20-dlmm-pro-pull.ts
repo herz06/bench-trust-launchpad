@@ -25,6 +25,8 @@
  *   E  simulations: a sale that is too large, a bid added or removed after
  *      the amount was worked out
  *   F  many small buy orders in the sale's way: what each costs the pull
+ *   G  a pool created closed to outsiders: only the stand-in may add
+ *      liquidity, place orders and withdraw; everyone may trade
  *
  * It runs on devnet with a template a thousand times smaller than Bench's
  * (0.1 SOL, so 1 SOL here stands for 1,000), and on a local fork of mainnet
@@ -43,8 +45,10 @@ import {
   DlmmProClient,
   PoolErrorCode,
   deriveTickArray,
+  getAmountsFromLiquidity,
   getSqrtPriceFromTickId,
   liquidityBitmap,
+  tickArraysForTickIds,
   tickIndexFromId,
   type Pool,
   type TickRange,
@@ -68,10 +72,13 @@ import {
   PullPlan,
   SaleCount,
   Snapshot,
+  accessRule,
   addTokensOnly,
   buildPull,
   claimableSol,
   closeRangeBid,
+  closedPoolTarget,
+  costToReachTheTop,
   countSale,
   decodePool,
   dlmmEvents,
@@ -90,6 +97,7 @@ import {
   readDeployment,
   reserves,
   simulateWithAccounts,
+  rangeBidInstructions,
   tableAddresses,
   takeSnapshot,
   timesFloor,
@@ -140,7 +148,7 @@ const SDK_VERSION: string =
   require("@meteora-ag/dlmm-pro-sdk/package.json").version;
 const TICK_SPACING = Number(process.env.TICK_SPACING ?? 64);
 const SCENARIOS = new Set(
-  (process.env.SCENARIOS ?? "A,B,C,D,E,F")
+  (process.env.SCENARIOS ?? "A,B,C,D,E,F,G")
     .split(",")
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean)
@@ -237,6 +245,7 @@ run(async () => {
     ["C", SCENARIOS.has("C") || SCENARIOS.has("D"), scenarioCD],
     ["E", SCENARIOS.has("E"), scenarioE],
     ["F", SCENARIOS.has("F"), scenarioF],
+    ["G", SCENARIOS.has("G"), scenarioG],
   ];
   for (const [item, wanted, scenario] of scenarios) {
     if (!wanted) continue;
@@ -504,11 +513,12 @@ async function setup(world: World): Promise<void> {
 async function launch(
   world: World,
   item: string,
-  name: string
+  name: string,
+  options: { closed?: boolean } = {}
 ): Promise<BenchPool> {
   const { report, dl, w, template: t } = world;
   await fund(world, w.owner, 100_000_000n, `${name}: the stand-in's rent`);
-  const { pool, sent } = await launchPool(dl, w.owner, t, name);
+  const { pool, sent } = await launchPool(dl, w.owner, t, name, options);
   world.current = pool;
   const state = await fetchPool(dl, pool);
   if (!world.rows.feeSchedule) {
@@ -1495,7 +1505,13 @@ async function scenarioE(world: World): Promise<void> {
     emptyIndex === undefined ||
     arrayOf(sameArray.tickLowerId) !== arrayOf(firstRange.tickLowerId)
   ) {
-    report.info(item, "E", "the tick arrays don't lie as this scenario needs");
+    report.info(
+      item,
+      "E: skipped at this tick spacing",
+      emptyIndex === undefined
+        ? `only ${arraysDown.length} tick arrays lie between the market and the floor here, so there is no empty one for a late bid to land in: the pull names them all anyway`
+        : "the first bid lies at the lower edge of its tick array here, so a second one can't be placed beside it in the same array"
+    );
     await settle(world, pool);
     return;
   }
@@ -1897,6 +1913,248 @@ async function scenarioF(world: World): Promise<void> {
     computeUnitsPerOrderInThePull: inPull,
     ordersThatFitOnePull: fit,
     limits: outcome.limits,
+  };
+  await settle(world, pool);
+}
+
+// -------------------------------------------------------------- scenario G
+
+/** What the program answers instructions in a simulation: its error's name, or null if they go through. */
+async function refusedWith(
+  world: World,
+  instructions: TransactionInstruction[],
+  signers: Keypair[]
+): Promise<string | null> {
+  const sim = await simulateIxs(world.connection, instructions, signers);
+  return sim.err === null ? null : errorName(sim.err);
+}
+
+/**
+ * A pool created closed to outsiders. Its access rule names the stand-in as
+ * the only wallet that may add liquidity, place orders and withdraw until
+ * the price reaches a target at the top of the range, which takes buying
+ * the range empty. Everyone may trade. What others try here is simulated:
+ * nothing of theirs is spent.
+ */
+async function scenarioG(world: World): Promise<void> {
+  const { report, dl, w, template: t } = world;
+  const item = "G";
+  const name = "G (a pool closed to outsiders)";
+  const s = t.tickSpacing;
+  const refused = (answer: string | null) =>
+    answer !== null && answer.startsWith("InvalidActivationAccess");
+  const say = (answer: string | null) =>
+    answer === null ? "it goes through" : `refused with ${answer}`;
+
+  // --- created closed
+  const pool = await launch(world, item, item, { closed: true });
+  const rule = await accessRule(dl, pool);
+  const target = closedPoolTarget(t);
+  const timesStart = (Number(target.toString()) / 10_000) ** 2;
+  report.check(
+    item,
+    `${name}: the launch pool takes the access rule`,
+    rule !== null &&
+      rule.mayAdd?.equals(w.owner.publicKey) === true &&
+      rule.mayRemove?.equals(w.owner.publicKey) === true &&
+      rule.maySwap === null &&
+      rule.targetIncreaseBps === big(target) &&
+      !rule.reached,
+    rule
+      ? `the pool stores it: only the stand-in may add liquidity, place orders and withdraw, until a swap takes the price to the top of the range, ${timesStart.toExponential(1)} times the starting price; swaps are open to everyone; the target is not reached`
+      : "the pool carries no access rule",
+    rule
+  );
+  const perToken = costToReachTheTop(t, 1_000_000n);
+  report.measure(
+    item,
+    `${name}: what it would take to open the pool`,
+    `reaching the target means buying the range empty: ${world.fmt(costToReachTheTop(t, t.supply), 0)} for the supply as launched, ${world.fmt(perToken, 0)} for every token that is in the pool`,
+    { wholeSupply: costToReachTheTop(t, t.supply), perToken }
+  );
+
+  // --- everyone may trade
+  const bought = await holdersBuy(world, item, pool, 1_000, 5);
+  const sale = await trade(
+    dl,
+    pool,
+    w.holder,
+    "sell",
+    1_000_000_000n,
+    "G: a holder's sale"
+  );
+  report.check(
+    item,
+    `${name}: trading stays open to everyone`,
+    !sale.quote.transferFeeExcludedOutAmount.isZero(),
+    `the holder's five buys went through, and a sale of 1,000 tokens brought ${world.fmt(sale.quote.transferFeeExcludedOutAmount, 6)}: ${world.link(sale.sent)}`
+  );
+
+  // --- what others may not do
+  await fund(world, w.outsider, world.sol(2) + 200_000_000n, "G: outsider");
+  const base = Math.floor(bought.tickCurrentId / s) * s;
+  const outsiderLiquidity = async () => {
+    const nft = Keypair.generate();
+    const opened = await dl.client.position.openPosition({
+      pool: pool.address,
+      owner: w.outsider.publicKey,
+      payer: w.payer.publicKey,
+      nftMint: nft.publicKey,
+      tickRanges: [{ tickLowerId: base - 20 * s, tickUpperId: base - 10 * s }],
+    });
+    return refusedWith(world, opened.tx.instructions, [w.payer, nft]);
+  };
+  const order = async (who: Keypair, side: "buy" | "sell") => {
+    const nft = Keypair.generate();
+    const isAskSide = side === "sell";
+    const amount = isAskSide ? 1_000_000_000n : world.sol(1);
+    const opened = await dl.client.limitOrder.openLimitOrder({
+      pool: pool.address,
+      nftMint: nft.publicKey,
+      owner: who.publicKey,
+      payer: w.payer.publicKey,
+      tokenMint: isAskSide ? pool.mint : NATIVE_MINT,
+      parameters: {
+        isAskSide,
+        maxAmount: new BN(amount.toString()),
+        relativeTick: null,
+        ticks: [
+          {
+            id: isAskSide ? base + 10 * s : base - 10 * s,
+            amount: new BN(amount.toString()),
+          },
+        ],
+      },
+    });
+    return refusedWith(world, opened.tx.instructions, [w.payer, who, nft]);
+  };
+  const liquidity = await outsiderLiquidity();
+  report.check(
+    item,
+    `${name}: an outsider can't add liquidity`,
+    refused(liquidity),
+    `opening a position below the price for an outsider is ${say(liquidity)}`
+  );
+  const buyOrder = await order(w.outsider, "buy");
+  report.check(
+    item,
+    `${name}: an outsider can't place a buy order`,
+    refused(buyOrder),
+    `a buy order of ${world.fmt(world.sol(1), 0)} below the price is ${say(buyOrder)}`
+  );
+  const sellOrder = await order(w.holder, "sell");
+  report.check(
+    item,
+    `${name}: a holder can't place a sell order`,
+    refused(sellOrder),
+    `a sell order of 1,000 tokens above the price is ${say(sellOrder)}. With the rule, trades are the only thing others can do in the pool`
+  );
+
+  // Opening a position takes no signature of its owner's (placing an order
+  // does), so anyone can open one in the stand-in's name. Whether an
+  // outsider can get liquidity into the pool that way; the stand-in doing
+  // the same is the control.
+  const giftNft = Keypair.generate();
+  const giftLamports = world.sol(0.01);
+  const gift = (signer: Keypair) =>
+    rangeBidInstructions(
+      dl,
+      pool,
+      {
+        owner: w.owner.publicKey,
+        signer: signer.publicKey,
+        payer: w.payer.publicKey,
+        nft: giftNft.publicKey,
+      },
+      { tickLowerId: base - 20 * s, tickUpperId: base - 10 * s },
+      giftLamports
+    );
+  const fromOutsider = await gift(w.outsider);
+  const fromStandIn = await gift(w.owner);
+  const opening = await refusedWith(world, fromOutsider.open, [
+    w.payer,
+    giftNft,
+  ]);
+  const gifted = await refusedWith(
+    world,
+    [...fromOutsider.open, ...fromOutsider.add],
+    [w.payer, w.outsider, giftNft]
+  );
+  const control = await refusedWith(
+    world,
+    [...fromStandIn.open, ...fromStandIn.add],
+    [w.payer, w.owner, giftNft]
+  );
+  report.check(
+    item,
+    `${name}: an outsider can't put liquidity in under the stand-in's name`,
+    opening !== null || (gifted !== null && control === null),
+    opening !== null
+      ? `opening a position in the stand-in's name is ${say(opening)}`
+      : `anyone can open an empty position in the stand-in's name (opening takes no signature of the owner's): it goes through, and holds nothing. Paying ${world.fmt(giftLamports, 6)} into it as the outsider: ${say(gifted)}. The same from the stand-in itself: ${say(control)}. An order can't be opened in another's name at all: its owner has to sign`
+  );
+
+  // --- the stand-in's pull: nothing to work out, nothing else can be there
+  const bidLamports = world.sol(0.001);
+  const state = await fetchPool(dl, pool);
+  const { slots } = await positionSlots(dl, pool.nft);
+  const unsold = big(
+    getAmountsFromLiquidity({
+      tickCurrentId: state.tickCurrentId,
+      tickLowerId: pool.mainRange.tickLowerId,
+      tickUpperId: pool.mainRange.tickUpperId,
+      currentSqrtPrice: state.sqrtPrice,
+      liquidity: slots[0].unlockedLiquidity.neg(),
+    }).amountX
+  );
+  const half = orderCapacity(bidLamports, t.floorSqrtPrice) / 2n;
+  const saleInput = half < unsold / 2n ? half : unsold / 2n;
+  report.info(
+    item,
+    "the sale's amount: fixed, nothing worked out",
+    `nothing but the stand-in's own bid can be in the pool, so the sale is always the same small amount: ${tokens(saleInput)} tokens, half of what the floor bid of ${world.fmt(bidLamports, 6)} takes. The only tick array it names is the floor's`
+  );
+  const outcome = await pull(world, item, name, pool, {
+    floorBid: "order",
+    bidLamports,
+    saleInput,
+    swapTickArrays: tickArraysForTickIds(pool.address, [t.floorTick], s),
+    restart: { slot: "main" },
+    claimFees: true,
+  });
+  report.check(
+    item,
+    `${name}: the stand-in's pull is allowed at every step and lands exactly on the floor`,
+    outcome.after.sqrtPrice.eq(t.floorSqrtPrice),
+    priceMove(world, outcome.before, outcome.after)
+  );
+  await afterTheFloor(world, item, name, pool, outcome.after, false);
+
+  // --- still closed
+  const ruleAfter = await accessRule(dl, pool);
+  const liquidityAfter = await outsiderLiquidity();
+  const cycle = costToReachTheTop(t, outcome.parts.tokensBack);
+  report.check(
+    item,
+    `${name}: the pool is still closed after the pull`,
+    ruleAfter !== null && !ruleAfter.reached && refused(liquidityAfter),
+    `the target is still not reached, and an outsider's position is still ${say(liquidityAfter)}. Opening the pool now would take buying the new cycle's ${tokens(outcome.parts.tokensBack)} tokens empty: ${world.fmt(cycle, 0)}`,
+    { reached: ruleAfter?.reached, costToOpen: cycle }
+  );
+  world.rows[item] = {
+    name,
+    pool: pool.address,
+    rule,
+    refusals: { liquidity, buyOrder, sellOrder },
+    inTheStandInsName: { opening, gifted, control },
+    saleInput,
+    limits: outcome.limits,
+    parts: outcome.parts,
+    costToOpen: {
+      wholeSupply: costToReachTheTop(t, t.supply),
+      perToken,
+      afterThePull: cycle,
+    },
   };
   await settle(world, pool);
 }

@@ -34,19 +34,24 @@ import {
   TransactionInstruction,
 } from "@solana/web3.js";
 import {
+  ActivationMode,
   ActivationType,
   BaseFeeMode,
   CollectFeeMode,
   DLMM_PRO_PROGRAM_ID,
   DlmmProClient,
   MAX_TICK_ID,
+  PoolExtension,
+  bondingCurveActivationParameters,
   derivePosition,
   deriveReserve,
   deriveTickArrayBitmapExtension,
+  encodePoolExtensions,
   getAmountsFromLiquidity,
   getSqrtPriceFromTickId,
   liquidityBitmap,
   marketCapSchedulerBaseFeeParameters,
+  openActivationParameters,
   quoteExactIn,
   readClock,
   tickArraysForSwap,
@@ -136,14 +141,44 @@ export function timesFloor(sqrtPrice: BN, floorSqrtPrice: BN): number {
 }
 
 /**
- * Bench's fee schedule (docs/fee-schedule.md) as DLMM Pro's market-cap
- * scheduler: 1.5% at the start, 19 steps down to 0.36% where the price is
- * 982.4 times the starting price (98,240 SOL of market cap on a 100 SOL
- * template), for as long as the program lets a schedule run.
+ * The highest target a closed pool can have: the top of Bench's range, as
+ * basis points of the starting sqrt price. The program wants a target no
+ * higher than the highest usable tick's price, and a pool opens to everyone
+ * once a swap takes the price there, so this is the one that never comes:
+ * reaching it means buying the range empty.
+ */
+export function closedPoolTarget(t: DlmmTemplate): BN {
+  return getSqrtPriceFromTickId(t.topTick).muln(10_000).div(t.floorSqrtPrice);
+}
+
+/**
+ * What buying a range from the floor to the top empty would cost, in
+ * lamports: `tokens * sqrt(floor) * sqrt(top)`. Worked out here because the
+ * SDK's own amount math stops at a u64, which this doesn't fit for any
+ * amount of tokens worth naming.
+ */
+export function costToReachTheTop(
+  t: DlmmTemplate,
+  tokenAmount: bigint
+): bigint {
+  const top = big(getSqrtPriceFromTickId(t.topTick));
+  return (tokenAmount * big(t.floorSqrtPrice) * top) >> 128n;
+}
+
+/**
+ * A launch pool's parameters for a Bench token:
+ * - Bench's fee schedule (docs/fee-schedule.md) as DLMM Pro's market-cap
+ *   scheduler: 1.5% at the start, 19 steps down to 0.36% where the price is
+ *   982.4 times the starting price (98,240 SOL of market cap on a 100 SOL
+ *   template), for as long as the program lets a schedule run;
+ * - fees in SOL only, the floor as the starting price;
+ * - with `closedTo`, the pool's access rule: only that wallet may add
+ *   liquidity, place orders and withdraw until the price reaches
+ *   `closedPoolTarget`, which it never does. Swaps stay open to everyone.
  */
 export function benchLikePoolParameters(
   t: DlmmTemplate,
-  schedulerExpirationDuration = 0xffff_ffff
+  options: { closedTo?: PublicKey } = {}
 ): InitializePoolWithDynamicParameters {
   return {
     poolFees: {
@@ -153,7 +188,7 @@ export function benchLikePoolParameters(
         endingBaseFeeBps: 36,
         numberOfPeriod: 19,
         priceMultiple: 982.4,
-        schedulerExpirationDuration,
+        schedulerExpirationDuration: 0xffff_ffff,
       }),
       dynamicFeeParameter: null,
     },
@@ -162,8 +197,22 @@ export function benchLikePoolParameters(
     initialSqrtPrice: t.floorSqrtPrice,
     activationType: ActivationType.Timestamp,
     activationPoint: null,
-    extensions: 0,
-    poolActivation: null,
+    ...(options.closedTo
+      ? {
+          extensions: encodePoolExtensions([PoolExtension.ActivationAccess]),
+          poolActivation: {
+            whitelistedSwap: PublicKey.default,
+            whitelistedAddLiquidity: options.closedTo,
+            whitelistedRemoveLiquidity: options.closedTo,
+            activations: [
+              openActivationParameters(),
+              bondingCurveActivationParameters({
+                targetIncreaseBps: closedPoolTarget(t),
+              }),
+            ],
+          },
+        }
+      : { extensions: 0, poolActivation: null }),
   };
 }
 
@@ -235,7 +284,8 @@ export async function launchPool(
   dl: Dlmm,
   owner: Keypair,
   t: DlmmTemplate,
-  label: string
+  label: string,
+  options: { closed?: boolean } = {}
 ): Promise<{ pool: BenchPool; sent: Record<string, Sent> }> {
   const { ctx, client } = dl;
   const mint = Keypair.generate();
@@ -258,7 +308,9 @@ export async function launchPool(
     tokenYMint: NATIVE_MINT,
     creator: owner.publicKey,
     payer: owner.publicKey,
-    parameters: benchLikePoolParameters(t),
+    parameters: benchLikePoolParameters(t, {
+      closedTo: options.closed ? owner.publicKey : undefined,
+    }),
     userTokenX: token.recipientAta,
     userTokenY: ownerWsol,
   });
@@ -357,6 +409,46 @@ export async function addTokensOnly(
 
 export function fetchPool(dl: Dlmm, pool: BenchPool): Promise<Pool> {
   return dl.client.state.fetchPool(pool.address);
+}
+
+export interface AccessRule {
+  /** Who may add liquidity and place orders before the target; null if nobody is named. */
+  mayAdd: PublicKey | null;
+  /** Who may withdraw before the target. */
+  mayRemove: PublicKey | null;
+  /** Who may swap before swaps open; with this rule they are open from the start. */
+  maySwap: PublicKey | null;
+  /** The target, as basis points of the starting sqrt price. */
+  targetIncreaseBps: bigint;
+  /** Whether a swap has taken the price to the target: anyone may then add liquidity and withdraw. */
+  reached: boolean;
+}
+
+/** A pool's access rule as the pool stores it, or null if anyone may add liquidity. */
+export async function accessRule(
+  dl: Dlmm,
+  pool: BenchPool
+): Promise<AccessRule | null> {
+  const { extensions } = await dl.client.state.fetchPoolWithExtensions(
+    pool.address
+  );
+  const curve = extensions.activation?.activations.find(
+    (slot) => slot.activationMode === ActivationMode.BondingCurve
+  );
+  if (!extensions.activation || !curve) return null;
+  // The SDK keeps this slot's decoder to itself
+  // (activation/activation_bonding_curve.ts): one byte "reached", six of
+  // padding, then the target as a u64.
+  const data = Buffer.from(curve.data);
+  const named = (key: PublicKey) =>
+    key.equals(PublicKey.default) ? null : key;
+  return {
+    mayAdd: named(extensions.activation.whitelistedAddLiquidity),
+    mayRemove: named(extensions.activation.whitelistedRemoveLiquidity),
+    maySwap: named(extensions.activation.whitelistedSwap),
+    targetIncreaseBps: data.readBigUInt64LE(7),
+    reached: data.readUInt8(0) === 1,
+  };
 }
 
 /** The slots of a position, by its NFT mint. */
@@ -471,6 +563,49 @@ export function traderTokens(pool: BenchPool, trader: PublicKey): PublicKey {
 // ------------------------------------------------------- outsiders' bids
 
 /**
+ * The instructions of a bid as liquidity: a position with one range, SOL
+ * only, below the price. `open` creates it in `owner`'s name, which takes
+ * no signature of the owner's; `add` pays the SOL in from `signer`.
+ */
+export async function rangeBidInstructions(
+  dl: Dlmm,
+  pool: BenchPool,
+  parties: {
+    owner: PublicKey;
+    signer: PublicKey;
+    payer: PublicKey;
+    nft: PublicKey;
+  },
+  range: TickRange,
+  lamports: bigint
+): Promise<{ open: TransactionInstruction[]; add: TransactionInstruction[] }> {
+  const opened = await dl.client.position.openPosition({
+    pool: pool.address,
+    owner: parties.owner,
+    payer: parties.payer,
+    nftMint: parties.nft,
+    tickRanges: [range],
+  });
+  const added = await dl.client.position.addLiquidityImbalance({
+    pool: pool.address,
+    nftMint: parties.nft,
+    owner: parties.owner,
+    signer: parties.signer,
+    tokenXMint: pool.mint,
+    tokenYMint: NATIVE_MINT,
+    tickRanges: [range],
+    parameters: {
+      maxAmountX: null,
+      maxAmountY: bn(lamports),
+      slippage: { sqrtPriceSlippage: null, minLiquidity: null },
+      expectedLayoutVersion: null,
+      index: 0,
+    },
+  });
+  return { open: opened.tx.instructions, add: added.tx.instructions };
+}
+
+/**
  * An outsider's bid as liquidity: SOL only, in a range below the price. It
  * buys tokens as the price falls through the range.
  */
@@ -483,32 +618,21 @@ export async function openRangeBid(
   label: string
 ): Promise<{ nft: PublicKey; range: TickRange; sent: Sent }> {
   const nft = Keypair.generate();
-  const opened = await dl.client.position.openPosition({
-    pool: pool.address,
-    owner: who.publicKey,
-    payer: who.publicKey,
-    nftMint: nft.publicKey,
-    tickRanges: [range],
-  });
-  const added = await dl.client.position.addLiquidityImbalance({
-    pool: pool.address,
-    nftMint: nft.publicKey,
-    owner: who.publicKey,
-    signer: who.publicKey,
-    tokenXMint: pool.mint,
-    tokenYMint: NATIVE_MINT,
-    tickRanges: [range],
-    parameters: {
-      maxAmountX: null,
-      maxAmountY: bn(lamports),
-      slippage: { sqrtPriceSlippage: null, minLiquidity: null },
-      expectedLayoutVersion: null,
-      index: 0,
+  const { open, add } = await rangeBidInstructions(
+    dl,
+    pool,
+    {
+      owner: who.publicKey,
+      signer: who.publicKey,
+      payer: who.publicKey,
+      nft: nft.publicKey,
     },
-  });
+    range,
+    lamports
+  );
   const sent = await sendIxs(
     dl.ctx,
-    [...opened.tx.instructions, ...added.tx.instructions],
+    [...open, ...add],
     [dl.ctx.payer, who, nft],
     label
   );
