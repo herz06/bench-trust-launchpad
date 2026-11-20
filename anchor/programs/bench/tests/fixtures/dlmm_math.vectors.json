@@ -1,0 +1,7052 @@
+{
+  "about": "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the bytes the SDK writes for Bench's pool: the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole instruction data of initialize_pool_with_dynamic_config (8 bytes of discriminator, then the parameters) for a pool closed to closedTo; highestTargetTheSdkTakes is the highest target the SDK's own check lets through. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
+  "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
+  "interfaceFileSha256": "8c1371b059067e2a187da74c44c91ff3adac14b6b39762ba4b3231ffb2134ec2",
+  "program": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+  "constants": {
+    "supply": "21000000000000",
+    "minTickId": -443636,
+    "maxTickId": 443636,
+    "minSqrtPrice": "4295048016",
+    "maxSqrtPrice": "79226673515401279992447579055",
+    "maxTicksPerArray": 128,
+    "bitmapSize": 512,
+    "maxTickSpacing": 256,
+    "maxBasisPoint": 10000,
+    "feeDenominator": "1000000000",
+    "minFeeNumerator": "100000",
+    "maxFeeNumerator": "990000000",
+    "feeFloorMarketCap": "98240000000000"
+  },
+  "tickPrices": [
+    {
+      "tick": -443636,
+      "sqrtPrice": "4295048016"
+    },
+    {
+      "tick": -443635,
+      "sqrtPrice": "4295262763"
+    },
+    {
+      "tick": -443632,
+      "sqrtPrice": "4295907068"
+    },
+    {
+      "tick": -443630,
+      "sqrtPrice": "4296336659"
+    },
+    {
+      "tick": -443616,
+      "sqrtPrice": "4299344997"
+    },
+    {
+      "tick": -443600,
+      "sqrtPrice": "4302785677"
+    },
+    {
+      "tick": -443584,
+      "sqrtPrice": "4306229111"
+    },
+    {
+      "tick": -443520,
+      "sqrtPrice": "4320030424"
+    },
+    {
+      "tick": -443392,
+      "sqrtPrice": "4347765891"
+    },
+    {
+      "tick": -439362,
+      "sqrtPrice": "5318291210"
+    },
+    {
+      "tick": -438905,
+      "sqrtPrice": "5441206983"
+    },
+    {
+      "tick": -438563,
+      "sqrtPrice": "5535046976"
+    },
+    {
+      "tick": -435465,
+      "sqrtPrice": "6462345347"
+    },
+    {
+      "tick": -434472,
+      "sqrtPrice": "6791282649"
+    },
+    {
+      "tick": -433351,
+      "sqrtPrice": "7182783802"
+    },
+    {
+      "tick": -429014,
+      "sqrtPrice": "8922053939"
+    },
+    {
+      "tick": -420646,
+      "sqrtPrice": "13557030431"
+    },
+    {
+      "tick": -416466,
+      "sqrtPrice": "16708119760"
+    },
+    {
+      "tick": -415799,
+      "sqrtPrice": "17274702482"
+    },
+    {
+      "tick": -412038,
+      "sqrtPrice": "20848536318"
+    },
+    {
+      "tick": -409655,
+      "sqrtPrice": "23486546975"
+    },
+    {
+      "tick": -406703,
+      "sqrtPrice": "27221862221"
+    },
+    {
+      "tick": -403778,
+      "sqrtPrice": "31508681045"
+    },
+    {
+      "tick": -403398,
+      "sqrtPrice": "32113038987"
+    },
+    {
+      "tick": -401651,
+      "sqrtPrice": "35044117910"
+    },
+    {
+      "tick": -398464,
+      "sqrtPrice": "41097603569"
+    },
+    {
+      "tick": -397414,
+      "sqrtPrice": "43312756008"
+    },
+    {
+      "tick": -396357,
+      "sqrtPrice": "45663283265"
+    },
+    {
+      "tick": -395128,
+      "sqrtPrice": "48557150888"
+    },
+    {
+      "tick": -393224,
+      "sqrtPrice": "53406727082"
+    },
+    {
+      "tick": -388510,
+      "sqrtPrice": "67601145565"
+    },
+    {
+      "tick": -386235,
+      "sqrtPrice": "75744758102"
+    },
+    {
+      "tick": -386059,
+      "sqrtPrice": "76414219812"
+    },
+    {
+      "tick": -383719,
+      "sqrtPrice": "85898206723"
+    },
+    {
+      "tick": -380037,
+      "sqrtPrice": "103260378820"
+    },
+    {
+      "tick": -378409,
+      "sqrtPrice": "112016891661"
+    },
+    {
+      "tick": -378208,
+      "sqrtPrice": "113148280560"
+    },
+    {
+      "tick": -376822,
+      "sqrtPrice": "121267119437"
+    },
+    {
+      "tick": -376771,
+      "sqrtPrice": "121576729697"
+    },
+    {
+      "tick": -373501,
+      "sqrtPrice": "143170669145"
+    },
+    {
+      "tick": -372785,
+      "sqrtPrice": "148388764843"
+    },
+    {
+      "tick": -370799,
+      "sqrtPrice": "163879377571"
+    },
+    {
+      "tick": -365792,
+      "sqrtPrice": "210496313084"
+    },
+    {
+      "tick": -364920,
+      "sqrtPrice": "219876485264"
+    },
+    {
+      "tick": -364772,
+      "sqrtPrice": "221509524397"
+    },
+    {
+      "tick": -359202,
+      "sqrtPrice": "292642481417"
+    },
+    {
+      "tick": -359048,
+      "sqrtPrice": "294904412690"
+    },
+    {
+      "tick": -355388,
+      "sqrtPrice": "354122227747"
+    },
+    {
+      "tick": -354157,
+      "sqrtPrice": "376602047257"
+    },
+    {
+      "tick": -352675,
+      "sqrtPrice": "405566699716"
+    },
+    {
+      "tick": -349446,
+      "sqrtPrice": "476623692846"
+    },
+    {
+      "tick": -349280,
+      "sqrtPrice": "480595932881"
+    },
+    {
+      "tick": -336148,
+      "sqrtPrice": "926666773097"
+    },
+    {
+      "tick": -334933,
+      "sqrtPrice": "984703908595"
+    },
+    {
+      "tick": -330905,
+      "sqrtPrice": "1204392929754"
+    },
+    {
+      "tick": -330545,
+      "sqrtPrice": "1226267186533"
+    },
+    {
+      "tick": -330113,
+      "sqrtPrice": "1253041339005"
+    },
+    {
+      "tick": -329669,
+      "sqrtPrice": "1281168506843"
+    },
+    {
+      "tick": -327703,
+      "sqrtPrice": "1413498225554"
+    },
+    {
+      "tick": -326628,
+      "sqrtPrice": "1491548669186"
+    },
+    {
+      "tick": -326547,
+      "sqrtPrice": "1497601387147"
+    },
+    {
+      "tick": -323037,
+      "sqrtPrice": "1784888554042"
+    },
+    {
+      "tick": -319223,
+      "sqrtPrice": "2159866564747"
+    },
+    {
+      "tick": -315815,
+      "sqrtPrice": "2561102743128"
+    },
+    {
+      "tick": -314943,
+      "sqrtPrice": "2675231035210"
+    },
+    {
+      "tick": -312976,
+      "sqrtPrice": "2951698678203"
+    },
+    {
+      "tick": -312974,
+      "sqrtPrice": "2951993848071"
+    },
+    {
+      "tick": -300661,
+      "sqrtPrice": "5463556997020"
+    },
+    {
+      "tick": -295375,
+      "sqrtPrice": "7116292177422"
+    },
+    {
+      "tick": -294283,
+      "sqrtPrice": "7515624335756"
+    },
+    {
+      "tick": -281412,
+      "sqrtPrice": "14303466536236"
+    },
+    {
+      "tick": -280361,
+      "sqrtPrice": "15075174163556"
+    },
+    {
+      "tick": -275985,
+      "sqrtPrice": "18762090221236"
+    },
+    {
+      "tick": -273718,
+      "sqrtPrice": "21013869861228"
+    },
+    {
+      "tick": -272390,
+      "sqrtPrice": "22456483493067"
+    },
+    {
+      "tick": -271601,
+      "sqrtPrice": "23360052307408"
+    },
+    {
+      "tick": -270770,
+      "sqrtPrice": "24351058523701"
+    },
+    {
+      "tick": -269264,
+      "sqrtPrice": "26255396662070"
+    },
+    {
+      "tick": -263640,
+      "sqrtPrice": "34780521253334"
+    },
+    {
+      "tick": -262961,
+      "sqrtPrice": "35981531703433"
+    },
+    {
+      "tick": -262820,
+      "sqrtPrice": "36236085020657"
+    },
+    {
+      "tick": -262145,
+      "sqrtPrice": "37479861374860"
+    },
+    {
+      "tick": -262144,
+      "sqrtPrice": "37481735321082"
+    },
+    {
+      "tick": -262143,
+      "sqrtPrice": "37483609360998"
+    },
+    {
+      "tick": -261908,
+      "sqrtPrice": "37926617195363"
+    },
+    {
+      "tick": -258182,
+      "sqrtPrice": "45692942361943"
+    },
+    {
+      "tick": -257320,
+      "sqrtPrice": "47705261558678"
+    },
+    {
+      "tick": -256240,
+      "sqrtPrice": "50352033075355"
+    },
+    {
+      "tick": -255621,
+      "sqrtPrice": "51934715040077"
+    },
+    {
+      "tick": -254832,
+      "sqrtPrice": "54024382770396"
+    },
+    {
+      "tick": -249269,
+      "sqrtPrice": "71348161116107"
+    },
+    {
+      "tick": -248797,
+      "sqrtPrice": "73051917788428"
+    },
+    {
+      "tick": -244877,
+      "sqrtPrice": "88868752615907"
+    },
+    {
+      "tick": -241908,
+      "sqrtPrice": "103090080047836"
+    },
+    {
+      "tick": -241860,
+      "sqrtPrice": "103337780977336"
+    },
+    {
+      "tick": -238304,
+      "sqrtPrice": "123444808345647"
+    },
+    {
+      "tick": -237925,
+      "sqrtPrice": "125806273612521"
+    },
+    {
+      "tick": -233248,
+      "sqrtPrice": "158948701968638"
+    },
+    {
+      "tick": -231199,
+      "sqrtPrice": "176095488970206"
+    },
+    {
+      "tick": -226531,
+      "sqrtPrice": "222386026441894"
+    },
+    {
+      "tick": -223275,
+      "sqrtPrice": "261702036207204"
+    },
+    {
+      "tick": -223013,
+      "sqrtPrice": "265152712938200"
+    },
+    {
+      "tick": -220337,
+      "sqrtPrice": "303111051719749"
+    },
+    {
+      "tick": -219710,
+      "sqrtPrice": "312763613973955"
+    },
+    {
+      "tick": -216550,
+      "sqrtPrice": "366295278069671"
+    },
+    {
+      "tick": -215138,
+      "sqrtPrice": "393089078507592"
+    },
+    {
+      "tick": -213568,
+      "sqrtPrice": "425188382779742"
+    },
+    {
+      "tick": -210941,
+      "sqrtPrice": "484867548252731"
+    },
+    {
+      "tick": -210451,
+      "sqrtPrice": "496892911139582"
+    },
+    {
+      "tick": -209169,
+      "sqrtPrice": "529785033738133"
+    },
+    {
+      "tick": -208547,
+      "sqrtPrice": "546519381985935"
+    },
+    {
+      "tick": -201349,
+      "sqrtPrice": "783249881744924"
+    },
+    {
+      "tick": -200716,
+      "sqrtPrice": "808434932469186"
+    },
+    {
+      "tick": -200468,
+      "sqrtPrice": "818521428355066"
+    },
+    {
+      "tick": -199502,
+      "sqrtPrice": "859024258224081"
+    },
+    {
+      "tick": -199332,
+      "sqrtPrice": "866356716605046"
+    },
+    {
+      "tick": -196011,
+      "sqrtPrice": "1022840085672577"
+    },
+    {
+      "tick": -193299,
+      "sqrtPrice": "1171372778782121"
+    },
+    {
+      "tick": -191526,
+      "sqrtPrice": "1279951189507547"
+    },
+    {
+      "tick": -187946,
+      "sqrtPrice": "1530834474056867"
+    },
+    {
+      "tick": -187778,
+      "sqrtPrice": "1543746994688590"
+    },
+    {
+      "tick": -183387,
+      "sqrtPrice": "1922740664895634"
+    },
+    {
+      "tick": -182842,
+      "sqrtPrice": "1975853062453914"
+    },
+    {
+      "tick": -182221,
+      "sqrtPrice": "2038162533429358"
+    },
+    {
+      "tick": -181976,
+      "sqrtPrice": "2063282313034313"
+    },
+    {
+      "tick": -179766,
+      "sqrtPrice": "2304335954910436"
+    },
+    {
+      "tick": -179560,
+      "sqrtPrice": "2328192070558673"
+    },
+    {
+      "tick": -176207,
+      "sqrtPrice": "2753116792720236"
+    },
+    {
+      "tick": -175498,
+      "sqrtPrice": "2852460276145516"
+    },
+    {
+      "tick": -173044,
+      "sqrtPrice": "3224815508959875"
+    },
+    {
+      "tick": -170272,
+      "sqrtPrice": "3704205562018689"
+    },
+    {
+      "tick": -169358,
+      "sqrtPrice": "3877406598482066"
+    },
+    {
+      "tick": -168401,
+      "sqrtPrice": "4067441327752665"
+    },
+    {
+      "tick": -166645,
+      "sqrtPrice": "4440689892883280"
+    },
+    {
+      "tick": -166000,
+      "sqrtPrice": "4586229071034655"
+    },
+    {
+      "tick": -164413,
+      "sqrtPrice": "4964954662451334"
+    },
+    {
+      "tick": -163855,
+      "sqrtPrice": "5105420258355544"
+    },
+    {
+      "tick": -162673,
+      "sqrtPrice": "5416228997143156"
+    },
+    {
+      "tick": -159650,
+      "sqrtPrice": "6299953543479822"
+    },
+    {
+      "tick": -159129,
+      "sqrtPrice": "6466215176561660"
+    },
+    {
+      "tick": -156646,
+      "sqrtPrice": "7320910824581265"
+    },
+    {
+      "tick": -156058,
+      "sqrtPrice": "7539329707948309"
+    },
+    {
+      "tick": -155863,
+      "sqrtPrice": "7613193982674541"
+    },
+    {
+      "tick": -155733,
+      "sqrtPrice": "7662838431057151"
+    },
+    {
+      "tick": -155196,
+      "sqrtPrice": "7871362120780026"
+    },
+    {
+      "tick": -152577,
+      "sqrtPrice": "8972591824663369"
+    },
+    {
+      "tick": -152165,
+      "sqrtPrice": "9159334727688395"
+    },
+    {
+      "tick": -146515,
+      "sqrtPrice": "12149152618347338"
+    },
+    {
+      "tick": -143294,
+      "sqrtPrice": "14272025635498156"
+    },
+    {
+      "tick": -141333,
+      "sqrtPrice": "15742223068110442"
+    },
+    {
+      "tick": -140916,
+      "sqrtPrice": "16073877318091140"
+    },
+    {
+      "tick": -140499,
+      "sqrtPrice": "16412518798595401"
+    },
+    {
+      "tick": -139412,
+      "sqrtPrice": "17329177953005886"
+    },
+    {
+      "tick": -138462,
+      "sqrtPrice": "18172133472983147"
+    },
+    {
+      "tick": -134973,
+      "sqrtPrice": "21635393701197374"
+    },
+    {
+      "tick": -134397,
+      "sqrtPrice": "22267520368183014"
+    },
+    {
+      "tick": -132774,
+      "sqrtPrice": "24149775253898179"
+    },
+    {
+      "tick": -131097,
+      "sqrtPrice": "26261943645515078"
+    },
+    {
+      "tick": -131073,
+      "sqrtPrice": "26293475316551430"
+    },
+    {
+      "tick": -131072,
+      "sqrtPrice": "26294789957452057"
+    },
+    {
+      "tick": -131071,
+      "sqrtPrice": "26296104664083085"
+    },
+    {
+      "tick": -129531,
+      "sqrtPrice": "28400790146469905"
+    },
+    {
+      "tick": -129045,
+      "sqrtPrice": "29099347519621255"
+    },
+    {
+      "tick": -129002,
+      "sqrtPrice": "29161975286177819"
+    },
+    {
+      "tick": -122880,
+      "sqrtPrice": "39604800689571021"
+    },
+    {
+      "tick": -122624,
+      "sqrtPrice": "40114974779081416"
+    },
+    {
+      "tick": -122592,
+      "sqrtPrice": "40179206899169370"
+    },
+    {
+      "tick": -122591,
+      "sqrtPrice": "40181215809292831"
+    },
+    {
+      "tick": -122575,
+      "sqrtPrice": "40213372034931121"
+    },
+    {
+      "tick": -122561,
+      "sqrtPrice": "40241529841571309"
+    },
+    {
+      "tick": -122560,
+      "sqrtPrice": "40243541867763990"
+    },
+    {
+      "tick": -122559,
+      "sqrtPrice": "40245553994555466"
+    },
+    {
+      "tick": -122555,
+      "sqrtPrice": "40253603507809917"
+    },
+    {
+      "tick": -122554,
+      "sqrtPrice": "40255616137670819"
+    },
+    {
+      "tick": -122543,
+      "sqrtPrice": "40277761708760262"
+    },
+    {
+      "tick": -122528,
+      "sqrtPrice": "40307979849546363"
+    },
+    {
+      "tick": -122527,
+      "sqrtPrice": "40309995198156385"
+    },
+    {
+      "tick": -122496,
+      "sqrtPrice": "40372521009461263"
+    },
+    {
+      "tick": -121599,
+      "sqrtPrice": "42224352926550896"
+    },
+    {
+      "tick": -119309,
+      "sqrtPrice": "47346429656271260"
+    },
+    {
+      "tick": -118785,
+      "sqrtPrice": "48603235542053093"
+    },
+    {
+      "tick": -118784,
+      "sqrtPrice": "48605665643079189"
+    },
+    {
+      "tick": -118317,
+      "sqrtPrice": "49753904040807021"
+    },
+    {
+      "tick": -117309,
+      "sqrtPrice": "52325635519434367"
+    },
+    {
+      "tick": -114689,
+      "sqrtPrice": "59649147951675846"
+    },
+    {
+      "tick": -114688,
+      "sqrtPrice": "59652130334515722"
+    },
+    {
+      "tick": -114488,
+      "sqrtPrice": "60251614087497837"
+    },
+    {
+      "tick": -111492,
+      "sqrtPrice": "69987865172645545"
+    },
+    {
+      "tick": -111340,
+      "sqrtPrice": "70521772531254207"
+    },
+    {
+      "tick": -111244,
+      "sqrtPrice": "70861073746116378"
+    },
+    {
+      "tick": -110162,
+      "sqrtPrice": "74800049561481126"
+    },
+    {
+      "tick": -109833,
+      "sqrtPrice": "76040624100972088"
+    },
+    {
+      "tick": -109636,
+      "sqrtPrice": "76793287397438659"
+    },
+    {
+      "tick": -109445,
+      "sqrtPrice": "77530139318083655"
+    },
+    {
+      "tick": -107346,
+      "sqrtPrice": "86108790966229021"
+    },
+    {
+      "tick": -106496,
+      "sqrtPrice": "89847104176516267"
+    },
+    {
+      "tick": -106479,
+      "sqrtPrice": "89923502860036681"
+    },
+    {
+      "tick": -106465,
+      "sqrtPrice": "89986468199121944"
+    },
+    {
+      "tick": -106464,
+      "sqrtPrice": "89990967410054439"
+    },
+    {
+      "tick": -106463,
+      "sqrtPrice": "89995466845941857"
+    },
+    {
+      "tick": -106460,
+      "sqrtPrice": "90008966503446124"
+    },
+    {
+      "tick": -106459,
+      "sqrtPrice": "90013466839265713"
+    },
+    {
+      "tick": -106447,
+      "sqrtPrice": "90067488423189703"
+    },
+    {
+      "tick": -106433,
+      "sqrtPrice": "90130554582411182"
+    },
+    {
+      "tick": -106432,
+      "sqrtPrice": "90135060997482742"
+    },
+    {
+      "tick": -106431,
+      "sqrtPrice": "90139567637869423"
+    },
+    {
+      "tick": -106399,
+      "sqrtPrice": "90283899164065747"
+    },
+    {
+      "tick": -106368,
+      "sqrtPrice": "90423940709971444"
+    },
+    {
+      "tick": -103769,
+      "sqrtPrice": "102971532458682175"
+    },
+    {
+      "tick": -102401,
+      "sqrtPrice": "110260874717960914"
+    },
+    {
+      "tick": -102400,
+      "sqrtPrice": "110266387623877609"
+    },
+    {
+      "tick": -99584,
+      "sqrtPrice": "126937152825031496"
+    },
+    {
+      "tick": -99552,
+      "sqrtPrice": "127140404665242850"
+    },
+    {
+      "tick": -99551,
+      "sqrtPrice": "127146761526558552"
+    },
+    {
+      "tick": -99535,
+      "sqrtPrice": "127248514543994135"
+    },
+    {
+      "tick": -99528,
+      "sqrtPrice": "127293057091485404"
+    },
+    {
+      "tick": -99527,
+      "sqrtPrice": "127299421585231612"
+    },
+    {
+      "tick": -99521,
+      "sqrtPrice": "127337615230817129"
+    },
+    {
+      "tick": -99520,
+      "sqrtPrice": "127343981952414608"
+    },
+    {
+      "tick": -99519,
+      "sqrtPrice": "127350348992340210"
+    },
+    {
+      "tick": -99503,
+      "sqrtPrice": "127452264936764311"
+    },
+    {
+      "tick": -99488,
+      "sqrtPrice": "127547885207652627"
+    },
+    {
+      "tick": -99487,
+      "sqrtPrice": "127554262442486124"
+    },
+    {
+      "tick": -99456,
+      "sqrtPrice": "127752114952897155"
+    },
+    {
+      "tick": -98305,
+      "sqrtPrice": "135319534923600718"
+    },
+    {
+      "tick": -98304,
+      "sqrtPrice": "135326300731205936"
+    },
+    {
+      "tick": -96379,
+      "sqrtPrice": "148998180187453849"
+    },
+    {
+      "tick": -95340,
+      "sqrtPrice": "156942813698537741"
+    },
+    {
+      "tick": -91625,
+      "sqrtPrice": "188976412967178367"
+    },
+    {
+      "tick": -89752,
+      "sqrtPrice": "207528260581042984"
+    },
+    {
+      "tick": -89162,
+      "sqrtPrice": "213741224299781040"
+    },
+    {
+      "tick": -86677,
+      "sqrtPrice": "242017451932665366"
+    },
+    {
+      "tick": -86274,
+      "sqrtPrice": "246943318749785404"
+    },
+    {
+      "tick": -81473,
+      "sqrtPrice": "313938413037605725"
+    },
+    {
+      "tick": -81200,
+      "sqrtPrice": "318252835606123250"
+    },
+    {
+      "tick": -80829,
+      "sqrtPrice": "324211220968126857"
+    },
+    {
+      "tick": -80197,
+      "sqrtPrice": "334619357674482190"
+    },
+    {
+      "tick": -78769,
+      "sqrtPrice": "359383502462787833"
+    },
+    {
+      "tick": -77697,
+      "sqrtPrice": "379171037846639381"
+    },
+    {
+      "tick": -68314,
+      "sqrtPrice": "606141789358897699"
+    },
+    {
+      "tick": -65537,
+      "sqrtPrice": "696422831576501423"
+    },
+    {
+      "tick": -65536,
+      "sqrtPrice": "696457651847595233"
+    },
+    {
+      "tick": -65535,
+      "sqrtPrice": "696492473859659073"
+    },
+    {
+      "tick": -63663,
+      "sqrtPrice": "764829021711783649"
+    },
+    {
+      "tick": -63325,
+      "sqrtPrice": "777863814224746801"
+    },
+    {
+      "tick": -63144,
+      "sqrtPrice": "784935077391679767"
+    },
+    {
+      "tick": -62785,
+      "sqrtPrice": "799151158886430809"
+    },
+    {
+      "tick": -62284,
+      "sqrtPrice": "819421710645542957"
+    },
+    {
+      "tick": -61752,
+      "sqrtPrice": "841509691614444234"
+    },
+    {
+      "tick": -61440,
+      "sqrtPrice": "854739505586814563"
+    },
+    {
+      "tick": -60480,
+      "sqrtPrice": "896765455112029264"
+    },
+    {
+      "tick": -60448,
+      "sqrtPrice": "898201356461106551"
+    },
+    {
+      "tick": -60447,
+      "sqrtPrice": "898246265406234044"
+    },
+    {
+      "tick": -60431,
+      "sqrtPrice": "898965113977821425"
+    },
+    {
+      "tick": -60417,
+      "sqrtPrice": "899594578371746761"
+    },
+    {
+      "tick": -60416,
+      "sqrtPrice": "899639556976228346"
+    },
+    {
+      "tick": -60415,
+      "sqrtPrice": "899684537829583935"
+    },
+    {
+      "tick": -60406,
+      "sqrtPrice": "900089466727669003"
+    },
+    {
+      "tick": -60405,
+      "sqrtPrice": "900134470075949805"
+    },
+    {
+      "tick": -60399,
+      "sqrtPrice": "900404537421906827"
+    },
+    {
+      "tick": -60384,
+      "sqrtPrice": "901080060338820608"
+    },
+    {
+      "tick": -60383,
+      "sqrtPrice": "901125113215543788"
+    },
+    {
+      "tick": -60352,
+      "sqrtPrice": "902522870236203998"
+    },
+    {
+      "tick": -57777,
+      "sqrtPrice": "1026528082691638810"
+    },
+    {
+      "tick": -57345,
+      "sqrtPrice": "1048941158491256831"
+    },
+    {
+      "tick": -57344,
+      "sqrtPrice": "1048993604238070501"
+    },
+    {
+      "tick": -55449,
+      "sqrtPrice": "1153241295010171123"
+    },
+    {
+      "tick": -55296,
+      "sqrtPrice": "1162096977941587076"
+    },
+    {
+      "tick": -54699,
+      "sqrtPrice": "1197306703207219179"
+    },
+    {
+      "tick": -53811,
+      "sqrtPrice": "1251662165591133326"
+    },
+    {
+      "tick": -53760,
+      "sqrtPrice": "1254857817057543104"
+    },
+    {
+      "tick": -53746,
+      "sqrtPrice": "1255736481093549381"
+    },
+    {
+      "tick": -53632,
+      "sqrtPrice": "1262914257382525774"
+    },
+    {
+      "tick": -53631,
+      "sqrtPrice": "1262977401516831006"
+    },
+    {
+      "tick": -53568,
+      "sqrtPrice": "1266961853329465175"
+    },
+    {
+      "tick": -53567,
+      "sqrtPrice": "1267025199838508511"
+    },
+    {
+      "tick": -53536,
+      "sqrtPrice": "1268990513358745595"
+    },
+    {
+      "tick": -53535,
+      "sqrtPrice": "1269053961298254697"
+    },
+    {
+      "tick": -53519,
+      "sqrtPrice": "1270069559873478370"
+    },
+    {
+      "tick": -53505,
+      "sqrtPrice": "1270958875324454259"
+    },
+    {
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317"
+    },
+    {
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704"
+    },
+    {
+      "tick": -53489,
+      "sqrtPrice": "1271975998364381507"
+    },
+    {
+      "tick": -53488,
+      "sqrtPrice": "1272039595574409222"
+    },
+    {
+      "tick": -53487,
+      "sqrtPrice": "1272103195964217945"
+    },
+    {
+      "tick": -53486,
+      "sqrtPrice": "1272166799533966663"
+    },
+    {
+      "tick": -53479,
+      "sqrtPrice": "1272612113573883930"
+    },
+    {
+      "tick": -53475,
+      "sqrtPrice": "1272866648722719843"
+    },
+    {
+      "tick": -53474,
+      "sqrtPrice": "1272930290464152217"
+    },
+    {
+      "tick": -53473,
+      "sqrtPrice": "1272993935387592115"
+    },
+    {
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633"
+    },
+    {
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874"
+    },
+    {
+      "tick": -53470,
+      "sqrtPrice": "1273184889251547952"
+    },
+    {
+      "tick": -53463,
+      "sqrtPrice": "1273630559667410026"
+    },
+    {
+      "tick": -53456,
+      "sqrtPrice": "1274076386087416706"
+    },
+    {
+      "tick": -53455,
+      "sqrtPrice": "1274140088314205219"
+    },
+    {
+      "tick": -53441,
+      "sqrtPrice": "1275032253990043072"
+    },
+    {
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941"
+    },
+    {
+      "tick": -53439,
+      "sqrtPrice": "1275159757215442076"
+    },
+    {
+      "tick": -53407,
+      "sqrtPrice": "1277201543733017041"
+    },
+    {
+      "tick": -53377,
+      "sqrtPrice": "1279118687691538565"
+    },
+    {
+      "tick": -53376,
+      "sqrtPrice": "1279182642027104722"
+    },
+    {
+      "tick": -53375,
+      "sqrtPrice": "1279246599560307719"
+    },
+    {
+      "tick": -53249,
+      "sqrtPrice": "1287330887700079031"
+    },
+    {
+      "tick": -53248,
+      "sqrtPrice": "1287395252635380879"
+    },
+    {
+      "tick": -52893,
+      "sqrtPrice": "1310449365679382508"
+    },
+    {
+      "tick": -52227,
+      "sqrtPrice": "1354819778569280629"
+    },
+    {
+      "tick": -52069,
+      "sqrtPrice": "1365564704159016462"
+    },
+    {
+      "tick": -50547,
+      "sqrtPrice": "1473534948628405228"
+    },
+    {
+      "tick": -49153,
+      "sqrtPrice": "1579898739801892150"
+    },
+    {
+      "tick": -49152,
+      "sqrtPrice": "1579977732764107557"
+    },
+    {
+      "tick": -38697,
+      "sqrtPrice": "2664814949829295463"
+    },
+    {
+      "tick": -36947,
+      "sqrtPrice": "2908478939388168517"
+    },
+    {
+      "tick": -34605,
+      "sqrtPrice": "3269785507354586576"
+    },
+    {
+      "tick": -33781,
+      "sqrtPrice": "3407307291647427055"
+    },
+    {
+      "tick": -33407,
+      "sqrtPrice": "3471620173832789572"
+    },
+    {
+      "tick": -32769,
+      "sqrtPrice": "3584144451980699831"
+    },
+    {
+      "tick": -32768,
+      "sqrtPrice": "3584323654723342297"
+    },
+    {
+      "tick": -32767,
+      "sqrtPrice": "3584502866425897898"
+    },
+    {
+      "tick": -31374,
+      "sqrtPrice": "3843049959833411563"
+    },
+    {
+      "tick": -30528,
+      "sqrtPrice": "4009089655054000847"
+    },
+    {
+      "tick": -30495,
+      "sqrtPrice": "4015709782086940812"
+    },
+    {
+      "tick": -30465,
+      "sqrtPrice": "4021737565083038631"
+    },
+    {
+      "tick": -30464,
+      "sqrtPrice": "4021938646934372170"
+    },
+    {
+      "tick": -30463,
+      "sqrtPrice": "4022139738839546934"
+    },
+    {
+      "tick": -30447,
+      "sqrtPrice": "4025358577055013429"
+    },
+    {
+      "tick": -30446,
+      "sqrtPrice": "4025559839952419529"
+    },
+    {
+      "tick": -30433,
+      "sqrtPrice": "4028177173525154761"
+    },
+    {
+      "tick": -30432,
+      "sqrtPrice": "4028378577348861298"
+    },
+    {
+      "tick": -30431,
+      "sqrtPrice": "4028579991242507276"
+    },
+    {
+      "tick": -30415,
+      "sqrtPrice": "4031803983463527512"
+    },
+    {
+      "tick": -30400,
+      "sqrtPrice": "4034828819383537639"
+    },
+    {
+      "tick": -29271,
+      "sqrtPrice": "4269134248456138013"
+    },
+    {
+      "tick": -28673,
+      "sqrtPrice": "4398702273872196610"
+    },
+    {
+      "tick": -28672,
+      "sqrtPrice": "4398922203487787280"
+    },
+    {
+      "tick": -26210,
+      "sqrtPrice": "4975139460981123969"
+    },
+    {
+      "tick": -25234,
+      "sqrtPrice": "5223935070075676901"
+    },
+    {
+      "tick": -24577,
+      "sqrtPrice": "5398382222980956640"
+    },
+    {
+      "tick": -24576,
+      "sqrtPrice": "5398652135344465287"
+    },
+    {
+      "tick": -21058,
+      "sqrtPrice": "6436857939319369356"
+    },
+    {
+      "tick": -16385,
+      "sqrtPrice": "8130958731111360892"
+    },
+    {
+      "tick": -16384,
+      "sqrtPrice": "8131365268884726200"
+    },
+    {
+      "tick": -16383,
+      "sqrtPrice": "8131771826984472022"
+    },
+    {
+      "tick": -14863,
+      "sqrtPrice": "8773844124454374064"
+    },
+    {
+      "tick": -13963,
+      "sqrtPrice": "9177664744283323203"
+    },
+    {
+      "tick": -13436,
+      "sqrtPrice": "9422698096438479312"
+    },
+    {
+      "tick": -13169,
+      "sqrtPrice": "9549328159706345433"
+    },
+    {
+      "tick": -10431,
+      "sqrtPrice": "10950268294085421209"
+    },
+    {
+      "tick": -9617,
+      "sqrtPrice": "11405114815906042235"
+    },
+    {
+      "tick": -9550,
+      "sqrtPrice": "11443384102373767453"
+    },
+    {
+      "tick": -8193,
+      "sqrtPrice": "12246722658057569470"
+    },
+    {
+      "tick": -8192,
+      "sqrtPrice": "12247334978882834399"
+    },
+    {
+      "tick": -8191,
+      "sqrtPrice": "12247947330323375219"
+    },
+    {
+      "tick": -7488,
+      "sqrtPrice": "12686096128327062284"
+    },
+    {
+      "tick": -7456,
+      "sqrtPrice": "12706409112554262831"
+    },
+    {
+      "tick": -7455,
+      "sqrtPrice": "12707044417127673251"
+    },
+    {
+      "tick": -7439,
+      "sqrtPrice": "12717213611345495630"
+    },
+    {
+      "tick": -7425,
+      "sqrtPrice": "12726118331933442852"
+    },
+    {
+      "tick": -7424,
+      "sqrtPrice": "12726754621943186941"
+    },
+    {
+      "tick": -7423,
+      "sqrtPrice": "12727390943766636192"
+    },
+    {
+      "tick": -7420,
+      "sqrtPrice": "12729300100135121796"
+    },
+    {
+      "tick": -7419,
+      "sqrtPrice": "12729936549229298958"
+    },
+    {
+      "tick": -7407,
+      "sqrtPrice": "12737576420903936748"
+    },
+    {
+      "tick": -7392,
+      "sqrtPrice": "12747132708573141786"
+    },
+    {
+      "tick": -7391,
+      "sqrtPrice": "12747770049275451200"
+    },
+    {
+      "tick": -7360,
+      "sqrtPrice": "12767543424606823953"
+    },
+    {
+      "tick": -7278,
+      "sqrtPrice": "12819995182735199262"
+    },
+    {
+      "tick": -4097,
+      "sqrtPrice": "15029998797540112118"
+    },
+    {
+      "tick": -4096,
+      "sqrtPrice": "15030750278693429944"
+    },
+    {
+      "tick": -4095,
+      "sqrtPrice": "15031501797419866121"
+    },
+    {
+      "tick": -2049,
+      "sqrtPrice": "16650545923750978505"
+    },
+    {
+      "tick": -2048,
+      "sqrtPrice": "16651378430235024244"
+    },
+    {
+      "tick": -2047,
+      "sqrtPrice": "16652210978343353594"
+    },
+    {
+      "tick": -1025,
+      "sqrtPrice": "17525210500211554302"
+    },
+    {
+      "tick": -1024,
+      "sqrtPrice": "17526086738831147013"
+    },
+    {
+      "tick": -1023,
+      "sqrtPrice": "17526963021261575450"
+    },
+    {
+      "tick": -513,
+      "sqrtPrice": "17979624856872115447"
+    },
+    {
+      "tick": -512,
+      "sqrtPrice": "17980523815641551639"
+    },
+    {
+      "tick": -511,
+      "sqrtPrice": "17981422819357802651"
+    },
+    {
+      "tick": -257,
+      "sqrtPrice": "18211231595989189758"
+    },
+    {
+      "tick": -256,
+      "sqrtPrice": "18212142134806087854"
+    },
+    {
+      "tick": -255,
+      "sqrtPrice": "18213052719148788671"
+    },
+    {
+      "tick": -129,
+      "sqrtPrice": "18328151376543736763"
+    },
+    {
+      "tick": -128,
+      "sqrtPrice": "18329067761203520168"
+    },
+    {
+      "tick": -127,
+      "sqrtPrice": "18329984191681391131"
+    },
+    {
+      "tick": -65,
+      "sqrtPrice": "18386892459553080162"
+    },
+    {
+      "tick": -64,
+      "sqrtPrice": "18387811781193591352"
+    },
+    {
+      "tick": -63,
+      "sqrtPrice": "18388731148799035466"
+    },
+    {
+      "tick": -33,
+      "sqrtPrice": "18416333562059323549"
+    },
+    {
+      "tick": -32,
+      "sqrtPrice": "18417254355718160513"
+    },
+    {
+      "tick": -31,
+      "sqrtPrice": "18418175195415529478"
+    },
+    {
+      "tick": -17,
+      "sqrtPrice": "18431071786513811988"
+    },
+    {
+      "tick": -16,
+      "sqrtPrice": "18431993317065449817"
+    },
+    {
+      "tick": -15,
+      "sqrtPrice": "18432914893692463368"
+    },
+    {
+      "tick": -9,
+      "sqrtPrice": "18438445321166450835"
+    },
+    {
+      "tick": -8,
+      "sqrtPrice": "18439367220385604838"
+    },
+    {
+      "tick": -7,
+      "sqrtPrice": "18440289165698567478"
+    },
+    {
+      "tick": -5,
+      "sqrtPrice": "18442133194615137336"
+    },
+    {
+      "tick": -4,
+      "sqrtPrice": "18443055278223354162"
+    },
+    {
+      "tick": -3,
+      "sqrtPrice": "18443977407934598850"
+    },
+    {
+      "tick": -2,
+      "sqrtPrice": "18444899583751176498"
+    },
+    {
+      "tick": -1,
+      "sqrtPrice": "18445821805675392311"
+    },
+    {
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616"
+    },
+    {
+      "tick": 1,
+      "sqrtPrice": "18447666387855959850"
+    },
+    {
+      "tick": 2,
+      "sqrtPrice": "18448588748116922571"
+    },
+    {
+      "tick": 3,
+      "sqrtPrice": "18449511154494745446"
+    },
+    {
+      "tick": 4,
+      "sqrtPrice": "18450433606991734263"
+    },
+    {
+      "tick": 5,
+      "sqrtPrice": "18451356105610194921"
+    },
+    {
+      "tick": 7,
+      "sqrtPrice": "18453201241220755940"
+    },
+    {
+      "tick": 8,
+      "sqrtPrice": "18454123878217468680"
+    },
+    {
+      "tick": 9,
+      "sqrtPrice": "18455046561344878016"
+    },
+    {
+      "tick": 15,
+      "sqrtPrice": "18460583628983133366"
+    },
+    {
+      "tick": 16,
+      "sqrtPrice": "18461506635090006701"
+    },
+    {
+      "tick": 17,
+      "sqrtPrice": "18462429687346031680"
+    },
+    {
+      "tick": 31,
+      "sqrtPrice": "18475357265883657906"
+    },
+    {
+      "tick": 32,
+      "sqrtPrice": "18476281010653910144"
+    },
+    {
+      "tick": 33,
+      "sqrtPrice": "18477204801610246272"
+    },
+    {
+      "tick": 63,
+      "sqrtPrice": "18504940018287354210"
+    },
+    {
+      "tick": 64,
+      "sqrtPrice": "18505865242158250041"
+    },
+    {
+      "tick": 65,
+      "sqrtPrice": "18506790512289182945"
+    },
+    {
+      "tick": 127,
+      "sqrtPrice": "18564247702699447985"
+    },
+    {
+      "tick": 128,
+      "sqrtPrice": "18565175891880433522"
+    },
+    {
+      "tick": 129,
+      "sqrtPrice": "18566104127469717930"
+    },
+    {
+      "tick": 255,
+      "sqrtPrice": "18683433917872171729"
+    },
+    {
+      "tick": 256,
+      "sqrtPrice": "18684368066214940582"
+    },
+    {
+      "tick": 257,
+      "sqrtPrice": "18685302261263958947"
+    },
+    {
+      "tick": 511,
+      "sqrtPrice": "18924106859586736226"
+    },
+    {
+      "tick": 512,
+      "sqrtPrice": "18925053041275764671"
+    },
+    {
+      "tick": 513,
+      "sqrtPrice": "18925999270272694900"
+    },
+    {
+      "tick": 1023,
+      "sqrtPrice": "19414793453272501769"
+    },
+    {
+      "tick": 1024,
+      "sqrtPrice": "19415764168677886926"
+    },
+    {
+      "tick": 1025,
+      "sqrtPrice": "19416734932617829019"
+    },
+    {
+      "tick": 1741,
+      "sqrtPrice": "20124410475522236660"
+    },
+    {
+      "tick": 2047,
+      "sqrtPrice": "20434665844882988564"
+    },
+    {
+      "tick": 2048,
+      "sqrtPrice": "20435687552633177494"
+    },
+    {
+      "tick": 2049,
+      "sqrtPrice": "20436709311467476863"
+    },
+    {
+      "tick": 4095,
+      "sqrtPrice": "22637948723084169919"
+    },
+    {
+      "tick": 4096,
+      "sqrtPrice": "22639080592224303007"
+    },
+    {
+      "tick": 4097,
+      "sqrtPrice": "22640212517956478336"
+    },
+    {
+      "tick": 4817,
+      "sqrtPrice": "23470066429195188506"
+    },
+    {
+      "tick": 7966,
+      "sqrtPrice": "27472018244604240785"
+    },
+    {
+      "tick": 8191,
+      "sqrtPrice": "27782807824333956508"
+    },
+    {
+      "tick": 8192,
+      "sqrtPrice": "27784196929998399742"
+    },
+    {
+      "tick": 8193,
+      "sqrtPrice": "27785586105116389903"
+    },
+    {
+      "tick": 10242,
+      "sqrtPrice": "30782990429639672289"
+    },
+    {
+      "tick": 12424,
+      "sqrtPrice": "34331277667750754220"
+    },
+    {
+      "tick": 12815,
+      "sqrtPrice": "35009023641177899444"
+    },
+    {
+      "tick": 16191,
+      "sqrtPrice": "41446250004131763503"
+    },
+    {
+      "tick": 16383,
+      "sqrtPrice": "41846029888805468002"
+    },
+    {
+      "tick": 16384,
+      "sqrtPrice": "41848122137994986128"
+    },
+    {
+      "tick": 16385,
+      "sqrtPrice": "41850214491794348549"
+    },
+    {
+      "tick": 18520,
+      "sqrtPrice": "46564646063410656095"
+    },
+    {
+      "tick": 19209,
+      "sqrtPrice": "48196666679824942747"
+    },
+    {
+      "tick": 29804,
+      "sqrtPrice": "81860237872930389064"
+    },
+    {
+      "tick": 30213,
+      "sqrtPrice": "83551428670209224489"
+    },
+    {
+      "tick": 31399,
+      "sqrtPrice": "88655616789830251976"
+    },
+    {
+      "tick": 32439,
+      "sqrtPrice": "93387433372511334348"
+    },
+    {
+      "tick": 32469,
+      "sqrtPrice": "93527612621879174860"
+    },
+    {
+      "tick": 32767,
+      "sqrtPrice": "94931537120022858123"
+    },
+    {
+      "tick": 32768,
+      "sqrtPrice": "94936283578220370716"
+    },
+    {
+      "tick": 32769,
+      "sqrtPrice": "94941030273734860409"
+    },
+    {
+      "tick": 40722,
+      "sqrtPrice": "141300112197852282528"
+    },
+    {
+      "tick": 42651,
+      "sqrtPrice": "155606636451544836888"
+    },
+    {
+      "tick": 43574,
+      "sqrtPrice": "162955792799786178657"
+    },
+    {
+      "tick": 49287,
+      "sqrtPrice": "216830224697020006538"
+    },
+    {
+      "tick": 55307,
+      "sqrtPrice": "292978616070985736001"
+    },
+    {
+      "tick": 57966,
+      "sqrtPrice": "334635867044166292400"
+    },
+    {
+      "tick": 58107,
+      "sqrtPrice": "337003266818039031025"
+    },
+    {
+      "tick": 59451,
+      "sqrtPrice": "360426936804254676161"
+    },
+    {
+      "tick": 62838,
+      "sqrtPrice": "426934581859637979108"
+    },
+    {
+      "tick": 63655,
+      "sqrtPrice": "444735069328713629868"
+    },
+    {
+      "tick": 65535,
+      "sqrtPrice": "488565748650866588893"
+    },
+    {
+      "tick": 65536,
+      "sqrtPrice": "488590176327622479860"
+    },
+    {
+      "tick": 65537,
+      "sqrtPrice": "488614605225731675552"
+    },
+    {
+      "tick": 65650,
+      "sqrtPrice": "491382952547372952283"
+    },
+    {
+      "tick": 72682,
+      "sqrtPrice": "698409906546740303481"
+    },
+    {
+      "tick": 75776,
+      "sqrtPrice": "815252967436023919401"
+    },
+    {
+      "tick": 77707,
+      "sqrtPrice": "897886463242319265554"
+    },
+    {
+      "tick": 79627,
+      "sqrtPrice": "988351919067132565444"
+    },
+    {
+      "tick": 80057,
+      "sqrtPrice": "1009830478607785530125"
+    },
+    {
+      "tick": 80321,
+      "sqrtPrice": "1023247930434962523467"
+    },
+    {
+      "tick": 82506,
+      "sqrtPrice": "1141366640322922222639"
+    },
+    {
+      "tick": 85337,
+      "sqrtPrice": "1314911383891451990558"
+    },
+    {
+      "tick": 86157,
+      "sqrtPrice": "1369940385719571831697"
+    },
+    {
+      "tick": 86940,
+      "sqrtPrice": "1424634468454903974008"
+    },
+    {
+      "tick": 87048,
+      "sqrtPrice": "1432347916485536699254"
+    },
+    {
+      "tick": 89127,
+      "sqrtPrice": "1589246175443558632992"
+    },
+    {
+      "tick": 91419,
+      "sqrtPrice": "1782209827969738462074"
+    },
+    {
+      "tick": 91592,
+      "sqrtPrice": "1797692032890789022705"
+    },
+    {
+      "tick": 92453,
+      "sqrtPrice": "1876768633213902333739"
+    },
+    {
+      "tick": 94807,
+      "sqrtPrice": "2111176977604684301784"
+    },
+    {
+      "tick": 97419,
+      "sqrtPrice": "2405695549935124874925"
+    },
+    {
+      "tick": 102362,
+      "sqrtPrice": "3080145126967164564476"
+    },
+    {
+      "tick": 105110,
+      "sqrtPrice": "3533786099041058329820"
+    },
+    {
+      "tick": 107321,
+      "sqrtPrice": "3946836288412239545648"
+    },
+    {
+      "tick": 107949,
+      "sqrtPrice": "4072726791449544510195"
+    },
+    {
+      "tick": 109332,
+      "sqrtPrice": "4364306464854676463327"
+    },
+    {
+      "tick": 109802,
+      "sqrtPrice": "4468077006882855326852"
+    },
+    {
+      "tick": 114758,
+      "sqrtPrice": "5724445718857964426142"
+    },
+    {
+      "tick": 115074,
+      "sqrtPrice": "5815605670584780584255"
+    },
+    {
+      "tick": 116212,
+      "sqrtPrice": "6156091579504844462116"
+    },
+    {
+      "tick": 116980,
+      "sqrtPrice": "6397070635991978119042"
+    },
+    {
+      "tick": 118501,
+      "sqrtPrice": "6902518673966299556325"
+    },
+    {
+      "tick": 119736,
+      "sqrtPrice": "7342161509927996778488"
+    },
+    {
+      "tick": 123534,
+      "sqrtPrice": "8877533758656749951146"
+    },
+    {
+      "tick": 124031,
+      "sqrtPrice": "9100893050560048322484"
+    },
+    {
+      "tick": 124148,
+      "sqrtPrice": "9154286629224866147999"
+    },
+    {
+      "tick": 127159,
+      "sqrtPrice": "10641534853442622184560"
+    },
+    {
+      "tick": 128614,
+      "sqrtPrice": "11444520876446877204972"
+    },
+    {
+      "tick": 130393,
+      "sqrtPrice": "12509103286732464715654"
+    },
+    {
+      "tick": 131071,
+      "sqrtPrice": "12940409664010732588185"
+    },
+    {
+      "tick": 131072,
+      "sqrtPrice": "12941056668319229769860"
+    },
+    {
+      "tick": 131073,
+      "sqrtPrice": "12941703704977133661444"
+    },
+    {
+      "tick": 132938,
+      "sqrtPrice": "14206509571832676895251"
+    },
+    {
+      "tick": 133071,
+      "sqrtPrice": "14301292926773087798043"
+    },
+    {
+      "tick": 133242,
+      "sqrtPrice": "14424087038513355269794"
+    },
+    {
+      "tick": 133383,
+      "sqrtPrice": "14526131032466909305683"
+    },
+    {
+      "tick": 135139,
+      "sqrtPrice": "15859120774143957994355"
+    },
+    {
+      "tick": 135682,
+      "sqrtPrice": "16295572099530215213153"
+    },
+    {
+      "tick": 137326,
+      "sqrtPrice": "17691588680667664483018"
+    },
+    {
+      "tick": 138750,
+      "sqrtPrice": "18997088889486584589724"
+    },
+    {
+      "tick": 141626,
+      "sqrtPrice": "21934890916330132858664"
+    },
+    {
+      "tick": 142693,
+      "sqrtPrice": "23136834027704749494104"
+    },
+    {
+      "tick": 145193,
+      "sqrtPrice": "26217303839619615667830"
+    },
+    {
+      "tick": 145260,
+      "sqrtPrice": "26305274677900921482593"
+    },
+    {
+      "tick": 146870,
+      "sqrtPrice": "28510300768215147390535"
+    },
+    {
+      "tick": 150521,
+      "sqrtPrice": "34219865073627269531079"
+    },
+    {
+      "tick": 155967,
+      "sqrtPrice": "44929415391358330909321"
+    },
+    {
+      "tick": 162214,
+      "sqrtPrice": "61401059763449533313364"
+    },
+    {
+      "tick": 162273,
+      "sqrtPrice": "61582451241218667154829"
+    },
+    {
+      "tick": 163499,
+      "sqrtPrice": "65475359610348483560885"
+    },
+    {
+      "tick": 168841,
+      "sqrtPrice": "85520877600720562728477"
+    },
+    {
+      "tick": 169782,
+      "sqrtPrice": "89640585111205361505714"
+    },
+    {
+      "tick": 176762,
+      "sqrtPrice": "127076685544995758964684"
+    },
+    {
+      "tick": 181972,
+      "sqrtPrice": "164889854628927025154358"
+    },
+    {
+      "tick": 182005,
+      "sqrtPrice": "165162133843913001242955"
+    },
+    {
+      "tick": 182338,
+      "sqrtPrice": "167934964494267925298658"
+    },
+    {
+      "tick": 183807,
+      "sqrtPrice": "180733417861842874575961"
+    },
+    {
+      "tick": 186651,
+      "sqrtPrice": "208349301757657711453628"
+    },
+    {
+      "tick": 187031,
+      "sqrtPrice": "212345583138703166029287"
+    },
+    {
+      "tick": 190809,
+      "sqrtPrice": "256494087140334643955705"
+    },
+    {
+      "tick": 192212,
+      "sqrtPrice": "275132308833380703623809"
+    },
+    {
+      "tick": 193729,
+      "sqrtPrice": "296811813306656929440824"
+    },
+    {
+      "tick": 195655,
+      "sqrtPrice": "326814750477812339892985"
+    },
+    {
+      "tick": 206979,
+      "sqrtPrice": "575687621589242116155360"
+    },
+    {
+      "tick": 206986,
+      "sqrtPrice": "575889137444391127838885"
+    },
+    {
+      "tick": 208632,
+      "sqrtPrice": "625287195961591210876242"
+    },
+    {
+      "tick": 209899,
+      "sqrtPrice": "666178658413328441783352"
+    },
+    {
+      "tick": 211277,
+      "sqrtPrice": "713694104644464232879616"
+    },
+    {
+      "tick": 216122,
+      "sqrtPrice": "909315695787638758854508"
+    },
+    {
+      "tick": 218903,
+      "sqrtPrice": "1044961563040101240956832"
+    },
+    {
+      "tick": 220718,
+      "sqrtPrice": "1144222727368122741361995"
+    },
+    {
+      "tick": 221183,
+      "sqrtPrice": "1171136217148997326678548"
+    },
+    {
+      "tick": 224205,
+      "sqrtPrice": "1362153425841921803737297"
+    },
+    {
+      "tick": 232951,
+      "sqrtPrice": "2109276473865016203327570"
+    },
+    {
+      "tick": 233403,
+      "sqrtPrice": "2157486432391483482371744"
+    },
+    {
+      "tick": 233929,
+      "sqrtPrice": "2214978153490853669823956"
+    },
+    {
+      "tick": 238862,
+      "sqrtPrice": "2834541537080181392362546"
+    },
+    {
+      "tick": 240549,
+      "sqrtPrice": "3083995484616559036949355"
+    },
+    {
+      "tick": 242327,
+      "sqrtPrice": "3370703737893348325974777"
+    },
+    {
+      "tick": 245474,
+      "sqrtPrice": "3945058092883553163437914"
+    },
+    {
+      "tick": 248046,
+      "sqrtPrice": "4486429843179934675984172"
+    },
+    {
+      "tick": 250713,
+      "sqrtPrice": "5126384235369820607002647"
+    },
+    {
+      "tick": 252044,
+      "sqrtPrice": "5479135077793277584625625"
+    },
+    {
+      "tick": 253314,
+      "sqrtPrice": "5838325820651967577127390"
+    },
+    {
+      "tick": 256757,
+      "sqrtPrice": "6935030656250741058703353"
+    },
+    {
+      "tick": 257140,
+      "sqrtPrice": "7069109497141745816063382"
+    },
+    {
+      "tick": 260859,
+      "sqrtPrice": "8513687989299686825849037"
+    },
+    {
+      "tick": 261130,
+      "sqrtPrice": "8629827724502851676543255"
+    },
+    {
+      "tick": 262143,
+      "sqrtPrice": "9078164368957539035107395"
+    },
+    {
+      "tick": 262144,
+      "sqrtPrice": "9078618265828848800676189"
+    },
+    {
+      "tick": 262145,
+      "sqrtPrice": "9079072185394434789010905"
+    },
+    {
+      "tick": 263267,
+      "sqrtPrice": "9602939027847520142623632"
+    },
+    {
+      "tick": 265021,
+      "sqrtPrice": "10483103972752750682746780"
+    },
+    {
+      "tick": 266717,
+      "sqrtPrice": "11410803429831863749300111"
+    },
+    {
+      "tick": 268699,
+      "sqrtPrice": "12599480982692353865631464"
+    },
+    {
+      "tick": 270209,
+      "sqrtPrice": "13587521659355498076732698"
+    },
+    {
+      "tick": 271142,
+      "sqrtPrice": "14236363684881384852723701"
+    },
+    {
+      "tick": 277930,
+      "sqrtPrice": "19989008456329977417963139"
+    },
+    {
+      "tick": 278771,
+      "sqrtPrice": "20847425073359664483954055"
+    },
+    {
+      "tick": 281041,
+      "sqrtPrice": "23352983951743760490153368"
+    },
+    {
+      "tick": 281099,
+      "sqrtPrice": "23420802503705958251030763"
+    },
+    {
+      "tick": 284379,
+      "sqrtPrice": "27594498520094218791479847"
+    },
+    {
+      "tick": 284607,
+      "sqrtPrice": "27910859818810514313851297"
+    },
+    {
+      "tick": 285553,
+      "sqrtPrice": "29262694779192310367220996"
+    },
+    {
+      "tick": 289559,
+      "sqrtPrice": "35751902150644811024725837"
+    },
+    {
+      "tick": 299662,
+      "sqrtPrice": "59247774546862468665777741"
+    },
+    {
+      "tick": 300335,
+      "sqrtPrice": "61275282301763257658134141"
+    },
+    {
+      "tick": 301085,
+      "sqrtPrice": "63616613936954779618200508"
+    },
+    {
+      "tick": 307828,
+      "sqrtPrice": "89122141499232324840012659"
+    },
+    {
+      "tick": 313673,
+      "sqrtPrice": "119371824064812866686597281"
+    },
+    {
+      "tick": 315726,
+      "sqrtPrice": "132275657779583770934796974"
+    },
+    {
+      "tick": 318659,
+      "sqrtPrice": "153167291045365024131686015"
+    },
+    {
+      "tick": 324527,
+      "sqrtPrice": "205391119326303544881138108"
+    },
+    {
+      "tick": 335233,
+      "sqrtPrice": "350790541454269351585030019"
+    },
+    {
+      "tick": 335955,
+      "sqrtPrice": "363684776009307285989870873"
+    },
+    {
+      "tick": 336426,
+      "sqrtPrice": "372350760670698636806763757"
+    },
+    {
+      "tick": 339538,
+      "sqrtPrice": "435035890927682536562444502"
+    },
+    {
+      "tick": 339542,
+      "sqrtPrice": "435122902456226982346582356"
+    },
+    {
+      "tick": 340122,
+      "sqrtPrice": "447925567958595230812190023"
+    },
+    {
+      "tick": 342864,
+      "sqrtPrice": "513741500235144231683477010"
+    },
+    {
+      "tick": 343264,
+      "sqrtPrice": "524119242882683785325629664"
+    },
+    {
+      "tick": 343610,
+      "sqrtPrice": "533264930618168802730228915"
+    },
+    {
+      "tick": 349535,
+      "sqrtPrice": "717127425183759936306629848"
+    },
+    {
+      "tick": 352354,
+      "sqrtPrice": "825671089675284656217650105"
+    },
+    {
+      "tick": 354614,
+      "sqrtPrice": "924442495346232773406025921"
+    },
+    {
+      "tick": 355261,
+      "sqrtPrice": "954835649288790778556081554"
+    },
+    {
+      "tick": 355495,
+      "sqrtPrice": "966072270623517615893811154"
+    },
+    {
+      "tick": 357524,
+      "sqrtPrice": "1069218806642288702620659232"
+    },
+    {
+      "tick": 362293,
+      "sqrtPrice": "1357122124669128779995924645"
+    },
+    {
+      "tick": 362688,
+      "sqrtPrice": "1384190352180533956485084334"
+    },
+    {
+      "tick": 362807,
+      "sqrtPrice": "1392450421116838402368533609"
+    },
+    {
+      "tick": 364408,
+      "sqrtPrice": "1508492919284155759090456567"
+    },
+    {
+      "tick": 365098,
+      "sqrtPrice": "1561441387232872237851399860"
+    },
+    {
+      "tick": 369359,
+      "sqrtPrice": "1932179632692876256031735477"
+    },
+    {
+      "tick": 374821,
+      "sqrtPrice": "2538910507515098958648768628"
+    },
+    {
+      "tick": 374932,
+      "sqrtPrice": "2553039927245725289662727819"
+    },
+    {
+      "tick": 376925,
+      "sqrtPrice": "2820544059700382868398979609"
+    },
+    {
+      "tick": 377845,
+      "sqrtPrice": "2953312717714612760888414719"
+    },
+    {
+      "tick": 379541,
+      "sqrtPrice": "3214665329682387376387039905"
+    },
+    {
+      "tick": 381007,
+      "sqrtPrice": "3459138573908341562633733718"
+    },
+    {
+      "tick": 382059,
+      "sqrtPrice": "3645949995133958106180408872"
+    },
+    {
+      "tick": 385568,
+      "sqrtPrice": "4345140912965696209139639836"
+    },
+    {
+      "tick": 388703,
+      "sqrtPrice": "5082485188375825287565318145"
+    },
+    {
+      "tick": 392855,
+      "sqrtPrice": "6255055225947260711383596792"
+    },
+    {
+      "tick": 395500,
+      "sqrtPrice": "7139432996255250569518163263"
+    },
+    {
+      "tick": 398628,
+      "sqrtPrice": "8348029653946239797352456499"
+    },
+    {
+      "tick": 401784,
+      "sqrtPrice": "9774897813513191673581490151"
+    },
+    {
+      "tick": 402017,
+      "sqrtPrice": "9889435533088840488887105480"
+    },
+    {
+      "tick": 405512,
+      "sqrtPrice": "11777704941889487320927074353"
+    },
+    {
+      "tick": 409994,
+      "sqrtPrice": "14736053768984715846221749212"
+    },
+    {
+      "tick": 412318,
+      "sqrtPrice": "16551741431120485276641771720"
+    },
+    {
+      "tick": 417135,
+      "sqrtPrice": "21059026425205913399270881091"
+    },
+    {
+      "tick": 419192,
+      "sqrtPrice": "23340128557049544815619187598"
+    },
+    {
+      "tick": 422595,
+      "sqrtPrice": "27669082315474718396780713991"
+    },
+    {
+      "tick": 427567,
+      "sqrtPrice": "35477659862916508967317417453"
+    },
+    {
+      "tick": 429363,
+      "sqrtPrice": "38810805846460342319656780772"
+    },
+    {
+      "tick": 430234,
+      "sqrtPrice": "40538272654712630807040043211"
+    },
+    {
+      "tick": 432604,
+      "sqrtPrice": "45637995630996593587780439374"
+    },
+    {
+      "tick": 434611,
+      "sqrtPrice": "50455188702583091089732906671"
+    },
+    {
+      "tick": 436782,
+      "sqrtPrice": "56240107715810150444302706211"
+    },
+    {
+      "tick": 436938,
+      "sqrtPrice": "56680473732984726909400198512"
+    },
+    {
+      "tick": 438150,
+      "sqrtPrice": "60221338101050255004686790686"
+    },
+    {
+      "tick": 438647,
+      "sqrtPrice": "61736510647998132062092310188"
+    },
+    {
+      "tick": 438876,
+      "sqrtPrice": "62447420341590015260178912382"
+    },
+    {
+      "tick": 439865,
+      "sqrtPrice": "65612908716244739864848629843"
+    },
+    {
+      "tick": 443136,
+      "sqrtPrice": "77270656558425056048541138890"
+    },
+    {
+      "tick": 443391,
+      "sqrtPrice": "78262114974396840071279020811"
+    },
+    {
+      "tick": 443392,
+      "sqrtPrice": "78266027982322807271782446056"
+    },
+    {
+      "tick": 443519,
+      "sqrtPrice": "78764573540162181914563745630"
+    },
+    {
+      "tick": 443520,
+      "sqrtPrice": "78768511670388395576650426747"
+    },
+    {
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326"
+    },
+    {
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151"
+    },
+    {
+      "tick": 443600,
+      "sqrtPrice": "79084200890414257525634219231"
+    },
+    {
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126"
+    },
+    {
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025"
+    },
+    {
+      "tick": 443630,
+      "sqrtPrice": "79202910266154922620747521253"
+    },
+    {
+      "tick": 443631,
+      "sqrtPrice": "79206870312669542406711827230"
+    },
+    {
+      "tick": 443632,
+      "sqrtPrice": "79210830557181538113009596008"
+    },
+    {
+      "tick": 443635,
+      "sqrtPrice": "79222712478800779441888593664"
+    },
+    {
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055"
+    }
+  ],
+  "tickArrayIndexes": [
+    {
+      "tick": -443636,
+      "tickSpacing": 1,
+      "index": -3466
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 1,
+      "index": -3466
+    },
+    {
+      "tick": -396718,
+      "tickSpacing": 1,
+      "index": -3100
+    },
+    {
+      "tick": -329822,
+      "tickSpacing": 1,
+      "index": -2577
+    },
+    {
+      "tick": -237320,
+      "tickSpacing": 1,
+      "index": -1855
+    },
+    {
+      "tick": -211655,
+      "tickSpacing": 1,
+      "index": -1654
+    },
+    {
+      "tick": -187737,
+      "tickSpacing": 1,
+      "index": -1467
+    },
+    {
+      "tick": -182332,
+      "tickSpacing": 1,
+      "index": -1425
+    },
+    {
+      "tick": -130751,
+      "tickSpacing": 1,
+      "index": -1022
+    },
+    {
+      "tick": -122343,
+      "tickSpacing": 1,
+      "index": -956
+    },
+    {
+      "tick": -100346,
+      "tickSpacing": 1,
+      "index": -784
+    },
+    {
+      "tick": -76319,
+      "tickSpacing": 1,
+      "index": -597
+    },
+    {
+      "tick": -74232,
+      "tickSpacing": 1,
+      "index": -580
+    },
+    {
+      "tick": -64357,
+      "tickSpacing": 1,
+      "index": -503
+    },
+    {
+      "tick": -53475,
+      "tickSpacing": 1,
+      "index": -418
+    },
+    {
+      "tick": -53474,
+      "tickSpacing": 1,
+      "index": -418
+    },
+    {
+      "tick": -53473,
+      "tickSpacing": 1,
+      "index": -418
+    },
+    {
+      "tick": -386,
+      "tickSpacing": 1,
+      "index": -4
+    },
+    {
+      "tick": -385,
+      "tickSpacing": 1,
+      "index": -4
+    },
+    {
+      "tick": -384,
+      "tickSpacing": 1,
+      "index": -3
+    },
+    {
+      "tick": -383,
+      "tickSpacing": 1,
+      "index": -3
+    },
+    {
+      "tick": -382,
+      "tickSpacing": 1,
+      "index": -3
+    },
+    {
+      "tick": -258,
+      "tickSpacing": 1,
+      "index": -3
+    },
+    {
+      "tick": -257,
+      "tickSpacing": 1,
+      "index": -3
+    },
+    {
+      "tick": -256,
+      "tickSpacing": 1,
+      "index": -2
+    },
+    {
+      "tick": -255,
+      "tickSpacing": 1,
+      "index": -2
+    },
+    {
+      "tick": -254,
+      "tickSpacing": 1,
+      "index": -2
+    },
+    {
+      "tick": -130,
+      "tickSpacing": 1,
+      "index": -2
+    },
+    {
+      "tick": -129,
+      "tickSpacing": 1,
+      "index": -2
+    },
+    {
+      "tick": -128,
+      "tickSpacing": 1,
+      "index": -1
+    },
+    {
+      "tick": -127,
+      "tickSpacing": 1,
+      "index": -1
+    },
+    {
+      "tick": -126,
+      "tickSpacing": 1,
+      "index": -1
+    },
+    {
+      "tick": -2,
+      "tickSpacing": 1,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 1,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 1,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 1,
+      "index": 0
+    },
+    {
+      "tick": 2,
+      "tickSpacing": 1,
+      "index": 0
+    },
+    {
+      "tick": 126,
+      "tickSpacing": 1,
+      "index": 0
+    },
+    {
+      "tick": 127,
+      "tickSpacing": 1,
+      "index": 0
+    },
+    {
+      "tick": 128,
+      "tickSpacing": 1,
+      "index": 1
+    },
+    {
+      "tick": 129,
+      "tickSpacing": 1,
+      "index": 1
+    },
+    {
+      "tick": 130,
+      "tickSpacing": 1,
+      "index": 1
+    },
+    {
+      "tick": 254,
+      "tickSpacing": 1,
+      "index": 1
+    },
+    {
+      "tick": 255,
+      "tickSpacing": 1,
+      "index": 1
+    },
+    {
+      "tick": 256,
+      "tickSpacing": 1,
+      "index": 2
+    },
+    {
+      "tick": 257,
+      "tickSpacing": 1,
+      "index": 2
+    },
+    {
+      "tick": 258,
+      "tickSpacing": 1,
+      "index": 2
+    },
+    {
+      "tick": 10166,
+      "tickSpacing": 1,
+      "index": 79
+    },
+    {
+      "tick": 32269,
+      "tickSpacing": 1,
+      "index": 252
+    },
+    {
+      "tick": 44961,
+      "tickSpacing": 1,
+      "index": 351
+    },
+    {
+      "tick": 146977,
+      "tickSpacing": 1,
+      "index": 1148
+    },
+    {
+      "tick": 235230,
+      "tickSpacing": 1,
+      "index": 1837
+    },
+    {
+      "tick": 259331,
+      "tickSpacing": 1,
+      "index": 2026
+    },
+    {
+      "tick": 289096,
+      "tickSpacing": 1,
+      "index": 2258
+    },
+    {
+      "tick": 292611,
+      "tickSpacing": 1,
+      "index": 2286
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 1,
+      "index": 3465
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 1,
+      "index": 3465
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 2,
+      "index": -1733
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 2,
+      "index": -1733
+    },
+    {
+      "tick": -415263,
+      "tickSpacing": 2,
+      "index": -1623
+    },
+    {
+      "tick": -391365,
+      "tickSpacing": 2,
+      "index": -1529
+    },
+    {
+      "tick": -351006,
+      "tickSpacing": 2,
+      "index": -1372
+    },
+    {
+      "tick": -335865,
+      "tickSpacing": 2,
+      "index": -1312
+    },
+    {
+      "tick": -296988,
+      "tickSpacing": 2,
+      "index": -1161
+    },
+    {
+      "tick": -291871,
+      "tickSpacing": 2,
+      "index": -1141
+    },
+    {
+      "tick": -221662,
+      "tickSpacing": 2,
+      "index": -866
+    },
+    {
+      "tick": -220437,
+      "tickSpacing": 2,
+      "index": -862
+    },
+    {
+      "tick": -217893,
+      "tickSpacing": 2,
+      "index": -852
+    },
+    {
+      "tick": -212013,
+      "tickSpacing": 2,
+      "index": -829
+    },
+    {
+      "tick": -203400,
+      "tickSpacing": 2,
+      "index": -795
+    },
+    {
+      "tick": -196361,
+      "tickSpacing": 2,
+      "index": -768
+    },
+    {
+      "tick": -193462,
+      "tickSpacing": 2,
+      "index": -756
+    },
+    {
+      "tick": -141435,
+      "tickSpacing": 2,
+      "index": -553
+    },
+    {
+      "tick": -85774,
+      "tickSpacing": 2,
+      "index": -336
+    },
+    {
+      "tick": -771,
+      "tickSpacing": 2,
+      "index": -4
+    },
+    {
+      "tick": -770,
+      "tickSpacing": 2,
+      "index": -4
+    },
+    {
+      "tick": -769,
+      "tickSpacing": 2,
+      "index": -4
+    },
+    {
+      "tick": -768,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -767,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -766,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -765,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -515,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -514,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -513,
+      "tickSpacing": 2,
+      "index": -3
+    },
+    {
+      "tick": -512,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -511,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -510,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -509,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -259,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -258,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -257,
+      "tickSpacing": 2,
+      "index": -2
+    },
+    {
+      "tick": -256,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": -255,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": -254,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": -253,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": -3,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": -2,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 2,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 2,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 3,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 253,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 254,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 255,
+      "tickSpacing": 2,
+      "index": 0
+    },
+    {
+      "tick": 256,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 257,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 258,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 259,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 509,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 510,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 511,
+      "tickSpacing": 2,
+      "index": 1
+    },
+    {
+      "tick": 512,
+      "tickSpacing": 2,
+      "index": 2
+    },
+    {
+      "tick": 513,
+      "tickSpacing": 2,
+      "index": 2
+    },
+    {
+      "tick": 514,
+      "tickSpacing": 2,
+      "index": 2
+    },
+    {
+      "tick": 515,
+      "tickSpacing": 2,
+      "index": 2
+    },
+    {
+      "tick": 29807,
+      "tickSpacing": 2,
+      "index": 116
+    },
+    {
+      "tick": 241506,
+      "tickSpacing": 2,
+      "index": 943
+    },
+    {
+      "tick": 271165,
+      "tickSpacing": 2,
+      "index": 1059
+    },
+    {
+      "tick": 307275,
+      "tickSpacing": 2,
+      "index": 1200
+    },
+    {
+      "tick": 408243,
+      "tickSpacing": 2,
+      "index": 1594
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 2,
+      "index": 1732
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 2,
+      "index": 1732
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 10,
+      "index": -347
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 10,
+      "index": -347
+    },
+    {
+      "tick": -443630,
+      "tickSpacing": 10,
+      "index": -347
+    },
+    {
+      "tick": -386883,
+      "tickSpacing": 10,
+      "index": -303
+    },
+    {
+      "tick": -352645,
+      "tickSpacing": 10,
+      "index": -276
+    },
+    {
+      "tick": -330065,
+      "tickSpacing": 10,
+      "index": -258
+    },
+    {
+      "tick": -327575,
+      "tickSpacing": 10,
+      "index": -256
+    },
+    {
+      "tick": -285963,
+      "tickSpacing": 10,
+      "index": -224
+    },
+    {
+      "tick": -149964,
+      "tickSpacing": 10,
+      "index": -118
+    },
+    {
+      "tick": -144112,
+      "tickSpacing": 10,
+      "index": -113
+    },
+    {
+      "tick": -140089,
+      "tickSpacing": 10,
+      "index": -110
+    },
+    {
+      "tick": -82344,
+      "tickSpacing": 10,
+      "index": -65
+    },
+    {
+      "tick": -36219,
+      "tickSpacing": 10,
+      "index": -29
+    },
+    {
+      "tick": -3851,
+      "tickSpacing": 10,
+      "index": -4
+    },
+    {
+      "tick": -3850,
+      "tickSpacing": 10,
+      "index": -4
+    },
+    {
+      "tick": -3841,
+      "tickSpacing": 10,
+      "index": -4
+    },
+    {
+      "tick": -3840,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -3839,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -3831,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -3830,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -3829,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -2571,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -2570,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -2561,
+      "tickSpacing": 10,
+      "index": -3
+    },
+    {
+      "tick": -2560,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -2559,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -2551,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -2550,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -2549,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -1291,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -1290,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -1281,
+      "tickSpacing": 10,
+      "index": -2
+    },
+    {
+      "tick": -1280,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -1279,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -1271,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -1270,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -1269,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -11,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -10,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 10,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 9,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 10,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 11,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 1269,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 1270,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 1279,
+      "tickSpacing": 10,
+      "index": 0
+    },
+    {
+      "tick": 1280,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 1281,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 1289,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 1290,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 1291,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 2549,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 2550,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 2559,
+      "tickSpacing": 10,
+      "index": 1
+    },
+    {
+      "tick": 2560,
+      "tickSpacing": 10,
+      "index": 2
+    },
+    {
+      "tick": 2561,
+      "tickSpacing": 10,
+      "index": 2
+    },
+    {
+      "tick": 2569,
+      "tickSpacing": 10,
+      "index": 2
+    },
+    {
+      "tick": 2570,
+      "tickSpacing": 10,
+      "index": 2
+    },
+    {
+      "tick": 2571,
+      "tickSpacing": 10,
+      "index": 2
+    },
+    {
+      "tick": 12127,
+      "tickSpacing": 10,
+      "index": 9
+    },
+    {
+      "tick": 16622,
+      "tickSpacing": 10,
+      "index": 12
+    },
+    {
+      "tick": 24107,
+      "tickSpacing": 10,
+      "index": 18
+    },
+    {
+      "tick": 26240,
+      "tickSpacing": 10,
+      "index": 20
+    },
+    {
+      "tick": 126395,
+      "tickSpacing": 10,
+      "index": 98
+    },
+    {
+      "tick": 213762,
+      "tickSpacing": 10,
+      "index": 167
+    },
+    {
+      "tick": 250864,
+      "tickSpacing": 10,
+      "index": 195
+    },
+    {
+      "tick": 299675,
+      "tickSpacing": 10,
+      "index": 234
+    },
+    {
+      "tick": 421563,
+      "tickSpacing": 10,
+      "index": 329
+    },
+    {
+      "tick": 422727,
+      "tickSpacing": 10,
+      "index": 330
+    },
+    {
+      "tick": 443630,
+      "tickSpacing": 10,
+      "index": 346
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 10,
+      "index": 346
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 10,
+      "index": 346
+    },
+    {
+      "tick": -53488,
+      "tickSpacing": 16,
+      "index": -27
+    },
+    {
+      "tick": -53474,
+      "tickSpacing": 16,
+      "index": -27
+    },
+    {
+      "tick": -53473,
+      "tickSpacing": 16,
+      "index": -27
+    },
+    {
+      "tick": -53472,
+      "tickSpacing": 16,
+      "index": -27
+    },
+    {
+      "tick": -53471,
+      "tickSpacing": 16,
+      "index": -27
+    },
+    {
+      "tick": 443631,
+      "tickSpacing": 16,
+      "index": 216
+    },
+    {
+      "tick": 443632,
+      "tickSpacing": 16,
+      "index": 216
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 32,
+      "index": -109
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 32,
+      "index": -109
+    },
+    {
+      "tick": -443616,
+      "tickSpacing": 32,
+      "index": -109
+    },
+    {
+      "tick": -436604,
+      "tickSpacing": 32,
+      "index": -107
+    },
+    {
+      "tick": -410791,
+      "tickSpacing": 32,
+      "index": -101
+    },
+    {
+      "tick": -370953,
+      "tickSpacing": 32,
+      "index": -91
+    },
+    {
+      "tick": -332299,
+      "tickSpacing": 32,
+      "index": -82
+    },
+    {
+      "tick": -275253,
+      "tickSpacing": 32,
+      "index": -68
+    },
+    {
+      "tick": -267431,
+      "tickSpacing": 32,
+      "index": -66
+    },
+    {
+      "tick": -208748,
+      "tickSpacing": 32,
+      "index": -51
+    },
+    {
+      "tick": -166835,
+      "tickSpacing": 32,
+      "index": -41
+    },
+    {
+      "tick": -166387,
+      "tickSpacing": 32,
+      "index": -41
+    },
+    {
+      "tick": -122592,
+      "tickSpacing": 32,
+      "index": -30
+    },
+    {
+      "tick": -122561,
+      "tickSpacing": 32,
+      "index": -30
+    },
+    {
+      "tick": -122560,
+      "tickSpacing": 32,
+      "index": -30
+    },
+    {
+      "tick": -122559,
+      "tickSpacing": 32,
+      "index": -30
+    },
+    {
+      "tick": -122555,
+      "tickSpacing": 32,
+      "index": -30
+    },
+    {
+      "tick": -113624,
+      "tickSpacing": 32,
+      "index": -28
+    },
+    {
+      "tick": -106496,
+      "tickSpacing": 32,
+      "index": -26
+    },
+    {
+      "tick": -106465,
+      "tickSpacing": 32,
+      "index": -26
+    },
+    {
+      "tick": -106464,
+      "tickSpacing": 32,
+      "index": -26
+    },
+    {
+      "tick": -106463,
+      "tickSpacing": 32,
+      "index": -26
+    },
+    {
+      "tick": -106460,
+      "tickSpacing": 32,
+      "index": -26
+    },
+    {
+      "tick": -99552,
+      "tickSpacing": 32,
+      "index": -25
+    },
+    {
+      "tick": -99528,
+      "tickSpacing": 32,
+      "index": -25
+    },
+    {
+      "tick": -99521,
+      "tickSpacing": 32,
+      "index": -25
+    },
+    {
+      "tick": -99520,
+      "tickSpacing": 32,
+      "index": -25
+    },
+    {
+      "tick": -99519,
+      "tickSpacing": 32,
+      "index": -25
+    },
+    {
+      "tick": -60448,
+      "tickSpacing": 32,
+      "index": -15
+    },
+    {
+      "tick": -60417,
+      "tickSpacing": 32,
+      "index": -15
+    },
+    {
+      "tick": -60416,
+      "tickSpacing": 32,
+      "index": -15
+    },
+    {
+      "tick": -60415,
+      "tickSpacing": 32,
+      "index": -15
+    },
+    {
+      "tick": -60406,
+      "tickSpacing": 32,
+      "index": -15
+    },
+    {
+      "tick": -53536,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53505,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53504,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53503,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53489,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53488,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53487,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53474,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53473,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53472,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -53471,
+      "tickSpacing": 32,
+      "index": -14
+    },
+    {
+      "tick": -30464,
+      "tickSpacing": 32,
+      "index": -8
+    },
+    {
+      "tick": -30447,
+      "tickSpacing": 32,
+      "index": -8
+    },
+    {
+      "tick": -30433,
+      "tickSpacing": 32,
+      "index": -8
+    },
+    {
+      "tick": -30432,
+      "tickSpacing": 32,
+      "index": -8
+    },
+    {
+      "tick": -30431,
+      "tickSpacing": 32,
+      "index": -8
+    },
+    {
+      "tick": -29249,
+      "tickSpacing": 32,
+      "index": -8
+    },
+    {
+      "tick": -12321,
+      "tickSpacing": 32,
+      "index": -4
+    },
+    {
+      "tick": -12320,
+      "tickSpacing": 32,
+      "index": -4
+    },
+    {
+      "tick": -12289,
+      "tickSpacing": 32,
+      "index": -4
+    },
+    {
+      "tick": -12288,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -12287,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -12257,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -12256,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -12255,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -8225,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -8224,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -8193,
+      "tickSpacing": 32,
+      "index": -3
+    },
+    {
+      "tick": -8192,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -8191,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -8161,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -8160,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -8159,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -7456,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -7425,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -7424,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -7423,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -7420,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -4129,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -4128,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -4097,
+      "tickSpacing": 32,
+      "index": -2
+    },
+    {
+      "tick": -4096,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -4095,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -4065,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -4064,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -4063,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -33,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -32,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 32,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 31,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 32,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 33,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 4063,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 4064,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 4095,
+      "tickSpacing": 32,
+      "index": 0
+    },
+    {
+      "tick": 4096,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 4097,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 4127,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 4128,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 4129,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 8159,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 8160,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 8191,
+      "tickSpacing": 32,
+      "index": 1
+    },
+    {
+      "tick": 8192,
+      "tickSpacing": 32,
+      "index": 2
+    },
+    {
+      "tick": 8193,
+      "tickSpacing": 32,
+      "index": 2
+    },
+    {
+      "tick": 8223,
+      "tickSpacing": 32,
+      "index": 2
+    },
+    {
+      "tick": 8224,
+      "tickSpacing": 32,
+      "index": 2
+    },
+    {
+      "tick": 8225,
+      "tickSpacing": 32,
+      "index": 2
+    },
+    {
+      "tick": 40868,
+      "tickSpacing": 32,
+      "index": 9
+    },
+    {
+      "tick": 166489,
+      "tickSpacing": 32,
+      "index": 40
+    },
+    {
+      "tick": 185239,
+      "tickSpacing": 32,
+      "index": 45
+    },
+    {
+      "tick": 190769,
+      "tickSpacing": 32,
+      "index": 46
+    },
+    {
+      "tick": 206821,
+      "tickSpacing": 32,
+      "index": 50
+    },
+    {
+      "tick": 221887,
+      "tickSpacing": 32,
+      "index": 54
+    },
+    {
+      "tick": 245634,
+      "tickSpacing": 32,
+      "index": 59
+    },
+    {
+      "tick": 286171,
+      "tickSpacing": 32,
+      "index": 69
+    },
+    {
+      "tick": 332811,
+      "tickSpacing": 32,
+      "index": 81
+    },
+    {
+      "tick": 443615,
+      "tickSpacing": 32,
+      "index": 108
+    },
+    {
+      "tick": 443616,
+      "tickSpacing": 32,
+      "index": 108
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 32,
+      "index": 108
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 32,
+      "index": 108
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 64,
+      "index": -55
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 64,
+      "index": -55
+    },
+    {
+      "tick": -443584,
+      "tickSpacing": 64,
+      "index": -55
+    },
+    {
+      "tick": -429368,
+      "tickSpacing": 64,
+      "index": -53
+    },
+    {
+      "tick": -311698,
+      "tickSpacing": 64,
+      "index": -39
+    },
+    {
+      "tick": -278515,
+      "tickSpacing": 64,
+      "index": -34
+    },
+    {
+      "tick": -239225,
+      "tickSpacing": 64,
+      "index": -30
+    },
+    {
+      "tick": -184237,
+      "tickSpacing": 64,
+      "index": -23
+    },
+    {
+      "tick": -122624,
+      "tickSpacing": 64,
+      "index": -15
+    },
+    {
+      "tick": -122561,
+      "tickSpacing": 64,
+      "index": -15
+    },
+    {
+      "tick": -122560,
+      "tickSpacing": 64,
+      "index": -15
+    },
+    {
+      "tick": -122559,
+      "tickSpacing": 64,
+      "index": -15
+    },
+    {
+      "tick": -122555,
+      "tickSpacing": 64,
+      "index": -15
+    },
+    {
+      "tick": -106496,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -106460,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -106433,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -106432,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -106431,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -100580,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -99584,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -99528,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -99521,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -99520,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -99519,
+      "tickSpacing": 64,
+      "index": -13
+    },
+    {
+      "tick": -80543,
+      "tickSpacing": 64,
+      "index": -10
+    },
+    {
+      "tick": -60480,
+      "tickSpacing": 64,
+      "index": -8
+    },
+    {
+      "tick": -60417,
+      "tickSpacing": 64,
+      "index": -8
+    },
+    {
+      "tick": -60416,
+      "tickSpacing": 64,
+      "index": -8
+    },
+    {
+      "tick": -60415,
+      "tickSpacing": 64,
+      "index": -8
+    },
+    {
+      "tick": -60406,
+      "tickSpacing": 64,
+      "index": -8
+    },
+    {
+      "tick": -56229,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53568,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53505,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53504,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53503,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53474,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53472,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53471,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53441,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53440,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -53439,
+      "tickSpacing": 64,
+      "index": -7
+    },
+    {
+      "tick": -30528,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -30465,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -30464,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -30463,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -30447,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -24641,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -24640,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -24577,
+      "tickSpacing": 64,
+      "index": -4
+    },
+    {
+      "tick": -24576,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -24575,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -24513,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -24512,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -24511,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -16449,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -16448,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -16385,
+      "tickSpacing": 64,
+      "index": -3
+    },
+    {
+      "tick": -16384,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -16383,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -16321,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -16320,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -16319,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -8257,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -8256,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -8193,
+      "tickSpacing": 64,
+      "index": -2
+    },
+    {
+      "tick": -8192,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -8191,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -8129,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -8128,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -8127,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -7488,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -7425,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -7424,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -7423,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -7420,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -2520,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -65,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -64,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 64,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 63,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 64,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 65,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 8127,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 8128,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 8191,
+      "tickSpacing": 64,
+      "index": 0
+    },
+    {
+      "tick": 8192,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 8193,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 8255,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 8256,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 8257,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 9397,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 15192,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 16319,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 16320,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 16383,
+      "tickSpacing": 64,
+      "index": 1
+    },
+    {
+      "tick": 16384,
+      "tickSpacing": 64,
+      "index": 2
+    },
+    {
+      "tick": 16385,
+      "tickSpacing": 64,
+      "index": 2
+    },
+    {
+      "tick": 16447,
+      "tickSpacing": 64,
+      "index": 2
+    },
+    {
+      "tick": 16448,
+      "tickSpacing": 64,
+      "index": 2
+    },
+    {
+      "tick": 16449,
+      "tickSpacing": 64,
+      "index": 2
+    },
+    {
+      "tick": 197592,
+      "tickSpacing": 64,
+      "index": 24
+    },
+    {
+      "tick": 219186,
+      "tickSpacing": 64,
+      "index": 26
+    },
+    {
+      "tick": 221043,
+      "tickSpacing": 64,
+      "index": 26
+    },
+    {
+      "tick": 229386,
+      "tickSpacing": 64,
+      "index": 28
+    },
+    {
+      "tick": 283130,
+      "tickSpacing": 64,
+      "index": 34
+    },
+    {
+      "tick": 320175,
+      "tickSpacing": 64,
+      "index": 39
+    },
+    {
+      "tick": 344370,
+      "tickSpacing": 64,
+      "index": 42
+    },
+    {
+      "tick": 395861,
+      "tickSpacing": 64,
+      "index": 48
+    },
+    {
+      "tick": 441412,
+      "tickSpacing": 64,
+      "index": 53
+    },
+    {
+      "tick": 443583,
+      "tickSpacing": 64,
+      "index": 54
+    },
+    {
+      "tick": 443584,
+      "tickSpacing": 64,
+      "index": 54
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 64,
+      "index": 54
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 64,
+      "index": 54
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 100,
+      "index": -35
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 100,
+      "index": -35
+    },
+    {
+      "tick": -443600,
+      "tickSpacing": 100,
+      "index": -35
+    },
+    {
+      "tick": -437324,
+      "tickSpacing": 100,
+      "index": -35
+    },
+    {
+      "tick": -364364,
+      "tickSpacing": 100,
+      "index": -29
+    },
+    {
+      "tick": -282750,
+      "tickSpacing": 100,
+      "index": -23
+    },
+    {
+      "tick": -270015,
+      "tickSpacing": 100,
+      "index": -22
+    },
+    {
+      "tick": -238202,
+      "tickSpacing": 100,
+      "index": -19
+    },
+    {
+      "tick": -178492,
+      "tickSpacing": 100,
+      "index": -14
+    },
+    {
+      "tick": -38501,
+      "tickSpacing": 100,
+      "index": -4
+    },
+    {
+      "tick": -38500,
+      "tickSpacing": 100,
+      "index": -4
+    },
+    {
+      "tick": -38401,
+      "tickSpacing": 100,
+      "index": -4
+    },
+    {
+      "tick": -38400,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -38399,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -38301,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -38300,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -38299,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -37466,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -25701,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -25700,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -25601,
+      "tickSpacing": 100,
+      "index": -3
+    },
+    {
+      "tick": -25600,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -25599,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -25501,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -25500,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -25499,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -12901,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -12900,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -12801,
+      "tickSpacing": 100,
+      "index": -2
+    },
+    {
+      "tick": -12800,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -12799,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -12701,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -12700,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -12699,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -430,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -101,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -100,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 100,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 99,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 100,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 101,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 12699,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 12700,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 12799,
+      "tickSpacing": 100,
+      "index": 0
+    },
+    {
+      "tick": 12800,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 12801,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 12899,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 12900,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 12901,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 25499,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 25500,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 25599,
+      "tickSpacing": 100,
+      "index": 1
+    },
+    {
+      "tick": 25600,
+      "tickSpacing": 100,
+      "index": 2
+    },
+    {
+      "tick": 25601,
+      "tickSpacing": 100,
+      "index": 2
+    },
+    {
+      "tick": 25699,
+      "tickSpacing": 100,
+      "index": 2
+    },
+    {
+      "tick": 25700,
+      "tickSpacing": 100,
+      "index": 2
+    },
+    {
+      "tick": 25701,
+      "tickSpacing": 100,
+      "index": 2
+    },
+    {
+      "tick": 70517,
+      "tickSpacing": 100,
+      "index": 5
+    },
+    {
+      "tick": 129451,
+      "tickSpacing": 100,
+      "index": 10
+    },
+    {
+      "tick": 130728,
+      "tickSpacing": 100,
+      "index": 10
+    },
+    {
+      "tick": 139535,
+      "tickSpacing": 100,
+      "index": 10
+    },
+    {
+      "tick": 154690,
+      "tickSpacing": 100,
+      "index": 12
+    },
+    {
+      "tick": 180040,
+      "tickSpacing": 100,
+      "index": 14
+    },
+    {
+      "tick": 233638,
+      "tickSpacing": 100,
+      "index": 18
+    },
+    {
+      "tick": 296861,
+      "tickSpacing": 100,
+      "index": 23
+    },
+    {
+      "tick": 300249,
+      "tickSpacing": 100,
+      "index": 23
+    },
+    {
+      "tick": 335578,
+      "tickSpacing": 100,
+      "index": 26
+    },
+    {
+      "tick": 337861,
+      "tickSpacing": 100,
+      "index": 26
+    },
+    {
+      "tick": 396638,
+      "tickSpacing": 100,
+      "index": 30
+    },
+    {
+      "tick": 443600,
+      "tickSpacing": 100,
+      "index": 34
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 100,
+      "index": 34
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 100,
+      "index": 34
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 128,
+      "index": -28
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 128,
+      "index": -28
+    },
+    {
+      "tick": -443520,
+      "tickSpacing": 128,
+      "index": -28
+    },
+    {
+      "tick": -423755,
+      "tickSpacing": 128,
+      "index": -26
+    },
+    {
+      "tick": -362751,
+      "tickSpacing": 128,
+      "index": -23
+    },
+    {
+      "tick": -306571,
+      "tickSpacing": 128,
+      "index": -19
+    },
+    {
+      "tick": -301628,
+      "tickSpacing": 128,
+      "index": -19
+    },
+    {
+      "tick": -223592,
+      "tickSpacing": 128,
+      "index": -14
+    },
+    {
+      "tick": -221441,
+      "tickSpacing": 128,
+      "index": -14
+    },
+    {
+      "tick": -202724,
+      "tickSpacing": 128,
+      "index": -13
+    },
+    {
+      "tick": -174937,
+      "tickSpacing": 128,
+      "index": -11
+    },
+    {
+      "tick": -115305,
+      "tickSpacing": 128,
+      "index": -8
+    },
+    {
+      "tick": -73505,
+      "tickSpacing": 128,
+      "index": -5
+    },
+    {
+      "tick": -71282,
+      "tickSpacing": 128,
+      "index": -5
+    },
+    {
+      "tick": -53632,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -53505,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -53504,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -53503,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -53474,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -49281,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -49280,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -49153,
+      "tickSpacing": 128,
+      "index": -4
+    },
+    {
+      "tick": -49152,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -49151,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -49025,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -49024,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -49023,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -32897,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -32896,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -32769,
+      "tickSpacing": 128,
+      "index": -3
+    },
+    {
+      "tick": -32768,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -32767,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -32641,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -32640,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -32639,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -16513,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -16512,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -16385,
+      "tickSpacing": 128,
+      "index": -2
+    },
+    {
+      "tick": -16384,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -16383,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -16257,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -16256,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -16255,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -15811,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -129,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -128,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 128,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 127,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 128,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 129,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 16255,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 16256,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 16383,
+      "tickSpacing": 128,
+      "index": 0
+    },
+    {
+      "tick": 16384,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 16385,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 16511,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 16512,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 16513,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 32639,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 32640,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 32767,
+      "tickSpacing": 128,
+      "index": 1
+    },
+    {
+      "tick": 32768,
+      "tickSpacing": 128,
+      "index": 2
+    },
+    {
+      "tick": 32769,
+      "tickSpacing": 128,
+      "index": 2
+    },
+    {
+      "tick": 32895,
+      "tickSpacing": 128,
+      "index": 2
+    },
+    {
+      "tick": 32896,
+      "tickSpacing": 128,
+      "index": 2
+    },
+    {
+      "tick": 32897,
+      "tickSpacing": 128,
+      "index": 2
+    },
+    {
+      "tick": 99752,
+      "tickSpacing": 128,
+      "index": 6
+    },
+    {
+      "tick": 219030,
+      "tickSpacing": 128,
+      "index": 13
+    },
+    {
+      "tick": 243815,
+      "tickSpacing": 128,
+      "index": 14
+    },
+    {
+      "tick": 346969,
+      "tickSpacing": 128,
+      "index": 21
+    },
+    {
+      "tick": 389370,
+      "tickSpacing": 128,
+      "index": 23
+    },
+    {
+      "tick": 392546,
+      "tickSpacing": 128,
+      "index": 23
+    },
+    {
+      "tick": 416753,
+      "tickSpacing": 128,
+      "index": 25
+    },
+    {
+      "tick": 442400,
+      "tickSpacing": 128,
+      "index": 27
+    },
+    {
+      "tick": 443519,
+      "tickSpacing": 128,
+      "index": 27
+    },
+    {
+      "tick": 443520,
+      "tickSpacing": 128,
+      "index": 27
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 128,
+      "index": 27
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 128,
+      "index": 27
+    },
+    {
+      "tick": -443636,
+      "tickSpacing": 256,
+      "index": -14
+    },
+    {
+      "tick": -443635,
+      "tickSpacing": 256,
+      "index": -14
+    },
+    {
+      "tick": -443392,
+      "tickSpacing": 256,
+      "index": -14
+    },
+    {
+      "tick": -436512,
+      "tickSpacing": 256,
+      "index": -14
+    },
+    {
+      "tick": -361575,
+      "tickSpacing": 256,
+      "index": -12
+    },
+    {
+      "tick": -355023,
+      "tickSpacing": 256,
+      "index": -11
+    },
+    {
+      "tick": -296120,
+      "tickSpacing": 256,
+      "index": -10
+    },
+    {
+      "tick": -198187,
+      "tickSpacing": 256,
+      "index": -7
+    },
+    {
+      "tick": -175497,
+      "tickSpacing": 256,
+      "index": -6
+    },
+    {
+      "tick": -166571,
+      "tickSpacing": 256,
+      "index": -6
+    },
+    {
+      "tick": -129914,
+      "tickSpacing": 256,
+      "index": -4
+    },
+    {
+      "tick": -125254,
+      "tickSpacing": 256,
+      "index": -4
+    },
+    {
+      "tick": -98561,
+      "tickSpacing": 256,
+      "index": -4
+    },
+    {
+      "tick": -98560,
+      "tickSpacing": 256,
+      "index": -4
+    },
+    {
+      "tick": -98305,
+      "tickSpacing": 256,
+      "index": -4
+    },
+    {
+      "tick": -98304,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -98303,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -98049,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -98048,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -98047,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -84865,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -65793,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -65792,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -65537,
+      "tickSpacing": 256,
+      "index": -3
+    },
+    {
+      "tick": -65536,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -65535,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -65281,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -65280,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -65279,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -53760,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -53505,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -53504,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -53503,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -53474,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -33025,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -33024,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -32769,
+      "tickSpacing": 256,
+      "index": -2
+    },
+    {
+      "tick": -32768,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -32767,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -32513,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -32512,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -32511,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -26749,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -257,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -256,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": -1,
+      "tickSpacing": 256,
+      "index": -1
+    },
+    {
+      "tick": 0,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 1,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 255,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 256,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 257,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 32511,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 32512,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 32767,
+      "tickSpacing": 256,
+      "index": 0
+    },
+    {
+      "tick": 32768,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 32769,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 33023,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 33024,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 33025,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 65279,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 65280,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 65535,
+      "tickSpacing": 256,
+      "index": 1
+    },
+    {
+      "tick": 65536,
+      "tickSpacing": 256,
+      "index": 2
+    },
+    {
+      "tick": 65537,
+      "tickSpacing": 256,
+      "index": 2
+    },
+    {
+      "tick": 65791,
+      "tickSpacing": 256,
+      "index": 2
+    },
+    {
+      "tick": 65792,
+      "tickSpacing": 256,
+      "index": 2
+    },
+    {
+      "tick": 65793,
+      "tickSpacing": 256,
+      "index": 2
+    },
+    {
+      "tick": 141136,
+      "tickSpacing": 256,
+      "index": 4
+    },
+    {
+      "tick": 147035,
+      "tickSpacing": 256,
+      "index": 4
+    },
+    {
+      "tick": 166790,
+      "tickSpacing": 256,
+      "index": 5
+    },
+    {
+      "tick": 167812,
+      "tickSpacing": 256,
+      "index": 5
+    },
+    {
+      "tick": 172529,
+      "tickSpacing": 256,
+      "index": 5
+    },
+    {
+      "tick": 232063,
+      "tickSpacing": 256,
+      "index": 7
+    },
+    {
+      "tick": 279657,
+      "tickSpacing": 256,
+      "index": 8
+    },
+    {
+      "tick": 385870,
+      "tickSpacing": 256,
+      "index": 11
+    },
+    {
+      "tick": 389677,
+      "tickSpacing": 256,
+      "index": 11
+    },
+    {
+      "tick": 443391,
+      "tickSpacing": 256,
+      "index": 13
+    },
+    {
+      "tick": 443392,
+      "tickSpacing": 256,
+      "index": 13
+    },
+    {
+      "tick": 443635,
+      "tickSpacing": 256,
+      "index": 13
+    },
+    {
+      "tick": 443636,
+      "tickSpacing": 256,
+      "index": 13
+    }
+  ],
+  "templates": [
+    {
+      "note": "planned: 100 SOL at tick spacing 32",
+      "startingMarketCap": "100000000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "1272946276726963957",
+      "exactTick": -53474,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "100017488818",
+      "targetIncreaseBps": "621711786060421",
+      "feeSqrtPriceStepBps": 15968,
+      "launchLiquidity": "1449264387631",
+      "floorTickArrayIndex": -14,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53487,
+        "lowestExactSqrtPrice": "1272103195964217945",
+        "firstTickAbove": -53455,
+        "firstSqrtPriceAbove": "1274140088314205219"
+      }
+    },
+    {
+      "note": "100 SOL at tick spacing 64, which must work too",
+      "startingMarketCap": "100000000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "1272946276726963957",
+      "exactTick": -53474,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "99697960348",
+      "targetIncreaseBps": "621711786060421",
+      "feeSqrtPriceStepBps": 15995,
+      "launchLiquidity": "1446947534429",
+      "floorTickArrayIndex": -7,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53535,
+        "lowestExactSqrtPrice": "1269053961298254697",
+        "firstTickAbove": -53471,
+        "firstSqrtPriceAbove": "1273121234781130874"
+      }
+    },
+    {
+      "note": "0.1 SOL at tick spacing 32",
+      "startingMarketCap": "100000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "40254095734881938",
+      "exactTick": -122555,
+      "floorTick": -122560,
+      "floorSqrtPrice": "40243541867763990",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "99947570",
+      "targetIncreaseBps": "19667128370361228",
+      "feeSqrtPriceStepBps": 521274,
+      "launchLiquidity": "45813742297",
+      "floorTickArrayIndex": -30,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -122575,
+        "lowestExactSqrtPrice": "40213372034931121",
+        "firstTickAbove": -122543,
+        "firstSqrtPriceAbove": "40277761708760262"
+      }
+    },
+    {
+      "note": "0.1 SOL at tick spacing 64",
+      "startingMarketCap": "100000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "40254095734881938",
+      "exactTick": -122555,
+      "floorTick": -122560,
+      "floorSqrtPrice": "40243541867763990",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "99947570",
+      "targetIncreaseBps": "19635687696222477",
+      "feeSqrtPriceStepBps": 521274,
+      "launchLiquidity": "45813742297",
+      "floorTickArrayIndex": -15,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -122591,
+        "lowestExactSqrtPrice": "40181215809292831",
+        "firstTickAbove": -122527,
+        "firstSqrtPriceAbove": "40309995198156385"
+      }
+    },
+    {
+      "note": "0.5 SOL at tick spacing 32",
+      "startingMarketCap": "500000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "90010894435980367",
+      "exactTick": -106460,
+      "floorTick": -106464,
+      "floorSqrtPrice": "89990967410054439",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "499778639",
+      "targetIncreaseBps": "8795048289511907",
+      "feeSqrtPriceStepBps": 232820,
+      "launchLiquidity": "102446822488",
+      "floorTickArrayIndex": -26,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -106479,
+        "lowestExactSqrtPrice": "89923502860036681",
+        "firstTickAbove": -106447,
+        "firstSqrtPriceAbove": "90067488423189703"
+      }
+    },
+    {
+      "note": "0.5 SOL at tick spacing 64",
+      "startingMarketCap": "500000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "90010894435980367",
+      "exactTick": -106460,
+      "floorTick": -106432,
+      "floorSqrtPrice": "90135060997482742",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "501380412",
+      "targetIncreaseBps": "8766950520256886",
+      "feeSqrtPriceStepBps": 232447,
+      "launchLiquidity": "102610860398",
+      "floorTickArrayIndex": -13,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -106463,
+        "lowestExactSqrtPrice": "89995466845941857",
+        "firstTickAbove": -106399,
+        "firstSqrtPriceAbove": "90283899164065747"
+      }
+    },
+    {
+      "note": "1 SOL at tick spacing 32",
+      "startingMarketCap": "1000000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "127294627672696395",
+      "exactTick": -99528,
+      "floorTick": -99520,
+      "floorSqrtPrice": "127343981952414608",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "1000775584",
+      "targetIncreaseBps": "6215251728873031",
+      "feeSqrtPriceStepBps": 164374,
+      "launchLiquidity": "144969952980",
+      "floorTickArrayIndex": -25,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -99535,
+        "lowestExactSqrtPrice": "127248514543994135",
+        "firstTickAbove": -99503,
+        "firstSqrtPriceAbove": "127452264936764311"
+      }
+    },
+    {
+      "note": "1 SOL at tick spacing 64",
+      "startingMarketCap": "1000000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "127294627672696395",
+      "exactTick": -99528,
+      "floorTick": -99520,
+      "floorSqrtPrice": "127343981952414608",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "1000775584",
+      "targetIncreaseBps": "6205315773779949",
+      "feeSqrtPriceStepBps": 164374,
+      "launchLiquidity": "144969952980",
+      "floorTickArrayIndex": -13,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -99551,
+        "lowestExactSqrtPrice": "127146761526558552",
+        "firstTickAbove": -99487,
+        "firstSqrtPriceAbove": "127554262442486124"
+      }
+    },
+    {
+      "note": "50 SOL at tick spacing 32",
+      "startingMarketCap": "50000000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "900108944359803676",
+      "exactTick": -60406,
+      "floorTick": -60416,
+      "floorSqrtPrice": "899639556976228346",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "49947865755",
+      "targetIncreaseBps": "879768900615643",
+      "feeSqrtPriceStepBps": 22815,
+      "launchLiquidity": "1024160720245",
+      "floorTickArrayIndex": -15,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -60431,
+        "lowestExactSqrtPrice": "898965113977821425",
+        "firstTickAbove": -60399,
+        "firstSqrtPriceAbove": "900404537421906827"
+      }
+    },
+    {
+      "note": "50 SOL at tick spacing 64",
+      "startingMarketCap": "50000000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "900108944359803676",
+      "exactTick": -60406,
+      "floorTick": -60416,
+      "floorSqrtPrice": "899639556976228346",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "49947865755",
+      "targetIncreaseBps": "878362466142812",
+      "feeSqrtPriceStepBps": 22815,
+      "launchLiquidity": "1024160720245",
+      "floorTickArrayIndex": -8,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -60447,
+        "lowestExactSqrtPrice": "898246265406234044",
+        "firstTickAbove": -60383,
+        "firstSqrtPriceAbove": "901125113215543788"
+      }
+    },
+    {
+      "note": "1,000 SOL at tick spacing 32",
+      "startingMarketCap": "1000000000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "4025409573488193887",
+      "exactTick": -30447,
+      "floorTick": -30432,
+      "floorSqrtPrice": "4028378577348861298",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "1001475675319",
+      "targetIncreaseBps": "196474807120090",
+      "feeSqrtPriceStepBps": 4686,
+      "launchLiquidity": "4585955645646",
+      "floorTickArrayIndex": -8,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -30447,
+        "lowestExactSqrtPrice": "4025358577055013429",
+        "firstTickAbove": -30415,
+        "firstSqrtPriceAbove": "4031803983463527512"
+      }
+    },
+    {
+      "note": "1,000 SOL at tick spacing 64",
+      "startingMarketCap": "1000000000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "4025409573488193887",
+      "exactTick": -30447,
+      "floorTick": -30464,
+      "floorSqrtPrice": "4021938646934372170",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "998276234961",
+      "targetIncreaseBps": "196474807120090",
+      "feeSqrtPriceStepBps": 4694,
+      "launchLiquidity": "4578624349773",
+      "floorTickArrayIndex": -4,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -30495,
+        "lowestExactSqrtPrice": "4015709782086940812",
+        "firstTickAbove": -30431,
+        "firstSqrtPriceAbove": "4028579991242507276"
+      }
+    },
+    {
+      "note": "10,000 SOL at tick spacing 32",
+      "startingMarketCap": "10000000000000",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "12729462767269639577",
+      "exactTick": -7420,
+      "floorTick": -7424,
+      "floorSqrtPrice": "12726754621943186941",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "9995745527832",
+      "targetIncreaseBps": "62189845526421",
+      "feeSqrtPriceStepBps": 1123,
+      "launchLiquidity": "14488293762620",
+      "floorTickArrayIndex": -2,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -7439,
+        "lowestExactSqrtPrice": "12717213611345495630",
+        "firstTickAbove": -7407,
+        "firstSqrtPriceAbove": "12737576420903936748"
+      }
+    },
+    {
+      "note": "10,000 SOL at tick spacing 64",
+      "startingMarketCap": "10000000000000",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "12729462767269639577",
+      "exactTick": -7420,
+      "floorTick": -7424,
+      "floorSqrtPrice": "12726754621943186941",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "9995745527832",
+      "targetIncreaseBps": "62090426301046",
+      "feeSqrtPriceStepBps": 1123,
+      "launchLiquidity": "14488293762624",
+      "floorTickArrayIndex": -1,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -7455,
+        "lowestExactSqrtPrice": "12707044417127673251",
+        "firstTickAbove": -7391,
+        "firstSqrtPriceAbove": "12747770049275451200"
+      }
+    },
+    {
+      "note": "100 SOL at tick spacing 1",
+      "startingMarketCap": "100000000000",
+      "tickSpacing": 1,
+      "exactSqrtPrice": "1272946276726963957",
+      "exactTick": -53474,
+      "floorTick": -53474,
+      "floorSqrtPrice": "1272930290464152217",
+      "topTick": 443636,
+      "topSqrtPrice": "79226673515401279992447579055",
+      "snappedStartingMarketCap": "99997488320",
+      "targetIncreaseBps": "622396011069173",
+      "feeSqrtPriceStepBps": 15970,
+      "launchLiquidity": "1449119475684",
+      "floorTickArrayIndex": -418,
+      "topTickArrayIndex": 3465,
+      "tickArraysInsidePoolBitmap": false,
+      "floorRule": {
+        "lowestExactTick": -53474,
+        "lowestExactSqrtPrice": "1272930290464152217",
+        "firstTickAbove": -53473,
+        "firstSqrtPriceAbove": "1272993935387592115"
+      }
+    },
+    {
+      "note": "100 SOL at tick spacing 16",
+      "startingMarketCap": "100000000000",
+      "tickSpacing": 16,
+      "exactSqrtPrice": "1272946276726963957",
+      "exactTick": -53474,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "topTick": 443632,
+      "topSqrtPrice": "79210830557181538113009596008",
+      "snappedStartingMarketCap": "100017488818",
+      "targetIncreaseBps": "622209329603390",
+      "feeSqrtPriceStepBps": 15968,
+      "launchLiquidity": "1449264387631",
+      "floorTickArrayIndex": -27,
+      "topTickArrayIndex": 216,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53479,
+        "lowestExactSqrtPrice": "1272612113573883930",
+        "firstTickAbove": -53463,
+        "firstSqrtPriceAbove": "1273630559667410026"
+      }
+    },
+    {
+      "note": "100 SOL at tick spacing 128",
+      "startingMarketCap": "100000000000",
+      "tickSpacing": 128,
+      "exactSqrtPrice": "1272946276726963957",
+      "exactTick": -53474,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443520,
+      "topSqrtPrice": "78768511670388395576650426747",
+      "snappedStartingMarketCap": "99697960348",
+      "targetIncreaseBps": "619725587266188",
+      "feeSqrtPriceStepBps": 15995,
+      "launchLiquidity": "1446947534429",
+      "floorTickArrayIndex": -4,
+      "topTickArrayIndex": 27,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53567,
+        "lowestExactSqrtPrice": "1267025199838508511",
+        "firstTickAbove": -53439,
+        "firstSqrtPriceAbove": "1275159757215442076"
+      }
+    },
+    {
+      "note": "100 SOL at tick spacing 256",
+      "startingMarketCap": "100000000000",
+      "tickSpacing": 256,
+      "exactSqrtPrice": "1272946276726963957",
+      "exactTick": -53474,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443392,
+      "topSqrtPrice": "78266027982322807271782446056",
+      "snappedStartingMarketCap": "99697960348",
+      "targetIncreaseBps": "615772205488693",
+      "feeSqrtPriceStepBps": 15995,
+      "launchLiquidity": "1446947534429",
+      "floorTickArrayIndex": -2,
+      "topTickArrayIndex": 13,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53631,
+        "lowestExactSqrtPrice": "1262977401516831006",
+        "firstTickAbove": -53375,
+        "firstSqrtPriceAbove": "1279246599560307719"
+      }
+    },
+    {
+      "note": "exact price in tick -53488 at tick spacing 32, half way between two usable ticks: the lower one",
+      "startingMarketCap": "99857597778",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "1272039601939246405",
+      "exactTick": -53488,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "99697960348",
+      "targetIncreaseBps": "622707271320533",
+      "feeSqrtPriceStepBps": 15995,
+      "launchLiquidity": "1446947534429",
+      "floorTickArrayIndex": -14,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53519,
+        "lowestExactSqrtPrice": "1270069559873478370",
+        "firstTickAbove": -53487,
+        "firstSqrtPriceAbove": "1272103195964217945"
+      }
+    },
+    {
+      "note": "exact price in tick -53487 at tick spacing 32, one tick above half way: the upper one",
+      "startingMarketCap": "99867583538",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "1272103202330788543",
+      "exactTick": -53487,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "100017488818",
+      "targetIncreaseBps": "621711786060421",
+      "feeSqrtPriceStepBps": 15968,
+      "launchLiquidity": "1449264387631",
+      "floorTickArrayIndex": -14,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53487,
+        "lowestExactSqrtPrice": "1272103195964217945",
+        "firstTickAbove": -53455,
+        "firstSqrtPriceAbove": "1274140088314205219"
+      }
+    },
+    {
+      "note": "exact price in tick -53489 at tick spacing 32, one tick below half way: the lower one",
+      "startingMarketCap": "99847613017",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "1271976004730821985",
+      "exactTick": -53489,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "99697960348",
+      "targetIncreaseBps": "622707271320533",
+      "feeSqrtPriceStepBps": 15995,
+      "launchLiquidity": "1446947534429",
+      "floorTickArrayIndex": -14,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53519,
+        "lowestExactSqrtPrice": "1270069559873478370",
+        "firstTickAbove": -53487,
+        "firstSqrtPriceAbove": "1272103195964217945"
+      }
+    },
+    {
+      "note": "exact price in tick -53472 at tick spacing 64, half way between two usable ticks: the lower one",
+      "startingMarketCap": "100017489818",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "1273057589853579598",
+      "exactTick": -53472,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "99697960348",
+      "targetIncreaseBps": "621711786060421",
+      "feeSqrtPriceStepBps": 15995,
+      "launchLiquidity": "1446947534429",
+      "floorTickArrayIndex": -7,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53535,
+        "lowestExactSqrtPrice": "1269053961298254697",
+        "firstTickAbove": -53471,
+        "firstSqrtPriceAbove": "1273121234781130874"
+      }
+    },
+    {
+      "note": "exact price in tick -53471 at tick spacing 64, one tick above half way: the upper one",
+      "startingMarketCap": "100027491567",
+      "tickSpacing": 64,
+      "exactSqrtPrice": "1273121241141945673",
+      "exactTick": -53471,
+      "floorTick": -53440,
+      "floorSqrtPrice": "1275096004009031941",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "snappedStartingMarketCap": "100338041366",
+      "targetIncreaseBps": "619725587266188",
+      "feeSqrtPriceStepBps": 15942,
+      "launchLiquidity": "1451584950581",
+      "floorTickArrayIndex": -7,
+      "topTickArrayIndex": 54,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53471,
+        "lowestExactSqrtPrice": "1273121234781130874",
+        "firstTickAbove": -53407,
+        "firstSqrtPriceAbove": "1277201543733017041"
+      }
+    },
+    {
+      "note": "exact price in tick -53472 at tick spacing 32, exactly on a usable tick",
+      "startingMarketCap": "100017489818",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "1273057589853579598",
+      "exactTick": -53472,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "100017488818",
+      "targetIncreaseBps": "621711786060421",
+      "feeSqrtPriceStepBps": 15968,
+      "launchLiquidity": "1449264387631",
+      "floorTickArrayIndex": -14,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53487,
+        "lowestExactSqrtPrice": "1272103195964217945",
+        "firstTickAbove": -53455,
+        "firstSqrtPriceAbove": "1274140088314205219"
+      }
+    },
+    {
+      "note": "exact price in tick -53473 at tick spacing 32, one tick below a usable tick: that tick",
+      "startingMarketCap": "100007489069",
+      "tickSpacing": 32,
+      "exactSqrtPrice": "1272993941747062611",
+      "exactTick": -53473,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "snappedStartingMarketCap": "100017488818",
+      "targetIncreaseBps": "621711786060421",
+      "feeSqrtPriceStepBps": 15968,
+      "launchLiquidity": "1449264387631",
+      "floorTickArrayIndex": -14,
+      "topTickArrayIndex": 108,
+      "tickArraysInsidePoolBitmap": true,
+      "floorRule": {
+        "lowestExactTick": -53487,
+        "lowestExactSqrtPrice": "1272103195964217945",
+        "firstTickAbove": -53455,
+        "firstSqrtPriceAbove": "1274140088314205219"
+      }
+    }
+  ],
+  "pools": [
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "topTick": 443616,
+      "topSqrtPrice": "79147490399132107131205632025",
+      "targetIncreaseBps": "621711786060421",
+      "highestTargetTheSdkTakes": "621711786060421",
+      "feeSqrtPriceStepBps": 15968,
+      "closedTo": "CdXRGh54A2NTe8RMQthSWxtod924xHq9y8ThdYViPogS",
+      "baseFeeMode": 3,
+      "baseFeeData": "c0e1e40000000000c027090000000000603e0000ffffffff13000000000000",
+      "openActivationMode": 0,
+      "openActivationData": "000000000000000000000000000000",
+      "bondingCurveActivationMode": 1,
+      "bondingCurveActivationData": "00000000000000852a298e71350200",
+      "instructionData": "955248c5fdfc440f03c0e1e40000000000c027090000000000603e0000ffffffff130000000000000020000129b3ba9220cfaa110000000000000000010002010000000000000000000000000000000000000000000000000000000000000000accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7000000000000000000000000000000000100000000000000852a298e71350200"
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "topTick": 443584,
+      "topSqrtPrice": "79020961990526751714314904151",
+      "targetIncreaseBps": "621711786060421",
+      "highestTargetTheSdkTakes": "621711786060421",
+      "feeSqrtPriceStepBps": 15995,
+      "closedTo": "64mP7zh6nstw9dJYgaQMyKaUGqMLm8zJgFsdgAVPVh3k",
+      "baseFeeMode": 3,
+      "baseFeeData": "c0e1e40000000000c0270900000000007b3e0000ffffffff13000000000000",
+      "openActivationMode": 0,
+      "openActivationData": "000000000000000000000000000000",
+      "bondingCurveActivationMode": 1,
+      "bondingCurveActivationData": "00000000000000852a298e71350200",
+      "instructionData": "955248c5fdfc440f03c0e1e40000000000c0270900000000007b3e0000ffffffff1300000000000000400001a5f6c4892894a31100000000000000000100020100000000000000000000000000000000000000000000000000000000000000004b415bf8371526c0853677e9f934d29d6739e587cf7867be136ea27a8f8d713f4b415bf8371526c0853677e9f934d29d6739e587cf7867be136ea27a8f8d713f000000000000000000000000000000000100000000000000852a298e71350200"
+    }
+  ],
+  "feeData": [
+    {
+      "baseFeeMode": 3,
+      "cliffFeeNumerator": "15000000",
+      "reductionFactor": "600000",
+      "sqrtPriceStepBps": 15968,
+      "schedulerExpirationDuration": 4294967295,
+      "numberOfPeriod": 19,
+      "data": "c0e1e40000000000c027090000000000603e0000ffffffff13000000000000"
+    },
+    {
+      "baseFeeMode": 3,
+      "cliffFeeNumerator": "15000000",
+      "reductionFactor": "600000",
+      "sqrtPriceStepBps": 15995,
+      "schedulerExpirationDuration": 4294967295,
+      "numberOfPeriod": 19,
+      "data": "c0e1e40000000000c0270900000000007b3e0000ffffffff13000000000000"
+    },
+    {
+      "baseFeeMode": 3,
+      "cliffFeeNumerator": "15000000",
+      "reductionFactor": "600000",
+      "sqrtPriceStepBps": 15970,
+      "schedulerExpirationDuration": 4294967295,
+      "numberOfPeriod": 19,
+      "data": "c0e1e40000000000c027090000000000623e0000ffffffff13000000000000"
+    },
+    {
+      "baseFeeMode": 3,
+      "cliffFeeNumerator": "15000000",
+      "reductionFactor": "600000",
+      "sqrtPriceStepBps": 22803,
+      "schedulerExpirationDuration": 4294967295,
+      "numberOfPeriod": 19,
+      "data": "c0e1e40000000000c02709000000000013590000ffffffff13000000000000"
+    },
+    {
+      "baseFeeMode": 3,
+      "cliffFeeNumerator": "15000000",
+      "reductionFactor": "600000",
+      "sqrtPriceStepBps": 1,
+      "schedulerExpirationDuration": 4294967295,
+      "numberOfPeriod": 19,
+      "data": "c0e1e40000000000c02709000000000001000000ffffffff13000000000000"
+    },
+    {
+      "baseFeeMode": 3,
+      "cliffFeeNumerator": "15000000",
+      "reductionFactor": "600000",
+      "sqrtPriceStepBps": 4294967295,
+      "schedulerExpirationDuration": 4294967295,
+      "numberOfPeriod": 19,
+      "data": "c0e1e40000000000c027090000000000ffffffffffffffff13000000000000"
+    }
+  ],
+  "orderCapacities": [
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "1",
+      "capacity": "209",
+      "halfCapacity": "104",
+      "sdk": {
+        "tokensThatFillTheOrder": "210",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "1000",
+      "capacity": "209963",
+      "halfCapacity": "104981",
+      "sdk": {
+        "tokensThatFillTheOrder": "209964",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "100000",
+      "capacity": "20996327",
+      "halfCapacity": "10498163",
+      "sdk": {
+        "tokensThatFillTheOrder": "20996328",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "1000000",
+      "capacity": "209963279",
+      "halfCapacity": "104981639",
+      "sdk": {
+        "tokensThatFillTheOrder": "209963280",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "2000000",
+      "capacity": "419926559",
+      "halfCapacity": "209963279",
+      "sdk": {
+        "tokensThatFillTheOrder": "419926560",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "10000000",
+      "capacity": "2099632799",
+      "halfCapacity": "1049816399",
+      "sdk": {
+        "tokensThatFillTheOrder": "2099632800",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "100000000",
+      "capacity": "20996327990",
+      "halfCapacity": "10498163995",
+      "sdk": {
+        "tokensThatFillTheOrder": "20996327991",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "1000000000",
+      "capacity": "209963279902",
+      "halfCapacity": "104981639951",
+      "sdk": {
+        "tokensThatFillTheOrder": "209963279903",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "10000000000",
+      "capacity": "2099632799028",
+      "halfCapacity": "1049816399514",
+      "sdk": {
+        "tokensThatFillTheOrder": "2099632799029",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 32,
+      "floorTick": -53472,
+      "floorSqrtPrice": "1273057583493198633",
+      "orderLamports": "1000000000000",
+      "capacity": "209963279902859",
+      "halfCapacity": "104981639951429",
+      "sdk": {
+        "tokensThatFillTheOrder": "209963279902860",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1273057583493198633",
+          "nextTickId": -53472,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "1",
+      "capacity": "210",
+      "halfCapacity": "105",
+      "sdk": {
+        "tokensThatFillTheOrder": "211",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "1000",
+      "capacity": "210636",
+      "halfCapacity": "105318",
+      "sdk": {
+        "tokensThatFillTheOrder": "210637",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "100000",
+      "capacity": "21063620",
+      "halfCapacity": "10531810",
+      "sdk": {
+        "tokensThatFillTheOrder": "21063621",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "1000000",
+      "capacity": "210636204",
+      "halfCapacity": "105318102",
+      "sdk": {
+        "tokensThatFillTheOrder": "210636205",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "2000000",
+      "capacity": "421272409",
+      "halfCapacity": "210636204",
+      "sdk": {
+        "tokensThatFillTheOrder": "421272410",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "10000000",
+      "capacity": "2106362048",
+      "halfCapacity": "1053181024",
+      "sdk": {
+        "tokensThatFillTheOrder": "2106362049",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "100000000",
+      "capacity": "21063620485",
+      "halfCapacity": "10531810242",
+      "sdk": {
+        "tokensThatFillTheOrder": "21063620486",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "1000000000",
+      "capacity": "210636204858",
+      "halfCapacity": "105318102429",
+      "sdk": {
+        "tokensThatFillTheOrder": "210636204859",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "10000000000",
+      "capacity": "2106362048585",
+      "halfCapacity": "1053181024292",
+      "sdk": {
+        "tokensThatFillTheOrder": "2106362048586",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    },
+    {
+      "tickSpacing": 64,
+      "floorTick": -53504,
+      "floorSqrtPrice": "1271022421679601317",
+      "orderLamports": "1000000000000",
+      "capacity": "210636204858590",
+      "halfCapacity": "105318102429295",
+      "sdk": {
+        "tokensThatFillTheOrder": "210636204858591",
+        "saleOfHalf": {
+          "amountLeft": "0",
+          "nextSqrtPrice": "1271022421679601317",
+          "nextTickId": -53504,
+          "nextLiquidity": "0"
+        }
+      }
+    }
+  ]
+}

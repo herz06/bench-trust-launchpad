@@ -136,7 +136,7 @@ beforeAll(async () => {
     member: wallet,
     caps: {
       computeUnitLimit: 60_000,
-      loadedAccountsDataSizeLimit: 1024 * 1024,
+      loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
       priorityFee: 20_000,
       heapSize: 256 * 1024,
     },
@@ -234,7 +234,10 @@ async function prepare(input: PreparedOne) {
     (m) => appendTransactionMessageInstructions(instructions, m),
     (m) =>
       setTransactionMessageConfig(
-        { computeUnitLimit: 60_000, loadedAccountsDataSizeLimit: 1024 * 1024 },
+        {
+          computeUnitLimit: 60_000,
+          loadedAccountsDataSizeLimit: 2 * 1024 * 1024,
+        },
         m
       )
   );

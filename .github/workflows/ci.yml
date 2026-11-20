@@ -142,6 +142,13 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: 0
+      # The LiteSVM tests are one binary per test file, and each links the
+      # whole SVM. With debug information that is about 157 MB a binary and
+      # 24 GB of build, which the runner's disk doesn't hold beside the rest:
+      # on 2026-11-20, when two test files for DLMM Pro joined, the linker
+      # died there with a bus error. Without it the build is 1.5 GB (28 MB a
+      # binary). A failed test still names its file and line.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       # Everything the program's build and its LiteSVM tests read, as one hash,
@@ -208,8 +215,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             anchor/target
-          key: anchor-${{ runner.os }}-${{ hashFiles('anchor/Cargo.lock', 'anchor/rust-toolchain.toml', 'scripts/ci/install-solana-toolchain.sh') }}
-          restore-keys: anchor-${{ runner.os }}-
+          # "nodebug": a build kept from before the tests were built without
+          # debug information (above) isn't restored. Nothing of it would be
+          # reused, and it is about 20 GB.
+          key: anchor-nodebug-${{ runner.os }}-${{ hashFiles('anchor/Cargo.lock', 'anchor/rust-toolchain.toml', 'scripts/ci/install-solana-toolchain.sh') }}
+          restore-keys: anchor-nodebug-${{ runner.os }}-
       - name: Build the programs (SBPF v3) and their IDLs
         if: steps.plan.outputs.build == 'true'
         working-directory: anchor

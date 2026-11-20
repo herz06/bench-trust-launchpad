@@ -10,6 +10,7 @@ pnpm-workspace.yaml
 spike/results
 # Meteora's DLMM Pro interface file: kept byte-identical to SDK 0.1.3's
 spike/dlmm-program/idls
+anchor/idls/dlmm_pro.json
 # Phase 1's database package and wallet-crypto.ts: kept byte-identical to phase 1
 packages/db
 app/lib/server/wallet-crypto.ts

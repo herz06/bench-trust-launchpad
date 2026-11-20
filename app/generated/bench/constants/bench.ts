@@ -27,6 +27,29 @@ export const DAMM_POOL_CREATOR_SEED: ReadonlyUint8Array = new Uint8Array([
   114,
 ]);
 
+export const DLMM_ORDER_NFT_MINT_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 108, 109, 109, 95, 111, 114, 100, 101, 114, 95, 110, 102, 116, 95, 109,
+  105, 110, 116,
+]);
+
+export const DLMM_POOL_CREATOR_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 108, 109, 109, 95, 112, 111, 111, 108, 95, 99, 114, 101, 97, 116, 111,
+  114,
+]);
+
+export const DLMM_POOL_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 108, 109, 109, 95, 112, 111, 111, 108,
+]);
+
+export const DLMM_POSITION_NFT_MINT_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 108, 109, 109, 95, 112, 111, 115, 105, 116, 105, 111, 110, 95, 110, 102,
+  116, 95, 109, 105, 110, 116,
+]);
+
+export const DLMM_SETTINGS_SEED: ReadonlyUint8Array = new Uint8Array([
+  100, 108, 109, 109, 95, 115, 101, 116, 116, 105, 110, 103, 115,
+]);
+
 export const DROP_DIVISOR: bigint = 2n;
 
 export const FEE_FLOOR_MARKET_CAP: bigint = 98240000000000n;
@@ -61,6 +84,8 @@ export const LAUNCH_WSOL_SEED: ReadonlyUint8Array = new Uint8Array([
 export const MAX_APPROVAL_LIFETIME: bigint = 300n;
 
 export const MAX_DEPOSIT_APPROVAL_LIFETIME: bigint = 900n;
+
+export const MAX_DLMM_ORDER_LAMPORTS: bigint = 10000000n;
 
 export const MAX_TOKEN_NUMBER: number = 99999999;
 

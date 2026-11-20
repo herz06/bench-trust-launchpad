@@ -101,7 +101,7 @@ const NOW = 1_800_000_000n;
 const MIN_DEPOSIT = 1_000_000n;
 const DEPOSIT_CU_CAP = 60_000;
 const WITHDRAW_CU_CAP = 40_000;
-const LOADED_CAP = 1024 * 1024;
+const LOADED_CAP = 2 * 1024 * 1024;
 /** The cap the relays had until 2026-11-13: still a value worth trying. */
 const PRIORITY_CAP = 20_000n;
 const MAX_LIFETIME = 900n;

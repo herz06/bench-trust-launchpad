@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 27 instructions a world is built where the
+//! For each of the program's 34 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -24,7 +24,8 @@
 //!   instruction in a payer's place, which holds nothing, makes the System
 //!   Program refuse to fund an account Bench creates before Bench's own check
 //!   of the payer runs;
-//! - an account only DAMM v2 checks must be refused by someone;
+//! - an account only the AMM checks (DAMM v2, or DLMM Pro in a launch's first
+//!   step, which creates the pool's accounts) must be refused by someone;
 //! - only the accounts named as free may take something else.
 //!
 //! Every key and address a try makes up is derived from the try itself, so a
@@ -35,6 +36,7 @@
 
 mod common;
 
+use common::dlmm::*;
 use common::launchpad::*;
 use common::payouts::*;
 use common::pulls::*;
@@ -58,7 +60,8 @@ enum Rule {
     /// Bench's program itself: an Anchor constraint or Bench's own check
     /// (or the System Program, for an account Bench creates).
     Bench,
-    /// Anyone: Bench passes the account on to DAMM v2, which checks it.
+    /// Anyone: Bench passes the account on to the AMM (DAMM v2, or DLMM Pro
+    /// in the `dlmm_` instructions), which checks it.
     Callee,
     /// Nobody needs to: anyone may stand here (whoever pays the fee of an
     /// instruction anyone may send, or what an instruction anyone may send
@@ -176,6 +179,7 @@ fn idl_accounts() -> HashMap<String, Vec<String>> {
 const PROGRAMS: &[(Pubkey, &str)] = &[
     (PROGRAM_ID, "Bench"),
     (CP_AMM, "DAMM v2"),
+    (DLMM_PRO, "DLMM Pro"),
     (TOKEN_PROGRAM_ID, "SPL Token"),
     (TOKEN_2022, "Token-2022"),
     (SYSTEM_PROGRAM_ID, "System"),
@@ -424,6 +428,7 @@ impl Case {
             let rule = self.rule(name);
             let rule_label = match rule {
                 Rule::Bench => "checked by Bench",
+                Rule::Callee if self.name.starts_with("dlmm_") => "checked by DLMM Pro",
                 Rule::Callee => "checked by DAMM v2",
                 Rule::Free => "free",
             };
@@ -1041,6 +1046,149 @@ fn cases() -> Vec<Case> {
             before: vec![],
             ix,
             other: Some(theirs),
+            rules: vec![("payer", Rule::Free)],
+        });
+    }
+
+    // ---- DLMM Pro: its settings
+    // A deployment whose launches are open on DAMM v2 at M0 = 100 SOL, with
+    // DLMM Pro loaded and Bench's config created there.
+    let dlmm_settings = || {
+        let mut pad = Launchpad::before_launches(31);
+        pad.open_launches_at_100_sol();
+        load_dlmm(&mut pad.env);
+        pad.env
+    };
+    {
+        let env = dlmm_settings();
+        let ix = set_dlmm_config_ix(&env.admin.pubkey(), &dlmm_config());
+        cases.push(admin_case("set_dlmm_config", env, ix));
+    }
+    {
+        let env = dlmm_settings();
+        let ix = planned_dlmm_template_ix(&env.admin.pubkey());
+        cases.push(admin_case("set_dlmm_template", env, ix));
+    }
+    {
+        // The config and the template are set: the switch can move.
+        let mut env = dlmm_settings();
+        let admin = env.admin.insecure_clone();
+        ok(env.send(&[set_dlmm_config_ix(&admin.pubkey(), &dlmm_config())], &[&admin]));
+        ok(env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
+        let ix = set_launch_amm_ix(&admin.pubkey(), bench::AMM_DLMM_PRO);
+        cases.push(admin_case("set_launch_amm", env, ix));
+    }
+
+    // ---- DLMM Pro: the launch's two steps
+    // Token A (TT 31) and token B (TT 32), both closed, in a world whose new
+    // launches go to DLMM Pro.
+    let dlmm_closed_world = || {
+        let mut pad = Launchpad::dlmm();
+        pad.deposit(MIN_DEPOSIT * 10);
+        let (other, _) = pad.other_token(32, &[MIN_DEPOSIT * 10]);
+        pad.close();
+        pad.as_token(&other, |pad| pad.close());
+        (pad, other)
+    };
+    {
+        let (mut pad, other) = dlmm_closed_world();
+        let payer = pad.env.payer.insecure_clone();
+        let ix = pad.dlmm_create_pool_ix(&payer.pubkey(), DLMM_RENT_BUDGET);
+        let theirs = pad.as_token(&other, |pad| pad.dlmm_create_pool_ix(&payer.pubkey(), DLMM_RENT_BUDGET));
+        cases.push(Case {
+            name: "dlmm_create_pool",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            // Anyone may send the first step and pay for it. DLMM Pro creates
+            // the pool's accounts, at addresses it derives itself; Bench
+            // reads each of them back before it records them.
+            rules: vec![
+                ("payer", Rule::Free),
+                ("position_nft_account", Rule::Callee),
+                ("position", Rule::Callee),
+                ("pool", Rule::Callee),
+                ("oracle", Rule::Callee),
+                ("reserve_x", Rule::Callee),
+                ("reserve_y", Rule::Callee),
+                ("tick_array_lower", Rule::Callee),
+                ("tick_array_upper", Rule::Callee),
+            ],
+        });
+    }
+    // Both tokens' pools created, neither launched; with or without a bitmap
+    // extension someone paid for.
+    let dlmm_pools_world = |with_extension: bool| {
+        let (mut pad, other) = dlmm_closed_world();
+        let payer = pad.env.payer.insecure_clone();
+        send_dlmm_create_pool(&mut pad, &payer);
+        pad.as_token(&other, |pad| send_dlmm_create_pool(pad, &payer));
+        if with_extension {
+            let funder = wallet(&mut pad.env);
+            for token in [None, Some(&other)] {
+                let a = match token {
+                    None => pad.dlmm_addresses(),
+                    Some(other) => pad.as_token(other, |pad| pad.dlmm_addresses()),
+                };
+                let create = Instruction {
+                    program_id: DLMM_PRO,
+                    accounts: anchor_lang::ToAccountMetas::to_account_metas(
+                        &bench::dlmm_pro::client::accounts::InitializeTickBitmapExtension {
+                            pool: a.pool,
+                            tick_array_bitmap_extension: a.bitmap_extension,
+                            funder: funder.pubkey(),
+                            system_program: SYSTEM_PROGRAM_ID,
+                        },
+                        None,
+                    ),
+                    data: anchor_lang::InstructionData::data(
+                        &bench::dlmm_pro::client::args::InitializeTickBitmapExtension {},
+                    ),
+                };
+                ok(send_v1(&mut pad, &funder, &[create]));
+            }
+        }
+        (pad, other, payer)
+    };
+    {
+        let (mut pad, other, payer) = dlmm_pools_world(false);
+        let ix = pad.dlmm_launch_ix(&payer.pubkey());
+        let theirs = pad.as_token(&other, |pad| pad.dlmm_launch_ix(&payer.pubkey()));
+        cases.push(Case {
+            name: "dlmm_launch",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            // Anyone may send the second step and pay for it. Every DLMM Pro
+            // account is the one the first step recorded. The pool has no
+            // bitmap extension, so whatever stands in its place isn't read
+            // or passed on.
+            rules: vec![("payer", Rule::Free), ("bitmap_extension", Rule::Free)],
+        });
+    }
+    {
+        let (mut pad, other, payer) = dlmm_pools_world(true);
+        let ix = pad.dlmm_launch_ix(&payer.pubkey());
+        let theirs = pad.as_token(&other, |pad| pad.dlmm_launch_ix(&payer.pubkey()));
+        cases.push(Case {
+            name: "dlmm_launch",
+            label: Some("the pool has a bitmap extension"),
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            // Now the extension is DLMM Pro's account of this pool, and
+            // Bench checks that itself before it passes it on.
             rules: vec![("payer", Rule::Free)],
         });
     }

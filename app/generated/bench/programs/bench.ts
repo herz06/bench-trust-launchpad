@@ -36,12 +36,18 @@ import {
   type SelfPlanAndSendFunctions,
 } from "@solana/kit/program-client-core";
 import {
+  getDlmmPoolCodec,
+  getDlmmSettingsCodec,
   getGlobalCodec,
   getLaunchRecordCodec,
   getPullKeysCodec,
   getTicketCodec,
   getTokenNumberCodec,
   getTokenStateCodec,
+  type DlmmPool,
+  type DlmmPoolArgs,
+  type DlmmSettings,
+  type DlmmSettingsArgs,
   type Global,
   type GlobalArgs,
   type LaunchRecord,
@@ -65,6 +71,8 @@ import {
   getCloseTicketInstructionAsync,
   getCollectFeesInstructionAsync,
   getCreateTokenInstructionAsync,
+  getDlmmCreatePoolInstructionAsync,
+  getDlmmLaunchInstructionAsync,
   getFreezeTemplateInstructionAsync,
   getInitializeGlobalInstructionAsync,
   getLaunchInstructionAsync,
@@ -79,6 +87,9 @@ import {
   getSetApprovalSignerInstructionAsync,
   getSetBenchPayerInstructionAsync,
   getSetDammConfigInstructionAsync,
+  getSetDlmmConfigInstructionAsync,
+  getSetDlmmTemplateInstructionAsync,
+  getSetLaunchAmmInstructionAsync,
   getSetPasskeyOriginInstructionAsync,
   getSetTemplateInstructionAsync,
   getSetTreasuryInstructionAsync,
@@ -94,6 +105,8 @@ import {
   parseCloseTicketInstruction,
   parseCollectFeesInstruction,
   parseCreateTokenInstruction,
+  parseDlmmCreatePoolInstruction,
+  parseDlmmLaunchInstruction,
   parseFreezeTemplateInstruction,
   parseInitializeGlobalInstruction,
   parseLaunchInstruction,
@@ -108,6 +121,9 @@ import {
   parseSetApprovalSignerInstruction,
   parseSetBenchPayerInstruction,
   parseSetDammConfigInstruction,
+  parseSetDlmmConfigInstruction,
+  parseSetDlmmTemplateInstruction,
+  parseSetLaunchAmmInstruction,
   parseSetPasskeyOriginInstruction,
   parseSetTemplateInstruction,
   parseSetTreasuryInstruction,
@@ -123,6 +139,8 @@ import {
   type CloseTicketAsyncInput,
   type CollectFeesAsyncInput,
   type CreateTokenAsyncInput,
+  type DlmmCreatePoolAsyncInput,
+  type DlmmLaunchAsyncInput,
   type FreezeTemplateAsyncInput,
   type InitializeGlobalAsyncInput,
   type LaunchAsyncInput,
@@ -136,6 +154,8 @@ import {
   type ParsedCloseTicketInstruction,
   type ParsedCollectFeesInstruction,
   type ParsedCreateTokenInstruction,
+  type ParsedDlmmCreatePoolInstruction,
+  type ParsedDlmmLaunchInstruction,
   type ParsedFreezeTemplateInstruction,
   type ParsedInitializeGlobalInstruction,
   type ParsedLaunchInstruction,
@@ -150,6 +170,9 @@ import {
   type ParsedSetApprovalSignerInstruction,
   type ParsedSetBenchPayerInstruction,
   type ParsedSetDammConfigInstruction,
+  type ParsedSetDlmmConfigInstruction,
+  type ParsedSetDlmmTemplateInstruction,
+  type ParsedSetLaunchAmmInstruction,
   type ParsedSetPasskeyOriginInstruction,
   type ParsedSetTemplateInstruction,
   type ParsedSetTreasuryInstruction,
@@ -166,6 +189,9 @@ import {
   type SetApprovalSignerAsyncInput,
   type SetBenchPayerAsyncInput,
   type SetDammConfigAsyncInput,
+  type SetDlmmConfigAsyncInput,
+  type SetDlmmTemplateAsyncInput,
+  type SetLaunchAmmAsyncInput,
   type SetPasskeyOriginAsyncInput,
   type SetTemplateAsyncInput,
   type SetTreasuryAsyncInput,
@@ -175,6 +201,8 @@ import {
 } from "../instructions";
 import {
   findBenchFeesPda,
+  findDlmmPoolCreatorPda,
+  findDlmmSettingsPda,
   findGlobalPda,
   findMetadataPda,
   findPoolCreatorPda,
@@ -189,6 +217,8 @@ export const BENCH_PROGRAM_ADDRESS =
   "5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" as Address<"5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t">;
 
 export enum BenchAccount {
+  DlmmPool,
+  DlmmSettings,
   Global,
   LaunchRecord,
   PullKeys,
@@ -201,6 +231,28 @@ export function identifyBenchAccount(
   account: { data: ReadonlyUint8Array } | ReadonlyUint8Array
 ): BenchAccount {
   const data = "data" in account ? account.data : account;
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([230, 48, 216, 140, 238, 134, 184, 148])
+      ),
+      0
+    )
+  ) {
+    return BenchAccount.DlmmPool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([73, 113, 129, 59, 243, 223, 11, 4])
+      ),
+      0
+    )
+  ) {
+    return BenchAccount.DlmmSettings;
+  }
   if (
     containsBytes(
       data,
@@ -281,8 +333,12 @@ export enum BenchEvent {
   BenchPayerSet,
   DammConfigSet,
   Deposited,
+  DlmmConfigSet,
+  DlmmPoolCreated,
+  DlmmTemplateSet,
   FeesClaimed,
   FeesCollected,
+  LaunchAmmSet,
   Launched,
   LaunchesOpened,
   PaidOut,
@@ -392,6 +448,39 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([219, 118, 210, 211, 203, 38, 208, 236])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.DlmmConfigSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([71, 121, 55, 63, 135, 253, 60, 213])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.DlmmPoolCreated;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([42, 207, 83, 9, 29, 167, 105, 9])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.DlmmTemplateSet;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([22, 104, 110, 222, 38, 157, 14, 62])
       ),
       0
@@ -409,6 +498,17 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.FeesCollected;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([187, 177, 13, 4, 81, 126, 188, 60])
+      ),
+      0
+    )
+  ) {
+    return BenchEvent.LaunchAmmSet;
   }
   if (
     containsBytes(
@@ -667,6 +767,8 @@ export enum BenchInstruction {
   CloseTicket,
   CollectFees,
   CreateToken,
+  DlmmCreatePool,
+  DlmmLaunch,
   FreezeTemplate,
   InitializeGlobal,
   Launch,
@@ -681,6 +783,9 @@ export enum BenchInstruction {
   SetApprovalSigner,
   SetBenchPayer,
   SetDammConfig,
+  SetDlmmConfig,
+  SetDlmmTemplate,
+  SetLaunchAmm,
   SetPasskeyOrigin,
   SetTemplate,
   SetTreasury,
@@ -791,6 +896,28 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.CreateToken;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([254, 87, 220, 232, 246, 43, 105, 100])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.DlmmCreatePool;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([199, 217, 255, 35, 56, 20, 47, 8])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.DlmmLaunch;
   }
   if (
     containsBytes(
@@ -950,6 +1077,39 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([76, 197, 239, 173, 18, 159, 109, 34])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.SetDlmmConfig;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([123, 1, 159, 126, 148, 211, 21, 170])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.SetDlmmTemplate;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([196, 103, 215, 202, 249, 58, 228, 242])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.SetLaunchAmm;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([58, 16, 200, 245, 156, 195, 224, 135])
       ),
       0
@@ -1049,6 +1209,12 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CreateToken;
     } & ParsedCreateTokenInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.DlmmCreatePool;
+    } & ParsedDlmmCreatePoolInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.DlmmLaunch;
+    } & ParsedDlmmLaunchInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.FreezeTemplate;
     } & ParsedFreezeTemplateInstruction<TProgram>)
   | ({
@@ -1090,6 +1256,15 @@ export type ParsedBenchInstruction<
   | ({
       instructionType: BenchInstruction.SetDammConfig;
     } & ParsedSetDammConfigInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.SetDlmmConfig;
+    } & ParsedSetDlmmConfigInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.SetDlmmTemplate;
+    } & ParsedSetDlmmTemplateInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.SetLaunchAmm;
+    } & ParsedSetLaunchAmmInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.SetPasskeyOrigin;
     } & ParsedSetPasskeyOriginInstruction<TProgram>)
@@ -1175,6 +1350,20 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.CreateToken,
         ...parseCreateTokenInstruction(instruction),
+      };
+    }
+    case BenchInstruction.DlmmCreatePool: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.DlmmCreatePool,
+        ...parseDlmmCreatePoolInstruction(instruction),
+      };
+    }
+    case BenchInstruction.DlmmLaunch: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.DlmmLaunch,
+        ...parseDlmmLaunchInstruction(instruction),
       };
     }
     case BenchInstruction.FreezeTemplate: {
@@ -1275,6 +1464,27 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseSetDammConfigInstruction(instruction),
       };
     }
+    case BenchInstruction.SetDlmmConfig: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.SetDlmmConfig,
+        ...parseSetDlmmConfigInstruction(instruction),
+      };
+    }
+    case BenchInstruction.SetDlmmTemplate: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.SetDlmmTemplate,
+        ...parseSetDlmmTemplateInstruction(instruction),
+      };
+    }
+    case BenchInstruction.SetLaunchAmm: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.SetLaunchAmm,
+        ...parseSetLaunchAmmInstruction(instruction),
+      };
+    }
     case BenchInstruction.SetPasskeyOrigin: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1335,6 +1545,10 @@ export type BenchPlugin = {
 };
 
 export type BenchPluginAccounts = {
+  dlmmPool: ReturnType<typeof getDlmmPoolCodec> &
+    SelfFetchFunctions<DlmmPoolArgs, DlmmPool>;
+  dlmmSettings: ReturnType<typeof getDlmmSettingsCodec> &
+    SelfFetchFunctions<DlmmSettingsArgs, DlmmSettings>;
   global: ReturnType<typeof getGlobalCodec> &
     SelfFetchFunctions<GlobalArgs, Global>;
   launchRecord: ReturnType<typeof getLaunchRecordCodec> &
@@ -1394,6 +1608,16 @@ export type BenchPluginInstructions = {
     input: CreateTokenAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCreateTokenInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  dlmmCreatePool: (
+    input: MakeOptional<DlmmCreatePoolAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getDlmmCreatePoolInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  dlmmLaunch: (
+    input: MakeOptional<DlmmLaunchAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getDlmmLaunchInstructionAsync> &
     SelfPlanAndSendFunctions;
   freezeTemplate: (
     input: FreezeTemplateAsyncInput,
@@ -1462,6 +1686,21 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getSetDammConfigInstructionAsync> &
     SelfPlanAndSendFunctions;
+  setDlmmConfig: (
+    input: SetDlmmConfigAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetDlmmConfigInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setDlmmTemplate: (
+    input: SetDlmmTemplateAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetDlmmTemplateInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  setLaunchAmm: (
+    input: SetLaunchAmmAsyncInput,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getSetLaunchAmmInstructionAsync> &
+    SelfPlanAndSendFunctions;
   setPasskeyOrigin: (
     input: SetPasskeyOriginAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1503,6 +1742,8 @@ export type BenchPluginPdas = {
   tokenVault: typeof findTokenVaultPda;
   saleVault: typeof findSaleVaultPda;
   metadata: typeof findMetadataPda;
+  dlmmSettings: typeof findDlmmSettingsPda;
+  dlmmPoolCreator: typeof findDlmmPoolCreatorPda;
   poolCreator: typeof findPoolCreatorPda;
 };
 
@@ -1522,6 +1763,8 @@ export function benchProgram(
     return extendClient(client, {
       bench: <BenchPlugin>{
         accounts: {
+          dlmmPool: addSelfFetchFunctions(client, getDlmmPoolCodec()),
+          dlmmSettings: addSelfFetchFunctions(client, getDlmmSettingsCodec()),
           global: addSelfFetchFunctions(client, getGlobalCodec()),
           launchRecord: addSelfFetchFunctions(client, getLaunchRecordCodec()),
           pullKeys: addSelfFetchFunctions(client, getPullKeysCodec()),
@@ -1607,6 +1850,28 @@ export function benchProgram(
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
+            ),
+          dlmmCreatePool: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDlmmCreatePoolInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
+            ),
+          dlmmLaunch: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDlmmLaunchInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
             ),
           freezeTemplate: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1729,6 +1994,30 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
+          setDlmmConfig: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetDlmmConfigInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          setDlmmTemplate: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetDlmmTemplateInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
+          setLaunchAmm: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getSetLaunchAmmInstructionAsync(input, {
+                programAddress:
+                  instructionConfig?.programAddress ?? config.programAddress,
+              })
+            ),
           setPasskeyOrigin: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1819,6 +2108,16 @@ export function benchProgram(
             }),
           metadata: (seeds, pdaConfig) =>
             findMetadataPda(seeds, {
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          dlmmSettings: (pdaConfig) =>
+            findDlmmSettingsPda({
+              programAddress:
+                pdaConfig?.programAddress ?? config.programAddress,
+            }),
+          dlmmPoolCreator: (pdaConfig) =>
+            findDlmmPoolCreatorPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

@@ -22,7 +22,10 @@ custom-panic = []
 # Pinned to the Anchor CLI's version (Anchor.toml [toolchain]).
 # `init-if-needed`: a depositor's ticket is created by their first deposit and
 # reused by later ones (`presale_deposit` checks an existing ticket is theirs).
-anchor-lang = { version = "=1.2.2", features = ["init-if-needed"] }
+# `event-cpi`: the DLMM Pro instructions write their events by a call of the
+# program to itself, because their transactions' logs run past the 10,000
+# bytes a node keeps (`docs/dlmm-pro.md`, section 2, item 6).
+anchor-lang = { version = "=1.2.2", features = ["init-if-needed", "event-cpi"] }
 # Token creation: the classic SPL Token program and Metaplex Token Metadata
 # (anchor-spl's `metadata` feature pins mpl-token-metadata 5.1.2-alpha.2).
 # Only these modules, on the Solana 3 crate line like anchor-lang.

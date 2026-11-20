@@ -33,6 +33,29 @@ Bench's dedicated DAMM v2 config on devnet (`63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM
 - **Source:** devnet, dumped 2026-11-09 at slot 520,510,429 with `solana account 63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu -ud --output-file damm_config_devnet.bin`.
 - **SHA-256:** `30951d0a1b414aa3824529f7cf662c5eb15fd9076d757569372e7ba95a814347`
 
+## `dlmm_pro.so`
+
+Meteora DLMM Pro (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), the program the `dlmm_` instructions call (`docs/dlmm-pro.md`). The LiteSVM tests (`dlmm_settings.rs`, `dlmm_launch.rs`, and the `dlmm_` cases of `substitution.rs`) load it.
+
+- **Source:** mainnet, 2026-11-20: read at slot 471,781,241 from the program-data account `2DWGYwAUkcKYKNiHcoH17ZA3VcYDrwUHd6LYeDXdTcNz` in slices over the public RPC, and dumped whole at slot 471,781,491 with `solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so` over a second RPC: the same bytes.
+- **Version:** last deployed in slot 465,954,434. The program is upgradeable (authority `JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd`, the authority of DAMM v2 too), so this copy can go stale.
+- **Size:** 1,552,520 bytes. The dump ends where the ELF ends (the section headers' end), so this file is the dump as it is.
+- **SHA-256:** `b33b1439be71e57f069a04d19c5158b80875ffc21b314dd405ff85475615d823`
+
+To check it against mainnet, dump it again (`solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so -um`) and compare the hash.
+
+Devnet runs another build (last deployed in slot 510,944,085; 1,830,673 bytes). The tests of 2026-11-19 and 20 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`) found the two behaving alike.
+
+**Bench's config isn't a fixture.** Only Meteora can create a config. The tests write the one account that takes, an operator's (`["operator", key]`: the key, then the permission bits, here bit 0, "create configs"), and then call DLMM Pro's own `create_dynamic_config` for the PDA `["dlmm_pool_creator"]` of Bench's program ID, with no permission bits and no partner share (`common/dlmm.rs`). Meteora's devnet config joins as a fixture once it exists.
+
+## `dlmm_math.vectors.json`
+
+What Meteora's SDK (`@meteora-ag/dlmm-pro-sdk` 0.1.3, pinned in `spike/`) works out for the program's own port of DLMM Pro's price grid (`src/instructions/dlmm/math.rs`) and for the pool Bench creates: 661 tick prices, 669 tick array indexes, 25 templates (a starting market cap and a tick spacing each: the floor tick, its price, the top, the access rule's target, the fee step, the two tick arrays), the bytes of `initialize_pool_with_dynamic_config` for the two planned pools, the fee bytes, and what the pull's temporary order takes. The file says for each value which of the SDK's functions gave it.
+
+- **Written by** `spike/scripts/22-dlmm-vectors.ts` (it arrives with the app's DLMM Pro reading code, part 5 of step 11; `--check` fails if this file isn't what it writes). It reaches no chain and reads no key.
+- **Read by** the unit tests in `src/instructions/dlmm/math.rs` and `create_pool.rs`, which must reproduce every value and the pool's bytes, and by `dlmm_settings.rs` and `dlmm_launch.rs`, which hold the instructions against it.
+- The file names the SDK's version and the hash of its interface file (`anchor/idls/dlmm_pro.json`): when the pin moves, regenerate.
+
 ## `vectors.json`
 
 Golden vectors for the browser's passkey encoders, checked by `vectors.rs`.
