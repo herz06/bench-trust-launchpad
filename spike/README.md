@@ -112,6 +112,7 @@ Script 21 has Meteora DLMM Pro driven by a program instead of a wallet: `bench_d
 | The pull's private path (Pull without warning 5)    | `16-jito-private-path.ts`  | Done (8 PASS), on mainnet with a stand-in            | `results/16-jito-private-path.json`  |
 | Not on a checklist: the pull on Meteora DLMM Pro    | `20-dlmm-pro-pull.ts`      | Done (67 PASS on devnet, 66 on a fork of mainnet)    | `results/20-dlmm-pro-pull.json`      |
 | Not on a checklist: DLMM Pro from a program         | `21-dlmm-pro-program.ts`   | Done (76 PASS on devnet, 228 on a fork of mainnet)   | `results/21-dlmm-pro-program.json`   |
+| Not on a checklist: the SDK's numbers for Bench     | `22-dlmm-vectors.ts`       | Writes two vector files; reaches no chain, no key    | See "The SDK's numbers" below        |
 
 ## Notes from setup
 
@@ -304,6 +305,22 @@ Not a checklist item, and no decision: DAMM v2 stays (`docs/decisions/amm-option
 - **The first part can run when the token is created** (E, local copy, its clock moved forward a week): right after set-up, the pool and the position, closed and empty, in 41 calls. A week later nobody had been able to buy in it (`LiquidityIsZero`), add liquidity or place orders (`InvalidActivationAccess`) or create the token's launch pool again, and the close's second part landed in 16 calls, with its two addresses funded beforehand. From then on the token was exactly like one launched in one go at the same moment: the same price and sale tokens, and the next 10 SOL buy got the same tokens for the same fee (1.5%). So the close would send only the small second part.
 - **The market simulation** (M, local copy; the chart page "DLMM Pro Market Simulation"): with nobody else adding liquidity, the market cap depends only on the SOL in the pool and the tokens left in it. First cycle: 10 SOL take it from 99.7 to 120 SOL of market cap, 100 SOL to 394, 1,000 SOL to 11,831 and 10,000 SOL to 1.01 million. Two tokens bought the same way matched at every step, and every point lies on the curve the pool's liquidity gives (to 1e-13). A pull puts back only the vault's tokens: 9.18% of the supply after a pull at 1,000 SOL, 0.99% after one at 10,000 SOL, 0.08% after a second pull at 1,000 SOL. Each later cycle is that much thinner: right after a pull at 1,000 SOL a 1 SOL buy raises the market cap by 23% (about 4 times after a pull at 10,000 SOL), and 1,000 SOL take it to 1.2 million SOL. Only buys are simulated: holders who sell back before a pull put tokens back and deepen the next cycle. It is the shape DAMM v2's simulation of 2026-11-19 showed. `scripts/21-sim-data.ts` turns the record into the page's data files.
 - **Not looked at:** the private path through Jito, what an operator's pool-status switch does to a pull, Token-2022 mints, and Bench's real program and app.
+
+## The SDK's numbers for Bench's own DLMM Pro code (script 22)
+
+Bench's program and its app don't use Meteora's SDK (it needs web3.js v1 and stays in this folder): each has its own code for DLMM Pro, and that code must reproduce what the SDK works out, to the last digit. `scripts/22-dlmm-vectors.ts` writes those numbers down, from the SDK's own functions:
+
+- `anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json`, for the program: tick prices, tick array indexes, 25 templates, the bytes of the pool Bench creates, the fee bytes, what the pull's temporary order takes.
+- `app/lib/dlmm/sdk-parity.vectors.json`, for `app/lib/dlmm`: the same grid, every address, the account layouts, the fee at a price and its split, 42 made-up pool states with 746 trades the SDK quoted on them, the fees of 24 positions, and 11 swap instructions.
+
+It reaches no chain and reads no key. Where the SDK wants a connection it gets one that only hands back the accounts the script made up, and every made-up account is read back with the SDK's own decoders before anything is worked out from it. Both files are the same on every run (every random choice comes from a fixed seed).
+
+```
+npx ts-node scripts/22-dlmm-vectors.ts           # writes both files
+npx ts-node scripts/22-dlmm-vectors.ts --check   # writes nothing; fails if a committed file isn't what it would write
+```
+
+It stops if the installed SDK isn't the pinned 0.1.3, or if `anchor/idls/dlmm_pro.json` isn't the SDK's own interface file, byte for byte. When the pin moves: run it, and let the program's and the app's tests say what changed.
 
 ## Docs marked as verified
 
