@@ -138,7 +138,8 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     // everyone but the token state, with the recorded floor. Meteora can
     // upgrade DLMM Pro at any time; a pool that reads otherwise isn't the
     // one Bench's arithmetic is for. Where its price stands isn't asked:
-    // nothing is taken out on the floor or below it.
+    // on the floor or below it the position holds no SOL, and a position
+    // that holds less than twice the order is left alone (below).
     let pool_before = BenchPool::read(&pool_info)?;
     require!(
         pool_before.token_x_mint == mint
@@ -204,7 +205,13 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         0
     };
     // The order is paid from that SOL. A position that holds less than twice
-    // the order keeps it for the next pull.
+    // the order keeps it for the next pull. A pool's order is a lamport at
+    // least and its sale a base unit at least (`set_dlmm_template` takes no
+    // other, and a pool keeps the template it was created with). So a
+    // position that holds nothing is never touched. And a pull that takes
+    // everything out has a sale to bring the price back with, which is what
+    // lets it put the tokens back, unless the vault then holds under two
+    // base units: nothing to put back.
     let enough = order_lamports.checked_mul(2).ok_or(BenchError::Overflow)?;
 
     let mut tokens_sold = 0u64;
