@@ -368,6 +368,177 @@ fn when_holders_own_all_but_a_few_base_units_a_pull_still_lands_and_the_pool_sta
 }
 
 #[test]
+fn a_pull_puts_back_the_few_base_units_that_just_make_liquidity() {
+    // Between too few tokens to make any liquidity (the test above) and an
+    // ordinary pull: holders own all but a few dozen to a few hundred base
+    // units, worth less than a lamport together. The pull's sale is then
+    // half of those, for which the order pays nothing, and what goes back
+    // makes a liquidity of 7, or of 1, the least there is. DLMM Pro takes
+    // such a sale and such an add, and the price lands on the floor.
+    for (third, last, sold, restart) in [(30_000 * SOL, 5_000_000, 106, 7), (50_000 * SOL, 9_000_000, 23, 1)] {
+        let mut pad = live(&[SOL]);
+        let trader = pad.trader();
+        for lamports in [100 * SOL, 10_000 * SOL, third] {
+            pad.dlmm_buy(&trader, lamports);
+            pad.dlmm_pull();
+            assert_on_the_floor(&pad);
+        }
+        pad.dlmm_buy(&trader, last);
+        let held = position_sol(&pad);
+        assert!(held >= 2 * ORDER_LAMPORTS);
+        let out = pad.dlmm_pull();
+        let event = pulled(&out.meta);
+        // Half the vault, far less than the order could take.
+        assert_eq!(event.tokens_sold, sold);
+        // Everything came out and was paid. A sale that brings nothing pays
+        // no fee, so this pull cost the owner nothing.
+        assert_eq!(held + event.fees_claimed, out.owner_gained + out.bench_gained);
+        assert_eq!(out.payer_spent, PULL_FEE);
+        assert_eq!(event.restart_liquidity, restart);
+        assert!(!event.restart_pending);
+        assert_on_the_floor(&pad);
+        assert_eq!(pad.dlmm_position().unlocked_liquidity, restart);
+        // What the vault keeps is what the add had no use for.
+        assert!(pad.token_amount(&token_vault_pda(&pad.mint)) < 15);
+        assert_supply(&pad, &[&trader]);
+        // The owner can pull again: there is nothing more to take.
+        let again = pad.dlmm_pull();
+        assert_eq!(again.trace, SHORT_PULL_TRACE);
+        assert_eq!((again.owner_gained, again.bench_gained), (0, 0));
+        eprintln!(
+            "a pull that finds the floor: {} CU, {} calls",
+            again.meta.compute_units_consumed, again.trace
+        );
+    }
+}
+
+/// A token whose holders own nearly everything: buys far larger than any
+/// real one, each followed by the owner's pull.
+fn nearly_sold_out(buys: &[u64]) -> (Launchpad, Trader) {
+    let mut pad = live(&[SOL]);
+    let trader = pad.trader();
+    for lamports in buys {
+        pad.dlmm_buy(&trader, *lamports);
+        pad.dlmm_pull();
+        assert_on_the_floor(&pad);
+    }
+    (pad, trader)
+}
+
+#[test]
+fn with_no_vault_token_to_sell_a_pull_takes_everything_out_and_makes_no_order() {
+    // The position holds 5 units of liquidity, about 73 base units of the
+    // token, and the vault nothing.
+    let (mut pad, trader) = nearly_sold_out(&[100 * SOL, 10_000 * SOL, 30_000 * SOL, 7_500_000]);
+    assert_eq!(pad.dlmm_position().unlocked_liquidity, 5);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), 0);
+    // A buyer takes all of them, for most of what the whole range costs
+    // (21.45 SOL): the position is SOL only, and the price is far up.
+    pad.dlmm_buy(&trader, 21_400_000_000);
+    let (before, _) = pad.dlmm_pool();
+    assert!(before.sqrt_price < TOP_SQRT_PRICE && before.sqrt_price > TOP_SQRT_PRICE / 100 * 97);
+    let held = position_sol(&pad);
+    assert!(held > 21 * SOL);
+
+    let out = pad.dlmm_pull();
+    let event = pulled(&out.meta);
+    // Everything out and paid. With nothing to sell there is no order and no
+    // sale, so nothing brings the price back and nothing goes back in.
+    assert_eq!(held + event.fees_claimed, out.owner_gained + out.bench_gained);
+    assert_eq!((event.tokens_sold, event.restart_liquidity, event.restart_pending), (0, 0, false));
+    assert_eq!(out.payer_spent, PULL_FEE);
+    assert!(out.trace < 30, "{} calls", out.trace);
+    let (pool, _) = pad.dlmm_pool();
+    assert_eq!((pool.sqrt_price, pool.liquidity), (before.sqrt_price, 0));
+    assert_eq!(pad.dlmm_position().unlocked_liquidity, 0);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), 0);
+    let a = pad.dlmm_addresses();
+    for (name, address) in a.future_of_a_pull(&pad.mint) {
+        assert!(!pad.exists(&address), "{name} is left behind");
+    }
+    assert_supply(&pad, &[&trader]);
+
+    // The pool is empty from then on: the owner can still pull, there is
+    // nothing more to take, and nobody can trade.
+    let again = pad.dlmm_pull();
+    assert_eq!(again.trace, SHORT_PULL_TRACE);
+    assert_eq!((again.owner_gained, again.bench_gained), (0, 0));
+    assert!(pad.try_dlmm_buy(&trader, SOL).is_err());
+    assert!(pad.try_dlmm_sell(&trader, 10).is_err());
+}
+
+#[test]
+fn a_pool_bought_empty_is_opened_by_dlmm_pro_and_refused_from_then_on() {
+    // Decided 2026-11-20: left as it is (`docs/dlmm-pro.md`, section 2, item
+    // 6). What keeps a Bench pool closed is DLMM Pro's access rule, and that
+    // rule ends when a swap takes the price to its target, which sits at the
+    // top of the range: someone has to buy the range empty, to the last
+    // lamport. With the supply in it that takes more SOL than there is. Once
+    // holders own all but a sliver it takes less: 4.36 SOL for the least a
+    // position can hold, 13.7 million SOL for 48 tokens.
+    let reached = |pad: &Launchpad| pad.dlmm_pool().1.slots[1].1[0];
+    let cases: [(&[u64], u128, u64, u64); 2] = [
+        (&[100 * SOL, 10_000 * SOL, 50_000 * SOL, 9_000_000], 1, 4_355_235_534, 80_087_622),
+        (&[100 * SOL, 10_000 * SOL, 300 * SOL], 3_159_890, 13_709_842_743_745_072, 200_845_604_240_041),
+    ];
+    for (buys, liquidity, costs, fees) in cases {
+        let (mut pad, trader) = nearly_sold_out(buys);
+        assert_eq!(pad.dlmm_position().unlocked_liquidity, liquidity);
+        assert_eq!(reached(&pad), 0);
+
+        // The buyer has to hit the top's price exactly: a buy that would go
+        // past it is refused whole, and one that stops short leaves the pool
+        // closed. Here: the largest pieces that land, each a power of two so
+        // that any amount can be made up, down to two lamports (one lamport
+        // is all fee).
+        let mut spent = 0u64;
+        let mut piece = 1u64 << 54;
+        while piece > 1 {
+            let price = pad.dlmm_pool().0.sqrt_price;
+            match pad.try_dlmm_buy(&trader, piece) {
+                Ok(_) => {
+                    spent += piece;
+                    if pad.dlmm_pool().0.sqrt_price == price {
+                        piece /= 2;
+                    }
+                }
+                Err(_) => piece /= 2,
+            }
+        }
+        // The range is bought empty: the price is the top's, to the last
+        // digit, and DLMM Pro has marked the target as reached.
+        assert_eq!(spent, costs);
+        let (pool, access) = pad.dlmm_pool();
+        assert_eq!((pool.sqrt_price, pool.liquidity), (TOP_SQRT_PRICE, 0));
+        assert_eq!(access.slots[1].1[0], 1);
+        // The pool no longer reads as the one Bench created, closed to
+        // everyone but the token state, and Bench's instructions refuse it.
+        fails_bench(pad.try_dlmm_collect(), 0, BenchError::UnexpectedDlmmPool);
+        fails_bench(pad.try_dlmm_claim(), 0, BenchError::UnexpectedDlmmPool);
+        fails_bench(pad.try_dlmm_pull(), 1, BenchError::UnexpectedDlmmPool);
+
+        // For good: the buyer sells everything back and has all but the
+        // fees again, and the mark stays.
+        let wsol_before = pad.token_amount(&trader.wsol);
+        let mut left = pad.token_amount(&trader.tokens);
+        let mut piece = left;
+        while piece > 0 && left > 0 {
+            match pad.try_dlmm_sell(&trader, piece.min(left)) {
+                Ok(_) => left = pad.token_amount(&trader.tokens),
+                Err(_) => piece /= 2,
+            }
+        }
+        let back = pad.token_amount(&trader.wsol) - wsol_before;
+        assert_eq!(spent - back, fees);
+        assert_eq!(pad.dlmm_pool().0.sqrt_price, FLOOR_SQRT_PRICE);
+        assert_eq!(reached(&pad), 1);
+        fails_bench(pad.try_dlmm_collect(), 0, BenchError::UnexpectedDlmmPool);
+        fails_bench(pad.try_dlmm_pull(), 1, BenchError::UnexpectedDlmmPool);
+        assert_supply(&pad, &[&trader]);
+    }
+}
+
+#[test]
 fn a_pull_pays_what_waits_for_the_owner_too() {
     let (mut pad, _) = traded(SOL, 5 * SOL);
     // Bench collects: the owner's half of those fees waits in the SOL vault.
