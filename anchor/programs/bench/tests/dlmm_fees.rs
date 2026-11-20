@@ -433,6 +433,22 @@ fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_has_no_fees_here() {
     fails_on_account(pad.try_dlmm_claim(), 0, ErrorCode::AccountNotInitialized, "dlmm_pool");
     fails_on_account(pad.try_dlmm_collect(), 0, ErrorCode::AccountNotInitialized, "dlmm_pool");
 
+    // A token whose DLMM Pro pool was created, and which then launched on
+    // DAMM v2 because the admin had moved the switch back: it has a DLMM Pro
+    // record, but its fees are DAMM v2's.
+    let mut pad = Launchpad::dlmm();
+    pad.deposit(SOL);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    pad.set_launch_amm(bench::AMM_DAMM_V2);
+    send_launch(&mut pad, &payer);
+    assert!(pad.dlmm_record().is_some());
+    fails_bench(pad.try_dlmm_claim(), 0, BenchError::WrongAmm);
+    fails_bench(pad.try_dlmm_collect(), 0, BenchError::WrongAmm);
+    pad.set_owner_balance(SOL);
+    ok(pad.try_claim());
+
     // And DAMM v2's claims don't take a token on DLMM Pro.
     let mut pad = live(&[SOL]);
     assert!(pad.try_claim().is_err());

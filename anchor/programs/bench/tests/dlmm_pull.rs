@@ -614,6 +614,23 @@ fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_can_t_be_pulled_here() {
         "dlmm_pool",
     );
 
+    // A token whose DLMM Pro pool was created, and which then launched on
+    // DAMM v2 because the admin had moved the switch back: it has a DLMM Pro
+    // record and an empty pool there, but it is a DAMM v2 token. Its owner's
+    // pull is DAMM v2's.
+    let mut pad = Launchpad::dlmm();
+    pad.deposit(SOL);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    pad.set_launch_amm(bench::AMM_DAMM_V2);
+    send_launch(&mut pad, &payer);
+    assert!(pad.dlmm_record().is_some());
+    fails_bench(pad.try_dlmm_pull(), 1, BenchError::WrongAmm);
+    assert_eq!(pad.record().unwrap().pulls, 0);
+    ok(pad.try_pull());
+    assert_eq!(pad.record().unwrap().pulls, 1);
+
     // And DAMM v2's pull doesn't take a token on DLMM Pro: its pool isn't
     // DAMM v2's.
     let (mut pad, _) = traded(SOL, SOL);
