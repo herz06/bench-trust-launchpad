@@ -475,7 +475,7 @@ fn a_pool_bought_empty_is_opened_by_dlmm_pro_and_refused_from_then_on() {
     // top of the range: someone has to buy the range empty, to the last
     // lamport. With the supply in it that takes more SOL than there is. Once
     // holders own all but a sliver it takes less: 4.36 SOL for the least a
-    // position can hold, 13.7 million SOL for 48 tokens.
+    // position can hold, 13.7 million SOL for 46 tokens.
     let reached = |pad: &Launchpad| pad.dlmm_pool().1.slots[1].1[0];
     let cases: [(&[u64], u128, u64, u64); 2] = [
         (&[100 * SOL, 10_000 * SOL, 50_000 * SOL, 9_000_000], 1, 4_355_235_534, 80_087_622),

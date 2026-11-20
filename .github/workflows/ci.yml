@@ -139,7 +139,10 @@ jobs:
     name: Program (anchor build, LiteSVM tests, Surfpool end to end)
     # The Anchor 1.2.2 binary needs GLIBC 2.39 (Ubuntu 24.04).
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # A run that builds takes about 10 minutes for the build, 9 for the
+    # LiteSVM tests as of part 2 (343 tests) and 5 end to end. Parts 3 and 4
+    # brought the tests to 418, some of them long, so the cap has room.
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0
       # The LiteSVM tests are one binary per test file, and each links the
