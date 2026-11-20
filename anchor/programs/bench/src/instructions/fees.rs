@@ -26,18 +26,18 @@
 //! level of a transaction.
 
 use anchor_lang::prelude::*;
-use anchor_lang::system_program;
 use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount};
 
 use super::damm::Damm;
+use super::sol::pay_from_vault;
 use super::treasury::bench_share;
 use crate::cp_amm;
 use crate::error::BenchError;
 use crate::events::{FeesClaimed, FeesCollected};
 use crate::state::{LaunchRecord, SalePhase, TokenState};
 use crate::{
-    BENCH_FEES_SEED, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED, SALE_VAULT_SEED,
-    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
+    AMM_DAMM_V2, BENCH_FEES_SEED, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED,
+    SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 /// Claims the position's fees and unwraps them into the token's SOL vault,
@@ -83,30 +83,10 @@ fn claim_into_vault<'info>(
     Ok(fees_claimed)
 }
 
-/// A payment out of the token's SOL vault, signed with its seeds.
-fn pay_from_vault<'info>(
-    sale_vault: &SystemAccount<'info>,
-    sale_seeds: &[&[u8]],
-    system_program: &Program<'info, System>,
-    to: AccountInfo<'info>,
-    lamports: u64,
-) -> Result<()> {
-    system_program::transfer(
-        CpiContext::new_with_signer(
-            system_program.key(),
-            system_program::Transfer {
-                from: sale_vault.to_account_info(),
-                to,
-            },
-            &[sale_seeds],
-        ),
-        lamports,
-    )
-}
-
 pub fn handle_claim_fees(ctx: Context<ClaimFees>) -> Result<()> {
     let a = ctx.accounts;
     require!(a.token_state.phase == SalePhase::Live, BenchError::NotLive);
+    require!(a.launch_record.amm == AMM_DAMM_V2, BenchError::WrongAmm);
     let rent = Rent::get()?;
     let wallet_minimum = rent.minimum_balance(0);
 
@@ -201,6 +181,7 @@ pub fn handle_claim_fees(ctx: Context<ClaimFees>) -> Result<()> {
 pub fn handle_collect_fees(ctx: Context<CollectFees>) -> Result<()> {
     let a = ctx.accounts;
     require!(a.token_state.phase == SalePhase::Live, BenchError::NotLive);
+    require!(a.launch_record.amm == AMM_DAMM_V2, BenchError::WrongAmm);
     let wallet_minimum = Rent::get()?.minimum_balance(0);
 
     let mint = a.token_state.mint;

@@ -580,7 +580,8 @@ fn deposits_need_the_approval_signer_set_and_follow_its_rotation() {
     assert_eq!(global.bench_payer, env.payer.pubkey(), "the other settings are untouched");
     assert!(!global.has_pending_bench_payer());
     assert!(!global.has_pending_admin());
-    assert_eq!(global.reserved, [0u8; 17]);
+    assert_eq!(global.launch_amm, 0);
+    assert_eq!(global.reserved, [0u8; 16]);
     ok(env.send(&[approval, deposit.clone()], &[&alice]));
 
     // After a rotation, the old key's approvals stop working.

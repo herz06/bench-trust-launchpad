@@ -61,15 +61,19 @@ pub struct Global {
     /// the reserved room (step 10), so a Global from before reads as none
     /// waiting.
     pub pending_admin: Pubkey,
+    /// The AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
+    /// (`docs/dlmm-pro.md`). Taken from the reserved room, so a Global from
+    /// before reads as DAMM v2.
+    pub launch_amm: u8,
     /// Room for later steps' settings, so they can be added without resizing
     /// the account. All zero for now.
-    pub reserved: [u8; 17],
+    pub reserved: [u8; 16],
 }
 
 impl Global {
     /// 362 bytes.
     pub const SPACE: usize =
-        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 32 + 32 + 17;
+        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 32 + 32 + 1 + 16;
 
     /// Whether the admin has set Bench's DAMM v2 config.
     pub fn has_damm_config(&self) -> bool {
