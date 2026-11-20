@@ -36,7 +36,9 @@ import {
   derivePosition,
   deriveReserve,
   findNftAccount,
+  getAmountsFromLiquidity,
   liquidityBitmap,
+  readClock,
   tickArraysForTickIds,
 } from "@meteora-ag/dlmm-pro-sdk";
 import {
@@ -254,6 +256,8 @@ run(async () => {
     ["T", scenarioT],
     ["K", scenarioK],
     ["X", scenarioX],
+    ["E", scenarioE],
+    ["M", scenarioM],
   ];
   for (const [item, scenario] of scenarios) {
     if (!SCENARIOS.has(item)) continue;
@@ -1301,7 +1305,9 @@ function launchInstruction(
   nftKeypair: Keypair | null
 ): TransactionInstruction {
   const t = world.template;
-  const params = benchLikePoolParameters(t, { closedTo: token.a.tokenState });
+  const params = benchLikePoolParameters(t, {
+    closedTo: token.a.tokenState,
+  });
   const poolParameters = world.dl.client.program.coder.types.encode(
     "initializePoolWithDynamicParameters",
     params
@@ -1467,9 +1473,9 @@ async function registerPullKey(world: World, token: Token): Promise<void> {
   const { w, connection } = world;
   const passkey = new SoftwarePasskey();
   const program = programId();
+  // The cluster's own clock: the local copy's may have been moved forward.
   const now = BigInt(
-    (await connection.getBlockTime(await connection.getSlot("confirmed"))) ??
-      Math.floor(Date.now() / 1000)
+    (await readClock(connection, "confirmed")).timestamp.toString()
   );
   const expiresAt = now + 240n;
   const challenge = pullKeyChallenge(
@@ -1525,9 +1531,9 @@ async function pullInstructions(
   const keys = await connection.getAccountInfo(token.a.pullKeys, "confirmed");
   // PullKeys: discriminator 8, owner 32, keys 4 x 33, key_count 1, then the counter.
   const counter = keys!.data.readBigUInt64LE(8 + 32 + 132 + 1);
+  // The cluster's own clock: the local copy's may have been moved forward.
   const now = BigInt(
-    (await connection.getBlockTime(await connection.getSlot("confirmed"))) ??
-      Math.floor(Date.now() / 1000)
+    (await readClock(connection, "confirmed")).timestamp.toString()
   );
   const expiresAt = now + 240n;
   const challenge = pullChallenge(program, token.mint, counter, expiresAt);
@@ -2131,7 +2137,8 @@ async function outsidersRefused(
   world: World,
   item: string,
   token: Token,
-  holderTokens: PublicKey
+  holderTokens: PublicKey,
+  withSellOrder = true
 ): Promise<void> {
   const { dl, w, report } = world;
   const t = world.template;
@@ -2190,6 +2197,8 @@ async function outsidersRefused(
     buyOrder.refused && buyOrder.code === 6040,
     buyOrder.detail
   );
+  // Before the supply is in, nobody but the program holds the token.
+  if (!withSellOrder) return;
   const askNft = Keypair.generate();
   const above =
     Math.floor(pool.tickCurrentId / t.tickSpacing) * t.tickSpacing +
@@ -3364,6 +3373,588 @@ async function scenarioT(world: World): Promise<void> {
   world.rows.tokenL2T = {
     mint: token.mint.toBase58(),
     pool: token.pool.toBase58(),
+  };
+}
+
+// ------------------------------------ helpers for E and M (local copy)
+
+/** Moves the local copy's clock forward (Surfpool's `surfnet_timeTravel`); refused anywhere else. */
+async function timeTravel(world: World, seconds: number): Promise<bigint> {
+  if (world.cluster !== "mainnet-fork")
+    throw new Error("Only on the local copy");
+  const clock = async () =>
+    BigInt(
+      (await readClock(world.connection, "confirmed")).timestamp.toString()
+    );
+  const target = (await clock()) + BigInt(seconds);
+  const res = await fetch(RPC_URL, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "surfnet_timeTravel",
+      params: [{ absoluteTimestamp: Number(target) * 1000 }],
+    }),
+  });
+  const body = (await res.json()) as { error?: unknown };
+  if (body.error)
+    throw new Error(`surfnet_timeTravel: ${JSON.stringify(body.error)}`);
+  for (let i = 0; i < 150; i++) {
+    const now = await clock();
+    if (now >= target) return now;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  throw new Error(`The copy's clock didn't reach ${target}`);
+}
+
+/** A swap's fees, as its DLMM Pro event shows them. */
+interface SwapFee {
+  amountIn: bigint;
+  amountOut: bigint;
+  fee: bigint;
+  /** The fee as a share of what went in, in percent (a buy pays it on its SOL). */
+  percent: number;
+}
+
+function swapFee(events: DlmmEvent[]): SwapFee | null {
+  const swap = eventNamed(events, "evtSwap")[0]?.data;
+  if (!swap) return null;
+  const fee =
+    big(swap.mmFee) +
+    big(swap.protocolFee) +
+    big(swap.limitOrderFee) +
+    big(swap.hostFee) +
+    big(swap.partnerFee);
+  const amountIn = big(swap.amountIn);
+  return {
+    amountIn,
+    amountOut: big(swap.amountOut),
+    fee,
+    percent:
+      amountIn > 0n ? Number((fee * 10_000_000n) / amountIn) / 100_000 : 0,
+  };
+}
+
+/** The holder buys `lamports` worth; its fee as the event shows it. */
+async function buy(
+  world: World,
+  token: Token,
+  lamports: bigint,
+  label: string
+): Promise<SwapFee> {
+  const sent = await tradeVia(
+    world,
+    token,
+    world.w.holder,
+    "buy",
+    lamports,
+    null,
+    label
+  );
+  const fee = swapFee(dlmmEventsOfSent(world.dl, sent));
+  if (!fee) throw new Error(`${label}: no swap event`);
+  return fee;
+}
+
+// --------------------------------- scenario E: the pool created early
+
+/**
+ * The launch's first part when the token is created, the second at the
+ * trusted sale's close a week later (the copy's clock moved forward): the
+ * pool waits closed and empty, nothing can happen in it, and once the
+ * supply is in it behaves as a token launched in one go at the close.
+ */
+async function scenarioE(world: World): Promise<void> {
+  const item = "E";
+  const { dl, w, report, connection } = world;
+  if (world.cluster !== "mainnet-fork") {
+    report.info(
+      item,
+      "E: the pool created early",
+      "local copy only: it moves the copy's clock forward"
+    );
+    return;
+  }
+  const token = await setUpToken(
+    world,
+    "E",
+    Keypair.generate(),
+    PoolKind.LaunchPool,
+    null,
+    null
+  );
+  world.current = token;
+
+  // E1. The first part right after the token is created.
+  const first = await launchStage(
+    world,
+    token,
+    LaunchStage.CreatePool,
+    null,
+    "early part 1, at the token's creation: pool and position"
+  );
+  report.check(
+    item,
+    "E1: right after the token is created, the first part: the pool and the position, closed and empty",
+    fits(first.m),
+    `${txLine(first.m)} (${link(world, first.m.signature)})`,
+    first.m
+  );
+  const rule = await accessRule(dl, token.bench);
+  report.check(
+    item,
+    "E1: the waiting pool is closed to everyone but the program's token state",
+    !!rule &&
+      !!rule.mayAdd?.equals(token.a.tokenState) &&
+      !!rule.mayRemove?.equals(token.a.tokenState) &&
+      !rule.reached,
+    rule
+      ? `may add: ${rule.mayAdd?.toBase58()}, may withdraw: ${rule.mayRemove?.toBase58()}, target reached: ${rule.reached}`
+      : "no access rule"
+  );
+
+  // E2 and E3. While it waits, right after and a week later, nothing can happen in it.
+  await fund(world, w.holder.publicKey, world.sol(2), "E: holder");
+  await fund(world, w.outsider.publicKey, world.sol(3), "E: outsider");
+  const holderTokens = getAssociatedTokenAddressSync(
+    token.mint,
+    w.holder.publicKey
+  );
+  await sendIxs(
+    dl.ctx,
+    [
+      createAssociatedTokenAccountIdempotentInstruction(
+        w.payer.publicKey,
+        holderTokens,
+        w.holder.publicKey,
+        token.mint
+      ),
+    ],
+    [w.payer],
+    "E: the holder's token account"
+  );
+  const holderWsol = await createWsolAccount(
+    dl,
+    w.holder,
+    world.sol(0.1),
+    "E: the holder's wrapped SOL"
+  );
+  const waiting = async (step: string, when: string) => {
+    const { tx } = await dl.client.pool.swap({
+      pool: token.pool,
+      tokenXMint: token.mint,
+      tokenYMint: NATIVE_MINT,
+      user: w.holder.publicKey,
+      swapForY: false,
+      tickArrays: [token.lower, token.upper],
+      tickArrayBitmapExtension: null,
+      userTokenIn: holderWsol,
+      userTokenOut: holderTokens,
+      parameters: {
+        inputAmount: bn(world.sol(0.1)),
+        minimumOutputAmount: new BN(0),
+      },
+    });
+    const tried = await refusedWith(world, tx.instructions, [
+      w.payer,
+      w.holder,
+    ]);
+    report.check(
+      item,
+      `${step}: ${when}, nobody can buy in the waiting pool (DLMM Pro: no liquidity)`,
+      tried.refused && tried.code === 6023,
+      tried.detail
+    );
+    await outsidersRefused(world, step, token, holderTokens, false);
+    const again = await refusedWith(
+      world,
+      (
+        await dl.client.pool.initializeLaunchPool({
+          tokenXMint: token.mint,
+          tokenYMint: NATIVE_MINT,
+          creator: w.holder.publicKey,
+          payer: w.holder.publicKey,
+          parameters: benchLikePoolParameters(world.template),
+          userTokenX: holderTokens,
+          userTokenY: holderWsol,
+        })
+      ).tx.instructions,
+      [w.payer, w.holder]
+    );
+    report.check(
+      item,
+      `${step}: ${when}, nobody can create the token's launch pool again`,
+      again.refused && (again.code === 0 || again.code === 6007),
+      again.detail
+    );
+  };
+  await waiting("E2", "right after the first part");
+  const before = BigInt(
+    (await readClock(connection, "confirmed")).timestamp.toString()
+  );
+  const after = await timeTravel(world, 7 * 24 * 3600);
+  report.info(
+    item,
+    "E3: a week passes",
+    `the copy's clock moved from ${before} to ${after} (${(Number(after - before) / 86400).toFixed(2)} days)`
+  );
+  await waiting("E3", "a week later");
+
+  // Meanwhile someone sends SOL to the second part's own future addresses.
+  const rent0 = await connection.getMinimumBalanceForRentExemption(0);
+  await sendIxs(
+    dl.ctx,
+    [token.a.payoutVault, token.a.launchWsol].map((to) =>
+      SystemProgram.transfer({
+        fromPubkey: w.outsider.publicKey,
+        toPubkey: to,
+        lamports: rent0,
+      })
+    ),
+    [w.payer, w.outsider],
+    "E3: an outsider sends SOL to the second part's two future addresses"
+  );
+
+  // E4. The close, a week later: the second part. Beside it, a token
+  // launched in one go at the same moment, to compare with.
+  const control = await setUpToken(
+    world,
+    "E-control",
+    Keypair.generate(),
+    PoolKind.LaunchPool,
+    null,
+    null
+  );
+  world.current = control;
+  await launchToken(world, control, "one", null);
+  world.current = token;
+  const second = await launchStage(
+    world,
+    token,
+    LaunchStage.FillAndBuy,
+    null,
+    "part 2 at the close, a week later"
+  );
+  report.check(
+    item,
+    "E4: a week later the close's second part lands: the supply and the sale's buy",
+    fits(second.m),
+    `${txLine(second.m)} (${link(world, second.m.signature)})`,
+    second.m
+  );
+  world.rows.launchEarly = [first.m, second.m];
+  await checkLaunched(world, "E4", token, second);
+
+  // E5. From then on the same as the token launched in one go at the close.
+  const t = world.template;
+  const [poolE, poolC] = await Promise.all([
+    dl.client.state.fetchPool(token.pool),
+    dl.client.state.fetchPool(control.pool),
+  ]);
+  const [payE, payC] = await Promise.all([
+    tokenAmount(dl, token.a.payoutVault),
+    tokenAmount(dl, control.a.payoutVault),
+  ]);
+  report.check(
+    item,
+    "E5: after the sale's buy, the pool that waited a week stands exactly where the token launched in one go stands",
+    poolE.sqrtPrice.eq(poolC.sqrtPrice) && payE === payC,
+    `price ${timesFloor(poolE.sqrtPrice, t.floorSqrtPrice).toFixed(6)} and ${timesFloor(poolC.sqrtPrice, t.floorSqrtPrice).toFixed(6)} times the floor; the sale's tokens ${payE} and ${payC}`
+  );
+  await fund(world, w.holder.publicKey, world.sol(25), "E: holder");
+  const nextE = await buy(
+    world,
+    token,
+    world.sol(10),
+    "E5: a holder buys 10 SOL worth (the pool that waited)"
+  );
+  const nextC = await buy(
+    world,
+    control,
+    world.sol(10),
+    "E5: the same buy (the token launched in one go)"
+  );
+  report.check(
+    item,
+    "E5: the next buy gets the same tokens for the same fee in both: nothing in the pool ran on during the week",
+    nextE.amountOut === nextC.amountOut && nextE.fee === nextC.fee,
+    `tokens ${nextE.amountOut} and ${nextC.amountOut}; fee ${nextE.fee} and ${nextC.fee} lamports (${nextE.percent}% and ${nextC.percent}%)`
+  );
+
+  // E6. A pull works as usual.
+  await registerPullKey(world, token);
+  await pullOnce(world, "E6", token, null, true);
+  world.current = null;
+}
+
+// ------------------------------ scenario M: market cap and liquidity
+
+/** One point of the market simulation: the pool after a trade. */
+interface MarketPoint {
+  step: string;
+  /** SOL buyers paid in during this cycle (the trusted sale counts in the first). */
+  paidSol: number;
+  /** The price times the whole supply, in SOL. */
+  marketCapSol: number;
+  timesFloor: number;
+  /** SOL in the program's position (the curve). */
+  curveSol: number;
+  /** What a pull would take now: the curve and the position's unclaimed fees. */
+  pullSol: number;
+  /** Tokens in the pool, as a share of the supply. */
+  tokensInPoolShare: number;
+  /** The last buy's fee, in percent. */
+  feePercent: number | null;
+  /** How far the market cap would rise with a 1 SOL buy now, in percent. */
+  oneSolImpactPercent: number;
+}
+
+const Q64 = 2n ** 64n;
+const lamportsToSol = (v: bigint) => Number(v) / 1e9;
+
+/** The pool as the simulation records it. */
+async function marketPoint(
+  world: World,
+  token: Token,
+  step: string,
+  paidSol: number,
+  fee: SwapFee | null
+): Promise<MarketPoint & { liquidity: bigint }> {
+  const { dl } = world;
+  const t = world.template;
+  const pool = await dl.client.state.fetchPool(token.pool);
+  const sqrt = big(pool.sqrtPrice);
+  const liquidity = big(pool.liquidity);
+  const { slots } = await positionSlots(dl, token.nftMint);
+  const curve = getAmountsFromLiquidity({
+    tickCurrentId: pool.tickCurrentId,
+    tickLowerId: t.floorTick,
+    tickUpperId: t.topTick,
+    currentSqrtPrice: pool.sqrtPrice,
+    liquidity: slots[0].unlockedLiquidity,
+  });
+  const reserveY = await tokenAmount(dl, token.reserveY);
+  const reserveX = await tokenAmount(dl, token.reserveX);
+  const owedElsewhere =
+    big(pool.protocolFeeY) + big(pool.poolPartner.pendingFeeY);
+  const price = (Number(sqrt) / 2 ** 64) ** 2;
+  // A 1 SOL buy now: what reaches the curve after its fee, and how far it moves the price.
+  const { quote } = await dl.client.pool.quoteExactIn({
+    pool: token.pool,
+    inputAmount: bn(world.sol(1)),
+    swapForY: false,
+    swapper: world.w.holder.publicKey,
+    maxTickArrays: 10,
+  });
+  const quoteFee =
+    big(quote.mmFee) +
+    big(quote.protocolFee) +
+    big(quote.limitOrderFee) +
+    big(quote.hostFee) +
+    big(quote.partnerFee);
+  const net = big(quote.consumedInAmount) - quoteFee;
+  const rise =
+    liquidity > 0n
+      ? (Number(sqrt + (net * Q64) / liquidity) / Number(sqrt)) ** 2 - 1
+      : 0;
+  return {
+    step,
+    paidSol,
+    marketCapSol: (price * Number(t.supply)) / 1e9,
+    timesFloor: timesFloor(pool.sqrtPrice, t.floorSqrtPrice),
+    curveSol: lamportsToSol(big(curve.amountY)),
+    pullSol: lamportsToSol(reserveY - owedElsewhere),
+    tokensInPoolShare: Number(reserveX) / Number(t.supply),
+    feePercent: fee ? fee.percent : null,
+    oneSolImpactPercent: rise * 100,
+    liquidity,
+  };
+}
+
+/** The market cap the pool's curve gives for `curveSol` SOL in it (one position from the floor up, liquidity `liquidity`). */
+function curveMarketCap(
+  world: World,
+  liquidity: bigint,
+  curveSol: number
+): number {
+  const t = world.template;
+  const floor = Number(big(t.floorSqrtPrice)) / 2 ** 64;
+  const sqrt = floor + (curveSol * 1e9) / Number(liquidity);
+  return (sqrt * sqrt * Number(t.supply)) / 1e9;
+}
+
+/**
+ * The market simulation: a token's market cap and the SOL in its pool as
+ * buyers pay in, through pulls, on the program's closed pool. Nobody else
+ * can add liquidity, so the curve depends only on how many tokens are in
+ * the pool: the same for every token, recorded here on two of them.
+ */
+async function scenarioM(world: World): Promise<void> {
+  const item = "M";
+  const { w, report, connection } = world;
+  if (world.cluster !== "mainnet-fork") {
+    report.info(
+      item,
+      "M: the market simulation",
+      "local copy only: Bench's real sizes"
+    );
+    return;
+  }
+  const t = world.template;
+  const steps = [5, 10, 25, 50, 100, 150, 200, 300, 400, 500, 650, 800, 1_000];
+  const longSteps = [
+    ...steps,
+    1_500,
+    2_000,
+    3_000,
+    4_000,
+    5_000,
+    6_500,
+    8_000,
+    10_000,
+  ];
+  const stories: { label: string; cycles: number[][] }[] = [
+    { label: "M1", cycles: [steps, steps, steps] },
+    { label: "M2", cycles: [longSteps, steps] },
+  ];
+  await fund(world, w.holder.publicKey, world.sol(14_000), "M: holder");
+  const out: unknown[] = [];
+  const firstCycles: (MarketPoint & { liquidity: bigint })[][] = [];
+  let worstModelError = 0;
+  for (const story of stories) {
+    const token = await setUpToken(
+      world,
+      story.label,
+      Keypair.generate(),
+      PoolKind.LaunchPool,
+      null,
+      null
+    );
+    world.current = token;
+    await launchToken(world, token, "one", null);
+    await registerPullKey(world, token);
+    const cycles: unknown[] = [];
+    let paid = lamportsToSol(token.presale);
+    for (const [index, targets] of story.cycles.entries()) {
+      const cycle = index + 1;
+      const points: (MarketPoint & { liquidity: bigint })[] = [];
+      if (cycle === 1) {
+        // The floor, before the trusted sale's buy (it is part of the launch).
+        points.push({
+          step: "the floor, before the trusted sale's buy",
+          paidSol: 0,
+          marketCapSol: curveMarketCap(world, 1n, 0),
+          timesFloor: 1,
+          curveSol: 0,
+          pullSol: 0,
+          tokensInPoolShare: 1,
+          feePercent: null,
+          oneSolImpactPercent: 0,
+          liquidity: 0n,
+        });
+      }
+      points.push(
+        await marketPoint(
+          world,
+          token,
+          cycle === 1 ? "after the trusted sale's buy" : "after the pull",
+          paid,
+          null
+        )
+      );
+      for (const target of targets) {
+        if (target <= paid) continue;
+        const fee = await buy(
+          world,
+          token,
+          world.sol(target - paid),
+          `${story.label} cycle ${cycle}: buys up to ${target} SOL`
+        );
+        paid = target;
+        points.push(
+          await marketPoint(world, token, `${target} SOL paid in`, paid, fee)
+        );
+      }
+      const liquidity = points[points.length - 1].liquidity;
+      for (const p of points.slice(1)) {
+        const model = curveMarketCap(world, liquidity, p.curveSol);
+        worstModelError = Math.max(
+          worstModelError,
+          Math.abs(model - p.marketCapSol) / p.marketCapSol
+        );
+      }
+      const maxCurve = points[points.length - 1].curveSol;
+      const model = Array.from({ length: 81 }, (_, i) => {
+        const curveSol = i === 0 ? 0 : maxCurve * 10 ** ((i - 80) / 20);
+        return {
+          curveSol,
+          marketCapSol: curveMarketCap(world, liquidity, curveSol),
+        };
+      });
+      let pull: unknown = null;
+      if (cycle < story.cycles.length) {
+        const ownerBefore = BigInt(
+          await connection.getBalance(token.owner.publicKey)
+        );
+        const benchBefore = BigInt(
+          await connection.getBalance(token.a.benchFees)
+        );
+        await pullOnce(world, `${story.label}-pull${cycle}`, token, null, true);
+        const owner =
+          BigInt(await connection.getBalance(token.owner.publicKey)) -
+          ownerBefore;
+        const bench =
+          BigInt(await connection.getBalance(token.a.benchFees)) - benchBefore;
+        pull = {
+          afterPaidSol: paid,
+          ownerSol: lamportsToSol(owner),
+          benchSol: lamportsToSol(bench),
+          marketCapBeforeSol: points[points.length - 1].marketCapSol,
+        };
+        paid = 0;
+      }
+      if (cycle === 1) firstCycles.push(points);
+      cycles.push({
+        cycle,
+        liquidity: liquidity.toString(),
+        tokensInPoolShareAtStart: points[0].tokensInPoolShare,
+        points: points.map(({ liquidity: _l, ...p }) => p),
+        model,
+        pull,
+      });
+    }
+    out.push({
+      label: story.label,
+      mint: token.mint.toBase58(),
+      pool: token.pool.toBase58(),
+      cycles,
+    });
+    world.current = null;
+  }
+  // The same buys on two tokens give the same pool, step for step.
+  const [m1, m2] = firstCycles;
+  const shared = m1.filter((p) => m2.some((q) => q.paidSol === p.paidSol));
+  report.check(
+    item,
+    "M: two tokens bought the same way have the same market cap and the same SOL in the pool at every step (nobody else can add liquidity)",
+    shared.length > 5 &&
+      shared.every((p) => {
+        const q = m2.find((x) => x.paidSol === p.paidSol)!;
+        return q.marketCapSol === p.marketCapSol && q.curveSol === p.curveSol;
+      }),
+    `${shared.length} steps compared, from ${shared[0]?.paidSol} to ${shared[shared.length - 1]?.paidSol} SOL paid in`
+  );
+  report.check(
+    item,
+    "M: every recorded market cap lies on the curve the pool's liquidity gives (one position from the floor up)",
+    worstModelError < 1e-6,
+    `largest difference ${(worstModelError * 100).toExponential(2)}%`
+  );
+  world.rows.marketSim = {
+    supplyTokens: Number(t.supply) / 1e6,
+    floorMarketCapSol: curveMarketCap(world, 1n, 0),
+    stories: out,
   };
 }
 
