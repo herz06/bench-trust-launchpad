@@ -186,6 +186,10 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 - **Fees as on DAMM v2:** the program's claim splits to the lamport, and Bench's referral gets 20% of Meteora's cut.
 - **Through a config of Bench's** (only Meteora can create one; on the local copy a stand-in for their operator, then their real instruction) it works the same, with 45 calls for the launch. With its 12 future addresses funded beforehand the one-instruction launch still lands, at 63 of 64 calls: one to spare, so two transactions (49 and 16 calls) would be the safe choice there too. Meteora's cut there is 10% (20% in a launch pool), so owner and Bench would get 45% each and Bench's referral 2% of the fee. A config doesn't reserve the token pair: once holders have tokens, anyone can create the token's launch pool beside Bench's.
 
+- **The launch's first part can come when the token is created** (tested with a week between the parts): the pool waited closed and empty, nothing could happen in it, and the close's second part (16 calls) then gave exactly the token a launch in one go would. The close would send only that part.
+- **No extra fee against snipers (decided 2026-11-20).** DLMM Pro's dynamic fee, an extra fee for a few seconds after big price moves, was looked at and isn't wanted: Bench keeps its fee schedule.
+- **The market after pulls:** with nobody else adding liquidity, each pull leaves only the vault's tokens in the pool, so the next cycle is thinner: after a pull at 1,000 SOL, 9% of the supply is back in the pool, and a 1 SOL buy at the floor raises the market cap by 23%. DAMM v2 behaves the same way when nobody adds liquidity.
+
 **What DLMM Pro would add that DAMM v2 doesn't have.** The three points about other people's orders and liquidity apply to a pool left open to them. A pool created closed has none of them, at the price that nobody else can add depth and traders can't place limit orders in it.
 
 - **A price grid.** The floor is the usable tick nearest the template's price: 99.70 SOL instead of 100 at tick spacing 64. The tick spacing is a choice with consequences (next point).
@@ -199,6 +203,7 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 - Bench's real program and app on DLMM Pro: the test program above shows the calls fit; the launch in two transactions, the one-unit move, the higher compute budget, the pull's branch for a pool with nothing left to sell, the quotes and market data in the app are still to build.
 - Whether Bench's pools would be open or closed to outside liquidity and orders. And whether Meteora regards a target at the top of the range as the intended way to keep a pool closed, and whether anything of theirs can reopen one.
 - Whether Meteora would create a dedicated config for Bench's PDA, as for DAMM v2, or launches would use launch pools (which need neither config nor permission). Both work the same for the program; they differ in who may create the pool and in Meteora's cut (above).
+- When the launch's first part would run: at the token's creation, so that the close sends only the second.
 - What Meteora's operators can switch off in a pool, and what that does to a pull.
 - How new the program is: its mainnet build is from 2026-11-06, with 63 pools on 2026-11-19, and devnet still ran a build from 2026-10-14.
 
