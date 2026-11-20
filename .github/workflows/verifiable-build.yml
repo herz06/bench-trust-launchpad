@@ -24,6 +24,9 @@ jobs:
     timeout-minutes: 75
     env:
       CARGO_INCREMENTAL: 0
+      # As in ci.yml's program job: with debug information the tests' build
+      # doesn't fit on the runner's disk.
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
       # As in ci.yml's program job: the build and its image need the room.
