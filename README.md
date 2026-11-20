@@ -163,17 +163,17 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   # then the e2e files with their *_E2E_RPC set
 ```
 
-`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`). `anchor/programs/damm_stand_in` is another: it stands in for DAMM v2 at DAMM v2's address and takes more than Bench offered it, one rule at a time, so the tests can show Bench refusing (`anchor/programs/bench/tests/damm_stand_in.rs`).
+`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`). `anchor/programs/damm_stand_in` is another: it stands in for DAMM v2 at DAMM v2's address and takes more than Bench offered it, one rule at a time, so the tests can show Bench refusing (`anchor/programs/bench/tests/damm_stand_in.rs`). `anchor/programs/dlmm_stand_in` does the same for DLMM Pro: it takes too much, pays too little, ends a pull's sale off the floor or moves the pool during a fee claim (`anchor/programs/bench/tests/dlmm_stand_in.rs`).
 
 The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build.
 
-`anchor/programs/bench/tests/substitution.rs` sends each of the program's 27 instructions with one thing wrong at a time:
+`anchor/programs/bench/tests/substitution.rs` sends each of the program's 37 instructions with one thing wrong at a time:
 
 - each account swapped for another token's, a fresh wallet, a look-alike under another program, the System program, or another account of the same instruction;
 - each signer unsigned or replaced, each writable account read-only;
 - the data cut short, longer, or with another discriminator.
 
-Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it.
+Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it. `BENCH_SUBSTITUTION_ONLY=<instruction>` runs one instruction's cases alone against their part of the file, for trying a single change; the whole test is the one that counts.
 
 **Property tests of the pure code** (`anchor/programs/bench/src/properties.rs`, and the ends of `instructions/payout.rs` and `instructions/settings.rs`; proptest, dev only): the wide math, the launch liquidity, the template checks against `app/lib/launch-template.ts`'s formula, the fee split, the payout share, the precompiles' layout, the WebAuthn check and the challenges. In `cargo test` each runs from a fixed seed; for a longer run:
 
@@ -185,6 +185,12 @@ PROPTEST_CASES=100000 PROPTEST_RNG_SEED=random cargo test -p bench --lib
 
 ```bash
 BENCH_SEQUENCES=500 BENCH_SEQUENCES_STEPS=200 BENCH_SEQUENCES_SEED=random cargo test -p bench --test sequences -- --nocapture
+```
+
+`anchor/programs/bench/tests/dlmm_sequences.rs` does the same over both AMMs: two tokens while the admin's switch moves between DAMM v2 and DLMM Pro, every way to send a launch, and each AMM's instructions sent for a token of the other. After every step the owner of a live DLMM Pro token must be able to pull (tried on a copy of the world). `cargo test` runs 3 sequences of 80 steps:
+
+```bash
+BENCH_DLMM_SEQUENCES=60 BENCH_DLMM_SEQUENCES_STEPS=160 BENCH_DLMM_SEQUENCES_SEED=random cargo test -p bench --test dlmm_sequences -- --nocapture
 ```
 
 Which of the program's lines the tests reach (step 10, part 1: 98.9%), from the `anchor/` folder in WSL:

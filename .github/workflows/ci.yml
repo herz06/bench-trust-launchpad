@@ -153,9 +153,11 @@ jobs:
       - uses: actions/checkout@v4
       # Everything the program's build and its LiteSVM tests read, as one hash,
       # taken before anything is built (anchor/target doesn't exist yet).
+      # Neither reads Markdown: one README sentence under anchor/ cost an app
+      # pull request a whole rebuild and its tests (#77).
       - name: Hash the program's sources
         id: sources
-        run: echo "hash=${{ hashFiles('anchor/**', 'scripts/ci/install-solana-toolchain.sh') }}" >> "$GITHUB_OUTPUT"
+        run: echo "hash=${{ hashFiles('anchor/**', '!anchor/**/*.md', 'scripts/ci/install-solana-toolchain.sh') }}" >> "$GITHUB_OUTPUT"
       # Kept only once its LiteSVM tests passed: earlier in this pull request,
       # or on main after the merge that brought these sources.
       - name: The program built and tested from these sources before, if any

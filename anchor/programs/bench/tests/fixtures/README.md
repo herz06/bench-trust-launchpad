@@ -35,14 +35,14 @@ Bench's dedicated DAMM v2 config on devnet (`63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM
 
 ## `dlmm_pro.so`
 
-Meteora DLMM Pro (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), the program the `dlmm_` instructions call (`docs/dlmm-pro.md`). The LiteSVM tests (`dlmm_settings.rs`, `dlmm_launch.rs`, and the `dlmm_` cases of `substitution.rs`) load it.
+Meteora DLMM Pro (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), the program the `dlmm_` instructions call (`docs/dlmm-pro.md`). The LiteSVM tests (every `dlmm_*.rs` file and the `dlmm_` cases of `substitution.rs`) load it.
 
 - **Source:** mainnet, 2026-11-20: read at slot 471,781,241 from the program-data account `2DWGYwAUkcKYKNiHcoH17ZA3VcYDrwUHd6LYeDXdTcNz` in slices over the public RPC, and dumped whole at slot 471,781,491 with `solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so` over a second RPC: the same bytes.
 - **Version:** last deployed in slot 465,954,434. The program is upgradeable (authority `JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd`, the authority of DAMM v2 too), so this copy can go stale.
 - **Size:** 1,552,520 bytes. The dump ends where the ELF ends (the section headers' end), so this file is the dump as it is.
 - **SHA-256:** `b33b1439be71e57f069a04d19c5158b80875ffc21b314dd405ff85475615d823`
 
-To check it against mainnet, dump it again (`solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so -um`) and compare the hash.
+To check it against mainnet: `bun scripts/ci/live-dlmm.ts [rpc-url]` reads the program from a cluster and compares it with this file (it sends nothing; the "Live DLMM Pro" workflow runs the same, by hand). Or dump it again (`solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so -um`) and compare the hash.
 
 Devnet runs another build (last deployed in slot 510,944,085; 1,830,673 bytes). The tests of 2026-11-19 and 20 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`) found the two behaving alike.
 
@@ -55,6 +55,14 @@ What Meteora's SDK (`@meteora-ag/dlmm-pro-sdk` 0.1.3, pinned in `spike/`) works 
 - **Written by** `spike/scripts/22-dlmm-vectors.ts`, together with the app's own vectors (`app/lib/dlmm/sdk-parity.vectors.json`); `--check` fails if either file isn't what it writes. It reaches no chain and reads no key.
 - **Read by** the unit tests in `src/instructions/dlmm/math.rs` and `create_pool.rs`, which must reproduce every value and the pool's bytes, and by `dlmm_settings.rs` and `dlmm_launch.rs`, which hold the instructions against it.
 - The file names the SDK's version and the hash of its interface file (`anchor/idls/dlmm_pro.json`): when the pin moves, regenerate.
+
+## `dlmm.vectors.json`
+
+What the real DLMM Pro did for pools Bench's program created, written down for everything that must agree with it: 9 launches, 29 trades (landed, with DLMM Pro's own swap event and its bytes, or refused, with DLMM Pro's error), 5 fee claims, 11 pulls, and every call Bench's instructions make into DLMM Pro for 8 instructions (accounts in order, data). Each with the pool, its two tick arrays and the program's position as they stood just before. The file's `about` field describes every part.
+
+- **Written by** `dlmm_vectors.rs` from Bench's program and `dlmm_pro.so` in LiteSVM (`BENCH_WRITE_VECTORS=1 cargo test --test dlmm_vectors`). Nothing in it is worked out by the test: amounts are what token accounts gained or lost, the rest is the two programs' own events. Owners, mints, the recorded calls' fee payer and the operator behind Bench's config come from fixed seeds, so the file is the same on every run, and the test fails if the committed file isn't current.
+- **Read by** `app/lib/dlmm`'s tests, which must get every number from the accounts alone, and by `spike/scripts/23-dlmm-recorded.ts`, which holds the accounts, the trades and the calls against Meteora's SDK.
+- After a change to the program's DLMM Pro code or a new `dlmm_pro.so`, regenerate it and read the difference: it is what changed for a trader, an owner or a page.
 
 ## `vectors.json`
 
