@@ -165,8 +165,8 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     // The token state signs the calls that take them, and it has authority
     // over more than the two accounts measured after each call (the payout
     // vault, for one); the payer signs one of those calls too. Every other
-    // writable account DLMM Pro is handed is the record's, an address of
-    // this program's, or the payer.
+    // writable account DLMM Pro is handed is the record's, an address of this
+    // program's, the payer, or the pool's bitmap extension, checked below.
     let (order_nft_account_address, limit_order_address) = order_addresses(&token_state_key, order_nft_mint.key);
     require!(
         order_nft_account.key() == order_nft_account_address && limit_order.key() == limit_order_address,
@@ -242,7 +242,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     };
     let top_sqrt_price = sqrt_price_at_tick(top_tick).ok_or(BenchError::Overflow)?;
     let held = if liquidity > 0 {
-        // A pool bought empty stands at the top's price or above it.
+        // A price at the top or above it holds what the whole range holds.
         position_lamports(liquidity, price.min(top_sqrt_price), floor_sqrt_price).ok_or(BenchError::Overflow)?
     } else {
         0
