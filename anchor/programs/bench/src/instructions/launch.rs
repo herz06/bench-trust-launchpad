@@ -42,9 +42,9 @@ use crate::error::BenchError;
 use crate::events::Launched;
 use crate::state::{Global, LaunchRecord, SalePhase, TokenState};
 use crate::{
-    DAMM_POOL_CREATOR_SEED, GLOBAL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED, LAUNCH_WSOL_SEED,
-    PAYOUT_VAULT_SEED, POSITION_NFT_MINT_SEED, PRESALE_DUST_LAMPORTS, SALE_VAULT_SEED,
-    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, TOTAL_SUPPLY, WSOL_MINT,
+    AMM_DAMM_V2, DAMM_POOL_CREATOR_SEED, GLOBAL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED,
+    LAUNCH_WSOL_SEED, PAYOUT_VAULT_SEED, POSITION_NFT_MINT_SEED, PRESALE_DUST_LAMPORTS,
+    SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, TOTAL_SUPPLY, WSOL_MINT,
 };
 
 /// DAMM v2's global maximum sqrt price (Q64.64): the top of every Bench pool's range.
@@ -105,6 +105,9 @@ pub fn handle_launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> 
         a.global.has_damm_config() && a.global.has_template(),
         BenchError::LaunchSettingsNotSet
     );
+    // Anyone can send a launch, so the settings say which AMM it goes to
+    // (`docs/dlmm-pro.md`): this one runs only while that is DAMM v2.
+    require!(a.global.launch_amm == AMM_DAMM_V2, BenchError::WrongLaunchAmm);
     let presale_total = a.token_state.presale_total;
     require!(presale_total > 0, BenchError::EmptySale);
 
@@ -359,7 +362,8 @@ pub fn handle_launch(ctx: Context<LaunchToken>, rent_budget: u64) -> Result<()> 
     record.restart_pending = false;
     record.pulls = 0;
     record.last_pull_at = 0;
-    record.reserved = [0u8; 51];
+    record.amm = AMM_DAMM_V2;
+    record.reserved = [0u8; 50];
     a.token_state.phase = SalePhase::Live;
 
     emit!(Launched {

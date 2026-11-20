@@ -666,7 +666,8 @@ async function runLaunch(
         restartPending: false,
         pulls: 0,
         lastPullAt: 0n,
-        reserved: new Uint8Array(51),
+        amm: 0,
+        reserved: new Uint8Array(50),
       })
     )
   );
@@ -1262,7 +1263,8 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
           pendingBenchPayer: SYSTEM_PROGRAM,
           // No admin waits to confirm either.
           pendingAdmin: SYSTEM_PROGRAM,
-          reserved: new Uint8Array(17),
+          launchAmm: 0,
+          reserved: new Uint8Array(16),
         })
       )
     );

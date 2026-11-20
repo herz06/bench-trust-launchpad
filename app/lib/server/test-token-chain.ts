@@ -187,7 +187,8 @@ export async function deployPrograms(
         pendingBenchPayer: SYSTEM_PROGRAM,
         // No admin waits to confirm either.
         pendingAdmin: SYSTEM_PROGRAM,
-        reserved: new Uint8Array(17),
+        launchAmm: 0,
+        reserved: new Uint8Array(16),
       })
     ),
   });

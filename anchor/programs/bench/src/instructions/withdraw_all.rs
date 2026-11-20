@@ -28,21 +28,20 @@
 //!   its half is below the minimum: the owner gets it.
 
 use anchor_lang::prelude::*;
-use anchor_lang::system_program;
 use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount};
 
 use super::damm::{Damm, PoolPrices};
-use super::pull_keys::{settle, verify_registered_approval};
-use super::treasury::bench_share;
+use super::pull_keys::approve_pull;
+use super::sol::{pay_out_pull, PullPayout};
 use crate::cp_amm;
 use crate::error::BenchError;
 use crate::events::Pulled;
 use crate::math::token_only_liquidity;
-use crate::passkey::{pull_challenge, require_top_level, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID};
+use crate::passkey::{require_top_level, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID};
 use crate::state::{Global, LaunchRecord, PullKeys, SalePhase, TokenState};
 use crate::{
-    BENCH_FEES_SEED, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, DROP_DIVISOR, GLOBAL_SEED,
-    LAUNCH_SEED, PULL_KEYS_SEED, PULL_WSOL_SEED, RESTART_MARGIN, SALE_VAULT_SEED,
+    AMM_DAMM_V2, BENCH_FEES_SEED, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, DROP_DIVISOR,
+    GLOBAL_SEED, LAUNCH_SEED, PULL_KEYS_SEED, PULL_WSOL_SEED, RESTART_MARGIN, SALE_VAULT_SEED,
     TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
@@ -59,6 +58,7 @@ pub fn handle_withdraw_all<'c, 'info>(
     let instructions = a.instructions.to_account_info();
     require_top_level(&instructions)?;
     require!(a.token_state.phase == SalePhase::Live, BenchError::NotLive);
+    require!(a.launch_record.amm == AMM_DAMM_V2, BenchError::WrongAmm);
     require!(!a.launch_record.restart_pending, BenchError::RestartPending);
 
     // 1. The passkey: one of the owner's registered keys approved this pull of
@@ -66,18 +66,14 @@ pub fn handle_withdraw_all<'c, 'info>(
     //    then moves on, so the approval works once.
     let mint = a.token_state.mint;
     let owner = a.token_state.owner;
-    settle(&mut a.pull_keys, now);
-    let challenge = pull_challenge(&crate::ID, &mint, a.pull_keys.counter, approval.expires_at);
-    verify_registered_approval(
+    approve_pull(
         &instructions,
-        1,
-        &a.pull_keys,
-        &challenge,
+        &mut a.pull_keys,
+        &mint,
         &approval,
         a.global.origin(),
         now,
     )?;
-    a.pull_keys.bump_counter()?;
 
     let state_bump = [a.token_state.bump];
     let state_seeds: &[&[u8]] = &[TOKEN_STATE_SEED, owner.as_ref(), &state_bump];
@@ -180,49 +176,23 @@ pub fn handle_withdraw_all<'c, 'info>(
     ))?;
 
     // The SOL vault keeps its own rent minimum; the wrapped-SOL account's rent
-    // goes back to whoever lent it.
-    let system_program = a.system_program.key();
-    let sale_vault = a.sale_vault.to_account_info();
-    let pay = |to: AccountInfo<'info>, lamports: u64| -> Result<()> {
-        system_program::transfer(
-            CpiContext::new_with_signer(
-                system_program,
-                system_program::Transfer {
-                    from: sale_vault.clone(),
-                    to,
-                },
-                &[sale_seeds],
-            ),
-            lamports,
-        )
-    };
-    let wallet_minimum = rent.minimum_balance(0);
-    let lent = rent.minimum_balance(TokenAccount::LEN);
-    let mut owed = a
-        .sale_vault
-        .lamports()
-        .checked_sub(wallet_minimum)
-        .and_then(|above| above.checked_sub(lent))
-        .ok_or(BenchError::Overflow)?;
-    pay(a.payer.to_account_info(), lent)?;
-
-    // Bench's half of the fees, by the rule `claim_fees` and `collect_fees`
-    // share; the odd lamport is the owner's.
-    let bench_fees = bench_share(fees_claimed, a.bench_fees.lamports(), wallet_minimum);
-    if bench_fees > 0 {
-        pay(a.bench_fees.to_account_info(), bench_fees)?;
-        owed = owed.checked_sub(bench_fees).ok_or(BenchError::Overflow)?;
-    }
-
-    // The rest is the owner's, if their wallet can take it: it must end up
-    // at or above its own rent minimum.
-    let owner_minimum = rent.minimum_balance(a.owner.to_account_info().data_len());
-    let (paid, kept) = if owed > 0 && a.owner.lamports().saturating_add(owed) >= owner_minimum {
-        pay(a.owner.to_account_info(), owed)?;
-        (owed, 0)
-    } else {
-        (0, owed)
-    };
+    // goes back to whoever lent it, Bench's half of the fees to `bench_fees`
+    // (the odd lamport is the owner's), and the rest to the owner, if their
+    // wallet can take it (`sol::pay_out_pull`, shared with the DLMM Pro pull).
+    let PullPayout {
+        bench_fees,
+        paid,
+        kept,
+    } = pay_out_pull(
+        &a.sale_vault,
+        sale_seeds,
+        &a.system_program,
+        a.payer.to_account_info(),
+        a.bench_fees.to_account_info(),
+        a.owner.to_account_info(),
+        fees_claimed,
+        &rent,
+    )?;
 
     let record = &mut a.launch_record;
     record.restart_pending = restart_pending;

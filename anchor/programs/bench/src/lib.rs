@@ -8,7 +8,11 @@
 //! Build step 5: the close, the launch and the payout (Closing the trusted
 //! sale). Build step 6: the pull, `reseed` and Bench's share of the fees (Pull
 //! and restart; Pull without warning; Fees). Build step 7: the fee claims
-//! outside a pull (Requirement 5; Fees).
+//! outside a pull (Requirement 5; Fees). Build step 11: Meteora DLMM Pro
+//! beside DAMM v2 (`docs/dlmm-pro.md`). Its first part is here: the settings
+//! say which AMM new launches go to and each launch record which AMM its
+//! token is on (`AMM_DAMM_V2`, `AMM_DLMM_PRO`), and the instructions below
+//! that touch a pool are DAMM v2's: they run only for DAMM v2.
 //!
 //! - `claim_fees` (the owner): the position's fees, without touching the
 //!   liquidity. Bench's half goes to Bench; the owner gets theirs, and
@@ -247,6 +251,14 @@ pub const RESTART_MARGIN: u64 = 5;
 /// `sweep_treasury` forwards it. A System Program account without data.
 #[constant]
 pub const BENCH_FEES_SEED: &[u8] = b"bench_fees";
+/// The AMM a token's pool is on (`LaunchRecord.amm`) and the one new launches
+/// go to (`Global.launch_amm`): Meteora DAMM v2. Zero, so every account from
+/// before those fields existed reads as DAMM v2.
+#[constant]
+pub const AMM_DAMM_V2: u8 = 0;
+/// Meteora DLMM Pro (`docs/dlmm-pro.md`).
+#[constant]
+pub const AMM_DLMM_PRO: u8 = 1;
 
 #[program]
 pub mod bench {

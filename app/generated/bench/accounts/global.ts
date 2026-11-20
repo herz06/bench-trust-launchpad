@@ -137,6 +137,12 @@ export type Global = {
    */
   pendingAdmin: Address;
   /**
+   * The AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
+   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a Global from
+   * before reads as DAMM v2.
+   */
+  launchAmm: number;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -222,6 +228,12 @@ export type GlobalArgs = {
    */
   pendingAdmin: Address | HasAddress;
   /**
+   * The AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
+   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a Global from
+   * before reads as DAMM v2.
+   */
+  launchAmm: number;
+  /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
    */
@@ -250,7 +262,8 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["benchFeesBump", getU8Encoder()],
       ["pendingBenchPayer", getAddressEncoder()],
       ["pendingAdmin", getAddressEncoder()],
-      ["reserved", fixEncoderSize(getBytesEncoder(), 17)],
+      ["launchAmm", getU8Encoder()],
+      ["reserved", fixEncoderSize(getBytesEncoder(), 16)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
   );
@@ -277,7 +290,8 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["benchFeesBump", getU8Decoder()],
     ["pendingBenchPayer", getAddressDecoder()],
     ["pendingAdmin", getAddressDecoder()],
-    ["reserved", fixDecoderSize(getBytesDecoder(), 17)],
+    ["launchAmm", getU8Decoder()],
+    ["reserved", fixDecoderSize(getBytesDecoder(), 16)],
   ]);
 }
 

@@ -704,7 +704,8 @@ const recordData = (mint: Address, unpaidTickets: number) =>
       restartPending: false,
       pulls: 0,
       lastPullAt: 0n,
-      reserved: new Uint8Array(51),
+      amm: 0,
+      reserved: new Uint8Array(50),
     })
   );
 

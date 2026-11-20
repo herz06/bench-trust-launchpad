@@ -17,6 +17,7 @@ mod payout;
 mod pull_keys;
 mod reseed;
 mod settings;
+mod sol;
 mod treasury;
 mod trusted_sale;
 mod withdraw_all;

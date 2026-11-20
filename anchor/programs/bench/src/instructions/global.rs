@@ -16,7 +16,7 @@ use crate::events::{
     AdminProposed, AdminSet, ApprovalSignerSet, BenchPayerProposed, BenchPayerSet, PasskeyOriginSet,
 };
 use crate::state::Global;
-use crate::GLOBAL_SEED;
+use crate::{AMM_DAMM_V2, GLOBAL_SEED};
 
 pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: Vec<u8>) -> Result<()> {
     let global = &mut ctx.accounts.global;
@@ -36,7 +36,8 @@ pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: 
     global.bench_fees_bump = 0;
     global.pending_bench_payer = Pubkey::default();
     global.pending_admin = Pubkey::default();
-    global.reserved = [0u8; 17];
+    global.launch_amm = AMM_DAMM_V2;
+    global.reserved = [0u8; 16];
     emit!(PasskeyOriginSet { origin: passkey_origin });
     Ok(())
 }

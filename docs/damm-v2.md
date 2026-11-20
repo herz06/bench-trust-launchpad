@@ -1,5 +1,7 @@
 # Meteora DAMM v2: How Bench Uses It
 
+> **Since 2026-11-20 Meteora DLMM Pro is being built beside DAMM v2** (`dlmm-pro.md`): each token's pool is on one of the two, and this file holds for a token on DAMM v2. Which of them mainnet launches on is decided later.
+>
 > **Status: DECIDED.** Bench builds on Meteora DAMM v2 (program `cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`). Use its native, audited instructions for everything the AMM does; our program only orchestrates them. Items marked **[VERIFY]** must be confirmed on devnet. The rules themselves live in `creator-withdrawal-model.md`; this file maps them to DAMM v2.
 
 ---

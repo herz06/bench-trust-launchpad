@@ -24,12 +24,13 @@ use crate::events::Reseeded;
 use crate::math::token_only_liquidity;
 use crate::state::{LaunchRecord, TokenState};
 use crate::{
-    DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED, RESEED_DIVISOR,
-    RESTART_MARGIN, SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
+    AMM_DAMM_V2, DAMM_EVENT_AUTHORITY, DAMM_POOL_AUTHORITY, LAUNCH_SEED, PULL_WSOL_SEED,
+    RESEED_DIVISOR, RESTART_MARGIN, SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 pub fn handle_reseed(ctx: Context<Reseed>) -> Result<()> {
     let a = ctx.accounts;
+    require!(a.launch_record.amm == AMM_DAMM_V2, BenchError::WrongAmm);
     require!(a.launch_record.restart_pending, BenchError::NoRestartPending);
 
     let mint = a.token_state.mint;

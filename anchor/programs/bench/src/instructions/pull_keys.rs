@@ -13,8 +13,9 @@ use crate::events::{
     PullKeyRegistered, PullKeyRemoved,
 };
 use crate::passkey::{
-    check_expiry, key_change_challenge, passkey_signature_before, pull_key_challenge,
-    require_top_level, verify_webauthn, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID,
+    check_expiry, key_change_challenge, passkey_signature_before, pull_challenge,
+    pull_key_challenge, require_top_level, verify_webauthn, PasskeyApproval,
+    INSTRUCTIONS_SYSVAR_ID,
 };
 use crate::state::{Global, PullKeys};
 use crate::{
@@ -243,6 +244,26 @@ pub(super) fn verify_registered_approval(
     let (signer, message) = passkey_signature_before(instructions, back)?;
     require!(pull_keys.is_registered(&signer), BenchError::UnknownPasskey);
     verify_webauthn(&message, challenge, &approval.client_data, origin)
+}
+
+/// The passkey step of a pull of `mint`, on either AMM
+/// (`docs/creator-withdrawal-model.md`, Pull without warning 1): a recovery
+/// that has matured is applied first, so a replaced key can't approve; then
+/// one of the owner's registered keys must have approved exactly this pull,
+/// in the instruction directly before, on Bench's site (`origin`), with the
+/// current counter. The counter then moves on, so the approval works once.
+pub(super) fn approve_pull(
+    instructions: &AccountInfo,
+    pull_keys: &mut PullKeys,
+    mint: &Pubkey,
+    approval: &PasskeyApproval,
+    origin: &[u8],
+    now: i64,
+) -> Result<()> {
+    settle(pull_keys, now);
+    let challenge = pull_challenge(&crate::ID, mint, pull_keys.counter, approval.expires_at);
+    verify_registered_approval(instructions, 1, pull_keys, &challenge, approval, origin, now)?;
+    pull_keys.bump_counter()
 }
 
 #[derive(Accounts)]

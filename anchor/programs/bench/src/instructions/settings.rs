@@ -87,7 +87,10 @@ fn is_starting_sqrt_price(m0: u64, sqrt_min_price: u128) -> bool {
 ///
 /// A step of 0 is refused: it would only fit an M0 within 0.4% of the floor's
 /// market cap, and a scheduler that never steps.
-fn is_fee_step(m0: u64, step: u32) -> bool {
+///
+/// Shared with the DLMM Pro template (`docs/dlmm-pro.md`), whose scheduler
+/// takes the same step, there from its own starting market cap.
+pub(crate) fn is_fee_step(m0: u64, step: u32) -> bool {
     if m0 == 0 || step == 0 {
         return false;
     }

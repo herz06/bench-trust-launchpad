@@ -4,7 +4,7 @@
 >
 > **Goal:** a fee on buys and sells that starts at **1.5%** and falls with market cap to **0.36%**. It's pump.fun's schedule scaled by 1.2, so every tier is above pump.fun's. Of every fee, 20% goes to Meteora and the rest is split half to the token owner, half to Bench (0.3% / 0.6% / 0.6% at 1.5%).
 >
-> **Implementation:** DAMM v2's native **Fee Market Cap Scheduler**. No custom fee code.
+> **Implementation:** DAMM v2's native **Fee Market Cap Scheduler**. No custom fee code. For a token whose pool is on DLMM Pro (built beside DAMM v2 since 2026-11-20), DLMM Pro's own market-cap scheduler with the same values, and a split of 10 / 45 / 45: section 6.
 
 ---
 
@@ -102,6 +102,22 @@ Pass Bench as the referral account on trades made through Bench, so Bench also r
 5. [x] Which price the fee is computed at for a single large swap. If at the pre-swap price, a large presale buy pays the starting fee (1.50%) on its whole amount, slightly more than the same SOL spread over many public buys. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): the pre-swap price. One buy from the start to 78.9x paid 1.50% on all of it; the same SOL spread over 7 buys paid 1.423% on average. Every trade paid its tier from the table above (the 50 SOL template's then).
 6. [x] Bench as referral account on its own trades. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): Bench's WSOL account receives 20% of the protocol fee (4% of each fee) on buys and sells; the LP keeps 80%. The referral account must be a WSOL account (a token-A account is rejected).
 7. [x] The fee a page quotes is the fee the pool charges. **Verified 2026-11-11** against the DAMM v2 build that runs on mainnet (`anchor/programs/bench/tests/quote_vectors.rs`): at each of the twenty steps, one price unit below every edge and on it, on pools of three templates, the fee worked out from the pool account (`app/lib/trade/quote.ts`) is the fee charged, to the lamport. The fee is the schedule's at the price before the trade, however many steps the trade crosses; a buy pays it from the SOL going in, a sale from the SOL coming out. The program's floor after the schedule's expiry applies only once 2^32 - 1 seconds have passed since the pool's activation (item 1). A pool with DAMM v2's dynamic (volatility) fee would be charged more than the schedule says: no Bench pool has one, and the page refuses to quote a pool that has (Questions for Meteora 3 in `docs-index.md`).
+
+## 6. On DLMM Pro (decided 2026-11-20)
+
+A token whose pool is on DLMM Pro (`dlmm-pro.md`) has the same schedule, from DLMM Pro's own market-cap scheduler in its linear mode: 1.50% at the start, 19 steps of 0.06%, a step in `sqrt_price_step_bps`, the longest expiry, no dynamic fee, fees in SOL only (there the `OnlyY` mode). Three things differ:
+
+- **The start.** The schedule counts from the pool's starting price, which on DLMM Pro is the grid price nearest `M0`: 100.017 SOL of market cap at tick spacing 32. The step follows section 1's formula from that start: **15,968**, which brings the 0.36% floor from 98,232 SOL of market cap (DAMM v2: 15,970 and 98,238 SOL). The tier boundaries are the table's to within 0.02%.
+- **Where the fee goes.** In a pool from Bench's config Meteora's protocol fee is 10% of the trading fee, not 20%, and a referral gets 20% of that: 2% of each fee. The position's 90% is split 50/50 as always (decided 2026-11-20):
+
+| Tier fee (traders pay) | Meteora (10%) | Owner (45%) | Bench (45%) |
+|---|---|---|---|
+| 1.50% (start) | 0.15% | 0.675% | 0.675% |
+| 0.36% (floor) | 0.036% | 0.162% | 0.162% |
+
+- **A pull's own sale** into its temporary order pays the fee too, and Meteora takes half of the fee on a limit order's fill (`dlmm-pro.md`, section 2, item 4).
+
+**Verified 2026-11-19 and 20 with test pools** at tick spacing 64 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`): the schedule's values are accepted and stored with the expiry 2^32 - 1; a buy at the start pays 1.5%; Meteora's cut is 10% through a config created by Meteora's own instruction (20% in a launch pool); the referral account received exactly a fifth of it. **[VERIFY]** with Bench's own program at tick spacing 32: the stored step, and the fee at each step's edge against the app's quote.
 
 ---
 

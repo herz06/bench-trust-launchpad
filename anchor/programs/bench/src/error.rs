@@ -203,4 +203,9 @@ pub enum BenchError {
     NotPendingAdmin,
     #[msg("Not an address that can be Bench's admin")]
     InvalidAdmin,
+    // Two AMMs side by side (step 11, `docs/dlmm-pro.md`). New codes only at the end.
+    #[msg("New launches don't go to this AMM: the settings name the other one")]
+    WrongLaunchAmm,
+    #[msg("The token's pool is on the other AMM: this instruction is not for it")]
+    WrongAmm,
 }
