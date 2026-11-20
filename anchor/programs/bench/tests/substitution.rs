@@ -1277,10 +1277,30 @@ fn cases() -> Vec<Case> {
 
 const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/substitutions.txt");
 
+/// `BENCH_SUBSTITUTION_ONLY=<instruction>`: only that instruction's cases,
+/// held against their own sections of the recorded file. For trying one
+/// change to the program quickly (each check removed once, step 11, part 4);
+/// the whole test is the one that counts.
+fn only_one_instruction(idl: &HashMap<String, Vec<String>>, cases: &[Case], name: &str) {
+    let recorded = std::fs::read_to_string(FIXTURE).unwrap_or_default();
+    let mut ran = 0;
+    for case in cases.iter().filter(|case| case.name == name) {
+        let (lines, broken) = case.run(idl);
+        assert!(broken.is_empty(), "{} tries broke the rules:\n{}", broken.len(), broken.join("\n"));
+        let section = format!("\n{}\n", lines.join("\n"));
+        assert!(recorded.contains(&section), "{}: the outcomes differ from tests/fixtures/substitutions.txt", case.title());
+        ran += 1;
+    }
+    assert!(ran > 0, "no case of `{name}`");
+}
+
 #[test]
 fn every_wrong_account_is_refused_by_whoever_checks_it() {
     let idl = idl_accounts();
     let cases = cases();
+    if let Ok(name) = std::env::var("BENCH_SUBSTITUTION_ONLY") {
+        return only_one_instruction(&idl, &cases, &name);
+    }
     let mut seen: Vec<&str> = cases.iter().map(|case| case.name).collect();
     seen.sort_unstable();
     seen.dedup();

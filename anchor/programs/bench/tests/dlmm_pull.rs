@@ -528,6 +528,62 @@ fn the_owner_can_pay_for_their_own_pull() {
 }
 
 #[test]
+fn what_whoever_lends_a_pull_s_rent_has_to_hold() {
+    // The owner pays the fee. Whoever stands as `payer` lends the rent of the
+    // wrapped-SOL account and of the temporary order's three accounts (its
+    // NFT's mint, the account that holds the NFT, the order itself), and
+    // has all of it back when the instruction ends. Found by trying: the
+    // least a lender can hold for the pull to land, on copies of the world.
+    let (mut pad, _) = traded(SOL, 3 * SOL);
+    let owner = pad.owner.insecure_clone();
+    pad.set_owner_balance(SOL / 100);
+    let lender = solana_sdk::signature::Keypair::new();
+    let mut lands_with = |pad: &mut Launchpad, lamports: u64| -> bool {
+        let world = pad.env.svm.clone();
+        pad.env.svm.airdrop(&lender.pubkey(), lamports).unwrap();
+        let (check, approval) = pad.pull_approval(&Opts::default());
+        let ix = pad.dlmm_withdraw_all_ix(&lender.pubkey(), approval);
+        let result = send_v1_signed(pad, &owner, &[&lender], &[check, ix]);
+        let ended_with = pad.env.balance(&lender.pubkey());
+        pad.env.svm = world;
+        if result.is_ok() {
+            assert_eq!(ended_with, lamports, "the lender has back what it lent");
+        }
+        result.is_ok()
+    };
+    let (mut low, mut high) = (0u64, SOL);
+    assert!(lands_with(&mut pad, high));
+    while low + 1 < high {
+        let middle = low + (high - low) / 2;
+        if lands_with(&mut pad, middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    println!("a pull's lender has to hold {high} lamports, and has them back afterwards");
+    // The wrapped-SOL account's rent, and nearly five times as much for the
+    // order's accounts: 0.0118 SOL in all (11,755,440 lamports when this was
+    // written; DLMM Pro sizes the order's accounts).
+    let wsol_rent = pad.env.rent_exempt(TOKEN_ACCOUNT_LEN);
+    assert!(high > wsol_rent && high < SOL / 50, "{high}");
+    // The dust path and a pull on the floor open no order: the wrapped-SOL
+    // account's rent is all they borrow.
+    pad.dlmm_pull();
+    let (mut low, mut short) = (0u64, SOL);
+    while low + 1 < short {
+        let middle = low + (short - low) / 2;
+        if lands_with(&mut pad, middle) {
+            short = middle;
+        } else {
+            low = middle;
+        }
+    }
+    println!("on the floor it has to hold {short} lamports");
+    assert_eq!(short, wsol_rent);
+}
+
+#[test]
 fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_can_t_be_pulled_here() {
     // Closed, its pool created, not launched: there is no launch record.
     let mut pad = Launchpad::dlmm();
