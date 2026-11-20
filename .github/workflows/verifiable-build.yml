@@ -86,7 +86,7 @@ jobs:
       # couldn't write there ("Permission denied", the workflow's first run).
       - name: Give the image build's files back to the runner's user
         run: sudo chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-      # The test-only programs (cpi_probe, damm_stand_in) and the tests' own
+      # The test-only programs (cpi_probe and the two stand-ins) and the tests' own
       # build; the tests then load the verifiable bench.so instead of this one.
       - name: Build the test-only programs
         working-directory: anchor

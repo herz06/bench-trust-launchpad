@@ -71,8 +71,11 @@ import {
   getCloseTicketInstructionAsync,
   getCollectFeesInstructionAsync,
   getCreateTokenInstructionAsync,
+  getDlmmClaimFeesInstructionAsync,
+  getDlmmCollectFeesInstructionAsync,
   getDlmmCreatePoolInstructionAsync,
   getDlmmLaunchInstructionAsync,
+  getDlmmWithdrawAllInstructionAsync,
   getFreezeTemplateInstructionAsync,
   getInitializeGlobalInstructionAsync,
   getLaunchInstructionAsync,
@@ -105,8 +108,11 @@ import {
   parseCloseTicketInstruction,
   parseCollectFeesInstruction,
   parseCreateTokenInstruction,
+  parseDlmmClaimFeesInstruction,
+  parseDlmmCollectFeesInstruction,
   parseDlmmCreatePoolInstruction,
   parseDlmmLaunchInstruction,
+  parseDlmmWithdrawAllInstruction,
   parseFreezeTemplateInstruction,
   parseInitializeGlobalInstruction,
   parseLaunchInstruction,
@@ -139,8 +145,11 @@ import {
   type CloseTicketAsyncInput,
   type CollectFeesAsyncInput,
   type CreateTokenAsyncInput,
+  type DlmmClaimFeesAsyncInput,
+  type DlmmCollectFeesAsyncInput,
   type DlmmCreatePoolAsyncInput,
   type DlmmLaunchAsyncInput,
+  type DlmmWithdrawAllAsyncInput,
   type FreezeTemplateAsyncInput,
   type InitializeGlobalAsyncInput,
   type LaunchAsyncInput,
@@ -154,8 +163,11 @@ import {
   type ParsedCloseTicketInstruction,
   type ParsedCollectFeesInstruction,
   type ParsedCreateTokenInstruction,
+  type ParsedDlmmClaimFeesInstruction,
+  type ParsedDlmmCollectFeesInstruction,
   type ParsedDlmmCreatePoolInstruction,
   type ParsedDlmmLaunchInstruction,
+  type ParsedDlmmWithdrawAllInstruction,
   type ParsedFreezeTemplateInstruction,
   type ParsedInitializeGlobalInstruction,
   type ParsedLaunchInstruction,
@@ -767,8 +779,11 @@ export enum BenchInstruction {
   CloseTicket,
   CollectFees,
   CreateToken,
+  DlmmClaimFees,
+  DlmmCollectFees,
   DlmmCreatePool,
   DlmmLaunch,
+  DlmmWithdrawAll,
   FreezeTemplate,
   InitializeGlobal,
   Launch,
@@ -901,6 +916,28 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([243, 185, 58, 187, 208, 145, 170, 154])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.DlmmClaimFees;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([1, 111, 165, 162, 125, 105, 127, 209])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.DlmmCollectFees;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([254, 87, 220, 232, 246, 43, 105, 100])
       ),
       0
@@ -918,6 +955,17 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.DlmmLaunch;
+  }
+  if (
+    containsBytes(
+      data,
+      fixEncoderSize(getBytesEncoder(), 8).encode(
+        new Uint8Array([191, 48, 76, 157, 135, 93, 2, 69])
+      ),
+      0
+    )
+  ) {
+    return BenchInstruction.DlmmWithdrawAll;
   }
   if (
     containsBytes(
@@ -1209,11 +1257,20 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CreateToken;
     } & ParsedCreateTokenInstruction<TProgram>)
   | ({
+      instructionType: BenchInstruction.DlmmClaimFees;
+    } & ParsedDlmmClaimFeesInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.DlmmCollectFees;
+    } & ParsedDlmmCollectFeesInstruction<TProgram>)
+  | ({
       instructionType: BenchInstruction.DlmmCreatePool;
     } & ParsedDlmmCreatePoolInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.DlmmLaunch;
     } & ParsedDlmmLaunchInstruction<TProgram>)
+  | ({
+      instructionType: BenchInstruction.DlmmWithdrawAll;
+    } & ParsedDlmmWithdrawAllInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.FreezeTemplate;
     } & ParsedFreezeTemplateInstruction<TProgram>)
@@ -1352,6 +1409,20 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseCreateTokenInstruction(instruction),
       };
     }
+    case BenchInstruction.DlmmClaimFees: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.DlmmClaimFees,
+        ...parseDlmmClaimFeesInstruction(instruction),
+      };
+    }
+    case BenchInstruction.DlmmCollectFees: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.DlmmCollectFees,
+        ...parseDlmmCollectFeesInstruction(instruction),
+      };
+    }
     case BenchInstruction.DlmmCreatePool: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1364,6 +1435,13 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.DlmmLaunch,
         ...parseDlmmLaunchInstruction(instruction),
+      };
+    }
+    case BenchInstruction.DlmmWithdrawAll: {
+      assertIsInstructionWithAccounts(instruction);
+      return {
+        instructionType: BenchInstruction.DlmmWithdrawAll,
+        ...parseDlmmWithdrawAllInstruction(instruction),
       };
     }
     case BenchInstruction.FreezeTemplate: {
@@ -1609,6 +1687,16 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCreateTokenInstructionAsync> &
     SelfPlanAndSendFunctions;
+  dlmmClaimFees: (
+    input: MakeOptional<DlmmClaimFeesAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getDlmmClaimFeesInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  dlmmCollectFees: (
+    input: MakeOptional<DlmmCollectFeesAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getDlmmCollectFeesInstructionAsync> &
+    SelfPlanAndSendFunctions;
   dlmmCreatePool: (
     input: MakeOptional<DlmmCreatePoolAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress }
@@ -1618,6 +1706,11 @@ export type BenchPluginInstructions = {
     input: MakeOptional<DlmmLaunchAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getDlmmLaunchInstructionAsync> &
+    SelfPlanAndSendFunctions;
+  dlmmWithdrawAll: (
+    input: MakeOptional<DlmmWithdrawAllAsyncInput, "payer">,
+    config?: { programAddress?: Address | HasAddress }
+  ) => ReturnType<typeof getDlmmWithdrawAllInstructionAsync> &
     SelfPlanAndSendFunctions;
   freezeTemplate: (
     input: FreezeTemplateAsyncInput,
@@ -1851,6 +1944,28 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
+          dlmmClaimFees: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDlmmClaimFeesInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
+            ),
+          dlmmCollectFees: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDlmmCollectFeesInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
+            ),
           dlmmCreatePool: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1866,6 +1981,17 @@ export function benchProgram(
             addSelfPlanAndSendFunctions(
               client,
               getDlmmLaunchInstructionAsync(
+                { ...input, payer: input.payer ?? client.payer },
+                {
+                  programAddress:
+                    instructionConfig?.programAddress ?? config.programAddress,
+                }
+              )
+            ),
+          dlmmWithdrawAll: (input, instructionConfig) =>
+            addSelfPlanAndSendFunctions(
+              client,
+              getDlmmWithdrawAllInstructionAsync(
                 { ...input, payer: input.payer ?? client.payer },
                 {
                   programAddress:

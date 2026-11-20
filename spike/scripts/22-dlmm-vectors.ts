@@ -665,6 +665,147 @@ function orderCapacities() {
   return out;
 }
 
+/**
+ * The SOL a removal of the program's whole position pays at a price (the
+ * program's position_lamports): the SDK's getAmountsFromLiquidity with the
+ * liquidity negative, which rounds down. Prices on a tick, one step above it
+ * and somewhere before the next; at the top's tick and beyond, the SDK pays
+ * the whole range, whatever the price says.
+ */
+function positionLamports() {
+  const rng = generator("position lamports");
+  const out = [];
+  for (const t of PLANNED) {
+    const supply = liquidityOf(
+      SUPPLY,
+      t.floorTick,
+      t.topTick,
+      t.floorTick,
+      t.floorSqrtPrice
+    );
+    const liquidities = [
+      1n,
+      15n,
+      1_000n,
+      supply / 1_000_000n,
+      supply / 7n,
+      supply,
+      rng.upTo(supply),
+      rng.upTo(U64_MAX),
+    ];
+    const ticks = [
+      t.floorTick,
+      t.floorTick + 1,
+      t.floorTick + t.tickSpacing,
+      t.floorTick + 1_000,
+      0,
+      100_000,
+      t.topTick - 1,
+      t.topTick,
+      MAX_TICK_ID,
+    ];
+    for (const tick of ticks) {
+      const onTick = big(getSqrtPriceFromTickId(tick));
+      const next =
+        tick < MAX_TICK_ID
+          ? big(getSqrtPriceFromTickId(tick + 1))
+          : onTick + 2n;
+      const prices = new Set([
+        onTick,
+        onTick + 1n,
+        onTick + rng.below(next - onTick),
+        next - 1n,
+      ]);
+      for (const sqrtPrice of prices) {
+        for (const liquidity of liquidities) {
+          // An amount that doesn't fit 64 bits the SDK refuses, as the
+          // program's function does.
+          let paid: { lamports: string } | { refused: string };
+          try {
+            const amounts = getAmountsFromLiquidity({
+              tickCurrentId: tick,
+              tickLowerId: t.floorTick,
+              tickUpperId: t.topTick,
+              currentSqrtPrice: bn(sqrtPrice),
+              liquidity: bn(liquidity).neg(),
+            });
+            paid = { lamports: amounts.amountY.toString() };
+          } catch (error) {
+            paid = { refused: refusal(error) };
+          }
+          out.push({
+            tickSpacing: t.tickSpacing,
+            floorSqrtPrice: t.floorSqrtPrice.toString(),
+            topSqrtPrice: t.topSqrtPrice.toString(),
+            tick,
+            sqrtPrice: sqrtPrice.toString(),
+            liquidity: liquidity.toString(),
+            ...paid,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The liquidity a number of tokens makes from the floor to the top, tokens
+ * only, on the floor (the program's token_only_liquidity): the SDK's
+ * getLiquidityFromAmounts. A few base units make none.
+ */
+function tokenOnlyLiquidity() {
+  const rng = generator("token-only liquidity");
+  const out = [];
+  for (const t of PLANNED) {
+    const amounts = [
+      1n,
+      2n,
+      14n,
+      15n,
+      16n,
+      29n,
+      30n,
+      100n,
+      419n,
+      420n,
+      1_000_000n,
+      104_981_639n,
+      SUPPLY / 2n,
+      SUPPLY,
+      rng.upTo(1_000n),
+      rng.upTo(SUPPLY),
+      rng.upTo(SUPPLY),
+    ];
+    for (const tokens of amounts) {
+      // Too few tokens to make any liquidity the SDK refuses; the program's
+      // function says 0.
+      let makes: { liquidity: string } | { refused: string };
+      try {
+        makes = {
+          liquidity: liquidityOf(
+            tokens,
+            t.floorTick,
+            t.topTick,
+            t.floorTick,
+            t.floorSqrtPrice
+          ).toString(),
+        };
+      } catch (error) {
+        makes = { refused: refusal(error) };
+      }
+      out.push({
+        tickSpacing: t.tickSpacing,
+        floorSqrtPrice: t.floorSqrtPrice.toString(),
+        topSqrtPrice: t.topSqrtPrice.toString(),
+        tokens: tokens.toString(),
+        ...makes,
+      });
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------- made-up accounts
 
 /** One tick of a tick array, as the SDK's TICK_LAYOUT lays it out (160 bytes). */
@@ -1424,7 +1565,7 @@ async function rustFile(
   ];
   return {
     about:
-      "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the bytes the SDK writes for Bench's pool: the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole instruction data of initialize_pool_with_dynamic_config (8 bytes of discriminator, then the parameters) for a pool closed to closedTo; highestTargetTheSdkTakes is the highest target the SDK's own check lets through. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
+      "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the bytes the SDK writes for Bench's pool: the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole instruction data of initialize_pool_with_dynamic_config (8 bytes of discriminator, then the parameters) for a pool closed to closedTo; highestTargetTheSdkTakes is the highest target the SDK's own check lets through. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
     sdk: `@meteora-ag/dlmm-pro-sdk ${SDK_VERSION}`,
     interfaceFileSha256,
     program: DLMM_PRO_PROGRAM_ID.toBase58(),
@@ -1460,6 +1601,8 @@ async function rustFile(
       data: hex(feeData(sqrtPriceStepBps)),
     })),
     orderCapacities: orderCapacities(),
+    positionLamports: positionLamports(),
+    tokenOnlyLiquidity: tokenOnlyLiquidity(),
   };
 }
 

@@ -90,6 +90,14 @@ pub fn damm_stand_in_bytes() -> Vec<u8> {
         .expect("anchor/target/deploy/damm_stand_in.so is missing: run `anchor build` first")
 }
 
+/// The test-only stand-in for DLMM Pro (`programs/dlmm_stand_in`), built with
+/// the workspace and loaded at DLMM Pro's address once a token's pool exists.
+/// Read when a test runs, like the probe.
+pub fn dlmm_stand_in_bytes() -> Vec<u8> {
+    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy/dlmm_stand_in.so"))
+        .expect("anchor/target/deploy/dlmm_stand_in.so is missing: run `anchor build` first")
+}
+
 /// `ix`, sent through the probe instead of directly: the probe calls `ix`'s
 /// program with the same accounts and data.
 pub fn through_cpi(ix: &Instruction) -> Instruction {

@@ -621,4 +621,31 @@ pub mod bench {
     pub fn dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         instructions::handle_dlmm_launch(ctx)
     }
+
+    /// The pull of a token on DLMM Pro (`docs/dlmm-pro.md`, section 2, item
+    /// 4). As `withdraw_all`: signed by the owner, directly after the
+    /// secp256r1 instruction that carries their passkey's approval of exactly
+    /// this pull, at the top level of the transaction. Claims the fees, takes
+    /// everything out of the position, sells a little of it into a buy order
+    /// of its own at the floor so that the price ends exactly there, takes
+    /// the order back, puts the unsold tokens back, and pays the owner. No
+    /// restart is ever left owed. A position that holds less SOL than twice
+    /// the order keeps it for the next pull; the fees are paid all the same.
+    pub fn dlmm_withdraw_all(ctx: Context<DlmmWithdrawAll>, approval: PasskeyApproval) -> Result<()> {
+        instructions::handle_dlmm_withdraw_all(ctx, approval)
+    }
+
+    /// The owner's fee claim on DLMM Pro: `claim_fees` for a token there,
+    /// with the same split and the same payout of everything that waits for
+    /// them in the token's SOL vault.
+    pub fn dlmm_claim_fees(ctx: Context<DlmmClaimFees>) -> Result<()> {
+        instructions::handle_dlmm_claim_fees(ctx)
+    }
+
+    /// Bench's fee collection on DLMM Pro: `collect_fees` for a token there.
+    /// Anyone can send it; Bench's half goes to `bench_fees`, the owner's
+    /// half waits in the token's SOL vault.
+    pub fn dlmm_collect_fees(ctx: Context<DlmmCollectFees>) -> Result<()> {
+        instructions::handle_dlmm_collect_fees(ctx)
+    }
 }

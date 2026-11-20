@@ -90,6 +90,8 @@ export const MM_PROTOCOL_FEE_BPS = 1_000n;
 export const MM_LAUNCH_POOL_PROTOCOL_FEE_BPS = 2_000n;
 /** The referral account's part of Meteora's cut: 20%. */
 export const HOST_FEE_BPS = 2_000n;
+/** Meteora's cut of the fee on what a limit order fills for: half. */
+export const LIMIT_ORDER_PROTOCOL_FEE_BPS = 5_000n;
 
 /** The price grid's ends: no tick is lower or higher. */
 export const MIN_TICK = -443_636;

@@ -1,0 +1,43 @@
+name: Live DLMM Pro
+
+# Whether mainnet's Meteora DLMM Pro is still the build Bench's tests run
+# (docs/dlmm-pro.md, section 2, item 5): scripts/ci/live-dlmm.ts compares the
+# program on mainnet with anchor/programs/bench/tests/fixtures/dlmm_pro.so.
+# Meteora can upgrade DLMM Pro at any time.
+#
+# Started by hand for now: Actions, "Run workflow", or `gh workflow run
+# live-dlmm.yml`. The same script runs anywhere: `bun scripts/ci/live-dlmm.ts`.
+# It gets a weekly schedule together with the end-to-end run against the live
+# program on a fork of mainnet (step 11, part 10), as DAMM v2 has
+# (live-damm.yml).
+
+on:
+  workflow_dispatch:
+    inputs:
+      rpc:
+        description: "The endpoint whose DLMM Pro the build check reads. Devnet's (https://api.devnet.solana.com) runs another build, so the check must fail there: a way to see a failure."
+        required: false
+        default: https://api.mainnet-beta.solana.com
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Mainnet's DLMM Pro is the build the tests run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: npm ci
+      - name: Compare mainnet's program with anchor/programs/bench/tests/fixtures/dlmm_pro.so
+        env:
+          RPC: ${{ inputs.rpc || 'https://api.mainnet-beta.solana.com' }}
+        run: bun scripts/ci/live-dlmm.ts "$RPC"

@@ -203,6 +203,35 @@ pub fn order_capacity(lamports: u64, sqrt_price: u128) -> Option<u64> {
     u64::try_from(first / sqrt_price).ok()
 }
 
+/// The SOL (lamports) a position of `liquidity` holds between the floor and
+/// a price at or above it: `floor(liquidity * (sqrt_price - floor) / 2^64)`,
+/// which is what DLMM Pro pays for taking all of it out (the SDK's
+/// `getAmountsFromLiquidity` for a removal, rounded down; the vectors'
+/// `positionLamports`). `None` if the price is below the floor or the amount
+/// leaves 64 bits, where the SDK refuses too.
+pub fn position_lamports(liquidity: u128, sqrt_price: u128, floor_sqrt_price: u128) -> Option<u64> {
+    let product = U256::mul_u128(liquidity, sqrt_price.checked_sub(floor_sqrt_price)?);
+    if product.hi >> 64 != 0 {
+        return None;
+    }
+    u64::try_from((product.hi << 64) | (product.lo >> 64)).ok()
+}
+
+/// The liquidity that `tokens` base units make from the floor up to the top,
+/// tokens only: `floor(tokens * floor * top / (top - floor) / 2^64)`, each
+/// division rounded down (the SDK's `getLiquidityFromAmounts` for a range
+/// above the price; the vectors' `launchLiquidity` for the whole supply and
+/// `tokenOnlyLiquidity` for other amounts). 0 for too few tokens to make
+/// any, where the SDK refuses: at Bench's floor that is under 15 base units.
+/// `None` if the top isn't above the floor or a step doesn't fit.
+pub fn token_only_liquidity(tokens: u64, floor_sqrt_price: u128, top_sqrt_price: u128) -> Option<u128> {
+    let width = top_sqrt_price.checked_sub(floor_sqrt_price)?;
+    let scaled = U256::mul_u128(floor_sqrt_price, top_sqrt_price)
+        .checked_mul_u64(tokens)?
+        .checked_div_u128(width)?;
+    Some(scaled >> 64)
+}
+
 /// DLMM Pro's 31 bytes of base-fee data for its market-cap scheduler (the
 /// SDK's `encodeMarketCapSchedulerBaseFeeData`): the cliff fee (u64), the
 /// reduction per step (u64), the step in sqrt-price basis points (u32), the
@@ -395,6 +424,94 @@ mod tests {
             assert_eq!(u128::from(capacity / 2), big(&entry["halfCapacity"]), "{lamports} lamports");
         }
         assert_eq!(order_capacity(1, 0), None);
+    }
+
+    #[test]
+    fn the_supply_s_liquidity_is_the_sdk_s_and_a_few_base_units_make_none() {
+        let v = vectors();
+        let templates = v["templates"].as_array().unwrap();
+        assert!(templates.len() >= 20);
+        for t in templates {
+            let floor = big(&t["floorSqrtPrice"]);
+            let top = big(&t["topSqrtPrice"]);
+            assert_eq!(
+                token_only_liquidity(TOTAL_SUPPLY, floor, top),
+                Some(big(&t["launchLiquidity"])),
+                "{}",
+                t["startingMarketCap"]
+            );
+        }
+        // Any number of tokens, on the floor. Where they are too few to make
+        // any liquidity the SDK refuses; here that is 0.
+        let cases = v["tokenOnlyLiquidity"].as_array().unwrap();
+        assert!(cases.len() >= 30);
+        let mut too_few = 0;
+        for entry in cases {
+            let floor = big(&entry["floorSqrtPrice"]);
+            let top = big(&entry["topSqrtPrice"]);
+            let tokens = big(&entry["tokens"]) as u64;
+            let expected = if entry["refused"].is_null() {
+                big(&entry["liquidity"])
+            } else {
+                assert_eq!(entry["refused"], "LiquidityIsZero");
+                too_few += 1;
+                0
+            };
+            assert_eq!(token_only_liquidity(tokens, floor, top), Some(expected), "{tokens} base units");
+        }
+        assert!(too_few >= 4);
+        // At the planned floor one unit of liquidity takes 15 base units.
+        let floor = sqrt_price_at_tick(-53_472).unwrap();
+        let top = sqrt_price_at_tick(443_616).unwrap();
+        assert_eq!(token_only_liquidity(14, floor, top), Some(0));
+        assert_eq!(token_only_liquidity(15, floor, top), Some(1));
+        assert_eq!(token_only_liquidity(0, floor, top), Some(0));
+        assert_eq!(token_only_liquidity(1, top, floor), None);
+        assert_eq!(token_only_liquidity(1, floor, floor), None);
+    }
+
+    #[test]
+    fn a_position_s_sol_is_what_the_sdk_says_a_removal_pays() {
+        let v = vectors();
+        let cases = v["positionLamports"].as_array().unwrap();
+        assert!(cases.len() >= 500);
+        let (mut paid, mut refused) = (0, 0);
+        for entry in cases {
+            let floor = big(&entry["floorSqrtPrice"]);
+            let top = big(&entry["topSqrtPrice"]);
+            let price = big(&entry["sqrtPrice"]);
+            let liquidity = big(&entry["liquidity"]);
+            // An amount that doesn't fit 64 bits the SDK refuses.
+            let expected = if entry["refused"].is_null() {
+                let lamports = big(&entry["lamports"]);
+                paid += usize::from(lamports > 0);
+                Some(u64::try_from(lamports).unwrap())
+            } else {
+                assert_eq!(entry["refused"], "TypeCastFailed");
+                refused += 1;
+                None
+            };
+            // From the top's tick on DLMM Pro pays the whole range, so the
+            // pull takes a price above the top as the top's.
+            assert_eq!(
+                position_lamports(liquidity, price.min(top), floor),
+                expected,
+                "liquidity {liquidity} at {price}"
+            );
+        }
+        assert!(paid >= 300 && refused >= 10, "{paid} paid, {refused} refused");
+
+        let floor = sqrt_price_at_tick(-53_472).unwrap();
+        // The whole supply's position after a buy that moved the price: the
+        // SOL in it is the buy's, after the fee, less what rounding keeps.
+        let liquidity = 1_449_264_387_631u128;
+        let bought = 2_955_000_000u64;
+        let price = floor + (u128::from(bought) << 64) / liquidity;
+        let held = position_lamports(liquidity, price, floor).unwrap();
+        assert!(held <= bought && bought - held <= 1, "{held}");
+        assert_eq!(position_lamports(liquidity, floor, floor), Some(0));
+        assert_eq!(position_lamports(liquidity, floor - 1, floor), None);
+        assert_eq!(position_lamports(u128::MAX, u128::MAX, 0), None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 {
-  "about": "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the bytes the SDK writes for Bench's pool: the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole instruction data of initialize_pool_with_dynamic_config (8 bytes of discriminator, then the parameters) for a pool closed to closedTo; highestTargetTheSdkTakes is the highest target the SDK's own check lets through. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
+  "about": "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the bytes the SDK writes for Bench's pool: the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole instruction data of initialize_pool_with_dynamic_config (8 bytes of discriminator, then the parameters) for a pool closed to closedTo; highestTargetTheSdkTakes is the highest target the SDK's own check lets through. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
   "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
   "interfaceFileSha256": "8c1371b059067e2a187da74c44c91ff3adac14b6b39762ba4b3231ffb2134ec2",
   "program": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
@@ -7047,6 +7047,5144 @@
           "nextLiquidity": "0"
         }
       }
+    }
+  ],
+  "positionLamports": [
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "1449264",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "207037769661",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "1449264387631",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198633",
+      "liquidity": "2192317060",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "1449264",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "207037769661",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "1449264387631",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273057583493198634",
+      "liquidity": "2192317060",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "1449264",
+      "lamports": "2"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "207037769661",
+      "lamports": "311537"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "1449264387631",
+      "lamports": "2180759"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273085340961584429",
+      "liquidity": "2192317060",
+      "lamports": "3298"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "1449264",
+      "lamports": "5"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "207037769661",
+      "lamports": "714392"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "1449264387631",
+      "lamports": "5000749"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53472,
+      "sqrtPrice": "1273121234781130873",
+      "liquidity": "2192317060",
+      "lamports": "7564"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "1449264",
+      "lamports": "5"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "207037769661",
+      "lamports": "714392"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "1449264387631",
+      "lamports": "5000749"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130874",
+      "liquidity": "2192317060",
+      "lamports": "7564"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "1449264",
+      "lamports": "5"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "207037769661",
+      "lamports": "714392"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "1449264387631",
+      "lamports": "5000749"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273121234781130875",
+      "liquidity": "2192317060",
+      "lamports": "7564"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "1449264",
+      "lamports": "7"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "207037769661",
+      "lamports": "1099256"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "1449264387631",
+      "lamports": "7694797"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273155525567999515",
+      "liquidity": "2192317060",
+      "lamports": "11639"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "1449264",
+      "lamports": "10"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "207037769661",
+      "lamports": "1428821"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "1449264387631",
+      "lamports": "10001748"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53471,
+      "sqrtPrice": "1273184889251547951",
+      "liquidity": "2192317060",
+      "lamports": "15129"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1449264",
+      "lamports": "160"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "207037769661",
+      "lamports": "22878294"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1449264387631",
+      "lamports": "160148059"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "2192317060",
+      "lamports": "242257"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1449264",
+      "lamports": "160"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "207037769661",
+      "lamports": "22878294"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1449264387631",
+      "lamports": "160148059"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "2192317060",
+      "lamports": "242257"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "1449264",
+      "lamports": "163"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "207037769661",
+      "lamports": "23291016"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "1449264387631",
+      "lamports": "163037112"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275132776884641356",
+      "liquidity": "2192317060",
+      "lamports": "246627"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1449264",
+      "lamports": "165"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "207037769661",
+      "lamports": "23593830"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1449264387631",
+      "lamports": "165156815"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "2192317060",
+      "lamports": "249834"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "1449264",
+      "lamports": "5127"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "207037769661",
+      "lamports": "732534780"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "1449264387631",
+      "lamports": "5127743462"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322580",
+      "liquidity": "2192317060",
+      "lamports": "7756789"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "1449264",
+      "lamports": "5127"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "207037769661",
+      "lamports": "732534780"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "1449264387631",
+      "lamports": "5127743462"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338325295954322581",
+      "liquidity": "2192317060",
+      "lamports": "7756789"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "1449264",
+      "lamports": "5127"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "207037769661",
+      "lamports": "732560541"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "1449264387631",
+      "lamports": "5127923787"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338327591188464098",
+      "liquidity": "2192317060",
+      "lamports": "7757062"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "1449264",
+      "lamports": "5132"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "207037769661",
+      "lamports": "733285798"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "1449264387631",
+      "lamports": "5133000592"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": -52472,
+      "sqrtPrice": "1338392210546297315",
+      "liquidity": "2192317060",
+      "lamports": "7764742"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1000",
+      "lamports": "930"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1449264",
+      "lamports": "1349246"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "207037769661",
+      "lamports": "192749556972"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1449264387631",
+      "lamports": "1349246898810"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "2192317060",
+      "lamports": "2041019581"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1000",
+      "lamports": "930"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1449264",
+      "lamports": "1349246"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "207037769661",
+      "lamports": "192749556972"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1449264387631",
+      "lamports": "1349246898810"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "2192317060",
+      "lamports": "2041019581"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "1000",
+      "lamports": "931"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "1449264",
+      "lamports": "1349272"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "207037769661",
+      "lamports": "192753257390"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "1449264387631",
+      "lamports": "1349272801735"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447073775197660408",
+      "liquidity": "2192317060",
+      "lamports": "2041058765"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1000",
+      "lamports": "931"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1449264",
+      "lamports": "1349318"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "207037769661",
+      "lamports": "192759908602"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1449264387631",
+      "lamports": "1349319360218"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "2192317060",
+      "lamports": "2041129194"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1000",
+      "lamports": "148307"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1449264",
+      "lamports": "214936068"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "207037769661",
+      "lamports": "30705160925985"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1449264387631",
+      "lamports": "214936126482488"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "2192317060",
+      "lamports": "325136076563"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1000",
+      "lamports": "148307"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1449264",
+      "lamports": "214936068"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "207037769661",
+      "lamports": "30705160925985"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1449264387631",
+      "lamports": "214936126482488"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "2192317060",
+      "lamports": "325136076563"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "1000",
+      "lamports": "148307"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "1449264",
+      "lamports": "214936895"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "207037769661",
+      "lamports": "30705279054060"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "1449264387631",
+      "lamports": "214936953379013"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737065784434804704191",
+      "liquidity": "2192317060",
+      "lamports": "325137327418"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1000",
+      "lamports": "148314"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1449264",
+      "lamports": "214946820"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "207037769661",
+      "lamports": "30706696860044"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1449264387631",
+      "lamports": "214946878020905"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "2192317060",
+      "lamports": "325152340525"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "1",
+      "lamports": "4290379538"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "15",
+      "lamports": "64355693072"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "1000",
+      "lamports": "4290379538192"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "1449264",
+      "lamports": "6217892611039033"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "1",
+      "lamports": "4290379538"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176126",
+      "liquidity": "2192317060",
+      "lamports": "9405872255454366442"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "1",
+      "lamports": "4290379538"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "15",
+      "lamports": "64355693072"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "1000",
+      "lamports": "4290379538192"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "1449264",
+      "lamports": "6217892611039033"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "1",
+      "lamports": "4290379538"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79143533321390508095839176127",
+      "liquidity": "2192317060",
+      "lamports": "9405872255454366442"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "1",
+      "lamports": "4290501470"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "15",
+      "lamports": "64357522052"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "1000",
+      "lamports": "4290501470169"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "1449264",
+      "lamports": "6218069322664161"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "1",
+      "lamports": "4290501470"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79145782569369886534706929253",
+      "liquidity": "2192317060",
+      "lamports": "9406139569008327961"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443615,
+      "sqrtPrice": "79147490399132107131205632024",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632025",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79147490399132107131205632026",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79148450583609115147655743046",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443616,
+      "sqrtPrice": "79151447674722647146648760045",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "15",
+      "lamports": "64358910777"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1000",
+      "lamports": "4290594051806"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1449264",
+      "lamports": "6218203497897613"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "207037769661",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1449264387631",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1",
+      "lamports": "4290594051"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "2192317060",
+      "lamports": "9406342537310394236"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "1446947",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "206706790632",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "1446947534429",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601317",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "1446947",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "206706790632",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "1446947534429",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271022421679601318",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "1446947",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "206706790632",
+      "lamports": "445328"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "1446947534429",
+      "lamports": "3117297"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271062163269808102",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "1446947",
+      "lamports": "4"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "206706790632",
+      "lamports": "712110"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "1446947534429",
+      "lamports": "4984773"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53504,
+      "sqrtPrice": "1271085971211986703",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "1446947",
+      "lamports": "4"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "206706790632",
+      "lamports": "712110"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "1446947534429",
+      "lamports": "4984773"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986704",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "1446947",
+      "lamports": "4"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "206706790632",
+      "lamports": "712110"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "1446947534429",
+      "lamports": "4984773"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271085971211986705",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "1446947",
+      "lamports": "9"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "206706790632",
+      "lamports": "1370622"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "1446947534429",
+      "lamports": "9594360"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271144737592900547",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "1446947",
+      "lamports": "9"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "206706790632",
+      "lamports": "1424256"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "1446947534429",
+      "lamports": "9969796"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "30911",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53503,
+      "sqrtPrice": "1271149523921769276",
+      "liquidity": "8176",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1446947",
+      "lamports": "319"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "206706790632",
+      "lamports": "45646924"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "1446947534429",
+      "lamports": "319528469"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "30911",
+      "lamports": "6"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031941",
+      "liquidity": "8176",
+      "lamports": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1446947",
+      "lamports": "319"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "206706790632",
+      "lamports": "45646924"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "1446947534429",
+      "lamports": "319528469"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "30911",
+      "lamports": "6"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275096004009031942",
+      "liquidity": "8176",
+      "lamports": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "1446947",
+      "lamports": "320"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "206706790632",
+      "lamports": "45774417"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "1446947534429",
+      "lamports": "320420925"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "30911",
+      "lamports": "6"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275107381686688435",
+      "liquidity": "8176",
+      "lamports": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1000",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1446947",
+      "lamports": "324"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "206706790632",
+      "lamports": "46361317"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "1446947534429",
+      "lamports": "324529219"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "30911",
+      "lamports": "6"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -53440,
+      "sqrtPrice": "1275159757215442075",
+      "liquidity": "8176",
+      "lamports": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "1446947",
+      "lamports": "5111"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "206706790632",
+      "lamports": "730194532"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "1446947534429",
+      "lamports": "5111361727"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "30911",
+      "lamports": "109"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643248",
+      "liquidity": "8176",
+      "lamports": "28"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "1446947",
+      "lamports": "5111"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "206706790632",
+      "lamports": "730194532"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "1446947534429",
+      "lamports": "5111361727"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "30911",
+      "lamports": "109"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336185794511643249",
+      "liquidity": "8176",
+      "lamports": "28"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "1446947",
+      "lamports": "5115"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "206706790632",
+      "lamports": "730784709"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "1446947534429",
+      "lamports": "5115492966"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "30911",
+      "lamports": "109"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336238462567008936",
+      "liquidity": "8176",
+      "lamports": "28"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "15",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "1000",
+      "lamports": "3"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "1446947",
+      "lamports": "5116"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "206706790632",
+      "lamports": "730943151"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "1446947534429",
+      "lamports": "5116602062"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "30911",
+      "lamports": "109"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": -52504,
+      "sqrtPrice": "1336252602131220092",
+      "liquidity": "8176",
+      "lamports": "28"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1000",
+      "lamports": "931"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1446947",
+      "lamports": "1347249"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "206706790632",
+      "lamports": "192464224867"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "1446947534429",
+      "lamports": "1347249574078"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "30911",
+      "lamports": "28781"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551616",
+      "liquidity": "8176",
+      "lamports": "7612"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1000",
+      "lamports": "931"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1446947",
+      "lamports": "1347249"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "206706790632",
+      "lamports": "192464224867"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "1446947534429",
+      "lamports": "1347249574078"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "30911",
+      "lamports": "28781"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446744073709551617",
+      "liquidity": "8176",
+      "lamports": "7612"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "1000",
+      "lamports": "931"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "1446947",
+      "lamports": "1347259"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "206706790632",
+      "lamports": "192465736552"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "1446947534429",
+      "lamports": "1347260155870"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "30911",
+      "lamports": "28781"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18446878978116239870",
+      "liquidity": "8176",
+      "lamports": "7612"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1",
+      "lamports": "0"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "15",
+      "lamports": "13"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1000",
+      "lamports": "931"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1446947",
+      "lamports": "1347321"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "206706790632",
+      "lamports": "192474559948"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "1446947534429",
+      "lamports": "1347321919646"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "30911",
+      "lamports": "28782"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 0,
+      "sqrtPrice": "18447666387855959849",
+      "liquidity": "8176",
+      "lamports": "7613"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1000",
+      "lamports": "148307"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1446947",
+      "lamports": "214592601"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "206706790632",
+      "lamports": "30656097207676"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "1446947534429",
+      "lamports": "214592680454474"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "30911",
+      "lamports": "4584322"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257880",
+      "liquidity": "8176",
+      "lamports": "1212559"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1000",
+      "lamports": "148307"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1446947",
+      "lamports": "214592601"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "206706790632",
+      "lamports": "30656097207676"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "1446947534429",
+      "lamports": "214592680454474"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "30911",
+      "lamports": "4584322"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737055259406582257881",
+      "liquidity": "8176",
+      "lamports": "1212559"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "1000",
+      "lamports": "148307"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "1446947",
+      "lamports": "214593346"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "206706790632",
+      "lamports": "30656203719939"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "1446947534429",
+      "lamports": "214593426040316"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "30911",
+      "lamports": "4584338"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737064764679497109053",
+      "liquidity": "8176",
+      "lamports": "1212563"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1",
+      "lamports": "148"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "15",
+      "lamports": "2224"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1000",
+      "lamports": "148314"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1446947",
+      "lamports": "214603335"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "206706790632",
+      "lamports": "30657630686328"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "1446947534429",
+      "lamports": "214603414805043"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "30911",
+      "lamports": "4584551"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 100000,
+      "sqrtPrice": "2737192108748404567996",
+      "liquidity": "8176",
+      "lamports": "1212620"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "1",
+      "lamports": "4283520762"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "15",
+      "lamports": "64252811435"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "1000",
+      "lamports": "4283520762348"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "1446947",
+      "lamports": "6198027516517569"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "30911",
+      "lamports": "132407910284947"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449326",
+      "liquidity": "8176",
+      "lamports": "35022065752959"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "1",
+      "lamports": "4283520762"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "15",
+      "lamports": "64252811435"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "1000",
+      "lamports": "4283520762348"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "1446947",
+      "lamports": "6198027516517569"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "30911",
+      "lamports": "132407910284947"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79017011238731140951117449327",
+      "liquidity": "8176",
+      "lamports": "35022065752959"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "1",
+      "lamports": "4283661736"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "15",
+      "lamports": "64254926040"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "1000",
+      "lamports": "4283661736061"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "1446947",
+      "lamports": "6198231498009480"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "30911",
+      "lamports": "132412267923407"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79019611744746261404995072529",
+      "liquidity": "8176",
+      "lamports": "35023218354041"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443583,
+      "sqrtPrice": "79020961990526751714314904150",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904151",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79020961990526751714314904152",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024557745649398789335156724",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443584,
+      "sqrtPrice": "79024912939855014065212561072",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579055",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1",
+      "lamports": "4283734933"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "15",
+      "lamports": "64256023995"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1000",
+      "lamports": "4283734933032"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1446947",
+      "lamports": "6198337410146253"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "206706790632",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "1446947534429",
+      "refused": "TypeCastFailed"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "30911",
+      "lamports": "132414530514960"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tick": 443636,
+      "sqrtPrice": "79226673515401279992447579056",
+      "liquidity": "8176",
+      "lamports": "35023816812471"
+    }
+  ],
+  "tokenOnlyLiquidity": [
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "1",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "2",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "14",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "15",
+      "liquidity": "1"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "16",
+      "liquidity": "1"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "29",
+      "liquidity": "2"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "30",
+      "liquidity": "2"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "100",
+      "liquidity": "6"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "419",
+      "liquidity": "28"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "420",
+      "liquidity": "28"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "1000000",
+      "liquidity": "69012"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "104981639",
+      "liquidity": "7245054"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "10500000000000",
+      "liquidity": "724632193815"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "21000000000000",
+      "liquidity": "1449264387631"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "2",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "59",
+      "liquidity": "4"
+    },
+    {
+      "tickSpacing": 32,
+      "floorSqrtPrice": "1273057583493198633",
+      "topSqrtPrice": "79147490399132107131205632025",
+      "tokens": "39",
+      "liquidity": "2"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "1",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "2",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "14",
+      "refused": "LiquidityIsZero"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "15",
+      "liquidity": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "16",
+      "liquidity": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "29",
+      "liquidity": "1"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "30",
+      "liquidity": "2"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "100",
+      "liquidity": "6"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "419",
+      "liquidity": "28"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "420",
+      "liquidity": "28"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "1000000",
+      "liquidity": "68902"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "104981639",
+      "liquidity": "7233472"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "10500000000000",
+      "liquidity": "723473767214"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "21000000000000",
+      "liquidity": "1446947534429"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "247",
+      "liquidity": "17"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "1430001",
+      "liquidity": "98530"
+    },
+    {
+      "tickSpacing": 64,
+      "floorSqrtPrice": "1271022421679601317",
+      "topSqrtPrice": "79020961990526751714314904151",
+      "tokens": "3273395287166",
+      "liquidity": "225544344760"
     }
   ]
 }

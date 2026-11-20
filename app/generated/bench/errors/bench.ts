@@ -229,8 +229,12 @@ export const BENCH_ERROR__WRONG_DLMM_CONFIG = 0x17d8; // 6104
 export const BENCH_ERROR__WRONG_DLMM_ACCOUNT = 0x17d9; // 6105
 /** UnexpectedDlmmPool: The DLMM Pro pool isn't what Bench created: its layout or its rules have changed */
 export const BENCH_ERROR__UNEXPECTED_DLMM_POOL = 0x17da; // 6106
-/** DlmmTookTooMuch: DLMM Pro took more from Bench's accounts than it was offered */
+/** DlmmTookTooMuch: DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent */
 export const BENCH_ERROR__DLMM_TOOK_TOO_MUCH = 0x17db; // 6107
+/** DlmmNotOnFloor: The pull's sale didn't end on the pool's starting price */
+export const BENCH_ERROR__DLMM_NOT_ON_FLOOR = 0x17dc; // 6108
+/** DlmmPoolMoved: A fee claim moved the DLMM Pro pool's price or liquidity */
+export const BENCH_ERROR__DLMM_POOL_MOVED = 0x17dd; // 6109
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -250,6 +254,8 @@ export type BenchError =
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
+  | typeof BENCH_ERROR__DLMM_NOT_ON_FLOOR
+  | typeof BENCH_ERROR__DLMM_POOL_MOVED
   | typeof BENCH_ERROR__DLMM_SETTINGS_NOT_SET
   | typeof BENCH_ERROR__DLMM_TEMPLATE_STALE
   | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
@@ -362,9 +368,11 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
+    [BENCH_ERROR__DLMM_NOT_ON_FLOOR]: `The pull's sale didn't end on the pool's starting price`,
+    [BENCH_ERROR__DLMM_POOL_MOVED]: `A fee claim moved the DLMM Pro pool's price or liquidity`,
     [BENCH_ERROR__DLMM_SETTINGS_NOT_SET]: `Bench's DLMM Pro config and template aren't both set`,
     [BENCH_ERROR__DLMM_TEMPLATE_STALE]: `The DLMM Pro template was set for another starting market cap: set it again`,
-    [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more from Bench's accounts than it was offered`,
+    [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
     [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,

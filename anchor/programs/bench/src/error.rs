@@ -227,6 +227,10 @@ pub enum BenchError {
     WrongDlmmAccount,
     #[msg("The DLMM Pro pool isn't what Bench created: its layout or its rules have changed")]
     UnexpectedDlmmPool,
-    #[msg("DLMM Pro took more from Bench's accounts than it was offered")]
+    #[msg("DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent")]
     DlmmTookTooMuch,
+    #[msg("The pull's sale didn't end on the pool's starting price")]
+    DlmmNotOnFloor,
+    #[msg("A fee claim moved the DLMM Pro pool's price or liquidity")]
+    DlmmPoolMoved,
 }

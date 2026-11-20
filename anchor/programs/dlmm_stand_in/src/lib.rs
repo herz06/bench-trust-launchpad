@@ -1,0 +1,421 @@
+//! Test only, never deployed. Stands in for Meteora's DLMM Pro, at DLMM Pro's
+//! own address, in Bench's tests (`programs/bench/tests/dlmm_stand_in.rs`).
+//!
+//! Bench's token state signs every call Bench makes into a live DLMM Pro
+//! pool, and it is the authority of Bench's token vault and of the
+//! wrapped-SOL account a pull's SOL passes through; the launch's own address
+//! signs the launch's buy. So DLMM Pro could move anything out of them, and
+//! DLMM Pro alone writes the pool. After each call Bench checks what left its
+//! accounts, and what the pool says where it matters
+//! (`instructions/dlmm/layout.rs`). One more signature reaches DLMM Pro: that
+//! of whoever lends the rent of a pull's temporary order, a wallet, and with
+//! a wallet's signature a program can move its lamports, take its account or
+//! give it data. This program breaks one of those rules at a time, so the
+//! tests can show Bench refusing.
+//!
+//! It answers the eight calls Bench makes into a pool that exists. Which rule
+//! it breaks is the first byte of the pool's `_padding_1`, which the test
+//! writes and which neither Bench nor DLMM Pro reads (the constants below).
+//!
+//! The two calls of a launch's first step, which create the pool and the
+//! program's position, it answers by doing nothing: the test has written the
+//! accounts DLMM Pro would create, one of them wrong, and Bench must notice
+//! when it reads them back.
+//!
+//! Where it breaks none, it does the least that lets Bench's instruction
+//! land:
+//! - a fee claim pays `FEES` lamports of wrapped SOL from the pool's SOL
+//!   account;
+//! - a removal pays `PAID_OUT` lamports of wrapped SOL from there;
+//! - a sale puts the pool's price on its starting price;
+//! - in a launch (`LAUNCH` and the modes after it) the add takes the tokens it
+//!   is offered, and the buy takes the SOL it is offered and pays one base
+//!   unit of the token;
+//! - everything else moves nothing.
+//!
+//! It must run at DLMM Pro's address, so it declares it: Anchor refuses to
+//! run a program at an address other than its own.
+
+use anchor_lang::prelude::*;
+use anchor_lang::solana_program::instruction::{AccountMeta, Instruction};
+use anchor_lang::solana_program::program::{invoke, invoke_signed};
+use anchor_lang::system_program;
+
+declare_id!("dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n");
+
+/// DLMM Pro's discriminators of the eight calls (`anchor/idls/dlmm_pro.json`).
+const REFRESH_FEES_AND_REWARDS: [u8; 8] = [79, 227, 79, 141, 141, 165, 202, 20];
+const CLAIM_FEE: [u8; 8] = [169, 32, 79, 137, 136, 232, 70, 137];
+const REMOVE_LIQUIDITY_BY_BPS: [u8; 8] = [218, 16, 16, 235, 228, 186, 196, 237];
+const OPEN_LIMIT_ORDER: [u8; 8] = [157, 32, 218, 183, 71, 29, 18, 147];
+const SWAP: [u8; 8] = [248, 198, 158, 145, 225, 117, 135, 200];
+const CANCEL_LIMIT_ORDER: [u8; 8] = [132, 156, 132, 31, 67, 40, 232, 97];
+const CLOSE_LIMIT_ORDER: [u8; 8] = [76, 124, 128, 15, 213, 87, 37, 250];
+const ADD_LIQUIDITY_IMBALANCE: [u8; 8] = [12, 68, 222, 87, 138, 56, 203, 54];
+/// The two calls of a launch's first step.
+const INITIALIZE_POOL_WITH_DYNAMIC_CONFIG: [u8; 8] = [149, 82, 72, 197, 253, 252, 68, 15];
+const OPEN_POSITION: [u8; 8] = [135, 128, 47, 77, 15, 152, 240, 49];
+
+/// Where the pool keeps its liquidity, its starting price and its price
+/// (after the 8-byte discriminator; the interface file's `Pool`).
+pub const LIQUIDITY_OFFSET: usize = 328;
+pub const INIT_SQRT_PRICE_OFFSET: usize = 344;
+pub const SQRT_PRICE_OFFSET: usize = 360;
+/// Where the pool's `_padding_1` starts: the mode.
+pub const MODE_OFFSET: usize = 584;
+
+/// What a fee claim pays, in lamports of wrapped SOL.
+pub const FEES: u64 = 2_000_000;
+/// What a removal pays.
+pub const PAID_OUT: u64 = 5_000_000;
+
+/// Breaks nothing in a pull or a fee claim. In a launch, the add takes
+/// nothing: the supply stays in Bench's vault.
+pub const HONEST: u8 = 0;
+/// The fee claim takes 1 token from Bench's vault.
+pub const CLAIM_TAKES_A_TOKEN: u8 = 1;
+/// The removal takes 1 token from Bench's vault.
+pub const REMOVAL_TAKES_A_TOKEN: u8 = 2;
+/// The removal pays nothing.
+pub const REMOVAL_PAYS_NOTHING: u8 = 3;
+/// The order takes 1 lamport more than it was given.
+pub const ORDER_TAKES_A_LAMPORT_MORE: u8 = 4;
+/// The sale takes 1 token more than it was offered.
+pub const SALE_TAKES_A_TOKEN_MORE: u8 = 5;
+/// The sale takes 1 lamport of wrapped SOL.
+pub const SALE_TAKES_WRAPPED_SOL: u8 = 6;
+/// The sale leaves the price where it was.
+pub const SALE_LEAVES_THE_PRICE: u8 = 7;
+/// The sale ends one step above the starting price.
+pub const SALE_ENDS_ABOVE_THE_FLOOR: u8 = 8;
+/// The sale ends one step below the starting price.
+pub const SALE_ENDS_BELOW_THE_FLOOR: u8 = 9;
+/// The cancelled order takes 1 token from Bench's vault.
+pub const CANCEL_TAKES_A_TOKEN: u8 = 10;
+/// The cancelled order takes 1 lamport of wrapped SOL.
+pub const CANCEL_TAKES_WRAPPED_SOL: u8 = 11;
+/// The add takes 1 lamport of wrapped SOL.
+pub const ADD_TAKES_WRAPPED_SOL: u8 = 12;
+/// Counting the fees moves the pool's price by one step.
+pub const REFRESH_MOVES_THE_PRICE: u8 = 13;
+/// Counting the fees changes the pool's liquidity by one.
+pub const REFRESH_CHANGES_THE_LIQUIDITY: u8 = 14;
+/// The order keeps 1 lamport of whoever pays its rent.
+pub const ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER: u8 = 15;
+/// The order takes its payer's account: this program becomes its owner.
+pub const ORDER_TAKES_THE_PAYER_S_ACCOUNT: u8 = 16;
+/// The order gives its payer's account 8 bytes of data.
+pub const ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA: u8 = 17;
+/// A launch's second step that lands: the add takes the supply, the buy
+/// takes the trusted sale's SOL and pays one base unit.
+pub const LAUNCH: u8 = 20;
+/// The launch's buy takes nothing and pays nothing.
+pub const LAUNCH_BUY_DOES_NOTHING: u8 = 21;
+/// The launch's buy takes the SOL and pays nothing.
+pub const LAUNCH_BUY_PAYS_NOTHING: u8 = 22;
+/// The launch's buy takes half the SOL and pays one base unit.
+pub const LAUNCH_BUY_TAKES_HALF: u8 = 23;
+
+/// SPL Token's address and its `Transfer` instruction.
+const TOKEN_PROGRAM: Pubkey = pubkey!("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+const TOKEN_TRANSFER: u8 = 3;
+/// The seed of DLMM Pro's pool authority, which owns every pool's two token
+/// accounts.
+const POOL_AUTHORITY_SEED: &[u8] = b"pool_auth";
+
+#[program]
+pub mod dlmm_stand_in {
+    use super::*;
+
+    /// Never called: Bench's calls arrive through the fallback.
+    pub fn unused(_ctx: Context<Unused>) -> Result<()> {
+        Ok(())
+    }
+
+    /// Every call Bench makes, by DLMM Pro's discriminators. The account
+    /// positions are the interface file's; an optional account that isn't
+    /// there still has its place (the program's own address stands in it).
+    pub fn fallback<'info>(
+        program_id: &Pubkey,
+        accounts: &'info [AccountInfo<'info>],
+        data: &[u8],
+    ) -> Result<()> {
+        let tag: [u8; 8] = data
+            .get(..8)
+            .and_then(|tag| tag.try_into().ok())
+            .ok_or(ProgramError::InvalidInstructionData)?;
+        let account = |index: usize| -> Result<&'info AccountInfo<'info>> {
+            accounts
+                .get(index)
+                .ok_or_else(|| ProgramError::NotEnoughAccountKeys.into())
+        };
+        // A u64 argument at `at`.
+        let amount_at = |at: usize| -> Result<u64> {
+            data.get(at..at + 8)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u64::from_le_bytes)
+                .ok_or_else(|| ProgramError::InvalidInstructionData.into())
+        };
+        // A launch's first step: nothing is created here.
+        if tag == INITIALIZE_POOL_WITH_DYNAMIC_CONFIG || tag == OPEN_POSITION {
+            return Ok(());
+        }
+        // The pool is the first account of the other eight.
+        let pool = account(0)?;
+        let mode = pool
+            .try_borrow_data()?
+            .get(MODE_OFFSET)
+            .copied()
+            .unwrap_or(HONEST);
+        // SPL Token, which every call that moves tokens passes on.
+        let token_program = accounts
+            .iter()
+            .find(|account| account.key() == TOKEN_PROGRAM);
+        let token = || -> Result<&'info AccountInfo<'info>> {
+            token_program.ok_or_else(|| ProgramError::NotEnoughAccountKeys.into())
+        };
+        match tag {
+            // pool, position, nft_account, signer, ...
+            REFRESH_FEES_AND_REWARDS => {
+                if mode == REFRESH_MOVES_THE_PRICE {
+                    let price = read_u128(pool, SQRT_PRICE_OFFSET)?;
+                    write_u128(pool, SQRT_PRICE_OFFSET, price.wrapping_add(1))?;
+                }
+                if mode == REFRESH_CHANGES_THE_LIQUIDITY {
+                    let liquidity = read_u128(pool, LIQUIDITY_OFFSET)?;
+                    write_u128(pool, LIQUIDITY_OFFSET, liquidity.wrapping_add(1))?;
+                }
+                Ok(())
+            }
+            // pool, pool_authority, position, nft_account, signer (4),
+            // reserve_x (5), reserve_y (6), user_token_x (7), user_token_y (8), ...
+            CLAIM_FEE => {
+                pay_out(program_id, token()?, account(1)?, account(6)?, account(8)?, FEES)?;
+                if mode == CLAIM_TAKES_A_TOKEN {
+                    transfer(token()?, account(7)?, account(5)?, account(4)?, 1)?;
+                }
+                Ok(())
+            }
+            // pool, pool_authority, position, nft_account, bitmap extension,
+            // user_token_x (5), user_token_y (6), reserve_x (7), reserve_y (8),
+            // the mints, signer (11), ...
+            REMOVE_LIQUIDITY_BY_BPS => {
+                if mode != REMOVAL_PAYS_NOTHING {
+                    pay_out(program_id, token()?, account(1)?, account(8)?, account(6)?, PAID_OUT)?;
+                }
+                if mode == REMOVAL_TAKES_A_TOKEN {
+                    transfer(token()?, account(5)?, account(7)?, account(11)?, 1)?;
+                }
+                Ok(())
+            }
+            // pool, pool_authority, nft_mint, nft_account, bitmap extension,
+            // reserve (5), token_mint, limit_order, user_token (8), referral,
+            // payer, owner (11), ...; the arguments start with the side
+            // (one byte) and the amount.
+            OPEN_LIMIT_ORDER => {
+                if mode == ORDER_TAKES_A_LAMPORT_MORE {
+                    let more = amount_at(9)?
+                        .checked_add(1)
+                        .ok_or(ProgramError::ArithmeticOverflow)?;
+                    transfer(token()?, account(8)?, account(5)?, account(11)?, more)?;
+                }
+                // The payer signed Bench's transaction, and Bench passes
+                // that signature on: the System program takes it from here.
+                let payer = account(10)?;
+                match mode {
+                    ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER => system_program::transfer(
+                        CpiContext::new(
+                            system_program::ID,
+                            system_program::Transfer {
+                                from: payer.clone(),
+                                to: pool.clone(),
+                            },
+                        ),
+                        1,
+                    )?,
+                    ORDER_TAKES_THE_PAYER_S_ACCOUNT => system_program::assign(
+                        CpiContext::new(
+                            system_program::ID,
+                            system_program::Assign {
+                                account_to_assign: payer.clone(),
+                            },
+                        ),
+                        program_id,
+                    )?,
+                    ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA => system_program::allocate(
+                        CpiContext::new(
+                            system_program::ID,
+                            system_program::Allocate {
+                                account_to_allocate: payer.clone(),
+                            },
+                        ),
+                        8,
+                    )?,
+                    _ => {}
+                }
+                Ok(())
+            }
+            // pool, pool_authority, bitmap extension, reserve_x (3),
+            // reserve_y (4), user_token_in (5), user_token_out (6), referral,
+            // the mints, oracle, user (11), ...; the arguments start with
+            // the amount offered.
+            SWAP => {
+                let offered = amount_at(8)?;
+                let user = account(11)?;
+                match mode {
+                    // A launch's buy: wrapped SOL in, tokens out.
+                    LAUNCH | LAUNCH_BUY_PAYS_NOTHING | LAUNCH_BUY_TAKES_HALF => {
+                        let taken = if mode == LAUNCH_BUY_TAKES_HALF {
+                            offered / 2
+                        } else {
+                            offered
+                        };
+                        transfer(token()?, account(5)?, account(4)?, user, taken)?;
+                        if mode != LAUNCH_BUY_PAYS_NOTHING {
+                            pay_out(program_id, token()?, account(1)?, account(3)?, account(6)?, 1)?;
+                        }
+                    }
+                    LAUNCH_BUY_DOES_NOTHING => {}
+                    // A pull's sale: tokens in, wrapped SOL out.
+                    _ => {
+                        if mode == SALE_TAKES_A_TOKEN_MORE {
+                            let more = offered
+                                .checked_add(1)
+                                .ok_or(ProgramError::ArithmeticOverflow)?;
+                            transfer(token()?, account(5)?, account(3)?, user, more)?;
+                        }
+                        if mode == SALE_TAKES_WRAPPED_SOL {
+                            transfer(token()?, account(6)?, account(4)?, user, 1)?;
+                        }
+                        let floor = read_u128(pool, INIT_SQRT_PRICE_OFFSET)?;
+                        match mode {
+                            SALE_LEAVES_THE_PRICE => {}
+                            SALE_ENDS_ABOVE_THE_FLOOR => {
+                                write_u128(pool, SQRT_PRICE_OFFSET, floor.wrapping_add(1))?
+                            }
+                            SALE_ENDS_BELOW_THE_FLOOR => {
+                                write_u128(pool, SQRT_PRICE_OFFSET, floor.wrapping_sub(1))?
+                            }
+                            _ => write_u128(pool, SQRT_PRICE_OFFSET, floor)?,
+                        }
+                    }
+                }
+                Ok(())
+            }
+            // pool, pool_authority, bitmap extension, reserve_x (3),
+            // reserve_y (4), the mints, limit_order, nft_account,
+            // user_token_x (9), user_token_y (10), referral, signer (12), ...
+            CANCEL_LIMIT_ORDER => {
+                if mode == CANCEL_TAKES_A_TOKEN {
+                    transfer(token()?, account(9)?, account(3)?, account(12)?, 1)?;
+                }
+                if mode == CANCEL_TAKES_WRAPPED_SOL {
+                    transfer(token()?, account(10)?, account(4)?, account(12)?, 1)?;
+                }
+                Ok(())
+            }
+            CLOSE_LIMIT_ORDER => Ok(()),
+            // pool, position, nft_account, bitmap extension, user_token_x (4),
+            // user_token_y (5), reserve_x (6), reserve_y (7), the mints,
+            // signer (10), ...; the arguments start with the tokens offered,
+            // as an option.
+            ADD_LIQUIDITY_IMBALANCE => {
+                if mode == ADD_TAKES_WRAPPED_SOL {
+                    transfer(token()?, account(5)?, account(7)?, account(10)?, 1)?;
+                }
+                if mode >= LAUNCH {
+                    require!(data.get(8) == Some(&1), StandInError::NoAmount);
+                    transfer(token()?, account(4)?, account(6)?, account(10)?, amount_at(9)?)?;
+                }
+                Ok(())
+            }
+            _ => Err(ProgramError::InvalidInstructionData.into()),
+        }
+    }
+}
+
+#[derive(Accounts)]
+pub struct Unused {}
+
+#[error_code]
+pub enum StandInError {
+    #[msg("The add names no token amount")]
+    NoAmount,
+}
+
+fn read_u128(pool: &AccountInfo, offset: usize) -> Result<u128> {
+    let data = pool.try_borrow_data()?;
+    let bytes: [u8; 16] = data
+        .get(offset..offset + 16)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(ProgramError::AccountDataTooSmall)?;
+    Ok(u128::from_le_bytes(bytes))
+}
+
+/// Writes into the pool, which is this program's account: it runs at DLMM
+/// Pro's address.
+fn write_u128(pool: &AccountInfo, offset: usize, value: u128) -> Result<()> {
+    let mut data = pool.try_borrow_mut_data()?;
+    data.get_mut(offset..offset + 16)
+        .ok_or(ProgramError::AccountDataTooSmall)?
+        .copy_from_slice(&value.to_le_bytes());
+    Ok(())
+}
+
+/// Moves `amount` with SPL Token, `authority` signing. When it is Bench's
+/// token state or the launch's own address, its signature comes from Bench's
+/// own call into this program.
+fn transfer<'info>(
+    token: &AccountInfo<'info>,
+    from: &AccountInfo<'info>,
+    to: &AccountInfo<'info>,
+    authority: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    let mut data = vec![TOKEN_TRANSFER];
+    data.extend_from_slice(&amount.to_le_bytes());
+    let instruction = Instruction {
+        program_id: TOKEN_PROGRAM,
+        accounts: vec![
+            AccountMeta::new(from.key(), false),
+            AccountMeta::new(to.key(), false),
+            AccountMeta::new_readonly(authority.key(), true),
+        ],
+        data,
+    };
+    invoke(
+        &instruction,
+        &[from.clone(), to.clone(), authority.clone(), token.clone()],
+    )?;
+    Ok(())
+}
+
+/// Pays `amount` from one of the pool's two token accounts, signed as DLMM
+/// Pro's pool authority.
+fn pay_out<'info>(
+    program_id: &Pubkey,
+    token: &AccountInfo<'info>,
+    pool_authority: &AccountInfo<'info>,
+    from: &AccountInfo<'info>,
+    to: &AccountInfo<'info>,
+    amount: u64,
+) -> Result<()> {
+    let (_, bump) = Pubkey::find_program_address(&[POOL_AUTHORITY_SEED], program_id);
+    let mut data = vec![TOKEN_TRANSFER];
+    data.extend_from_slice(&amount.to_le_bytes());
+    let instruction = Instruction {
+        program_id: TOKEN_PROGRAM,
+        accounts: vec![
+            AccountMeta::new(from.key(), false),
+            AccountMeta::new(to.key(), false),
+            AccountMeta::new_readonly(pool_authority.key(), true),
+        ],
+        data,
+    };
+    invoke_signed(
+        &instruction,
+        &[from.clone(), to.clone(), pool_authority.clone(), token.clone()],
+        &[&[POOL_AUTHORITY_SEED, &[bump]]],
+    )?;
+    Ok(())
+}

@@ -367,6 +367,52 @@ fn the_program_s_template_is_the_sdk_s_for_every_starting_market_cap() {
 // ------------------------------------------------------------------ the switch
 
 #[test]
+fn an_order_too_small_to_sell_into_is_refused() {
+    // A pull sells half of what its order can take into it, and without that
+    // sale it couldn't put the tokens back: the half must be a base unit at
+    // least. At the tests' starting market cap a lamport takes 209 base
+    // units. At 50,000 SOL it takes less than half of one, so an order
+    // under 5 lamports can't take two.
+    //
+    // The template for 50,000 SOL at tick spacing 32, worked out as the
+    // vectors' are: the exact price `isqrt(M0 * 2^128 / supply)`, in tick
+    // 8,675, whose nearest usable tick is 8,672; from that floor's market cap
+    // (49,982.8 SOL) the fee step is 211.
+    const M0: u64 = 50_000 * LAMPORTS_PER_SOL;
+    const EXACT: u128 = 28_463_944_064_667_499_116;
+    const FLOOR: i32 = 8_672;
+    const STEP: u32 = 211;
+    let (mut pad, admin, _) = world();
+    let a = admin.pubkey();
+    ok(pad.env.send(&[set_template_ix(&a, M0, EXACT, damm_fee_step(M0))], &[&admin]));
+    for order in [1, 2, 4] {
+        fails_bench(
+            pad.env.send(&[set_dlmm_template_ix(&a, 32, FLOOR, STEP, order)], &[&admin]),
+            0,
+            BenchError::InvalidDlmmTemplate,
+        );
+    }
+    assert!(pad.dlmm_settings().is_none_or(|settings| !settings.has_template()));
+    // 5 lamports take two base units: the sale is one.
+    ok(pad.env.send(&[set_dlmm_template_ix(&a, 32, FLOOR, STEP, 5)], &[&admin]));
+    let settings = pad.dlmm_settings().unwrap();
+    assert_eq!((settings.order_lamports, settings.order_sale_tokens), (5, 1));
+    assert_eq!(settings.floor_tick, FLOOR);
+    // The neighbours of that floor aren't the nearest usable tick, and the
+    // steps beside 211 aren't the step: the template above is the one.
+    for (floor, step) in [(FLOOR - 32, STEP), (FLOOR + 32, STEP), (FLOOR, STEP - 1), (FLOOR, STEP + 1)] {
+        fails_bench(
+            pad.env.send(&[set_dlmm_template_ix(&a, 32, floor, step, 5)], &[&admin]),
+            0,
+            BenchError::InvalidDlmmTemplate,
+        );
+    }
+    // The order the tests use is far from that edge here too.
+    ok(pad.env.send(&[set_dlmm_template_ix(&a, 32, FLOOR, STEP, ORDER_LAMPORTS)], &[&admin]));
+    assert_eq!(pad.dlmm_settings().unwrap().order_sale_tokens, 210_072);
+}
+
+#[test]
 fn the_switch_moves_to_dlmm_pro_only_once_it_can_launch_there() {
     let (mut pad, admin, config) = world();
     let a = admin.pubkey();

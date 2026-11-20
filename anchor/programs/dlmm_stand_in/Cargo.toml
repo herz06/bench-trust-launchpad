@@ -1,0 +1,25 @@
+[package]
+name = "dlmm_stand_in"
+version = "0.1.0"
+description = "Test only, never deployed: stands in for DLMM Pro at its address, so Bench's tests can show the program notices a call into DLMM Pro that takes too much or leaves the pool where it shouldn't be"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "dlmm_stand_in"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = "=1.2.2"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

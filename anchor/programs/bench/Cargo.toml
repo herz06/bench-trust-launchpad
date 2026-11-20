@@ -63,6 +63,8 @@ serde_json = "1"
 cpi_probe = { path = "../cpi_probe", features = ["no-entrypoint"] }
 # Test only: stands in for DAMM v2 and takes too much (tests/damm_stand_in.rs).
 damm_stand_in = { path = "../damm_stand_in", features = ["no-entrypoint"] }
+# Test only: stands in for DLMM Pro and breaks one rule at a time (tests/dlmm_stand_in.rs).
+dlmm_stand_in = { path = "../dlmm_stand_in", features = ["no-entrypoint"] }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

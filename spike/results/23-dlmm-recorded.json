@@ -1,0 +1,560 @@
+{
+  "script": "23-dlmm-recorded",
+  "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
+  "record": "anchor/programs/bench/tests/fixtures/dlmm.vectors.json",
+  "dlmmProgramSha256": "b33b1439be71e57f069a04d19c5158b80875ffc21b314dd405ff85475615d823",
+  "vectors": {
+    "tokens": 13,
+    "launches": 9,
+    "trades": 29,
+    "claims": 5,
+    "pulls": 11,
+    "instructions": 8,
+    "calls": 28
+  },
+  "passed": 1336,
+  "failed": 0,
+  "groups": [
+    {
+      "part": "1",
+      "checks": "tokens: every address is the one the SDK derives",
+      "passed": 143,
+      "failed": 0
+    },
+    {
+      "part": "1",
+      "checks": "tokens: Bench's own addresses are the ones its seeds give",
+      "passed": 39,
+      "failed": 0
+    },
+    {
+      "part": "1",
+      "checks": "accounts: each decodes with the SDK's decoders, as the token's own",
+      "passed": 244,
+      "failed": 0
+    },
+    {
+      "part": "1",
+      "checks": "accounts: the pool is the one Bench creates (mints, access rule, fee schedule, floor)",
+      "passed": 61,
+      "failed": 0
+    },
+    {
+      "part": "1",
+      "checks": "accounts: one range, the position's, from the floor's tick to the top's",
+      "passed": 61,
+      "failed": 0
+    },
+    {
+      "part": "1",
+      "checks": "accounts: the pool stands where the record says (price, tick, active liquidity)",
+      "passed": 54,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades landed: the SDK's quote takes the whole amount and pays what the trader received",
+      "passed": 25,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades landed: the fee's parts are the event's (positions, Meteora, orders, referral, partner; in SOL)",
+      "passed": 25,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades landed: the pool afterwards (price, tick, active liquidity)",
+      "passed": 25,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades refused: the SDK says why (an amount left over for 6020, its own LiquidityIsZero for 6023)",
+      "passed": 4,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades: the tick arrays the SDK names are the recorded ones, and no bitmap extension",
+      "passed": 28,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades landed: the event's bytes read by the SDK's interface are its recorded fields, and this trade's",
+      "passed": 25,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "trades: the same from the SDK at the last second of the fee schedule",
+      "passed": 29,
+      "failed": 0
+    },
+    {
+      "part": "3",
+      "checks": "claims: what the SDK says the position can claim is what the pool paid, in SOL only",
+      "passed": 5,
+      "failed": 0
+    },
+    {
+      "part": "4",
+      "checks": "launches: the liquidity the SDK works out for the whole supply is the pool's",
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "part": "4",
+      "checks": "launches: the SDK's quote of the trusted sale's buy on the fresh pool is what it bought, and the pool after",
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "part": "4",
+      "checks": "launches: Meteora's part of the buy's fee, as the pool counts it, is the SDK's",
+      "passed": 9,
+      "failed": 0
+    },
+    {
+      "part": "5",
+      "checks": "pulls: what the pull took is the SDK's SOL of the position, less Meteora's part of its own sale's fee; nothing on the floor or under twice the order",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "part": "5",
+      "checks": "pulls: it sold the lesser of the template's sale and half the vault after the SDK's removal",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "part": "5",
+      "checks": "pulls: the SDK's quote of that sale into an order at the floor is the sale's event, and ends on the floor",
+      "passed": 7,
+      "failed": 0
+    },
+    {
+      "part": "5",
+      "checks": "pulls: the sale event's bytes read by the SDK's interface are its recorded fields",
+      "passed": 7,
+      "failed": 0
+    },
+    {
+      "part": "5",
+      "checks": "pulls: afterwards exactly on the floor, or as before where nothing was taken",
+      "passed": 11,
+      "failed": 0
+    },
+    {
+      "part": "6a",
+      "checks": "calls: each of Bench's instructions makes the calls it should, in order (the SDK's interface names them)",
+      "passed": 8,
+      "failed": 0
+    },
+    {
+      "part": "6a",
+      "checks": "calls: each call's arguments, decoded with the SDK's interface",
+      "passed": 28,
+      "failed": 0
+    },
+    {
+      "part": "6b",
+      "checks": "calls: every account the SDK derives or the interface file fixes is in its place",
+      "passed": 328,
+      "failed": 0
+    },
+    {
+      "part": "6b",
+      "checks": "calls: every other account is Bench's own (its seeds) or the record's (mint, config, token state, payer)",
+      "passed": 95,
+      "failed": 0
+    },
+    {
+      "part": "6c",
+      "checks": "calls: the SDK's own instruction, built from the record alone, is the call byte for byte",
+      "passed": 22,
+      "failed": 0
+    },
+    {
+      "part": "6c",
+      "checks": "calls decided inside an instruction: the SDK's instruction, given the call's own amount and tick arrays, is the call byte for byte",
+      "passed": 6,
+      "failed": 0
+    },
+    {
+      "part": "-",
+      "checks": "every part ran to its end",
+      "passed": 7,
+      "failed": 0
+    }
+  ],
+  "failures": [],
+  "differences": [
+    {
+      "part": "2",
+      "where": "trades[28] (into a pool that holds nothing)",
+      "what": "the record's tickArrays are \"floor,top\"; the SDK's tickArraysForSwap names none, because the pool's bitmap is empty. The record's come from the Rust tests' own rule (tests/common/dlmm.rs, dlmm_swap_arrays), which names the floor's and the top's whatever the pool holds. DLMM Pro refused the swap either way (LiquidityIsZero)."
+    },
+    {
+      "part": "6c",
+      "where": "calls[6] calls-with-extension, dlmm_launch, call 0 (add_liquidity_imbalance)",
+      "what": "account 3 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+    },
+    {
+      "part": "6c",
+      "where": "calls[7] calls-with-extension, dlmm_withdraw_all, call 2 (remove_liquidity_by_bps)",
+      "what": "account 4 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+    },
+    {
+      "part": "6c",
+      "where": "calls[7] calls-with-extension, dlmm_withdraw_all, call 3 (open_limit_order)",
+      "what": "account 4 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+    },
+    {
+      "part": "6c",
+      "where": "calls[7] calls-with-extension, dlmm_withdraw_all, call 5 (cancel_limit_order)",
+      "what": "account 2 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+    },
+    {
+      "part": "6c",
+      "where": "calls[7] calls-with-extension, dlmm_withdraw_all, call 7 (add_liquidity_imbalance)",
+      "what": "account 3 (tick_array_bitmap_extension): the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, the SDK builds the call byte for byte."
+    }
+  ],
+  "refusedTrades": [
+    {
+      "vector": "trades[17]",
+      "note": "on the floor after a pull: nothing to pay a sale with",
+      "error": 6020,
+      "name": "NotConsumingFullAmountIn",
+      "sdk": "a part: takes 0 of 1000000 for 0, 1000000 left over"
+    },
+    {
+      "vector": "trades[20]",
+      "note": "one base unit more than the pool can pay: refused whole",
+      "error": 6020,
+      "name": "NotConsumingFullAmountIn",
+      "sdk": "a part: takes 102836796345 of 102836796346 for 486082724, 1 left over"
+    },
+    {
+      "vector": "trades[22]",
+      "note": "with the floor's tick crossed: still nothing to pay a sale with",
+      "error": 6020,
+      "name": "NotConsumingFullAmountIn",
+      "sdk": "a part: takes 0 of 1 for 0, 1 left over"
+    },
+    {
+      "vector": "trades[28]",
+      "note": "into a pool that holds nothing",
+      "error": 6023,
+      "name": "LiquidityIsZero",
+      "sdk": "refuses: LiquidityIsZero (6023), before it names a tick array"
+    }
+  ],
+  "pulls": [
+    {
+      "vector": "pulls[0]",
+      "token": "life",
+      "note": "a pool that holds thousands of SOL",
+      "sdkLamports": "53131056292",
+      "liquidityLamports": "53131052542",
+      "difference": "3750",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "104981639",
+      "saleProtocolFee": "3750",
+      "saleLimitOrderFee": "3750"
+    },
+    {
+      "vector": "pulls[1]",
+      "token": "life",
+      "note": "at once again: on the floor, nothing to take",
+      "sdkLamports": "0",
+      "liquidityLamports": "0",
+      "difference": "0",
+      "rule": "on the floor: nothing to take",
+      "tokensSold": "0",
+      "saleProtocolFee": "",
+      "saleLimitOrderFee": ""
+    },
+    {
+      "vector": "pulls[2]",
+      "token": "life",
+      "note": "the position holds less than twice the order: the dust stays",
+      "sdkLamports": "984999",
+      "liquidityLamports": "0",
+      "difference": "984999",
+      "rule": "less than twice the order: the dust stays",
+      "tokensSold": "0",
+      "saleProtocolFee": "",
+      "saleLimitOrderFee": ""
+    },
+    {
+      "vector": "pulls[3]",
+      "token": "life",
+      "note": "with the floor's tick crossed: nothing to take",
+      "sdkLamports": "0",
+      "liquidityLamports": "0",
+      "difference": "0",
+      "rule": "on the floor: nothing to take",
+      "tokensSold": "0",
+      "saleProtocolFee": "",
+      "saleLimitOrderFee": ""
+    },
+    {
+      "vector": "pulls[4]",
+      "token": "life",
+      "note": "after a buy from the crossed floor",
+      "sdkLamports": "1969999999",
+      "liquidityLamports": "1969996249",
+      "difference": "3750",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "104981639",
+      "saleProtocolFee": "3750",
+      "saleLimitOrderFee": "3750"
+    },
+    {
+      "vector": "pulls[5]",
+      "token": "thin",
+      "note": "right after the launch: the trusted sale's SOL",
+      "sdkLamports": "984999999",
+      "liquidityLamports": "984996249",
+      "difference": "3750",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "104981639",
+      "saleProtocolFee": "3750",
+      "saleLimitOrderFee": "3750"
+    },
+    {
+      "vector": "pulls[6]",
+      "token": "thin",
+      "note": "after a buy of 100 SOL",
+      "sdkLamports": "98499999999",
+      "liquidityLamports": "98499996249",
+      "difference": "3750",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "104981639",
+      "saleProtocolFee": "3750",
+      "saleLimitOrderFee": "3750"
+    },
+    {
+      "vector": "pulls[7]",
+      "token": "thin",
+      "note": "after a buy of 10,000 SOL from a pulled pool",
+      "sdkLamports": "9849999999999",
+      "liquidityLamports": "9849999999099",
+      "difference": "900",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "104981639",
+      "saleProtocolFee": "900",
+      "saleLimitOrderFee": "900"
+    },
+    {
+      "vector": "pulls[8]",
+      "token": "thin",
+      "note": "after a buy of 1,000,000 SOL: next to no token left in the pool",
+      "sdkLamports": "984999999999999",
+      "liquidityLamports": "984999999999999",
+      "difference": "0",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "6617",
+      "saleProtocolFee": "0",
+      "saleLimitOrderFee": "1"
+    },
+    {
+      "vector": "pulls[9]",
+      "token": "thin",
+      "note": "holders own all but a few base units: nothing goes back into the pool",
+      "sdkLamports": "328333332",
+      "liquidityLamports": "328333332",
+      "difference": "0",
+      "rule": "everything, less Meteora's part of the sale's fee",
+      "tokensSold": "6",
+      "saleProtocolFee": "0",
+      "saleLimitOrderFee": "0"
+    },
+    {
+      "vector": "pulls[10]",
+      "token": "thin",
+      "note": "an empty pool",
+      "sdkLamports": "0",
+      "liquidityLamports": "0",
+      "difference": "0",
+      "rule": "on the floor: nothing to take",
+      "tokensSold": "0",
+      "saleProtocolFee": "",
+      "saleLimitOrderFee": ""
+    }
+  ],
+  "calls": [
+    {
+      "vector": "calls[0]",
+      "token": "calls",
+      "instruction": "dlmm_create_pool",
+      "calls": [
+        {
+          "name": "initialize_pool_with_dynamic_config",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "open_position",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        }
+      ]
+    },
+    {
+      "vector": "calls[1]",
+      "token": "calls",
+      "instruction": "dlmm_launch",
+      "calls": [
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "swap",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its amount is the trusted sale's size, which the record's calls don't hold, and its tick arrays follow from the pool once the supply is in"
+        }
+      ]
+    },
+    {
+      "vector": "calls[2]",
+      "token": "calls",
+      "instruction": "dlmm_collect_fees",
+      "calls": [
+        {
+          "name": "refresh_fees_and_rewards",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "claim_fee",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        }
+      ]
+    },
+    {
+      "vector": "calls[3]",
+      "token": "calls",
+      "instruction": "dlmm_claim_fees",
+      "calls": [
+        {
+          "name": "refresh_fees_and_rewards",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "claim_fee",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        }
+      ]
+    },
+    {
+      "vector": "calls[4]",
+      "token": "calls",
+      "instruction": "dlmm_withdraw_all",
+      "calls": [
+        {
+          "name": "refresh_fees_and_rewards",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "claim_fee",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "remove_liquidity_by_bps",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "open_limit_order",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "swap",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its tick arrays follow from the pool once the order stands in it (its amount is the template's sale: the removal alone returns more than twice that)"
+        },
+        {
+          "name": "cancel_limit_order",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "close_limit_order",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its amount is what the vault holds once the order is cancelled"
+        }
+      ]
+    },
+    {
+      "vector": "calls[5]",
+      "token": "calls",
+      "instruction": "dlmm_withdraw_all, on the floor",
+      "calls": [
+        {
+          "name": "refresh_fees_and_rewards",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "claim_fee",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        }
+      ]
+    },
+    {
+      "vector": "calls[6]",
+      "token": "calls-with-extension",
+      "instruction": "dlmm_launch",
+      "calls": [
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the pool's bitmap extension named to the SDK"
+        },
+        {
+          "name": "swap",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its amount is the trusted sale's size, which the record's calls don't hold, and its tick arrays follow from the pool once the supply is in"
+        }
+      ]
+    },
+    {
+      "vector": "calls[7]",
+      "token": "calls-with-extension",
+      "instruction": "dlmm_withdraw_all",
+      "calls": [
+        {
+          "name": "refresh_fees_and_rewards",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "claim_fee",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "remove_liquidity_by_bps",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the pool's bitmap extension named to the SDK"
+        },
+        {
+          "name": "open_limit_order",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the pool's bitmap extension named to the SDK"
+        },
+        {
+          "name": "swap",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the SDK's own choice of accounts: its tick arrays follow from the pool once the order stands in it (its amount is the template's sale: the removal alone returns more than twice that)"
+        },
+        {
+          "name": "cancel_limit_order",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the pool's bitmap extension named to the SDK"
+        },
+        {
+          "name": "close_limit_order",
+          "comparedWithTheSdksInstruction": "built from the record alone, with the SDK's own choice of accounts"
+        },
+        {
+          "name": "add_liquidity_imbalance",
+          "comparedWithTheSdksInstruction": "built with the call's own amount and tick arrays, with the pool's bitmap extension named to the SDK: its amount is what the vault holds once the order is cancelled"
+        }
+      ]
+    }
+  ]
+}
