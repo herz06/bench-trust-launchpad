@@ -1070,8 +1070,10 @@ Details and exact values live in the files above.
             - DLMM Pro names the config's pool creator as each pool's partner.
             - The test program worked out the size of the pull's sale in two 128-bit steps, which is 7 base units off the SDK's at an order of 1 lamport (202, not 209). The program divides exactly.
             - A launch costs the fee payer 0.0340 SOL, against 0.0196 SOL on DAMM v2 (`creator-withdrawal-model.md`, Who pays).
+            - **The program passed 1 MiB,** and three kinds of transaction named 1 MiB as their limit for loaded account data: deposits and withdrawals, passkey changes, and ticket closes. A node refuses such a transaction when it loads the program. CI's end-to-end tests caught it; the unit tests don't load the program. The three limits are 2 MiB now (`pull-key-relay.ts`, `trusted-sale-relay.ts`, `trusted-sale-tickets.ts`). The close and the treasury sweep already had 2 MiB, everything else 4 or 8 MiB.
         - **Left for later parts:** the claims and the pull (part 3); outsiders' liquidity and orders against a pool Bench's program created, sequences over both AMMs, and each new check removed once (part 4); the launcher's choice between one transaction and two (part 7).
-        - **For part 10:** the program is now 1,145,576 bytes (238,808 more), so devnet's program account needs extending before its upgrade.
+        - **CI** (decided 2026-11-20, to save runner minutes): the verifiable build starts only by hand now, no longer on pull requests, and runs once before the devnet upgrade in part 10. The program's tests are built without debug information: with it, the test binaries no longer fit on the runner's disk.
+        - **For part 10:** the program is now 1,145,576 bytes (238,808 more), so devnet's program account needs extending before its upgrade. The app with the 2 MiB limits has to be the one running before the upgrade; it works with today's program too.
 
 ## Questions for Meteora
 
