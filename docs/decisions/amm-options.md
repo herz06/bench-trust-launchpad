@@ -6,7 +6,7 @@
 >
 > **Principle:** avoid unaudited logic. Prefer native, audited instructions of an existing AMM over new mechanisms in our own program.
 >
-> **Decision: Meteora DAMM v2** (section 4). Fallbacks, only if verification fails: Meteora DLMM, then Orca Whirlpools. Sections 1–3, 6 and 7 record why; build from section 4, the custom logic list in section 5 and the checklist in section 8. Section 9 records a later look at Meteora DLMM Pro (2026-11-19), which changed nothing.
+> **Decision: Meteora DAMM v2** (section 4). Fallbacks, only if verification fails: Meteora DLMM, then Orca Whirlpools. Sections 1–3, 6 and 7 record why; build from section 4, the custom logic list in section 5 and the checklist in section 8. Section 9 records a later look at Meteora DLMM Pro (2026-11-19 and 20), which changed nothing.
 >
 > A pull doesn't have to reset the price exactly to the starting price, and the next cycle doesn't have to match the launch template. That keeps two risky custom mechanisms out of the design: exact landing, and minting extra tokens to force a reset.
 
@@ -157,7 +157,7 @@ Both routes need an independent audit of our program. **Under the stated princip
 
 ---
 
-## 9. DLMM Pro, looked at on 2026-11-19 (no decision changed)
+## 9. DLMM Pro, looked at on 2026-11-19 and 20 (no decision changed)
 
 Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), came up as a possible home for later launches. Tokens already live would stay on DAMM v2; nothing migrates. **The decision is unchanged: Bench launches on DAMM v2.** This section records what a devnet and mainnet-fork check found, so the question doesn't start from zero again.
 
@@ -168,16 +168,17 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 **What the check showed** (`spike/scripts/20-dlmm-pro-pull.ts`, every instruction from Meteora's SDK 0.1.3; `spike/README.md`, Notes from 20; mainnet's build on a local fork at Bench's sizes, and devnet at a thousandth):
 
 - **The pull works as one transaction and lands exactly on the floor.** It places a temporary buy order at the floor, sells into it, and takes it back: the order stops the sale where a price limit would.
-- **It is heavier than on DAMM v2:** 43 to 47 of the 64 calls a transaction may make (23 today), about 225,000 to 250,000 compute units (about 160,000 today), 26 to 28 accounts, about 1,450 to 1,550 bytes. Bench's own calls come on top.
+- **It is heavier than on DAMM v2:** 43 to 47 of the 64 calls a transaction may make (23 today), about 220,000 to 250,000 compute units (about 160,000 today), 26 to 28 accounts, about 1,450 to 1,550 bytes. Bench's own calls come on top.
 - **A swap crosses empty prices**, down and up.
 - **Outsiders' bids no longer leave anything waiting.** Bids that take less than half the unsold tokens are sold through, and their SOL goes to the owner. Bids that take more stop the sale, and the tokens go back at once from there.
 - **No amount has to be worked out beforehand** if the floor bid is big enough to take the whole half. The price for that is the trading fee on what the pull sells into its own bid (0.026 SOL on a pull of 1,000 SOL).
 - **A pull that no longer fits the pool fails whole.** It never sells at a wrong price.
+- **Outside liquidity can be switched off.** A pool can be created with an access rule under which only one named wallet, which would be Bench's program, may add liquidity, place orders and withdraw, while everyone may still trade. The rule ends when the price reaches a target, and the target can sit at the top of the price range: reaching it would take buying the pool's range empty, about 295,000 SOL for every token in it. In such a pool other people's liquidity, buy orders and sell orders were refused, also liquidity paid into a position opened in the named wallet's name, and the pull was the simple case: a fixed small sale, nothing worked out beforehand, exactly on the floor. DAMM v2 has no such rule: anyone can add a position there.
 
-**What DLMM Pro would add that DAMM v2 doesn't have:**
+**What DLMM Pro would add that DAMM v2 doesn't have.** The three points about other people's orders and liquidity apply to a pool left open to them. A pool created closed has none of them, at the price that nobody else can add depth and traders can't place limit orders in it.
 
 - **A price grid.** The floor is the usable tick nearest the template's price: 99.70 SOL instead of 100 at tick spacing 64. The tick spacing is a choice with consequences (next point).
-- **Small orders in the pull's way.** Every price that holds an order or liquidity is a step the pull's sale has to take, about 2,800 compute units each, so about 430 fit in one pull. At tick spacing 64 there are 719 usable prices between the floor and a price 100 times above it; at 256 there are 179. A wide spacing keeps a pull able to reach the floor whatever is placed in its way, at the cost of prices 2.6% apart.
+- **Small orders in the pull's way.** Every price that holds an order or liquidity is a step the pull's sale has to take, about 2,700 to 2,800 compute units each, so about 430 fit in one pull. At tick spacing 64 there are 719 usable prices between the floor and a price 100 times above it; at 256 there are 179. A wide spacing keeps a pull able to reach the floor whatever is placed in its way, at the cost of prices 2.6% apart.
 - **Tick arrays to keep up.** A pull names every tick array its sale passes, and each must exist. Anyone can create one, but it has to happen ahead of time, not when the owner pulls.
 - **Buy walls that hold a price.** On DAMM v2 every outsider's liquidity spans the whole range. On DLMM Pro it can sit at one price, where it holds the price up with less SOL (and loses that SOL to the owner in a pull).
 - **Two AMMs side by side for good:** two code paths in the program and the app, two audit scopes.
@@ -185,6 +186,7 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 **Still open if this is ever taken up:**
 
 - The pull built as calls from Bench's program, measured against mainnet's binary. The check used a wallet as stand-in.
+- Whether Bench's pools would be open or closed to outside liquidity and orders. And whether Meteora regards a target at the top of the range as the intended way to keep a pool closed, and whether anything of theirs can reopen one.
 - Whether Meteora would create a dedicated config for Bench's PDA, as for DAMM v2, or launches would use launch pools (which need neither config nor permission).
 - What Meteora's operators can switch off in a pool, and what that does to a pull.
 - How new the program is: its mainnet build is from 2026-11-06, with 63 pools on 2026-11-19, and devnet still ran a build from 2026-10-14.
