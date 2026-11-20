@@ -102,11 +102,13 @@ import {
  * unset limit means zero). Measured in LiteSVM on 2026-11-09: a first deposit
  * (it creates the ticket) used 20,529 compute units, a withdrawal 13,573; the
  * caps leave about three times that. Loaded account data is Bench's program
- * (455,152 bytes in step 4) and a few small accounts.
+ * and a few small accounts: 2 MiB since the program passed 1 MiB (1,145,576
+ * bytes with the DLMM Pro launch; 455,152 in step 4), see
+ * `MAX_LOADED_ACCOUNTS_DATA_SIZE` in `pull-key-relay.ts`.
  */
 export const DEPOSIT_COMPUTE_UNIT_LIMIT = 60_000;
 export const WITHDRAW_COMPUTE_UNIT_LIMIT = 40_000;
-export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 1024 * 1024;
+export const TRUSTED_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 
 export type TrustedSaleAction = "deposit" | "withdraw";
 
