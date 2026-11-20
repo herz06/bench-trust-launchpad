@@ -24,7 +24,10 @@
 //! It never fails for lack of tokens or SOL. It then does less:
 //! - **on the floor already** (nothing traded since the last pull, or holders
 //!   sold it back down), or **nothing in the position** (an earlier pull
-//!   found nothing to sell): the fees, and what waits for the owner;
+//!   found nothing to sell): the fees, and what waits for the owner. A price
+//!   below the floor, which nobody can bring about today, is treated the
+//!   same (decided 2026-11-20): the position holds no SOL there, and the
+//!   owner is never blocked by where the price stands;
 //! - **the position holds less SOL than twice the order:** the same, and
 //!   that SOL stays in the position for the next pull (decided 2026-11-20).
 //!   So nobody lends the order anything: Bench's payer lends rent only, the
@@ -132,9 +135,10 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     let system = a.system_program.to_account_info();
 
     // The pool before anything is called: this token's, still closed to
-    // everyone but the token state, with the recorded floor, and not below
-    // it. Meteora can upgrade DLMM Pro at any time; a pool that reads
-    // otherwise isn't the one Bench's arithmetic is for.
+    // everyone but the token state, with the recorded floor. Meteora can
+    // upgrade DLMM Pro at any time; a pool that reads otherwise isn't the
+    // one Bench's arithmetic is for. Where its price stands isn't asked:
+    // nothing is taken out on the floor or below it.
     let pool_before = BenchPool::read(&pool_info)?;
     require!(
         pool_before.token_x_mint == mint
@@ -142,8 +146,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
             && pool_before.reserve_x == reserve_x.key()
             && pool_before.reserve_y == reserve_y.key()
             && pool_before.is_closed_to(&token_state_key)
-            && pool_before.init_sqrt_price == floor_sqrt_price
-            && pool_before.sqrt_price >= floor_sqrt_price,
+            && pool_before.init_sqrt_price == floor_sqrt_price,
         BenchError::UnexpectedDlmmPool
     );
     let extension = bitmap_extension_of(pool_before.has_bitmap_extension, &bitmap_extension, &pool_key)?;
@@ -184,8 +187,9 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         .ok_or(BenchError::Overflow)?;
 
     // 3. What there is to take out: the SOL the position holds at the pool's
-    //    price, as DLMM Pro pays a removal. Nothing on the floor, where the
-    //    position is all tokens, and nothing in an empty position.
+    //    price, as DLMM Pro pays a removal. Nothing on the floor or below
+    //    it, where the position is all tokens, and nothing in an empty
+    //    position.
     let price = pool_before.sqrt_price;
     let liquidity = if price > floor_sqrt_price {
         position_liquidity(&position_info)?

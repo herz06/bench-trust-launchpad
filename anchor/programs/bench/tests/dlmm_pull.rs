@@ -538,7 +538,7 @@ fn what_whoever_lends_a_pull_s_rent_has_to_hold() {
     let owner = pad.owner.insecure_clone();
     pad.set_owner_balance(SOL / 100);
     let lender = solana_sdk::signature::Keypair::new();
-    let mut lands_with = |pad: &mut Launchpad, lamports: u64| -> bool {
+    let lands_with = |pad: &mut Launchpad, lamports: u64| -> bool {
         let world = pad.env.svm.clone();
         pad.env.svm.airdrop(&lender.pubkey(), lamports).unwrap();
         let (check, approval) = pad.pull_approval(&Opts::default());

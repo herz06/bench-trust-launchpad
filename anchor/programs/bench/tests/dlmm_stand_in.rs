@@ -34,7 +34,7 @@ use ::dlmm_stand_in::{
     SALE_ENDS_BELOW_THE_FLOOR, SALE_LEAVES_THE_PRICE, SALE_TAKES_A_TOKEN_MORE, SALE_TAKES_WRAPPED_SOL,
     SQRT_PRICE_OFFSET,
 };
-use solana_sdk::{account::Account, pubkey::Pubkey, signature::Keypair, signature::Signer};
+use solana_sdk::{account::Account, pubkey::Pubkey, signature::Keypair};
 
 const SOL: u64 = LAMPORTS_PER_SOL;
 /// What the test puts into Bench's token vault, for the stand-in to take and
@@ -290,9 +290,7 @@ const NOT_BENCH_S_POOL: &[Change] = &[
 
 #[test]
 fn a_live_pool_that_isn_t_what_bench_created_is_refused_before_anything_is_called() {
-    let below_the_floor: Change =
-        ("the price is below the floor", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE - 1));
-    for (what, change) in NOT_BENCH_S_POOL.iter().chain(std::iter::once(&below_the_floor)) {
+    for (what, change) in NOT_BENCH_S_POOL {
         let mut pad = bought();
         write_pool(&mut pad, change);
         eprintln!("{what}");
@@ -308,6 +306,44 @@ fn a_live_pool_that_isn_t_what_bench_created_is_refused_before_anything_is_calle
         assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
         assert_eq!(pad.record().unwrap().pulls, 0);
     }
+}
+
+#[test]
+fn a_price_below_the_floor_blocks_neither_a_pull_nor_a_claim() {
+    // Nobody can bring a pool there today (`dlmm_outsiders.rs`). Should an
+    // upgrade of DLMM Pro ever let someone: such a pool is treated like one
+    // on its floor (decided 2026-11-20). The position holds no SOL there,
+    // and where the price stands must never block the owner.
+    let below = |pool: &mut Account| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE - 1);
+
+    // The owner's claim and Bench's collection land.
+    let mut pad = bought();
+    write_pool(&mut pad, below);
+    let claimed = pad.dlmm_claim();
+    assert!(claimed.owner_gained > 0 && claimed.bench_gained > 0);
+    assert_eq!(pad.dlmm_pool().0.sqrt_price, FLOOR_SQRT_PRICE - 1);
+    let mut pad = bought();
+    write_pool(&mut pad, below);
+    let collected = pad.dlmm_collect();
+    assert!(collected.bench_gained > 0);
+
+    // The pull lands: it pays the fees and what waits, takes nothing out of
+    // the position, sells nothing, and leaves the price where it found it.
+    let mut pad = bought();
+    let liquidity = pad.dlmm_position().unlocked_liquidity;
+    write_pool(&mut pad, below);
+    let a = pad.dlmm_addresses();
+    let pool_sol = pad.token_amount(&a.reserve_y);
+    let out = pad.dlmm_pull();
+    let event = cpi_events::<Pulled>(&out.meta).remove(0);
+    assert!(event.fees_claimed > 0);
+    assert_eq!(pool_sol - pad.token_amount(&a.reserve_y), event.fees_claimed);
+    assert_eq!(out.owner_gained + out.bench_gained, event.fees_claimed);
+    assert_eq!((event.tokens_sold, event.restart_liquidity), (0, 0));
+    assert_eq!(pad.dlmm_pool().0.sqrt_price, FLOOR_SQRT_PRICE - 1);
+    assert_eq!(pad.dlmm_position().unlocked_liquidity, liquidity);
+    assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
+    assert_eq!(pad.record().unwrap().pulls, 1);
 }
 
 #[test]

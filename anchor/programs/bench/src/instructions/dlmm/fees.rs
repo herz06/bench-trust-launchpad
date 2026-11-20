@@ -80,7 +80,9 @@ fn claim_into_vault(c: &Claim, state_seeds: &[&[u8]], sale_seeds: &[&[u8]]) -> R
     let floor_sqrt_price = c.dlmm_pool.floor_sqrt_price;
 
     // The pool before the claim: this token's, still closed to everyone but
-    // the token state, with the recorded floor, and not below it.
+    // the token state, with the recorded floor. Where its price stands isn't
+    // asked (decided 2026-11-20): a claim moves no price, and no price may
+    // block one.
     let before = BenchPool::read(&c.pool)?;
     require!(
         before.token_x_mint == mint
@@ -88,8 +90,7 @@ fn claim_into_vault(c: &Claim, state_seeds: &[&[u8]], sale_seeds: &[&[u8]]) -> R
             && before.reserve_x == c.reserve_x.key()
             && before.reserve_y == c.reserve_y.key()
             && before.is_closed_to(&token_state_key)
-            && before.init_sqrt_price == floor_sqrt_price
-            && before.sqrt_price >= floor_sqrt_price,
+            && before.init_sqrt_price == floor_sqrt_price,
         BenchError::UnexpectedDlmmPool
     );
     let pool = Pool {

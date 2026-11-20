@@ -530,7 +530,7 @@ fn vectors() -> Value {
         let mut pad = live(name, 31, &[SOL]);
         book.token(&pad, name);
         let trader = pad.trader();
-        let mut buy = |book: &mut Book, pad: &mut Launchpad, lamports: u64, note: &str| {
+        let buy = |book: &mut Book, pad: &mut Launchpad, lamports: u64, note: &str| {
             book.trade(pad, name, &trader, true, lamports, note)
         };
         buy(&mut book, &mut pad, 1, "one lamport, right after the launch");
