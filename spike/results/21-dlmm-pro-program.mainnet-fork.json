@@ -1,0 +1,1981 @@
+{
+  "script": "21-dlmm-pro-program.mainnet-fork",
+  "rpc": "http://127.0.0.1:8897",
+  "startedAt": "2026-11-20T10:12:01.945Z",
+  "finishedAt": "2026-11-20T10:14:31.426Z",
+  "counts": {
+    "INFO": 5,
+    "PASS": 170,
+    "MEASURED": 20
+  },
+  "entries": [
+    {
+      "item": "setup",
+      "check": "DLMM Pro build",
+      "status": "INFO",
+      "detail": "mainnet-fork: last deployed in slot 465954434, 1552505 bytes; SDK 0.1.3",
+      "data": {
+        "executable": true,
+        "lastDeploySlot": 465954434,
+        "upgradeAuthority": "JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd",
+        "elfBytes": 1552505,
+        "elfSha256": "c3bdbd628810307feaee6bb275427db922bf77e655c436fa2f08d713724d5ebf"
+      }
+    },
+    {
+      "item": "0",
+      "check": "0a: the token's holder may create the launch pool",
+      "status": "PASS",
+      "detail": "the holder of the supply, with its own accounts: accepted"
+    },
+    {
+      "item": "0",
+      "check": "0a: naming someone else's token account doesn't pass as holding the token",
+      "status": "PASS",
+      "detail": "an outsider naming the holder's token account as its own: refused, Anchor's ConstraintTokenOwner (2015): Program log: AnchorError occurred. Error Code: ConstraintTokenOwner. Error Number: 2015. Error Message: A token owner constraint was violated. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x7df"
+    },
+    {
+      "item": "0",
+      "check": "0a: an empty token account doesn't pass",
+      "status": "PASS",
+      "detail": "an outsider with an empty token account: refused, InvalidTokenOwnerProof (6007): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instructions_initialize_pool/ix_initialize_launch_pool.rs:132. Error Code: InvalidTokenOwnerProof. Error Number: 6007. Error Message: Invalid token owner proof. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1777"
+    },
+    {
+      "item": "0",
+      "check": "0a: a payer approved as delegate (Bench's launch payer today)",
+      "status": "INFO",
+      "detail": "a payer that is only approved (delegate) on the holder's token account: refused, Anchor's ConstraintTokenOwner (2015): Program log: AnchorError occurred. Error Code: ConstraintTokenOwner. Error Number: 2015. Error Message: A token owner constraint was violated. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x7df",
+      "data": {
+        "accepted": false
+      }
+    },
+    {
+      "item": "0",
+      "check": "0a: one unit in a non-associated account of the payer's passes (the one-unit move)",
+      "status": "PASS",
+      "detail": "a payer holding one unit in a token account at a fresh address: accepted"
+    },
+    {
+      "item": "0",
+      "check": "0b: the launch pool can still be created after SOL was sent to its future addresses",
+      "status": "PASS",
+      "detail": "accepted",
+      "data": {
+        "addresses": {
+          "pool": "6fbEh484XRHU7wGttZEvo4Cn2xXCgRVonNJGeJDF5QAE",
+          "oracle": "GGitEp3c7ER1PSWWAXHFqrHDxmswYMoFWBVwozah7mMS",
+          "reserveX": "3HPCtzFoHansKxMcP6e6ChQt3769DBpwjKi5NQH7XVcr",
+          "reserveY": "DQ1qRJmxpmSNcNznjBFkMtxkHZvUDvU17XNvUVYdL9JR"
+        }
+      }
+    },
+    {
+      "item": "0",
+      "check": "0c: initialize_launch_pool from a wallet (pre-funded)",
+      "status": "MEASURED",
+      "detail": "initializeLaunchPool 15 calls, depth 2, 61449 CU",
+      "data": [
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "initializeLaunchPool",
+          "inner": 15,
+          "depth": 2,
+          "computeUnits": 61449
+        }
+      ]
+    },
+    {
+      "item": "0",
+      "check": "0b: a position can still be opened when its NFT's and tick arrays' addresses hold SOL",
+      "status": "PASS",
+      "detail": "accepted"
+    },
+    {
+      "item": "0",
+      "check": "0c: open_position from a wallet (tick arrays pre-funded)",
+      "status": "MEASURED",
+      "detail": "openPosition 22 calls, depth 3, 94435 CU",
+      "data": [
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "openPosition",
+          "inner": 22,
+          "depth": 3,
+          "computeUnits": 94435
+        }
+      ]
+    },
+    {
+      "item": "0",
+      "check": "0d: adding tokens only, naming someone else's wrapped-SOL account for the unused SOL side",
+      "status": "INFO",
+      "detail": "accepted",
+      "data": {
+        "accepted": true
+      }
+    },
+    {
+      "item": "0",
+      "check": "0c: add_liquidity_imbalance from a wallet",
+      "status": "MEASURED",
+      "detail": "addLiquidityImbalance 2 calls, depth 2, 29031 CU",
+      "data": [
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "addLiquidityImbalance",
+          "inner": 2,
+          "depth": 2,
+          "computeUnits": 29031
+        }
+      ]
+    },
+    {
+      "item": "0",
+      "check": "0d: a buy may pay its tokens into an account its signer doesn't own (the sale's buy into the payout vault)",
+      "status": "PASS",
+      "detail": "accepted"
+    },
+    {
+      "item": "0",
+      "check": "0c: swap (a buy) from a wallet",
+      "status": "MEASURED",
+      "detail": "ATokenGP 4 calls, depth 2, 14919 CU; 11111111 0 calls, depth 1, 0 CU; Tokenkeg 0 calls, depth 1, 201 CU; ATokenGP 4 calls, depth 2, 19424 CU; swap 3 calls, depth 2, 30226 CU; Tokenkeg 0 calls, depth 1, 118 CU",
+      "data": [
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "ATokenGP",
+          "inner": 4,
+          "depth": 2,
+          "computeUnits": 14919
+        },
+        {
+          "name": "11111111",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "Tokenkeg",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 201
+        },
+        {
+          "name": "ATokenGP",
+          "inner": 4,
+          "depth": 2,
+          "computeUnits": 19424
+        },
+        {
+          "name": "swap",
+          "inner": 3,
+          "depth": 2,
+          "computeUnits": 30226
+        },
+        {
+          "name": "Tokenkeg",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 118
+        }
+      ]
+    },
+    {
+      "item": "0",
+      "check": "0b: the pull still works when the buy order's future addresses hold SOL",
+      "status": "PASS",
+      "detail": "accepted (234168 CU)",
+      "data": {
+        "sqrtPriceBefore": "13828521902664059088"
+      }
+    },
+    {
+      "item": "0",
+      "check": "0c: the pull from a wallet, per instruction",
+      "status": "MEASURED",
+      "detail": "10 instructions + 39 calls, depth 3, 234168 CU; refreshFeesAndRewards 0 calls, depth 1, 5478 CU; claimFee 2 calls, depth 2, 14498 CU; removeLiquidityByBps 3 calls, depth 2, 25033 CU; openLimitOrder 22 calls, depth 3, 90619 CU; swap 3 calls, depth 2, 26883 CU; cancelLimitOrder 3 calls, depth 2, 20930 CU; closeLimitOrder 4 calls, depth 2, 21401 CU; addLiquidityImbalance 2 calls, depth 2, 29026 CU",
+      "data": [
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "ComputeB",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 0
+        },
+        {
+          "name": "refreshFeesAndRewards",
+          "inner": 0,
+          "depth": 1,
+          "computeUnits": 5478
+        },
+        {
+          "name": "claimFee",
+          "inner": 2,
+          "depth": 2,
+          "computeUnits": 14498
+        },
+        {
+          "name": "removeLiquidityByBps",
+          "inner": 3,
+          "depth": 2,
+          "computeUnits": 25033
+        },
+        {
+          "name": "openLimitOrder",
+          "inner": 22,
+          "depth": 3,
+          "computeUnits": 90619
+        },
+        {
+          "name": "swap",
+          "inner": 3,
+          "depth": 2,
+          "computeUnits": 26883
+        },
+        {
+          "name": "cancelLimitOrder",
+          "inner": 3,
+          "depth": 2,
+          "computeUnits": 20930
+        },
+        {
+          "name": "closeLimitOrder",
+          "inner": 4,
+          "depth": 2,
+          "computeUnits": 21401
+        },
+        {
+          "name": "addLiquidityImbalance",
+          "inner": 2,
+          "depth": 2,
+          "computeUnits": 29026
+        }
+      ]
+    },
+    {
+      "item": "0",
+      "check": "0e: what closing the buy order leaves behind",
+      "status": "INFO",
+      "detail": "order account closed, NFT mint closed, NFT account closed",
+      "data": {
+        "orderLeft": false,
+        "nftMintLeft": false,
+        "nftAccountLeft": false
+      }
+    },
+    {
+      "item": "L",
+      "check": "L0: before the launch, an outsider can't create the pool with an empty token account",
+      "status": "PASS",
+      "detail": "refused, InvalidTokenOwnerProof (6007): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instructions_initialize_pool/ix_initialize_launch_pool.rs:132. Error Code: InvalidTokenOwnerProof. Error Number: 6007. Error Message: Invalid token owner proof. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1777"
+    },
+    {
+      "item": "L",
+      "check": "L0: nor by naming the program's vault, which holds the supply",
+      "status": "PASS",
+      "detail": "refused, Anchor's ConstraintTokenOwner (2015): Program log: AnchorError occurred. Error Code: ConstraintTokenOwner. Error Number: 2015. Error Message: A token owner constraint was violated. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x7df"
+    },
+    {
+      "item": "L",
+      "check": "L1: the program launches in one instruction: the closed pool, the position, the whole supply and the sale's buy",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 289,333 CU, 2.81 MiB of account data, heap 11556 of 32,768 bytes (2E51iYjcjDhe51xPKg9NnFA11kdWaozdHSLE26q7QmoQRFSrNVY3cZgsxV3vtyBDTPXszvwCXLG5UvUpsN1kdDWo)",
+      "data": {
+        "signature": "2E51iYjcjDhe51xPKg9NnFA11kdWaozdHSLE26q7QmoQRFSrNVY3cZgsxV3vtyBDTPXszvwCXLG5UvUpsN1kdDWo",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1340,
+        "computeUnits": 289333,
+        "loadedAccountsData": 2947854,
+        "heapBytes": 11556,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "L",
+      "check": "L1: what the launch cost the payer",
+      "status": "MEASURED",
+      "detail": "22793880 lamports: the fee 5000, the rest is rent of the accounts that stay (DLMM Pro's pool, oracle, reserves, position, tick arrays; the program's record and payout vault)",
+      "data": {
+        "lamports": "22793880"
+      }
+    },
+    {
+      "item": "L",
+      "check": "L1: the program's log",
+      "status": "INFO",
+      "detail": "Program log: sale bought 1888214069361 tokens"
+    },
+    {
+      "item": "L",
+      "check": "L: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: 9UFBFRJYLoNJ3GQuxPot3EdqZSHUJCVVeMiK4dr1rC7W, may withdraw: 9UFBFRJYLoNJ3GQuxPot3EdqZSHUJCVVeMiK4dr1rC7W, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "L",
+      "check": "L: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "L",
+      "check": "L: the pool is a launch pool",
+      "status": "PASS",
+      "detail": "pool type LaunchPool"
+    },
+    {
+      "item": "L",
+      "check": "L: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "L",
+      "check": "L: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner 9UFBFRJYLoNJ3GQuxPot3EdqZSHUJCVVeMiK4dr1rC7W, amount 1"
+    },
+    {
+      "item": "L",
+      "check": "L: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "L",
+      "check": "L: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "S1",
+      "check": "S1: L1: each DLMM Pro call of the launch is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 4 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "T1",
+      "check": "T1: a buy naming Bench's referral account pays it the host fee",
+      "status": "PASS",
+      "detail": "the account got 120000000 lamports, the swap's host fee was 120000000"
+    },
+    {
+      "item": "T1",
+      "check": "T1: the referral's share is 20% of Meteora's cut, and Meteora's cut is 20% of the fee",
+      "status": "PASS",
+      "detail": "fee 3000000000: LPs 2400000000, Meteora 480000000, referral 120000000, partner 0"
+    },
+    {
+      "item": "T1",
+      "check": "T1: a sale naming Bench's referral account pays it the host fee too",
+      "status": "PASS",
+      "detail": "the account got 261425 lamports, the swap's host fee was 261425"
+    },
+    {
+      "item": "L",
+      "check": "L3: a holder, who now holds both tokens, can't create the token's launch pool again (the System program: the address is in use)",
+      "status": "PASS",
+      "detail": "refused, error (0): Program 11111111111111111111111111111111 failed: custom program error: 0x0 | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x0"
+    },
+    {
+      "item": "L",
+      "check": "L: an outsider can't open liquidity in the pool",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "L",
+      "check": "L: an outsider can't place a buy order",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "L",
+      "check": "L: a holder can't place a sell order",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "C1",
+      "check": "C1: the claim fits, measured",
+      "status": "PASS",
+      "detail": "11 of 64 calls, depth 3 of 5, 24 of 64 accounts, 2 signatures, 981 bytes as a version 1 transaction (of 4,096), 61,150 CU, 2.13 MiB of account data, heap 6078 of 32,768 bytes (2v4iQEFDjNm81f7EWnJr5QC3z6sv4kibTAQdVRJw3RUSiAMBu9MwUish8Vocq6JcPy1Zh6om1RvH3BE9pnhhXcmz)",
+      "data": {
+        "signature": "2v4iQEFDjNm81f7EWnJr5QC3z6sv4kibTAQdVRJw3RUSiAMBu9MwUish8Vocq6JcPy1Zh6om1RvH3BE9pnhhXcmz",
+        "version": 1,
+        "trace": 11,
+        "depth": 3,
+        "accounts": 24,
+        "signatures": 2,
+        "wireBytes": 981,
+        "computeUnits": 61150,
+        "loadedAccountsData": 2229520,
+        "heapBytes": 6078,
+        "feeLamports": 10000
+      }
+    },
+    {
+      "item": "C1",
+      "check": "C1: the claim takes what the SDK says the position can claim, and splits it 50/50 (the odd lamport to the owner)",
+      "status": "PASS",
+      "detail": "claimable 11069228516, claimed 11069228516: Bench got 5534614258, the owner 5534614258 lamports"
+    },
+    {
+      "item": "C1",
+      "check": "C1: Bench's payer gets the lent rent back and pays only the fee",
+      "status": "PASS",
+      "detail": "the payer paid 10000 lamports, the fee was 10000"
+    },
+    {
+      "item": "S1",
+      "check": "S1: C1: each DLMM Pro call of the fee claim is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 2 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "48 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 304,893 CU, 2.81 MiB of account data, heap 14328 of 32,768 bytes (4tb6FgYJ2wfEvtb8sZNqPfWErwaoiugYduBFTb9yUS6FCFNrmypx75vmAmVPm9Xy5JGWvvTh629FXh6tWMQ4wka4)",
+      "data": {
+        "signature": "4tb6FgYJ2wfEvtb8sZNqPfWErwaoiugYduBFTb9yUS6FCFNrmypx75vmAmVPm9Xy5JGWvvTh629FXh6tWMQ4wka4",
+        "version": 1,
+        "trace": 48,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 304893,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14328,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "P1",
+      "check": "P1: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "304,893 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "P1",
+      "check": "P1: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 2647048556 lamports; Meteora's fees 2647048554, the partner's 0; the difference 2"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 0 (Bench 0), from the position 995596697769, from the sale 494299, the order's 1000000 and back 502851 (of which the order's fee share 2850): the owner got 995596694919, expected 995596694919 lamports"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 494299 lamports out; fees: LPs 0, Meteora 2850, limit order 2850, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "P1",
+      "check": "P1: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 13; Program log: pulled: at the floor already false, fees 0, sold 105318100 tokens, payer lent 0 to the order, owner paid 995596694919, bench 0, tokens back 1911501303573"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: P1: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "P1",
+      "check": "P1: right after the pull nobody can sell into the pool (no SOL in it)",
+      "status": "PASS",
+      "detail": "the SDK's quote: 0 of 1720028462685 tokens taken, 0 lamports out"
+    },
+    {
+      "item": "P1",
+      "check": "P1: the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "price 1 times the floor; a buy of 0.01 SOL gets 2072517082 base units"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 309,081 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (2xMc8sXqtJD92BCHSsvSjW5fvMsPtNwuXgXZmaGR541yav9CyPz5P3Esd3RnsaDTjpHzb5mUAGiyjo3E57KNnJGZ)",
+      "data": {
+        "signature": "2xMc8sXqtJD92BCHSsvSjW5fvMsPtNwuXgXZmaGR541yav9CyPz5P3Esd3RnsaDTjpHzb5mUAGiyjo3E57KNnJGZ",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 309081,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14408,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "P2",
+      "check": "P2: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "309,081 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "P2",
+      "check": "P2: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 2947051408 lamports; Meteora's fees 2947051404, the partner's 0; the difference 4"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 1199999999 (Bench 599999999), from the position 98499999999, from the sale 494299, the order's 1000000 and back 502851 (of which the order's fee share 2850): the owner got 99099997149, expected 99099997149 lamports"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 494299 lamports out; fees: LPs 0, Meteora 2850, limit order 2850, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "P2",
+      "check": "P2: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 0; Program log: pulled: at the floor already false, fees 1199999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 99099997149, bench 599999999, tokens back 161252050913"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: P2: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "P2",
+      "check": "P2: right after the pull nobody can sell into the pool (no SOL in it)",
+      "status": "PASS",
+      "detail": "the SDK's quote: 0 of 1895053387930 tokens taken, 0 lamports out"
+    },
+    {
+      "item": "P2",
+      "check": "P2: the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "price 1 times the floor; a buy of 0.01 SOL gets 2048410526 base units"
+    },
+    {
+      "item": "P3",
+      "check": "P3: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "10 of 64 calls, depth 3 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 68,079 CU, 2.81 MiB of account data, heap 8462 of 32,768 bytes (4AxaHrQzU9Qgsrx8kMaugBy2ZD6KZk2Ems2vmFnvmBNRXDW62Tu7bgBzbZYUmbTbp9qbEWLcXW5RMtY7gbz8dUaS)",
+      "data": {
+        "signature": "4AxaHrQzU9Qgsrx8kMaugBy2ZD6KZk2Ems2vmFnvmBNRXDW62Tu7bgBzbZYUmbTbp9qbEWLcXW5RMtY7gbz8dUaS",
+        "version": 1,
+        "trace": 10,
+        "depth": 3,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 68079,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 8462,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "P3",
+      "check": "P3: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "68,079 CU: within the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "P3",
+      "check": "P3: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "P3",
+      "check": "P3: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 2947051408 lamports; Meteora's fees 2947051404, the partner's 0; the difference 4"
+    },
+    {
+      "item": "P3",
+      "check": "P3: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 0 (Bench 0), from the position 0, from the sale 0, the order's 0 and back 0 (of which the order's fee share 0): the owner got 0, expected 0 lamports"
+    },
+    {
+      "item": "P3",
+      "check": "P3: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "P3",
+      "check": "P3: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 0; Program log: pulled: at the floor already true, fees 0, sold 0 tokens, payer lent 0 to the order, owner paid 0, bench 0, tokens back 0"
+    },
+    {
+      "item": "P3",
+      "check": "P3: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "P3",
+      "check": "P3: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: P3: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 2 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "P3",
+      "check": "P3: on the floor already, the pull only claims and pays: nothing taken out, sold or put back",
+      "status": "PASS",
+      "detail": "Program log: pulled: at the floor already true, fees 0, sold 0 tokens, payer lent 0 to the order, owner paid 0, bench 0, tokens back 0; the position's liquidity 11110631309 before, 11110631309 after"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "52 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 311,960 CU, 2.81 MiB of account data, heap 14600 of 32,768 bytes (3k1WiXzgmhH3fEGMjLSGHXcc25Jg9VannFhF9ukeHYeCqqMBP2dCMSWC1xRjNGxa7E1pFDfqKz7PfoxF4FEPLo5x)",
+      "data": {
+        "signature": "3k1WiXzgmhH3fEGMjLSGHXcc25Jg9VannFhF9ukeHYeCqqMBP2dCMSWC1xRjNGxa7E1pFDfqKz7PfoxF4FEPLo5x",
+        "version": 1,
+        "trace": 52,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 311960,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14600,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "P4",
+      "check": "P4: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "311,960 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "P4",
+      "check": "P4: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 2947056660 lamports; Meteora's fees 2947056654, the partner's 0; the difference 6"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 5999 (Bench 2999), from the position 492499, from the sale 492499, the order's 1000000 and back 503751 (of which the order's fee share 3750): the owner got 491749, expected 491749 lamports"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 492499 lamports out; fees: LPs 0, Meteora 3750, limit order 3750, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "P4",
+      "check": "P4: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 2; Program log: pulled: at the floor already false, fees 5999, sold 105318100 tokens, payer lent 501502 to the order, owner paid 491749, bench 2999, tokens back 161148379067"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: P4: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "P4",
+      "check": "P4: after a tiny buy the payer lends what the buy order lacks (and, as above, pays only the fee and the tip: the loan came back)",
+      "status": "PASS",
+      "detail": "the program moved 501502 lamports from Bench's payer into the pull's wrapped SOL for the order; Program log: pulled: at the floor already false, fees 5999, sold 105318100 tokens, payer lent 501502 to the order, owner paid 491749, bench 2999, tokens back 161148379067"
+    },
+    {
+      "item": "P4",
+      "check": "P4: right after the pull nobody can sell into the pool (no SOL in it)",
+      "status": "PASS",
+      "detail": "the SDK's quote: 0 of 1895063755093 tokens taken, 0 lamports out"
+    },
+    {
+      "item": "P4",
+      "check": "P4: the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "price 1 times the floor; a buy of 0.01 SOL gets 2048393786 base units"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the launch's first part: the pool and the position, closed and empty",
+      "status": "PASS",
+      "detail": "41 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 217,117 CU, 2.81 MiB of account data, heap 8594 of 32,768 bytes (KtmUMBB6gFNQnFukng7U2KpfhsbTaE1QNjcynBAUMEf7SLAdW92t2rUHhSgmhTq8Wie66dwD1jVoRJ4CbCFz4uk)",
+      "data": {
+        "signature": "KtmUMBB6gFNQnFukng7U2KpfhsbTaE1QNjcynBAUMEf7SLAdW92t2rUHhSgmhTq8Wie66dwD1jVoRJ4CbCFz4uk",
+        "version": 1,
+        "trace": 41,
+        "depth": 4,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1338,
+        "computeUnits": 217117,
+        "loadedAccountsData": 2947854,
+        "heapBytes": 8594,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: between the two parts nobody can trade the empty pool (DLMM Pro: no liquidity)",
+      "status": "PASS",
+      "detail": "refused, LiquidityIsZero (6023): Program log: AnchorError occurred. Error Code: LiquidityIsZero. Error Number: 6023. Error Message: Liquidity is zero. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1787"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the launch's second part: the supply and the sale's buy, together",
+      "status": "PASS",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 119,448 CU, 2.81 MiB of account data, heap 8364 of 32,768 bytes (4vEZ4AhuLiH67izKpahUgARSci6woJ4mtqeYYgJhnpYYrcnf95ofFhuzvSdGN1xoCiB49pukcVw14RomHFEBBubt)",
+      "data": {
+        "signature": "4vEZ4AhuLiH67izKpahUgARSci6woJ4mtqeYYgJhnpYYrcnf95ofFhuzvSdGN1xoCiB49pukcVw14RomHFEBBubt",
+        "version": 1,
+        "trace": 16,
+        "depth": 3,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1340,
+        "computeUnits": 119448,
+        "loadedAccountsData": 2951408,
+        "heapBytes": 8364,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: 6ZGWwHXz8bDvJBFHpjiyDB2xyzeuYc2YngqRNeMvSCRh, may withdraw: 6ZGWwHXz8bDvJBFHpjiyDB2xyzeuYc2YngqRNeMvSCRh, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the pool is a launch pool",
+      "status": "PASS",
+      "detail": "pool type LaunchPool"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner 6ZGWwHXz8bDvJBFHpjiyDB2xyzeuYc2YngqRNeMvSCRh, amount 1"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "L2T",
+      "check": "L2T: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "K",
+      "check": "K0: the config exists as Meteora would create it: the program's address as the only pool creator, no partner share",
+      "status": "PASS",
+      "detail": "config 6VDgxTUkzLGRsPeSqi8MADHWFue6MxnRrn2vRdQuGbu3: pool creator 4TvczkdYvcsbCcnF5sd27z63W4XCXVxiroY4TKiiWAcT, partner fee 0 bps, permission 0",
+      "data": {
+        "config": "6VDgxTUkzLGRsPeSqi8MADHWFue6MxnRrn2vRdQuGbu3",
+        "poolCreator": "4TvczkdYvcsbCcnF5sd27z63W4XCXVxiroY4TKiiWAcT"
+      }
+    },
+    {
+      "item": "K",
+      "check": "K2: nobody but the program can create a pool with Bench's config (DLMM Pro: not the config's pool creator)",
+      "status": "PASS",
+      "detail": "refused, InvalidPoolCreatorAuthority (6046): Program log: AnchorError caused by account: config. Error Code: InvalidPoolCreatorAuthority. Error Number: 6046. Error Message: Invalid pool creator authority. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x179e"
+    },
+    {
+      "item": "K",
+      "check": "K1: the program launches through Bench's config in one instruction",
+      "status": "PASS",
+      "detail": "45 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 291,002 CU, 2.81 MiB of account data, heap 10748 of 32,768 bytes (38X2wdcFUVfkQiYEsJ2eWtCWJmowngU2e8xKPdvbwgHnEEvPiwScJbEejSDiCykJfjZxKsHrddeUEPx7dveQceoc)",
+      "data": {
+        "signature": "38X2wdcFUVfkQiYEsJ2eWtCWJmowngU2e8xKPdvbwgHnEEvPiwScJbEejSDiCykJfjZxKsHrddeUEPx7dveQceoc",
+        "version": 1,
+        "trace": 45,
+        "depth": 4,
+        "accounts": 31,
+        "signatures": 1,
+        "wireBytes": 1372,
+        "computeUnits": 291002,
+        "loadedAccountsData": 2948006,
+        "heapBytes": 10748,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "K1",
+      "check": "K1: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: 5ve9BRtDdrgbAYAhYc1wt575YQdS9ebpiPG8dHm24ZRQ, may withdraw: 5ve9BRtDdrgbAYAhYc1wt575YQdS9ebpiPG8dHm24ZRQ, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "K1",
+      "check": "K1: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "K1",
+      "check": "K1: the pool is a pool from Bench's config",
+      "status": "PASS",
+      "detail": "pool type Dynamic"
+    },
+    {
+      "item": "K1",
+      "check": "K1: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "K1",
+      "check": "K1: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner 5ve9BRtDdrgbAYAhYc1wt575YQdS9ebpiPG8dHm24ZRQ, amount 1"
+    },
+    {
+      "item": "K1",
+      "check": "K1: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "K1",
+      "check": "K1: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "S1",
+      "check": "S1: K1: each DLMM Pro call of the launch through the config is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 4 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "K3",
+      "check": "K3: a buy naming Bench's referral account pays it the host fee",
+      "status": "PASS",
+      "detail": "the account got 60000000 lamports, the swap's host fee was 60000000"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the referral's share is 20% of Meteora's cut, and Meteora's cut is 10% of the fee",
+      "status": "PASS",
+      "detail": "fee 3000000000: LPs 2700000000, Meteora 240000000, referral 60000000, partner 0"
+    },
+    {
+      "item": "K3",
+      "check": "K3: a sale naming Bench's referral account pays it the host fee too",
+      "status": "PASS",
+      "detail": "the account got 130712 lamports, the swap's host fee was 130712"
+    },
+    {
+      "item": "K",
+      "check": "K2: but once holders have tokens, anyone can create the token's launch pool beside Bench's (open to all)",
+      "status": "PASS",
+      "detail": "accepted"
+    },
+    {
+      "item": "K2",
+      "check": "K2: an outsider can't open liquidity in the pool",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "K2",
+      "check": "K2: an outsider can't place a buy order",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "K2",
+      "check": "K2: a holder can't place a sell order",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the claim fits, measured",
+      "status": "PASS",
+      "detail": "11 of 64 calls, depth 3 of 5, 24 of 64 accounts, 2 signatures, 981 bytes as a version 1 transaction (of 4,096), 67,150 CU, 2.13 MiB of account data, heap 6078 of 32,768 bytes (3jgZA1sU6MPH8TZ1TNQrYsfAwzPW7iQNrK5j7zeuGqWzzmdcAqMAZGu1Jmugwb32atMQdZNmQefEpgpuiyo13RPM)",
+      "data": {
+        "signature": "3jgZA1sU6MPH8TZ1TNQrYsfAwzPW7iQNrK5j7zeuGqWzzmdcAqMAZGu1Jmugwb32atMQdZNmQefEpgpuiyo13RPM",
+        "version": 1,
+        "trace": 11,
+        "depth": 3,
+        "accounts": 24,
+        "signatures": 2,
+        "wireBytes": 981,
+        "computeUnits": 67150,
+        "loadedAccountsData": 2229584,
+        "heapBytes": 6078,
+        "feeLamports": 10000
+      }
+    },
+    {
+      "item": "K3",
+      "check": "K3: the claim takes what the SDK says the position can claim, and splits it 50/50 (the odd lamport to the owner)",
+      "status": "PASS",
+      "detail": "claimable 12452882081, claimed 12452882081: Bench got 6226441040, the owner 6226441041 lamports"
+    },
+    {
+      "item": "K3",
+      "check": "K3: Bench's payer gets the lent rent back and pays only the fee",
+      "status": "PASS",
+      "detail": "the payer paid 10000 lamports, the fee was 10000"
+    },
+    {
+      "item": "S1",
+      "check": "S1: K3: each DLMM Pro call of the fee claim is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 2 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "48 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 310,798 CU, 2.81 MiB of account data, heap 14328 of 32,768 bytes (2eei5Dhod85caPhAWzMaZY3r3jm86ph7WFpqv74wzqx8pnd4EAH7GfKUvQuu98CiqXptfws1hSzpsnUsfDx1izUS)",
+      "data": {
+        "signature": "2eei5Dhod85caPhAWzMaZY3r3jm86ph7WFpqv74wzqx8pnd4EAH7GfKUvQuu98CiqXptfws1hSzpsnUsfDx1izUS",
+        "version": 1,
+        "trace": 48,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 310798,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14328,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "K3",
+      "check": "K3: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "310,798 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "K3",
+      "check": "K3: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 1323525704 lamports; Meteora's fees 1323525702, the partner's 0; the difference 2"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 0 (Bench 0), from the position 995596697769, from the sale 494299, the order's 1000000 and back 502851 (of which the order's fee share 2850): the owner got 995596694919, expected 995596694919 lamports"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 494299 lamports out; fees: LPs 0, Meteora 2850, limit order 2850, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "K3",
+      "check": "K3: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 13; Program log: pulled: at the floor already false, fees 0, sold 105318100 tokens, payer lent 0 to the order, owner paid 995596694919, bench 0, tokens back 1911501303573"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: K3: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "K3",
+      "check": "K3: right after the pull nobody can sell into the pool (no SOL in it)",
+      "status": "PASS",
+      "detail": "the SDK's quote: 0 of 1720028462685 tokens taken, 0 lamports out"
+    },
+    {
+      "item": "K3",
+      "check": "K3: the next buy starts at the floor",
+      "status": "PASS",
+      "detail": "price 1 times the floor; a buy of 0.01 SOL gets 2072517082 base units"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 314,949 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (589G4y4U5o6W3AdHzbSxscnecm6b4Drj1hdFqz866i1stiRAqWmtWU682a82cVTkBvVq1XRpD92KFb6QsPDmqxES)",
+      "data": {
+        "signature": "589G4y4U5o6W3AdHzbSxscnecm6b4Drj1hdFqz866i1stiRAqWmtWU682a82cVTkBvVq1XRpD92KFb6QsPDmqxES",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 314949,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14408,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "K4",
+      "check": "K4: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "314,949 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "K4",
+      "check": "K4: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 1473528556 lamports; Meteora's fees 1473528552, the partner's 0; the difference 4"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 1349999999 (Bench 674999999), from the position 98499999999, from the sale 494299, the order's 1000000 and back 502851 (of which the order's fee share 2850): the owner got 99174997149, expected 99174997149 lamports"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 494299 lamports out; fees: LPs 0, Meteora 2850, limit order 2850, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "K4",
+      "check": "K4: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 0; Program log: pulled: at the floor already false, fees 1349999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 99174997149, bench 674999999, tokens back 161252050913"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "K4",
+      "check": "K4: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: K4: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "K",
+      "check": "K5: through the config, the launch in one instruction still lands with all 12 future addresses funded beforehand",
+      "status": "PASS",
+      "detail": "63 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 298,877 CU, 2.82 MiB of account data, heap 11060 of 32,768 bytes (3DtDRdGv7igEpktg1fKtjVxscwRzDJ7Eyp3SVPh6eDwinLd37FRskUZ6MwPAwxUFo7HAkMSYMgEf5rEpk2E3hoQY)",
+      "data": {
+        "signature": "3DtDRdGv7igEpktg1fKtjVxscwRzDJ7Eyp3SVPh6eDwinLd37FRskUZ6MwPAwxUFo7HAkMSYMgEf5rEpk2E3hoQY",
+        "version": 1,
+        "trace": 63,
+        "depth": 4,
+        "accounts": 31,
+        "signatures": 1,
+        "wireBytes": 1372,
+        "computeUnits": 298877,
+        "loadedAccountsData": 2951853,
+        "heapBytes": 11060,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "K5",
+      "check": "K5: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: AjoS37wVbnGmqQFzSykZK5twPtfqbhihqBy4kGkBXb4M, may withdraw: AjoS37wVbnGmqQFzSykZK5twPtfqbhihqBy4kGkBXb4M, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "K5",
+      "check": "K5: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "K5",
+      "check": "K5: the pool is a pool from Bench's config",
+      "status": "PASS",
+      "detail": "pool type Dynamic"
+    },
+    {
+      "item": "K5",
+      "check": "K5: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "K5",
+      "check": "K5: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner AjoS37wVbnGmqQFzSykZK5twPtfqbhihqBy4kGkBXb4M, amount 1"
+    },
+    {
+      "item": "K5",
+      "check": "K5: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "K5",
+      "check": "K5: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "K",
+      "check": "K6: through the config, with all 12 future addresses funded beforehand, the launch in two transactions, part 1",
+      "status": "PASS",
+      "detail": "49 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1370 bytes as a version 1 transaction (of 4,096), 221,677 CU, 2.81 MiB of account data, heap 7244 of 32,768 bytes (3LFZr4ssaRgcU2AYBUKp3vZC3ata8pQZurqFBys8Ds96Md19pWBgHJXWmtwTTeeUyX76WGgKxaWuNSUN3jfMD5zq)",
+      "data": {
+        "signature": "3LFZr4ssaRgcU2AYBUKp3vZC3ata8pQZurqFBys8Ds96Md19pWBgHJXWmtwTTeeUyX76WGgKxaWuNSUN3jfMD5zq",
+        "version": 1,
+        "trace": 49,
+        "depth": 4,
+        "accounts": 31,
+        "signatures": 1,
+        "wireBytes": 1370,
+        "computeUnits": 221677,
+        "loadedAccountsData": 2951688,
+        "heapBytes": 7244,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "K",
+      "check": "K6: through the config, with all 12 future addresses funded beforehand, the launch in two transactions, part 2",
+      "status": "PASS",
+      "detail": "16 of 64 calls, depth 3 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 125,975 CU, 2.82 MiB of account data, heap 8644 of 32,768 bytes (3cKTz7eNV5CoZ5399bQFVCVFmRCk2ce5ku9T8m858WJMRomuBgKVhQgCgy7zSt5gY6XYF1U4UBzPWmxkdYhNfNqn)",
+      "data": {
+        "signature": "3cKTz7eNV5CoZ5399bQFVCVFmRCk2ce5ku9T8m858WJMRomuBgKVhQgCgy7zSt5gY6XYF1U4UBzPWmxkdYhNfNqn",
+        "version": 1,
+        "trace": 16,
+        "depth": 3,
+        "accounts": 31,
+        "signatures": 1,
+        "wireBytes": 1372,
+        "computeUnits": 125975,
+        "loadedAccountsData": 2951853,
+        "heapBytes": 8644,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "K6",
+      "check": "K6: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: GDZJZqA3Fa55qmtHf2pSAVwqPta52jUUZJKawA2biJoY, may withdraw: GDZJZqA3Fa55qmtHf2pSAVwqPta52jUUZJKawA2biJoY, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "K6",
+      "check": "K6: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "K6",
+      "check": "K6: the pool is a pool from Bench's config",
+      "status": "PASS",
+      "detail": "pool type Dynamic"
+    },
+    {
+      "item": "K6",
+      "check": "K6: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "K6",
+      "check": "K6: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner GDZJZqA3Fa55qmtHf2pSAVwqPta52jUUZJKawA2biJoY, amount 1"
+    },
+    {
+      "item": "K6",
+      "check": "K6: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "K6",
+      "check": "K6: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "X",
+      "check": "X1: the launch in one instruction, with all 13 future addresses funded beforehand",
+      "status": "MEASURED",
+      "detail": "doesn't land: X: launch, one instruction: simulation: {\"InstructionError\":[0,\"MaxInstructionTraceLengthExceeded\"]} Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: Max instruction trace length exceeded | Program 6hxrECu8UVpLSQGrnRHkN3VSrUjKQAjLC1Gou5fbagyw failed: Max instruction trace length exceeded"
+    },
+    {
+      "item": "X",
+      "check": "X1: the launch in two transactions instead, part 1",
+      "status": "PASS",
+      "detail": "59 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 227,998 CU, 2.81 MiB of account data, heap 8906 of 32,768 bytes (4PZCXFRfQQAtJ6rckmyAxViB5xdqu494tUfFiqWjyJ5yeNNPuag5rSMTV3aY7vQXYYF2ZGW9bPYqgSTx9fxEDV7k)",
+      "data": {
+        "signature": "4PZCXFRfQQAtJ6rckmyAxViB5xdqu494tUfFiqWjyJ5yeNNPuag5rSMTV3aY7vQXYYF2ZGW9bPYqgSTx9fxEDV7k",
+        "version": 1,
+        "trace": 59,
+        "depth": 4,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1338,
+        "computeUnits": 227998,
+        "loadedAccountsData": 2951600,
+        "heapBytes": 8906,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "X",
+      "check": "X1: the launch in two transactions instead, part 2",
+      "status": "PASS",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 115,133 CU, 2.81 MiB of account data, heap 8468 of 32,768 bytes (UkjDxaoWjbByioU57YZNbT1hrebZPAjFEZHSzAxJESDmjwzv6nXaE4V2oDWj3tiRGBZxXvntjvQ3RxJa5P2Tiyv)",
+      "data": {
+        "signature": "UkjDxaoWjbByioU57YZNbT1hrebZPAjFEZHSzAxJESDmjwzv6nXaE4V2oDWj3tiRGBZxXvntjvQ3RxJa5P2Tiyv",
+        "version": 1,
+        "trace": 16,
+        "depth": 3,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1340,
+        "computeUnits": 115133,
+        "loadedAccountsData": 2951637,
+        "heapBytes": 8468,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "X1",
+      "check": "X1: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: C5sJRg81q8JacG68L488uqTbsSUj1y4GejnR94bXos26, may withdraw: C5sJRg81q8JacG68L488uqTbsSUj1y4GejnR94bXos26, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "X1",
+      "check": "X1: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "X1",
+      "check": "X1: the pool is a launch pool",
+      "status": "PASS",
+      "detail": "pool type LaunchPool"
+    },
+    {
+      "item": "X1",
+      "check": "X1: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "X1",
+      "check": "X1: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner C5sJRg81q8JacG68L488uqTbsSUj1y4GejnR94bXos26, amount 1"
+    },
+    {
+      "item": "X1",
+      "check": "X1: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "X1",
+      "check": "X1: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "56 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 320,162 CU, 2.81 MiB of account data, heap 14512 of 32,768 bytes (5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW)",
+      "data": {
+        "signature": "5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW",
+        "version": 1,
+        "trace": 56,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 320162,
+        "loadedAccountsData": 2951591,
+        "heapBytes": 14512,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "X2",
+      "check": "X2: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "320,162 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "X2",
+      "check": "X2: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 330003752 lamports; Meteora's fees 330003750, the partner's 0; the difference 2"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 1319999999 (Bench 659999999), from the position 108349999999, from the sale 492499, the order's 1000000 and back 503751 (of which the order's fee share 3750): the owner got 109009996249, expected 109009996249 lamports"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 492499 lamports out; fees: LPs 0, Meteora 3750, limit order 3750, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "X2",
+      "check": "X2: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid -2584960 lamports; fee 15000 + tip 1,000 - the 2600960 lamports an outsider sent to the pull's four future addresses beforehand"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 0; Program log: pulled: at the floor already false, fees 1319999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 109009996249, bench 659999999, tokens back 10063339067355"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "X2",
+      "check": "X2: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: X2: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "X",
+      "check": "X3: with a one-time key for the position's NFT, the two-part launch, part 1",
+      "status": "PASS",
+      "detail": "53 of 64 calls, depth 4 of 5, 30 of 64 accounts, 2 signatures, 1402 bytes as a version 1 transaction (of 4,096), 242,746 CU, 2.81 MiB of account data, heap 8906 of 32,768 bytes (2uHhFjcas6NTNLxFegVzCYzE5CBwcW8y4VSnqmcBg4z1n7MPhaSaakB4RSRnQRY8zbefPZPQrvzB3fjVTVRVwuaF)",
+      "data": {
+        "signature": "2uHhFjcas6NTNLxFegVzCYzE5CBwcW8y4VSnqmcBg4z1n7MPhaSaakB4RSRnQRY8zbefPZPQrvzB3fjVTVRVwuaF",
+        "version": 1,
+        "trace": 53,
+        "depth": 4,
+        "accounts": 30,
+        "signatures": 2,
+        "wireBytes": 1402,
+        "computeUnits": 242746,
+        "loadedAccountsData": 2950455,
+        "heapBytes": 8906,
+        "feeLamports": 10000
+      }
+    },
+    {
+      "item": "X",
+      "check": "X3: with a one-time key for the position's NFT, the two-part launch, part 2",
+      "status": "PASS",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 125,614 CU, 2.81 MiB of account data, heap 8468 of 32,768 bytes (2JpshKyXjF45yk4JkphrZ7SsKATuLTypuU6yyirPe2ZtVU1mRmYxs9Ka2WDq1DxkDFwcz4rwcAS48DSFRHftqf6X)",
+      "data": {
+        "signature": "2JpshKyXjF45yk4JkphrZ7SsKATuLTypuU6yyirPe2ZtVU1mRmYxs9Ka2WDq1DxkDFwcz4rwcAS48DSFRHftqf6X",
+        "version": 1,
+        "trace": 16,
+        "depth": 3,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1340,
+        "computeUnits": 125614,
+        "loadedAccountsData": 2951637,
+        "heapBytes": 8468,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "X3",
+      "check": "X3: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: BtZEM2susVHjTktYTzExnsxWcUTGrfNLLxftJmPGVhXW, may withdraw: BtZEM2susVHjTktYTzExnsxWcUTGrfNLLxftJmPGVhXW, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "X3",
+      "check": "X3: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "X3",
+      "check": "X3: the pool is a launch pool",
+      "status": "PASS",
+      "detail": "pool type LaunchPool"
+    },
+    {
+      "item": "X3",
+      "check": "X3: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "X3",
+      "check": "X3: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner BtZEM2susVHjTktYTzExnsxWcUTGrfNLLxftJmPGVhXW, amount 1"
+    },
+    {
+      "item": "X3",
+      "check": "X3: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "X3",
+      "check": "X3: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    }
+  ],
+  "cluster": "mainnet-fork",
+  "tickSpacing": 64,
+  "scale": "Bench's real sizes (template 100 SOL)",
+  "template": {
+    "supply": "21000000000000",
+    "m0Lamports": "100000000000",
+    "tickSpacing": 64,
+    "exactTick": -53474,
+    "floorTick": -53504,
+    "topTick": 443584,
+    "floorSqrtPrice": "1271022421679601317",
+    "snappedM0Lamports": "99697960348"
+  },
+  "scenarios": [
+    "0",
+    "L",
+    "T",
+    "K",
+    "X"
+  ],
+  "proof": {
+    "control": true,
+    "someoneElsesAccount": false,
+    "empty": false,
+    "delegate": false,
+    "oneUnitFreshAccount": true
+  },
+  "launchOne": {
+    "signature": "2E51iYjcjDhe51xPKg9NnFA11kdWaozdHSLE26q7QmoQRFSrNVY3cZgsxV3vtyBDTPXszvwCXLG5UvUpsN1kdDWo",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 30,
+    "signatures": 1,
+    "wireBytes": 1340,
+    "computeUnits": 289333,
+    "loadedAccountsData": 2947854,
+    "heapBytes": 11556,
+    "feeLamports": 5000
+  },
+  "T1Fees": {
+    "named": 1,
+    "hostFees": "120000000",
+    "shares": [
+      "fee 3000000000: LPs 2400000000, Meteora 480000000, referral 120000000, partner 0"
+    ]
+  },
+  "C1Claim": {
+    "signature": "2v4iQEFDjNm81f7EWnJr5QC3z6sv4kibTAQdVRJw3RUSiAMBu9MwUish8Vocq6JcPy1Zh6om1RvH3BE9pnhhXcmz",
+    "version": 1,
+    "trace": 11,
+    "depth": 3,
+    "accounts": 24,
+    "signatures": 2,
+    "wireBytes": 981,
+    "computeUnits": 61150,
+    "loadedAccountsData": 2229520,
+    "heapBytes": 6078,
+    "feeLamports": 10000
+  },
+  "P1Pull": {
+    "signature": "4tb6FgYJ2wfEvtb8sZNqPfWErwaoiugYduBFTb9yUS6FCFNrmypx75vmAmVPm9Xy5JGWvvTh629FXh6tWMQ4wka4",
+    "version": 1,
+    "trace": 48,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 304893,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14328,
+    "feeLamports": 15000
+  },
+  "P2Pull": {
+    "signature": "2xMc8sXqtJD92BCHSsvSjW5fvMsPtNwuXgXZmaGR541yav9CyPz5P3Esd3RnsaDTjpHzb5mUAGiyjo3E57KNnJGZ",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 309081,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14408,
+    "feeLamports": 15000
+  },
+  "P3Pull": {
+    "signature": "4AxaHrQzU9Qgsrx8kMaugBy2ZD6KZk2Ems2vmFnvmBNRXDW62Tu7bgBzbZYUmbTbp9qbEWLcXW5RMtY7gbz8dUaS",
+    "version": 1,
+    "trace": 10,
+    "depth": 3,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 68079,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 8462,
+    "feeLamports": 15000
+  },
+  "P4Pull": {
+    "signature": "3k1WiXzgmhH3fEGMjLSGHXcc25Jg9VannFhF9ukeHYeCqqMBP2dCMSWC1xRjNGxa7E1pFDfqKz7PfoxF4FEPLo5x",
+    "version": 1,
+    "trace": 52,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 311960,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14600,
+    "feeLamports": 15000
+  },
+  "tokenL": {
+    "mint": "FpEDQcbLjqsFYRbMs1zCb8M5BTABbgcnVcZDLCUXSfYo",
+    "pool": "sTgTFszi8VusAbXny3QMBrxL2sksUizT6LDjzss7tCK"
+  },
+  "launchTwo": [
+    {
+      "signature": "KtmUMBB6gFNQnFukng7U2KpfhsbTaE1QNjcynBAUMEf7SLAdW92t2rUHhSgmhTq8Wie66dwD1jVoRJ4CbCFz4uk",
+      "version": 1,
+      "trace": 41,
+      "depth": 4,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1338,
+      "computeUnits": 217117,
+      "loadedAccountsData": 2947854,
+      "heapBytes": 8594,
+      "feeLamports": 5000
+    },
+    {
+      "signature": "4vEZ4AhuLiH67izKpahUgARSci6woJ4mtqeYYgJhnpYYrcnf95ofFhuzvSdGN1xoCiB49pukcVw14RomHFEBBubt",
+      "version": 1,
+      "trace": 16,
+      "depth": 3,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1340,
+      "computeUnits": 119448,
+      "loadedAccountsData": 2951408,
+      "heapBytes": 8364,
+      "feeLamports": 5000
+    }
+  ],
+  "tokenL2T": {
+    "mint": "58vsmwKVEX1HfP1QPmjB8zgAzb34EuS6SRQPcUTbcXh4",
+    "pool": "FKNmg2We2hvpHX5zxFbirjyNyfcLMzPF6NBfvsynrcMR"
+  },
+  "launchConfig": {
+    "signature": "38X2wdcFUVfkQiYEsJ2eWtCWJmowngU2e8xKPdvbwgHnEEvPiwScJbEejSDiCykJfjZxKsHrddeUEPx7dveQceoc",
+    "version": 1,
+    "trace": 45,
+    "depth": 4,
+    "accounts": 31,
+    "signatures": 1,
+    "wireBytes": 1372,
+    "computeUnits": 291002,
+    "loadedAccountsData": 2948006,
+    "heapBytes": 10748,
+    "feeLamports": 5000
+  },
+  "K3Fees": {
+    "named": 1,
+    "hostFees": "60000000",
+    "shares": [
+      "fee 3000000000: LPs 2700000000, Meteora 240000000, referral 60000000, partner 0"
+    ]
+  },
+  "K3Claim": {
+    "signature": "3jgZA1sU6MPH8TZ1TNQrYsfAwzPW7iQNrK5j7zeuGqWzzmdcAqMAZGu1Jmugwb32atMQdZNmQefEpgpuiyo13RPM",
+    "version": 1,
+    "trace": 11,
+    "depth": 3,
+    "accounts": 24,
+    "signatures": 2,
+    "wireBytes": 981,
+    "computeUnits": 67150,
+    "loadedAccountsData": 2229584,
+    "heapBytes": 6078,
+    "feeLamports": 10000
+  },
+  "K3Pull": {
+    "signature": "2eei5Dhod85caPhAWzMaZY3r3jm86ph7WFpqv74wzqx8pnd4EAH7GfKUvQuu98CiqXptfws1hSzpsnUsfDx1izUS",
+    "version": 1,
+    "trace": 48,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 310798,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14328,
+    "feeLamports": 15000
+  },
+  "K4Pull": {
+    "signature": "589G4y4U5o6W3AdHzbSxscnecm6b4Drj1hdFqz866i1stiRAqWmtWU682a82cVTkBvVq1XRpD92KFb6QsPDmqxES",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 314949,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14408,
+    "feeLamports": 15000
+  },
+  "launchConfigPreFunded": {
+    "signature": "3DtDRdGv7igEpktg1fKtjVxscwRzDJ7Eyp3SVPh6eDwinLd37FRskUZ6MwPAwxUFo7HAkMSYMgEf5rEpk2E3hoQY",
+    "version": 1,
+    "trace": 63,
+    "depth": 4,
+    "accounts": 31,
+    "signatures": 1,
+    "wireBytes": 1372,
+    "computeUnits": 298877,
+    "loadedAccountsData": 2951853,
+    "heapBytes": 11060,
+    "feeLamports": 5000
+  },
+  "launchConfigPreFundedTwoParts": [
+    {
+      "signature": "3LFZr4ssaRgcU2AYBUKp3vZC3ata8pQZurqFBys8Ds96Md19pWBgHJXWmtwTTeeUyX76WGgKxaWuNSUN3jfMD5zq",
+      "version": 1,
+      "trace": 49,
+      "depth": 4,
+      "accounts": 31,
+      "signatures": 1,
+      "wireBytes": 1370,
+      "computeUnits": 221677,
+      "loadedAccountsData": 2951688,
+      "heapBytes": 7244,
+      "feeLamports": 5000
+    },
+    {
+      "signature": "3cKTz7eNV5CoZ5399bQFVCVFmRCk2ce5ku9T8m858WJMRomuBgKVhQgCgy7zSt5gY6XYF1U4UBzPWmxkdYhNfNqn",
+      "version": 1,
+      "trace": 16,
+      "depth": 3,
+      "accounts": 31,
+      "signatures": 1,
+      "wireBytes": 1372,
+      "computeUnits": 125975,
+      "loadedAccountsData": 2951853,
+      "heapBytes": 8644,
+      "feeLamports": 5000
+    }
+  ],
+  "launchPreFundedTwoParts": [
+    {
+      "signature": "4PZCXFRfQQAtJ6rckmyAxViB5xdqu494tUfFiqWjyJ5yeNNPuag5rSMTV3aY7vQXYYF2ZGW9bPYqgSTx9fxEDV7k",
+      "version": 1,
+      "trace": 59,
+      "depth": 4,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1338,
+      "computeUnits": 227998,
+      "loadedAccountsData": 2951600,
+      "heapBytes": 8906,
+      "feeLamports": 5000
+    },
+    {
+      "signature": "UkjDxaoWjbByioU57YZNbT1hrebZPAjFEZHSzAxJESDmjwzv6nXaE4V2oDWj3tiRGBZxXvntjvQ3RxJa5P2Tiyv",
+      "version": 1,
+      "trace": 16,
+      "depth": 3,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1340,
+      "computeUnits": 115133,
+      "loadedAccountsData": 2951637,
+      "heapBytes": 8468,
+      "feeLamports": 5000
+    }
+  ],
+  "X2Pull": {
+    "signature": "5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW",
+    "version": 1,
+    "trace": 56,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 320162,
+    "loadedAccountsData": 2951591,
+    "heapBytes": 14512,
+    "feeLamports": 15000
+  },
+  "pullPreFunded": {
+    "signature": "5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW",
+    "version": 1,
+    "trace": 56,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 320162,
+    "loadedAccountsData": 2951591,
+    "heapBytes": 14512,
+    "feeLamports": 15000
+  },
+  "launchPreFundedOneTimeKey": [
+    {
+      "signature": "2uHhFjcas6NTNLxFegVzCYzE5CBwcW8y4VSnqmcBg4z1n7MPhaSaakB4RSRnQRY8zbefPZPQrvzB3fjVTVRVwuaF",
+      "version": 1,
+      "trace": 53,
+      "depth": 4,
+      "accounts": 30,
+      "signatures": 2,
+      "wireBytes": 1402,
+      "computeUnits": 242746,
+      "loadedAccountsData": 2950455,
+      "heapBytes": 8906,
+      "feeLamports": 10000
+    },
+    {
+      "signature": "2JpshKyXjF45yk4JkphrZ7SsKATuLTypuU6yyirPe2ZtVU1mRmYxs9Ka2WDq1DxkDFwcz4rwcAS48DSFRHftqf6X",
+      "version": 1,
+      "trace": 16,
+      "depth": 3,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1340,
+      "computeUnits": 125614,
+      "loadedAccountsData": 2951637,
+      "heapBytes": 8468,
+      "feeLamports": 5000
+    }
+  ]
+}

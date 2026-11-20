@@ -65,3 +65,7 @@ id.json
 /spike/program/target/
 /spike/program/.anchor/
 /spike/program/test-ledger/
+
+# DLMM Pro test program (spike/dlmm-program/): build output (and its keypair)
+/spike/dlmm-program/target/
+/spike/dlmm-program/.anchor/
