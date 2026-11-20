@@ -1,12 +1,12 @@
 {
   "script": "21-dlmm-pro-program.mainnet-fork",
   "rpc": "http://127.0.0.1:8897",
-  "startedAt": "2026-11-20T10:12:01.945Z",
-  "finishedAt": "2026-11-20T10:14:31.426Z",
+  "startedAt": "2026-11-20T12:11:58.288Z",
+  "finishedAt": "2026-11-20T12:17:35.375Z",
   "counts": {
-    "INFO": 5,
-    "PASS": 170,
-    "MEASURED": 20
+    "INFO": 6,
+    "PASS": 228,
+    "MEASURED": 28
   },
   "entries": [
     {
@@ -62,10 +62,10 @@
       "detail": "accepted",
       "data": {
         "addresses": {
-          "pool": "6fbEh484XRHU7wGttZEvo4Cn2xXCgRVonNJGeJDF5QAE",
-          "oracle": "GGitEp3c7ER1PSWWAXHFqrHDxmswYMoFWBVwozah7mMS",
-          "reserveX": "3HPCtzFoHansKxMcP6e6ChQt3769DBpwjKi5NQH7XVcr",
-          "reserveY": "DQ1qRJmxpmSNcNznjBFkMtxkHZvUDvU17XNvUVYdL9JR"
+          "pool": "3uqLY9G8dJ8zeCsira7EaBa7G4PxkiQFQQMjyoAWn1Zc",
+          "oracle": "2HcD18ShSXihpWgFfv1ieJof2aVSBAwYa5pNZ1yunhFv",
+          "reserveX": "23t4BwwNNKCZyxopxrAbZ8Vvz8H6Go3rwLLudX8R53SA",
+          "reserveY": "BADTNxEpi8AUpviheB22b5Y753iguvdgYe42xYxFjUbj"
         }
       }
     },
@@ -73,7 +73,7 @@
       "item": "0",
       "check": "0c: initialize_launch_pool from a wallet (pre-funded)",
       "status": "MEASURED",
-      "detail": "initializeLaunchPool 15 calls, depth 2, 61449 CU",
+      "detail": "initializeLaunchPool 15 calls, depth 2, 59949 CU",
       "data": [
         {
           "name": "ComputeB",
@@ -91,7 +91,7 @@
           "name": "initializeLaunchPool",
           "inner": 15,
           "depth": 2,
-          "computeUnits": 61449
+          "computeUnits": 59949
         }
       ]
     },
@@ -172,7 +172,7 @@
       "item": "0",
       "check": "0c: swap (a buy) from a wallet",
       "status": "MEASURED",
-      "detail": "ATokenGP 4 calls, depth 2, 14919 CU; 11111111 0 calls, depth 1, 0 CU; Tokenkeg 0 calls, depth 1, 201 CU; ATokenGP 4 calls, depth 2, 19424 CU; swap 3 calls, depth 2, 30226 CU; Tokenkeg 0 calls, depth 1, 118 CU",
+      "detail": "ATokenGP 4 calls, depth 2, 16419 CU; 11111111 0 calls, depth 1, 0 CU; Tokenkeg 0 calls, depth 1, 201 CU; ATokenGP 4 calls, depth 2, 13424 CU; swap 3 calls, depth 2, 30226 CU; Tokenkeg 0 calls, depth 1, 118 CU",
       "data": [
         {
           "name": "ComputeB",
@@ -190,7 +190,7 @@
           "name": "ATokenGP",
           "inner": 4,
           "depth": 2,
-          "computeUnits": 14919
+          "computeUnits": 16419
         },
         {
           "name": "11111111",
@@ -208,7 +208,7 @@
           "name": "ATokenGP",
           "inner": 4,
           "depth": 2,
-          "computeUnits": 19424
+          "computeUnits": 13424
         },
         {
           "name": "swap",
@@ -228,7 +228,7 @@
       "item": "0",
       "check": "0b: the pull still works when the buy order's future addresses hold SOL",
       "status": "PASS",
-      "detail": "accepted (234168 CU)",
+      "detail": "accepted (235687 CU)",
       "data": {
         "sqrtPriceBefore": "13828521902664059088"
       }
@@ -237,7 +237,7 @@
       "item": "0",
       "check": "0c: the pull from a wallet, per instruction",
       "status": "MEASURED",
-      "detail": "10 instructions + 39 calls, depth 3, 234168 CU; refreshFeesAndRewards 0 calls, depth 1, 5478 CU; claimFee 2 calls, depth 2, 14498 CU; removeLiquidityByBps 3 calls, depth 2, 25033 CU; openLimitOrder 22 calls, depth 3, 90619 CU; swap 3 calls, depth 2, 26883 CU; cancelLimitOrder 3 calls, depth 2, 20930 CU; closeLimitOrder 4 calls, depth 2, 21401 CU; addLiquidityImbalance 2 calls, depth 2, 29026 CU",
+      "detail": "10 instructions + 39 calls, depth 3, 235687 CU; refreshFeesAndRewards 0 calls, depth 1, 5478 CU; claimFee 2 calls, depth 2, 14498 CU; removeLiquidityByBps 3 calls, depth 2, 25033 CU; openLimitOrder 22 calls, depth 3, 92119 CU; swap 3 calls, depth 2, 26902 CU; cancelLimitOrder 3 calls, depth 2, 20930 CU; closeLimitOrder 4 calls, depth 2, 21401 CU; addLiquidityImbalance 2 calls, depth 2, 29026 CU",
       "data": [
         {
           "name": "ComputeB",
@@ -273,13 +273,13 @@
           "name": "openLimitOrder",
           "inner": 22,
           "depth": 3,
-          "computeUnits": 90619
+          "computeUnits": 92119
         },
         {
           "name": "swap",
           "inner": 3,
           "depth": 2,
-          "computeUnits": 26883
+          "computeUnits": 26902
         },
         {
           "name": "cancelLimitOrder",
@@ -328,16 +328,16 @@
       "item": "L",
       "check": "L1: the program launches in one instruction: the closed pool, the position, the whole supply and the sale's buy",
       "status": "PASS",
-      "detail": "50 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 289,333 CU, 2.81 MiB of account data, heap 11556 of 32,768 bytes (2E51iYjcjDhe51xPKg9NnFA11kdWaozdHSLE26q7QmoQRFSrNVY3cZgsxV3vtyBDTPXszvwCXLG5UvUpsN1kdDWo)",
+      "detail": "50 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 286,366 CU, 2.81 MiB of account data, heap 11556 of 32,768 bytes (57Rx4XG9Ta11HzxKHNuDZyBnxFJmHgmZ4cEbV3zCbG9m5FcmpjigmGikWM35CvTEbMH2cavRTa3HJ2i9H4VE4tUp)",
       "data": {
-        "signature": "2E51iYjcjDhe51xPKg9NnFA11kdWaozdHSLE26q7QmoQRFSrNVY3cZgsxV3vtyBDTPXszvwCXLG5UvUpsN1kdDWo",
+        "signature": "57Rx4XG9Ta11HzxKHNuDZyBnxFJmHgmZ4cEbV3zCbG9m5FcmpjigmGikWM35CvTEbMH2cavRTa3HJ2i9H4VE4tUp",
         "version": 1,
         "trace": 50,
         "depth": 4,
         "accounts": 30,
         "signatures": 1,
         "wireBytes": 1340,
-        "computeUnits": 289333,
+        "computeUnits": 286366,
         "loadedAccountsData": 2947854,
         "heapBytes": 11556,
         "feeLamports": 5000
@@ -347,9 +347,9 @@
       "item": "L",
       "check": "L1: what the launch cost the payer",
       "status": "MEASURED",
-      "detail": "22793880 lamports: the fee 5000, the rest is rent of the accounts that stay (DLMM Pro's pool, oracle, reserves, position, tick arrays; the program's record and payout vault)",
+      "detail": "22798960 lamports: the fee 5000, the rest is rent of the accounts that stay (DLMM Pro's pool, oracle, reserves, position, tick arrays; the program's record and payout vault)",
       "data": {
-        "lamports": "22793880"
+        "lamports": "22798960"
       }
     },
     {
@@ -362,7 +362,7 @@
       "item": "L",
       "check": "L: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: 9UFBFRJYLoNJ3GQuxPot3EdqZSHUJCVVeMiK4dr1rC7W, may withdraw: 9UFBFRJYLoNJ3GQuxPot3EdqZSHUJCVVeMiK4dr1rC7W, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: 71cRUAqe3EhMmVSYn6afS6H7UoM1jQ2dkRyeKTfgXuPW, may withdraw: 71cRUAqe3EhMmVSYn6afS6H7UoM1jQ2dkRyeKTfgXuPW, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "L",
@@ -386,7 +386,7 @@
       "item": "L",
       "check": "L: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner 9UFBFRJYLoNJ3GQuxPot3EdqZSHUJCVVeMiK4dr1rC7W, amount 1"
+      "detail": "owner 71cRUAqe3EhMmVSYn6afS6H7UoM1jQ2dkRyeKTfgXuPW, amount 1"
     },
     {
       "item": "L",
@@ -452,16 +452,16 @@
       "item": "C1",
       "check": "C1: the claim fits, measured",
       "status": "PASS",
-      "detail": "11 of 64 calls, depth 3 of 5, 24 of 64 accounts, 2 signatures, 981 bytes as a version 1 transaction (of 4,096), 61,150 CU, 2.13 MiB of account data, heap 6078 of 32,768 bytes (2v4iQEFDjNm81f7EWnJr5QC3z6sv4kibTAQdVRJw3RUSiAMBu9MwUish8Vocq6JcPy1Zh6om1RvH3BE9pnhhXcmz)",
+      "detail": "11 of 64 calls, depth 3 of 5, 24 of 64 accounts, 2 signatures, 981 bytes as a version 1 transaction (of 4,096), 62,650 CU, 2.13 MiB of account data, heap 6078 of 32,768 bytes (45seuj3VJNGgXLWJcciqTNSXw6idX97BnriBX3U9mf6khrCmkVESZXGNsreo5N4uegQbYRdAC692ftDedCRY9r1s)",
       "data": {
-        "signature": "2v4iQEFDjNm81f7EWnJr5QC3z6sv4kibTAQdVRJw3RUSiAMBu9MwUish8Vocq6JcPy1Zh6om1RvH3BE9pnhhXcmz",
+        "signature": "45seuj3VJNGgXLWJcciqTNSXw6idX97BnriBX3U9mf6khrCmkVESZXGNsreo5N4uegQbYRdAC692ftDedCRY9r1s",
         "version": 1,
         "trace": 11,
         "depth": 3,
         "accounts": 24,
         "signatures": 2,
         "wireBytes": 981,
-        "computeUnits": 61150,
+        "computeUnits": 62650,
         "loadedAccountsData": 2229520,
         "heapBytes": 6078,
         "feeLamports": 10000
@@ -489,16 +489,16 @@
       "item": "P1",
       "check": "P1: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "48 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 304,893 CU, 2.81 MiB of account data, heap 14328 of 32,768 bytes (4tb6FgYJ2wfEvtb8sZNqPfWErwaoiugYduBFTb9yUS6FCFNrmypx75vmAmVPm9Xy5JGWvvTh629FXh6tWMQ4wka4)",
+      "detail": "48 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 307,815 CU, 2.81 MiB of account data, heap 14328 of 32,768 bytes (3amtvV3yZAQ2TmmzUf1YLPy3v8XRoS2PYcYNQqnrYF9YPeCnr3Pc178BJVGrgzCxzX2BUyC5k3CD9hzTGPvozcmx)",
       "data": {
-        "signature": "4tb6FgYJ2wfEvtb8sZNqPfWErwaoiugYduBFTb9yUS6FCFNrmypx75vmAmVPm9Xy5JGWvvTh629FXh6tWMQ4wka4",
+        "signature": "3amtvV3yZAQ2TmmzUf1YLPy3v8XRoS2PYcYNQqnrYF9YPeCnr3Pc178BJVGrgzCxzX2BUyC5k3CD9hzTGPvozcmx",
         "version": 1,
         "trace": 48,
         "depth": 4,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 304893,
+        "computeUnits": 307815,
         "loadedAccountsData": 2951335,
         "heapBytes": 14328,
         "feeLamports": 15000
@@ -508,7 +508,7 @@
       "item": "P1",
       "check": "P1: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "304,893 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "307,815 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "P1",
@@ -580,16 +580,16 @@
       "item": "P2",
       "check": "P2: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 309,081 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (2xMc8sXqtJD92BCHSsvSjW5fvMsPtNwuXgXZmaGR541yav9CyPz5P3Esd3RnsaDTjpHzb5mUAGiyjo3E57KNnJGZ)",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 311,966 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (3qLnatZHMWvhgaT7UHEBTYaGvofdmXyDf41FmmVRY2yfwMHzmbn4GNhgnuTHAo8k8QzwUGfDdX5WMjL4RLwpRy9i)",
       "data": {
-        "signature": "2xMc8sXqtJD92BCHSsvSjW5fvMsPtNwuXgXZmaGR541yav9CyPz5P3Esd3RnsaDTjpHzb5mUAGiyjo3E57KNnJGZ",
+        "signature": "3qLnatZHMWvhgaT7UHEBTYaGvofdmXyDf41FmmVRY2yfwMHzmbn4GNhgnuTHAo8k8QzwUGfDdX5WMjL4RLwpRy9i",
         "version": 1,
         "trace": 50,
         "depth": 4,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 309081,
+        "computeUnits": 311966,
         "loadedAccountsData": 2951335,
         "heapBytes": 14408,
         "feeLamports": 15000
@@ -599,7 +599,7 @@
       "item": "P2",
       "check": "P2: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "309,081 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "311,966 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "P2",
@@ -671,16 +671,16 @@
       "item": "P3",
       "check": "P3: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "10 of 64 calls, depth 3 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 68,079 CU, 2.81 MiB of account data, heap 8462 of 32,768 bytes (4AxaHrQzU9Qgsrx8kMaugBy2ZD6KZk2Ems2vmFnvmBNRXDW62Tu7bgBzbZYUmbTbp9qbEWLcXW5RMtY7gbz8dUaS)",
+      "detail": "10 of 64 calls, depth 3 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 69,579 CU, 2.81 MiB of account data, heap 8462 of 32,768 bytes (37GgQvGkyGEaA1c5ys9WxuqwDLRzDFWX1EKPARjrFSpiqs9vit3AMKw73TEYo4cruTAvSC7XDcf9wR9ymorCEhob)",
       "data": {
-        "signature": "4AxaHrQzU9Qgsrx8kMaugBy2ZD6KZk2Ems2vmFnvmBNRXDW62Tu7bgBzbZYUmbTbp9qbEWLcXW5RMtY7gbz8dUaS",
+        "signature": "37GgQvGkyGEaA1c5ys9WxuqwDLRzDFWX1EKPARjrFSpiqs9vit3AMKw73TEYo4cruTAvSC7XDcf9wR9ymorCEhob",
         "version": 1,
         "trace": 10,
         "depth": 3,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 68079,
+        "computeUnits": 69579,
         "loadedAccountsData": 2951335,
         "heapBytes": 8462,
         "feeLamports": 15000
@@ -690,7 +690,7 @@
       "item": "P3",
       "check": "P3: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "68,079 CU: within the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "69,579 CU: within the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "P3",
@@ -750,16 +750,16 @@
       "item": "P4",
       "check": "P4: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "52 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 311,960 CU, 2.81 MiB of account data, heap 14600 of 32,768 bytes (3k1WiXzgmhH3fEGMjLSGHXcc25Jg9VannFhF9ukeHYeCqqMBP2dCMSWC1xRjNGxa7E1pFDfqKz7PfoxF4FEPLo5x)",
+      "detail": "52 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 314,845 CU, 2.81 MiB of account data, heap 14600 of 32,768 bytes (2ipXmj9SLcj3LuUYVQEvi1emJUYkVCQKLme3wLVEYN3wQyoByh37BLKTRdorCGsJBxbG789jza8gsksvpXsFwFix)",
       "data": {
-        "signature": "3k1WiXzgmhH3fEGMjLSGHXcc25Jg9VannFhF9ukeHYeCqqMBP2dCMSWC1xRjNGxa7E1pFDfqKz7PfoxF4FEPLo5x",
+        "signature": "2ipXmj9SLcj3LuUYVQEvi1emJUYkVCQKLme3wLVEYN3wQyoByh37BLKTRdorCGsJBxbG789jza8gsksvpXsFwFix",
         "version": 1,
         "trace": 52,
         "depth": 4,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 311960,
+        "computeUnits": 314845,
         "loadedAccountsData": 2951335,
         "heapBytes": 14600,
         "feeLamports": 15000
@@ -769,7 +769,7 @@
       "item": "P4",
       "check": "P4: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "311,960 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "314,845 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "P4",
@@ -847,16 +847,16 @@
       "item": "L2T",
       "check": "L2T: the launch's first part: the pool and the position, closed and empty",
       "status": "PASS",
-      "detail": "41 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 217,117 CU, 2.81 MiB of account data, heap 8594 of 32,768 bytes (KtmUMBB6gFNQnFukng7U2KpfhsbTaE1QNjcynBAUMEf7SLAdW92t2rUHhSgmhTq8Wie66dwD1jVoRJ4CbCFz4uk)",
+      "detail": "41 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 214,136 CU, 2.81 MiB of account data, heap 8594 of 32,768 bytes (5VQYA5P6AirHXFr3kMWKhXma3puqwrHxvBzfh6Mro5iGPcEEWnUimHYrdqQXnncdk46wCMiE2WmordiCgxsnusVv)",
       "data": {
-        "signature": "KtmUMBB6gFNQnFukng7U2KpfhsbTaE1QNjcynBAUMEf7SLAdW92t2rUHhSgmhTq8Wie66dwD1jVoRJ4CbCFz4uk",
+        "signature": "5VQYA5P6AirHXFr3kMWKhXma3puqwrHxvBzfh6Mro5iGPcEEWnUimHYrdqQXnncdk46wCMiE2WmordiCgxsnusVv",
         "version": 1,
         "trace": 41,
         "depth": 4,
         "accounts": 30,
         "signatures": 1,
         "wireBytes": 1338,
-        "computeUnits": 217117,
+        "computeUnits": 214136,
         "loadedAccountsData": 2947854,
         "heapBytes": 8594,
         "feeLamports": 5000
@@ -872,16 +872,16 @@
       "item": "L2T",
       "check": "L2T: the launch's second part: the supply and the sale's buy, together",
       "status": "PASS",
-      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 119,448 CU, 2.81 MiB of account data, heap 8364 of 32,768 bytes (4vEZ4AhuLiH67izKpahUgARSci6woJ4mtqeYYgJhnpYYrcnf95ofFhuzvSdGN1xoCiB49pukcVw14RomHFEBBubt)",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 128,467 CU, 2.81 MiB of account data, heap 8364 of 32,768 bytes (5ScHmdEnPZojdnAZ6u4PhenEZp54AcuUMhJQzoWTTxnL6PF4X1ujPPd469iTswngviWarY3PtQUphYFoikjYg8Vs)",
       "data": {
-        "signature": "4vEZ4AhuLiH67izKpahUgARSci6woJ4mtqeYYgJhnpYYrcnf95ofFhuzvSdGN1xoCiB49pukcVw14RomHFEBBubt",
+        "signature": "5ScHmdEnPZojdnAZ6u4PhenEZp54AcuUMhJQzoWTTxnL6PF4X1ujPPd469iTswngviWarY3PtQUphYFoikjYg8Vs",
         "version": 1,
         "trace": 16,
         "depth": 3,
         "accounts": 30,
         "signatures": 1,
         "wireBytes": 1340,
-        "computeUnits": 119448,
+        "computeUnits": 128467,
         "loadedAccountsData": 2951408,
         "heapBytes": 8364,
         "feeLamports": 5000
@@ -891,7 +891,7 @@
       "item": "L2T",
       "check": "L2T: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: 6ZGWwHXz8bDvJBFHpjiyDB2xyzeuYc2YngqRNeMvSCRh, may withdraw: 6ZGWwHXz8bDvJBFHpjiyDB2xyzeuYc2YngqRNeMvSCRh, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: 7CTSX73qGWSismiNp7DJCaVdspKyuXAnzAB7CDcqXSSP, may withdraw: 7CTSX73qGWSismiNp7DJCaVdspKyuXAnzAB7CDcqXSSP, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "L2T",
@@ -915,7 +915,7 @@
       "item": "L2T",
       "check": "L2T: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner 6ZGWwHXz8bDvJBFHpjiyDB2xyzeuYc2YngqRNeMvSCRh, amount 1"
+      "detail": "owner 7CTSX73qGWSismiNp7DJCaVdspKyuXAnzAB7CDcqXSSP, amount 1"
     },
     {
       "item": "L2T",
@@ -949,16 +949,16 @@
       "item": "K",
       "check": "K1: the program launches through Bench's config in one instruction",
       "status": "PASS",
-      "detail": "45 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 291,002 CU, 2.81 MiB of account data, heap 10748 of 32,768 bytes (38X2wdcFUVfkQiYEsJ2eWtCWJmowngU2e8xKPdvbwgHnEEvPiwScJbEejSDiCykJfjZxKsHrddeUEPx7dveQceoc)",
+      "detail": "45 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 277,502 CU, 2.81 MiB of account data, heap 10748 of 32,768 bytes (3LRZeXaTdP7Mqn8hijJR6N7kVckBQNXTc8TUCxWX2GGMdmnKsTTz7usoCxtQruZiM6t3k2ByrJLc4ykEzZFpZJQx)",
       "data": {
-        "signature": "38X2wdcFUVfkQiYEsJ2eWtCWJmowngU2e8xKPdvbwgHnEEvPiwScJbEejSDiCykJfjZxKsHrddeUEPx7dveQceoc",
+        "signature": "3LRZeXaTdP7Mqn8hijJR6N7kVckBQNXTc8TUCxWX2GGMdmnKsTTz7usoCxtQruZiM6t3k2ByrJLc4ykEzZFpZJQx",
         "version": 1,
         "trace": 45,
         "depth": 4,
         "accounts": 31,
         "signatures": 1,
         "wireBytes": 1372,
-        "computeUnits": 291002,
+        "computeUnits": 277502,
         "loadedAccountsData": 2948006,
         "heapBytes": 10748,
         "feeLamports": 5000
@@ -968,7 +968,7 @@
       "item": "K1",
       "check": "K1: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: 5ve9BRtDdrgbAYAhYc1wt575YQdS9ebpiPG8dHm24ZRQ, may withdraw: 5ve9BRtDdrgbAYAhYc1wt575YQdS9ebpiPG8dHm24ZRQ, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: 814mFBj8zRLDd4fxDyJ873PTGx2x4tVzu83n6EG9bc2p, may withdraw: 814mFBj8zRLDd4fxDyJ873PTGx2x4tVzu83n6EG9bc2p, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "K1",
@@ -992,7 +992,7 @@
       "item": "K1",
       "check": "K1: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner 5ve9BRtDdrgbAYAhYc1wt575YQdS9ebpiPG8dHm24ZRQ, amount 1"
+      "detail": "owner 814mFBj8zRLDd4fxDyJ873PTGx2x4tVzu83n6EG9bc2p, amount 1"
     },
     {
       "item": "K1",
@@ -1058,9 +1058,9 @@
       "item": "K3",
       "check": "K3: the claim fits, measured",
       "status": "PASS",
-      "detail": "11 of 64 calls, depth 3 of 5, 24 of 64 accounts, 2 signatures, 981 bytes as a version 1 transaction (of 4,096), 67,150 CU, 2.13 MiB of account data, heap 6078 of 32,768 bytes (3jgZA1sU6MPH8TZ1TNQrYsfAwzPW7iQNrK5j7zeuGqWzzmdcAqMAZGu1Jmugwb32atMQdZNmQefEpgpuiyo13RPM)",
+      "detail": "11 of 64 calls, depth 3 of 5, 24 of 64 accounts, 2 signatures, 981 bytes as a version 1 transaction (of 4,096), 67,150 CU, 2.13 MiB of account data, heap 6078 of 32,768 bytes (4668LWnZQzGKc6LfHZn4WKaW8eUKPhjNoxQUdoZdk6haRDcgJuSbtdPfRPFhhGR95aaUBhKjro2UaC53ZPrGbyyN)",
       "data": {
-        "signature": "3jgZA1sU6MPH8TZ1TNQrYsfAwzPW7iQNrK5j7zeuGqWzzmdcAqMAZGu1Jmugwb32atMQdZNmQefEpgpuiyo13RPM",
+        "signature": "4668LWnZQzGKc6LfHZn4WKaW8eUKPhjNoxQUdoZdk6haRDcgJuSbtdPfRPFhhGR95aaUBhKjro2UaC53ZPrGbyyN",
         "version": 1,
         "trace": 11,
         "depth": 3,
@@ -1095,16 +1095,16 @@
       "item": "K3",
       "check": "K3: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "48 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 310,798 CU, 2.81 MiB of account data, heap 14328 of 32,768 bytes (2eei5Dhod85caPhAWzMaZY3r3jm86ph7WFpqv74wzqx8pnd4EAH7GfKUvQuu98CiqXptfws1hSzpsnUsfDx1izUS)",
+      "detail": "48 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 306,298 CU, 2.81 MiB of account data, heap 14328 of 32,768 bytes (iNq7B6mNm3rNnBqSzsjziU34o7qFJkqQh7S4G2MeJ4KWwDmw7E5s84vvxYV4o44NmUDJryscLyij271NDxQHego)",
       "data": {
-        "signature": "2eei5Dhod85caPhAWzMaZY3r3jm86ph7WFpqv74wzqx8pnd4EAH7GfKUvQuu98CiqXptfws1hSzpsnUsfDx1izUS",
+        "signature": "iNq7B6mNm3rNnBqSzsjziU34o7qFJkqQh7S4G2MeJ4KWwDmw7E5s84vvxYV4o44NmUDJryscLyij271NDxQHego",
         "version": 1,
         "trace": 48,
         "depth": 4,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 310798,
+        "computeUnits": 306298,
         "loadedAccountsData": 2951335,
         "heapBytes": 14328,
         "feeLamports": 15000
@@ -1114,7 +1114,7 @@
       "item": "K3",
       "check": "K3: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "310,798 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "306,298 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "K3",
@@ -1186,16 +1186,16 @@
       "item": "K4",
       "check": "K4: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 314,949 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (589G4y4U5o6W3AdHzbSxscnecm6b4Drj1hdFqz866i1stiRAqWmtWU682a82cVTkBvVq1XRpD92KFb6QsPDmqxES)",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 310,449 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (f2WKfXMtjxbGxd3LtsJg14yskandAHdzKbHpSHerc3iDwxX9HuxGnVBkLpMBoVP2FTn3xDsMeG8TfDXQY9V3fdy)",
       "data": {
-        "signature": "589G4y4U5o6W3AdHzbSxscnecm6b4Drj1hdFqz866i1stiRAqWmtWU682a82cVTkBvVq1XRpD92KFb6QsPDmqxES",
+        "signature": "f2WKfXMtjxbGxd3LtsJg14yskandAHdzKbHpSHerc3iDwxX9HuxGnVBkLpMBoVP2FTn3xDsMeG8TfDXQY9V3fdy",
         "version": 1,
         "trace": 50,
         "depth": 4,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 314949,
+        "computeUnits": 310449,
         "loadedAccountsData": 2951335,
         "heapBytes": 14408,
         "feeLamports": 15000
@@ -1205,7 +1205,7 @@
       "item": "K4",
       "check": "K4: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "314,949 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "310,449 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "K4",
@@ -1265,16 +1265,16 @@
       "item": "K",
       "check": "K5: through the config, the launch in one instruction still lands with all 12 future addresses funded beforehand",
       "status": "PASS",
-      "detail": "63 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 298,877 CU, 2.82 MiB of account data, heap 11060 of 32,768 bytes (3DtDRdGv7igEpktg1fKtjVxscwRzDJ7Eyp3SVPh6eDwinLd37FRskUZ6MwPAwxUFo7HAkMSYMgEf5rEpk2E3hoQY)",
+      "detail": "63 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 300,398 CU, 2.82 MiB of account data, heap 11060 of 32,768 bytes (39fzLQgCUZW3sGMMEBtd3aXK99bpf6AdByyT53NJ8MK252W9DhCSM4gC9gbVinYiTwf3p8Kqb53RK9bxhx54smGv)",
       "data": {
-        "signature": "3DtDRdGv7igEpktg1fKtjVxscwRzDJ7Eyp3SVPh6eDwinLd37FRskUZ6MwPAwxUFo7HAkMSYMgEf5rEpk2E3hoQY",
+        "signature": "39fzLQgCUZW3sGMMEBtd3aXK99bpf6AdByyT53NJ8MK252W9DhCSM4gC9gbVinYiTwf3p8Kqb53RK9bxhx54smGv",
         "version": 1,
         "trace": 63,
         "depth": 4,
         "accounts": 31,
         "signatures": 1,
         "wireBytes": 1372,
-        "computeUnits": 298877,
+        "computeUnits": 300398,
         "loadedAccountsData": 2951853,
         "heapBytes": 11060,
         "feeLamports": 5000
@@ -1284,7 +1284,7 @@
       "item": "K5",
       "check": "K5: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: AjoS37wVbnGmqQFzSykZK5twPtfqbhihqBy4kGkBXb4M, may withdraw: AjoS37wVbnGmqQFzSykZK5twPtfqbhihqBy4kGkBXb4M, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: FP2H4dHQVRVnVysVvf59caD7CQgiXDocNvDBxKMTR8fK, may withdraw: FP2H4dHQVRVnVysVvf59caD7CQgiXDocNvDBxKMTR8fK, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "K5",
@@ -1308,7 +1308,7 @@
       "item": "K5",
       "check": "K5: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner AjoS37wVbnGmqQFzSykZK5twPtfqbhihqBy4kGkBXb4M, amount 1"
+      "detail": "owner FP2H4dHQVRVnVysVvf59caD7CQgiXDocNvDBxKMTR8fK, amount 1"
     },
     {
       "item": "K5",
@@ -1326,16 +1326,16 @@
       "item": "K",
       "check": "K6: through the config, with all 12 future addresses funded beforehand, the launch in two transactions, part 1",
       "status": "PASS",
-      "detail": "49 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1370 bytes as a version 1 transaction (of 4,096), 221,677 CU, 2.81 MiB of account data, heap 7244 of 32,768 bytes (3LFZr4ssaRgcU2AYBUKp3vZC3ata8pQZurqFBys8Ds96Md19pWBgHJXWmtwTTeeUyX76WGgKxaWuNSUN3jfMD5zq)",
+      "detail": "49 of 64 calls, depth 4 of 5, 31 of 64 accounts, 1 signatures, 1370 bytes as a version 1 transaction (of 4,096), 235,177 CU, 2.81 MiB of account data, heap 7244 of 32,768 bytes (4Fw7Q7Swb1QJcZPaSoHBP1gVnwFPqyCU1juZWtXoZceFdAqMiehyhsgRkKoJY4bvcgF9MBQwNZzVmN9PqDQwueXk)",
       "data": {
-        "signature": "3LFZr4ssaRgcU2AYBUKp3vZC3ata8pQZurqFBys8Ds96Md19pWBgHJXWmtwTTeeUyX76WGgKxaWuNSUN3jfMD5zq",
+        "signature": "4Fw7Q7Swb1QJcZPaSoHBP1gVnwFPqyCU1juZWtXoZceFdAqMiehyhsgRkKoJY4bvcgF9MBQwNZzVmN9PqDQwueXk",
         "version": 1,
         "trace": 49,
         "depth": 4,
         "accounts": 31,
         "signatures": 1,
         "wireBytes": 1370,
-        "computeUnits": 221677,
+        "computeUnits": 235177,
         "loadedAccountsData": 2951688,
         "heapBytes": 7244,
         "feeLamports": 5000
@@ -1345,16 +1345,16 @@
       "item": "K",
       "check": "K6: through the config, with all 12 future addresses funded beforehand, the launch in two transactions, part 2",
       "status": "PASS",
-      "detail": "16 of 64 calls, depth 3 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 125,975 CU, 2.82 MiB of account data, heap 8644 of 32,768 bytes (3cKTz7eNV5CoZ5399bQFVCVFmRCk2ce5ku9T8m858WJMRomuBgKVhQgCgy7zSt5gY6XYF1U4UBzPWmxkdYhNfNqn)",
+      "detail": "16 of 64 calls, depth 3 of 5, 31 of 64 accounts, 1 signatures, 1372 bytes as a version 1 transaction (of 4,096), 121,475 CU, 2.82 MiB of account data, heap 8644 of 32,768 bytes (4G6kMFTG9k7RjYhPZSCHQC7s3xBL1ikZDQCMLCJQkfNFhUu4juzEtMqJD4YAbDiqrC2qWaiHQYg5jvNr7QBvC3yC)",
       "data": {
-        "signature": "3cKTz7eNV5CoZ5399bQFVCVFmRCk2ce5ku9T8m858WJMRomuBgKVhQgCgy7zSt5gY6XYF1U4UBzPWmxkdYhNfNqn",
+        "signature": "4G6kMFTG9k7RjYhPZSCHQC7s3xBL1ikZDQCMLCJQkfNFhUu4juzEtMqJD4YAbDiqrC2qWaiHQYg5jvNr7QBvC3yC",
         "version": 1,
         "trace": 16,
         "depth": 3,
         "accounts": 31,
         "signatures": 1,
         "wireBytes": 1372,
-        "computeUnits": 125975,
+        "computeUnits": 121475,
         "loadedAccountsData": 2951853,
         "heapBytes": 8644,
         "feeLamports": 5000
@@ -1364,7 +1364,7 @@
       "item": "K6",
       "check": "K6: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: GDZJZqA3Fa55qmtHf2pSAVwqPta52jUUZJKawA2biJoY, may withdraw: GDZJZqA3Fa55qmtHf2pSAVwqPta52jUUZJKawA2biJoY, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: 2CDCa73fcxrm5fdu3KaxwQqWFZDW1fbXEXNCshtvb3q9, may withdraw: 2CDCa73fcxrm5fdu3KaxwQqWFZDW1fbXEXNCshtvb3q9, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "K6",
@@ -1388,7 +1388,7 @@
       "item": "K6",
       "check": "K6: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner GDZJZqA3Fa55qmtHf2pSAVwqPta52jUUZJKawA2biJoY, amount 1"
+      "detail": "owner 2CDCa73fcxrm5fdu3KaxwQqWFZDW1fbXEXNCshtvb3q9, amount 1"
     },
     {
       "item": "K6",
@@ -1412,16 +1412,16 @@
       "item": "X",
       "check": "X1: the launch in two transactions instead, part 1",
       "status": "PASS",
-      "detail": "59 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 227,998 CU, 2.81 MiB of account data, heap 8906 of 32,768 bytes (4PZCXFRfQQAtJ6rckmyAxViB5xdqu494tUfFiqWjyJ5yeNNPuag5rSMTV3aY7vQXYYF2ZGW9bPYqgSTx9fxEDV7k)",
+      "detail": "59 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 248,979 CU, 2.81 MiB of account data, heap 8906 of 32,768 bytes (5Bbdi3Sg5EAkECqK8TcKSiZf3cD1Wn5WJjHryXWcY1N8dyw43uBDv1USGsWMTyjxFpykZUYP8bzD5bA29Zcu4aNB)",
       "data": {
-        "signature": "4PZCXFRfQQAtJ6rckmyAxViB5xdqu494tUfFiqWjyJ5yeNNPuag5rSMTV3aY7vQXYYF2ZGW9bPYqgSTx9fxEDV7k",
+        "signature": "5Bbdi3Sg5EAkECqK8TcKSiZf3cD1Wn5WJjHryXWcY1N8dyw43uBDv1USGsWMTyjxFpykZUYP8bzD5bA29Zcu4aNB",
         "version": 1,
         "trace": 59,
         "depth": 4,
         "accounts": 30,
         "signatures": 1,
         "wireBytes": 1338,
-        "computeUnits": 227998,
+        "computeUnits": 248979,
         "loadedAccountsData": 2951600,
         "heapBytes": 8906,
         "feeLamports": 5000
@@ -1431,16 +1431,16 @@
       "item": "X",
       "check": "X1: the launch in two transactions instead, part 2",
       "status": "PASS",
-      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 115,133 CU, 2.81 MiB of account data, heap 8468 of 32,768 bytes (UkjDxaoWjbByioU57YZNbT1hrebZPAjFEZHSzAxJESDmjwzv6nXaE4V2oDWj3tiRGBZxXvntjvQ3RxJa5P2Tiyv)",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 118,114 CU, 2.81 MiB of account data, heap 8468 of 32,768 bytes (3iJm82AutHDDnXzqoZCP7kMd8FZ5K2BppQfUQ1SWCJp7BRonxrpkgDbzfp8xWmNbLHkuJGV6q9PZvJdQRNUHk356)",
       "data": {
-        "signature": "UkjDxaoWjbByioU57YZNbT1hrebZPAjFEZHSzAxJESDmjwzv6nXaE4V2oDWj3tiRGBZxXvntjvQ3RxJa5P2Tiyv",
+        "signature": "3iJm82AutHDDnXzqoZCP7kMd8FZ5K2BppQfUQ1SWCJp7BRonxrpkgDbzfp8xWmNbLHkuJGV6q9PZvJdQRNUHk356",
         "version": 1,
         "trace": 16,
         "depth": 3,
         "accounts": 30,
         "signatures": 1,
         "wireBytes": 1340,
-        "computeUnits": 115133,
+        "computeUnits": 118114,
         "loadedAccountsData": 2951637,
         "heapBytes": 8468,
         "feeLamports": 5000
@@ -1450,7 +1450,7 @@
       "item": "X1",
       "check": "X1: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: C5sJRg81q8JacG68L488uqTbsSUj1y4GejnR94bXos26, may withdraw: C5sJRg81q8JacG68L488uqTbsSUj1y4GejnR94bXos26, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: 4DzmMnBgcXavPS2pPu9DStA7gp8e59KkNJK1puc1x7hx, may withdraw: 4DzmMnBgcXavPS2pPu9DStA7gp8e59KkNJK1puc1x7hx, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "X1",
@@ -1474,7 +1474,7 @@
       "item": "X1",
       "check": "X1: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner C5sJRg81q8JacG68L488uqTbsSUj1y4GejnR94bXos26, amount 1"
+      "detail": "owner 4DzmMnBgcXavPS2pPu9DStA7gp8e59KkNJK1puc1x7hx, amount 1"
     },
     {
       "item": "X1",
@@ -1492,16 +1492,16 @@
       "item": "X2",
       "check": "X2: the pull fits one transaction, Bench's own work and the tip stand-in included",
       "status": "PASS",
-      "detail": "56 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 320,162 CU, 2.81 MiB of account data, heap 14512 of 32,768 bytes (5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW)",
+      "detail": "56 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 314,099 CU, 2.81 MiB of account data, heap 14512 of 32,768 bytes (3Kz8zRcg8MMnrmYaLZ9LavrY81eFPdV9DWoNGyn2XBqXiudjB7qwsvDvLT2FjvAAjPJEd8TRp55j2rrkhz6PwDUB)",
       "data": {
-        "signature": "5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW",
+        "signature": "3Kz8zRcg8MMnrmYaLZ9LavrY81eFPdV9DWoNGyn2XBqXiudjB7qwsvDvLT2FjvAAjPJEd8TRp55j2rrkhz6PwDUB",
         "version": 1,
         "trace": 56,
         "depth": 4,
         "accounts": 35,
         "signatures": 2,
         "wireBytes": 1555,
-        "computeUnits": 320162,
+        "computeUnits": 314099,
         "loadedAccountsData": 2951591,
         "heapBytes": 14512,
         "feeLamports": 15000
@@ -1511,7 +1511,7 @@
       "item": "X2",
       "check": "X2: against Bench's own budget",
       "status": "MEASURED",
-      "detail": "320,162 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+      "detail": "314,099 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
     },
     {
       "item": "X2",
@@ -1571,16 +1571,16 @@
       "item": "X",
       "check": "X3: with a one-time key for the position's NFT, the two-part launch, part 1",
       "status": "PASS",
-      "detail": "53 of 64 calls, depth 4 of 5, 30 of 64 accounts, 2 signatures, 1402 bytes as a version 1 transaction (of 4,096), 242,746 CU, 2.81 MiB of account data, heap 8906 of 32,768 bytes (2uHhFjcas6NTNLxFegVzCYzE5CBwcW8y4VSnqmcBg4z1n7MPhaSaakB4RSRnQRY8zbefPZPQrvzB3fjVTVRVwuaF)",
+      "detail": "53 of 64 calls, depth 4 of 5, 30 of 64 accounts, 2 signatures, 1402 bytes as a version 1 transaction (of 4,096), 230,746 CU, 2.81 MiB of account data, heap 8906 of 32,768 bytes (5Yhs5P8622TYQ5ipMpBPJE48DWEKgswD8EAFbbrLerzhTwU2hr6aSUenhJJaYBG4gruKhFztQKNYcAXrvhaK2ryC)",
       "data": {
-        "signature": "2uHhFjcas6NTNLxFegVzCYzE5CBwcW8y4VSnqmcBg4z1n7MPhaSaakB4RSRnQRY8zbefPZPQrvzB3fjVTVRVwuaF",
+        "signature": "5Yhs5P8622TYQ5ipMpBPJE48DWEKgswD8EAFbbrLerzhTwU2hr6aSUenhJJaYBG4gruKhFztQKNYcAXrvhaK2ryC",
         "version": 1,
         "trace": 53,
         "depth": 4,
         "accounts": 30,
         "signatures": 2,
         "wireBytes": 1402,
-        "computeUnits": 242746,
+        "computeUnits": 230746,
         "loadedAccountsData": 2950455,
         "heapBytes": 8906,
         "feeLamports": 10000
@@ -1590,16 +1590,16 @@
       "item": "X",
       "check": "X3: with a one-time key for the position's NFT, the two-part launch, part 2",
       "status": "PASS",
-      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 125,614 CU, 2.81 MiB of account data, heap 8468 of 32,768 bytes (2JpshKyXjF45yk4JkphrZ7SsKATuLTypuU6yyirPe2ZtVU1mRmYxs9Ka2WDq1DxkDFwcz4rwcAS48DSFRHftqf6X)",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 118,114 CU, 2.81 MiB of account data, heap 8468 of 32,768 bytes (5CGUKXaKdmY12j3Pgk1NnZQ2ym8xcd6MAwxMjwZy9SuQCUcqn7JTnv8zV44qYAtyLVcDi6JB1xg4Mjt3kAdB64Nm)",
       "data": {
-        "signature": "2JpshKyXjF45yk4JkphrZ7SsKATuLTypuU6yyirPe2ZtVU1mRmYxs9Ka2WDq1DxkDFwcz4rwcAS48DSFRHftqf6X",
+        "signature": "5CGUKXaKdmY12j3Pgk1NnZQ2ym8xcd6MAwxMjwZy9SuQCUcqn7JTnv8zV44qYAtyLVcDi6JB1xg4Mjt3kAdB64Nm",
         "version": 1,
         "trace": 16,
         "depth": 3,
         "accounts": 30,
         "signatures": 1,
         "wireBytes": 1340,
-        "computeUnits": 125614,
+        "computeUnits": 118114,
         "loadedAccountsData": 2951637,
         "heapBytes": 8468,
         "feeLamports": 5000
@@ -1609,7 +1609,7 @@
       "item": "X3",
       "check": "X3: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
       "status": "PASS",
-      "detail": "may add: BtZEM2susVHjTktYTzExnsxWcUTGrfNLLxftJmPGVhXW, may withdraw: BtZEM2susVHjTktYTzExnsxWcUTGrfNLLxftJmPGVhXW, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+      "detail": "may add: AhYaiaCJg5RZxKyarwemheqUb7avJt7BxCm1YWVVYxm4, may withdraw: AhYaiaCJg5RZxKyarwemheqUb7avJt7BxCm1YWVVYxm4, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
     },
     {
       "item": "X3",
@@ -1633,7 +1633,7 @@
       "item": "X3",
       "check": "X3: the position's NFT belongs to the program's token state",
       "status": "PASS",
-      "detail": "owner BtZEM2susVHjTktYTzExnsxWcUTGrfNLLxftJmPGVhXW, amount 1"
+      "detail": "owner AhYaiaCJg5RZxKyarwemheqUb7avJt7BxCm1YWVVYxm4, amount 1"
     },
     {
       "item": "X3",
@@ -1646,6 +1646,486 @@
       "check": "X3: nothing is left at the launch's own temporary addresses",
       "status": "PASS",
       "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "E",
+      "check": "E1: right after the token is created, the first part: the pool and the position, closed and empty",
+      "status": "PASS",
+      "detail": "41 of 64 calls, depth 4 of 5, 30 of 64 accounts, 1 signatures, 1338 bytes as a version 1 transaction (of 4,096), 208,117 CU, 2.81 MiB of account data, heap 8594 of 32,768 bytes (3HEwxkkZks1aD8mY1enE98jtBFi6UdAyT3VCf2krDHwcWJko8w4D3Awugr1vBaKXn8XC4Eu71bWGJnVCUFTEnm8h)",
+      "data": {
+        "signature": "3HEwxkkZks1aD8mY1enE98jtBFi6UdAyT3VCf2krDHwcWJko8w4D3Awugr1vBaKXn8XC4Eu71bWGJnVCUFTEnm8h",
+        "version": 1,
+        "trace": 41,
+        "depth": 4,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1338,
+        "computeUnits": 208117,
+        "loadedAccountsData": 2947854,
+        "heapBytes": 8594,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "E",
+      "check": "E1: the waiting pool is closed to everyone but the program's token state",
+      "status": "PASS",
+      "detail": "may add: 9cgzYydkAJPnLS9oLDcp4YVs5SE8MCH1WtVXf3ay6Dp8, may withdraw: 9cgzYydkAJPnLS9oLDcp4YVs5SE8MCH1WtVXf3ay6Dp8, target reached: false"
+    },
+    {
+      "item": "E",
+      "check": "E2: right after the first part, nobody can buy in the waiting pool (DLMM Pro: no liquidity)",
+      "status": "PASS",
+      "detail": "refused, LiquidityIsZero (6023): Program log: AnchorError occurred. Error Code: LiquidityIsZero. Error Number: 6023. Error Message: Liquidity is zero. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1787"
+    },
+    {
+      "item": "E2",
+      "check": "E2: an outsider can't open liquidity in the pool",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "E2",
+      "check": "E2: an outsider can't place a buy order",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "E",
+      "check": "E2: right after the first part, nobody can create the token's launch pool again",
+      "status": "PASS",
+      "detail": "refused, error (0): Program 11111111111111111111111111111111 failed: custom program error: 0x0 | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x0"
+    },
+    {
+      "item": "E",
+      "check": "E3: a week passes",
+      "status": "INFO",
+      "detail": "the copy's clock moved from 1795176874 to 1795781674 (7.00 days)"
+    },
+    {
+      "item": "E",
+      "check": "E3: a week later, nobody can buy in the waiting pool (DLMM Pro: no liquidity)",
+      "status": "PASS",
+      "detail": "refused, LiquidityIsZero (6023): Program log: AnchorError occurred. Error Code: LiquidityIsZero. Error Number: 6023. Error Message: Liquidity is zero. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1787"
+    },
+    {
+      "item": "E3",
+      "check": "E3: an outsider can't open liquidity in the pool",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "E3",
+      "check": "E3: an outsider can't place a buy order",
+      "status": "PASS",
+      "detail": "refused, InvalidActivationAccess (6040): Program log: AnchorError thrown in programs/dlmm-pro/src/instructions/instruction_common/pool_utils.rs:38. Error Code: InvalidActivationAccess. Error Number: 6040. Error Message: Invalid activation access. | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x1798"
+    },
+    {
+      "item": "E",
+      "check": "E3: a week later, nobody can create the token's launch pool again",
+      "status": "PASS",
+      "detail": "refused, error (0): Program 11111111111111111111111111111111 failed: custom program error: 0x0 | Program dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n failed: custom program error: 0x0"
+    },
+    {
+      "item": "E",
+      "check": "E4: a week later the close's second part lands: the supply and the sale's buy",
+      "status": "PASS",
+      "detail": "16 of 64 calls, depth 3 of 5, 30 of 64 accounts, 1 signatures, 1340 bytes as a version 1 transaction (of 4,096), 122,780 CU, 2.81 MiB of account data, heap 8572 of 32,768 bytes (3iDhvY1jKnMs33HZ31X8fi2upMywkzTte4Qu2cnUHDhHFzXAdmZw61njhuQb27YomVstv4jC7UmcQV3ZVuHj47YP)",
+      "data": {
+        "signature": "3iDhvY1jKnMs33HZ31X8fi2upMywkzTte4Qu2cnUHDhHFzXAdmZw61njhuQb27YomVstv4jC7UmcQV3ZVuHj47YP",
+        "version": 1,
+        "trace": 16,
+        "depth": 3,
+        "accounts": 30,
+        "signatures": 1,
+        "wireBytes": 1340,
+        "computeUnits": 122780,
+        "loadedAccountsData": 2951701,
+        "heapBytes": 8572,
+        "feeLamports": 5000
+      }
+    },
+    {
+      "item": "E4",
+      "check": "E4: the pool is closed to everyone but the program's token state, until a swap reaches the top of the range",
+      "status": "PASS",
+      "detail": "may add: 9cgzYydkAJPnLS9oLDcp4YVs5SE8MCH1WtVXf3ay6Dp8, may withdraw: 9cgzYydkAJPnLS9oLDcp4YVs5SE8MCH1WtVXf3ay6Dp8, swaps open to all: true, target 621711786060421 bps of the floor's sqrt price (the top's: 621711786060421), reached: false"
+    },
+    {
+      "item": "E4",
+      "check": "E4: the price's bytes the program reads (360 to 376) are the price the SDK decodes, and differ from the floor's beside them (344)",
+      "status": "PASS",
+      "detail": "bytes 360: 1396597416489445894 (the SDK's price 1396597416489445894); bytes 344: 1271022421679601317 (the SDK's floor 1271022421679601317)"
+    },
+    {
+      "item": "E4",
+      "check": "E4: the pool is a launch pool",
+      "status": "PASS",
+      "detail": "pool type LaunchPool"
+    },
+    {
+      "item": "E4",
+      "check": "E4: the program's position holds the supply in one range, from the floor to the top",
+      "status": "PASS",
+      "detail": "1 slot(s); slot 0 from -53504 to 443584"
+    },
+    {
+      "item": "E4",
+      "check": "E4: the position's NFT belongs to the program's token state",
+      "status": "PASS",
+      "detail": "owner 9cgzYydkAJPnLS9oLDcp4YVs5SE8MCH1WtVXf3ay6Dp8, amount 1"
+    },
+    {
+      "item": "E4",
+      "check": "E4: the sale's buy spent the whole sale and its tokens are in the payout vault",
+      "status": "PASS",
+      "detail": "vault 3, payout vault 1888214069361 tokens (base units), the swap took 10000000000 lamports and gave 1888214069361; the price after it is 1.2074 times the floor"
+    },
+    {
+      "item": "E4",
+      "check": "E4: nothing is left at the launch's own temporary addresses",
+      "status": "PASS",
+      "detail": "launch payer 0, launch wrapped SOL 0, proof account 0 lamports"
+    },
+    {
+      "item": "E",
+      "check": "E5: after the sale's buy, the pool that waited a week stands exactly where the token launched in one go stands",
+      "status": "PASS",
+      "detail": "price 1.207358 and 1.207358 times the floor; the sale's tokens 1888214069361 and 1888214069361"
+    },
+    {
+      "item": "E",
+      "check": "E5: the next buy gets the same tokens for the same fee in both: nothing in the pool ran on during the week",
+      "status": "PASS",
+      "detail": "tokens 1576669240142 and 1576669240142; fee 150000000 and 150000000 lamports (1.5% and 1.5%)"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 312,181 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (2vosvXrHMrEjySx5CPRRoR7FJ5AA9zshWFQ2EeLAJNkeTBjCQLysMGMWEh2ipxQB4BoxYUvqNNBMvbXrwcz8FC7e)",
+      "data": {
+        "signature": "2vosvXrHMrEjySx5CPRRoR7FJ5AA9zshWFQ2EeLAJNkeTBjCQLysMGMWEh2ipxQB4BoxYUvqNNBMvbXrwcz8FC7e",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 312181,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14408,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "E6",
+      "check": "E6: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "312,181 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "E6",
+      "check": "E6: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 60003752 lamports; Meteora's fees 60003750, the partner's 0; the difference 2"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 239999999 (Bench 119999999), from the position 19699999999, from the sale 492499, the order's 1000000 and back 503751 (of which the order's fee share 3750): the owner got 19819996249, expected 19819996249 lamports"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 492499 lamports out; fees: LPs 0, Meteora 3750, limit order 3750, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "E6",
+      "check": "E6: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 4; Program log: pulled: at the floor already false, fees 239999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 19819996249, bench 119999999, tokens back 17535116690287"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "E6",
+      "check": "E6: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: E6: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 307,485 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (4jJB69qZNjXkQ2gxbSAez7bCn6RAVqZEJuw2pUBKkEdnDNAhP82XESjYfMrFZJrTvc7WLw1er4J4Z9WCyFs3ynPK)",
+      "data": {
+        "signature": "4jJB69qZNjXkQ2gxbSAez7bCn6RAVqZEJuw2pUBKkEdnDNAhP82XESjYfMrFZJrTvc7WLw1er4J4Z9WCyFs3ynPK",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 307485,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14408,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "307,485 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 2730002852 lamports; Meteora's fees 2730002850, the partner's 0; the difference 2"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 10919999999 (Bench 5459999999), from the position 986349999999, from the sale 494299, the order's 1000000 and back 502851 (of which the order's fee share 2850): the owner got 991809997149, expected 991809997149 lamports"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 494299 lamports out; fees: LPs 0, Meteora 2850, limit order 2850, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 13; Program log: pulled: at the floor already false, fees 10919999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 991809997149, bench 5459999999, tokens back 1927775976048"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "M1-pull1",
+      "check": "M1-pull1: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: M1-pull1: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 307,448 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (3rxjHQaEMpCpADM7tDM4t21k7sG9SFj6DxwSpZJcf8SRGSvbXXd3VQ8skqMpGTU235QJn2TDvrqoiYASLpJdbbHo)",
+      "data": {
+        "signature": "3rxjHQaEMpCpADM7tDM4t21k7sG9SFj6DxwSpZJcf8SRGSvbXXd3VQ8skqMpGTU235QJn2TDvrqoiYASLpJdbbHo",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 307448,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14408,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "307,448 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 3861003754 lamports; Meteora's fees 3861003750, the partner's 0; the difference 4"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 4523999999 (Bench 2261999999), from the position 994344999999, from the sale 498199, the order's 1000000 and back 500901 (of which the order's fee share 900): the owner got 996606999099, expected 996606999099 lamports"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 498199 lamports out; fees: LPs 0, Meteora 900, limit order 900, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 3; Program log: pulled: at the floor already false, fees 4523999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 996606999099, bench 2261999999, tokens back 17581825022"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "M1-pull2",
+      "check": "M1-pull2: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: M1-pull2: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the pull fits one transaction, Bench's own work and the tip stand-in included",
+      "status": "PASS",
+      "detail": "50 of 64 calls, depth 4 of 5, 35 of 64 accounts, 2 signatures, 1555 bytes as a version 1 transaction (of 4,096), 309,399 CU, 2.81 MiB of account data, heap 14408 of 32,768 bytes (5jqsWkCZ7g5Qmgghm3xuQdfLWLf5A7mMHhRSBkWrwiWmF41tJPCG5XvJGXZdJJZj2mQbULgE4Aycz8PDxs9Lz7YP)",
+      "data": {
+        "signature": "5jqsWkCZ7g5Qmgghm3xuQdfLWLf5A7mMHhRSBkWrwiWmF41tJPCG5XvJGXZdJJZj2mQbULgE4Aycz8PDxs9Lz7YP",
+        "version": 1,
+        "trace": 50,
+        "depth": 4,
+        "accounts": 35,
+        "signatures": 2,
+        "wireBytes": 1555,
+        "computeUnits": 309399,
+        "loadedAccountsData": 2951335,
+        "heapBytes": 14408,
+        "feeLamports": 15000
+      }
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: against Bench's own budget",
+      "status": "MEASURED",
+      "detail": "309,399 CU: over the app's 300,000, within the relay's 400,000; 2.81 MiB of account data, within Bench's 8 MiB (the transaction asked for no more)"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the price ends exactly on the floor",
+      "status": "PASS",
+      "detail": "1 times the floor"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: no SOL of the position is left in the pool: its SOL reserve holds only Meteora's and the partner's uncollected fees",
+      "status": "PASS",
+      "detail": "reserve 11550000902 lamports; Meteora's fees 11550000900, the partner's 0; the difference 2"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the owner gets everything the pull freed but Bench's half of the fees",
+      "status": "PASS",
+      "detail": "fees 46199999999 (Bench 23099999999), from the position 9942249999999, from the sale 498199, the order's 1000000 and back 500901 (of which the order's fee share 900): the owner got 9965349999099, expected 9965349999099 lamports"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the sale into the program's own buy order",
+      "status": "MEASURED",
+      "detail": "105318100 tokens in, 498199 lamports out; fees: LPs 0, Meteora 900, limit order 900, referral 0; on input false, in token X false"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: Bench's payer gets all lent rent back (the buy order's too) and pays only the fee and the tip",
+      "status": "PASS",
+      "detail": "the payer paid 16000 lamports; fee 15000 + tip 1,000"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the tokens are back in the position, from the floor up (a few base units of rounding may stay in the vault)",
+      "status": "PASS",
+      "detail": "vault 1; Program log: pulled: at the floor already false, fees 46199999999, sold 105318100 tokens, payer lent 0 to the order, owner paid 9965349999099, bench 23099999999, tokens back 208491138392"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the buy order, its NFT, the NFT's account and the pull's wrapped-SOL account are closed",
+      "status": "PASS",
+      "detail": "closed, closed, closed, closed"
+    },
+    {
+      "item": "M2-pull1",
+      "check": "M2-pull1: the pool is still closed",
+      "status": "PASS",
+      "detail": "target reached: false"
+    },
+    {
+      "item": "S1",
+      "check": "S1: M2-pull1: each DLMM Pro call of the pull is the SDK's own instruction for that step (accounts in order, data)",
+      "status": "PASS",
+      "detail": "all 8 DLMM Pro calls at stack height 2 match the SDK's instructions (0 events skipped)"
+    },
+    {
+      "item": "M",
+      "check": "M: two tokens bought the same way have the same market cap and the same SOL in the pool at every step (nobody else can add liquidity)",
+      "status": "PASS",
+      "detail": "13 steps compared, from 0 to 1000 SOL paid in"
+    },
+    {
+      "item": "M",
+      "check": "M: every recorded market cap lies on the curve the pool's liquidity gives (one position from the floor up)",
+      "status": "PASS",
+      "detail": "largest difference 8.37e-14%"
     }
   ],
   "cluster": "mainnet-fork",
@@ -1666,7 +2146,9 @@
     "L",
     "T",
     "K",
-    "X"
+    "X",
+    "E",
+    "M"
   ],
   "proof": {
     "control": true,
@@ -1676,14 +2158,14 @@
     "oneUnitFreshAccount": true
   },
   "launchOne": {
-    "signature": "2E51iYjcjDhe51xPKg9NnFA11kdWaozdHSLE26q7QmoQRFSrNVY3cZgsxV3vtyBDTPXszvwCXLG5UvUpsN1kdDWo",
+    "signature": "57Rx4XG9Ta11HzxKHNuDZyBnxFJmHgmZ4cEbV3zCbG9m5FcmpjigmGikWM35CvTEbMH2cavRTa3HJ2i9H4VE4tUp",
     "version": 1,
     "trace": 50,
     "depth": 4,
     "accounts": 30,
     "signatures": 1,
     "wireBytes": 1340,
-    "computeUnits": 289333,
+    "computeUnits": 286366,
     "loadedAccountsData": 2947854,
     "heapBytes": 11556,
     "feeLamports": 5000
@@ -1696,115 +2178,115 @@
     ]
   },
   "C1Claim": {
-    "signature": "2v4iQEFDjNm81f7EWnJr5QC3z6sv4kibTAQdVRJw3RUSiAMBu9MwUish8Vocq6JcPy1Zh6om1RvH3BE9pnhhXcmz",
+    "signature": "45seuj3VJNGgXLWJcciqTNSXw6idX97BnriBX3U9mf6khrCmkVESZXGNsreo5N4uegQbYRdAC692ftDedCRY9r1s",
     "version": 1,
     "trace": 11,
     "depth": 3,
     "accounts": 24,
     "signatures": 2,
     "wireBytes": 981,
-    "computeUnits": 61150,
+    "computeUnits": 62650,
     "loadedAccountsData": 2229520,
     "heapBytes": 6078,
     "feeLamports": 10000
   },
   "P1Pull": {
-    "signature": "4tb6FgYJ2wfEvtb8sZNqPfWErwaoiugYduBFTb9yUS6FCFNrmypx75vmAmVPm9Xy5JGWvvTh629FXh6tWMQ4wka4",
+    "signature": "3amtvV3yZAQ2TmmzUf1YLPy3v8XRoS2PYcYNQqnrYF9YPeCnr3Pc178BJVGrgzCxzX2BUyC5k3CD9hzTGPvozcmx",
     "version": 1,
     "trace": 48,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 304893,
+    "computeUnits": 307815,
     "loadedAccountsData": 2951335,
     "heapBytes": 14328,
     "feeLamports": 15000
   },
   "P2Pull": {
-    "signature": "2xMc8sXqtJD92BCHSsvSjW5fvMsPtNwuXgXZmaGR541yav9CyPz5P3Esd3RnsaDTjpHzb5mUAGiyjo3E57KNnJGZ",
+    "signature": "3qLnatZHMWvhgaT7UHEBTYaGvofdmXyDf41FmmVRY2yfwMHzmbn4GNhgnuTHAo8k8QzwUGfDdX5WMjL4RLwpRy9i",
     "version": 1,
     "trace": 50,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 309081,
+    "computeUnits": 311966,
     "loadedAccountsData": 2951335,
     "heapBytes": 14408,
     "feeLamports": 15000
   },
   "P3Pull": {
-    "signature": "4AxaHrQzU9Qgsrx8kMaugBy2ZD6KZk2Ems2vmFnvmBNRXDW62Tu7bgBzbZYUmbTbp9qbEWLcXW5RMtY7gbz8dUaS",
+    "signature": "37GgQvGkyGEaA1c5ys9WxuqwDLRzDFWX1EKPARjrFSpiqs9vit3AMKw73TEYo4cruTAvSC7XDcf9wR9ymorCEhob",
     "version": 1,
     "trace": 10,
     "depth": 3,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 68079,
+    "computeUnits": 69579,
     "loadedAccountsData": 2951335,
     "heapBytes": 8462,
     "feeLamports": 15000
   },
   "P4Pull": {
-    "signature": "3k1WiXzgmhH3fEGMjLSGHXcc25Jg9VannFhF9ukeHYeCqqMBP2dCMSWC1xRjNGxa7E1pFDfqKz7PfoxF4FEPLo5x",
+    "signature": "2ipXmj9SLcj3LuUYVQEvi1emJUYkVCQKLme3wLVEYN3wQyoByh37BLKTRdorCGsJBxbG789jza8gsksvpXsFwFix",
     "version": 1,
     "trace": 52,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 311960,
+    "computeUnits": 314845,
     "loadedAccountsData": 2951335,
     "heapBytes": 14600,
     "feeLamports": 15000
   },
   "tokenL": {
-    "mint": "FpEDQcbLjqsFYRbMs1zCb8M5BTABbgcnVcZDLCUXSfYo",
-    "pool": "sTgTFszi8VusAbXny3QMBrxL2sksUizT6LDjzss7tCK"
+    "mint": "ASSFr2CKnjQuJWfavjcpvDmYrF78nSCZhmBn8Ebgkoi6",
+    "pool": "CrSkGMHxwuRvdH8R2KDvh8LTMewFCgkrRwEXfeCrcLDB"
   },
   "launchTwo": [
     {
-      "signature": "KtmUMBB6gFNQnFukng7U2KpfhsbTaE1QNjcynBAUMEf7SLAdW92t2rUHhSgmhTq8Wie66dwD1jVoRJ4CbCFz4uk",
+      "signature": "5VQYA5P6AirHXFr3kMWKhXma3puqwrHxvBzfh6Mro5iGPcEEWnUimHYrdqQXnncdk46wCMiE2WmordiCgxsnusVv",
       "version": 1,
       "trace": 41,
       "depth": 4,
       "accounts": 30,
       "signatures": 1,
       "wireBytes": 1338,
-      "computeUnits": 217117,
+      "computeUnits": 214136,
       "loadedAccountsData": 2947854,
       "heapBytes": 8594,
       "feeLamports": 5000
     },
     {
-      "signature": "4vEZ4AhuLiH67izKpahUgARSci6woJ4mtqeYYgJhnpYYrcnf95ofFhuzvSdGN1xoCiB49pukcVw14RomHFEBBubt",
+      "signature": "5ScHmdEnPZojdnAZ6u4PhenEZp54AcuUMhJQzoWTTxnL6PF4X1ujPPd469iTswngviWarY3PtQUphYFoikjYg8Vs",
       "version": 1,
       "trace": 16,
       "depth": 3,
       "accounts": 30,
       "signatures": 1,
       "wireBytes": 1340,
-      "computeUnits": 119448,
+      "computeUnits": 128467,
       "loadedAccountsData": 2951408,
       "heapBytes": 8364,
       "feeLamports": 5000
     }
   ],
   "tokenL2T": {
-    "mint": "58vsmwKVEX1HfP1QPmjB8zgAzb34EuS6SRQPcUTbcXh4",
-    "pool": "FKNmg2We2hvpHX5zxFbirjyNyfcLMzPF6NBfvsynrcMR"
+    "mint": "BBxbmkwBKTbw867bri1ziuZ9RkdPUYLEhkFngYcavkU5",
+    "pool": "EAFrvw7hMoKZDYtfpugATAgtrxdSTBrGG5mAachi6bmM"
   },
   "launchConfig": {
-    "signature": "38X2wdcFUVfkQiYEsJ2eWtCWJmowngU2e8xKPdvbwgHnEEvPiwScJbEejSDiCykJfjZxKsHrddeUEPx7dveQceoc",
+    "signature": "3LRZeXaTdP7Mqn8hijJR6N7kVckBQNXTc8TUCxWX2GGMdmnKsTTz7usoCxtQruZiM6t3k2ByrJLc4ykEzZFpZJQx",
     "version": 1,
     "trace": 45,
     "depth": 4,
     "accounts": 31,
     "signatures": 1,
     "wireBytes": 1372,
-    "computeUnits": 291002,
+    "computeUnits": 277502,
     "loadedAccountsData": 2948006,
     "heapBytes": 10748,
     "feeLamports": 5000
@@ -1817,7 +2299,7 @@
     ]
   },
   "K3Claim": {
-    "signature": "3jgZA1sU6MPH8TZ1TNQrYsfAwzPW7iQNrK5j7zeuGqWzzmdcAqMAZGu1Jmugwb32atMQdZNmQefEpgpuiyo13RPM",
+    "signature": "4668LWnZQzGKc6LfHZn4WKaW8eUKPhjNoxQUdoZdk6haRDcgJuSbtdPfRPFhhGR95aaUBhKjro2UaC53ZPrGbyyN",
     "version": 1,
     "trace": 11,
     "depth": 3,
@@ -1830,67 +2312,67 @@
     "feeLamports": 10000
   },
   "K3Pull": {
-    "signature": "2eei5Dhod85caPhAWzMaZY3r3jm86ph7WFpqv74wzqx8pnd4EAH7GfKUvQuu98CiqXptfws1hSzpsnUsfDx1izUS",
+    "signature": "iNq7B6mNm3rNnBqSzsjziU34o7qFJkqQh7S4G2MeJ4KWwDmw7E5s84vvxYV4o44NmUDJryscLyij271NDxQHego",
     "version": 1,
     "trace": 48,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 310798,
+    "computeUnits": 306298,
     "loadedAccountsData": 2951335,
     "heapBytes": 14328,
     "feeLamports": 15000
   },
   "K4Pull": {
-    "signature": "589G4y4U5o6W3AdHzbSxscnecm6b4Drj1hdFqz866i1stiRAqWmtWU682a82cVTkBvVq1XRpD92KFb6QsPDmqxES",
+    "signature": "f2WKfXMtjxbGxd3LtsJg14yskandAHdzKbHpSHerc3iDwxX9HuxGnVBkLpMBoVP2FTn3xDsMeG8TfDXQY9V3fdy",
     "version": 1,
     "trace": 50,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 314949,
+    "computeUnits": 310449,
     "loadedAccountsData": 2951335,
     "heapBytes": 14408,
     "feeLamports": 15000
   },
   "launchConfigPreFunded": {
-    "signature": "3DtDRdGv7igEpktg1fKtjVxscwRzDJ7Eyp3SVPh6eDwinLd37FRskUZ6MwPAwxUFo7HAkMSYMgEf5rEpk2E3hoQY",
+    "signature": "39fzLQgCUZW3sGMMEBtd3aXK99bpf6AdByyT53NJ8MK252W9DhCSM4gC9gbVinYiTwf3p8Kqb53RK9bxhx54smGv",
     "version": 1,
     "trace": 63,
     "depth": 4,
     "accounts": 31,
     "signatures": 1,
     "wireBytes": 1372,
-    "computeUnits": 298877,
+    "computeUnits": 300398,
     "loadedAccountsData": 2951853,
     "heapBytes": 11060,
     "feeLamports": 5000
   },
   "launchConfigPreFundedTwoParts": [
     {
-      "signature": "3LFZr4ssaRgcU2AYBUKp3vZC3ata8pQZurqFBys8Ds96Md19pWBgHJXWmtwTTeeUyX76WGgKxaWuNSUN3jfMD5zq",
+      "signature": "4Fw7Q7Swb1QJcZPaSoHBP1gVnwFPqyCU1juZWtXoZceFdAqMiehyhsgRkKoJY4bvcgF9MBQwNZzVmN9PqDQwueXk",
       "version": 1,
       "trace": 49,
       "depth": 4,
       "accounts": 31,
       "signatures": 1,
       "wireBytes": 1370,
-      "computeUnits": 221677,
+      "computeUnits": 235177,
       "loadedAccountsData": 2951688,
       "heapBytes": 7244,
       "feeLamports": 5000
     },
     {
-      "signature": "3cKTz7eNV5CoZ5399bQFVCVFmRCk2ce5ku9T8m858WJMRomuBgKVhQgCgy7zSt5gY6XYF1U4UBzPWmxkdYhNfNqn",
+      "signature": "4G6kMFTG9k7RjYhPZSCHQC7s3xBL1ikZDQCMLCJQkfNFhUu4juzEtMqJD4YAbDiqrC2qWaiHQYg5jvNr7QBvC3yC",
       "version": 1,
       "trace": 16,
       "depth": 3,
       "accounts": 31,
       "signatures": 1,
       "wireBytes": 1372,
-      "computeUnits": 125975,
+      "computeUnits": 121475,
       "loadedAccountsData": 2951853,
       "heapBytes": 8644,
       "feeLamports": 5000
@@ -1898,84 +2380,2705 @@
   ],
   "launchPreFundedTwoParts": [
     {
-      "signature": "4PZCXFRfQQAtJ6rckmyAxViB5xdqu494tUfFiqWjyJ5yeNNPuag5rSMTV3aY7vQXYYF2ZGW9bPYqgSTx9fxEDV7k",
+      "signature": "5Bbdi3Sg5EAkECqK8TcKSiZf3cD1Wn5WJjHryXWcY1N8dyw43uBDv1USGsWMTyjxFpykZUYP8bzD5bA29Zcu4aNB",
       "version": 1,
       "trace": 59,
       "depth": 4,
       "accounts": 30,
       "signatures": 1,
       "wireBytes": 1338,
-      "computeUnits": 227998,
+      "computeUnits": 248979,
       "loadedAccountsData": 2951600,
       "heapBytes": 8906,
       "feeLamports": 5000
     },
     {
-      "signature": "UkjDxaoWjbByioU57YZNbT1hrebZPAjFEZHSzAxJESDmjwzv6nXaE4V2oDWj3tiRGBZxXvntjvQ3RxJa5P2Tiyv",
+      "signature": "3iJm82AutHDDnXzqoZCP7kMd8FZ5K2BppQfUQ1SWCJp7BRonxrpkgDbzfp8xWmNbLHkuJGV6q9PZvJdQRNUHk356",
       "version": 1,
       "trace": 16,
       "depth": 3,
       "accounts": 30,
       "signatures": 1,
       "wireBytes": 1340,
-      "computeUnits": 115133,
+      "computeUnits": 118114,
       "loadedAccountsData": 2951637,
       "heapBytes": 8468,
       "feeLamports": 5000
     }
   ],
   "X2Pull": {
-    "signature": "5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW",
+    "signature": "3Kz8zRcg8MMnrmYaLZ9LavrY81eFPdV9DWoNGyn2XBqXiudjB7qwsvDvLT2FjvAAjPJEd8TRp55j2rrkhz6PwDUB",
     "version": 1,
     "trace": 56,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 320162,
+    "computeUnits": 314099,
     "loadedAccountsData": 2951591,
     "heapBytes": 14512,
     "feeLamports": 15000
   },
   "pullPreFunded": {
-    "signature": "5TDgqQcVvWbs6eSqgFjczQUVQWfq6WeHWMiTfEUEE1VF7nWHZbXM2HbP9NxTzBAu7bkEqKGZyzwF5kPmKe7MAWQW",
+    "signature": "3Kz8zRcg8MMnrmYaLZ9LavrY81eFPdV9DWoNGyn2XBqXiudjB7qwsvDvLT2FjvAAjPJEd8TRp55j2rrkhz6PwDUB",
     "version": 1,
     "trace": 56,
     "depth": 4,
     "accounts": 35,
     "signatures": 2,
     "wireBytes": 1555,
-    "computeUnits": 320162,
+    "computeUnits": 314099,
     "loadedAccountsData": 2951591,
     "heapBytes": 14512,
     "feeLamports": 15000
   },
   "launchPreFundedOneTimeKey": [
     {
-      "signature": "2uHhFjcas6NTNLxFegVzCYzE5CBwcW8y4VSnqmcBg4z1n7MPhaSaakB4RSRnQRY8zbefPZPQrvzB3fjVTVRVwuaF",
+      "signature": "5Yhs5P8622TYQ5ipMpBPJE48DWEKgswD8EAFbbrLerzhTwU2hr6aSUenhJJaYBG4gruKhFztQKNYcAXrvhaK2ryC",
       "version": 1,
       "trace": 53,
       "depth": 4,
       "accounts": 30,
       "signatures": 2,
       "wireBytes": 1402,
-      "computeUnits": 242746,
+      "computeUnits": 230746,
       "loadedAccountsData": 2950455,
       "heapBytes": 8906,
       "feeLamports": 10000
     },
     {
-      "signature": "2JpshKyXjF45yk4JkphrZ7SsKATuLTypuU6yyirPe2ZtVU1mRmYxs9Ka2WDq1DxkDFwcz4rwcAS48DSFRHftqf6X",
+      "signature": "5CGUKXaKdmY12j3Pgk1NnZQ2ym8xcd6MAwxMjwZy9SuQCUcqn7JTnv8zV44qYAtyLVcDi6JB1xg4Mjt3kAdB64Nm",
       "version": 1,
       "trace": 16,
       "depth": 3,
       "accounts": 30,
       "signatures": 1,
       "wireBytes": 1340,
-      "computeUnits": 125614,
+      "computeUnits": 118114,
       "loadedAccountsData": 2951637,
       "heapBytes": 8468,
       "feeLamports": 5000
     }
-  ]
+  ],
+  "launchEarly": [
+    {
+      "signature": "3HEwxkkZks1aD8mY1enE98jtBFi6UdAyT3VCf2krDHwcWJko8w4D3Awugr1vBaKXn8XC4Eu71bWGJnVCUFTEnm8h",
+      "version": 1,
+      "trace": 41,
+      "depth": 4,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1338,
+      "computeUnits": 208117,
+      "loadedAccountsData": 2947854,
+      "heapBytes": 8594,
+      "feeLamports": 5000
+    },
+    {
+      "signature": "3iDhvY1jKnMs33HZ31X8fi2upMywkzTte4Qu2cnUHDhHFzXAdmZw61njhuQb27YomVstv4jC7UmcQV3ZVuHj47YP",
+      "version": 1,
+      "trace": 16,
+      "depth": 3,
+      "accounts": 30,
+      "signatures": 1,
+      "wireBytes": 1340,
+      "computeUnits": 122780,
+      "loadedAccountsData": 2951701,
+      "heapBytes": 8572,
+      "feeLamports": 5000
+    }
+  ],
+  "E6Pull": {
+    "signature": "2vosvXrHMrEjySx5CPRRoR7FJ5AA9zshWFQ2EeLAJNkeTBjCQLysMGMWEh2ipxQB4BoxYUvqNNBMvbXrwcz8FC7e",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 312181,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14408,
+    "feeLamports": 15000
+  },
+  "M1-pull1Pull": {
+    "signature": "4jJB69qZNjXkQ2gxbSAez7bCn6RAVqZEJuw2pUBKkEdnDNAhP82XESjYfMrFZJrTvc7WLw1er4J4Z9WCyFs3ynPK",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 307485,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14408,
+    "feeLamports": 15000
+  },
+  "M1-pull2Pull": {
+    "signature": "3rxjHQaEMpCpADM7tDM4t21k7sG9SFj6DxwSpZJcf8SRGSvbXXd3VQ8skqMpGTU235QJn2TDvrqoiYASLpJdbbHo",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 307448,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14408,
+    "feeLamports": 15000
+  },
+  "M2-pull1Pull": {
+    "signature": "5jqsWkCZ7g5Qmgghm3xuQdfLWLf5A7mMHhRSBkWrwiWmF41tJPCG5XvJGXZdJJZj2mQbULgE4Aycz8PDxs9Lz7YP",
+    "version": 1,
+    "trace": 50,
+    "depth": 4,
+    "accounts": 35,
+    "signatures": 2,
+    "wireBytes": 1555,
+    "computeUnits": 309399,
+    "loadedAccountsData": 2951335,
+    "heapBytes": 14408,
+    "feeLamports": 15000
+  },
+  "marketSim": {
+    "supplyTokens": 21000000,
+    "floorMarketCapSol": 99.69796034873625,
+    "stories": [
+      {
+        "label": "M1",
+        "mint": "3CR9mCoMWZGo8zgUTN62GcxXnrcyD157PgtgpxWNXD53",
+        "pool": "HDiNZCf4QnXXLD5kFztCJ5VwkndAbaprf3spAsfTJD2p",
+        "cycles": [
+          {
+            "cycle": 1,
+            "liquidity": "1446947534429",
+            "tokensInPoolShareAtStart": 1,
+            "points": [
+              {
+                "step": "the floor, before the trusted sale's buy",
+                "paidSol": 0,
+                "marketCapSol": 99.69796034873625,
+                "timesFloor": 1,
+                "curveSol": 0,
+                "pullSol": 0,
+                "tokensInPoolShare": 1,
+                "feePercent": null,
+                "oneSolImpactPercent": 0
+              },
+              {
+                "step": "after the trusted sale's buy",
+                "paidSol": 10,
+                "marketCapSol": 120.37112469057679,
+                "timesFloor": 1.2073579466360342,
+                "curveSol": 9.85,
+                "pullSol": 9.97,
+                "tokensInPoolShare": 0.910085044316,
+                "feePercent": null,
+                "oneSolImpactPercent": 1.8063838129039889
+              },
+              {
+                "step": "25 SOL paid in",
+                "paidSol": 25,
+                "marketCapSol": 155.03023748641644,
+                "timesFloor": 1.5549990886877072,
+                "curveSol": 24.625,
+                "pullSol": 24.925,
+                "tokensInPoolShare": 0.801927174747,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 1.5908598570543164
+              },
+              {
+                "step": "50 SOL paid in",
+                "paidSol": 50,
+                "marketCapSol": 222.52706890102613,
+                "timesFloor": 2.2320122510268288,
+                "curveSol": 49.25,
+                "pullSol": 49.85,
+                "tokensInPoolShare": 0.6693476037875238,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 1.326982825113232
+              },
+              {
+                "step": "100 SOL paid in",
+                "paidSol": 100,
+                "marketCapSol": 394.0143945610337,
+                "timesFloor": 3.952080796663291,
+                "curveSol": 98.5,
+                "pullSol": 99.7,
+                "tokensInPoolShare": 0.5030221308661429,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 0.996425608275775
+              },
+              {
+                "step": "150 SOL paid in",
+                "paidSol": 150,
+                "marketCapSol": 614.1599373287594,
+                "timesFloor": 6.160205636907389,
+                "curveSol": 147.75,
+                "pullSol": 149.55,
+                "tokensInPoolShare": 0.402904757052,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 0.7977115360473963
+              },
+              {
+                "step": "200 SOL paid in",
+                "paidSol": 200,
+                "marketCapSol": 882.9636972042026,
+                "timesFloor": 8.856386771759118,
+                "curveSol": 197,
+                "pullSol": 199.4,
+                "tokensInPoolShare": 0.33602509511514284,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 0.6654828564166548
+              },
+              {
+                "step": "300 SOL paid in",
+                "paidSol": 300,
+                "marketCapSol": 1567.02157866464,
+                "timesFloor": 15.717689441017685,
+                "curveSol": 295.56,
+                "pullSol": 299.112,
+                "tokensInPoolShare": 0.25223517385271427,
+                "feePercent": 1.44,
+                "oneSolImpactPercent": 0.4993340684104508
+              },
+              {
+                "step": "400 SOL paid in",
+                "paidSol": 400,
+                "marketCapSol": 2445.949516958967,
+                "timesFloor": 24.533596358470355,
+                "curveSol": 394.12,
+                "pullSol": 398.824,
+                "tokensInPoolShare": 0.20189213100580952,
+                "feePercent": 1.44,
+                "oneSolImpactPercent": 0.39981727900970654
+              },
+              {
+                "step": "500 SOL paid in",
+                "paidSol": 500,
+                "marketCapSol": 3520.4605553128517,
+                "timesFloor": 35.31125955835123,
+                "curveSol": 492.74,
+                "pullSol": 498.548,
+                "tokensInPoolShare": 0.16828422048371428,
+                "feePercent": 1.38,
+                "oneSolImpactPercent": 0.3334093702849872
+              },
+              {
+                "step": "650 SOL paid in",
+                "paidSol": 650,
+                "marketCapSol": 5499.390249417926,
+                "timesFloor": 55.160509103500736,
+                "curveSol": 640.76,
+                "pullSol": 648.152,
+                "tokensInPoolShare": 0.13464364714642857,
+                "feePercent": 1.32,
+                "oneSolImpactPercent": 0.266877635570939
+              },
+              {
+                "step": "800 SOL paid in",
+                "paidSol": 800,
+                "marketCapSol": 7919.450080765769,
+                "timesFloor": 79.43442426568883,
+                "curveSol": 788.87,
+                "pullSol": 797.774,
+                "tokensInPoolShare": 0.11220071484295238,
+                "feePercent": 1.26,
+                "oneSolImpactPercent": 0.22236872281247155
+              },
+              {
+                "step": "1000 SOL paid in",
+                "paidSol": 1000,
+                "marketCapSol": 11830.735232874538,
+                "timesFloor": 118.66577000662127,
+                "curveSol": 986.35,
+                "pullSol": 997.27,
+                "tokensInPoolShare": 0.09179885601238096,
+                "feePercent": 1.26,
+                "oneSolImpactPercent": 0.1821374348077942
+              }
+            ],
+            "model": [
+              {
+                "curveSol": 0,
+                "marketCapSol": 99.69796034873625
+              },
+              {
+                "curveSol": 0.11067029024007412,
+                "marketCapSol": 99.9194237794006
+              },
+              {
+                "curveSol": 0.1241741079923177,
+                "marketCapSol": 99.9464632239401
+              },
+              {
+                "curveSol": 0.13932564071386536,
+                "marketCapSol": 99.97680633458572
+              },
+              {
+                "curveSol": 0.156325940038402,
+                "marketCapSol": 100.010857347158
+              },
+              {
+                "curveSol": 0.17540058960918914,
+                "marketCapSol": 100.04907011366862
+              },
+              {
+                "curveSol": 0.19680269843695536,
+                "marketCapSol": 100.091954232008
+              },
+              {
+                "curveSol": 0.2208162595026882,
+                "marketCapSol": 100.14008194314087
+              },
+              {
+                "curveSol": 0.2477599181719474,
+                "marketCapSol": 100.19409589452947
+              },
+              {
+                "curveSol": 0.27799120042526954,
+                "marketCapSol": 100.2547178818599
+              },
+              {
+                "curveSol": 0.3119112570107081,
+                "marketCapSol": 100.32275869647498
+              },
+              {
+                "curveSol": 0.349970186470537,
+                "marketCapSol": 100.39912922354313
+              },
+              {
+                "curveSol": 0.3926730076754421,
+                "marketCapSol": 100.48485295630596
+              },
+              {
+                "curveSol": 0.4405863611181024,
+                "marketCapSol": 100.58108011522012
+              },
+              {
+                "curveSol": 0.49434602788826026,
+                "marketCapSol": 100.68910358799594
+              },
+              {
+                "curveSol": 0.5546653661015009,
+                "marketCapSol": 100.81037693811733
+              },
+              {
+                "curveSol": 0.6223447767280383,
+                "marketCapSol": 100.9465347662134
+              },
+              {
+                "curveSol": 0.6982823244272945,
+                "marketCapSol": 101.09941575163104
+              },
+              {
+                "curveSol": 0.7834856543202949,
+                "marketCapSol": 101.27108875192394
+              },
+              {
+                "curveSol": 0.8790853628282204,
+                "marketCapSol": 101.46388239718425
+              },
+              {
+                "curveSol": 0.9863500000000001,
+                "marketCapSol": 101.68041868597739
+              },
+              {
+                "curveSol": 1.1067029024007413,
+                "marketCapSol": 101.92365117227178
+              },
+              {
+                "curveSol": 1.2417410799231772,
+                "marketCapSol": 102.19690843085607
+              },
+              {
+                "curveSol": 1.3932564071386535,
+                "marketCapSol": 102.50394360558587
+              },
+              {
+                "curveSol": 1.56325940038402,
+                "marketCapSol": 102.84899098444353
+              },
+              {
+                "curveSol": 1.7540058960918914,
+                "marketCapSol": 103.23683071282154
+              },
+              {
+                "curveSol": 1.9680269843695537,
+                "marketCapSol": 103.67286295782152
+              },
+              {
+                "curveSol": 2.208162595026882,
+                "marketCapSol": 104.16319307934404
+              },
+              {
+                "curveSol": 2.477599181719474,
+                "marketCapSol": 104.71472965781662
+              },
+              {
+                "curveSol": 2.779912004252695,
+                "marketCapSol": 105.33529758534861
+              },
+              {
+                "curveSol": 3.119112570107081,
+                "marketCapSol": 106.03376886157665
+              },
+              {
+                "curveSol": 3.4997018647053704,
+                "marketCapSol": 106.8202142657283
+              },
+              {
+                "curveSol": 3.926730076754421,
+                "marketCapSol": 107.70607972525015
+              },
+              {
+                "curveSol": 4.405863611181024,
+                "marketCapSol": 108.70439199712483
+              },
+              {
+                "curveSol": 4.943460278882602,
+                "marketCapSol": 109.82999925623432
+              },
+              {
+                "curveSol": 5.546653661015008,
+                "marketCapSol": 111.09985339016352
+              },
+              {
+                "curveSol": 6.223447767280384,
+                "marketCapSol": 112.53334228718721
+              },
+              {
+                "curveSol": 6.982823244272946,
+                "marketCapSol": 114.15268224330318
+              },
+              {
+                "curveSol": 7.8348565432029496,
+                "marketCapSol": 115.98338289209602
+              },
+              {
+                "curveSol": 8.790853628282203,
+                "marketCapSol": 118.05479988697604
+              },
+              {
+                "curveSol": 9.8635,
+                "marketCapSol": 120.40079407567775
+              },
+              {
+                "curveSol": 11.067029024007418,
+                "marketCapSol": 123.06052027332656
+              },
+              {
+                "curveSol": 12.41741079923177,
+                "marketCapSol": 126.07937417810575
+              },
+              {
+                "curveSol": 13.932564071386535,
+                "marketCapSol": 129.51013275273445
+              },
+              {
+                "curveSol": 15.632594003840193,
+                "marketCapSol": 133.4143318548217
+              },
+              {
+                "curveSol": 17.540058960918916,
+                "marketCapSol": 137.8639354657549
+              },
+              {
+                "curveSol": 19.680269843695548,
+                "marketCapSol": 142.94336407638485
+              },
+              {
+                "curveSol": 22.081625950268823,
+                "marketCapSol": 148.75196631100528
+              },
+              {
+                "curveSol": 24.775991817194736,
+                "marketCapSol": 155.4070385543712
+              },
+              {
+                "curveSol": 27.799120042526937,
+                "marketCapSol": 163.047523252459
+              },
+              {
+                "curveSol": 31.19112570107081,
+                "marketCapSol": 171.8385490224414
+              },
+              {
+                "curveSol": 34.99701864705372,
+                "marketCapSol": 181.97701641100926
+              },
+              {
+                "curveSol": 39.267300767544214,
+                "marketCapSol": 193.6984841955892
+              },
+              {
+                "curveSol": 44.05863611181024,
+                "marketCapSol": 207.28567518764274
+              },
+              {
+                "curveSol": 49.434602788826,
+                "marketCapSol": 223.07900091384406
+              },
+              {
+                "curveSol": 55.46653661015009,
+                "marketCapSol": 241.48960552466548
+              },
+              {
+                "curveSol": 62.23447767280387,
+                "marketCapSol": 263.0155561012062
+              },
+              {
+                "curveSol": 69.82823244272946,
+                "marketCapSol": 288.2619658563192
+              },
+              {
+                "curveSol": 78.3485654320295,
+                "marketCapSol": 317.96603693064714
+              },
+              {
+                "curveSol": 87.90853628282198,
+                "marketCapSol": 353.02826110712505
+              },
+              {
+                "curveSol": 98.635,
+                "marketCapSol": 394.55133307116614
+              },
+              {
+                "curveSol": 110.67029024007418,
+                "marketCapSol": 443.8887285181637
+              },
+              {
+                "curveSol": 124.17410799231769,
+                "marketCapSol": 502.7053994595707
+              },
+              {
+                "curveSol": 139.3256407138654,
+                "marketCapSol": 573.0536679389247
+              },
+              {
+                "curveSol": 156.32594003840194,
+                "marketCapSol": 657.468190310867
+              },
+              {
+                "curveSol": 175.40058960918915,
+                "marketCapSol": 759.0848591354882
+              },
+              {
+                "curveSol": 196.80269843695547,
+                "marketCapSol": 881.7897613048261
+              },
+              {
+                "curveSol": 220.81625950268818,
+                "marketCapSol": 1030.4058855905637
+              },
+              {
+                "curveSol": 247.75991817194745,
+                "marketCapSol": 1210.9272538882178
+              },
+              {
+                "curveSol": 277.9912004252694,
+                "marketCapSol": 1430.8126431458727
+              },
+              {
+                "curveSol": 311.9112570107081,
+                "marketCapSol": 1699.3542016159377
+              },
+              {
+                "curveSol": 349.97018647053716,
+                "marketCapSol": 2028.1402102067088
+              },
+              {
+                "curveSol": 392.67300767544197,
+                "marketCapSol": 2431.636206988659
+              },
+              {
+                "curveSol": 440.5863611181025,
+                "marketCapSol": 2927.914944239868
+              },
+              {
+                "curveSol": 494.34602788826,
+                "marketCapSol": 3539.573515012577
+              },
+              {
+                "curveSol": 554.6653661015008,
+                "marketCapSol": 4294.885888273683
+              },
+              {
+                "curveSol": 622.3447767280386,
+                "marketCapSol": 5229.251554669475
+              },
+              {
+                "curveSol": 698.2823244272945,
+                "marketCapSol": 6387.016671615938
+              },
+              {
+                "curveSol": 783.4856543202951,
+                "marketCapSol": 7823.763840999165
+              },
+              {
+                "curveSol": 879.0853628282199,
+                "marketCapSol": 9609.19150553171
+              },
+              {
+                "curveSol": 986.35,
+                "marketCapSol": 11830.735232874538
+              }
+            ],
+            "pull": {
+              "afterPaidSol": 1000,
+              "ownerSol": 991.809997149,
+              "benchSol": 5.459999999,
+              "marketCapBeforeSol": 11830.735232874538
+            }
+          },
+          {
+            "cycle": 2,
+            "liquidity": "132828128355",
+            "tokensInPoolShareAtStart": 0.09179885601190477,
+            "points": [
+              {
+                "step": "after the pull",
+                "paidSol": 0,
+                "marketCapSol": 99.69796034873625,
+                "timesFloor": 1,
+                "curveSol": 0,
+                "pullSol": 2e-9,
+                "tokensInPoolShare": 0.09179885601190477,
+                "feePercent": null,
+                "oneSolImpactPercent": 22.683287904076632
+              },
+              {
+                "step": "5 SOL paid in",
+                "paidSol": 5,
+                "marketCapSol": 235.86809646428446,
+                "timesFloor": 2.3658266993550523,
+                "curveSol": 4.925,
+                "pullSol": 4.985000002,
+                "tokensInPoolShare": 0.05968233482595238,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 14.483902443479945
+              },
+              {
+                "step": "10 SOL paid in",
+                "paidSol": 10,
+                "marketCapSol": 429.778880613753,
+                "timesFloor": 4.310809159088209,
+                "curveSol": 9.85,
+                "pullSol": 9.970000002,
+                "tokensInPoolShare": 0.04421380288052381,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 10.635942494122963
+              },
+              {
+                "step": "25 SOL paid in",
+                "paidSol": 25,
+                "marketCapSol": 1357.955121265681,
+                "timesFloor": 13.620691100556307,
+                "curveSol": 24.625,
+                "pullSol": 24.925000002,
+                "tokensInPoolShare": 0.02487354566361905,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 5.921040650686038
+              },
+              {
+                "step": "50 SOL paid in",
+                "paidSol": 50,
+                "marketCapSol": 4061.8141507129485,
+                "timesFloor": 40.741196073661754,
+                "curveSol": 49.265,
+                "pullSol": 49.853000002,
+                "tokensInPoolShare": 0.014382036345,
+                "feePercent": 1.44,
+                "oneSolImpactPercent": 3.40699438805232
+              },
+              {
+                "step": "100 SOL paid in",
+                "paidSol": 100,
+                "marketCapSol": 13820.744919690052,
+                "timesFloor": 138.62615515246802,
+                "curveSol": 98.605,
+                "pullSol": 99.721000002,
+                "tokensInPoolShare": 0.00779676923752381,
+                "feePercent": 1.32,
+                "oneSolImpactPercent": 1.8432833316455621
+              },
+              {
+                "step": "150 SOL paid in",
+                "paidSol": 150,
+                "marketCapSol": 29408.52995433903,
+                "timesFloor": 294.9762447643734,
+                "curveSol": 148.035,
+                "pullSol": 149.607000002,
+                "tokensInPoolShare": 0.005344951251,
+                "feePercent": 1.14,
+                "oneSolImpactPercent": 1.2648920314781043
+              },
+              {
+                "step": "200 SOL paid in",
+                "paidSol": 200,
+                "marketCapSol": 50871.702815634904,
+                "timesFloor": 510.25821027519635,
+                "curveSol": 197.585,
+                "pullSol": 199.517000002,
+                "tokensInPoolShare": 0.004063893043095238,
+                "feePercent": 0.9,
+                "oneSolImpactPercent": 0.9627527384789447
+              },
+              {
+                "step": "300 SOL paid in",
+                "paidSol": 300,
+                "marketCapSol": 111463.00452450111,
+                "timesFloor": 1118.0068692940872,
+                "curveSol": 296.865,
+                "pullSol": 299.373000002,
+                "tokensInPoolShare": 0.0027454594554761906,
+                "feePercent": 0.72,
+                "oneSolImpactPercent": 0.6522654851502052
+              },
+              {
+                "step": "400 SOL paid in",
+                "paidSol": 400,
+                "marketCapSol": 195865.28883145115,
+                "timesFloor": 1964.586719189892,
+                "curveSol": 396.505,
+                "pullSol": 399.301000002,
+                "tokensInPoolShare": 0.002071102863047619,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.49185559184352634
+              },
+              {
+                "step": "500 SOL paid in",
+                "paidSol": 500,
+                "marketCapSol": 303901.5399757326,
+                "timesFloor": 3048.2222395794843,
+                "curveSol": 496.145,
+                "pullSol": 499.229000002,
+                "tokensInPoolShare": 0.0016627002334285714,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.39477063659076883
+              },
+              {
+                "step": "650 SOL paid in",
+                "paidSol": 650,
+                "marketCapSol": 510269.60451215145,
+                "timesFloor": 5118.154902339652,
+                "curveSol": 645.605,
+                "pullSol": 649.121000002,
+                "tokensInPoolShare": 0.0012831592506190475,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.3045886983640722
+              },
+              {
+                "step": "800 SOL paid in",
+                "paidSol": 800,
+                "marketCapSol": 769814.0944325658,
+                "timesFloor": 7721.462823710807,
+                "curveSol": 795.065,
+                "pullSol": 799.013000002,
+                "tokensInPoolShare": 0.0010446901031428571,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.24794727232140268
+              },
+              {
+                "step": "1000 SOL paid in",
+                "paidSol": 1000,
+                "marketCapSol": 1198592.2982571118,
+                "timesFloor": 12022.234898933812,
+                "curveSol": 994.345,
+                "pullSol": 998.869000002,
+                "tokensInPoolShare": 0.000837229782904762,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.1986841054544275
+              }
+            ],
+            "model": [
+              {
+                "curveSol": 0,
+                "marketCapSol": 99.69796034873625
+              },
+              {
+                "curveSol": 0.11156734399428854,
+                "marketCapSol": 102.14346712866777
+              },
+              {
+                "curveSol": 0.12518061885904713,
+                "marketCapSol": 102.4438924172568
+              },
+              {
+                "curveSol": 0.14045496448079126,
+                "marketCapSol": 102.78150032171419
+              },
+              {
+                "curveSol": 0.15759306214577468,
+                "marketCapSol": 103.1609637914914
+              },
+              {
+                "curveSol": 0.17682232399751527,
+                "marketCapSol": 103.58756117185743
+              },
+              {
+                "curveSol": 0.19839791065777299,
+                "marketCapSol": 104.06725919005966
+              },
+              {
+                "curveSol": 0.22260611705297362,
+                "marketCapSol": 104.6068084278719
+              },
+              {
+                "curveSol": 0.2497681713739393,
+                "marketCapSol": 105.21385341530606
+              },
+              {
+                "curveSol": 0.2802444975788155,
+                "marketCapSol": 105.89705989899937
+              },
+              {
+                "curveSol": 0.31443949800001275,
+                "marketCapSol": 106.66626234960036
+              },
+              {
+                "curveSol": 0.35280691951745946,
+                "marketCapSol": 107.53263539719835
+              },
+              {
+                "curveSol": 0.3958558745040173,
+                "marketCapSol": 108.50889364973811
+              },
+              {
+                "curveSol": 0.44415759643734937,
+                "marketCapSol": 109.60952529046685
+              },
+              {
+                "curveSol": 0.4983530198211103,
+                "marketCapSol": 110.85106600933125
+              },
+              {
+                "curveSol": 0.5591612849963977,
+                "marketCapSol": 112.25242125309079
+              },
+              {
+                "curveSol": 0.6273892806971575,
+                "marketCapSol": 113.83524654636786
+              },
+              {
+                "curveSol": 0.7039423509734457,
+                "marketCapSol": 115.62439782433339
+              },
+              {
+                "curveSol": 0.7898363085569156,
+                "marketCapSol": 117.64846643179115
+              },
+              {
+                "curveSol": 0.8862109140785996,
+                "marketCapSol": 119.94041681413925
+              },
+              {
+                "curveSol": 0.994345,
+                "marketCapSol": 122.53834911746131
+              },
+              {
+                "curveSol": 1.1156734399428854,
+                "marketCapSol": 125.48641413410976
+              },
+              {
+                "curveSol": 1.2518061885904714,
+                "marketCapSol": 128.83591453552086
+              },
+              {
+                "curveSol": 1.4045496448079122,
+                "marketCapSol": 132.64663445074225
+              },
+              {
+                "curveSol": 1.5759306214577464,
+                "marketCapSol": 136.98844958557683
+              },
+              {
+                "curveSol": 1.7682232399751527,
+                "marketCapSol": 141.94328274629274
+              },
+              {
+                "curveSol": 1.98397910657773,
+                "marketCapSol": 147.60748547806378
+              },
+              {
+                "curveSol": 2.226061170529736,
+                "marketCapSol": 154.09474636174608
+              },
+              {
+                "curveSol": 2.497681713739393,
+                "marketCapSol": 161.53965135153317
+              },
+              {
+                "curveSol": 2.802444975788154,
+                "marketCapSol": 170.1020526606717
+              },
+              {
+                "curveSol": 3.1443949800001274,
+                "marketCapSol": 179.97244172249478
+              },
+              {
+                "curveSol": 3.5280691951745946,
+                "marketCapSol": 191.3785706939397
+              },
+              {
+                "curveSol": 3.958558745040173,
+                "marketCapSol": 204.59362837454404
+              },
+              {
+                "curveSol": 4.441575964373493,
+                "marketCapSol": 219.94635348831002
+              },
+              {
+                "curveSol": 4.983530198211103,
+                "marketCapSol": 237.83356504758257
+              },
+              {
+                "curveSol": 5.591612849963977,
+                "marketCapSol": 258.73571105572887
+              },
+              {
+                "curveSol": 6.273892806971576,
+                "marketCapSol": 283.2361894859881
+              },
+              {
+                "curveSol": 7.0394235097344575,
+                "marketCapSol": 312.04538732124126
+              },
+              {
+                "curveSol": 7.898363085569156,
+                "marketCapSol": 346.0306245502757
+              },
+              {
+                "curveSol": 8.862109140785996,
+                "marketCapSol": 386.253493095808
+              },
+              {
+                "curveSol": 9.94345,
+                "marketCapSol": 434.01646168716127
+              },
+              {
+                "curveSol": 11.15673439942886,
+                "marketCapSol": 490.92109680829645
+              },
+              {
+                "curveSol": 12.518061885904714,
+                "marketCapSol": 558.940852374478
+              },
+              {
+                "curveSol": 14.045496448079124,
+                "marketCapSol": 640.5121385914731
+              },
+              {
+                "curveSol": 15.759306214577459,
+                "marketCapSol": 738.6483336461068
+              },
+              {
+                "curveSol": 17.682232399751527,
+                "marketCapSol": 857.0826009587753
+              },
+              {
+                "curveSol": 19.83979106577731,
+                "marketCapSol": 1000.4468832513712
+              },
+              {
+                "curveSol": 22.26061170529736,
+                "marketCapSol": 1174.4963426441695
+              },
+              {
+                "curveSol": 24.97681713739393,
+                "marketCapSol": 1386.3909040866124
+              },
+              {
+                "curveSol": 28.02444975788153,
+                "marketCapSol": 1645.048564398508
+              },
+              {
+                "curveSol": 31.44394980000127,
+                "marketCapSol": 1961.5889105980675
+              },
+              {
+                "curveSol": 35.280691951745965,
+                "marketCapSol": 2349.890049859022
+              },
+              {
+                "curveSol": 39.58558745040173,
+                "marketCapSol": 2827.288142185771
+              },
+              {
+                "curveSol": 44.41575964373493,
+                "marketCapSol": 3415.456263971244
+              },
+              {
+                "curveSol": 49.835301982111,
+                "marketCapSol": 4141.508816626846
+              },
+              {
+                "curveSol": 55.91612849963977,
+                "marketCapSol": 5039.389633763406
+              },
+              {
+                "curveSol": 62.73892806971578,
+                "marketCapSol": 6151.616967814848
+              },
+              {
+                "curveSol": 70.39423509734458,
+                "marketCapSol": 7531.477451727142
+              },
+              {
+                "curveSol": 78.98363085569156,
+                "marketCapSol": 9245.784939463203
+              },
+              {
+                "curveSol": 88.62109140785992,
+                "marketCapSol": 11378.350097123634
+              },
+              {
+                "curveSol": 99.43450000000001,
+                "marketCapSol": 14034.34433885045
+              },
+              {
+                "curveSol": 111.5673439942886,
+                "marketCapSol": 17345.789185526857
+              },
+              {
+                "curveSol": 125.18061885904713,
+                "marketCapSol": 21478.46189639571
+              },
+              {
+                "curveSol": 140.4549644807913,
+                "marketCapSol": 26640.583465043823
+              },
+              {
+                "curveSol": 157.59306214577458,
+                "marketCapSol": 33093.749786218905
+              },
+              {
+                "curveSol": 176.8223239975153,
+                "marketCapSol": 41166.68602989655
+              },
+              {
+                "curveSol": 198.39791065777308,
+                "marketCapSol": 51272.55435031102
+              },
+              {
+                "curveSol": 222.60611705297356,
+                "marketCapSol": 63930.73399983657
+              },
+              {
+                "curveSol": 249.76817137393934,
+                "marketCapSol": 79794.23076871823
+              },
+              {
+                "curveSol": 280.24449757881536,
+                "marketCapSol": 99684.1720938883
+              },
+              {
+                "curveSol": 314.43949800001275,
+                "marketCapSol": 124633.2211140167
+              },
+              {
+                "curveSol": 352.8069195174596,
+                "marketCapSol": 155940.2174612767
+              },
+              {
+                "curveSol": 395.8558745040172,
+                "marketCapSol": 195238.94993661458
+              },
+              {
+                "curveSol": 444.15759643734947,
+                "marketCapSol": 244584.718219251
+              },
+              {
+                "curveSol": 498.35301982111,
+                "marketCapSol": 306563.28745209466
+              },
+              {
+                "curveSol": 559.1612849963976,
+                "marketCapSol": 384428.03132896964
+              },
+              {
+                "curveSol": 627.3892806971578,
+                "marketCapSol": 482272.55964436923
+              },
+              {
+                "curveSol": 703.9423509734456,
+                "marketCapSol": 605248.0150394683
+              },
+              {
+                "curveSol": 789.8363085569157,
+                "marketCapSol": 759836.6014614009
+              },
+              {
+                "curveSol": 886.2109140785992,
+                "marketCapSol": 954195.9002585157
+              },
+              {
+                "curveSol": 994.345,
+                "marketCapSol": 1198592.2982571118
+              }
+            ],
+            "pull": {
+              "afterPaidSol": 1000,
+              "ownerSol": 996.606999099,
+              "benchSol": 2.261999999,
+              "marketCapBeforeSol": 1198592.2982571118
+            }
+          },
+          {
+            "cycle": 3,
+            "liquidity": "1211427541",
+            "tokensInPoolShareAtStart": 0.0008372297833809523,
+            "points": [
+              {
+                "step": "after the pull",
+                "paidSol": 0,
+                "marketCapSol": 99.69796034873625,
+                "timesFloor": 1,
+                "curveSol": 0,
+                "pullSol": 4e-9,
+                "tokensInPoolShare": 0.0008372297833809523,
+                "feePercent": null,
+                "oneSolImpactPercent": 16285.620122716566
+              },
+              {
+                "step": "5 SOL paid in",
+                "paidSol": 5,
+                "marketCapSol": 358950.5142546407,
+                "timesFloor": 3600.379716887393,
+                "curveSol": 4.925,
+                "pullSol": 4.985000004,
+                "tokensInPoolShare": 0.000013953114142857143,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 43.74642851509349
+              },
+              {
+                "step": "10 SOL paid in",
+                "paidSol": 10,
+                "marketCapSol": 1428223.773230616,
+                "timesFloor": 14325.506442005271,
+                "curveSol": 9.907,
+                "pullSol": 9.981400004,
+                "tokensInPoolShare": 0.000006995052,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 20.941717251141313
+              },
+              {
+                "step": "25 SOL paid in",
+                "paidSol": 25,
+                "marketCapSol": 8898040.17557566,
+                "timesFloor": 89249.97206011959,
+                "curveSol": 24.853,
+                "pullSol": 24.970600004,
+                "tokensInPoolShare": 0.0000028024883333333335,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 8.15116848804658
+              },
+              {
+                "step": "50 SOL paid in",
+                "paidSol": 50,
+                "marketCapSol": 35554389.59754113,
+                "timesFloor": 356621.0328995135,
+                "curveSol": 49.763,
+                "pullSol": 49.952600004,
+                "tokensInPoolShare": 0.000001401998619047619,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 4.037833398347512
+              },
+              {
+                "step": "100 SOL paid in",
+                "paidSol": 100,
+                "marketCapSol": 142142046.25918606,
+                "timesFloor": 1425726.722612814,
+                "curveSol": 99.583,
+                "pullSol": 99.916600004,
+                "tokensInPoolShare": 7.011958571428571e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 2.0094635153525164
+              },
+              {
+                "step": "150 SOL paid in",
+                "paidSol": 150,
+                "marketCapSol": 319762980.01111627,
+                "timesFloor": 3207317.1697054636,
+                "curveSol": 149.403,
+                "pullSol": 149.880600004,
+                "tokensInPoolShare": 4.675122380952381e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 1.3375401058655534
+              },
+              {
+                "step": "200 SOL paid in",
+                "paidSol": 200,
+                "marketCapSol": 568417190.8533319,
+                "timesFloor": 5701392.37417746,
+                "curveSol": 199.223,
+                "pullSol": 199.844600004,
+                "tokensInPoolShare": 3.5065490476190474e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 1.0023665249482727
+              },
+              {
+                "step": "300 SOL paid in",
+                "paidSol": 300,
+                "marketCapSol": 1278825443.808619,
+                "timesFloor": 12826997.055259505,
+                "curveSol": 298.863,
+                "pullSol": 299.772600004,
+                "tokensInPoolShare": 2.337872380952381e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.6677185512782291
+              },
+              {
+                "step": "400 SOL paid in",
+                "paidSol": 400,
+                "marketCapSol": 2273366805.125047,
+                "timesFloor": 22802540.76585894,
+                "curveSol": 398.503,
+                "pullSol": 399.700600004,
+                "tokensInPoolShare": 1.7534952380952382e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.5005917120252334
+              },
+              {
+                "step": "500 SOL paid in",
+                "paidSol": 500,
+                "marketCapSol": 3552041274.8026166,
+                "timesFloor": 35628023.50597578,
+                "curveSol": 498.143,
+                "pullSol": 499.628600004,
+                "tokensInPoolShare": 1.4028566666666667e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.4003787060382402
+              },
+              {
+                "step": "650 SOL paid in",
+                "paidSol": 650,
+                "marketCapSol": 6002802557.496112,
+                "timesFloor": 60209883.29649616,
+                "curveSol": 647.603,
+                "pullSol": 649.520600004,
+                "tokensInPoolShare": 1.0791819047619048e-7,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.30791639975453755
+              },
+              {
+                "step": "800 SOL paid in",
+                "paidSol": 800,
+                "marketCapSol": 9092863334.002172,
+                "timesFloor": 91204105.90343067,
+                "curveSol": 797.063,
+                "pullSol": 799.412600004,
+                "tokensInPoolShare": 8.768814285714285e-8,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.2501479381063376
+              },
+              {
+                "step": "1000 SOL paid in",
+                "paidSol": 1000,
+                "marketCapSol": 14207410248.607584,
+                "timesFloor": 142504522.6493209,
+                "curveSol": 996.343,
+                "pullSol": 999.268600004,
+                "tokensInPoolShare": 7.015519047619047e-8,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.20009468168091793
+              }
+            ],
+            "model": [
+              {
+                "curveSol": 0,
+                "marketCapSol": 99.69796034873625
+              },
+              {
+                "curveSol": 0.11179152328145807,
+                "marketCapSol": 545.5796948655704
+              },
+              {
+                "curveSol": 0.1254321521563236,
+                "marketCapSol": 624.4686664886093
+              },
+              {
+                "curveSol": 0.14073718948220687,
+                "marketCapSol": 719.3228637728575
+              },
+              {
+                "curveSol": 0.15790972380562837,
+                "marketCapSol": 833.7317486960408
+              },
+              {
+                "curveSol": 0.17717762422364103,
+                "marketCapSol": 972.1477665517358
+              },
+              {
+                "curveSol": 0.19879656406830376,
+                "marketCapSol": 1140.1016898422859
+              },
+              {
+                "curveSol": 0.22305341353645955,
+                "marketCapSol": 1344.47273128936
+              },
+              {
+                "curveSol": 0.2502700462829549,
+                "marketCapSol": 1593.8274864158536
+              },
+              {
+                "curveSol": 0.2808076104884821,
+                "marketCapSol": 1898.8453920385398
+              },
+              {
+                "curveSol": 0.31507132107651437,
+                "marketCapSol": 2272.852949933974
+              },
+              {
+                "curveSol": 0.3535158366691481,
+                "marketCapSol": 2732.4947073044577
+              },
+              {
+                "curveSol": 0.3966512926307832,
+                "marketCapSol": 3298.5762126173954
+              },
+              {
+                "curveSol": 0.44505007025446697,
+                "marketCapSol": 3997.1232610404936
+              },
+              {
+                "curveSol": 0.4993543919138976,
+                "marketCapSol": 4860.713191591952
+              },
+              {
+                "curveSol": 0.560284842964128,
+                "marketCapSol": 5930.148406977775
+              },
+              {
+                "curveSol": 0.628649933471429,
+                "marketCapSol": 7256.5604231757725
+              },
+              {
+                "curveSol": 0.7053568266506453,
+                "marketCapSol": 8904.0555837844
+              },
+              {
+                "curveSol": 0.7914233763698946,
+                "marketCapSol": 10953.042308340111
+              },
+              {
+                "curveSol": 0.8879916334529908,
+                "marketCapSol": 13504.415912939487
+              },
+              {
+                "curveSol": 0.996343,
+                "marketCapSol": 16684.822570061355
+              },
+              {
+                "curveSol": 1.1179152328145807,
+                "marketCapSol": 20653.281285170884
+              },
+              {
+                "curveSol": 1.2543215215632362,
+                "marketCapSol": 25609.5149104139
+              },
+              {
+                "curveSol": 1.4073718948220686,
+                "marketCapSol": 31804.432029998003
+              },
+              {
+                "curveSol": 1.5790972380562838,
+                "marketCapSol": 39553.315871268234
+              },
+              {
+                "curveSol": 1.7717762422364103,
+                "marketCapSol": 49252.42030499314
+              },
+              {
+                "curveSol": 1.9879656406830377,
+                "marketCapSol": 61399.8541583815
+              },
+              {
+                "curveSol": 2.2305341353645955,
+                "marketCapSol": 76621.86311856165
+              },
+              {
+                "curveSol": 2.502700462829549,
+                "marketCapSol": 95705.90559323017
+              },
+              {
+                "curveSol": 2.8080761048848206,
+                "marketCapSol": 119642.28030277214
+              },
+              {
+                "curveSol": 3.1507132107651437,
+                "marketCapSol": 149676.51834538954
+              },
+              {
+                "curveSol": 3.535158366691481,
+                "marketCapSol": 187375.325226444
+              },
+              {
+                "curveSol": 3.966512926307832,
+                "marketCapSol": 234709.57936969982
+              },
+              {
+                "curveSol": 4.4505007025446695,
+                "marketCapSol": 294158.8013213468
+              },
+              {
+                "curveSol": 4.993543919138975,
+                "marketCapSol": 368842.65054724563
+              },
+              {
+                "curveSol": 5.60284842964128,
+                "marketCapSol": 462686.4452527835
+              },
+              {
+                "curveSol": 6.286499334714289,
+                "marketCapSol": 580629.5116195919
+              },
+              {
+                "curveSol": 7.053568266506452,
+                "marketCapSol": 728887.4486827723
+              },
+              {
+                "curveSol": 7.914233763698946,
+                "marketCapSol": 915282.2651623654
+              },
+              {
+                "curveSol": 8.879916334529907,
+                "marketCapSol": 1149657.9577415097
+              },
+              {
+                "curveSol": 9.96343,
+                "marketCapSol": 1444403.648949359
+              },
+              {
+                "curveSol": 11.179152328145813,
+                "marketCapSol": 1815112.1291739529
+              },
+              {
+                "curveSol": 12.543215215632362,
+                "marketCapSol": 2281408.8563276455
+              },
+              {
+                "curveSol": 14.073718948220685,
+                "marketCapSol": 2867995.542197646
+              },
+              {
+                "curveSol": 15.790972380562831,
+                "marketCapSol": 3605963.8798141885
+              },
+              {
+                "curveSol": 17.717762422364107,
+                "marketCapSol": 4534449.349668235
+              },
+              {
+                "curveSol": 19.879656406830385,
+                "marketCapSol": 5702713.150250407
+              },
+              {
+                "curveSol": 22.305341353645954,
+                "marketCapSol": 7172763.094423148
+              },
+              {
+                "curveSol": 25.027004628295487,
+                "marketCapSol": 9022653.01151019
+              },
+              {
+                "curveSol": 28.080761048848192,
+                "marketCapSol": 11350636.323937107
+              },
+              {
+                "curveSol": 31.507132107651433,
+                "marketCapSol": 14280394.950729594
+              },
+              {
+                "curveSol": 35.351583666914834,
+                "marketCapSol": 17967621.95027513
+              },
+              {
+                "curveSol": 39.66512926307832,
+                "marketCapSol": 22608308.400720306
+              },
+              {
+                "curveSol": 44.50500702544669,
+                "marketCapSol": 28449175.76697837
+              },
+              {
+                "curveSol": 49.935439191389726,
+                "marketCapSol": 35800809.25127574
+              },
+              {
+                "curveSol": 56.0284842964128,
+                "marketCapSol": 45054191.4534991
+              },
+              {
+                "curveSol": 62.86499334714292,
+                "marketCapSol": 56701516.73765009
+              },
+              {
+                "curveSol": 70.53568266506451,
+                "marketCapSol": 71362394.65399127
+              },
+              {
+                "curveSol": 79.14233763698947,
+                "marketCapSol": 89816837.74219082
+              },
+              {
+                "curveSol": 88.79916334529904,
+                "marketCapSol": 113046790.32129723
+              },
+              {
+                "curveSol": 99.6343,
+                "marketCapSol": 142288409.69703886
+              },
+              {
+                "curveSol": 111.79152328145813,
+                "marketCapSol": 179097883.8066346
+              },
+              {
+                "curveSol": 125.4321521563236,
+                "marketCapSol": 225434290.16829768
+              },
+              {
+                "curveSol": 140.7371894822069,
+                "marketCapSol": 283763908.49441403
+              },
+              {
+                "curveSol": 157.90972380562832,
+                "marketCapSol": 357191541.7909633
+              },
+              {
+                "curveSol": 177.17762422364106,
+                "marketCapSol": 449625839.0411834
+              },
+              {
+                "curveSol": 198.79656406830384,
+                "marketCapSol": 565987423.2518342
+              },
+              {
+                "curveSol": 223.0534135364595,
+                "marketCapSol": 712470908.150655
+              },
+              {
+                "curveSol": 250.27004628295495,
+                "marketCapSol": 896874756.555562
+              },
+              {
+                "curveSol": 280.80761048848194,
+                "marketCapSol": 1129016546.2129807
+              },
+              {
+                "curveSol": 315.0713210765144,
+                "marketCapSol": 1421255757.1175365
+              },
+              {
+                "curveSol": 353.51583666914826,
+                "marketCapSol": 1789151920.1864896
+              },
+              {
+                "curveSol": 396.6512926307831,
+                "marketCapSol": 2252293175.592203
+              },
+              {
+                "curveSol": 445.0500702544671,
+                "marketCapSol": 2835339363.928948
+              },
+              {
+                "curveSol": 499.3543919138973,
+                "marketCapSol": 3569335197.9757576
+              },
+              {
+                "curveSol": 560.284842964128,
+                "marketCapSol": 4493363445.51479
+              },
+              {
+                "curveSol": 628.6499334714291,
+                "marketCapSol": 5656626160.404586
+              },
+              {
+                "curveSol": 705.3568266506451,
+                "marketCapSol": 7121064794.138934
+              },
+              {
+                "curveSol": 791.4233763698948,
+                "marketCapSol": 8964658717.361298
+              },
+              {
+                "curveSol": 887.9916334529904,
+                "marketCapSol": 11285577808.483856
+              },
+              {
+                "curveSol": 996.343,
+                "marketCapSol": 14207410248.607582
+              }
+            ],
+            "pull": null
+          }
+        ]
+      },
+      {
+        "label": "M2",
+        "mint": "9qfoZjv5iDfXSW2QtrRUFEXqXMHk4jpMqBwbG9iTyDVp",
+        "pool": "8nxsWUedSXpEWbHraYpo4JqJjG9WemFU3m5RgNnoU21e",
+        "cycles": [
+          {
+            "cycle": 1,
+            "liquidity": "1446947534429",
+            "tokensInPoolShareAtStart": 1,
+            "points": [
+              {
+                "step": "the floor, before the trusted sale's buy",
+                "paidSol": 0,
+                "marketCapSol": 99.69796034873625,
+                "timesFloor": 1,
+                "curveSol": 0,
+                "pullSol": 0,
+                "tokensInPoolShare": 1,
+                "feePercent": null,
+                "oneSolImpactPercent": 0
+              },
+              {
+                "step": "after the trusted sale's buy",
+                "paidSol": 10,
+                "marketCapSol": 120.37112469057679,
+                "timesFloor": 1.2073579466360342,
+                "curveSol": 9.85,
+                "pullSol": 9.97,
+                "tokensInPoolShare": 0.910085044316,
+                "feePercent": null,
+                "oneSolImpactPercent": 1.8063838129039889
+              },
+              {
+                "step": "25 SOL paid in",
+                "paidSol": 25,
+                "marketCapSol": 155.03023748641644,
+                "timesFloor": 1.5549990886877072,
+                "curveSol": 24.625,
+                "pullSol": 24.925,
+                "tokensInPoolShare": 0.801927174747,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 1.5908598570543164
+              },
+              {
+                "step": "50 SOL paid in",
+                "paidSol": 50,
+                "marketCapSol": 222.52706890102613,
+                "timesFloor": 2.2320122510268288,
+                "curveSol": 49.25,
+                "pullSol": 49.85,
+                "tokensInPoolShare": 0.6693476037875238,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 1.326982825113232
+              },
+              {
+                "step": "100 SOL paid in",
+                "paidSol": 100,
+                "marketCapSol": 394.0143945610337,
+                "timesFloor": 3.952080796663291,
+                "curveSol": 98.5,
+                "pullSol": 99.7,
+                "tokensInPoolShare": 0.5030221308661429,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 0.996425608275775
+              },
+              {
+                "step": "150 SOL paid in",
+                "paidSol": 150,
+                "marketCapSol": 614.1599373287594,
+                "timesFloor": 6.160205636907389,
+                "curveSol": 147.75,
+                "pullSol": 149.55,
+                "tokensInPoolShare": 0.402904757052,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 0.7977115360473963
+              },
+              {
+                "step": "200 SOL paid in",
+                "paidSol": 200,
+                "marketCapSol": 882.9636972042026,
+                "timesFloor": 8.856386771759118,
+                "curveSol": 197,
+                "pullSol": 199.4,
+                "tokensInPoolShare": 0.33602509511514284,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 0.6654828564166548
+              },
+              {
+                "step": "300 SOL paid in",
+                "paidSol": 300,
+                "marketCapSol": 1567.02157866464,
+                "timesFloor": 15.717689441017685,
+                "curveSol": 295.56,
+                "pullSol": 299.112,
+                "tokensInPoolShare": 0.25223517385271427,
+                "feePercent": 1.44,
+                "oneSolImpactPercent": 0.4993340684104508
+              },
+              {
+                "step": "400 SOL paid in",
+                "paidSol": 400,
+                "marketCapSol": 2445.949516958967,
+                "timesFloor": 24.533596358470355,
+                "curveSol": 394.12,
+                "pullSol": 398.824,
+                "tokensInPoolShare": 0.20189213100580952,
+                "feePercent": 1.44,
+                "oneSolImpactPercent": 0.39981727900970654
+              },
+              {
+                "step": "500 SOL paid in",
+                "paidSol": 500,
+                "marketCapSol": 3520.4605553128517,
+                "timesFloor": 35.31125955835123,
+                "curveSol": 492.74,
+                "pullSol": 498.548,
+                "tokensInPoolShare": 0.16828422048371428,
+                "feePercent": 1.38,
+                "oneSolImpactPercent": 0.3334093702849872
+              },
+              {
+                "step": "650 SOL paid in",
+                "paidSol": 650,
+                "marketCapSol": 5499.390249417926,
+                "timesFloor": 55.160509103500736,
+                "curveSol": 640.76,
+                "pullSol": 648.152,
+                "tokensInPoolShare": 0.13464364714642857,
+                "feePercent": 1.32,
+                "oneSolImpactPercent": 0.266877635570939
+              },
+              {
+                "step": "800 SOL paid in",
+                "paidSol": 800,
+                "marketCapSol": 7919.450080765769,
+                "timesFloor": 79.43442426568883,
+                "curveSol": 788.87,
+                "pullSol": 797.774,
+                "tokensInPoolShare": 0.11220071484295238,
+                "feePercent": 1.26,
+                "oneSolImpactPercent": 0.22236872281247155
+              },
+              {
+                "step": "1000 SOL paid in",
+                "paidSol": 1000,
+                "marketCapSol": 11830.735232874538,
+                "timesFloor": 118.66577000662127,
+                "curveSol": 986.35,
+                "pullSol": 997.27,
+                "tokensInPoolShare": 0.09179885601238096,
+                "feePercent": 1.26,
+                "oneSolImpactPercent": 0.1821374348077942
+              },
+              {
+                "step": "1500 SOL paid in",
+                "paidSol": 1500,
+                "marketCapSol": 25050.65968218197,
+                "timesFloor": 251.26551831707647,
+                "curveSol": 1480.65,
+                "pullSol": 1496.13,
+                "tokensInPoolShare": 0.0630860815645238,
+                "feePercent": 1.14,
+                "oneSolImpactPercent": 0.12537876030116468
+              },
+              {
+                "step": "2000 SOL paid in",
+                "paidSol": 2000,
+                "marketCapSol": 43209.50318851488,
+                "timesFloor": 433.40408406922296,
+                "curveSol": 1975.85,
+                "pullSol": 1995.17,
+                "tokensInPoolShare": 0.048034524965809525,
+                "feePercent": 0.96,
+                "oneSolImpactPercent": 0.09563133936778545
+              },
+              {
+                "step": "3000 SOL paid in",
+                "paidSol": 3000,
+                "marketCapSol": 94395.8884917453,
+                "timesFloor": 946.81865267405,
+                "curveSol": 2968.05,
+                "pullSol": 2993.61,
+                "tokensInPoolShare": 0.03249874552676191,
+                "feePercent": 0.78,
+                "oneSolImpactPercent": 0.06493112424323932
+              },
+              {
+                "step": "4000 SOL paid in",
+                "paidSol": 4000,
+                "marketCapSol": 165624.47183254262,
+                "timesFloor": 1661.2623894530657,
+                "curveSol": 3963.85,
+                "pullSol": 3992.77,
+                "tokensInPoolShare": 0.02453470741847619,
+                "feePercent": 0.42,
+                "oneSolImpactPercent": 0.049046900421778616
+              },
+              {
+                "step": "5000 SOL paid in",
+                "paidSol": 5000,
+                "marketCapSol": 256806.3907333714,
+                "timesFloor": 2575.8439775003612,
+                "curveSol": 4960.25,
+                "pullSol": 4992.05,
+                "tokensInPoolShare": 0.01970335684357143,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.03938768196294351
+              },
+              {
+                "step": "6500 SOL paid in",
+                "paidSol": 6500,
+                "marketCapSol": 430922.5465885719,
+                "timesFloor": 4322.280466734074,
+                "curveSol": 6454.85,
+                "pullSol": 6490.97,
+                "tokensInPoolShare": 0.015210501296571428,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.030405627991125783
+              },
+              {
+                "step": "8000 SOL paid in",
+                "paidSol": 8000,
+                "marketCapSol": 649850.635448521,
+                "timesFloor": 6518.1938845628065,
+                "curveSol": 7949.45,
+                "pullSol": 7989.89,
+                "tokensInPoolShare": 0.012386150772380953,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.024759432348298027
+              },
+              {
+                "step": "10000 SOL paid in",
+                "paidSol": 10000,
+                "marketCapSol": 1011462.2052691736,
+                "timesFloor": 10145.264775038035,
+                "curveSol": 9942.25,
+                "pullSol": 9988.45,
+                "tokensInPoolShare": 0.00992814945752381,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.019845739834956078
+              }
+            ],
+            "model": [
+              {
+                "curveSol": 0,
+                "marketCapSol": 99.69796034873625
+              },
+              {
+                "curveSol": 1.1155387977283693,
+                "marketCapSol": 101.94151991274383
+              },
+              {
+                "curveSol": 1.2516551175410562,
+                "marketCapSol": 102.21698445122111
+              },
+              {
+                "curveSol": 1.4043801403025578,
+                "marketCapSol": 102.52650321633767
+              },
+              {
+                "curveSol": 1.5757404342746513,
+                "marketCapSol": 102.87434601877237
+              },
+              {
+                "curveSol": 1.768009846445948,
+                "marketCapSol": 103.26533332910245
+              },
+              {
+                "curveSol": 1.9837396750999334,
+                "marketCapSol": 103.70491114928853
+              },
+              {
+                "curveSol": 2.225792523993108,
+                "marketCapSol": 104.19923700862014
+              },
+              {
+                "curveSol": 2.4973802873676116,
+                "marketCapSol": 104.75527895645217
+              },
+              {
+                "curveSol": 2.802106769836403,
+                "marketCapSol": 105.38092978585115
+              },
+              {
+                "curveSol": 3.144015506680907,
+                "marketCapSol": 106.08513916272884
+              },
+              {
+                "curveSol": 3.5276434191075143,
+                "marketCapSol": 106.87806687270255
+              },
+              {
+                "curveSol": 3.958081016435509,
+                "marketCapSol": 107.77126105590709
+              },
+              {
+                "curveSol": 4.441039944062912,
+                "marketCapSol": 108.77786610713103
+              },
+              {
+                "curveSol": 4.98292877353075,
+                "marketCapSol": 109.91286591100902
+              },
+              {
+                "curveSol": 5.590938040373748,
+                "marketCapSol": 111.19336930461183
+              },
+              {
+                "curveSol": 6.273135658158199,
+                "marketCapSol": 112.63894616900868
+              },
+              {
+                "curveSol": 7.038573974793196,
+                "marketCapSol": 114.272024417784
+              },
+              {
+                "curveSol": 7.897409891687486,
+                "marketCapSol": 116.11836046246191
+              },
+              {
+                "curveSol": 8.861039639660236,
+                "marketCapSol": 118.20759860308827
+              },
+              {
+                "curveSol": 9.94225,
+                "marketCapSol": 120.57393835572866
+              },
+              {
+                "curveSol": 11.155387977283691,
+                "marketCapSol": 123.25693316158478
+              },
+              {
+                "curveSol": 12.516551175410562,
+                "marketCapSol": 126.3024494434178
+              },
+              {
+                "curveSol": 14.043801403025576,
+                "marketCapSol": 129.76382185844437
+              },
+              {
+                "curveSol": 15.757404342746511,
+                "marketCapSol": 133.7032491874273
+              },
+              {
+                "curveSol": 17.68009846445948,
+                "marketCapSol": 138.19348603015393
+              },
+              {
+                "curveSol": 19.837396750999336,
+                "marketCapSol": 143.31989889166155
+              },
+              {
+                "curveSol": 22.257925239931076,
+                "marketCapSol": 149.1829720247448
+              },
+              {
+                "curveSol": 24.973802873676117,
+                "marketCapSol": 155.90136940131578
+              },
+              {
+                "curveSol": 28.021067698364025,
+                "marketCapSol": 163.61568549770982
+              },
+              {
+                "curveSol": 31.44015506680907,
+                "marketCapSol": 172.49305055444415
+              },
+              {
+                "curveSol": 35.27643419107514,
+                "marketCapSol": 182.7327973161279
+              },
+              {
+                "curveSol": 39.58081016435509,
+                "marketCapSol": 194.57344811877712
+              },
+              {
+                "curveSol": 44.41039944062912,
+                "marketCapSol": 208.3013462696233
+              },
+              {
+                "curveSol": 49.829287735307496,
+                "marketCapSol": 224.26133735476364
+              },
+              {
+                "curveSol": 55.90938040373749,
+                "marketCapSol": 242.87000868504964
+              },
+              {
+                "curveSol": 62.73135658158199,
+                "marketCapSol": 264.6321239254879
+              },
+              {
+                "curveSol": 70.38573974793196,
+                "marketCapSol": 290.16105181091274
+              },
+              {
+                "curveSol": 78.97409891687487,
+                "marketCapSol": 320.2041912401989
+              },
+              {
+                "curveSol": 88.61039639660235,
+                "marketCapSol": 355.67465067049994
+              },
+              {
+                "curveSol": 99.4225,
+                "marketCapSol": 397.6907610764829
+              },
+              {
+                "curveSol": 111.55387977283698,
+                "marketCapSol": 447.62540575450856
+              },
+              {
+                "curveSol": 125.16551175410562,
+                "marketCapSol": 507.16765827887696
+              },
+              {
+                "curveSol": 140.43801403025577,
+                "marketCapSol": 578.3998588152107
+              },
+              {
+                "curveSol": 157.57404342746506,
+                "marketCapSol": 663.8940625686452
+              },
+              {
+                "curveSol": 176.80098464459482,
+                "marketCapSol": 766.8328049384895
+              },
+              {
+                "curveSol": 198.37396750999346,
+                "marketCapSol": 891.1603995182654
+              },
+              {
+                "curveSol": 222.57925239931077,
+                "marketCapSol": 1041.772584825816
+              },
+              {
+                "curveSol": 249.73802873676115,
+                "marketCapSol": 1224.7543484165915
+              },
+              {
+                "curveSol": 280.21067698364016,
+                "marketCapSol": 1447.678289620908
+              },
+              {
+                "curveSol": 314.4015506680907,
+                "marketCapSol": 1719.9790689840431
+              },
+              {
+                "curveSol": 352.7643419107516,
+                "marketCapSol": 2053.4235027955233
+              },
+              {
+                "curveSol": 395.8081016435509,
+                "marketCapSol": 2462.700907882398
+              },
+              {
+                "curveSol": 444.1039944062912,
+                "marketCapSol": 2966.164653251539
+              },
+              {
+                "curveSol": 498.2928773530747,
+                "marketCapSol": 3586.7638687389995
+              },
+              {
+                "curveSol": 559.0938040373749,
+                "marketCapSol": 4353.214321467635
+              },
+              {
+                "curveSol": 627.3135658158202,
+                "marketCapSol": 5301.470133519013
+              },
+              {
+                "curveSol": 703.8573974793196,
+                "marketCapSol": 6476.573952140446
+              },
+              {
+                "curveSol": 789.7409891687487,
+                "marketCapSol": 7934.983244683968
+              },
+              {
+                "curveSol": 886.1039639660231,
+                "marketCapSol": 9747.49564139074
+              },
+              {
+                "curveSol": 994.225,
+                "marketCapSol": 12002.928033408476
+              },
+              {
+                "curveSol": 1115.5387977283697,
+                "marketCapSol": 14812.744142135154
+              },
+              {
+                "curveSol": 1251.655117541056,
+                "marketCapSol": 18316.87563798266
+              },
+              {
+                "curveSol": 1404.3801403025582,
+                "marketCapSol": 22691.04528195282
+              },
+              {
+                "curveSol": 1575.7404342746504,
+                "marketCapSol": 28155.980365847714
+              },
+              {
+                "curveSol": 1768.0098464459481,
+                "marketCapSol": 34989.0051838039
+              },
+              {
+                "curveSol": 1983.7396750999344,
+                "marketCapSol": 43538.62772607161
+              },
+              {
+                "curveSol": 2225.7925239931074,
+                "marketCapSol": 54242.89497681895
+              },
+              {
+                "curveSol": 2497.3802873676123,
+                "marketCapSol": 67652.49159523337
+              },
+              {
+                "curveSol": 2802.1067698364013,
+                "marketCapSol": 84459.80903131414
+              },
+              {
+                "curveSol": 3144.015506680907,
+                "marketCapSol": 105535.52970452458
+              },
+              {
+                "curveSol": 3527.643419107516,
+                "marketCapSol": 131974.6706621036
+              },
+              {
+                "curveSol": 3958.0810164355075,
+                "marketCapSol": 165154.53441901048
+              },
+              {
+                "curveSol": 4441.0399440629135,
+                "marketCapSol": 206807.64825877006
+              },
+              {
+                "curveSol": 4982.928773530747,
+                "marketCapSol": 259113.5708772503
+              },
+              {
+                "curveSol": 5590.938040373748,
+                "marketCapSol": 324814.4493471141
+              },
+              {
+                "curveSol": 6273.135658158201,
+                "marketCapSol": 407360.47343232733
+              },
+              {
+                "curveSol": 7038.573974793195,
+                "marketCapSol": 511092.96559526
+              },
+              {
+                "curveSol": 7897.409891687487,
+                "marketCapSol": 641474.8483457618
+              },
+              {
+                "curveSol": 8861.039639660232,
+                "marketCapSol": 805380.7525532058
+              },
+              {
+                "curveSol": 9942.25,
+                "marketCapSol": 1011462.2052691738
+              }
+            ],
+            "pull": {
+              "afterPaidSol": 10000,
+              "ownerSol": 9965.349999099,
+              "benchSol": 23.099999999,
+              "marketCapBeforeSol": 1011462.2052691736
+            }
+          },
+          {
+            "cycle": 2,
+            "liquidity": "14365511364",
+            "tokensInPoolShareAtStart": 0.009928149457619048,
+            "points": [
+              {
+                "step": "after the pull",
+                "paidSol": 0,
+                "marketCapSol": 99.69796034873625,
+                "timesFloor": 1,
+                "curveSol": 0,
+                "pullSol": 2e-9,
+                "tokensInPoolShare": 0.009928149457619048,
+                "feePercent": null,
+                "oneSolImpactPercent": 298.0560467844688
+              },
+              {
+                "step": "5 SOL paid in",
+                "paidSol": 5,
+                "marketCapSol": 3560.078951482788,
+                "timesFloor": 35.70864377795487,
+                "curveSol": 4.925,
+                "pullSol": 4.985000002,
+                "tokensInPoolShare": 0.001661428402952381,
+                "feePercent": 1.5,
+                "oneSolImpactPercent": 36.150456070760264
+              },
+              {
+                "step": "10 SOL paid in",
+                "paidSol": 10,
+                "marketCapSol": 11976.828246637022,
+                "timesFloor": 120.13112610069493,
+                "curveSol": 9.859,
+                "pullSol": 9.971800002,
+                "tokensInPoolShare": 0.0009058171454761905,
+                "feePercent": 1.32,
+                "oneSolImpactPercent": 19.05540913336614
+              },
+              {
+                "step": "25 SOL paid in",
+                "paidSol": 25,
+                "marketCapSol": 67095.48370108259,
+                "timesFloor": 672.9875261879411,
+                "curveSol": 24.688,
+                "pullSol": 24.937600002,
+                "tokensInPoolShare": 0.00038270559404761904,
+                "feePercent": 1.14,
+                "oneSolImpactPercent": 7.891941333576691
+              },
+              {
+                "step": "50 SOL paid in",
+                "paidSol": 50,
+                "marketCapSol": 259799.41727029163,
+                "timesFloor": 2605.8649180136363,
+                "curveSol": 49.538,
+                "pullSol": 49.907600002,
+                "tokensInPoolShare": 0.00019448780714285713,
+                "feePercent": 0.6,
+                "oneSolImpactPercent": 3.9828533845756686
+              },
+              {
+                "step": "100 SOL paid in",
+                "paidSol": 100,
+                "marketCapSol": 1024691.1054770267,
+                "timesFloor": 10277.954552858699,
+                "curveSol": 99.358,
+                "pullSol": 99.871600002,
+                "tokensInPoolShare": 0.00009792983119047619,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 1.9957521672960166
+              },
+              {
+                "step": "150 SOL paid in",
+                "paidSol": 150,
+                "marketCapSol": 2294726.046773258,
+                "timesFloor": 23016.78027059399,
+                "curveSol": 149.178,
+                "pullSol": 149.835600002,
+                "tokensInPoolShare": 0.00006544042176190476,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 1.3314513098589664
+              },
+              {
+                "step": "200 SOL paid in",
+                "paidSol": 200,
+                "marketCapSol": 4069904.241158987,
+                "timesFloor": 40822.3420712191,
+                "curveSol": 198.998,
+                "pullSol": 199.799600002,
+                "tokensInPoolShare": 0.00004913822223809524,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.9989430379730102
+              },
+              {
+                "step": "300 SOL paid in",
+                "paidSol": 300,
+                "marketCapSol": 9135690.389198935,
+                "timesFloor": 91633.67392114061,
+                "curveSol": 298.638,
+                "pullSol": 299.727600002,
+                "tokensInPoolShare": 0.000032797511714285716,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.6661976555681459
+              },
+              {
+                "step": "400 SOL paid in",
+                "paidSol": 400,
+                "marketCapSol": 16222049.549596872,
+                "timesFloor": 162711.950102623,
+                "curveSol": 398.278,
+                "pullSol": 399.655600002,
+                "tokensInPoolShare": 0.00002461267219047619,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.49973639316369667
+              },
+              {
+                "step": "500 SOL paid in",
+                "paidSol": 500,
+                "marketCapSol": 25328981.72235279,
+                "timesFloor": 254057.17061566532,
+                "curveSol": 497.918,
+                "pullSol": 499.583600002,
+                "tokensInPoolShare": 0.000019697123666666667,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.3998313732075154
+              },
+              {
+                "step": "650 SOL paid in",
+                "paidSol": 650,
+                "marketCapSol": 42777954.379657894,
+                "timesFloor": 429075.5220069067,
+                "curveSol": 647.378,
+                "pullSol": 649.475600002,
+                "tokensInPoolShare": 0.000015156598333333333,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.30759257316872457
+              },
+              {
+                "step": "800 SOL paid in",
+                "paidSol": 800,
+                "marketCapSol": 64773216.31476849,
+                "timesFloor": 649694.4981441585,
+                "curveSol": 796.838,
+                "pullSol": 799.367600002,
+                "tokensInPoolShare": 0.000012317259428571428,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.2499341780775266
+              },
+              {
+                "step": "1000 SOL paid in",
+                "paidSol": 1000,
+                "marketCapSol": 101172237.77150226,
+                "timesFloor": 1014787.4381542903,
+                "curveSol": 996.118,
+                "pullSol": 999.223600002,
+                "tokensInPoolShare": 0.000009855558428571428,
+                "feePercent": 0.36,
+                "oneSolImpactPercent": 0.19995788421200977
+              }
+            ],
+            "model": [
+              {
+                "curveSol": 0,
+                "marketCapSol": 99.69796034873625
+              },
+              {
+                "curveSol": 0.11176627786623629,
+                "marketCapSol": 123.48414316568591
+              },
+              {
+                "curveSol": 0.12540382633455827,
+                "marketCapSol": 126.56052646262637
+              },
+              {
+                "curveSol": 0.14070540738745285,
+                "marketCapSol": 130.05734609300268
+              },
+              {
+                "curveSol": 0.15787406370879803,
+                "marketCapSol": 134.03757043421294
+              },
+              {
+                "curveSol": 0.17713761293691516,
+                "marketCapSol": 138.5748721504236
+              },
+              {
+                "curveSol": 0.19875167066621696,
+                "marketCapSol": 143.75571652228206
+              },
+              {
+                "curveSol": 0.22300304231084178,
+                "marketCapSol": 149.6819071252283
+              },
+              {
+                "curveSol": 0.25021352883824594,
+                "marketCapSol": 156.47369710253196
+              },
+              {
+                "curveSol": 0.28074419687252866,
+                "marketCapSol": 164.27360106555435
+              },
+              {
+                "curveSol": 0.31500016982916057,
+                "marketCapSol": 173.2510762243173
+              },
+              {
+                "curveSol": 0.3534360036565706,
+                "marketCapSol": 183.60828344438355
+              },
+              {
+                "curveSol": 0.3965617185174087,
+                "marketCapSol": 195.58719172721607
+              },
+              {
+                "curveSol": 0.444949566446233,
+                "marketCapSol": 209.47835586997257
+              },
+              {
+                "curveSol": 0.4992416247863315,
+                "marketCapSol": 225.63178023551012
+              },
+              {
+                "curveSol": 0.5601583161659602,
+                "marketCapSol": 244.4703860049234
+              },
+              {
+                "curveSol": 0.628507968068921,
+                "marketCapSol": 266.5067304668653
+              },
+              {
+                "curveSol": 0.7051975388491588,
+                "marketCapSol": 292.36379170706437
+              },
+              {
+                "curveSol": 0.7912446525170816,
+                "marketCapSol": 322.8008391634556
+              },
+              {
+                "curveSol": 0.8877911019919108,
+                "marketCapSol": 358.7456708114365
+              },
+              {
+                "curveSol": 0.9961180000000001,
+                "marketCapSol": 401.3348249619369
+              },
+              {
+                "curveSol": 1.117662778662363,
+                "marketCapSol": 451.96378606087654
+              },
+              {
+                "curveSol": 1.2540382633455827,
+                "marketCapSol": 512.3497212049092
+              },
+              {
+                "curveSol": 1.4070540738745285,
+                "marketCapSol": 584.6099346870741
+              },
+              {
+                "curveSol": 1.5787406370879802,
+                "marketCapSol": 671.3600461821324
+              },
+              {
+                "curveSol": 1.7713761293691517,
+                "marketCapSol": 775.8369275034319
+              },
+              {
+                "curveSol": 1.9875167066621697,
+                "marketCapSol": 902.0527277472546
+              },
+              {
+                "curveSol": 2.230030423108418,
+                "marketCapSol": 1054.9879457307682
+              },
+              {
+                "curveSol": 2.5021352883824592,
+                "marketCapSol": 1240.8335583296814
+              },
+              {
+                "curveSol": 2.8074419687252865,
+                "marketCapSol": 1467.2947923911681
+              },
+              {
+                "curveSol": 3.150001698291606,
+                "marketCapSol": 1743.9723732390394
+              },
+              {
+                "curveSol": 3.534360036565706,
+                "marketCapSol": 2082.8411667316454
+              },
+              {
+                "curveSol": 3.9656171851740867,
+                "marketCapSol": 2498.851271306252
+              },
+              {
+                "curveSol": 4.44949566446233,
+                "marketCapSol": 3010.6830845178392
+              },
+              {
+                "curveSol": 4.992416247863314,
+                "marketCapSol": 3641.696009002772
+              },
+              {
+                "curveSol": 5.601583161659602,
+                "marketCapSol": 4421.12070828883
+              },
+              {
+                "curveSol": 6.2850796806892095,
+                "marketCapSol": 5385.5577181606295
+              },
+              {
+                "curveSol": 7.051975388491589,
+                "marketCapSol": 6580.861450103137
+              },
+              {
+                "curveSol": 7.912446525170818,
+                "marketCapSol": 8064.50905292582
+              },
+              {
+                "curveSol": 8.877911019919107,
+                "marketCapSol": 9908.579313718252
+              },
+              {
+                "curveSol": 9.96118,
+                "marketCapSol": 12203.499147825669
+              },
+              {
+                "curveSol": 11.176627786623634,
+                "marketCapSol": 15062.755971734521
+              },
+              {
+                "curveSol": 12.540382633455826,
+                "marketCapSol": 18628.82554063764
+              },
+              {
+                "curveSol": 14.070540738745285,
+                "marketCapSol": 23080.629393299507
+              },
+              {
+                "curveSol": 15.787406370879795,
+                "marketCapSol": 28642.91731654563
+              },
+              {
+                "curveSol": 17.71376129369152,
+                "marketCapSol": 35598.07254567793
+              },
+              {
+                "curveSol": 19.875167066621707,
+                "marketCapSol": 44300.966200639996
+              },
+              {
+                "curveSol": 22.300304231084176,
+                "marketCapSol": 55197.64957588021
+              },
+              {
+                "curveSol": 25.021352883824594,
+                "marketCapSol": 68848.87698445702
+              },
+              {
+                "curveSol": 28.074419687252853,
+                "marketCapSol": 85959.70876819809
+              },
+              {
+                "curveSol": 31.500016982916055,
+                "marketCapSol": 107416.76750270101
+              },
+              {
+                "curveSol": 35.34360036565708,
+                "marketCapSol": 134335.12756682167
+              },
+              {
+                "curveSol": 39.656171851740865,
+                "marketCapSol": 168117.33078719562
+              },
+              {
+                "curveSol": 44.4949566446233,
+                "marketCapSol": 210527.66609771375
+              },
+              {
+                "curveSol": 49.924162478633114,
+                "marketCapSol": 263785.66342551843
+              },
+              {
+                "curveSol": 56.01583161659602,
+                "marketCapSol": 330683.77457757195
+              },
+              {
+                "curveSol": 62.85079680689212,
+                "marketCapSol": 414735.50120152824
+              },
+              {
+                "curveSol": 70.51975388491589,
+                "marketCapSol": 520361.8504750048
+              },
+              {
+                "curveSol": 79.12446525170817,
+                "marketCapSol": 653126.0393291082
+              },
+              {
+                "curveSol": 88.77911019919104,
+                "marketCapSol": 820028.9363682944
+              },
+              {
+                "curveSol": 99.61180000000002,
+                "marketCapSol": 1029880.9639696109
+              },
+              {
+                "curveSol": 111.76627786623634,
+                "marketCapSol": 1293770.2535006446
+              },
+              {
+                "curveSol": 125.40382633455823,
+                "marketCapSol": 1625651.9709359547
+              },
+              {
+                "curveSol": 140.7054073874529,
+                "marketCapSol": 2043090.181246598
+              },
+              {
+                "curveSol": 157.87406370879793,
+                "marketCapSol": 2568191.7413086114
+              },
+              {
+                "curveSol": 177.1376129369152,
+                "marketCapSol": 3228781.9351918637
+              },
+              {
+                "curveSol": 198.75167066621705,
+                "marketCapSol": 4059884.436993866
+              },
+              {
+                "curveSol": 223.00304231084172,
+                "marketCapSol": 5105584.39028678
+              },
+              {
+                "curveSol": 250.21352883824602,
+                "marketCapSol": 6421373.792631321
+              },
+              {
+                "curveSol": 280.7441968725285,
+                "marketCapSol": 8077104.054781346
+              },
+              {
+                "curveSol": 315.0001698291606,
+                "marketCapSol": 10160702.9347288
+              },
+              {
+                "curveSol": 353.43600365657073,
+                "marketCapSol": 12782853.748289457
+              },
+              {
+                "curveSol": 396.56171851740856,
+                "marketCapSol": 16082885.997955982
+              },
+              {
+                "curveSol": 444.9495664462331,
+                "marketCapSol": 20236191.06890141
+              },
+              {
+                "curveSol": 499.2416247863312,
+                "marketCapSol": 25463557.850474987
+              },
+              {
+                "curveSol": 560.1583161659602,
+                "marketCapSol": 32042925.37791481
+              },
+              {
+                "curveSol": 628.5079680689212,
+                "marketCapSol": 40324178.29667819
+              },
+              {
+                "curveSol": 705.1975388491587,
+                "marketCapSol": 50747772.98481805
+              },
+              {
+                "curveSol": 791.2446525170818,
+                "marketCapSol": 63868186.1559468
+              },
+              {
+                "curveSol": 887.7911019919104,
+                "marketCapSol": 80383434.56946486
+              },
+              {
+                "curveSol": 996.118,
+                "marketCapSol": 101172237.7715022
+              }
+            ],
+            "pull": null
+          }
+        ]
+      }
+    ]
+  }
 }
