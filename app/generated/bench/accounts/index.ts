@@ -6,6 +6,8 @@
  * @see https://github.com/codama-idl/codama
  */
 
+export * from "./dlmmPool";
+export * from "./dlmmSettings";
 export * from "./global";
 export * from "./launchRecord";
 export * from "./pullKeys";

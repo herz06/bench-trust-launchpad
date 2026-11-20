@@ -208,4 +208,25 @@ pub enum BenchError {
     WrongLaunchAmm,
     #[msg("The token's pool is on the other AMM: this instruction is not for it")]
     WrongAmm,
+    // DLMM Pro's settings, pool and launch (step 11, part 2). New codes only at the end.
+    #[msg("Not an AMM a launch can go to")]
+    InvalidLaunchAmm,
+    #[msg("New launches can go to DLMM Pro only once its config and its template are set for the current starting market cap")]
+    LaunchAmmNotReady,
+    #[msg("Not a DLMM Pro dynamic config whose pool creator authority is this program's")]
+    InvalidDlmmConfig,
+    #[msg("These values aren't the DLMM Pro template for the starting market cap in the settings")]
+    InvalidDlmmTemplate,
+    #[msg("Bench's DLMM Pro config and template aren't both set")]
+    DlmmSettingsNotSet,
+    #[msg("The DLMM Pro template was set for another starting market cap: set it again")]
+    DlmmTemplateStale,
+    #[msg("Not Bench's DLMM Pro config")]
+    WrongDlmmConfig,
+    #[msg("Not the DLMM Pro account this token's record or DLMM Pro itself names")]
+    WrongDlmmAccount,
+    #[msg("The DLMM Pro pool isn't what Bench created: its layout or its rules have changed")]
+    UnexpectedDlmmPool,
+    #[msg("DLMM Pro took more from Bench's accounts than it was offered")]
+    DlmmTookTooMuch,
 }

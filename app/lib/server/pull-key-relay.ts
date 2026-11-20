@@ -77,12 +77,14 @@ export const MAX_TRANSACTION_SIZE = V1_TRANSACTION_SIZE_LIMIT;
  */
 export const MAX_COMPUTE_UNIT_LIMIT = 200_000;
 /**
- * Loaded account data: Bench's program (906,184 bytes since step 10, part 6)
- * and a few small accounts. The program has about 140 KB left to grow before
- * this cap, and the 1 MiB limits of deposits and ticket closes, must be
- * raised.
+ * Loaded account data: Bench's program and a few small accounts. 2 MiB since
+ * the program passed 1 MiB (1,145,576 bytes with the DLMM Pro launch, part 2
+ * of that build: a 1 MiB limit then fails every one of these transactions
+ * when the node loads the program). The 2 MiB limits of deposits and ticket
+ * closes are the same cap: the three rise together if the program ever
+ * nears it.
  */
-export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 1024 * 1024;
+export const MAX_LOADED_ACCOUNTS_DATA_SIZE = 2 * 1024 * 1024;
 
 export type PullKeyAction =
   | "registerPullKey"

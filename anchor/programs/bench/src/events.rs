@@ -266,3 +266,45 @@ pub struct FeesCollected {
     /// or pull.
     pub kept: u64,
 }
+
+/// The admin set which AMM new launches go to (`AMM_DAMM_V2` or `AMM_DLMM_PRO`).
+#[event]
+pub struct LaunchAmmSet {
+    pub launch_amm: u8,
+}
+
+/// The admin set Bench's DLMM Pro config.
+#[event]
+pub struct DlmmConfigSet {
+    pub dlmm_config: Pubkey,
+}
+
+/// The admin set the DLMM Pro template.
+#[event]
+pub struct DlmmTemplateSet {
+    /// M0, in lamports, as in the global settings when it was set.
+    pub starting_market_cap: u64,
+    pub tick_spacing: u16,
+    pub floor_tick: i32,
+    pub top_tick: i32,
+    pub floor_sqrt_price: u128,
+    pub target_increase_bps: u64,
+    pub fee_sqrt_price_step_bps: u32,
+    pub order_lamports: u64,
+    pub order_sale_tokens: u64,
+}
+
+/// The first step of a DLMM Pro launch: the token's pool exists, empty and
+/// closed to everyone but the token state, with the program's empty position.
+/// Written by a call of the program to itself, like every event of a DLMM Pro
+/// instruction (`docs/dlmm-pro.md`, section 2, item 6).
+#[event]
+pub struct DlmmPoolCreated {
+    pub mint: Pubkey,
+    pub pool: Pubkey,
+    pub position: Pubkey,
+    pub tick_spacing: u16,
+    pub floor_tick: i32,
+    pub top_tick: i32,
+    pub floor_sqrt_price: u128,
+}

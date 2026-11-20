@@ -1032,6 +1032,48 @@ Details and exact values live in the files above.
             - **On a local copy of devnet running the new build** (Surfpool forking devnet, a throwaway payer; nothing was sent to devnet): the settings and every token's launch record read as DAMM v2. On TT 16 a buy, Bench's collection (58,686 compute units), the owner's claim (57,254) and a pull (162,114 compute units, 1,208 bytes) went through Bench's backend with every check of `npm run pull:devnet` passing; the pull paid exactly what "trusted with" had shown.
             - `program_autofixer` and clippy report nothing.
         - **For part 10:** the program grew by 568 bytes (906,768), so devnet's program account needs extending before its upgrade.
+    - **Part 2 (2026-11-20): the settings, the pool, the launch.** In the program's tests a token now launches on DLMM Pro. DAMM v2's instructions are as they were, and devnet isn't touched.
+        - **DLMM Pro's interface:** `anchor/idls/dlmm_pro.json` is the SDK's own file, unchanged (SDK 0.1.3). The program builds each call into DLMM Pro itself from it, with the call's account list allocated once (`instructions/dlmm/cpi.rs`, from the test program of #73).
+        - **Two new accounts:** `["dlmm_settings"]` (175 bytes: Bench's DLMM Pro config and the DLMM Pro template) and, per token, `["dlmm_pool", mint]` (413 bytes: the pool's accounts, its floor, its ticks and the pull's order, as the first step of its launch recorded them).
+        - **Five new instructions** (`dlmm-pro.md`, section 2, items 1 and 2): `set_launch_amm`, `set_dlmm_config` and `set_dlmm_template` for the admin, and the launch's two steps, `dlmm_create_pool` and `dlmm_launch`, for anyone, once the owner has closed the sale.
+        - **The app:** the regenerated client. The first step's pool creator account is named `dlmm_pool_creator`, not `pool_creator` as in DAMM v2's `launch`: the client generator makes one address helper per account name, and with the same name it had pointed DAMM v2's helper at DLMM Pro's address.
+        - **DLMM Pro's price formula in the program** (`instructions/dlmm/math.rs`): a port of the SDK's `getSqrtPriceFromTickId`, constant for constant. With it the program checks the template's four free values (tick spacing, floor tick, fee step, the size of the pull's temporary order) against the starting market cap and works out the rest itself.
+        - **The pool's parameters are the program's own:** no caller passes one. The first step then reads back what DLMM Pro created, the price DLMM Pro keeps for the floor tick included, before it records anything; the second takes only the recorded accounts.
+        - **Events:** the launch's two (`DlmmPoolCreated`, `Launched`) are calls of the program to itself (Anchor's `emit_cpi!`), not lines in the log, which a long transaction loses the end of.
+        - **Fixtures** (`tests/fixtures/README.md`): mainnet's DLMM Pro build (`dlmm_pro.so`, last deployed in slot 465,954,434) and the SDK's numbers (`dlmm_math.vectors.json`). Bench's config isn't one: the tests write the operator account only Meteora has and then call DLMM Pro's own `create_dynamic_config`.
+        - **Tested** (LiteSVM, Bench's program against mainnet's DLMM Pro build):
+            - **13 unit tests:** 661 tick prices, 669 tick array indexes, 25 templates, the fee bytes and the order's size are the SDK's, and the pool's parameters are byte for byte the instruction data the SDK builds for the two planned pools.
+            - **`tests/dlmm_settings.rs`, 10 tests:**
+                - the config is taken only if it is DLMM Pro's, a dynamic config, and names the program's PDA (refused: DAMM v2's config, a wallet, a copy under another program, the same bytes as a pool, a config cut short, a real config for someone else);
+                - the template is the SDK's for all 25 vector templates, with the usable ticks on either side refused, and thirteen kinds of wrong value refused;
+                - it needs a starting market cap and ends with the freeze;
+                - the switch moves to DLMM Pro only with the config and a template for the current starting market cap, knows two AMMs, and is the admin's.
+            - **`tests/dlmm_launch.rs`, 22 tests:**
+                - both steps in one transaction and one after the other, with every account's content checked afterwards and the fee payer charged exactly the rent and the fee;
+                - trusted sales from 0.001 to 10,000 SOL each buy exactly what the curve gives, to the base unit;
+                - the pool carries the template and is closed to everyone but the token state; its fee bytes and its access rule's bytes are the SDK's;
+                - lamports sent to every future address can't stop a launch (the counts are in `dlmm-pro.md`, section 2, item 2);
+                - a stranger can send both steps; the lent rent comes back whatever its size;
+                - nobody can trade in the pool before the second step; an extra index account someone else paid for changes nothing;
+                - a lapsed close doesn't launch, and after the owner's next close the second step alone finishes it;
+                - a token launches once, on one AMM; the switch decides both steps; a token caught between the steps can still launch on DAMM v2; a template that no longer matches stops the first step;
+                - each step takes only its own accounts; payouts and trades afterwards work as after any launch;
+                - both steps stay within a transaction's limits.
+            - **`tests/substitution.rs`:** the five instructions joined the test that swaps every account for a wrong one (six cases, 669 recorded outcomes). Every account Bench checks is refused by Bench; the accounts DLMM Pro creates in the first step are refused by DLMM Pro; in the second step every DLMM Pro account is refused by Bench. Only the fee payer is free, and the place of the extra index account while the pool has none. The outcomes recorded before are unchanged to the byte.
+            - **The whole suite on the final build:** 343 tests pass, none fail (45 of them new). The files the DAMM v2 tests record are unchanged to the byte (the quote and the pull vectors, and `substitutions.txt` up to its new sections); the app's unit suite passes with the regenerated client (4,117 tests).
+            - `program_autofixer` reports nothing to fix (it flags three offsets worked out at build time in `layout.rs`, which can't overflow at run time); clippy reports nothing.
+        - **Found on the way:**
+            - DLMM Pro refuses a buy on the still-empty pool (`LiquidityIsZero`), so the price can't be moved between the two steps.
+            - DLMM Pro writes the range's two ticks when the position opens, so the first step can compare DLMM Pro's own floor price with Bench's.
+            - With every future address funded below its rent the two steps are 68 calls: Bench's launcher needs the fallback to two transactions (part 7).
+            - SOL sent to the pool's future SOL account ends as wrapped SOL there that the pool doesn't count: that account's balance isn't the pool's SOL.
+            - DLMM Pro names the config's pool creator as each pool's partner.
+            - The test program worked out the size of the pull's sale in two 128-bit steps, which is 7 base units off the SDK's at an order of 1 lamport (202, not 209). The program divides exactly.
+            - A launch costs the fee payer 0.0340 SOL, against 0.0196 SOL on DAMM v2 (`creator-withdrawal-model.md`, Who pays).
+            - **The program passed 1 MiB,** and three kinds of transaction named 1 MiB as their limit for loaded account data: deposits and withdrawals, passkey changes, and ticket closes. A node refuses such a transaction when it loads the program. CI's end-to-end tests caught it; the unit tests don't load the program. The three limits are 2 MiB now (`pull-key-relay.ts`, `trusted-sale-relay.ts`, `trusted-sale-tickets.ts`). The close and the treasury sweep already had 2 MiB, everything else 4 or 8 MiB.
+        - **Left for later parts:** the claims and the pull (part 3); outsiders' liquidity and orders against a pool Bench's program created, sequences over both AMMs, and each new check removed once (part 4); the launcher's choice between one transaction and two (part 7).
+        - **CI** (decided 2026-11-20, to save runner minutes): the verifiable build starts only by hand now, no longer on pull requests, and runs once before the devnet upgrade in part 10. The program's tests are built without debug information: with it, the test binaries no longer fit on the runner's disk.
+        - **For part 10:** the program is now 1,145,576 bytes (238,808 more), so devnet's program account needs extending before its upgrade. The app with the 2 MiB limits has to be the one running before the upgrade; it works with today's program too.
 
 ## Questions for Meteora
 

@@ -7,6 +7,8 @@
  */
 
 export * from "./benchFees";
+export * from "./dlmmPoolCreator";
+export * from "./dlmmSettings";
 export * from "./global";
 export * from "./metadata";
 export * from "./poolCreator";
