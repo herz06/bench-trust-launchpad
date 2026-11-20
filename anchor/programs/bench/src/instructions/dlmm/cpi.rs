@@ -15,8 +15,11 @@
 //! Optional accounts that are left out are passed as DLMM Pro's own address,
 //! as Anchor expects. One optional account is passed when the pool has it:
 //! its tick array bitmap extension, which anyone can create for a pool
-//! (`initialize_tick_bitmap_extension` takes only a payer) and which the SDK
-//! names in a call once the pool says it exists.
+//! (`initialize_tick_bitmap_extension` takes only a payer). Once the pool
+//! says it exists the SDK names it in every swap, and in the other calls
+//! only for a tick array outside the pool's own bitmap, which Bench's never
+//! are. Bench names it in all of them, and DLMM Pro takes it
+//! (`tests/dlmm_vectors.rs` records those calls).
 
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::{AccountMeta, Instruction};

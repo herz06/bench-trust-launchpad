@@ -208,7 +208,10 @@ pub struct TreasurySwept {
     pub lamports: u64,
 }
 
-/// The owner pulled: every lamport of the position went to them.
+/// The owner pulled. On DAMM v2 every lamport of the position went to them.
+/// On DLMM Pro too, less what the pull's own sale cost, unless the position
+/// held less SOL than twice the pull's order: that stays for the next pull
+/// (`docs/dlmm-pro.md`, section 2, item 4).
 #[event]
 pub struct Pulled {
     pub mint: Pubkey,
@@ -224,10 +227,14 @@ pub struct Pulled {
     /// The position's fees this pull claimed, and Bench's half of them.
     pub fees_claimed: u64,
     pub bench_fees: u64,
-    /// Vault tokens the price drop sold.
+    /// Vault tokens the price drop sold. On DLMM Pro: into the pull's own
+    /// order, which gives back what it bought when the pull cancels it.
     pub tokens_sold: u64,
-    /// Liquidity of the restart; 0 while the restart is owed to `reseed`.
+    /// Liquidity of the restart. On DAMM v2 0 while the restart is owed to
+    /// `reseed`. On DLMM Pro the pool's liquidity once the vault's tokens are
+    /// back in it, and 0 where the pull put nothing back.
     pub restart_liquidity: u128,
+    /// Whether the restart is owed to `reseed`. Never on DLMM Pro.
     pub restart_pending: bool,
 }
 

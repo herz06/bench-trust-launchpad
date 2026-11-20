@@ -320,10 +320,12 @@ export type DlmmWithdrawAllAsyncInput<
   TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
 > = {
   /**
-   * Lends the rent of the wrapped-SOL account and of the temporary order's
-   * three accounts, all of which comes back before the instruction ends.
-   * Bench's payer in practice; the owner pays the transaction's fee. The
-   * program doesn't ask who.
+   * Lends rent: the wrapped-SOL account's, which the payout returns, and
+   * the temporary order's three accounts', which DLMM Pro returns when
+   * the order closes. It signs DLMM Pro's `open_limit_order` for that, so
+   * the pull fails unless the account is then what it was. Bench's payer
+   * in practice; the program asks neither who it is nor who pays the
+   * transaction's fee.
    */
   payer: TAccountPayer;
   /** The owner's wallet: signs, and receives the SOL. */
@@ -335,7 +337,11 @@ export type DlmmWithdrawAllAsyncInput<
   tokenState?: TAccountTokenState;
   /** Says which AMM the token is on, and counts its pulls. */
   launchRecord: TAccountLaunchRecord;
-  /** The token's DLMM Pro record: it names every DLMM Pro account below. */
+  /**
+   * The token's DLMM Pro record: it names the pool and the token's other
+   * lasting DLMM Pro accounts below. The bitmap extension and the order's
+   * accounts aren't in it; their own notes say how each is checked.
+   */
   dlmmPool: TAccountDlmmPool;
   mint: TAccountMint;
   wsolMint?: TAccountWsolMint;
@@ -368,9 +374,15 @@ export type DlmmWithdrawAllAsyncInput<
    * seeds.
    */
   orderNftMint: TAccountOrderNftMint;
-  /** derives it, creates it and closes it. */
+  /**
+   * DLMM Pro creates and closes inside the pull. The instruction takes
+   * only the address DLMM Pro derives for it (`layout::order_addresses`).
+   */
   orderNftAccount: TAccountOrderNftAccount;
-  /** creates it and closes it. */
+  /**
+   * the pull. The instruction takes only the address DLMM Pro derives
+   * for it from the NFT's mint (`layout::order_addresses`).
+   */
   limitOrder: TAccountLimitOrder;
   poolAuthority?: TAccountPoolAuthority;
   dlmmEventAuthority?: TAccountDlmmEventAuthority;
@@ -1108,10 +1120,12 @@ export type DlmmWithdrawAllInput<
   TAccountProgram extends InstructionAccountInput = InstructionAccountInput,
 > = {
   /**
-   * Lends the rent of the wrapped-SOL account and of the temporary order's
-   * three accounts, all of which comes back before the instruction ends.
-   * Bench's payer in practice; the owner pays the transaction's fee. The
-   * program doesn't ask who.
+   * Lends rent: the wrapped-SOL account's, which the payout returns, and
+   * the temporary order's three accounts', which DLMM Pro returns when
+   * the order closes. It signs DLMM Pro's `open_limit_order` for that, so
+   * the pull fails unless the account is then what it was. Bench's payer
+   * in practice; the program asks neither who it is nor who pays the
+   * transaction's fee.
    */
   payer: TAccountPayer;
   /** The owner's wallet: signs, and receives the SOL. */
@@ -1123,7 +1137,11 @@ export type DlmmWithdrawAllInput<
   tokenState: TAccountTokenState;
   /** Says which AMM the token is on, and counts its pulls. */
   launchRecord: TAccountLaunchRecord;
-  /** The token's DLMM Pro record: it names every DLMM Pro account below. */
+  /**
+   * The token's DLMM Pro record: it names the pool and the token's other
+   * lasting DLMM Pro accounts below. The bitmap extension and the order's
+   * accounts aren't in it; their own notes say how each is checked.
+   */
   dlmmPool: TAccountDlmmPool;
   mint: TAccountMint;
   wsolMint?: TAccountWsolMint;
@@ -1156,9 +1174,15 @@ export type DlmmWithdrawAllInput<
    * seeds.
    */
   orderNftMint: TAccountOrderNftMint;
-  /** derives it, creates it and closes it. */
+  /**
+   * DLMM Pro creates and closes inside the pull. The instruction takes
+   * only the address DLMM Pro derives for it (`layout::order_addresses`).
+   */
   orderNftAccount: TAccountOrderNftAccount;
-  /** creates it and closes it. */
+  /**
+   * the pull. The instruction takes only the address DLMM Pro derives
+   * for it from the NFT's mint (`layout::order_addresses`).
+   */
   limitOrder: TAccountLimitOrder;
   poolAuthority?: TAccountPoolAuthority;
   dlmmEventAuthority?: TAccountDlmmEventAuthority;
@@ -1819,10 +1843,12 @@ export type ParsedDlmmWithdrawAllInstruction<
   programAddress: Address<TProgram>;
   accounts: {
     /**
-     * Lends the rent of the wrapped-SOL account and of the temporary order's
-     * three accounts, all of which comes back before the instruction ends.
-     * Bench's payer in practice; the owner pays the transaction's fee. The
-     * program doesn't ask who.
+     * Lends rent: the wrapped-SOL account's, which the payout returns, and
+     * the temporary order's three accounts', which DLMM Pro returns when
+     * the order closes. It signs DLMM Pro's `open_limit_order` for that, so
+     * the pull fails unless the account is then what it was. Bench's payer
+     * in practice; the program asks neither who it is nor who pays the
+     * transaction's fee.
      */
     payer: TAccountMetas[0];
     /** The owner's wallet: signs, and receives the SOL. */
@@ -1834,7 +1860,11 @@ export type ParsedDlmmWithdrawAllInstruction<
     tokenState: TAccountMetas[4];
     /** Says which AMM the token is on, and counts its pulls. */
     launchRecord: TAccountMetas[5];
-    /** The token's DLMM Pro record: it names every DLMM Pro account below. */
+    /**
+     * The token's DLMM Pro record: it names the pool and the token's other
+     * lasting DLMM Pro accounts below. The bitmap extension and the order's
+     * accounts aren't in it; their own notes say how each is checked.
+     */
     dlmmPool: TAccountMetas[6];
     mint: TAccountMetas[7];
     wsolMint: TAccountMetas[8];
@@ -1867,9 +1897,15 @@ export type ParsedDlmmWithdrawAllInstruction<
      * seeds.
      */
     orderNftMint: TAccountMetas[22];
-    /** derives it, creates it and closes it. */
+    /**
+     * DLMM Pro creates and closes inside the pull. The instruction takes
+     * only the address DLMM Pro derives for it (`layout::order_addresses`).
+     */
     orderNftAccount: TAccountMetas[23];
-    /** creates it and closes it. */
+    /**
+     * the pull. The instruction takes only the address DLMM Pro derives
+     * for it from the NFT's mint (`layout::order_addresses`).
+     */
     limitOrder: TAccountMetas[24];
     poolAuthority: TAccountMetas[25];
     dlmmEventAuthority: TAccountMetas[26];

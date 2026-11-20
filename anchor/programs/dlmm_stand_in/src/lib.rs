@@ -7,8 +7,11 @@
 //! signs the launch's buy. So DLMM Pro could move anything out of them, and
 //! DLMM Pro alone writes the pool. After each call Bench checks what left its
 //! accounts, and what the pool says where it matters
-//! (`instructions/dlmm/layout.rs`). This program breaks one of those rules at
-//! a time, so the tests can show Bench refusing.
+//! (`instructions/dlmm/layout.rs`). One more signature reaches DLMM Pro: that
+//! of whoever lends the rent of a pull's temporary order, a wallet, and with
+//! a wallet's signature a program can move its lamports, take its account or
+//! give it data. This program breaks one of those rules at a time, so the
+//! tests can show Bench refusing.
 //!
 //! It answers the eight calls Bench makes into a pool that exists. Which rule
 //! it breaks is the first byte of the pool's `_padding_1`, which the test
@@ -36,6 +39,7 @@
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::instruction::{AccountMeta, Instruction};
 use anchor_lang::solana_program::program::{invoke, invoke_signed};
+use anchor_lang::system_program;
 
 declare_id!("dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n");
 
@@ -96,6 +100,12 @@ pub const ADD_TAKES_WRAPPED_SOL: u8 = 12;
 pub const REFRESH_MOVES_THE_PRICE: u8 = 13;
 /// Counting the fees changes the pool's liquidity by one.
 pub const REFRESH_CHANGES_THE_LIQUIDITY: u8 = 14;
+/// The order keeps 1 lamport of whoever pays its rent.
+pub const ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER: u8 = 15;
+/// The order takes its payer's account: this program becomes its owner.
+pub const ORDER_TAKES_THE_PAYER_S_ACCOUNT: u8 = 16;
+/// The order gives its payer's account 8 bytes of data.
+pub const ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA: u8 = 17;
 /// A launch's second step that lands: the add takes the supply, the buy
 /// takes the trusted sale's SOL and pays one base unit.
 pub const LAUNCH: u8 = 20;
@@ -208,6 +218,40 @@ pub mod dlmm_stand_in {
                         .checked_add(1)
                         .ok_or(ProgramError::ArithmeticOverflow)?;
                     transfer(token()?, account(8)?, account(5)?, account(11)?, more)?;
+                }
+                // The payer signed Bench's transaction, and Bench passes
+                // that signature on: the System program takes it from here.
+                let payer = account(10)?;
+                match mode {
+                    ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER => system_program::transfer(
+                        CpiContext::new(
+                            system_program::ID,
+                            system_program::Transfer {
+                                from: payer.clone(),
+                                to: pool.clone(),
+                            },
+                        ),
+                        1,
+                    )?,
+                    ORDER_TAKES_THE_PAYER_S_ACCOUNT => system_program::assign(
+                        CpiContext::new(
+                            system_program::ID,
+                            system_program::Assign {
+                                account_to_assign: payer.clone(),
+                            },
+                        ),
+                        program_id,
+                    )?,
+                    ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA => system_program::allocate(
+                        CpiContext::new(
+                            system_program::ID,
+                            system_program::Allocate {
+                                account_to_allocate: payer.clone(),
+                            },
+                        ),
+                        8,
+                    )?,
+                    _ => {}
                 }
                 Ok(())
             }

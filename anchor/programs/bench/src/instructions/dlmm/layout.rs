@@ -24,6 +24,7 @@ use crate::dlmm_pro::{
     accounts::{Oracle, Pool, PositionArray, TickArray, TickArrayBitmapExtension},
 };
 use crate::error::BenchError;
+use crate::ASSOCIATED_TOKEN_PROGRAM;
 
 /// DLMM Pro's pool authority (its PDA `["pool_auth"]`).
 pub const DLMM_POOL_AUTHORITY: Pubkey = pubkey!("FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru");
@@ -31,6 +32,22 @@ pub const DLMM_POOL_AUTHORITY: Pubkey = pubkey!("FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsD
 pub const DLMM_EVENT_AUTHORITY: Pubkey = pubkey!("6D8NF9HL6eTrheURXz9fLvrL1L7Uzfy5JAA2bCAUEN13");
 /// The SPL Memo program, which DLMM Pro's swap names.
 pub const MEMO_PROGRAM: Pubkey = pubkey!("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
+/// The seed of a limit order's account, followed by the mint of the order's
+/// NFT (the interface file's `open_limit_order`).
+pub const LIMIT_ORDER_SEED: &[u8] = b"limit_order";
+
+/// The two accounts of a limit order that DLMM Pro derives from the mint of
+/// the order's NFT (the interface file's `open_limit_order`): the Token-2022
+/// account that holds the NFT for `owner`, which is its associated token
+/// account, and the order itself.
+pub(super) fn order_addresses(owner: &Pubkey, nft_mint: &Pubkey) -> (Pubkey, Pubkey) {
+    let (nft_account, _) = Pubkey::find_program_address(
+        &[owner.as_ref(), anchor_spl::token_2022::ID.as_ref(), nft_mint.as_ref()],
+        &ASSOCIATED_TOKEN_PROGRAM,
+    );
+    let (limit_order, _) = Pubkey::find_program_address(&[LIMIT_ORDER_SEED, nft_mint.as_ref()], &dlmm_pro::ID);
+    (nft_account, limit_order)
+}
 
 /// DLMM Pro's pool extensions, as bits of `Pool.extensions`: bit 0 is
 /// liquidity mining, bit 1 the access rule (the SDK's `PoolExtension`).
@@ -384,6 +401,64 @@ mod tests {
             Pubkey::find_program_address(&[b"__event_authority"], &dlmm_pro::ID).0,
             DLMM_EVENT_AUTHORITY
         );
+    }
+
+    #[test]
+    fn a_limit_order_s_two_accounts_are_derived_as_the_interface_file_says() {
+        let idl: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../idls/dlmm_pro.json")).unwrap();
+        let open = idl["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|instruction| instruction["name"] == "open_limit_order")
+            .unwrap();
+        let account = |name: &str| {
+            open["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|account| account["name"] == name)
+                .unwrap()
+                .clone()
+        };
+        let bytes = |value: &serde_json::Value| -> Vec<u8> {
+            value.as_array().unwrap().iter().map(|byte| byte.as_u64().unwrap() as u8).collect()
+        };
+        // The order: `["limit_order", the NFT's mint]`, an address of DLMM
+        // Pro's own.
+        let order = account("limit_order");
+        let seeds = order["pda"]["seeds"].as_array().unwrap();
+        assert_eq!(seeds.len(), 2);
+        assert_eq!(seeds[0]["kind"], "const");
+        assert_eq!(bytes(&seeds[0]["value"]), LIMIT_ORDER_SEED);
+        assert_eq!((seeds[1]["kind"].as_str(), seeds[1]["path"].as_str()), (Some("account"), Some("nft_mint")));
+        assert!(order["pda"]["program"].is_null());
+        // The NFT's account: the owner's associated token account under
+        // Token-2022.
+        let nft_account = account("nft_account");
+        let seeds: Vec<(&str, &str)> = nft_account["pda"]["seeds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|seed| (seed["kind"].as_str().unwrap(), seed["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(seeds, [("account", "owner"), ("account", "token2022_program"), ("account", "nft_mint")]);
+        assert_eq!(bytes(&nft_account["pda"]["program"]["value"]), ASSOCIATED_TOKEN_PROGRAM.to_bytes());
+        assert_eq!(account("token2022_program")["address"], anchor_spl::token_2022::ID.to_string());
+
+        // And the function gives those two.
+        let (owner, mint) = (Pubkey::new_from_array([3; 32]), Pubkey::new_from_array([5; 32]));
+        let (nft_account, limit_order) = order_addresses(&owner, &mint);
+        assert_eq!(
+            nft_account,
+            Pubkey::find_program_address(
+                &[owner.as_ref(), anchor_spl::token_2022::ID.as_ref(), mint.as_ref()],
+                &ASSOCIATED_TOKEN_PROGRAM
+            )
+            .0
+        );
+        assert_eq!(limit_order, Pubkey::find_program_address(&[b"limit_order", mint.as_ref()], &dlmm_pro::ID).0);
     }
 
     #[test]

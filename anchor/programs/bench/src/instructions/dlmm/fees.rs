@@ -82,7 +82,9 @@ fn claim_into_vault(c: &Claim, state_seeds: &[&[u8]], sale_seeds: &[&[u8]]) -> R
     // The pool before the claim: this token's, still closed to everyone but
     // the token state, with the recorded floor. Where its price stands isn't
     // asked (decided 2026-11-20): a claim moves no price, and no price may
-    // block one.
+    // block one. A pool whose range was bought empty is no longer closed,
+    // and is refused here for good (decided the same day: left as it is;
+    // `withdraw_all.rs` says more).
     let before = BenchPool::read(&c.pool)?;
     require!(
         before.token_x_mint == mint

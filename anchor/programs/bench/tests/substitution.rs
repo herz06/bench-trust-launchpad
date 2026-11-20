@@ -1212,14 +1212,13 @@ fn cases() -> Vec<Case> {
         let (check, approval) = pad.pull_approval(&Opts::default());
         let ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval.clone());
         let theirs = pad.as_token(&other, |pad| pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval));
+        // The temporary order's two accounts aren't among these: DLMM Pro
+        // creates them at addresses it derives from the order's NFT mint,
+        // and Bench takes no other address in their places (the token state
+        // signs the calls that take them).
         let mut rules = vec![
             // Whoever pays the fee only lends rent, all of which comes back.
             ("payer", Rule::Free),
-            // DLMM Pro creates the temporary order's two accounts at
-            // addresses it derives itself from the order's NFT mint, which
-            // is Bench's, and closes them again before the pull ends.
-            ("order_nft_account", Rule::Callee),
-            ("limit_order", Rule::Callee),
         ];
         if !with_extension {
             // The pool has no bitmap extension, so whatever stands in its

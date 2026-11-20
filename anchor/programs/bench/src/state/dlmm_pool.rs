@@ -2,9 +2,13 @@ use anchor_lang::prelude::*;
 
 /// A token's pool on Meteora DLMM Pro, one per mint (`["dlmm_pool", mint]`;
 /// `docs/dlmm-pro.md`, section 2, item 2), written by `dlmm_create_pool`, the
-/// first step of a DLMM Pro launch. From then on every DLMM Pro account of
-/// the token is the one named here: the second step, the fee claims and the
-/// pull take no other.
+/// first step of a DLMM Pro launch. From then on the token's lasting DLMM Pro
+/// accounts are the ones named here: the second step, the fee claims and the
+/// pull take no other pool, position, tick array or oracle. Two kinds of
+/// account aren't named: the pool's bitmap extension, which anyone may create
+/// later and which is checked against the pool when it exists, and the three
+/// accounts of a pull's temporary order, which exist only inside the pull
+/// and whose addresses the pull works out itself.
 ///
 /// It also keeps the template values the pool was created with, so a token
 /// keeps its own floor and order size whatever the settings say later.

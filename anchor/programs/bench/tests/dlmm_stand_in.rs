@@ -29,12 +29,13 @@ use common::*;
 use ::dlmm_stand_in::{
     ADD_TAKES_WRAPPED_SOL, CANCEL_TAKES_A_TOKEN, CANCEL_TAKES_WRAPPED_SOL, CLAIM_TAKES_A_TOKEN, FEES, HONEST,
     INIT_SQRT_PRICE_OFFSET, LAUNCH, LAUNCH_BUY_DOES_NOTHING, LAUNCH_BUY_PAYS_NOTHING, LAUNCH_BUY_TAKES_HALF,
-    LIQUIDITY_OFFSET, MODE_OFFSET, ORDER_TAKES_A_LAMPORT_MORE, PAID_OUT, REFRESH_CHANGES_THE_LIQUIDITY,
+    LIQUIDITY_OFFSET, MODE_OFFSET, ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA, ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER,
+    ORDER_TAKES_A_LAMPORT_MORE, ORDER_TAKES_THE_PAYER_S_ACCOUNT, PAID_OUT, REFRESH_CHANGES_THE_LIQUIDITY,
     REFRESH_MOVES_THE_PRICE, REMOVAL_PAYS_NOTHING, REMOVAL_TAKES_A_TOKEN, SALE_ENDS_ABOVE_THE_FLOOR,
     SALE_ENDS_BELOW_THE_FLOOR, SALE_LEAVES_THE_PRICE, SALE_TAKES_A_TOKEN_MORE, SALE_TAKES_WRAPPED_SOL,
     SQRT_PRICE_OFFSET,
 };
-use solana_sdk::{account::Account, pubkey::Pubkey, signature::Keypair};
+use solana_sdk::{account::Account, pubkey::Pubkey, signature::Keypair, signer::Signer};
 
 const SOL: u64 = LAMPORTS_PER_SOL;
 /// What the test puts into Bench's token vault, for the stand-in to take and
@@ -158,6 +159,60 @@ fn an_order_that_takes_more_than_it_was_given_is_refused() {
 }
 
 #[test]
+fn an_order_that_does_more_to_its_payer_than_take_rent_is_refused() {
+    // Whoever lends the order's rent signs DLMM Pro's `open_limit_order`:
+    // the one wallet's signature that reaches DLMM Pro. With it a program
+    // can move the wallet's lamports, make itself the owner of its account
+    // (and empty it in a later transaction), or give it data, after which
+    // it pays no fee again. Once the order is closed the account must be
+    // what it was.
+    for mode in [
+        ORDER_KEEPS_A_LAMPORT_OF_THE_PAYER,
+        ORDER_TAKES_THE_PAYER_S_ACCOUNT,
+        ORDER_GIVES_THE_PAYER_S_ACCOUNT_DATA,
+    ] {
+        let mut pad = stand_in(mode);
+        let payer = pad.env.payer.pubkey();
+        let before = pad.env.svm.get_account(&payer).unwrap();
+        eprintln!("mode {mode}");
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+        // Nothing of it happened: the transaction failed as a whole, and
+        // the payer paid only its fee.
+        let after = pad.env.svm.get_account(&payer).unwrap();
+        assert_eq!((after.owner, after.data.len()), (before.owner, 0));
+        assert!(before.lamports - after.lamports <= 20_000, "{}", before.lamports - after.lamports);
+    }
+}
+
+#[test]
+fn the_order_s_two_accounts_are_the_ones_dlmm_pro_derives_or_the_pull_is_refused() {
+    // The token state signs the calls that take the temporary order's two
+    // accounts, and it has authority over the payout vault too, which no
+    // check after a call measures. The real DLMM Pro refuses any account
+    // but the two it derives. The stand-in takes whatever it is handed, so
+    // here it is Bench that refuses, before anything is called.
+    for slot in ["the order's NFT account", "the order"] {
+        let mut pad = stand_in(HONEST);
+        let a = pad.dlmm_addresses();
+        let (check, approval) = pad.pull_approval(&Opts::default());
+        let owner = pad.owner.insecure_clone();
+        let payer = pad.env.payer.insecure_clone();
+        let mut ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
+        let derived = if slot == "the order" { a.limit_order } else { a.order_nft_account };
+        let named = ix.accounts.iter_mut().find(|meta| meta.pubkey == derived).unwrap();
+        named.pubkey = a.payout_vault;
+        let paid_out = pad.token_amount(&a.payout_vault);
+        eprintln!("{slot}");
+        fails_bench(
+            send_v1_signed(&mut pad, &payer, &[&owner], &[check, ix]),
+            PULL,
+            BenchError::WrongDlmmAccount,
+        );
+        assert_eq!(pad.token_amount(&a.payout_vault), paid_out);
+    }
+}
+
+#[test]
 fn a_sale_that_takes_more_than_it_was_offered_is_refused() {
     let mut pad = stand_in(SALE_TAKES_A_TOKEN_MORE);
     fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
@@ -271,6 +326,8 @@ const NOT_BENCH_S_POOL: &[Change] = &[
         write_u128(pool, INIT_SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)
     }),
     ("the token isn't this one", |pool| pool.data[POOL_TOKEN_X_MINT] ^= 1),
+    ("the other side isn't wrapped SOL", |pool| pool.data[POOL_TOKEN_Y_MINT] ^= 1),
+    ("the token account isn't the recorded one", |pool| pool.data[POOL_RESERVE_X] ^= 1),
     ("the SOL account isn't the recorded one", |pool| pool.data[POOL_RESERVE_Y] ^= 1),
     ("someone else may add liquidity", |pool| pool.data[ACCESS_ADD] ^= 1),
     ("someone else may remove liquidity", |pool| pool.data[ACCESS_REMOVE] ^= 1),

@@ -2,8 +2,10 @@
 //! item 4; `docs/creator-withdrawal-model.md`, Requirement 2, Pull and
 //! restart, Pull without warning).
 //!
-//! One instruction, and nothing on-chain before it. The passkey step and the
-//! payout are DAMM v2's pull's, the same functions. In between:
+//! One instruction, and no transaction before it: the passkey's approval is
+//! the instruction directly before this one, in the same transaction. The
+//! passkey step and the payout are DAMM v2's pull's, the same functions. In
+//! between:
 //! 1. the position's fees, claimed and split 50/50 with Bench;
 //! 2. everything out of the position: tokens into the token vault, SOL out;
 //! 3. a buy order at the floor, for the length of this instruction, paid
@@ -13,30 +15,54 @@
 //!    to everyone but the token state, so the sale ends in the order;
 //! 5. the check that the pool's price is exactly the floor's, else the whole
 //!    pull fails;
-//! 6. the order cancelled and closed: what it bought and the rest of its SOL
-//!    come back;
+//! 6. the order cancelled and closed: DLMM Pro gives back what it bought and
+//!    the rest of its SOL;
 //! 7. the vault's tokens back into the position, tokens only;
-//! 8. every lamport to the owner.
+//! 8. the payout (`sol::pay_out_pull`): the rent back to whoever lent it,
+//!    Bench's half of the fees to Bench, everything else to the owner.
 //!
 //! So no restart is ever owed: the launch record's `restart_pending` stays
 //! false, and there is no `reseed`.
 //!
-//! It never fails for lack of tokens or SOL. It then does less:
+//! What Bench holds DLMM Pro to, and what it leaves to it. After each call
+//! nothing has left the token vault or the wrapped-SOL account beyond what
+//! the call was offered (`layout::took_at_most`); the removal pays at least
+//! the order; the sale ends exactly on the floor; and whoever lent the
+//! order's rent has every lamport back and their account as it was. How
+//! much DLMM Pro pays is its own: what a removal returns for the liquidity,
+//! what the sale pays, and what a cancelled order gives back. At stake in
+//! the last two are the sale's tokens and the order's SOL (0.01 SOL at
+//! most, `MAX_DLMM_ORDER_LAMPORTS`).
+//!
+//! It doesn't fail for lack of tokens or SOL: `tests/dlmm_pull.rs` runs each
+//! case below against mainnet's DLMM Pro. It then does less:
 //! - **on the floor already** (nothing traded since the last pull, or holders
 //!   sold it back down), or **nothing in the position** (an earlier pull
 //!   found nothing to sell): the fees, and what waits for the owner. A price
-//!   below the floor, which nobody can bring about today, is treated the
-//!   same (decided 2026-11-20): the position holds no SOL there, and the
-//!   owner is never blocked by where the price stands;
+//!   below the floor is treated the same (decided 2026-11-20): the position
+//!   holds no SOL there, and the owner is never blocked by where the price
+//!   stands. Today's DLMM Pro lets nobody bring that about: it refuses a
+//!   sale it can't take whole (`tests/dlmm_outsiders.rs`);
 //! - **the position holds less SOL than twice the order:** the same, and
 //!   that SOL stays in the position for the next pull (decided 2026-11-20).
-//!   So nobody lends the order anything: Bench's payer lends rent only, the
-//!   wrapped-SOL account's and the order's three accounts', and DLMM Pro and
-//!   the payout give both back inside the instruction;
+//!   So nobody lends the order anything. Whoever pays lends rent only: the
+//!   wrapped-SOL account's, which the payout returns, and the order's three
+//!   accounts', which DLMM Pro returns when the order closes, or the pull
+//!   fails;
 //! - **no vault token to sell** (holders own every token): everything out
-//!   and paid, no order, no sale. The pool is then empty;
-//! - **too few vault tokens to make any liquidity** (under 15 base units at
-//!   Bench's floor): they stay in the vault, and the pool is empty.
+//!   and paid, no order, no sale. The pool is then empty, its price where
+//!   the last buy left it;
+//! - **too few tokens left after the sale to make any liquidity** (under 15
+//!   base units at Bench's floor): they stay in the vault, what the sale
+//!   sold of them in the pool's own token account, and the pool is empty.
+//!
+//! One state does stop it, and both fee claims with it, for good (decided
+//! 2026-11-20: left as it is): a pool whose whole range someone bought
+//! empty, to the last lamport. DLMM Pro then marks the access rule's target
+//! as reached and opens the pool to everyone, and a pool that isn't closed
+//! is refused below. It takes as much SOL as the range costs: more than
+//! there is, unless holders already own all but a sliver of the supply
+//! (`docs/dlmm-pro.md`, section 2, item 6).
 //!
 //! The two payments that can't always be made are DAMM v2's pull's
 //! (`sol::pay_out_pull`).
@@ -49,8 +75,8 @@ use super::super::pull_keys::approve_pull;
 use super::super::sol::{pay_out_pull, PullPayout};
 use super::cpi::{Pool, Position};
 use super::layout::{
-    balances, bitmap_extension_of, position_liquidity, took_at_most, BenchPool, DLMM_EVENT_AUTHORITY,
-    DLMM_POOL_AUTHORITY, MEMO_PROGRAM,
+    balances, bitmap_extension_of, order_addresses, position_liquidity, took_at_most, BenchPool,
+    DLMM_EVENT_AUTHORITY, DLMM_POOL_AUTHORITY, MEMO_PROGRAM,
 };
 use super::math::{position_lamports, sqrt_price_at_tick, token_only_liquidity};
 use crate::dlmm_pro;
@@ -134,10 +160,25 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     let associated_token_program = a.associated_token_program.to_account_info();
     let system = a.system_program.to_account_info();
 
+    // The temporary order's two accounts are the ones DLMM Pro derives from
+    // the order NFT's mint, and no other account may stand in their places.
+    // The token state signs the calls that take them, and it has authority
+    // over more than the two accounts measured after each call (the payout
+    // vault, for one); the payer signs one of those calls too. Every other
+    // writable account DLMM Pro is handed is the record's, an address of
+    // this program's, or the payer.
+    let (order_nft_account_address, limit_order_address) = order_addresses(&token_state_key, order_nft_mint.key);
+    require!(
+        order_nft_account.key() == order_nft_account_address && limit_order.key() == limit_order_address,
+        BenchError::WrongDlmmAccount
+    );
+
     // The pool before anything is called: this token's, still closed to
     // everyone but the token state, with the recorded floor. Meteora can
     // upgrade DLMM Pro at any time; a pool that reads otherwise isn't the
-    // one Bench's arithmetic is for. Where its price stands isn't asked:
+    // one Bench's arithmetic is for. (A swap can end the access rule too,
+    // by buying the range empty: the header.) Where its price stands isn't
+    // asked:
     // on the floor or below it the position holds no SOL, and a position
     // that holds less than twice the order is left alone (below).
     let pool_before = BenchPool::read(&pool_info)?;
@@ -188,9 +229,11 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         .ok_or(BenchError::Overflow)?;
 
     // 3. What there is to take out: the SOL the position holds at the pool's
-    //    price, as DLMM Pro pays a removal. Nothing on the floor or below
-    //    it, where the position is all tokens, and nothing in an empty
-    //    position.
+    //    price, by the formula of DLMM Pro's SDK for a removal
+    //    (`math::position_lamports`). It only decides whether the pull takes
+    //    the position out; what comes out is measured. Nothing on the floor
+    //    or below it, where the position is all tokens, and nothing in an
+    //    empty position.
     let price = pool_before.sqrt_price;
     let liquidity = if price > floor_sqrt_price {
         position_liquidity(&position_info)?
@@ -229,7 +272,10 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         )?;
         let after_remove = balances(&token_vault, &pull_wsol)?;
         took_at_most(after_claim, after_remove, 0, 0)?;
-        // The removal paid what Bench worked out, so the order can be paid.
+        // The removal paid the order at least, so the order is paid from the
+        // position's SOL and not from the fees just claimed. (Bench worked
+        // out twice the order or more; what a removal pays for the liquidity
+        // is DLMM Pro's to say.)
         let removed = after_remove
             .1
             .checked_sub(after_claim.1)
@@ -242,8 +288,11 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         let sale = order_sale_tokens.min(after_remove.0 / DROP_DIVISOR);
         if sale > 0 {
             // The order at the floor, from the pull's own SOL. Its three
-            // accounts' rent is Bench's payer's, and comes back when it
-            // closes below.
+            // accounts' rent is the payer's, who signs DLMM Pro's call for
+            // it. With a signature a program can do more than take rent, so
+            // the payer's account is read here and held to it once the order
+            // is closed (below).
+            let lender_before = (payer.lamports(), *payer.owner, payer.data_len());
             pool.open_buy_order(
                 &order_nft_mint,
                 &order_nft_account,
@@ -288,7 +337,9 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
                 BenchError::DlmmNotOnFloor
             );
 
-            // 7. The order back: what it bought, and what is left of its SOL.
+            // 7. The order back: DLMM Pro returns what it bought and what is
+            //    left of its SOL, and Bench checks that nothing more left its
+            //    two accounts.
             pool.cancel_order(
                 &limit_order,
                 &order_nft_account,
@@ -312,6 +363,15 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
             )?;
             let after_cancel = balances(&token_vault, &pull_wsol)?;
             took_at_most(after_sale, after_cancel, 0, 0)?;
+            // Whoever lent the order's rent has it back: every lamport (more,
+            // if someone had funded the order's addresses), in an account
+            // with the owner and the size it had.
+            require!(
+                payer.lamports() >= lender_before.0
+                    && *payer.owner == lender_before.1
+                    && payer.data_len() == lender_before.2,
+                BenchError::DlmmTookTooMuch
+            );
 
             // 8. The vault's tokens back, tokens only, from the floor up.
             //    Too few to make any liquidity (holders own all but a few
@@ -378,11 +438,14 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
         kept,
         fees_claimed,
         bench_fees,
-        // What the pull's sale sold into its own order. The order's tokens
-        // came back with it and are in the position again.
+        // What the pull's sale sold into its own order. DLMM Pro gives back
+        // what the order bought when it is cancelled (all but a rounding;
+        // nothing of a sale worth less than a lamport), and that goes back
+        // into the position unless it is too little to make any liquidity.
         tokens_sold,
-        // What the vault's tokens made of the position again; 0 where the
-        // pull left it as it was.
+        // The pool's liquidity once the vault's tokens are back in it; 0
+        // where the pull put nothing back: it left the position as it was,
+        // found nothing to sell, or had too few tokens to add.
         restart_liquidity,
         // Nothing is ever owed on DLMM Pro.
         restart_pending: false,
@@ -393,10 +456,12 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
 #[event_cpi]
 #[derive(Accounts)]
 pub struct DlmmWithdrawAll<'info> {
-    /// Lends the rent of the wrapped-SOL account and of the temporary order's
-    /// three accounts, all of which comes back before the instruction ends.
-    /// Bench's payer in practice; the owner pays the transaction's fee. The
-    /// program doesn't ask who.
+    /// Lends rent: the wrapped-SOL account's, which the payout returns, and
+    /// the temporary order's three accounts', which DLMM Pro returns when
+    /// the order closes. It signs DLMM Pro's `open_limit_order` for that, so
+    /// the pull fails unless the account is then what it was. Bench's payer
+    /// in practice; the program asks neither who it is nor who pays the
+    /// transaction's fee.
     #[account(mut)]
     pub payer: Signer<'info>,
     /// The owner's wallet: signs, and receives the SOL.
@@ -426,7 +491,9 @@ pub struct DlmmWithdrawAll<'info> {
         bump = launch_record.bump
     )]
     pub launch_record: Box<Account<'info, LaunchRecord>>,
-    /// The token's DLMM Pro record: it names every DLMM Pro account below.
+    /// The token's DLMM Pro record: it names the pool and the token's other
+    /// lasting DLMM Pro accounts below. The bitmap extension and the order's
+    /// accounts aren't in it; their own notes say how each is checked.
     #[account(
         seeds = [DLMM_POOL_SEED, token_state.mint.as_ref()],
         bump = dlmm_pool.bump
@@ -503,12 +570,14 @@ pub struct DlmmWithdrawAll<'info> {
         bump = dlmm_pool.order_nft_mint_bump
     )]
     pub order_nft_mint: UncheckedAccount<'info>,
-    /// CHECK: the account that holds that NFT for the token state. DLMM Pro
-    /// derives it, creates it and closes it.
+    /// CHECK: the account that holds that NFT for the token state, which
+    /// DLMM Pro creates and closes inside the pull. The instruction takes
+    /// only the address DLMM Pro derives for it (`layout::order_addresses`).
     #[account(mut)]
     pub order_nft_account: UncheckedAccount<'info>,
-    /// CHECK: the temporary order. DLMM Pro derives it from the NFT's mint,
-    /// creates it and closes it.
+    /// CHECK: the temporary order, which DLMM Pro creates and closes inside
+    /// the pull. The instruction takes only the address DLMM Pro derives
+    /// for it from the NFT's mint (`layout::order_addresses`).
     #[account(mut)]
     pub limit_order: UncheckedAccount<'info>,
     /// CHECK: DLMM Pro's pool authority (address checked).
