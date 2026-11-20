@@ -9,6 +9,7 @@
 
 mod close_sale;
 mod create_token;
+mod dlmm;
 mod global;
 mod launch;
 mod damm;
@@ -24,6 +25,7 @@ mod withdraw_all;
 
 pub use close_sale::*;
 pub use create_token::*;
+pub use dlmm::*;
 pub use fees::*;
 pub use global::*;
 pub use launch::*;

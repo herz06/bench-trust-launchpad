@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+pub mod dlmm;
 pub mod launchpad;
 pub mod payouts;
 pub mod pulls;
