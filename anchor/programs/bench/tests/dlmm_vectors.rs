@@ -336,7 +336,8 @@ impl Book {
         vector.insert("amountIn".into(), json!(amount.to_string()));
         accounts(pad, &mut vector);
         vector.insert("before".into(), standing(pad));
-        // The tick arrays the SDK names for it (`tickArraysForSwap`).
+        // The tick arrays the SDK names for it (`tickArraysForSwap`), or
+        // for a pool that holds nothing the two it would name otherwise.
         let a = pad.dlmm_addresses();
         let arrays = pad.dlmm_swap_arrays(!buy);
         let named: Vec<&str> =
@@ -663,7 +664,8 @@ fn vectors() -> Value {
             its top, and the program's position, as they stood just before the trade, the claim or the pull (a \
             launch's: right after it). tokens: each token's addresses. launches: a trusted sale's lamports and \
             the tokens its buy bought. trades: a buy (amountIn in lamports, amountOut in base units) or a sale \
-            (the other way round), the tick arrays the SDK's rule names for it (tickArrays: floor, top or both in order), and, if it landed, the amount \
+            (the other way round), the tick arrays the trade was sent with (tickArrays: floor, top or both in order; they are the ones \
+            the SDK's rule names, except into a pool that holds nothing, where the SDK names none), and, if it landed, the amount \
             that reached the trader, DLMM Pro's swap event (its fields, and its bytes from the discriminator on) \
             and where the pool stood afterwards; if not, DLMM Pro's error. claims: the lamports the pool paid \
             for the owner's fee claim (0 where the claim was refused for having nothing to pay). pulls: \

@@ -757,7 +757,10 @@ impl Launchpad {
     /// The tick arrays a swap names, by the SDK's rule (`tickArraysForSwap`)
     /// for a pool whose only liquidity is the program's position: from the
     /// array the price is in, the arrays that hold liquidity in the swap's
-    /// direction. The floor's and the top's are the only two.
+    /// direction. The floor's and the top's are the only two. For a pool
+    /// whose position holds nothing the SDK names none; this still names
+    /// them (`spike/scripts/23-dlmm-recorded.ts` holds every recorded
+    /// trade's against the SDK and says so for that one).
     pub fn dlmm_swap_arrays(&self, selling: bool) -> Vec<Pubkey> {
         let a = self.dlmm_addresses();
         let (pool, _) = self.dlmm_pool();

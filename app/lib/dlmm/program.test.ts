@@ -25,6 +25,7 @@ import {
   EVT_SWAP_DISCRIMINATOR,
   FEE_DENOMINATOR,
   HOST_FEE_BPS,
+  LIMIT_ORDER_PROTOCOL_FEE_BPS,
   MAX_BASIS_POINT,
   MAX_FEE_NUMERATOR,
   MAX_SQRT_PRICE,
@@ -123,6 +124,9 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
       BigInt(constantOf("MM_LAUNCH_POOL_PROTOCOL_FEE_BPS"))
     );
     expect(HOST_FEE_BPS).toBe(BigInt(constantOf("HOST_FEE_BPS")));
+    expect(LIMIT_ORDER_PROTOCOL_FEE_BPS).toBe(
+      BigInt(constantOf("LIMIT_ORDER_PROTOCOL_FEE_BPS"))
+    );
     expect(MIN_SQRT_PRICE).toBe(BigInt(constantOf("MIN_SQRT_PRICE")));
     expect(MAX_SQRT_PRICE).toBe(BigInt(constantOf("MAX_SQRT_PRICE")));
     expect(MAX_TICK_SPACING).toBe(Number(constantOf("MAX_TICK_SPACING")));

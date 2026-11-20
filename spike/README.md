@@ -113,6 +113,7 @@ Script 21 has Meteora DLMM Pro driven by a program instead of a wallet: `bench_d
 | Not on a checklist: the pull on Meteora DLMM Pro    | `20-dlmm-pro-pull.ts`      | Done (67 PASS on devnet, 66 on a fork of mainnet)    | `results/20-dlmm-pro-pull.json`      |
 | Not on a checklist: DLMM Pro from a program         | `21-dlmm-pro-program.ts`   | Done (76 PASS on devnet, 228 on a fork of mainnet)   | `results/21-dlmm-pro-program.json`   |
 | Not on a checklist: the SDK's numbers for Bench     | `22-dlmm-vectors.ts`       | Writes two vector files; reaches no chain, no key    | See "The SDK's numbers" below        |
+| Not on a checklist: the record against the SDK      | `23-dlmm-recorded.ts`      | Done (1,336 checks; reaches no chain, no key)        | `results/23-dlmm-recorded.json`      |
 
 ## Notes from setup
 
@@ -310,7 +311,7 @@ Not a checklist item, and no decision: DAMM v2 stays (`docs/decisions/amm-option
 
 Bench's program and its app don't use Meteora's SDK (it needs web3.js v1 and stays in this folder): each has its own code for DLMM Pro, and that code must reproduce what the SDK works out, to the last digit. `scripts/22-dlmm-vectors.ts` writes those numbers down, from the SDK's own functions:
 
-- `anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json`, for the program: tick prices, tick array indexes, 25 templates, the bytes of the pool Bench creates, the fee bytes, what the pull's temporary order takes.
+- `anchor/programs/bench/tests/fixtures/dlmm_math.vectors.json`, for the program: tick prices, tick array indexes, 25 templates, the bytes of the pool Bench creates, the fee bytes, what the pull's temporary order takes, the SOL a position holds at a price, and the liquidity a number of tokens makes.
 - `app/lib/dlmm/sdk-parity.vectors.json`, for `app/lib/dlmm`: the same grid, every address, the account layouts, the fee at a price and its split, 42 made-up pool states with 746 trades the SDK quoted on them, the fees of 24 positions, and 11 swap instructions.
 
 It reaches no chain and reads no key. Where the SDK wants a connection it gets one that only hands back the accounts the script made up, and every made-up account is read back with the SDK's own decoders before anything is worked out from it. Both files are the same on every run (every random choice comes from a fixed seed).
@@ -321,6 +322,26 @@ npx ts-node scripts/22-dlmm-vectors.ts --check   # writes nothing; fails if a co
 ```
 
 It stops if the installed SDK isn't the pinned 0.1.3, or if `anchor/idls/dlmm_pro.json` isn't the SDK's own interface file, byte for byte. When the pin moves: run it, and let the program's and the app's tests say what changed.
+
+## What the real DLMM Pro did, held against the SDK (script 23)
+
+Script 22 asks the SDK about pools it made up. This one asks it about what the real program did. The program's test `anchor/programs/bench/tests/dlmm_vectors.rs` runs Bench's program against mainnet's DLMM Pro build in LiteSVM and writes down launches, trades, fee claims, pulls, and every call Bench's instructions made into DLMM Pro (`tests/fixtures/dlmm.vectors.json`). `scripts/23-dlmm-recorded.ts` holds that record against the SDK:
+
+- every recorded account decodes with the SDK's own decoders, and every address is the one the SDK derives;
+- the SDK's quote on the accounts before a trade is what the program did, each part of the fee included (25 trades), and for the 4 refused trades the SDK says why;
+- what the SDK says a position can claim is what the pool paid (5 claims);
+- a launch's buy is the SDK's quote on the fresh pool (9 launches);
+- a pull took what the SDK says the position holds, less Meteora's half of the fee on the pull's own sale (11 pulls);
+- each of the 28 recorded calls is the instruction the SDK builds for it, byte for byte: 22 from the record alone, 6 given the call's own amount and tick arrays (a swap's arrays and the last deposit's amount follow from the pool in the middle of the instruction).
+
+1,336 checks. Two differences are known, and it prints them in full: into a pool that holds nothing the tests name two tick arrays where the SDK names none; and Bench names a pool's bitmap extension in every call that takes one, where the SDK's builders for liquidity and orders name it only for a tick array outside the pool's own bitmap (told to name it, the SDK builds the same bytes).
+
+It reaches no chain and reads no key. `app/lib/dlmm/recorded.test.ts` holds the app's own code against the same record.
+
+```
+npx ts-node scripts/23-dlmm-recorded.ts           # writes results/23-dlmm-recorded.json
+npx ts-node scripts/23-dlmm-recorded.ts --check   # writes nothing; fails if the committed result isn't what it would write
+```
 
 ## Docs marked as verified
 
