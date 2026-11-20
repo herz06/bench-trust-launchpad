@@ -1,16 +1,16 @@
-import type { DammPool } from "../damm-pool";
+import {
+  maxSellTokensOn,
+  quoteBuyOn,
+  quoteSellOn,
+  type TradePool,
+  type TradeQuote,
+} from "../amm/trade";
 import { tokensForProceeds, typedLamports, type AmountUnit } from "./amounts";
 import type { TradeState } from "./chain";
 import type { TradeProtectionConfig } from "./config";
 import { tradeCosts } from "./instructions";
 import { largeTradeFrom, tipToCount } from "./protection";
-import {
-  maxSellTokens,
-  minimumOut,
-  quoteBuy,
-  quoteSell,
-  type TradeQuote,
-} from "./quote";
+import { minimumOut } from "./quote";
 import {
   notAnAmount as notAnAmountRefusal,
   NOT_TRADED_HERE,
@@ -64,7 +64,7 @@ export function maxBuyLamports(
   rents: TradeRents,
   /** The pool, and the band of a private trade's tip where there is one (the trade config). */
   privately: {
-    pool: DammPool;
+    pool: TradePool;
     protection: TradeProtectionConfig | null;
   } | null = null
 ): bigint | null {
@@ -102,7 +102,7 @@ export type TradeRents = {
 
 /** Who trades, and what the page writes money as. */
 type TradeSetting = {
-  pool: DammPool;
+  pool: TradePool;
   /** The member's wallet and accounts (chain.ts); null for a visitor. */
   member: TradeState["member"];
   /** The token is the member's own. */
@@ -145,12 +145,14 @@ export function checkTrade(
   let quote: TradeQuote | null = null;
   let maxSell = 0n;
   try {
-    maxSell = maxSellTokens(pool);
+    maxSell = maxSellTokensOn(pool);
     if (amountIn !== null && amountIn > 0n)
       quote =
-        side === "buy" ? quoteBuy(pool, amountIn) : quoteSell(pool, amountIn);
+        side === "buy"
+          ? quoteBuyOn(pool, amountIn)
+          : quoteSellOn(pool, amountIn);
   } catch {
-    // Not a pool whose fee Bench quotes (quote.ts: feeNumerator).
+    // Not a pool whose fee Bench quotes (app/lib/amm/trade.ts: feeNumeratorOn).
     return { quote: null, refusal: NOT_TRADED_HERE };
   }
   if (!member) return { quote, refusal: null };
@@ -245,13 +247,13 @@ export function planTrade(
   let sellsForAtMost: bigint | null = null;
   try {
     const holding = member?.holding ?? 0n;
-    const maxSell = maxSellTokens(pool);
+    const maxSell = maxSellTokensOn(pool);
     const most = holding < maxSell ? holding : maxSell;
     if (form.sellAll) amountIn = most > 0n ? most : null;
     else if (typed !== null && typed > 0n) {
       amountIn = tokensForProceeds(pool, typed, holding);
       if (amountIn === null && most > 0n)
-        sellsForAtMost = quoteSell(pool, most)?.amountOut ?? 0n;
+        sellsForAtMost = quoteSellOn(pool, most)?.amountOut ?? 0n;
     }
   } catch {
     // Not a pool Bench quotes: checkTrade says so.

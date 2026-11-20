@@ -1,6 +1,7 @@
 import "server-only";
 import type { Address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { unclaimedFees } from "../claim-fees/claimable";
 import { previewFees, type FeePreview } from "../claim-fees/preview";
 import { decodeDammPool, decodeDammPosition } from "../damm-pool";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
@@ -58,8 +59,8 @@ export async function readFeeState(
     throw new Error("The position belongs to another pool");
   return {
     ...previewFees({
-      pool: decodeDammPool(pool.data),
-      position: decoded,
+      // What the position hasn't claimed, as DAMM v2 counts it.
+      fees: unclaimedFees(decodeDammPool(pool.data), decoded).lamports,
       saleVaultLamports: saleVault?.lamports ?? 0n,
       benchFeesLamports: benchFees?.lamports ?? 0n,
       rentMinimum,

@@ -1,6 +1,6 @@
 import type { Address } from "@solana/kit";
 import { paidOutEventsOf, tokenTransferOf } from "../chain/payouts";
-import { placedTradesOf } from "../chain/swaps";
+import { placedTradesOf } from "../chain/pool-swaps";
 import type {
   ChainTokenBalance,
   ChainTransaction,

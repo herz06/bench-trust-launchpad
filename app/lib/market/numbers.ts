@@ -12,18 +12,14 @@
  *
  * Pure arithmetic. No server-only code.
  */
+import { maxSellTokensOn, type TradePool } from "../amm/trade";
 import {
   marketCapLamports,
   type DammPool,
   type DammPosition,
 } from "../damm-pool";
 import { TOTAL_SUPPLY } from "../launch-template";
-import {
-  liquidityAmounts,
-  maxSellTokens,
-  POOL_ENABLED,
-  quoteSellDown,
-} from "../trade/quote";
+import { liquidityAmounts, POOL_ENABLED, quoteSellDown } from "../trade/quote";
 
 /** A SOL is 10^9 lamports. */
 const SOL_DECIMALS = 9;
@@ -109,14 +105,15 @@ export function atMinimum(
  * refuses every sale; up to a few lamports' worth of buying above the
  * minimum, a sale is filled only for nothing (quote.ts, held against the
  * program by its vectors). The price alone doesn't say this: the quote
- * does. A page must say so.
+ * does, as the pool's AMM works it out (app/lib/amm/trade.ts). A page must
+ * say so.
  *
  * For a pool the quote doesn't know (not Bench's fee schedule), by its
  * price alone.
  */
-export function nobodyCanSell(pool: DammPool): boolean {
+export function nobodyCanSell(pool: TradePool): boolean {
   try {
-    return maxSellTokens(pool) === 0n;
+    return maxSellTokensOn(pool) === 0n;
   } catch {
     return atMinimum(pool);
   }

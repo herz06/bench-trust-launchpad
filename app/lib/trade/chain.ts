@@ -52,6 +52,7 @@ import {
   TOKEN_NUMBER_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
+import { venueOf, type TokenVenue } from "../amm/venue";
 import { decodeDammPool, type DammPool } from "../damm-pool";
 import {
   DAMM_V2_PROGRAM_ADDRESS,
@@ -190,15 +191,16 @@ export async function loadTreasury(
 }
 
 /**
- * The pool that Bench's program recorded for the token in `account`, its
- * launch record (`["launch", mint]`); null if the account isn't the
- * program's launch record of that mint.
+ * Where Bench's program recorded the token in `account`, its launch record
+ * (`["launch", mint]`), trades: its pool and the AMM the pool is on
+ * (app/lib/amm/venue.ts). Null if the account isn't the program's launch
+ * record of that mint, or names an AMM this app has no code for.
  */
-function recordedPool(
+function recordedVenue(
   account: TradeChainAccount | null,
   programId: Address,
   mint: Address
-): Address | null {
+): TokenVenue | null {
   const data = programAccount(
     account,
     programId,
@@ -208,7 +210,7 @@ function recordedPool(
   if (!data) return null;
   try {
     const record = getLaunchRecordDecoder().decode(data);
-    return record.mint === mint ? record.pool : null;
+    return record.mint === mint ? venueOf(record) : null;
   } catch {
     return null;
   }
@@ -297,6 +299,8 @@ function tokenAmount(
 
 /** What a trade is worked out from: one moment of the chain. */
 export type TradeState = {
+  /** Where the token trades, as its launch record says: its pool and the AMM the pool is on. */
+  venue: TokenVenue;
   /** The token's pool. */
   pool: DammPool;
   /** The member's wallet, tokens and accounts; null when nobody is signed in. */
@@ -390,7 +394,8 @@ export async function loadTradeState(
 
   const [poolAccount, numberAccount, recordAccount] = accounts;
   if (numberedMint(numberAccount, programId) !== mint) return null;
-  if (recordedPool(recordAccount, programId, mint) !== input.pool) return null;
+  const venue = recordedVenue(recordAccount, programId, mint);
+  if (!venue || venue.pool !== input.pool) return null;
   if (!poolAccount || poolAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
     return null;
   let pool: DammPool;
@@ -404,6 +409,7 @@ export async function loadTradeState(
 
   const referralAccount = referral ? accounts[accounts.length - 1] : null;
   const state: TradeState = {
+    venue,
     pool,
     member: null,
     referralAccount:
