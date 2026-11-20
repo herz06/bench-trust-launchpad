@@ -1,0 +1,25 @@
+[toolchain]
+anchor_version = "1.2.2"
+solana_version = "4.1.2"
+
+[features]
+resolution = true
+skip-lint = false
+
+# Test harness only, NOT Bench's program: drives Meteora DLMM Pro by CPI the
+# way Bench's program would (spike/scripts/21-dlmm-pro-program.ts). Its own
+# address; the keypair is target/deploy/bench_dlmm_spike-keypair.json
+# (gitignored). Loaded into a local Surfpool fork of mainnet, or deployed on
+# devnet for a run and closed afterwards.
+[programs.localnet]
+bench_dlmm_spike = "6hxrECu8UVpLSQGrnRHkN3VSrUjKQAjLC1Gou5fbagyw"
+
+[programs.devnet]
+bench_dlmm_spike = "6hxrECu8UVpLSQGrnRHkN3VSrUjKQAjLC1Gou5fbagyw"
+
+[provider]
+cluster = "localnet"
+wallet = "../.keys/payer-keypair.json"
+
+[scripts]
+test = "echo 'The test is a TypeScript script: spike/scripts/21-dlmm-pro-program.ts'"

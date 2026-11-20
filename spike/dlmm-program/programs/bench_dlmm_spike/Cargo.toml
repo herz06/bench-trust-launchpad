@@ -1,0 +1,37 @@
+[package]
+name = "bench_dlmm_spike"
+version = "0.1.0"
+description = "Test harness that drives Meteora DLMM Pro by CPI the way Bench's program would. Not Bench's program."
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "bench_dlmm_spike"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+# Pinned to the Anchor CLI's version, as Bench's program (anchor/Anchor.toml).
+anchor-lang = { version = "=1.2.2", features = ["init-if-needed"] }
+# Token accounts and the classic SPL Token calls (approve, transfer, close,
+# sync_native), as in Bench's program; `token_2022` only because Anchor's `init`
+# code for token accounts goes through `anchor_spl::token_interface`.
+anchor-spl = { version = "=1.2.2", default-features = false, features = ["token", "token_2022", "token_2022_extensions", "solana-v3"] }
+# The pull's passkey check: read the secp256r1 instruction through the
+# Instructions sysvar, and hash with the sha256 syscall (as Bench's program).
+solana-instructions-sysvar = "=3.0.1"
+solana-sha256-hasher = "=3.1.0"
+# declare_program!(dlmm_pro) expands DLMM Pro's zero-copy accounts with
+# #[zero_copy], which derives bytemuck::Pod and needs the crate directly.
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }
