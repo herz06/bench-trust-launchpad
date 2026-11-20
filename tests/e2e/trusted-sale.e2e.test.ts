@@ -138,7 +138,7 @@ const SHORT_APPROVAL_SECONDS = 30n;
 const CLOCK_SYSVAR = "SysvarC1ock11111111111111111111111111111111" as Address;
 /** Budget for the direct deposits and withdrawals (measured ~21k and ~14k CU). */
 const DIRECT_COMPUTE_UNIT_LIMIT = 100_000;
-const DIRECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 1024 * 1024;
+const DIRECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
 
 const suite = RPC ? describe : describe.skip;
 
