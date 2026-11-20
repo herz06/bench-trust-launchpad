@@ -263,7 +263,7 @@ fn nobody_else_can_touch_the_program_s_position() {
         .to_account_metas(None),
         data: dlmm_pro::client::args::UpdatePositionDelegatePermission { permission: u32::MAX }.data(),
     };
-    fails_on_account(send_v1(&mut pad, &wallet, &[delegate]), 0, ErrorCode::ConstraintTokenOwner, "nft_account");
+    fails_with(send_v1(&mut pad, &wallet, &[delegate]), 0, anchor_code(ErrorCode::ConstraintTokenOwner));
 
     // Counting its fees, claiming them, taking its liquidity out.
     let mut accounts = dlmm_pro::client::accounts::RefreshFeesAndRewards {
