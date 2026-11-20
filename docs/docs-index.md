@@ -1,6 +1,6 @@
 # Bench Design Docs: Index
 
-> **Status: design decided.** Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, three for Jito marked **[ASK JITO]** (`creator-withdrawal-model.md`, Pull without warning 5 and 7), the questions for Birdeye in `decisions/charts-and-market-data.md`, and design decisions marked **[DECIDE]**: whether a large sell shortly before a pull, outside the time the pull can have existed, counts as a finding (`creator-withdrawal-model.md`, Pull without warning 7); what to do about an X handle that went stale (step 9, part 2); whether a token's older trades may fall out of the page's reach (step 9, part 3); and, from step 9, part 4: what a Bench handle may be (whether the two tokens of a first connection may be created seconds apart stopped mattering on 2026-11-14, when connections became public by TT number); whether Bench pays a priority fee on the owner's close on mainnet (`creator-withdrawal-model.md`, Launch reliability 1; none for now, decided 2026-11-15); and the default slippage, which members can set since 2026-11-19 (`creator-withdrawal-model.md`, Fees, Slippage; 2.5% until decided). Whether a restart that is kept waiting is accepted was decided on 2026-11-11: it is (`creator-withdrawal-model.md`, Pull and restart 4). Whether the earlier routes ask for the terms and the finished sign-up was decided on 2026-11-12: a first passkey, a deposit and the close do (step 9, part 4, Known limits). How a member whose X account someone else holds is protected against a passkey replacement was decided on 2026-11-12: the notice of an address change warns, and the two gaps are accepted (`connections-and-approvals.md`, Wallet authority 4).
+> **Status: design decided.** Since 2026-11-20 Meteora DLMM Pro is being built beside DAMM v2 (step 11; `dlmm-pro.md`); which of the two mainnet launches on is decided once it is built. Still open: devnet checks marked **[VERIFY]**, questions for Meteora marked **[ASK METEORA]**, three for Jito marked **[ASK JITO]** (`creator-withdrawal-model.md`, Pull without warning 5 and 7), the questions for Birdeye in `decisions/charts-and-market-data.md`, and design decisions marked **[DECIDE]**: whether a large sell shortly before a pull, outside the time the pull can have existed, counts as a finding (`creator-withdrawal-model.md`, Pull without warning 7); what to do about an X handle that went stale (step 9, part 2); whether a token's older trades may fall out of the page's reach (step 9, part 3); and, from step 9, part 4: what a Bench handle may be (whether the two tokens of a first connection may be created seconds apart stopped mattering on 2026-11-14, when connections became public by TT number); whether Bench pays a priority fee on the owner's close on mainnet (`creator-withdrawal-model.md`, Launch reliability 1; none for now, decided 2026-11-15); and the default slippage, which members can set since 2026-11-19 (`creator-withdrawal-model.md`, Fees, Slippage; 2.5% until decided). Whether a restart that is kept waiting is accepted was decided on 2026-11-11: it is (`creator-withdrawal-model.md`, Pull and restart 4). Whether the earlier routes ask for the terms and the finished sign-up was decided on 2026-11-12: a first passkey, a deposit and the close do (step 9, part 4, Known limits). How a member whose X account someone else holds is protected against a passkey replacement was decided on 2026-11-12: the notice of an address change warns, and the two gaps are accepted (`connections-and-approvals.md`, Wallet authority 4).
 >
 > **Source of truth:** `creator-withdrawal-model.md`. If code and docs disagree, the docs win; ask before deviating.
 
@@ -11,9 +11,10 @@
 | `README__Bench.md` | Product: tokens, trusted sale, fees, connections, screens | Decided |
 | `creator-withdrawal-model.md` | **Main on-chain spec:** rules, pull and restart, fees, connections, template, presale and launch | Decided. Build from this |
 | `connections-and-approvals.md` | What a connection gives (trusted-sale access, targeted buys), storage in phase 1's database, transition from phase 1, approval flow, bypass check, wallet authority | Decided |
-| `fee-schedule.md` | DAMM v2 Fee Market Cap Scheduler: parameters, tiers, split | Decided |
+| `fee-schedule.md` | DAMM v2 Fee Market Cap Scheduler: parameters, tiers, split; DLMM Pro's in its section 6 | Decided |
 | `token-order-requirement.md` | Token A/B ordering against WSOL; mint address grinding | Decided |
 | `damm-v2.md` | How Bench uses Meteora DAMM v2: features, pull and restart mapping, custom logic list, devnet checklist | Decided |
+| `dlmm-pro.md` | How Bench uses Meteora DLMM Pro, built beside DAMM v2: the settings, the launch in two instructions, the closed pool, claims and the pull, what differs for a token there, checklist | Decided 2026-11-20, being built (step 11) |
 
 `decisions/` holds records of why things were chosen (`decisions/amm-options.md`, `decisions/charts-and-market-data.md`). Don't build from them.
 
@@ -23,7 +24,8 @@ Details and exact values live in the files above.
 
 | Topic | Decision |
 |---|---|
-| AMM | Meteora DAMM v2, concentrated range from the start price to the global maximum |
+| AMM | Meteora DAMM v2, concentrated range from the start price to the global maximum. Since 2026-11-20 Meteora DLMM Pro is being built beside it: each token's pool is on one of the two, a setting of the admin says where new launches go, and the choice for mainnet comes once it is built (`dlmm-pro.md`) |
+| On DLMM Pro | What differs for a token whose pool is there (all decided 2026-11-20): no anchor and no `reseed`, because a pull always puts the unsold tokens back in its own transaction; nobody else can add liquidity or place orders in the pool; a start of 100.02 SOL of market cap; Meteora 10%, owner 45%, Bench 45%; the launch in two instructions; a pull leaves a pool's dust (under 0.002 SOL) for the next one. Every other row of this table holds there too |
 | Quote token | SOL (wrapped SOL mint) |
 | Supply | 21,000,000, 6 decimals, fixed; minted into the program vault at token creation, mint authority revoked immediately |
 | Token metadata | Classic SPL Token with Metaplex metadata, unchangeable after creation: name `TT <n>`, symbol `TT<n>`, description `Bench Trust Token (TT <n>)`, one shared image; JSON on permanent storage |
@@ -997,12 +999,53 @@ Details and exact values live in the files above.
             - Whole-repo prettier, eslint and type check; the production build and its check.
         - **Spike scripts may use Bench's Helius RPC (decided 2026-11-19, the user: "yes"):** until then they ran on the public devnet RPC only, because their results files (`spike/results/*.json`, committed) recorded the RPC's URL, and a provider's URL carries its key. Now results files and messages name a provider's RPC by its domain alone (`rpcLabel` in `spike/lib/env.ts`: "a provider's RPC (helius-rpc.com)"), and the four scripts that refused a provider's URL (15, 17, 18 and 19) take it.
 
+11. **DLMM Pro beside DAMM v2** (`dlmm-pro.md`): Bench's program and app get Meteora DLMM Pro as a second AMM, built to the end so that it can be used. Which of the two mainnet launches on is decided after.
+    - **Decided 2026-11-20** (the user, while planning):
+        - Both AMMs in Bench's one program. Each token's pool is on one of them, and a setting of the admin says where new launches go. Devnet's tokens keep working.
+        - The audit moves to after the choice, on the build of that day, with only the chosen AMM in it (`audit.md`).
+        - A DLMM Pro launch is two instructions, both right after the owner's close: the pool, empty and closed to everyone but the program, then the supply and the trusted sale's buy.
+        - The 50/50 split of what the position earns stays: Meteora 10%, owner 45%, Bench 45%.
+        - A pull leaves a pool's dust (less SOL than its temporary order needs) for the next pull; Bench's payer lends a pull only rent.
+        - DLMM Pro tokens start at 100.02 SOL of market cap (tick spacing 32).
+        - Carried over from the tests of 2026-11-19 and 20: through a config of Bench's, pools closed to outside liquidity and orders, today's fee schedule, no extra fee against snipers.
+    - **Parts,** one pull request each:
+        1. The program's groundwork and the spec (below).
+        2. The program: the settings, the pool, the launch.
+        3. The program: fee claims and the pull.
+        4. The program: the hard tests, and the vectors the app is held against.
+        5. The app: reading DLMM Pro (accounts, prices, quotes, fees), held against the SDK's own functions.
+        6. The app: the AMM switch, with DAMM v2 as its only side.
+        7. The server: launching.
+        8. Trading and market data.
+        9. Claims and the pull.
+        10. Devnet, a weekly check against mainnet's DLMM Pro, and what was measured on both AMMs, for the choice.
+    - **Part 1 (2026-11-20): groundwork and the spec.** Nothing behaves differently afterwards.
+        - **The spec:** `dlmm-pro.md` (new), and what reads differently for a token on DLMM Pro in `creator-withdrawal-model.md` (each marked **On DLMM Pro**), `fee-schedule.md` (section 6), `audit.md`, `damm-v2.md` and the decision record (`decisions/amm-options.md`, section 9).
+        - **Two bytes, out of spare room, so no account changes size:** the settings' `launch_amm` and the launch record's `amm` (0 = DAMM v2, 1 = DLMM Pro). Accounts from before read as DAMM v2. Nothing can set either to DLMM Pro yet.
+        - **One check in each of DAMM v2's five pool instructions:** `launch` runs only while the settings name DAMM v2 (`WrongLaunchAmm`); `withdraw_all`, `reseed`, `claim_fees` and `collect_fees` take only a token whose record names DAMM v2 (`WrongAmm`). They refused a pool that isn't DAMM v2's before, too; now they say why.
+        - **Three pieces both AMMs need, moved into functions of their own, unchanged:** the pull's payout (`instructions/sol.rs`: `pay_out_pull`, with the fee claims' `pay_from_vault`), the pull's passkey step (`pull_keys::approve_pull`), and the template's fee-step check (`settings::is_fee_step`, now visible to the rest of the program).
+        - **The app:** the regenerated client, and the nine test files that build these two records by hand.
+        - **Tested:**
+            - **The program's suite on the new build** (LiteSVM, mainnet's DAMM v2): every test from before passes, and the files the tests record are unchanged to the byte (`substitutions.txt`, the quote and the pull vectors). So the DAMM v2 path does what it did.
+            - **Five new tests** (`tests/amm_kind.rs`), which write the two bytes into the accounts, since no instruction can set them yet: the accounts keep their size and read as DAMM v2; the bytes sit at offsets 345 (settings) and 140 (launch record); a launch is refused while the settings name the other AMM and lands once they name DAMM v2 again; a live token collects, claims and pulls whatever the switch says; each of the pull, `reseed`, the claim and the collection is refused for a record that names the other AMM, with nothing moved.
+            - **The app's unit suite:** 4,117 tests pass, none fail.
+            - **On a local copy of devnet running the new build** (Surfpool forking devnet, a throwaway payer; nothing was sent to devnet): the settings and every token's launch record read as DAMM v2. On TT 16 a buy, Bench's collection (58,686 compute units), the owner's claim (57,254) and a pull (162,114 compute units, 1,208 bytes) went through Bench's backend with every check of `npm run pull:devnet` passing; the pull paid exactly what "trusted with" had shown.
+            - `program_autofixer` and clippy report nothing.
+        - **For part 10:** the program grew by 568 bytes (906,768), so devnet's program account needs extending before its upgrade.
+
 ## Questions for Meteora
 
 1. A **Bench-dedicated DAMM v2 dynamic config** with `pool_creator_authority` = our program PDA, supporting a concentrated range (custom minimum, global maximum), single-sided token-A launch, `OnlyB` fees, the Fee Market Cap Scheduler and permanent locks. **Devnet config created 2026-11-08:** `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu` (authority: the devnet program's PDA, seed `damm_pool_creator`). **Verified on devnet 2026-11-08** (`spike/scripts/12-config-pool.ts`): the PDA creates pools through it with our range, scheduler, `OnlyB` and permanent locks, signing from a test program at the devnet program ID. The mainnet config comes later, once the program is final.
 2. The **maximum `scheduler_expiration_duration`** the program accepts (the fee schedule must effectively never expire). **Answered on devnet 2026-11-08:** u32::MAX, about 136 years (`spike/scripts/02-fee-expiration.ts`).
 3. Whether **fee parameters can be updated** after a pool is created. **Seen in the IDL 2026-11-11** (`anchor/idls/cp_amm.json`, cp_amm 0.2.5): there is an instruction `update_pool_fees`, signed by an operator account of Meteora's, and one `fix_pool_fee_params`. Whether either can change a Bench pool's schedule, or give it the dynamic fee, and who may sign them, was the question for Meteora. **Dropped 2026-11-19, not asked** (the user: "We stick to the fees that we have"). The safeguard stays: a token's page works out the fee from the pool account itself and refuses to quote a pool whose fee isn't Bench's schedule (`fee-schedule.md`, section 5, item 7), so a changed pool would stop trading on Bench, not trade at a wrong quote.
 4. Whether an exception to the **fixed 20% protocol fee** is possible, and how the **referral share** is paid out. **Referral payout answered on devnet 2026-11-08:** paid in SOL straight into the referral's WSOL account on every swap (`spike/scripts/08-fee-tiers-referral.ts`). The protocol-fee exception was **dropped on 2026-11-19, not asked:** Bench keeps its fees as they are (Meteora 20%, owner 40%, Bench 40%).
+
+For DLMM Pro (`dlmm-pro.md`, section 5; open on 2026-11-20):
+
+5. A **Bench-dedicated DLMM Pro dynamic config** on devnet whose pool creator authority is the PDA `["dlmm_pool_creator"]` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`: `DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6`. Permission 0, any index. A mainnet one once the mainnet program address is final.
+6. Whether a **pool that stays closed for good** (the ActivationAccess extension with its target at the top of the range) is a use Meteora intends and will keep supporting, and whether anything of theirs can reopen such a pool or change its target.
+7. What Meteora's **operators can switch off** in a pool (`set_pool_status`), and what that does to a pull, which needs a swap, a limit order and an add in one transaction.
+8. Whether Bench's pools can get a **partner share** of Meteora's cut (`partner_fee_bps` on the config).
 
 ## Using these docs with Claude Code
 

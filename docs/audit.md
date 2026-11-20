@@ -17,6 +17,8 @@ For the auditors, and for Bench while the audit runs. The design docs are the so
 
 **The commit:** `aefb83a` (`main` after #52). Its verifiable build has SHA-256 `b616ecfab5d9b9bbff882ba75d72a192bdcce47b33b0f50c61482616314609cb` (906,200 bytes): CI run 43493811178 built it from #52's merge commit, whose files are `aefb83a`'s, and kept it as the run's artifact (`bench-verifiable-ed18e3c1…`, until 2027-02-11). A local `anchor build` gives the same file. Devnet runs exactly that file since 2026-11-13 (Devnet, below). From then on the program and the signing code change only for the audit's findings. No tag is set for now (decided 2026-11-13).
 
+**Changed 2026-11-20: the audit comes after the choice between two AMMs.** Meteora DLMM Pro is being built into the program beside DAMM v2 (`docs/dlmm-pro.md`; `docs/docs-index.md`, step 11), and which of the two mainnet launches on is decided once it is built. The audit hasn't started. It will cover the build that exists after that choice, with only the chosen AMM in it: the other one's code is deleted first. Until then the program changes again, and devnet runs builds that aren't audited from the day step 11 reaches it. The build named above stays the reference for the DAMM v2 code. Step 11 changes that code in two ways only, with every test's record unchanged: one check in each of its five pool instructions (which AMM a launch goes to, which AMM a token is on), and three pieces both AMMs share moved into functions of their own (the pull's payout, the passkey step, the template's fee check). This page is brought up to date when the audit's build is fixed: the scope, the instruction count, the invariants and the questions for the chosen AMM.
+
 ## Roles and keys
 
 | Who | Can | Can't |

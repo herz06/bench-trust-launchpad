@@ -6,7 +6,7 @@
 >
 > **Principle:** avoid unaudited logic. Prefer native, audited instructions of an existing AMM over new mechanisms in our own program.
 >
-> **Decision: Meteora DAMM v2** (section 4). Fallbacks, only if verification fails: Meteora DLMM, then Orca Whirlpools. Sections 1–3, 6 and 7 record why; build from section 4, the custom logic list in section 5 and the checklist in section 8. Section 9 records a later look at Meteora DLMM Pro (2026-11-19 and 20), which changed nothing.
+> **Decision: Meteora DAMM v2** (section 4). Fallbacks, only if verification fails: Meteora DLMM, then Orca Whirlpools. Sections 1–3, 6 and 7 record why; build from section 4, the custom logic list in section 5 and the checklist in section 8. Section 9 records a later look at Meteora DLMM Pro (2026-11-19 and 20), and the decision of 2026-11-20 to build it beside DAMM v2 and choose between the two once it is built (`dlmm-pro.md`).
 >
 > A pull doesn't have to reset the price exactly to the starting price, and the next cycle doesn't have to match the launch template. That keeps two risky custom mechanisms out of the design: exact landing, and minting extra tokens to force a reset.
 
@@ -157,9 +157,18 @@ Both routes need an independent audit of our program. **Under the stated princip
 
 ---
 
-## 9. DLMM Pro, looked at on 2026-11-19 and 20 (no decision changed)
+## 9. DLMM Pro, looked at on 2026-11-19 and 20, and built beside DAMM v2 since
 
 Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), came up as a possible home for later launches. Tokens already live would stay on DAMM v2; nothing migrates. **The decision is unchanged: Bench launches on DAMM v2.** This section records what a devnet and mainnet-fork check found, so the question doesn't start from zero again.
+
+**Decided 2026-11-20, after those checks: DLMM Pro is built beside DAMM v2, and the choice between the two comes once it is built.** The sentence above was the state until then; the findings below stand as written. What the user decided while planning the build (`docs-index.md`, step 11; `dlmm-pro.md`):
+
+- **Both AMMs in Bench's one program.** Each token's pool is on one of them, and a setting of the admin says where new launches go. Tokens already live stay where they are. Whichever AMM isn't chosen is deleted from the program before the audit, which moves to after the choice.
+- **Through a config of Bench's, in pools closed to outside liquidity and orders.**
+- **The launch in two instructions, both right after the owner's close,** not with the first at the token's creation: Bench pays a pool's rent only for a token that really launches, and no token keeps a template older than its close.
+- **The 50/50 split of what the position earns stays:** Meteora 10%, owner 45%, Bench 45%.
+- **A pull leaves a pool's dust behind** where the position holds less SOL than the pull's temporary order needs, so that Bench's payer never lends SOL to a pull.
+- **Tick spacing 32:** a start of 100.017 SOL of market cap, not the 99.698 SOL of the spacing 64 the checks below used.
 
 **Why it came up.** DAMM v2 has one weak spot for Bench. Once outsiders hold more than about half the starting market cap in a token's pool (50 SOL on the 100 SOL template, whatever the token's size), a pull no longer reaches the floor by itself, and the unsold tokens wait until holders have sold the pool nearly empty (`creator-withdrawal-model.md`, Pull and restart 3 and 4). On DLMM Pro tokens can go back at any price, so nothing would have to wait.
 
@@ -198,14 +207,14 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 - **Buy walls that hold a price.** On DAMM v2 every outsider's liquidity spans the whole range. On DLMM Pro it can sit at one price, where it holds the price up with less SOL (and loses that SOL to the owner in a pull).
 - **Two AMMs side by side for good:** two code paths in the program and the app, two audit scopes.
 
-**Still open if this is ever taken up:**
+**Still open (2026-11-20, after the decisions at the top of this section):**
 
-- Bench's real program and app on DLMM Pro: the test program above shows the calls fit; the launch in two transactions, the one-unit move, the higher compute budget, the pull's branch for a pool with nothing left to sell, the quotes and market data in the app are still to build.
-- Whether Bench's pools would be open or closed to outside liquidity and orders. And whether Meteora regards a target at the top of the range as the intended way to keep a pool closed, and whether anything of theirs can reopen one.
-- Whether Meteora would create a dedicated config for Bench's PDA, as for DAMM v2, or launches would use launch pools (which need neither config nor permission). Both work the same for the program; they differ in who may create the pool and in Meteora's cut (above).
-- When the launch's first part would run: at the token's creation, so that the close sends only the second.
+- Bench's real program and app on DLMM Pro: being built (`docs-index.md`, step 11). The one-unit move isn't needed: it belongs to launch pools, and Bench launches through its config.
+- Whether Meteora regards a target at the top of the range as the intended way to keep a pool closed, and whether anything of theirs can reopen one. (That Bench's pools are closed is decided.)
+- The dedicated config itself, on devnet and later on mainnet, which Meteora creates on request, and whether Bench's pools can get a partner share of Meteora's cut.
 - What Meteora's operators can switch off in a pool, and what that does to a pull.
 - How new the program is: its mainnet build is from 2026-11-06, with 63 pools on 2026-11-19, and devnet still ran a build from 2026-10-14.
+- The choice between the two AMMs for mainnet.
 
 ---
 
