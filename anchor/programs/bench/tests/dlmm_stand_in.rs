@@ -1,0 +1,339 @@
+//! Bench's own checks of DLMM Pro (`docs/dlmm-pro.md`, section 2, item 5),
+//! against a stand-in for DLMM Pro that breaks one rule at a time
+//! (`programs/dlmm_stand_in`), loaded at DLMM Pro's address once a token's
+//! pool exists. The real DLMM Pro never takes more than it was offered, ends
+//! a pull's sale on the floor and leaves a pool alone in a fee claim (the
+//! other tests run it); these show that Bench would refuse if an upgrade of
+//! DLMM Pro did otherwise.
+//!
+//! What the stand-in does is a byte the test writes into the pool's padding
+//! (`dlmm_stand_in::MODE_OFFSET`; the modes are that crate's constants).
+//!
+//! The second half needs no stand-in: a pool that no longer reads as the one
+//! Bench created is refused before anything is called. The tests write the
+//! pool's bytes, as only DLMM Pro could.
+
+mod common;
+
+use bench::{BenchError, Pulled};
+use common::dlmm::*;
+use common::launchpad::*;
+use common::pulls::*;
+use common::*;
+// The crate by its full path: it also exports a module of its own name.
+use ::dlmm_stand_in::{
+    ADD_TAKES_WRAPPED_SOL, CANCEL_TAKES_A_TOKEN, CANCEL_TAKES_WRAPPED_SOL, CLAIM_TAKES_A_TOKEN, FEES, HONEST,
+    INIT_SQRT_PRICE_OFFSET, LAUNCH, LAUNCH_BUY_DOES_NOTHING, LAUNCH_BUY_PAYS_NOTHING, LAUNCH_BUY_TAKES_HALF,
+    LIQUIDITY_OFFSET, MODE_OFFSET, ORDER_TAKES_A_LAMPORT_MORE, PAID_OUT, REFRESH_CHANGES_THE_LIQUIDITY,
+    REFRESH_MOVES_THE_PRICE, REMOVAL_PAYS_NOTHING, REMOVAL_TAKES_A_TOKEN, SALE_ENDS_ABOVE_THE_FLOOR,
+    SALE_ENDS_BELOW_THE_FLOOR, SALE_LEAVES_THE_PRICE, SALE_TAKES_A_TOKEN_MORE, SALE_TAKES_WRAPPED_SOL,
+    SQRT_PRICE_OFFSET,
+};
+use solana_sdk::{pubkey::Pubkey, signature::Keypair, signature::Signer};
+
+const SOL: u64 = LAMPORTS_PER_SOL;
+/// What the test puts into Bench's token vault, for the stand-in to take and
+/// for the pull to sell from.
+const VAULT: u64 = 1_000_000;
+/// The pull's instruction in its transaction (after the passkey check).
+const PULL: u8 = 1;
+
+/// Where DLMM Pro keeps what Bench reads of a pool beyond its prices
+/// (`instructions/dlmm/layout.rs`).
+const POOL_TOKEN_X_MINT: usize = 8;
+const POOL_RESERVE_Y: usize = 104;
+const POOL_EXTENSIONS: usize = 575;
+const ACCESS_SWAP: usize = POOL_HEADER;
+const ACCESS_ADD: usize = POOL_HEADER + 32;
+const ACCESS_REMOVE: usize = POOL_HEADER + 64;
+const ACCESS_SLOT_0: usize = POOL_HEADER + 96;
+const ACCESS_SLOT_1: usize = POOL_HEADER + 112;
+const ACCESS_TARGET_REACHED: usize = POOL_HEADER + 113;
+/// A position's permanently locked and its vesting liquidity, in its array.
+const POSITION_LOCKED: usize = POSITION_HEADER + 16;
+const POSITION_VESTING: usize = POSITION_HEADER + 32;
+
+/// A token live on DLMM Pro whose pool a trader bought from with 3 SOL: its
+/// price is above the floor, and its SOL account holds what the stand-in
+/// pays out.
+fn bought() -> Launchpad {
+    let (mut pad, _) = Launchpad::dlmm_live(&[SOL]);
+    let trader = pad.trader();
+    pad.dlmm_buy(&trader, 3 * SOL);
+    pad
+}
+
+/// Changes the token's pool, as only DLMM Pro could.
+fn write_pool(pad: &mut Launchpad, change: impl FnOnce(&mut solana_sdk::account::Account)) {
+    let pool = pad.dlmm_addresses().pool;
+    let mut account = pad.env.svm.get_account(&pool).unwrap();
+    change(&mut account);
+    pad.env.svm.set_account(pool, account).unwrap();
+}
+
+fn set_token_amount(pad: &mut Launchpad, address: &Pubkey, amount: u64) {
+    let mut account = pad.env.svm.get_account(address).unwrap();
+    account.data[64..72].copy_from_slice(&amount.to_le_bytes());
+    pad.env.svm.set_account(*address, account).unwrap();
+}
+
+/// Replaces DLMM Pro by the stand-in in `mode`.
+fn load_stand_in(pad: &mut Launchpad, mode: u8) {
+    pad.env.svm.add_program(DLMM_PRO, &dlmm_stand_in_bytes()).expect("load the stand-in");
+    write_pool(pad, |pool| pool.data[MODE_OFFSET] = mode);
+}
+
+/// That token with DLMM Pro replaced by the stand-in in `mode`, and `VAULT`
+/// tokens in Bench's vault.
+fn stand_in(mode: u8) -> Launchpad {
+    let mut pad = bought();
+    load_stand_in(&mut pad, mode);
+    let vault = token_vault_pda(&pad.mint);
+    set_token_amount(&mut pad, &vault, VAULT);
+    pad
+}
+
+/// A token whose launch's first step ran on the real DLMM Pro, with the
+/// stand-in in `mode` in its place for the second.
+fn stand_in_before_the_second_step(mode: u8) -> (Launchpad, Keypair) {
+    let mut pad = Launchpad::dlmm();
+    pad.deposit(SOL);
+    pad.close();
+    let payer = pad.env.payer.insecure_clone();
+    send_dlmm_create_pool(&mut pad, &payer);
+    load_stand_in(&mut pad, mode);
+    (pad, payer)
+}
+
+// ------------------------------------------------------------------ the pull
+
+#[test]
+fn a_stand_in_that_breaks_nothing_lets_the_pull_land() {
+    // The stand-in is wired right: a DLMM Pro that pays the fees and the
+    // removal, takes nothing and ends the sale on the floor is accepted.
+    let mut pad = stand_in(HONEST);
+    let liquidity = pad.dlmm_pool().0.liquidity;
+    let out = pad.dlmm_pull();
+    assert_eq!(out.bench_gained, FEES / 2);
+    assert_eq!(out.owner_gained, PAID_OUT + FEES - FEES / 2);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), VAULT);
+    let event = cpi_events::<Pulled>(&out.meta).remove(0);
+    assert_eq!(event.fees_claimed, FEES);
+    assert_eq!(event.tokens_sold, 0);
+    assert_eq!(event.restart_liquidity, liquidity);
+    assert_eq!(pad.record().unwrap().pulls, 1);
+    assert_eq!(pad.dlmm_pool().0.sqrt_price, FLOOR_SQRT_PRICE);
+}
+
+#[test]
+fn a_fee_claim_that_takes_a_token_is_refused() {
+    let mut pad = stand_in(CLAIM_TAKES_A_TOKEN);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+    fails_bench(pad.try_dlmm_claim(), 0, BenchError::DlmmTookTooMuch);
+    fails_bench(pad.try_dlmm_collect(), 0, BenchError::DlmmTookTooMuch);
+}
+
+#[test]
+fn a_removal_that_takes_a_token_is_refused() {
+    let mut pad = stand_in(REMOVAL_TAKES_A_TOKEN);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+}
+
+#[test]
+fn a_removal_that_pays_less_than_the_order_needs_is_refused() {
+    // Bench worked out that the position holds more than twice the order.
+    let mut pad = stand_in(REMOVAL_PAYS_NOTHING);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::UnexpectedDlmmPool);
+}
+
+#[test]
+fn an_order_that_takes_more_than_it_was_given_is_refused() {
+    let mut pad = stand_in(ORDER_TAKES_A_LAMPORT_MORE);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+}
+
+#[test]
+fn a_sale_that_takes_more_than_it_was_offered_is_refused() {
+    let mut pad = stand_in(SALE_TAKES_A_TOKEN_MORE);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+}
+
+#[test]
+fn a_sale_that_takes_sol_is_refused() {
+    let mut pad = stand_in(SALE_TAKES_WRAPPED_SOL);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+}
+
+#[test]
+fn a_pull_that_doesn_t_end_exactly_on_the_floor_is_refused() {
+    for mode in [SALE_LEAVES_THE_PRICE, SALE_ENDS_ABOVE_THE_FLOOR, SALE_ENDS_BELOW_THE_FLOOR] {
+        let mut pad = stand_in(mode);
+        eprintln!("mode {mode}");
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmNotOnFloor);
+    }
+}
+
+#[test]
+fn a_cancelled_order_that_takes_anything_is_refused() {
+    for mode in [CANCEL_TAKES_A_TOKEN, CANCEL_TAKES_WRAPPED_SOL] {
+        let mut pad = stand_in(mode);
+        eprintln!("mode {mode}");
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+    }
+}
+
+#[test]
+fn an_add_that_takes_sol_is_refused() {
+    let mut pad = stand_in(ADD_TAKES_WRAPPED_SOL);
+    fails_bench(pad.try_dlmm_pull(), PULL, BenchError::DlmmTookTooMuch);
+}
+
+// ------------------------------------------------------------------ the fee claims
+
+#[test]
+fn a_stand_in_that_breaks_nothing_lets_the_claims_land() {
+    let mut pad = stand_in(HONEST);
+    let claimed = pad.dlmm_claim();
+    assert_eq!(claimed.bench_gained, FEES / 2);
+    assert_eq!(claimed.owner_gained, FEES - FEES / 2);
+    let collected = pad.dlmm_collect();
+    assert_eq!(collected.bench_gained, FEES / 2);
+    assert_eq!(pad.waiting(), FEES - FEES / 2);
+}
+
+#[test]
+fn a_fee_count_that_moves_the_pool_is_refused() {
+    for mode in [REFRESH_MOVES_THE_PRICE, REFRESH_CHANGES_THE_LIQUIDITY] {
+        let mut pad = stand_in(mode);
+        eprintln!("mode {mode}");
+        fails_bench(pad.try_dlmm_claim(), 0, BenchError::DlmmPoolMoved);
+        fails_bench(pad.try_dlmm_collect(), 0, BenchError::DlmmPoolMoved);
+        // A pull moves the pool itself, and checks where it ends: on the
+        // floor, with nothing taken that wasn't offered.
+        pad.dlmm_pull();
+        assert_eq!(pad.dlmm_pool().0.sqrt_price, FLOOR_SQRT_PRICE);
+    }
+}
+
+// ------------------------------------------------------------------ the launch's second step
+
+#[test]
+fn a_stand_in_that_takes_what_it_is_offered_lets_the_launch_land() {
+    let (mut pad, payer) = stand_in_before_the_second_step(LAUNCH);
+    ok(try_dlmm_launch(&mut pad, &payer));
+    assert_eq!(pad.state().phase, bench::SalePhase::Live);
+    let record = pad.record().unwrap();
+    assert_eq!(record.amm, bench::AMM_DLMM_PRO);
+    assert_eq!(record.tokens_bought, 1);
+    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), 0);
+}
+
+#[test]
+fn a_launch_whose_supply_isn_t_in_the_pool_is_refused() {
+    // The add takes nothing: the supply is still in Bench's vault.
+    let (mut pad, payer) = stand_in_before_the_second_step(HONEST);
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::SupplyNotInPool);
+}
+
+#[test]
+fn a_launch_whose_buy_doesn_t_use_the_trusted_sale_is_refused() {
+    for mode in [LAUNCH_BUY_DOES_NOTHING, LAUNCH_BUY_TAKES_HALF] {
+        let (mut pad, payer) = stand_in_before_the_second_step(mode);
+        eprintln!("mode {mode}");
+        fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::PresaleNotFullyUsed);
+    }
+}
+
+#[test]
+fn a_launch_whose_buy_buys_nothing_is_refused() {
+    let (mut pad, payer) = stand_in_before_the_second_step(LAUNCH_BUY_PAYS_NOTHING);
+    fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::NothingBought);
+    assert_eq!(pad.state().phase, bench::SalePhase::Closed);
+}
+
+// ------------------------------------------------------------------ a pool that reads otherwise
+
+/// One way a pool can stop being the one Bench created.
+type Change = (&'static str, fn(&mut solana_sdk::account::Account));
+
+fn write_u128(account: &mut solana_sdk::account::Account, offset: usize, value: u128) {
+    account.data[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
+}
+
+/// What no pull, claim or launch accepts.
+const NOT_BENCH_S_POOL: &[Change] = &[
+    ("the starting price isn't the recorded floor", |pool| {
+        write_u128(pool, INIT_SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)
+    }),
+    ("the token isn't this one", |pool| pool.data[POOL_TOKEN_X_MINT] ^= 1),
+    ("the SOL account isn't the recorded one", |pool| pool.data[POOL_RESERVE_Y] ^= 1),
+    ("someone else may add liquidity", |pool| pool.data[ACCESS_ADD] ^= 1),
+    ("someone else may remove liquidity", |pool| pool.data[ACCESS_REMOVE] ^= 1),
+    ("someone is named for swaps", |pool| pool.data[ACCESS_SWAP] ^= 1),
+    ("swaps aren't open from the start", |pool| pool.data[ACCESS_SLOT_0] = 1),
+    ("everything is open from the start", |pool| pool.data[ACCESS_SLOT_1] = 0),
+    ("the target was reached: the pool is open to all", |pool| pool.data[ACCESS_TARGET_REACHED] = 1),
+    ("the pool has another extension", |pool| pool.data[POOL_EXTENSIONS] = 3),
+    ("the pool has no extension", |pool| pool.data[POOL_EXTENSIONS] = 0),
+    ("the pool is one byte longer", |pool| pool.data.push(0)),
+    ("the pool is one byte shorter", |pool| {
+        pool.data.pop();
+    }),
+    ("the pool isn't a pool", |pool| pool.data[0] ^= 1),
+    ("the pool is another program's", |pool| pool.owner = Pubkey::new_from_array([7; 32])),
+];
+
+#[test]
+fn a_live_pool_that_isn_t_what_bench_created_is_refused_before_anything_is_called() {
+    let below_the_floor: Change =
+        ("the price is below the floor", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE - 1));
+    for (what, change) in NOT_BENCH_S_POOL.iter().chain(std::iter::once(&below_the_floor)) {
+        let mut pad = bought();
+        write_pool(&mut pad, change);
+        eprintln!("{what}");
+        for (name, result, index) in [
+            ("the pull", pad.try_dlmm_pull(), PULL),
+            ("the claim", pad.try_dlmm_claim(), 0),
+            ("the collection", pad.try_dlmm_collect(), 0),
+        ] {
+            eprintln!("  {name}");
+            fails_bench(result, index, BenchError::UnexpectedDlmmPool);
+        }
+        // Nothing was called: the wrapped-SOL account isn't there.
+        assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
+        assert_eq!(pad.record().unwrap().pulls, 0);
+    }
+}
+
+#[test]
+fn a_position_with_locked_or_vesting_liquidity_isn_t_pulled() {
+    // Only the token state could lock or vest any, and the program never
+    // does: a position that says otherwise isn't the one Bench reads.
+    for offset in [POSITION_LOCKED, POSITION_VESTING] {
+        let mut pad = bought();
+        let position = pad.dlmm_addresses().position;
+        let mut account = pad.env.svm.get_account(&position).unwrap();
+        account.data[offset] = 1;
+        pad.env.svm.set_account(position, account).unwrap();
+        fails_bench(pad.try_dlmm_pull(), PULL, BenchError::UnexpectedDlmmPool);
+    }
+}
+
+#[test]
+fn a_pool_that_isn_t_as_the_first_step_left_it_doesn_t_launch() {
+    let moved: [Change; 2] = [
+        ("the price isn't the floor's", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
+        ("the pool isn't empty", |pool| write_u128(pool, LIQUIDITY_OFFSET, 1)),
+    ];
+    for (what, change) in NOT_BENCH_S_POOL.iter().chain(moved.iter()) {
+        let mut pad = Launchpad::dlmm();
+        pad.deposit(SOL);
+        pad.close();
+        let payer = pad.env.payer.insecure_clone();
+        send_dlmm_create_pool(&mut pad, &payer);
+        write_pool(&mut pad, change);
+        eprintln!("{what}");
+        fails_bench(try_dlmm_launch(&mut pad, &payer), 0, BenchError::UnexpectedDlmmPool);
+        assert_eq!(pad.state().phase, bench::SalePhase::Closed);
+    }
+}

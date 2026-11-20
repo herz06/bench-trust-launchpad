@@ -133,7 +133,7 @@ jobs:
       # (programs/vault is the step 1 spike's, not Bench's).
       - name: Clippy on the programs, warnings as errors
         working-directory: anchor
-        run: cargo clippy -p bench -p cpi_probe -p damm_stand_in --lib -- -D warnings
+        run: cargo clippy -p bench -p cpi_probe -p damm_stand_in -p dlmm_stand_in --lib -- -D warnings
 
   program:
     name: Program (anchor build, LiteSVM tests, Surfpool end to end)
