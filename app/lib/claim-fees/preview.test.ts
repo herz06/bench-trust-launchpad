@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import type { DammPool, DammPosition } from "../damm-pool";
 import {
   CLAIM_MIN_PAYOUT_LAMPORTS,
   claimRefusal,
@@ -10,32 +9,15 @@ import {
 /** The rent minimum of an account without data, as on devnet and mainnet on 2026-11-10. */
 const RENT = 650_240n;
 
-/**
- * A pool and a position that owes exactly `lamports`: all of it pending
- * already, so the pool's counter and the position's checkpoint are equal.
- */
-function owing(lamports: bigint): { pool: DammPool; position: DammPosition } {
-  return {
-    pool: { feeAPerLiquidity: 0n, feeBPerLiquidity: 7n } as DammPool,
-    position: {
-      feeAPerTokenCheckpoint: 0n,
-      feeBPerTokenCheckpoint: 7n,
-      feeAPending: 0n,
-      feeBPending: lamports,
-      unlockedLiquidity: 1_000n,
-      vestedLiquidity: 0n,
-      permanentLockedLiquidity: 10n,
-    } as DammPosition,
-  };
-}
-
 const preview = (
   fees: bigint,
   saleVaultLamports = RENT,
   benchFeesLamports = RENT
 ) =>
   previewFees({
-    ...owing(fees),
+    // What the position hasn't claimed, as its AMM counts it
+    // (claimable.test.ts holds DAMM v2's count).
+    fees,
     saleVaultLamports,
     benchFeesLamports,
     rentMinimum: RENT,

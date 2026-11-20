@@ -180,9 +180,10 @@ describe("the close, launch and payout instructions", () => {
       benchPayer: PAYER,
       owner: OWNER,
       mint: MINT,
-      dammConfig: CONFIG,
       pairs,
     });
+    // A payout names no address that follows from the DAMM v2 config: the
+    // three it names are the ones the launch's own list has for the mint.
     const a = await findLaunchAddresses({ mint: MINT, dammConfig: CONFIG });
     const [global] = await findGlobalPda();
     const [tokenState] = await findTokenStatePda({ owner: OWNER });

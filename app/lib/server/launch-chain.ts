@@ -31,9 +31,11 @@ import {
   GLOBAL_DISCRIMINATOR,
   LAUNCH_RECORD_DISCRIMINATOR,
   LAUNCH_SEED,
+  PAYOUT_VAULT_SEED,
   SalePhase,
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
+  TOKEN_VAULT_SEED,
   type LaunchRecord,
   type TokenState,
 } from "../../generated/bench";
@@ -165,13 +167,15 @@ export type PayoutPair = { ticket: Address; destination: Address };
  * `payout` for a batch of tickets of `owner`'s token `mint`. Each pair goes
  * in as two writable remaining accounts; the destinations must exist already
  * (the sender adds an idempotent associated-token-account creation each).
+ *
+ * A payout names accounts of Bench's program only, which follow from the
+ * owner and the mint: nothing of the token's pool or of the AMM it is on.
  */
 export async function buildPayoutInstruction(
   input: {
     benchPayer: Address;
     owner: Address;
     mint: Address;
-    dammConfig: Address;
     pairs: readonly PayoutPair[];
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
@@ -181,18 +185,23 @@ export async function buildPayoutInstruction(
     { owner: input.owner },
     { programAddress }
   );
-  const a = await findLaunchAddresses(
-    { mint: input.mint, dammConfig: input.dammConfig },
-    { programAddress }
-  );
+  // The token's three accounts a payout names, each seeded by the mint.
+  const mint = getAddressEncoder().encode(input.mint);
+  const ofMint = async (seed: ReadonlyUint8Array) => {
+    const [found] = await getProgramDerivedAddress({
+      programAddress,
+      seeds: [seed, mint],
+    });
+    return found;
+  };
   const instruction = getPayoutInstruction(
     {
       global,
       benchPayer: input.benchPayer,
       tokenState,
-      launchRecord: a.launchRecord,
-      payoutVault: a.payoutVault,
-      tokenVault: a.tokenVault,
+      launchRecord: await ofMint(LAUNCH_SEED),
+      payoutVault: await ofMint(PAYOUT_VAULT_SEED),
+      tokenVault: await ofMint(TOKEN_VAULT_SEED),
     },
     { programAddress }
   );

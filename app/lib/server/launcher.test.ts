@@ -2941,6 +2941,30 @@ describe("payOutToken", () => {
     );
   });
 
+  test("a payout asks for no AMM's config: it goes on though the settings name no DAMM v2 config", async () => {
+    // A payout names Bench's own accounts only, and takes one thing from
+    // the settings: the payer the tickets' rent goes back to.
+    const { w, sale } = await launched();
+    w.setSettings({ dammConfig: SYSTEM_PROGRAM, startingMarketCap: 0n });
+    expect(await payOutToken(sale, w.deps)).toEqual({
+      status: "complete",
+      paid: 3,
+    });
+  });
+
+  test("without the global settings: settings-not-set, and nothing is sent", async () => {
+    const { w, sale } = await launched();
+    const [global] = await findGlobalPda();
+    w.chain.accounts.delete(global);
+    const sends = w.rpc.sends.length;
+    expect(await payOutToken(sale, w.deps)).toEqual({
+      status: "failed",
+      kind: "settings-not-set",
+      paid: 0,
+    });
+    expect(w.rpc.sends).toHaveLength(sends);
+  });
+
   test("an unreadable chain: chain-error, and nothing is sent", async () => {
     const { w, sale } = await launched();
     const simulations = w.rpc.simulations.length;
