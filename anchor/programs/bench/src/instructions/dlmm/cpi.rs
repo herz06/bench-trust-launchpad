@@ -27,9 +27,10 @@ use crate::dlmm_pro::{
     self,
     client::args,
     types::{
-        AddLiquidityImbalanceParameters, AddLiquidityImbalanceSlippage,
-        InitializePoolWithDynamicParameters, OpenPositionParameters, RemainingAccountsInfo,
-        SwapParameters, TickRange,
+        AddLiquidityImbalanceParameters, AddLiquidityImbalanceSlippage, CancelLimitOrderParameters,
+        InitializePoolWithDynamicParameters, OpenLimitOrderParameters, OpenPositionParameters,
+        RemainingAccountsInfo, RemoveLiquidityByBpsParameters, SwapParameters, TickLimitOrderAmount,
+        TickRange,
     },
 };
 
@@ -369,5 +370,378 @@ impl<'a, 'info> Pool<'a, 'info> {
             infos.push(extension.clone());
         }
         call(metas, data, &infos, seeds)
+    }
+
+    /// `refresh_fees_and_rewards` of slot 0, so that the position's fees are
+    /// pending before a claim. It writes the pool and the position; the tick
+    /// arrays are only read.
+    #[inline(never)]
+    pub fn refresh(
+        &self,
+        pos: &Position<'a, 'info>,
+        signer: &AccountInfo<'info>,
+        tick_arrays: [&AccountInfo<'info>; 2],
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let metas = vec![
+            w(self.pool),
+            w(pos.position),
+            r(pos.nft_account),
+            rs(signer),
+            r(self.event_authority),
+            r(self.program),
+            r(tick_arrays[0]),
+            r(tick_arrays[1]),
+        ];
+        let data = args::RefreshFeesAndRewards { bitmap: 1 }.data();
+        call(
+            metas,
+            data,
+            &[
+                self.pool.clone(),
+                pos.position.clone(),
+                pos.nft_account.clone(),
+                signer.clone(),
+                self.event_authority.clone(),
+                self.program.clone(),
+                tick_arrays[0].clone(),
+                tick_arrays[1].clone(),
+            ],
+            seeds,
+        )
+    }
+
+    /// `claim_fee`: the position's pending fees into `user_token_x` and
+    /// `user_token_y`. The pool is only read.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn claim_fee(
+        &self,
+        pos: &Position<'a, 'info>,
+        memo_program: &AccountInfo<'info>,
+        signer: &AccountInfo<'info>,
+        user_token_x: &AccountInfo<'info>,
+        user_token_y: &AccountInfo<'info>,
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let metas = vec![
+            r(self.pool),
+            r(self.pool_authority),
+            w(pos.position),
+            r(pos.nft_account),
+            rs(signer),
+            w(self.reserve_x),
+            w(self.reserve_y),
+            w(user_token_x),
+            w(user_token_y),
+            r(self.mint_x),
+            r(self.mint_y),
+            r(self.token_program),
+            r(self.token_program),
+            r(memo_program),
+            r(self.event_authority),
+            r(self.program),
+        ];
+        let data = args::ClaimFee {
+            min_amount_x: 0,
+            min_amount_y: 0,
+            remaining_account_info: no_hooks(),
+        }
+        .data();
+        call(
+            metas,
+            data,
+            &[
+                self.pool.clone(),
+                self.pool_authority.clone(),
+                pos.position.clone(),
+                pos.nft_account.clone(),
+                signer.clone(),
+                self.reserve_x.clone(),
+                self.reserve_y.clone(),
+                user_token_x.clone(),
+                user_token_y.clone(),
+                self.mint_x.clone(),
+                self.mint_y.clone(),
+                self.token_program.clone(),
+                memo_program.clone(),
+                self.event_authority.clone(),
+                self.program.clone(),
+            ],
+            seeds,
+        )
+    }
+
+    /// `remove_liquidity_by_bps`: everything in slot 0 (10,000 bps), the
+    /// tokens into `user_token_x`, the SOL into `user_token_y`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn remove_all(
+        &self,
+        pos: &Position<'a, 'info>,
+        memo_program: &AccountInfo<'info>,
+        signer: &AccountInfo<'info>,
+        user_token_x: &AccountInfo<'info>,
+        user_token_y: &AccountInfo<'info>,
+        tick_arrays: [&AccountInfo<'info>; 2],
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let metas = vec![
+            w(self.pool),
+            r(self.pool_authority),
+            w(pos.position),
+            r(pos.nft_account),
+            self.bitmap_meta(),
+            w(user_token_x),
+            w(user_token_y),
+            w(self.reserve_x),
+            w(self.reserve_y),
+            r(self.mint_x),
+            r(self.mint_y),
+            rs(signer),
+            r(self.token_program),
+            r(self.token_program),
+            r(memo_program),
+            r(self.event_authority),
+            r(self.program),
+            w(tick_arrays[0]),
+            w(tick_arrays[1]),
+        ];
+        let data = args::RemoveLiquidityByBps {
+            parameters: RemoveLiquidityByBpsParameters {
+                min_amount_x: 0,
+                min_amount_y: 0,
+                expected_layout_version: None,
+                bps: 10_000,
+                bitmap: Some(1),
+            },
+            remaining_account_info: no_hooks(),
+        }
+        .data();
+        let mut infos = Vec::with_capacity(18);
+        infos.extend_from_slice(&[
+            self.pool.clone(),
+            self.pool_authority.clone(),
+            pos.position.clone(),
+            pos.nft_account.clone(),
+            user_token_x.clone(),
+            user_token_y.clone(),
+            self.reserve_x.clone(),
+            self.reserve_y.clone(),
+            self.mint_x.clone(),
+            self.mint_y.clone(),
+            signer.clone(),
+            self.token_program.clone(),
+            memo_program.clone(),
+            self.event_authority.clone(),
+            self.program.clone(),
+            tick_arrays[0].clone(),
+            tick_arrays[1].clone(),
+        ]);
+        if let Some(extension) = self.bitmap_extension {
+            infos.push(extension.clone());
+        }
+        call(metas, data, &infos, seeds)
+    }
+
+    /// `open_limit_order`: a buy order of `lamports` wrapped SOL at one tick,
+    /// paid from `user_token` by `owner`. `payer` pays the rent of the order,
+    /// of its NFT's mint (`nft_mint`, which signs) and of the NFT's account.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn open_buy_order(
+        &self,
+        nft_mint: &AccountInfo<'info>,
+        nft_account: &AccountInfo<'info>,
+        limit_order: &AccountInfo<'info>,
+        user_token: &AccountInfo<'info>,
+        payer: &AccountInfo<'info>,
+        owner: &AccountInfo<'info>,
+        token_2022_program: &AccountInfo<'info>,
+        system_program: &AccountInfo<'info>,
+        associated_token_program: &AccountInfo<'info>,
+        tick_array: &AccountInfo<'info>,
+        tick: i32,
+        lamports: u64,
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let metas = vec![
+            w(self.pool),
+            r(self.pool_authority),
+            ws(nft_mint),
+            w(nft_account),
+            self.bitmap_meta(),
+            w(self.reserve_y),
+            r(self.mint_y),
+            w(limit_order),
+            w(user_token),
+            none(), // referral
+            ws(payer),
+            rs(owner),
+            r(self.token_program),
+            r(token_2022_program),
+            r(system_program),
+            r(associated_token_program),
+            r(self.event_authority),
+            r(self.program),
+            w(tick_array),
+        ];
+        let data = args::OpenLimitOrder {
+            parameters: OpenLimitOrderParameters {
+                is_ask_side: false,
+                max_amount: lamports,
+                relative_tick: None,
+                ticks: vec![TickLimitOrderAmount {
+                    id: tick,
+                    amount: lamports,
+                }],
+            },
+            remaining_account_info: no_hooks(),
+        }
+        .data();
+        let mut infos = Vec::with_capacity(18);
+        infos.extend_from_slice(&[
+            self.pool.clone(),
+            self.pool_authority.clone(),
+            nft_mint.clone(),
+            nft_account.clone(),
+            self.reserve_y.clone(),
+            self.mint_y.clone(),
+            limit_order.clone(),
+            user_token.clone(),
+            payer.clone(),
+            owner.clone(),
+            self.token_program.clone(),
+            token_2022_program.clone(),
+            system_program.clone(),
+            associated_token_program.clone(),
+            self.event_authority.clone(),
+            self.program.clone(),
+            tick_array.clone(),
+        ]);
+        if let Some(extension) = self.bitmap_extension {
+            infos.push(extension.clone());
+        }
+        call(metas, data, &infos, seeds)
+    }
+
+    /// `cancel_limit_order` at one tick: what the order bought into
+    /// `user_token_x`, what is left of its SOL into `user_token_y`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn cancel_order(
+        &self,
+        limit_order: &AccountInfo<'info>,
+        nft_account: &AccountInfo<'info>,
+        memo_program: &AccountInfo<'info>,
+        user_token_x: &AccountInfo<'info>,
+        user_token_y: &AccountInfo<'info>,
+        signer: &AccountInfo<'info>,
+        tick_array: &AccountInfo<'info>,
+        tick: i32,
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let metas = vec![
+            w(self.pool),
+            r(self.pool_authority),
+            self.bitmap_meta(),
+            w(self.reserve_x),
+            w(self.reserve_y),
+            r(self.mint_x),
+            r(self.mint_y),
+            w(limit_order),
+            r(nft_account),
+            w(user_token_x),
+            w(user_token_y),
+            none(), // referral_token
+            rs(signer),
+            r(self.token_program),
+            r(self.token_program),
+            r(memo_program),
+            r(self.event_authority),
+            r(self.program),
+            w(tick_array),
+        ];
+        let data = args::CancelLimitOrder {
+            parameters: CancelLimitOrderParameters {
+                tick_ids: vec![tick],
+                min_amount_x: 0,
+                min_amount_y: 0,
+            },
+            remaining_account_info: no_hooks(),
+        }
+        .data();
+        let mut infos = Vec::with_capacity(17);
+        infos.extend_from_slice(&[
+            self.pool.clone(),
+            self.pool_authority.clone(),
+            self.reserve_x.clone(),
+            self.reserve_y.clone(),
+            self.mint_x.clone(),
+            self.mint_y.clone(),
+            limit_order.clone(),
+            nft_account.clone(),
+            user_token_x.clone(),
+            user_token_y.clone(),
+            signer.clone(),
+            self.token_program.clone(),
+            memo_program.clone(),
+            self.event_authority.clone(),
+            self.program.clone(),
+            tick_array.clone(),
+        ]);
+        if let Some(extension) = self.bitmap_extension {
+            infos.push(extension.clone());
+        }
+        call(metas, data, &infos, seeds)
+    }
+
+    /// `close_limit_order`: the emptied order, its NFT's mint and the NFT's
+    /// account closed, their rent to `rent_receiver`.
+    #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
+    pub fn close_order(
+        &self,
+        limit_order: &AccountInfo<'info>,
+        nft_mint: &AccountInfo<'info>,
+        nft_account: &AccountInfo<'info>,
+        owner: &AccountInfo<'info>,
+        rent_receiver: &AccountInfo<'info>,
+        token_2022_program: &AccountInfo<'info>,
+        tick_array: &AccountInfo<'info>,
+        seeds: &[&[&[u8]]],
+    ) -> Result<()> {
+        let metas = vec![
+            r(self.pool),
+            r(self.pool_authority),
+            w(limit_order),
+            w(nft_mint),
+            w(nft_account),
+            rs(owner),
+            w(rent_receiver),
+            r(token_2022_program),
+            r(self.event_authority),
+            r(self.program),
+            w(tick_array),
+        ];
+        let data = args::CloseLimitOrder {}.data();
+        call(
+            metas,
+            data,
+            &[
+                self.pool.clone(),
+                self.pool_authority.clone(),
+                limit_order.clone(),
+                nft_mint.clone(),
+                nft_account.clone(),
+                owner.clone(),
+                rent_receiver.clone(),
+                token_2022_program.clone(),
+                self.event_authority.clone(),
+                self.program.clone(),
+                tick_array.clone(),
+            ],
+            seeds,
+        )
     }
 }

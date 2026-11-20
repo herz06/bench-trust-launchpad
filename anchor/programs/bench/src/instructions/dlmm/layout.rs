@@ -94,6 +94,7 @@ const _: () = assert!(BENCH_POOL_LEN == 776);
 // header.
 const POSITION_POOL: usize = 8 + offset_of!(PositionArray, pool);
 const POSITION_NFT_MINT: usize = 8 + offset_of!(PositionArray, nft_mint);
+const POSITION_HEADER: usize = 8 + size_of::<PositionArray>();
 const TICK_ARRAY_POOL: usize = 8 + offset_of!(TickArray, pool);
 const TICK_ARRAY_INDEX: usize = 8 + offset_of!(TickArray, tick_index);
 const TICK_ARRAY_HEADER: usize = 8 + size_of::<TickArray>();
@@ -101,11 +102,19 @@ const ORACLE_POOL: usize = 8 + offset_of!(Oracle, pool);
 const BITMAP_EXTENSION_POOL: usize = 8 + offset_of!(TickArrayBitmapExtension, pool);
 const _: () = assert!(POSITION_POOL == 8);
 const _: () = assert!(POSITION_NFT_MINT == 40);
+const _: () = assert!(POSITION_HEADER == 144);
 const _: () = assert!(TICK_ARRAY_POOL == 8);
 const _: () = assert!(TICK_ARRAY_INDEX == 40);
 const _: () = assert!(TICK_ARRAY_HEADER == 64);
 const _: () = assert!(ORACLE_POOL == 8);
 const _: () = assert!(BITMAP_EXTENSION_POOL == 8);
+
+// A position in a position array (the SDK's `POSITION_LAYOUT`, 128 bytes):
+// its unlocked, its permanently locked and its vesting liquidity first.
+const POSITION_LEN: usize = 128;
+const POSITION_UNLOCKED: usize = 0;
+const POSITION_LOCKED: usize = 16;
+const POSITION_VESTING: usize = 32;
 
 // A tick in a tick array (the SDK's `TICK_LAYOUT`, 160 bytes): its price
 // first, its id after five 16-byte numbers and one 8-byte one.
@@ -233,6 +242,22 @@ pub(super) fn check_position(position: &AccountInfo, pool: &Pubkey, nft_mint: &P
         BenchError::WrongDlmmAccount
     );
     Ok(())
+}
+
+/// The liquidity of the program's position: the first slot of its position
+/// array, which `dlmm_create_pool` opened. All of it is unlocked: only the
+/// token state could lock or vest any, and the program never does, so
+/// anything else is `UnexpectedDlmmPool`. The account is the one the token's
+/// record names; here it must still be DLMM Pro's position array.
+pub(super) fn position_liquidity(position: &AccountInfo) -> Result<u128> {
+    let data = position.try_borrow_data()?;
+    require!(
+        is_dlmm_account(position, &data, PositionArray::DISCRIMINATOR, POSITION_HEADER + POSITION_LEN)
+            && u128_at(&data, POSITION_HEADER + POSITION_LOCKED) == 0
+            && u128_at(&data, POSITION_HEADER + POSITION_VESTING) == 0,
+        BenchError::UnexpectedDlmmPool
+    );
+    Ok(u128_at(&data, POSITION_HEADER + POSITION_UNLOCKED))
 }
 
 /// `nft_account` is a Token-2022 account holding exactly one of `nft_mint`

@@ -236,6 +236,11 @@ pub struct DlmmAddresses {
     pub tick_array_lower: Pubkey,
     pub tick_array_upper: Pubkey,
     pub bitmap_extension: Pubkey,
+    /// A pull's temporary buy order: its NFT's mint, the account that holds
+    /// the NFT for the token state, and the order itself.
+    pub order_nft_mint: Pubkey,
+    pub order_nft_account: Pubkey,
+    pub limit_order: Pubkey,
 }
 
 impl DlmmAddresses {
@@ -245,6 +250,7 @@ impl DlmmAddresses {
 
     pub fn with_arrays(mint: &Pubkey, token_state: &Pubkey, config: &Pubkey, lower: i32, upper: i32) -> Self {
         let position_nft_mint = pda(&[b"dlmm_position_nft_mint", mint.as_ref()], &PROGRAM_ID);
+        let order_nft_mint = pda(&[b"dlmm_order_nft_mint", mint.as_ref()], &PROGRAM_ID);
         // DLMM Pro seeds a pool with the larger mint first (`sortMints`).
         let (first, second) = if mint.to_bytes() > WSOL.to_bytes() { (*mint, WSOL) } else { (WSOL, *mint) };
         let pool = pda(&[b"pool", config.as_ref(), first.as_ref(), second.as_ref()], &DLMM_PRO);
@@ -269,7 +275,24 @@ impl DlmmAddresses {
             tick_array_lower: tick_array_pda(&pool, lower),
             tick_array_upper: tick_array_pda(&pool, upper),
             bitmap_extension: pda(&[b"bitmap", pool.as_ref()], &DLMM_PRO),
+            order_nft_mint,
+            // As a position's NFT: in the owner's associated Token-2022 account.
+            order_nft_account: pda(
+                &[token_state.as_ref(), TOKEN_2022.as_ref(), order_nft_mint.as_ref()],
+                &ATA_PROGRAM,
+            ),
+            limit_order: pda(&[b"limit_order", order_nft_mint.as_ref()], &DLMM_PRO),
         }
+    }
+
+    /// The addresses that exist only inside a pull.
+    pub fn future_of_a_pull(&self, mint: &Pubkey) -> Vec<(&'static str, Pubkey)> {
+        vec![
+            ("pull wsol", super::pulls::pull_wsol_pda(mint)),
+            ("order nft mint", self.order_nft_mint),
+            ("order nft account", self.order_nft_account),
+            ("limit order", self.limit_order),
+        ]
     }
 
     /// The addresses that don't exist before the first step.
@@ -822,5 +845,242 @@ impl Launchpad {
         let before = self.token_amount(&trader.wsol);
         ok(self.try_dlmm_sell(trader, tokens));
         self.token_amount(&trader.wsol) - before
+    }
+}
+
+// ------------------------------------------------------------------ fee claims and the pull
+
+use super::pulls::{pull_wsol_pda, FeeOutcome, PullOutcome};
+use solana_sdk::message::{v1, VersionedMessage};
+use solana_sdk::transaction::VersionedTransaction;
+
+/// Sends `ixs` as a version 1 transaction that `payer` pays for and that
+/// `signers` sign with it.
+pub fn send_v1_signed(pad: &mut Launchpad, payer: &Keypair, signers: &[&Keypair], ixs: &[Instruction]) -> TxResult {
+    let config = v1::TransactionConfig::empty()
+        .with_compute_unit_limit(1_400_000)
+        .with_loaded_accounts_data_size_limit(4 * 1024 * 1024);
+    let message =
+        v1::Message::try_compile_with_config(&payer.pubkey(), ixs, pad.env.svm.latest_blockhash(), config).unwrap();
+    let mut all: Vec<&Keypair> = vec![payer];
+    all.extend(signers.iter().copied().filter(|signer| signer.pubkey() != payer.pubkey()));
+    let tx = VersionedTransaction::try_new(VersionedMessage::V1(message), &all).unwrap();
+    let result = pad.env.svm.send_transaction(tx);
+    pad.env.svm.expire_blockhash();
+    result
+}
+
+impl Launchpad {
+    pub fn dlmm_withdraw_all_ix(&self, payer: &Pubkey, approval: PasskeyApproval) -> Instruction {
+        let a = self.dlmm_addresses();
+        let owner = self.owner.pubkey();
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: bench::accounts::DlmmWithdrawAll {
+                payer: *payer,
+                owner,
+                global: global_pda(),
+                pull_keys: pull_keys_pda(&owner),
+                token_state: token_state_pda(&owner),
+                launch_record: a.launch_record,
+                dlmm_pool: a.dlmm_pool,
+                mint: self.mint,
+                wsol_mint: WSOL,
+                token_vault: token_vault_pda(&self.mint),
+                sale_vault: sale_vault_pda(&self.mint),
+                pull_wsol: pull_wsol_pda(&self.mint),
+                bench_fees: bench_fees_pda(),
+                pool: a.pool,
+                oracle: a.oracle,
+                reserve_x: a.reserve_x,
+                reserve_y: a.reserve_y,
+                position: a.position,
+                position_nft_account: a.position_nft_account,
+                tick_array_lower: a.tick_array_lower,
+                tick_array_upper: a.tick_array_upper,
+                bitmap_extension: a.bitmap_extension,
+                order_nft_mint: a.order_nft_mint,
+                order_nft_account: a.order_nft_account,
+                limit_order: a.limit_order,
+                pool_authority: DLMM_POOL_AUTHORITY,
+                dlmm_event_authority: dlmm_event_authority(),
+                dlmm_program: DLMM_PRO,
+                memo_program: MEMO,
+                token_program: TOKEN_PROGRAM_ID,
+                token_2022_program: TOKEN_2022,
+                associated_token_program: ATA_PROGRAM,
+                system_program: SYSTEM_PROGRAM_ID,
+                instructions: INSTRUCTIONS_SYSVAR_ID,
+                event_authority: bench_event_authority(),
+                program: PROGRAM_ID,
+            }
+            .to_account_metas(None),
+            data: bench::instruction::DlmmWithdrawAll { approval }.data(),
+        }
+    }
+
+    pub fn dlmm_claim_fees_ix(&self, payer: &Pubkey) -> Instruction {
+        let a = self.dlmm_addresses();
+        let owner = self.owner.pubkey();
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: bench::accounts::DlmmClaimFees {
+                payer: *payer,
+                owner,
+                token_state: token_state_pda(&owner),
+                launch_record: a.launch_record,
+                dlmm_pool: a.dlmm_pool,
+                mint: self.mint,
+                wsol_mint: WSOL,
+                token_vault: token_vault_pda(&self.mint),
+                sale_vault: sale_vault_pda(&self.mint),
+                pull_wsol: pull_wsol_pda(&self.mint),
+                bench_fees: bench_fees_pda(),
+                pool: a.pool,
+                reserve_x: a.reserve_x,
+                reserve_y: a.reserve_y,
+                position: a.position,
+                position_nft_account: a.position_nft_account,
+                tick_array_lower: a.tick_array_lower,
+                tick_array_upper: a.tick_array_upper,
+                pool_authority: DLMM_POOL_AUTHORITY,
+                dlmm_event_authority: dlmm_event_authority(),
+                dlmm_program: DLMM_PRO,
+                memo_program: MEMO,
+                token_program: TOKEN_PROGRAM_ID,
+                system_program: SYSTEM_PROGRAM_ID,
+                event_authority: bench_event_authority(),
+                program: PROGRAM_ID,
+            }
+            .to_account_metas(None),
+            data: bench::instruction::DlmmClaimFees {}.data(),
+        }
+    }
+
+    pub fn dlmm_collect_fees_ix(&self, payer: &Pubkey) -> Instruction {
+        let a = self.dlmm_addresses();
+        Instruction {
+            program_id: PROGRAM_ID,
+            accounts: bench::accounts::DlmmCollectFees {
+                payer: *payer,
+                token_state: token_state_pda(&self.owner.pubkey()),
+                launch_record: a.launch_record,
+                dlmm_pool: a.dlmm_pool,
+                mint: self.mint,
+                wsol_mint: WSOL,
+                token_vault: token_vault_pda(&self.mint),
+                sale_vault: sale_vault_pda(&self.mint),
+                pull_wsol: pull_wsol_pda(&self.mint),
+                bench_fees: bench_fees_pda(),
+                pool: a.pool,
+                reserve_x: a.reserve_x,
+                reserve_y: a.reserve_y,
+                position: a.position,
+                position_nft_account: a.position_nft_account,
+                tick_array_lower: a.tick_array_lower,
+                tick_array_upper: a.tick_array_upper,
+                pool_authority: DLMM_POOL_AUTHORITY,
+                dlmm_event_authority: dlmm_event_authority(),
+                dlmm_program: DLMM_PRO,
+                memo_program: MEMO,
+                token_program: TOKEN_PROGRAM_ID,
+                system_program: SYSTEM_PROGRAM_ID,
+                event_authority: bench_event_authority(),
+                program: PROGRAM_ID,
+            }
+            .to_account_metas(None),
+            data: bench::instruction::DlmmCollectFees {}.data(),
+        }
+    }
+
+    /// The pull as Bench sends it: the passkey check, then
+    /// `dlmm_withdraw_all`, in a version 1 transaction that Bench's payer
+    /// pays for and the owner signs. The pull is instruction 1.
+    pub fn try_dlmm_pull_with(&mut self, opts: &Opts) -> TxResult {
+        let (check, approval) = self.pull_approval(opts);
+        let owner = self.owner.insecure_clone();
+        let payer = self.env.payer.insecure_clone();
+        let ix = self.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
+        send_v1_signed(self, &payer, &[&owner], &[check, ix])
+    }
+
+    pub fn try_dlmm_pull(&mut self) -> TxResult {
+        self.try_dlmm_pull_with(&Opts::default())
+    }
+
+    /// A pull that must land, with what it moved.
+    #[track_caller]
+    pub fn dlmm_pull(&mut self) -> PullOutcome {
+        let owner = self.owner.pubkey();
+        let payer = self.env.payer.pubkey();
+        let (owner_before, bench_before, payer_before) =
+            (self.env.balance(&owner), self.env.balance(&bench_fees_pda()), self.env.balance(&payer));
+        let meta = ok(self.try_dlmm_pull());
+        let inner: usize = meta.inner_instructions.iter().map(|list| list.len()).sum();
+        PullOutcome {
+            owner_gained: self.env.balance(&owner) - owner_before,
+            bench_gained: self.env.balance(&bench_fees_pda()) - bench_before,
+            // Never negative in practice; a gift to an address the pull
+            // creates can leave the payer with more than before.
+            payer_spent: payer_before.saturating_sub(self.env.balance(&payer)),
+            trace: 2 + inner,
+            meta,
+        }
+    }
+
+    /// The owner's claim as Bench relays it: paid by Bench's payer, signed
+    /// by the owner. The claim is instruction 0.
+    pub fn try_dlmm_claim(&mut self) -> TxResult {
+        let owner = self.owner.insecure_clone();
+        let payer = self.env.payer.insecure_clone();
+        let ix = self.dlmm_claim_fees_ix(&payer.pubkey());
+        send_v1_signed(self, &payer, &[&owner], &[ix])
+    }
+
+    /// `dlmm_collect_fees`, sent by Bench's payer alone: instruction 0.
+    pub fn try_dlmm_collect(&mut self) -> TxResult {
+        let payer = self.env.payer.insecure_clone();
+        let ix = self.dlmm_collect_fees_ix(&payer.pubkey());
+        send_v1(self, &payer, &[ix])
+    }
+
+    /// A claim that must land, with what it moved.
+    #[track_caller]
+    pub fn dlmm_claim(&mut self) -> FeeOutcome {
+        self.dlmm_fee_outcome(|pad| pad.try_dlmm_claim())
+    }
+
+    /// A collection that must land, with what it moved.
+    #[track_caller]
+    pub fn dlmm_collect(&mut self) -> FeeOutcome {
+        self.dlmm_fee_outcome(|pad| pad.try_dlmm_collect())
+    }
+
+    /// Sends a claim or a collection that must land and measures it.
+    #[track_caller]
+    pub fn dlmm_fee_outcome(&mut self, send: impl FnOnce(&mut Self) -> TxResult) -> FeeOutcome {
+        let owner = self.owner.pubkey();
+        let payer = self.env.payer.pubkey();
+        let sale_vault = sale_vault_pda(&self.mint);
+        let pool_sol = self.dlmm_addresses().reserve_y;
+        let (owner_before, bench_before, payer_before, vault_before, pool_before) = (
+            self.env.balance(&owner),
+            self.env.balance(&bench_fees_pda()),
+            self.env.balance(&payer),
+            self.env.balance(&sale_vault),
+            self.token_amount(&pool_sol),
+        );
+        let meta = ok(send(self));
+        let inner: usize = meta.inner_instructions.iter().map(|list| list.len()).sum();
+        FeeOutcome {
+            owner_gained: self.env.balance(&owner) - owner_before,
+            bench_gained: self.env.balance(&bench_fees_pda()) - bench_before,
+            pool_paid: pool_before - self.token_amount(&pool_sol),
+            vault_before,
+            vault_after: self.env.balance(&sale_vault),
+            payer_spent: payer_before.saturating_sub(self.env.balance(&payer)),
+            trace: 1 + inner,
+            meta,
+        }
     }
 }
