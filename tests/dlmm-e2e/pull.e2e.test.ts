@@ -15,6 +15,11 @@
  * - A claim pays exactly what the owner's page showed.
  * - A pool DLMM Pro opened (its mark written with a surfnet cheat code): the
  *   page's two states, and both relays refuse.
+ * - A pool Meteora paused, with DLMM Pro's own `set_pool_status` signed by a
+ *   stand-in operator, in each state (swaps off, adding off, both): trades
+ *   stop while swaps are off, the pull in every state ("trusted with" 0);
+ *   the owner's claim and Bench's collection go on; switched on again, a
+ *   pull lands on the floor.
  * - Run 4's second half: whether the surfnet cuts a pull's log.
  *
  *   DLMM_E2E_RPC=http://127.0.0.1:8897 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so \
@@ -33,11 +38,12 @@ import {
   type Claimable,
 } from "@/app/lib/claim-fees/chain";
 import { claimFees, type AskedClaim } from "@/app/lib/claim-fees/client";
-import { DLMM_POOL_HEADER_SIZE } from "@/app/lib/dlmm/accounts";
+import { decodeDlmmPool, DLMM_POOL_HEADER_SIZE } from "@/app/lib/dlmm/accounts";
 import { findDlmmOrderAddresses } from "@/app/lib/dlmm/bench-addresses";
 import { createPullChainReader, loadPullInput } from "@/app/lib/pull/chain";
 import {
   pullLiquidity,
+  PullRequestError,
   type PullOutcome,
   type PullPageConfig,
 } from "@/app/lib/pull/client";
@@ -62,9 +68,12 @@ import { findPullAccounts } from "@/app/lib/pull/accounts";
 import { tradeErrorMessageOn } from "@/app/lib/amm/trade-errors";
 import { getTradeInstructionsFor } from "@/app/lib/amm/trade-instructions";
 import { maxSellTokensOn, quoteSellOn } from "@/app/lib/amm/trade";
-import { DLMM_NOT_CONSUMING_FULL_AMOUNT_IN } from "@/app/lib/dlmm/program";
+import {
+  DLMM_INVALID_ACTIVATION_ACCESS,
+  DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
+} from "@/app/lib/dlmm/program";
 import { getDlmmSwapInstruction } from "@/app/lib/dlmm/swap";
-import type { DlmmBenchPool } from "@/app/lib/dlmm/pool";
+import { benchPoolOf, type DlmmBenchPool } from "@/app/lib/dlmm/pool";
 import { createTradeChainReader, loadTradeState } from "@/app/lib/trade/chain";
 import {
   findTraderAccounts,
@@ -89,12 +98,17 @@ import {
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createChainHistory } from "@/app/lib/server/chain-history";
 import { settleSales } from "@/app/lib/server/launcher";
-import { readCollectableFees } from "@/app/lib/server/pull-upkeep";
+import { collectFees, readCollectableFees } from "@/app/lib/server/pull-upkeep";
 import { createSettleDependencies } from "@/app/lib/server/launcher-runtime";
 import { syncTokenEvents } from "@/app/lib/server/token-events";
 import { readFinalizedLaunch } from "@/app/lib/server/token-events-runtime";
 import { createMemoryTokenEventStore } from "@/app/lib/server/token-events-store";
-import { writeAccount } from "../../scripts/lib/surfnet";
+import {
+  DLMM_OPERATOR_SETS_POOL_STATUS,
+  setDlmmPoolStatus,
+  writeAccount,
+  writeDlmmStandInOperator,
+} from "../../scripts/lib/surfnet";
 import {
   createDlmmWorld,
   RPC,
@@ -818,6 +832,173 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           }
         )
       ).rejects.toMatchObject({ code: "claims_ended" });
+    },
+    TIMEOUT_MS
+  );
+
+  /** The token's pool as Bench reads it whatever its status (app/lib/dlmm/pool.ts: anyStatus), and that status. */
+  async function poolAnyStatus(mint: Address) {
+    const { record } = await world.dlmmPool(mint);
+    const [pool, floorTickArray, topTickArray, position] =
+      await createAccountReader(RPC!).getAccounts([
+        record.pool,
+        record.tickArrayLower,
+        record.tickArrayUpper,
+        record.position,
+      ]);
+    return {
+      record,
+      status: decodeDlmmPool(pool!.data).poolStatus,
+      pool: benchPoolOf(
+        {
+          address: record.pool,
+          mint,
+          pool,
+          floorTickArray,
+          topTickArray,
+          position,
+        },
+        { anyStatus: true }
+      ),
+    };
+  }
+
+  /**
+   * A trade of `trader`'s on the token's pool, built as the trade box builds
+   * one from the pool read whatever its status, sent without the node's
+   * simulation: DLMM Pro's error code, null where the trade landed.
+   */
+  async function tradeCode(
+    trader: KeyPairSigner,
+    mint: Address,
+    side: "buy" | "sell",
+    amountIn: bigint
+  ): Promise<number | null> {
+    const { pool } = await poolAnyStatus(mint);
+    const input = {
+      trader,
+      side,
+      amountIn,
+      minimumOut: 1n,
+      referralAccount: null,
+    };
+    const { err } = await sendUnchecked(
+      trader,
+      await wrapTradeSwap(
+        mint,
+        input,
+        await getDlmmSwapInstruction(pool!, input)
+      )
+    );
+    if (err === null) return null;
+    return Number(
+      (
+        (err as { InstructionError?: [unknown, { Custom?: number }] })
+          ?.InstructionError?.[1] ?? {}
+      ).Custom
+    );
+  }
+
+  test(
+    "a pool Meteora paused (its swaps, its adding or both switched off): trades stop while swaps are off and the pull in every state, so \"trusted with\" says 0; the owner's claim and Bench's collection go on, each paying what the pages read; switched on again, a buy and a pull land",
+    async () => {
+      const { owner, mint } = await launchedToken("paused", [SOL]);
+      const trader = await world.trader(50n);
+      // Meteora's operator, as a stand-in that may set a pool's status.
+      const operator = await writeDlmmStandInOperator(
+        RPC!,
+        DLMM_OPERATOR_SETS_POOL_STATUS
+      );
+      const upkeep = {
+        accounts: createAccountReader(RPC!),
+        sender: world.sender(),
+      };
+      const { record } = await world.dlmmPool(mint);
+      for (const status of [1, 2, 3]) {
+        const swapsOff = (status & 1) !== 0;
+        await world.buy(trader, mint, 2n * SOL);
+        await setDlmmPoolStatus(RPC!, record.pool, status, operator);
+        expect((await poolAnyStatus(mint)).status).toBe(status);
+
+        // Trades: DLMM Pro refuses them while swaps are off, and the trade
+        // box reads no pool to trade on then.
+        const { tokens } = await findTraderAccounts(trader.address, mint);
+        const held = (await world.tokenAccount(tokens))!.amount;
+        const refusedWhileOff = swapsOff
+          ? DLMM_INVALID_ACTIVATION_ACCESS
+          : null;
+        expect(await tradeCode(trader, mint, "buy", SOL / 10n)).toBe(
+          refusedWhileOff
+        );
+        expect(await tradeCode(trader, mint, "sell", held / 10n)).toBe(
+          refusedWhileOff
+        );
+        const box = await loadTradeState(createTradeChainReader(RPC!), {
+          programId: BENCH_PROGRAM_ADDRESS,
+          number: (await world.tokenState(owner)).number,
+          mint,
+          pool: record.pool,
+          member: {
+            wallet: trader.address,
+            ...(await findTraderAccounts(trader.address, mint)),
+          },
+          treasury: null,
+        });
+        expect(box === null).toBe(swapsOff);
+
+        // The fees: the owner's page reads them, Bench's collection takes
+        // its half, the owner's claim pays theirs, each to the lamport.
+        const shown = await claimable(owner, mint);
+        expect(shown.fees).toBeGreaterThan(0n);
+        expect(shown.payable).toBe(true);
+        expect(
+          await readCollectableFees(
+            { owner: world.walletOf(owner), mint },
+            upkeep
+          )
+        ).toBe(shown.bench);
+        expect(await collectFees(mint, upkeep, { minLamports: 1n })).toEqual({
+          status: "collected",
+          lamports: shown.bench,
+        });
+        expect((await claimable(owner, mint)).owner).toBe(shown.owner);
+        const before = await world.balance(world.walletOf(owner));
+        const claimed = await claimFees(await askedClaim(owner, mint), {
+          fetch: benchClaims(owner),
+          signTransaction: (wire) => world.signAsMember(owner, wire),
+        });
+        world.sent.push(claimed.signature as Signature);
+        expect(claimed.payout.owner).toBe(shown.owner);
+        expect(await world.balance(world.walletOf(owner))).toBe(
+          before + shown.owner
+        );
+
+        // The pull: DLMM Pro refuses it in every such state, so "trusted
+        // with" says 0, and the owner's page offers none (my-token/screen.ts).
+        expect(await trustedWith(owner, mint)).toBe(0n);
+        await fundForPull(owner);
+        const refused = await pullFrom(owner).then(
+          () => null,
+          (error: unknown) => error
+        );
+        expect(refused).toBeInstanceOf(PullRequestError);
+        expect((refused as PullRequestError).code).toBe("simulation_failed");
+        expect(
+          (refused as PullRequestError).logs?.some((line) =>
+            line.includes(`Error Number: ${DLMM_INVALID_ACTIVATION_ACCESS}.`)
+          )
+        ).toBe(true);
+
+        await setDlmmPoolStatus(RPC!, record.pool, 0, operator);
+      }
+
+      // Switched on again: a buy, and a pull that lands on the floor.
+      await world.buy(trader, mint, SOL);
+      expect(await trustedWith(owner, mint)).toBeGreaterThan(0n);
+      await fundForPull(owner);
+      await pull(owner);
+      const { pool } = await world.dlmmPool(mint);
+      expect(pool!.sqrtPrice).toBe(record.floorSqrtPrice);
     },
     TIMEOUT_MS
   );

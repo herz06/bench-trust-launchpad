@@ -182,6 +182,139 @@ type DlmmInterface = {
 const seed = (text: string): ReadonlyUint8Array =>
   new TextEncoder().encode(text);
 
+const readDlmmInterface = (): DlmmInterface =>
+  JSON.parse(readFileSync(DLMM_PRO_INTERFACE, "utf8")) as DlmmInterface;
+
+/**
+ * An operator's permissions are bits of its account's `permission`, one per
+ * kind of call, numbered as the SDK numbers them (`OperatorPermission`):
+ * creating a config is 0, setting a pool's status 2.
+ */
+export const DLMM_OPERATOR_CREATES_CONFIGS = 1n << 0n;
+export const DLMM_OPERATOR_SETS_POOL_STATUS = 1n << 2n;
+
+/** One of Meteora's operators, as a stand-in: its account and the key that signs for it. */
+export type DlmmStandInOperator = {
+  operator: Address;
+  signer: KeyPairSigner;
+};
+
+/**
+ * A stand-in for one of Meteora's operators, which only Meteora has: an
+ * account of DLMM Pro's at ["operator", key] naming a new key, with
+ * `permissions` (the bits above), laid out as the interface file has it
+ * (discriminator, key, permission as a u128).
+ */
+export async function writeDlmmStandInOperator(
+  rpcUrl: string,
+  permissions: bigint
+): Promise<DlmmStandInOperator> {
+  const discriminator = readDlmmInterface().accounts.find(
+    ({ name }) => name === "Operator"
+  )?.discriminator;
+  if (!discriminator)
+    throw new Error("DLMM Pro's interface file has no Operator account");
+  const signer = await generateKeyPairSigner();
+  const key = getAddressEncoder().encode(signer.address);
+  const [operator] = await getProgramDerivedAddress({
+    programAddress: DLMM_PRO_PROGRAM,
+    seeds: [seed("operator"), key],
+  });
+  const data = new Uint8Array(8 + 32 + 16);
+  data.set(discriminator, 0);
+  data.set(key, 8);
+  data.set(getU128Encoder().encode(permissions), 40);
+  await writeAccount(rpcUrl, operator, { owner: DLMM_PRO_PROGRAM, data });
+  return { operator, signer };
+}
+
+/**
+ * One of DLMM Pro's instructions as its interface file has it: the
+ * discriminator, then `args`; each account by its name in `named`, with the
+ * file's roles, and the signer given for each signing account.
+ */
+function dlmmInterfaceInstruction(
+  name: string,
+  named: Record<string, Address>,
+  signers: Record<string, KeyPairSigner>,
+  args: readonly number[]
+): Instruction {
+  const found = readDlmmInterface().instructions.find(
+    (instruction) => instruction.name === name
+  );
+  if (!found)
+    throw new Error(`DLMM Pro's interface file has no ${name} instruction`);
+  return {
+    programAddress: DLMM_PRO_PROGRAM,
+    accounts: found.accounts.map((meta) => {
+      const at = named[meta.name];
+      if (!at)
+        throw new Error(
+          `${name} names an account this loader doesn't know: ${meta.name}`
+        );
+      const role = meta.signer
+        ? meta.writable
+          ? AccountRole.WRITABLE_SIGNER
+          : AccountRole.READONLY_SIGNER
+        : meta.writable
+          ? AccountRole.WRITABLE
+          : AccountRole.READONLY;
+      const signer = meta.signer ? signers[meta.name] : undefined;
+      return signer ? { address: at, role, signer } : { address: at, role };
+    }),
+    data: new Uint8Array([...found.discriminator, ...args]),
+  };
+}
+
+/** A wallet that pays a call's fee and rent, written with `lamports`. */
+async function throwawayPayer(
+  rpcUrl: string,
+  lamports: bigint
+): Promise<KeyPairSigner> {
+  const payer = await generateKeyPairSigner();
+  await writeAccount(rpcUrl, payer.address, {
+    owner: SYSTEM_PROGRAM,
+    data: new Uint8Array(0),
+    lamports,
+  });
+  return payer;
+}
+
+/**
+ * What Meteora's operator does to pause a pool: DLMM Pro's own
+ * `set_pool_status`, signed by a stand-in operator that may set a pool's
+ * status (`DLMM_OPERATOR_SETS_POOL_STATUS`). `status` is a set of bits, each
+ * of which switches something off: swaps (bit 0) and adding liquidity
+ * (bit 1); 0 switches both on again (app/lib/dlmm/program.ts).
+ */
+export async function setDlmmPoolStatus(
+  rpcUrl: string,
+  pool: Address,
+  status: number,
+  { operator, signer }: DlmmStandInOperator
+): Promise<void> {
+  const [eventAuthority] = await getProgramDerivedAddress({
+    programAddress: DLMM_PRO_PROGRAM,
+    seeds: [seed("__event_authority")],
+  });
+  await sendAdminInstruction(
+    createSolanaRpc(rpcUrl),
+    await throwawayPayer(rpcUrl, 1_000_000_000n),
+    dlmmInterfaceInstruction(
+      "set_pool_status",
+      {
+        pool,
+        operator,
+        signer: signer.address,
+        event_authority: eventAuthority,
+        program: DLMM_PRO_PROGRAM,
+      },
+      { signer },
+      [...getU16Encoder().encode(status)]
+    )
+  );
+}
+
 /**
  * What a DLMM Pro launch needs besides Bench's program, on a surfnet that
  * doesn't fork a cluster: Meteora DLMM Pro (the fixture, mainnet's build)
@@ -227,89 +360,37 @@ export async function writeDlmmFixtures(
     seeds: [seed("d_config"), key(poolCreator), getU64Encoder().encode(index)],
   });
   if (!(await accountExists(rpcUrl, config))) {
-    const dlmm = JSON.parse(
-      readFileSync(DLMM_PRO_INTERFACE, "utf8")
-    ) as DlmmInterface;
-    // Meteora's operator, as a stand-in: an account of DLMM Pro's at
-    // ["operator", key] naming that key, with permission to create configs.
-    const operatorKey = await generateKeyPairSigner();
-    const [operator] = await getProgramDerivedAddress({
-      programAddress: DLMM_PRO_PROGRAM,
-      seeds: [seed("operator"), key(operatorKey.address)],
-    });
-    const operatorDiscriminator = dlmm.accounts.find(
-      ({ name }) => name === "Operator"
-    )?.discriminator;
-    if (!operatorDiscriminator)
-      throw new Error("DLMM Pro's interface file has no Operator account");
-    const operatorData = new Uint8Array(8 + 32 + 16);
-    operatorData.set(operatorDiscriminator, 0);
-    operatorData.set(key(operatorKey.address), 8);
-    operatorData.set(getU128Encoder().encode(1n), 40);
-    await writeAccount(rpcUrl, operator, {
-      owner: DLMM_PRO_PROGRAM,
-      data: operatorData,
-    });
-
-    // A wallet that pays the config's rent, written with some SOL.
-    const payer: KeyPairSigner = await generateKeyPairSigner();
-    await writeAccount(rpcUrl, payer.address, {
-      owner: SYSTEM_PROGRAM,
-      data: new Uint8Array(0),
-      lamports: 10_000_000_000n,
-    });
-
-    const create = dlmm.instructions.find(
-      ({ name }) => name === "create_dynamic_config"
+    // Meteora's operator, as a stand-in, with permission to create configs.
+    const { operator, signer } = await writeDlmmStandInOperator(
+      rpcUrl,
+      DLMM_OPERATOR_CREATES_CONFIGS
     );
-    if (!create)
-      throw new Error(
-        "DLMM Pro's interface file has no create_dynamic_config instruction"
-      );
+    // A wallet that pays the config's rent, written with some SOL.
+    const payer = await throwawayPayer(rpcUrl, 10_000_000_000n);
     const [eventAuthority] = await getProgramDerivedAddress({
       programAddress: DLMM_PRO_PROGRAM,
       seeds: [seed("__event_authority")],
     });
-    const named: Record<string, Address> = {
-      config,
-      operator,
-      signer: operatorKey.address,
-      payer: payer.address,
-      system_program: SYSTEM_PROGRAM,
-      pool_creator_authority: poolCreator,
-      event_authority: eventAuthority,
-      program: DLMM_PRO_PROGRAM,
-    };
-    const signers: Record<string, KeyPairSigner> = {
-      signer: operatorKey,
-      payer,
-    };
-    const instruction: Instruction = {
-      programAddress: DLMM_PRO_PROGRAM,
-      accounts: create.accounts.map((meta) => {
-        const at = named[meta.name];
-        if (!at)
-          throw new Error(
-            `create_dynamic_config names an account this loader doesn't know: ${meta.name}`
-          );
-        const role = meta.signer
-          ? meta.writable
-            ? AccountRole.WRITABLE_SIGNER
-            : AccountRole.READONLY_SIGNER
-          : meta.writable
-            ? AccountRole.WRITABLE
-            : AccountRole.READONLY;
-        const signer = meta.signer ? signers[meta.name] : undefined;
-        return signer ? { address: at, role, signer } : { address: at, role };
-      }),
+    const instruction = dlmmInterfaceInstruction(
+      "create_dynamic_config",
+      {
+        config,
+        operator,
+        signer: signer.address,
+        payer: payer.address,
+        system_program: SYSTEM_PROGRAM,
+        pool_creator_authority: poolCreator,
+        event_authority: eventAuthority,
+        program: DLMM_PRO_PROGRAM,
+      },
+      { signer, payer },
       // index, then DynamicConfigParameters { permission: 0, partner_fee_bps: 0 }.
-      data: new Uint8Array([
-        ...create.discriminator,
+      [
         ...getU64Encoder().encode(index),
         ...getU128Encoder().encode(0n),
         ...getU16Encoder().encode(0),
-      ]),
-    };
+      ]
+    );
     await sendAdminInstruction(createSolanaRpc(rpcUrl), payer, instruction);
     loaded.configCreated = true;
   }
