@@ -100,3 +100,34 @@ export function readProgramData(
   // Logs that end inside a frame were cut off without saying so.
   return { data, readable: stack.length === 0 };
 }
+
+/**
+ * Whether the logs show the program called by itself: a frame of it opened
+ * directly inside its own. Bench's program does that only to write the
+ * event of one of its DLMM Pro instructions (app/lib/chain/self-calls.ts),
+ * and the logs show the call, not the event: logs without a `Program data:`
+ * line of Bench's can still hide one. Read as far as the frames add up, as
+ * above; whatever comes after a cut or a frame that doesn't add up isn't.
+ * Default: Bench's program.
+ */
+export function programCalledItself(
+  logMessages: readonly string[],
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): boolean {
+  /** The programs running, the outermost first. */
+  const stack: string[] = [];
+  for (const line of logMessages) {
+    if (line === TRUNCATED || FAILED.test(line)) return false;
+    const invoke = INVOKE.exec(line);
+    if (invoke) {
+      if (Number(invoke[2]) !== stack.length + 1) return false;
+      if (invoke[1] === programAddress && stack.at(-1) === programAddress)
+        return true;
+      stack.push(invoke[1]);
+      continue;
+    }
+    const success = SUCCESS.exec(line);
+    if (success && stack.pop() !== success[1]) return false;
+  }
+  return false;
+}

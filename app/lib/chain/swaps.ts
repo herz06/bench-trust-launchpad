@@ -54,8 +54,9 @@ import type { WatchInstruction, WatchTransaction } from "./transactions";
  * (transactions.ts) keeps no depth, so "called by Bench's program" is told
  * in two steps:
  * - the swap comes after a `launch`, a `withdraw_all` or a `reseed` of
- *   Bench's program with no other instruction of Bench's in between (Bench's
- *   program never calls itself, so what it called lies before its next
+ *   Bench's program with no other instruction of Bench's in between (the
+ *   program calls itself only for a DLMM Pro instruction's event, never
+ *   inside these three, so what one of them called lies before its next
  *   instruction);
  * - and the swap's payer is the account that instruction signs its swap
  *   with: its `launch_payer` for a launch, its token state for a pull and a
