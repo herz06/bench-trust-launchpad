@@ -9,6 +9,7 @@ import {
 } from "../../lib/claim-fees/chain";
 import { claimFees, ClaimFeesRequestError } from "../../lib/claim-fees/client";
 import { CLAIM_MIN_PAYOUT_LAMPORTS } from "../../lib/claim-fees/preview";
+import type { DlmmPoolAccounts } from "../../lib/dlmm/bench-addresses";
 import {
   createPullChainReader,
   loadPullInput,
@@ -171,15 +172,29 @@ const OUTCOMES: Record<string, string> = {
 function liveToken(
   readiness: PullReadiness | null,
   owner: Address
-): { owner: Address; mint: Address; pool: Address } | null {
+): {
+  owner: Address;
+  mint: Address;
+  pool: Address;
+  dlmm: DlmmPoolAccounts | null;
+} | null {
   if (!readiness) return null;
   if (readiness.status === "ready")
-    return { owner, mint: readiness.input.mint, pool: readiness.input.pool };
-  if (
-    readiness.status === "restart-pending" ||
-    readiness.status === "no-pull-keys"
-  )
-    return { owner, mint: readiness.mint, pool: readiness.pool };
+    return {
+      owner,
+      mint: readiness.input.mint,
+      pool: readiness.input.pool,
+      dlmm: readiness.input.dlmm ?? null,
+    };
+  if (readiness.status === "restart-pending")
+    return { owner, mint: readiness.mint, pool: readiness.pool, dlmm: null };
+  if (readiness.status === "no-pull-keys" || readiness.status === "pool-opened")
+    return {
+      owner,
+      mint: readiness.mint,
+      pool: readiness.pool,
+      dlmm: readiness.dlmm ?? null,
+    };
   return null;
 }
 
@@ -188,6 +203,8 @@ const WHY_NOT: Record<Exclude<PullReadiness["status"], "ready">, string> = {
   "not-live": "The token hasn't launched yet: there is no liquidity to pull.",
   "restart-pending":
     "The last pull's restart is still owed (reseed): the program refuses another pull until it has run.",
+  "pool-opened":
+    "DLMM Pro opened this token's pool to everyone (its whole range was bought): the program refuses every pull of it.",
   "no-pull-keys":
     "No passkey is registered for this wallet: register one on /dev/pull-keys.",
 };
@@ -235,6 +252,7 @@ export function PullDev() {
           token.owner,
           token.mint,
           token.pool,
+          token.dlmm ? "dlmm" : "damm",
         ] as const)
       : null,
     ([, rpcUrl, programId, owner, mint, pool]) =>
@@ -242,6 +260,7 @@ export function PullDev() {
         owner,
         mint,
         pool,
+        dlmm: token?.dlmm ?? null,
       }),
     { refreshInterval: REFRESH_MS, revalidateOnFocus: true }
   );
@@ -293,7 +312,12 @@ export function PullDev() {
     try {
       // Only the claim of this token's fees, from its pool, is signed.
       const outcome = await claimFees(
-        { wallet: token.owner, mint: token.mint, pool: token.pool },
+        {
+          wallet: token.owner,
+          mint: token.mint,
+          pool: token.pool,
+          ...(token.dlmm ? { dlmm: token.dlmm } : {}),
+        },
         { programAddress: config?.programId }
       );
       addLog({

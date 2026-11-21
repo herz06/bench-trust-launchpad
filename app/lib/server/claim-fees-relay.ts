@@ -18,15 +18,21 @@ import { getTokenSize } from "@solana-program/token";
 import {
   BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__OWNER_BELOW_RENT,
+  BENCH_ERROR__UNEXPECTED_DLMM_POOL,
   BENCH_PROGRAM_ADDRESS,
-  CLAIM_FEES_DISCRIMINATOR,
   SalePhase,
 } from "../../generated/bench";
 import { CLAIM_MIN_PAYOUT_LAMPORTS, claimRefusal } from "../claim-fees/preview";
-import { buildClaimFeesTransaction } from "../claim-fees/transactions";
+import {
+  buildClaimFeesTransactionFor,
+  CLAIM_FEES_DISCRIMINATORS,
+} from "../amm/fees";
+import type { PullVenue } from "../amm/pull";
+import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import type { MessageSigner } from "./bench-payer";
 import { readFeeState, type FeeState } from "./fee-chain";
-import { readLaunchRecord, readTokenState } from "./launch-chain";
+import { readTokenState } from "./launch-chain";
+import { readTokenVenue } from "./token-venue";
 import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
 import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
 
@@ -136,6 +142,11 @@ export type ClaimFeesErrorCode =
   | "owner_below_rent"
   /** The payout is below CLAIM_MIN_PAYOUT_LAMPORTS: Bench's policy, not the program's. */
   | "below_minimum"
+  /**
+   * DLMM Pro only: DLMM Pro opened the token's pool to everyone, and the
+   * program refuses every claim of it for good (`UnexpectedDlmmPool`).
+   */
+  | "claims_ended"
   /** bench_payer holds too little to lend the rent and pay the fee. */
   | "payer_low"
   | "bad_transaction"
@@ -159,6 +170,7 @@ export const CLAIM_FEES_STATUS: Record<ClaimFeesErrorCode, number> = {
   nothing_to_claim: 409,
   owner_below_rent: 409,
   below_minimum: 409,
+  claims_ended: 409,
   payer_low: 503,
   bad_transaction: 400,
   not_own_wallet: 403,
@@ -208,6 +220,12 @@ const nothingToClaim = () =>
     "There is nothing to claim right now: no fees, and nothing waiting for you"
   );
 
+const claimsEnded = () =>
+  new ClaimFeesError(
+    "claims_ended",
+    "Your pool was opened to everyone: fees can no longer be claimed"
+  );
+
 const ownerBelowRent = () =>
   new ClaimFeesError(
     "owner_below_rent",
@@ -235,8 +253,28 @@ async function ownWallet(
   return wallet;
 }
 
-/** The token of a wallet and its pool, as the chain has them. */
-type LiveToken = { mint: Address; pool: Address };
+/**
+ * The token of a wallet and its pool, as the chain has them, and on DLMM
+ * Pro its pool's accounts from the token's DLMM Pro record.
+ */
+type LiveToken = {
+  mint: Address;
+  pool: Address;
+  dlmm: DlmmPoolAccounts | null;
+};
+
+/** The token's venue as the claim's builders take it (app/lib/amm/fees.ts). */
+function venueOfToken(token: LiveToken): PullVenue {
+  return token.dlmm
+    ? {
+        venue: { amm: "dlmm", mint: token.mint, pool: token.pool },
+        dlmm: token.dlmm,
+      }
+    : {
+        venue: { amm: "damm", mint: token.mint, pool: token.pool },
+        dlmm: null,
+      };
+}
 
 /**
  * The live token of `wallet` and the pool in its launch record. Refuses a
@@ -247,12 +285,12 @@ async function readLiveToken(
   deps: Pick<ClaimFeesDependencies, "accounts">,
   programAddress: Address
 ): Promise<LiveToken> {
-  let state, record;
+  let state, live;
   try {
     state = await readTokenState(deps.accounts, wallet, programAddress);
-    record =
+    live =
       state && state.phase === SalePhase.Live
-        ? await readLaunchRecord(deps.accounts, state.mint, programAddress)
+        ? await readTokenVenue(deps.accounts, state.mint, programAddress)
         : null;
   } catch {
     throw chainUnread();
@@ -262,12 +300,16 @@ async function readLiveToken(
       "no_token",
       "You have no token yet: it opens with your first connection"
     );
-  if (!record)
+  if (!live)
     throw new ClaimFeesError(
       "not_live",
       "Your token hasn't launched: there are no fees to claim yet"
     );
-  return { mint: state.mint, pool: record.pool };
+  return {
+    mint: state.mint,
+    pool: live.record.pool,
+    dlmm: live.dlmm?.accounts ?? null,
+  };
 }
 
 /**
@@ -288,7 +330,11 @@ async function readPayout(
   let fees, ownerAccount, payerAccount, lentRent;
   try {
     [fees, ownerAccount, payerAccount, lentRent] = await Promise.all([
-      readFeeState(deps.accounts, { owner: wallet, ...token }, programAddress),
+      readFeeState(
+        deps.accounts,
+        { owner: wallet, mint: token.mint, pool: token.pool, dlmm: token.dlmm },
+        programAddress
+      ),
       deps.accounts.getAccount(wallet),
       deps.accounts.getAccount(deps.benchPayer.address),
       deps.accounts.minimumBalance(getTokenSize()),
@@ -296,6 +342,8 @@ async function readPayout(
   } catch {
     throw chainUnread();
   }
+  // A pool DLMM Pro opened: the program refuses every claim of it.
+  if (fees.opened) throw claimsEnded();
   // The rule an owner's page shows its reason by (preview.ts).
   const refusal = claimRefusal(
     fees.owner,
@@ -345,11 +393,12 @@ function customError(err: unknown): number | null {
  * Bench's in between changes the fees but not what the owner gets, so the
  * claim still goes through; a pull in between pays everything out. What the
  * program then refuses comes back under the codes `readPayout` uses for it.
- * A claim calls DAMM v2, the SPL Token program and the System Program.
- * DAMM v2's own errors end at 6072 (cp_amm 0.2.5) and the other two's are
- * far below, so today these two numbers are Bench's; a later DAMM v2 could
- * reach them. So where the simulation's logs are there, they must also name
- * the error as Anchor logs Bench's.
+ * A claim calls the token's AMM, the SPL Token program and the System
+ * Program. DAMM v2's own errors end at 6072 (cp_amm 0.2.5), DLMM Pro's at
+ * 6050 (its interface file), and the other two's are far below, so today
+ * these numbers are Bench's; a later AMM could reach them. So where the
+ * simulation's logs are there, they must also name the error as Anchor logs
+ * Bench's.
  */
 async function simulateClaim(
   transaction: Base64EncodedWireTransaction,
@@ -378,6 +427,8 @@ async function simulateClaim(
     throw nothingToClaim();
   if (refusedWith("OwnerBelowRent", BENCH_ERROR__OWNER_BELOW_RENT))
     throw ownerBelowRent();
+  if (refusedWith("UnexpectedDlmmPool", BENCH_ERROR__UNEXPECTED_DLMM_POOL))
+    throw claimsEnded();
   throw new ClaimFeesError(
     "simulation_failed",
     "The claim failed in simulation",
@@ -414,11 +465,11 @@ export async function prepareClaimFees(
     );
   }
   const transaction = getBase64EncodedWireTransaction(
-    await buildClaimFeesTransaction(
+    await buildClaimFeesTransactionFor(
       {
         benchPayer: deps.benchPayer.address,
         owner: wallet,
-        ...token,
+        ...venueOfToken(token),
         lifetime: {
           blockhash: lifetime.blockhash as Blockhash,
           lastValidBlockHeight: lifetime.lastValidBlockHeight,
@@ -455,9 +506,8 @@ function claimsForAnotherWallet(
     const owner = instruction.accounts?.[1]?.address;
     return (
       instruction.programAddress === programAddress &&
-      sameBytes(
-        instruction.data ?? new Uint8Array(),
-        CLAIM_FEES_DISCRIMINATOR
+      CLAIM_FEES_DISCRIMINATORS.some((discriminator) =>
+        sameBytes(instruction.data ?? new Uint8Array(), discriminator)
       ) &&
       owner !== undefined &&
       owner !== wallet
@@ -509,11 +559,11 @@ async function checkClaimFeesTransaction(
       "You can only claim your own token's fees"
     );
 
-  const prepared = await buildClaimFeesTransaction(
+  const prepared = await buildClaimFeesTransactionFor(
     {
       benchPayer,
       owner: wallet,
-      ...token,
+      ...venueOfToken(token),
       lifetime: {
         blockhash: compiled.lifetimeToken as string as Blockhash,
         // Not part of the message: it only tells a client when to give up.

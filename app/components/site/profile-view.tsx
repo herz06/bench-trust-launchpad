@@ -381,7 +381,7 @@ function MyTokenSection({
   const { claimable, refresh: refreshClaimable } = useClaimable(
     config,
     wallet,
-    live ? { mint: live.mint, pool: live.pool } : null
+    live ? { mint: live.mint, pool: live.pool, dlmm: live.dlmm } : null
   );
   const [asking, setAsking] = useState<
     "close" | "publish" | "publish_again" | "pull" | null
@@ -479,6 +479,7 @@ function MyTokenSection({
                   wallet: address(wallet),
                   mint: address(live.mint),
                   pool: address(live.pool),
+                  ...(live.dlmm ? { dlmm: live.dlmm } : {}),
                 },
                 { onStage }
               );
@@ -741,15 +742,17 @@ function MyTokenSection({
                 ? `Take all ${trustedWith}. Holders keep their tokens, and your profile becomes public. Your passkey approves it.`
                 : pull.kind === "restart_owed"
                   ? "Your last pull's restart is still owed: there is nothing to pull until holders' selling has brought the price to its start."
-                  : pull.kind === "no_passkey"
-                    ? "A pull is approved with your passkey: set one up first."
-                    : pull.kind === "nothing"
-                      ? "There is no SOL behind your token right now, so there is nothing to pull."
-                      : pull.kind === "wallet_short"
-                        ? pullWalletShortText(pull, (value) =>
-                            lamportsRounded(value, solUsd, "up")
-                          )
-                        : "Getting the pull ready…"}
+                  : pull.kind === "ended"
+                    ? "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good."
+                    : pull.kind === "no_passkey"
+                      ? "A pull is approved with your passkey: set one up first."
+                      : pull.kind === "nothing"
+                        ? "There is no SOL behind your token right now, so there is nothing to pull."
+                        : pull.kind === "wallet_short"
+                          ? pullWalletShortText(pull, (value) =>
+                              lamportsRounded(value, solUsd, "up")
+                            )
+                          : "Getting the pull ready…"}
             </p>
             {pull.kind === "no_passkey" ? (
               <Link className="btn danger" href="/settings">

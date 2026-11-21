@@ -45,7 +45,8 @@ import {
 } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { memberSigner, type FetchLike } from "../trusted-sale/client";
-import { buildClaimFeesTransaction } from "./transactions";
+import { buildClaimFeesTransactionFor } from "../amm/fees";
+import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 
 export type { FetchLike };
 
@@ -77,6 +78,12 @@ export type AskedClaim = {
   mint: Address;
   /** The token's pool, read from its launch record. */
   pool: Address;
+  /**
+   * Only for a token on DLMM Pro: its pool's accounts as its DLMM Pro
+   * record names them, read by this browser from the chain. Absent for a
+   * token on DAMM v2.
+   */
+  dlmm?: DlmmPoolAccounts;
 };
 
 /** Bench refused or failed a request: the server's code and message. */
@@ -214,12 +221,15 @@ export async function checkPreparedClaim(
     throw wrong("it would be signed by another wallet");
   let expected;
   try {
-    expected = await buildClaimFeesTransaction(
+    expected = await buildClaimFeesTransactionFor(
       {
         benchPayer: compiled.staticAccounts[0],
         owner: asked.wallet,
-        mint: asked.mint,
-        pool: asked.pool,
+        // The token's AMM, as this browser read it from the chain.
+        venue: asked.dlmm
+          ? { amm: "dlmm", mint: asked.mint, pool: asked.pool }
+          : { amm: "damm", mint: asked.mint, pool: asked.pool },
+        dlmm: asked.dlmm ?? null,
         // The last valid block height isn't part of the message.
         lifetime: {
           blockhash: compiled.lifetimeToken as string as Blockhash,

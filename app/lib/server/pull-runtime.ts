@@ -50,7 +50,7 @@ export function createPullRpc(
 ): PullRelayRpc & PullRpc & LeaderRpc {
   const rpc = createSolanaRpc(rpcUrl);
   return {
-    async simulate(transaction, benchPayer) {
+    async simulate(transaction, benchPayer, watch = []) {
       const { value } = await rpc
         .simulateTransaction(transaction, {
           encoding: "base64",
@@ -59,8 +59,12 @@ export function createPullRpc(
           sigVerify: false,
           commitment: "confirmed",
           // bench_payer's account after the pull, for a node that gives no
-          // balances with a simulation (pull-relay.ts: payerMovement).
-          accounts: { addresses: [benchPayer], encoding: "base64" },
+          // balances with a simulation (pull-relay.ts: payerMovement), and
+          // the accounts the relay watches besides.
+          accounts: {
+            addresses: [benchPayer, ...watch],
+            encoding: "base64",
+          },
         })
         .send();
       // A node before Agave 3.0 leaves the balances out altogether.
@@ -78,6 +82,18 @@ export function createPullRpc(
               }
             : null,
         benchPayerAfter: payer ? BigInt(payer.lamports) : null,
+        // Only where something is watched: a closed account is answered as
+        // nothing, which holds no lamports.
+        ...(watch.length > 0
+          ? {
+              watchedAfter: value.accounts
+                ? watch.map((_, index) => {
+                    const found = value.accounts?.[index + 1];
+                    return found ? BigInt(found.lamports) : 0n;
+                  })
+                : null,
+            }
+          : {}),
       };
     },
     async signatureStatus(signature) {

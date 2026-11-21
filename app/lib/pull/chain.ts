@@ -28,8 +28,11 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
+  DLMM_POOL_DISCRIMINATOR,
   findPullKeysPda,
   findTokenStatePda,
+  getDlmmPoolDecoder,
+  getDlmmPoolSize,
   getLaunchRecordDecoder,
   getLaunchRecordSize,
   getPullKeysDecoder,
@@ -42,6 +45,15 @@ import {
   SalePhase,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
+import { venueOf, type TokenVenue } from "../amm/venue";
+import { decodeDlmmPool } from "../dlmm/accounts";
+import {
+  dlmmPoolAccountsOf,
+  findDlmmPoolRecordAddress,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
+import { dlmmPoolOpened } from "../dlmm/pool";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import type { PullInput, PullKeysState, PullPageConfig } from "./client";
 
 /** What the loader asks the browser's RPC; tests replace it. */
@@ -132,7 +144,10 @@ export async function readChainTime(
  *   page shows it); null where the state says live but its launch record
  *   can't be read yet.
  * - "restart-pending": an earlier pull's restart is still owed (`reseed`);
- *   the program refuses another pull until then.
+ *   the program refuses another pull until then. DAMM v2 only.
+ * - "pool-opened": DLMM Pro opened the token's pool to everyone (holders
+ *   bought every token in it); the program refuses every pull of it, for
+ *   good. DLMM Pro only.
  * - "no-pull-keys": no passkey is registered for the wallet.
  */
 export type PullReadiness =
@@ -140,7 +155,21 @@ export type PullReadiness =
   | { status: "no-token" }
   | { status: "not-live"; mint: Address; sale: OwnSale | null }
   | { status: "restart-pending"; mint: Address; pool: Address; pulls: number }
-  | { status: "no-pull-keys"; mint: Address; pool: Address; pulls: number };
+  | {
+      status: "pool-opened";
+      mint: Address;
+      pool: Address;
+      pulls: number;
+      dlmm: DlmmPoolAccounts;
+    }
+  | {
+      status: "no-pull-keys";
+      mint: Address;
+      pool: Address;
+      pulls: number;
+      /** Only for a token on DLMM Pro: its pool's accounts, which its fee claims name too (`PullInput.dlmm`). */
+      dlmm?: DlmmPoolAccounts;
+    };
 
 /** The owner's trusted sale as their token's state has it, before the launch. */
 export type OwnSale = {
@@ -260,22 +289,62 @@ export async function loadPullInput(
   const record = getLaunchRecordDecoder().decode(recordData);
   if (record.mint !== mint) return { status: "not-live", mint, sale: null };
   const pool = record.pool;
-  if (record.restartPending)
+  // The AMM the record names (app/lib/amm/venue.ts). One this app has no
+  // code for is no pull it can build.
+  let venue: TokenVenue;
+  try {
+    venue = venueOf(record);
+  } catch {
+    return { status: "not-live", mint, sale: null };
+  }
+  // On DLMM Pro the pull names the pool's accounts as the token's DLMM Pro
+  // record has them, and no restart is ever owed there. A record that
+  // isn't the one the launch record names is no pull either.
+  let dlmm: DlmmPoolAccounts | undefined;
+  if (venue.amm === "dlmm") {
+    const dlmmData = await programAccount(
+      reader,
+      await findDlmmPoolRecordAddress(mint, programId),
+      programId,
+      getDlmmPoolSize(),
+      DLMM_POOL_DISCRIMINATOR
+    );
+    const dlmmRecord = dlmmData ? getDlmmPoolDecoder().decode(dlmmData) : null;
+    if (
+      !dlmmRecord ||
+      dlmmRecord.mint !== mint ||
+      dlmmRecord.pool !== pool ||
+      dlmmRecord.position !== record.position
+    )
+      return { status: "not-live", mint, sale: null };
+    dlmm = await dlmmPoolAccountsOf(dlmmRecord);
+  } else if (record.restartPending)
     return { status: "restart-pending", mint, pool, pulls: record.pulls };
 
   // The chain's clock with the blockhash: an approval made from this read
   // counts its expiry from it. The owner's wallet, which pays the pull's fee
-  // and tip, and what it must keep.
-  const [pullKeys, lifetime, chainTime, wallet, walletMinimum] =
+  // and tip, and what it must keep. On DLMM Pro the pool too.
+  const [pullKeys, lifetime, chainTime, wallet, walletMinimum, dlmmPool] =
     await Promise.all([
       readPullKeysState(reader, programId, owner),
       reader.latestBlockhash(),
       readChainTime(reader),
       reader.account(owner),
       reader.walletMinimum(),
+      dlmm ? reader.account(pool) : null,
     ]);
+  // A pool DLMM Pro opened can't be pulled, for good (app/lib/dlmm/pool.ts:
+  // dlmmPoolOpened).
+  if (dlmm && dlmmPool && isOpenedPool(dlmmPool))
+    return { status: "pool-opened", mint, pool, pulls: record.pulls, dlmm };
   if (!pullKeys)
-    return { status: "no-pull-keys", mint, pool, pulls: record.pulls };
+    return {
+      status: "no-pull-keys",
+      mint,
+      pool,
+      pulls: record.pulls,
+      ...(dlmm ? { dlmm } : {}),
+    };
   return {
     status: "ready",
     input: {
@@ -288,7 +357,18 @@ export async function loadPullInput(
       chainTime,
       walletLamports: wallet?.lamports ?? 0n,
       walletMinimum,
+      ...(dlmm ? { dlmm } : {}),
     },
     pulls: record.pulls,
   };
+}
+
+/** Whether `account` is DLMM Pro's pool and DLMM Pro has opened it to everyone. */
+function isOpenedPool(account: { owner: Address; data: Uint8Array }): boolean {
+  if (account.owner !== DLMM_PRO_PROGRAM_ADDRESS) return false;
+  try {
+    return dlmmPoolOpened(decodeDlmmPool(account.data));
+  } catch {
+    return false;
+  }
 }

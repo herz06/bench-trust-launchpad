@@ -92,7 +92,14 @@ export type ClaimRefusal =
   /** The payout would leave the owner's wallet below its rent minimum (the program's `OwnerBelowRent`). */
   | "owner_below_rent"
   /** The payout is below CLAIM_MIN_PAYOUT_LAMPORTS: Bench's rule, not the program's. */
-  | "below_minimum";
+  | "below_minimum"
+  /**
+   * DLMM Pro only: DLMM Pro opened the token's pool to everyone, and the
+   * program refuses every claim of it, for good (`UnexpectedDlmmPool`;
+   * docs/dlmm-pro.md, section 2, item 6). Never from `claimRefusal`: the
+   * readers of the pool say it.
+   */
+  | "claims_ended";
 
 /**
  * Why a claim that would pay `payout` into a wallet holding `walletLamports`
