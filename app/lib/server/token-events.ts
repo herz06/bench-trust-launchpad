@@ -2,6 +2,7 @@ import "server-only";
 import type { Address, Signature } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  DLMM_LAUNCH_DISCRIMINATOR,
   LAUNCH_DISCRIMINATOR,
 } from "../../generated/bench";
 import { readBenchActions } from "./program-actions";
@@ -189,6 +190,14 @@ export const LAUNCH_CLOCK_SLACK_SECONDS = 2n;
  * two together).
  */
 export const LAUNCH_RECORD_AT = 3;
+/** The same in `dlmm_launch`, the launch of a token on DLMM Pro. */
+export const DLMM_LAUNCH_RECORD_AT = 4;
+
+/** Bench's instructions that create a launch record, with its place among their accounts. */
+const LAUNCHES = [
+  { discriminator: LAUNCH_DISCRIMINATOR, recordAt: LAUNCH_RECORD_AT },
+  { discriminator: DLMM_LAUNCH_DISCRIMINATOR, recordAt: DLMM_LAUNCH_RECORD_AT },
+] as const;
 
 /** Whether a transaction is the one in which Bench's `launch` created `launchRecord`. */
 export function createdLaunchRecord(
@@ -200,8 +209,11 @@ export function createdLaunchRecord(
   return transaction.instructions.some(
     (instruction) =>
       instruction.programAddress === programAddress &&
-      LAUNCH_DISCRIMINATOR.every((byte, at) => instruction.data[at] === byte) &&
-      instruction.accounts[LAUNCH_RECORD_AT] === launchRecord
+      LAUNCHES.some(
+        ({ discriminator, recordAt }) =>
+          discriminator.every((byte, at) => instruction.data[at] === byte) &&
+          instruction.accounts[recordAt] === launchRecord
+      )
   );
 }
 
