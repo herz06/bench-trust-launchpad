@@ -67,6 +67,36 @@
  * forwarding Bench's fees once enough has collected, are the settle job's:
  * `npm run settle-sales`.
  *
+ * A token on Meteora DLMM Pro (its launch record says so) takes the same
+ * steps, each on DLMM Pro, with the read-backs of scripts/lib/
+ * dlmm-devnet-pull.ts (docs/dlmm-pro.md, section 2):
+ * - the survey shows its price against the floor, "trusted with" as the
+ *   market reads it (what a pull would pay), whether DLMM Pro opened the
+ *   pool or Meteora paused it, and its fees as on DAMM v2;
+ * - `--buy` and `--sell <tokens | all>` trade with DLMM Pro's swap through
+ *   the app's own builder (app/lib/amm/trade-instructions.ts), no referral;
+ *   a sale larger than the pool can pay for is refused before it is sent;
+ * - `--collect`, `--expect-collect-refusal`, `--claim` and
+ *   `--expect-claim-refusal` as on DAMM v2, through the same code;
+ * - `--gift` sends `<SOL>` to each of the four addresses whose rent
+ *   Bench's payer lends: the wrapped-SOL account, and the pull's temporary
+ *   order's three accounts;
+ * - `--pull`: the pool pays out exactly what "trusted with" said, the owner
+ *   receives exactly what the page showed, the price ends exactly on the
+ *   floor, the vault's tokens are back in the position, and Bench's payer
+ *   ends with what it had, or higher by exactly the gifts; a second `--pull`
+ *   right away finds the floor and only pays;
+ * - `--outside` builds a position of the trader's own in the pool, from
+ *   DLMM Pro's interface file, and expects DLMM Pro's refusal
+ *   (InvalidActivationAccess, 6040) in simulation only: nothing is sent,
+ *   and the SOL amount isn't used;
+ * - `--inspect` reads a DLMM Pro pull or claim the same way.
+ * Every event of a DLMM Pro instruction is read from the program's call to
+ * itself, never from the log, which devnet cuts at 10,000 bytes.
+ * `--sell <trader>:<owner>:near-minimum` and `--expect-refusal` are DAMM
+ * v2's: a DLMM Pro token never owes a restart. For such a token they are
+ * refused before any step runs.
+ *
  * What stands in for what:
  * - The owner approves with the software passkey derived from their X id
  *   (software-passkey.dev.ts), which `close-and-launch:devnet` registered as
@@ -102,6 +132,7 @@ import {
   estimateResourceLimitsFactory,
   fillTransactionMessageProvisoryResourceLimits,
   generateKeyPairSigner,
+  getBase58Encoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
@@ -109,6 +140,7 @@ import {
   getTransactionDecoder,
   getU64Decoder,
   pipe,
+  setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signTransactionMessageWithSigners,
@@ -122,6 +154,7 @@ import {
 } from "@solana/kit";
 import {
   BENCH_ERROR__NOTHING_TO_COLLECT,
+  BENCH_ERROR__UNEXPECTED_DLMM_POOL,
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
   fetchMaybeLaunchRecord,
@@ -133,6 +166,7 @@ import {
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
+  getDlmmWithdrawAllInstructionDataDecoder,
   getFeesClaimedEventDecoder,
   getFeesCollectedEventDecoder,
   getPulledEventDecoder,
@@ -144,6 +178,12 @@ import {
   type Global,
   type PulledEvent,
 } from "../app/generated/bench";
+import { getTradeInstructionsFor } from "../app/lib/amm/trade-instructions";
+import { venueOf } from "../app/lib/amm/venue";
+import {
+  toWatchTransaction,
+  type RpcTransaction,
+} from "../app/lib/chain/transactions";
 import {
   createFeeChainReader,
   loadClaimable,
@@ -154,6 +194,15 @@ import {
   type ClaimFeesOutcome,
 } from "../app/lib/claim-fees/client";
 import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
+import { findDlmmPositionAddress } from "../app/lib/dlmm/addresses";
+import { findDlmmOrderAddresses } from "../app/lib/dlmm/bench-addresses";
+import {
+  buildDlmmCollectFeesInstruction,
+  DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
+  DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../app/lib/dlmm/claim";
+import { benchPoolOf } from "../app/lib/dlmm/pool";
+import { maxSellTokens } from "../app/lib/dlmm/quote";
 import { solToLamports } from "../app/lib/launch-template";
 import { trustedWithLamports } from "../app/lib/market/numbers";
 import {
@@ -197,6 +246,7 @@ import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import { readFeeState } from "../app/lib/server/fee-chain";
 import { findLaunchRecordAddress } from "../app/lib/server/launch-chain";
+import { readMarketSnapshot } from "../app/lib/server/market-chain";
 import { readProgramData } from "../app/lib/server/program-logs";
 import { handlePullRelay } from "../app/lib/server/pull-handler";
 import {
@@ -216,6 +266,7 @@ import {
   createAccountReader,
   LAMPORTS_PER_SIGNATURE,
 } from "../app/lib/server/token-chain";
+import { readTokenVenue } from "../app/lib/server/token-venue";
 import { memberWallet } from "../app/lib/server/wallets";
 import {
   findTraderAccounts,
@@ -227,6 +278,23 @@ import {
   tokenOnlyLiquidity,
   tokensToMinimum,
 } from "./lib/damm-trades";
+import {
+  dlmmEventInTransaction,
+  dlmmInstructionKindOf,
+  tokenAmountOf,
+  type Check,
+} from "./lib/dlmm-devnet";
+import {
+  dlmmClaimChecks,
+  dlmmCollectChecks,
+  dlmmMarketOf,
+  dlmmPriceLine,
+  dlmmPullChecks,
+  getOutsidePositionInstruction,
+  outsideRefusalChecks,
+  type FeeSnapshot as DlmmFeeSnapshot,
+  type PullSnapshot,
+} from "./lib/dlmm-devnet-pull";
 import {
   generatedMembers,
   generatedMembersOnlyRefusal,
@@ -588,6 +656,14 @@ async function liveTokenOf(member: GeneratedMember) {
   );
   if (!record.exists) return null;
   const pool = record.data.pool;
+  // Where it trades, as its launch record says (app/lib/amm/venue.ts); on
+  // DLMM Pro its DLMM Pro record names the pool's other accounts.
+  const venue = venueOf(record.data);
+  const dlmm =
+    venue.amm === "dlmm"
+      ? ((await readTokenVenue(createAccountReader(rpcUrl), mint))?.dlmm ??
+        null)
+      : null;
   return {
     wallet,
     mint,
@@ -595,9 +671,15 @@ async function liveTokenOf(member: GeneratedMember) {
     record: record.data,
     ref: { mint, pool } satisfies PoolRef,
     accounts: await findPullAccounts({ owner: wallet, mint, pool }),
+    venue,
+    /** On DLMM Pro: the token's DLMM Pro record and the pool's accounts it names. Null on DAMM v2. */
+    dlmm,
   };
 }
 type LiveToken = NonNullable<Awaited<ReturnType<typeof liveTokenOf>>>;
+/** A live token on DLMM Pro. */
+type DlmmToken = LiveToken & { dlmm: NonNullable<LiveToken["dlmm"]> };
+const onDlmm = (token: LiveToken): token is DlmmToken => token.dlmm !== null;
 
 /** The token's pool, the program's position in it, and the vaults, as the chain has them now. */
 async function market(token: LiveToken) {
@@ -674,6 +756,10 @@ async function survey() {
   for (const member of members) {
     const token = await liveTokenOf(member);
     if (!token) continue;
+    if (onDlmm(token)) {
+      await surveyDlmm(member, token, origin);
+      continue;
+    }
     const m = await market(token);
     const [pullKeysPda] = await findPullKeysPda({ owner: token.wallet });
     const pullKeys = await fetchMaybePullKeys(rpc, pullKeysPda, confirmed);
@@ -741,6 +827,15 @@ async function buy(step: Extract<Step, { kind: "buy" }>) {
   const label = `${step.trader} buys ${step.owner}'s token for ${formatSol(step.lamports)} SOL`;
   const parties = await tradeParties(label, step.trader, step.owner);
   if (!parties) return;
+  if (onDlmm(parties.token))
+    return await tradeOnDlmm(
+      label,
+      { ...parties, token: parties.token },
+      {
+        side: "buy",
+        amount: step.lamports,
+      }
+    );
   const { token, signer, held } = parties;
   try {
     const before = await held();
@@ -771,6 +866,20 @@ async function sell(step: Extract<Step, { kind: "sell" }>) {
   const label = `${step.trader} sells ${step.owner}'s token (${typeof step.amount === "bigint" ? formatTokens(step.amount) : step.amount})`;
   const parties = await tradeParties(label, step.trader, step.owner);
   if (!parties) return;
+  if (onDlmm(parties.token)) {
+    const holds = await parties.held();
+    if (step.amount === "near-minimum")
+      return refusedOnDlmm(label, NEAR_MINIMUM_ON_DLMM);
+    return await tradeOnDlmm(
+      label,
+      { ...parties, token: parties.token },
+      {
+        side: "sell",
+        amount: step.amount === "all" ? holds : step.amount,
+        all: step.amount === "all" || step.amount === holds,
+      }
+    );
+  }
   const { token, signer, held } = parties;
   try {
     const holds = await held();
@@ -812,6 +921,8 @@ async function outside(step: Extract<Step, { kind: "outside" }>) {
   const label = `${step.trader} adds outside liquidity to ${step.owner}'s pool`;
   const parties = await tradeParties(label, step.trader, step.owner);
   if (!parties) return;
+  if (onDlmm(parties.token))
+    return await outsideOnDlmm(step, { ...parties, token: parties.token });
   const { token, signer, held } = parties;
   try {
     const tokens = await held();
@@ -900,6 +1011,8 @@ async function gift(step: Extract<Step, { kind: "gift" }>) {
   const label = `${step.from} sends ${formatSol(step.lamports)} SOL to the wrapped-SOL address of ${step.owner}'s token`;
   const parties = await tradeParties(label, step.from, step.owner);
   if (!parties) return;
+  if (onDlmm(parties.token))
+    return await giftOnDlmm(step, { ...parties, token: parties.token });
   const { token, signer } = parties;
   try {
     const signature = await sendAs(signer, [
@@ -961,6 +1074,7 @@ async function pull(owner: GeneratedMember) {
   say(`--- ${owner.handle} (member ${owner.id}): the pull ---`);
   const token = await liveTokenOf(owner);
   if (!token) return check(`${owner.handle} has a live token`, false);
+  if (onDlmm(token)) return await pullOnDlmm(owner, token);
   const config = await pageConfig();
   const global = await readGlobal();
   check(
@@ -1142,6 +1256,8 @@ async function expectRefusal(owner: GeneratedMember) {
   say(`--- ${owner.handle}: a pull while the restart is owed ---`);
   const token = await liveTokenOf(owner);
   if (!token) return check(`${owner.handle} has a live token`, false);
+  if (onDlmm(token))
+    return refusedOnDlmm(`--expect-refusal ${owner.handle}`, RESTART_ON_DLMM);
   if (!token.record.restartPending)
     return check("a restart is owed", false, "none is");
   const config = await pageConfig();
@@ -1204,6 +1320,9 @@ const FLAGS_OFFSET = 32;
  * data looked, and what the program recorded of it.
  */
 async function inspect(signature: Signature) {
+  // A DLMM Pro pull or claim is read from its instructions: its event is the
+  // program's call to itself, which no log cut can lose.
+  if (await inspectDlmm(signature)) return;
   const found = await landed(signature);
   if (!found) return check("the node serves the transaction", false);
   const claimed = await eventOf(
@@ -1228,9 +1347,11 @@ async function inspect(signature: Signature) {
     `landed ${found.blockTime ? new Date(Number(found.blockTime) * 1000).toISOString() : "at an unknown time"} in slot ${found.slot}: version 1, ${wire.length} bytes, ${found.meta?.computeUnitsConsumed ?? "?"} compute units, fee ${found.meta?.fee ?? "?"} lamports, ${instructions.length} instructions${instructions.length > 2 ? " (with a tip)" : ""}`
   );
   check("it landed without an error", !found.meta?.err);
+  // The owner pays a pull's fee since step 10 (creator-withdrawal-model.md,
+  // Pull and restart, item 4): the first signer, Bench's payer the other.
   check(
-    "Bench's payer paid, and one more wallet signed",
-    signers.length === 2 && signers[0] === payer.address
+    "the owner's wallet paid, and Bench's payer signed too",
+    signers.length === 2 && signers[1] === payer.address
   );
   if (
     passkeyCheck?.programAddress !== SECP256R1_PROGRAM_ADDRESS ||
@@ -1249,7 +1370,7 @@ async function inspect(signature: Signature) {
   }
   // The owner is withdraw_all's second account, after the payer.
   const owner = withdrawAll.accounts?.[1]?.address;
-  check("the owner's wallet is the other signer", owner === signers[1]);
+  check("the owner's wallet is the one that paid", owner === signers[0]);
   if (!owner) return;
 
   // The passkey: its key, and what the authenticator said about the approval.
@@ -1477,7 +1598,7 @@ type FeeSnapshot = Awaited<ReturnType<typeof feeSnapshot>>;
  * back, so up to that rent they end with the fee payer; the rest is unwrapped
  * into the token's SOL vault with the fees, and so is the owner's.
  */
-async function sentAheadGoes(before: FeeSnapshot) {
+async function sentAheadGoes(before: Pick<FeeSnapshot, "sentAhead">) {
   const rent = await createAccountReader(rpcUrl).minimumBalance(165);
   const toPayer = before.sentAhead < rent ? before.sentAhead : rent;
   const split = { toPayer, toOwner: before.sentAhead - toPayer };
@@ -1520,6 +1641,7 @@ async function collect(owner: GeneratedMember) {
   say(`--- ${owner.handle} (member ${owner.id}): Bench collects its half ---`);
   const token = await liveTokenOf(owner);
   if (!token) return check(`${owner.handle} has a live token`, false);
+  if (onDlmm(token)) return await collectOnDlmm(token);
   const before = await feeSnapshot(token);
   say(
     `before: ${formatSol(before.fees.fees)} SOL unclaimed in the position, ${formatSol(before.fees.bench)} SOL of it Bench's half; ${formatSol(before.fees.waiting)} SOL waiting for the owner`
@@ -1598,6 +1720,7 @@ async function expectCollectRefusal(owner: GeneratedMember) {
   );
   const token = await liveTokenOf(owner);
   if (!token) return check(`${owner.handle} has a live token`, false);
+  if (onDlmm(token)) return await expectCollectRefusalOnDlmm(token);
   const before = await feeSnapshot(token);
   check(
     "the position holds nothing for Bench",
@@ -1690,11 +1813,12 @@ async function claimAs(
   });
 }
 
-/** What the owner's page has read for a claim: their wallet, their token and its pool. */
+/** What the owner's page has read for a claim: their wallet, their token and its pool, and on DLMM Pro the pool's accounts its record names. */
 const askedClaimOf = (token: LiveToken) => ({
   wallet: token.wallet,
   mint: token.mint,
   pool: token.ref.pool,
+  ...(token.dlmm ? { dlmm: token.dlmm.accounts } : {}),
 });
 
 /** What the owner's page shows before they claim, read from the browser's RPC. */
@@ -1702,7 +1826,12 @@ async function shownTo(token: LiveToken) {
   return loadClaimable(
     createFeeChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL),
     BENCH_PROGRAM_ADDRESS,
-    { owner: token.wallet, mint: token.mint, pool: token.ref.pool }
+    {
+      owner: token.wallet,
+      mint: token.mint,
+      pool: token.ref.pool,
+      dlmm: token.dlmm?.accounts ?? null,
+    }
   );
 }
 
@@ -1710,6 +1839,7 @@ async function claim(owner: GeneratedMember) {
   say(`--- ${owner.handle} (member ${owner.id}): the claim ---`);
   const token = await liveTokenOf(owner);
   if (!token) return check(`${owner.handle} has a live token`, false);
+  if (onDlmm(token)) return await claimOnDlmm(owner, token);
   const before = await feeSnapshot(token);
   const shown = await shownTo(token);
   say(
@@ -1798,6 +1928,7 @@ async function expectClaimRefusal(owner: GeneratedMember) {
   );
   const token = await liveTokenOf(owner);
   if (!token) return check(`${owner.handle} has a live token`, false);
+  if (onDlmm(token)) return await expectClaimRefusalOnDlmm(owner, token);
   const before = await feeSnapshot(token);
   const shown = await shownTo(token);
   say(
@@ -1901,9 +2032,1084 @@ async function sweep() {
   );
 }
 
+// ---------------------------------------------------------------- tokens on DLMM Pro
+
+/** Why two of the steps don't exist for a token on DLMM Pro, which never owes a restart (docs/dlmm-pro.md, section 2, item 4). */
+const NEAR_MINIMUM_ON_DLMM =
+  "near-minimum sells the price to just above a restart that is owed, and a pull on DLMM Pro never leaves one owed: it puts the price back on the floor itself. Sell an amount, or all";
+const RESTART_ON_DLMM =
+  "a pull on DLMM Pro never leaves a restart owed, so there is no refusal to expect: a second pull is always possible";
+
+/** A step that doesn't exist for a DLMM Pro token: said, counted as failed, nothing sent. */
+function refusedOnDlmm(label: string, why: string) {
+  say(`${label}: not for a token on DLMM Pro: ${why}`);
+  failures.push(label);
+}
+
+/**
+ * Before any step runs: `--sell <trader>:<owner>:near-minimum` and
+ * `--expect-refusal <owner>` don't exist for a token on DLMM Pro. Refused
+ * here, with the reason, so nothing an earlier step would send is sent.
+ */
+async function refuseWhatDlmmHasNot(asked: readonly Step[]) {
+  for (const step of asked) {
+    const name =
+      step.kind === "sell" && step.amount === "near-minimum"
+        ? step.owner
+        : step.kind === "expect-refusal"
+          ? step.owner
+          : null;
+    const handle = name?.toLowerCase().replace(/^fake_/, "");
+    const member = members.find((candidate) => candidate.handle === handle);
+    if (!member) continue;
+    const token = await liveTokenOf(member);
+    if (!token || !onDlmm(token)) continue;
+    refuse(
+      step.kind === "sell"
+        ? `--sell ${step.trader}:${step.owner}:near-minimum: ${step.owner}'s token is on DLMM Pro; ${NEAR_MINIMUM_ON_DLMM}`
+        : `--expect-refusal ${name}: ${name}'s token is on DLMM Pro; ${RESTART_ON_DLMM}`
+    );
+  }
+}
+
+/** Prints and counts the named checks of a read-back (scripts/lib/dlmm-devnet*.ts). */
+function report(checks: readonly Check[]) {
+  for (const { name, ok, detail } of checks) check(name, ok, detail);
+}
+
+/** `getTransaction` with the "json" encoding, as far as it is read here. */
+type JsonTransaction = RpcTransaction & {
+  version?: number | "legacy";
+  meta:
+    | (NonNullable<RpcTransaction["meta"]> & {
+        fee: bigint | number;
+        preBalances: readonly (bigint | number)[];
+        postBalances: readonly (bigint | number)[];
+        computeUnitsConsumed?: bigint | number;
+      })
+    | null;
+  transaction: RpcTransaction["transaction"] & {
+    message: { header: { numRequiredSignatures: number } };
+  };
+};
+
+/**
+ * A landed transaction as the node serves it with the "json" encoding:
+ * every instruction that ran in it, the program's calls to itself among
+ * them (app/lib/chain/transactions.ts); its own instructions with their
+ * accounts; its signers, the fee payer first; and its fee. Null if the node
+ * doesn't serve it.
+ */
+async function served(signature: Signature) {
+  // A node may know a signature's status a moment before the transaction.
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const found = (await rpc
+      .getTransaction(signature, {
+        ...confirmed,
+        encoding: "json",
+        maxSupportedTransactionVersion: 1,
+      } as never)
+      .send()) as unknown as JsonTransaction | null;
+    if (found) {
+      const watch = toWatchTransaction(signature, found);
+      const keys = watch.accountKeys;
+      const own = (found.transaction.message.instructions ?? []).map(
+        (instruction) => ({
+          programAddress: keys[instruction.programIdIndex],
+          accounts: instruction.accounts.map((index) => keys[index]),
+          data: new Uint8Array(getBase58Encoder().encode(instruction.data)),
+        })
+      );
+      return {
+        found,
+        watch,
+        own,
+        signers: keys.slice(
+          0,
+          found.transaction.message.header.numRequiredSignatures
+        ),
+        fee: BigInt(found.meta?.fee ?? 0),
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return null;
+}
+type Served = NonNullable<Awaited<ReturnType<typeof served>>>;
+
+/** The event of `kind` that the transaction's DLMM Pro instruction wrote as the program's call to itself; never read from the log. */
+function dlmmEventIn<Kind extends "pull" | "claim" | "collect">(
+  transaction: Served | null,
+  mint: Address,
+  kind: Kind
+) {
+  return dlmmEventInTransaction(transaction?.watch ?? null, mint, kind);
+}
+
+/**
+ * A DLMM Pro token's pool and Bench's accounts around it, as the chain has
+ * them now, in one request: the market (app/lib/server/market-chain.ts's
+ * rule, scripts/lib/dlmm-devnet-pull.ts: dlmmMarketOf), the token amounts,
+ * the wallets, and what lies at the four addresses whose rent Bench's payer
+ * lends.
+ */
+async function dlmmRead(token: DlmmToken) {
+  const { record, accounts: pool } = token.dlmm;
+  const order = await findDlmmOrderAddresses({
+    mint: token.mint,
+    tokenState: token.accounts.tokenState,
+  });
+  const [
+    poolAccount,
+    floorTickArray,
+    topTickArray,
+    position,
+    vault,
+    reserveX,
+    reserveY,
+    owner,
+    payerAccount,
+    benchFees,
+    saleVault,
+    wsol,
+    orderNftMint,
+    orderNftAccount,
+    limitOrder,
+  ] = await createAccountReader(rpcUrl).getAccounts([
+    pool.pool,
+    pool.tickArrayLower,
+    pool.tickArrayUpper,
+    pool.position,
+    token.accounts.tokenVault,
+    pool.reserveX,
+    pool.reserveY,
+    token.wallet,
+    payer.address,
+    token.accounts.benchFees,
+    token.accounts.saleVault,
+    token.accounts.pullWsol,
+    order.orderNftMint,
+    order.orderNftAccount,
+    order.limitOrder,
+  ]);
+  const vaultTokens = tokenAmountOf(vault?.data) ?? 0n;
+  return {
+    market: dlmmMarketOf({
+      mint: token.mint,
+      record,
+      pool: poolAccount,
+      floorTickArray,
+      topTickArray,
+      position,
+      vaultTokens,
+    }),
+    vaultTokens,
+    reserveXTokens: tokenAmountOf(reserveX?.data) ?? 0n,
+    reserveYLamports: tokenAmountOf(reserveY?.data) ?? 0n,
+    owner: owner?.lamports ?? 0n,
+    payer: payerAccount?.lamports ?? 0n,
+    benchFees: benchFees?.lamports ?? 0n,
+    saleVault: saleVault?.lamports ?? 0n,
+    wsolExists: wsol !== null,
+    wsolLying: wsol?.lamports ?? 0n,
+    orderLying: [
+      orderNftMint?.lamports ?? 0n,
+      orderNftAccount?.lamports ?? 0n,
+      limitOrder?.lamports ?? 0n,
+    ] as const,
+  };
+}
+
+/** The survey's lines for a DLMM Pro token: as DAMM v2's, with the price against the floor and what the pool says of itself. */
+async function surveyDlmm(
+  member: GeneratedMember,
+  token: DlmmToken,
+  origin: string
+) {
+  const now = await dlmmRead(token);
+  const { market } = now;
+  const [pullKeysPda] = await findPullKeysPda({ owner: token.wallet });
+  const pullKeys = await fetchMaybePullKeys(rpc, pullKeysPda, confirmed);
+  const passkey = await createSoftwarePasskeyFromSeed(origin, member.xUserId);
+  const seeded =
+    pullKeys.exists &&
+    pullKeys.data.keys
+      .slice(0, pullKeys.data.keyCount)
+      .some((key) => sameKey(Uint8Array.from(key), passkey.publicKey));
+  say(
+    `${member.handle} (member ${member.id}): TT ${token.number} on DLMM Pro, price ${dlmmPriceLine(market, token.dlmm.record)}, trusted with ${formatSol(
+      market.trustedWith
+    )} SOL (what a pull would pay)${market.opened ? ", POOL OPENED: its pulls and claims have ended" : ""}${
+      market.paused
+        ? `, POOL PAUSED (status ${market.header?.poolStatus}): no pull while it is`
+        : ""
+    }, ${formatTokens(now.vaultTokens)} tokens in the vault, pulls ${token.record.pulls}, pull keys ${
+      pullKeys.exists
+        ? `${pullKeys.data.keyCount} (counter ${pullKeys.data.counter}${seeded ? ", this script's software passkey among them" : ", NOT this script's software passkey"})`
+        : "none"
+    }, wallet ${token.wallet} with ${formatSol(now.owner)} SOL`
+  );
+  try {
+    const fees = await readFeeState(createAccountReader(rpcUrl), {
+      owner: token.wallet,
+      mint: token.mint,
+      pool: token.ref.pool,
+      dlmm: token.dlmm.accounts,
+    });
+    say(
+      `    fees: ${formatSol(fees.fees)} SOL unclaimed in the position (${formatSol(fees.bench)} SOL of it Bench's half), ${formatSol(
+        fees.waiting
+      )} SOL waiting for the owner in the token's SOL vault; a claim would pay the owner ${formatSol(fees.owner)} SOL`
+    );
+  } catch (error) {
+    say(`    fees: can't be read (${reasonOf(error)})`);
+  }
+}
+
+/** The token's pool read as a Bench pool, the way the trade box reads it (app/lib/dlmm/pool.ts); null for one Bench doesn't quote. */
+async function dlmmBenchPool(token: DlmmToken) {
+  const { accounts } = token.dlmm;
+  const [pool, floorTickArray, topTickArray] = await createAccountReader(
+    rpcUrl
+  ).getAccounts([
+    accounts.pool,
+    accounts.tickArrayLower,
+    accounts.tickArrayUpper,
+  ]);
+  return benchPoolOf({
+    address: accounts.pool,
+    mint: token.mint,
+    pool,
+    floorTickArray,
+    topTickArray,
+  });
+}
+
+type DlmmParties = NonNullable<Awaited<ReturnType<typeof tradeParties>>> & {
+  token: DlmmToken;
+};
+
+/**
+ * `--buy` and `--sell` on a DLMM Pro token, as anyone can trade: DLMM Pro's
+ * swap through the app's own builder (app/lib/amm/trade-instructions.ts),
+ * from the trader's own wallet, which pays its fee, with no referral
+ * account and a minimum of one base unit or lamport. A sale larger than the
+ * trader holds, or than the pool can pay for (DLMM Pro takes a sale whole
+ * or not at all), is refused before anything is sent.
+ */
+async function tradeOnDlmm(
+  label: string,
+  parties: DlmmParties,
+  order: { side: "buy" | "sell"; amount: bigint; all?: boolean }
+) {
+  const { token, signer, held } = parties;
+  try {
+    const pool = await dlmmBenchPool(token);
+    if (!pool) {
+      say(
+        `${label}: the pool doesn't read as Bench's (opened, swaps switched off, or changed): nothing sent`
+      );
+      failures.push(label);
+      return;
+    }
+    const before = await held();
+    if (order.side === "sell") {
+      const most = maxSellTokens(pool);
+      if (order.amount <= 0n || order.amount > before || order.amount > most) {
+        say(
+          `${label}: ${
+            order.amount <= 0n
+              ? "nothing to sell"
+              : order.amount > before
+                ? `needs ${formatTokens(order.amount)} tokens, the trader holds ${formatTokens(before)}`
+                : `the pool can pay for ${formatTokens(most)} tokens at the most: nothing sent`
+          }`
+        );
+        failures.push(label);
+        return;
+      }
+    }
+    const signature = await sendAs(
+      signer,
+      await getTradeInstructionsFor(token.venue, pool, {
+        trader: signer,
+        side: order.side,
+        amountIn: order.amount,
+        minimumOut: 1n,
+        referralAccount: null,
+        sellsAll: order.all === true,
+      })
+    );
+    const moved = (await held()) - before;
+    say(
+      `${label}: ${signature}; ${formatTokens(moved < 0n ? -moved : moved)} tokens; price now ${dlmmPriceLine(
+        (await dlmmRead(token)).market,
+        token.dlmm.record
+      )}`
+    );
+  } catch (error) {
+    say(`${label}: failed (${reasonOf(error)})`);
+    failures.push(label);
+  }
+}
+
+/** `instructions` in a version 1 transaction of `signer`'s, simulated with fixed limits and never sent: how the node says it would end. */
+async function simulateAs(
+  signer: TransactionSigner,
+  instructions: readonly Instruction[]
+) {
+  const { value: lifetime } = await rpc.getLatestBlockhash(confirmed).send();
+  const transaction = await signTransactionMessageWithSigners(
+    setTransactionMessageConfig(
+      {
+        computeUnitLimit: 400_000,
+        loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+      },
+      pipe(
+        createTransactionMessage({ version: 1 }),
+        (m) => setTransactionMessageFeePayerSigner(signer, m),
+        (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+        (m) => appendTransactionMessageInstructions(instructions, m)
+      )
+    )
+  );
+  const { value } = await rpc
+    .simulateTransaction(getBase64EncodedWireTransaction(transaction), {
+      encoding: "base64",
+      commitment: "confirmed",
+      sigVerify: false,
+    })
+    .send();
+  return { err: value.err as unknown, logs: value.logs };
+}
+
+/**
+ * `--outside` on a DLMM Pro token: a position of the trader's own over the
+ * program's range, built from DLMM Pro's interface file, which DLMM Pro
+ * must refuse in a pool closed to everyone but the token state
+ * (`InvalidActivationAccess`, 6040). Simulated only: nothing is sent, and
+ * the SOL amount isn't used. Devnet's check that a Bench pool is closed.
+ */
+async function outsideOnDlmm(
+  step: Extract<Step, { kind: "outside" }>,
+  parties: DlmmParties
+) {
+  const label = `${step.trader} opens a position of their own in ${step.owner}'s pool`;
+  const { token, signer } = parties;
+  const { record, accounts } = token.dlmm;
+  try {
+    const nftMint = await generateKeyPairSigner();
+    const simulation = await simulateAs(signer, [
+      await getOutsidePositionInstruction({
+        pool: accounts.pool,
+        owner: signer,
+        nftMint,
+        floorTick: record.floorTick,
+        topTick: record.topTick,
+        tickArrayLower: accounts.tickArrayLower,
+        tickArrayUpper: accounts.tickArrayUpper,
+      }),
+    ]);
+    say(
+      `${label}: over the program's range, ticks ${record.floorTick} to ${record.topTick}, simulated only (nothing is sent; the ${formatSol(step.lamports)} SOL isn't used)`
+    );
+    report(outsideRefusalChecks(simulation));
+    for (const line of (simulation.logs ?? [])
+      .filter((line) => line.includes("Error"))
+      .slice(-2))
+      say(`    ${line}`);
+    check(
+      "nothing was sent: no position lives at its address",
+      (await account(await findDlmmPositionAddress(nftMint.address))) === null
+    );
+  } catch (error) {
+    say(`${label}: failed (${reasonOf(error)})`);
+    failures.push(label);
+  }
+}
+
+/**
+ * `--gift` on a DLMM Pro token: `<SOL>` to each of the four addresses whose
+ * rent Bench's payer lends (docs/dlmm-pro.md, section 2, item 8): the
+ * wrapped-SOL account a claim, a collection or a pull creates, and the
+ * pull's temporary order's three accounts, as anyone can. A first payment
+ * to an address must cover an empty account's rent. The next claim,
+ * collection or pull must go through all the same; its read-back says
+ * where the lamports went.
+ */
+async function giftOnDlmm(
+  step: Extract<Step, { kind: "gift" }>,
+  parties: DlmmParties
+) {
+  const label = `${step.from} sends ${formatSol(step.lamports)} SOL to each of the four addresses whose rent Bench's payer lends for ${step.owner}'s token`;
+  const { token, signer } = parties;
+  try {
+    const order = await findDlmmOrderAddresses({
+      mint: token.mint,
+      tokenState: token.accounts.tokenState,
+    });
+    const to = [
+      token.accounts.pullWsol,
+      order.orderNftMint,
+      order.orderNftAccount,
+      order.limitOrder,
+    ];
+    const signature = await sendAs(
+      signer,
+      to.map((address) =>
+        getTransferInstruction({
+          from: signer,
+          to: address,
+          lamports: step.lamports,
+        })
+      )
+    );
+    const now = await createAccountReader(rpcUrl).getAccounts(to);
+    say(
+      `${label}: ${signature}; the wrapped-SOL address now holds ${formatSol(now[0]?.lamports ?? 0n)} SOL, the order's three ${now
+        .slice(1)
+        .map((found) => formatSol(found?.lamports ?? 0n))
+        .join(", ")} SOL`
+    );
+  } catch (error) {
+    say(`${label}: failed (${reasonOf(error)})`);
+    failures.push(label);
+  }
+}
+
+/** What a claim or a collection of a DLMM Pro token can change, read before and after: the page's numbers and the chain's. */
+async function dlmmFeeSnapshot(token: DlmmToken) {
+  const fees = await readFeeState(createAccountReader(rpcUrl), {
+    owner: token.wallet,
+    mint: token.mint,
+    pool: token.ref.pool,
+    dlmm: token.dlmm.accounts,
+  });
+  const now = await dlmmRead(token);
+  const snapshot: DlmmFeeSnapshot = {
+    fees: {
+      fees: fees.fees,
+      bench: fees.bench,
+      waiting: fees.waiting,
+      owner: fees.owner,
+    },
+    sqrtPrice: now.market.sqrtPrice,
+    rangeLiquidity: now.market.rangeLiquidity,
+    positionLiquidity: now.market.positionLiquidity,
+    vaultTokens: now.vaultTokens,
+    reserveYLamports: now.reserveYLamports,
+    owner: now.owner,
+    payer: now.payer,
+    benchFees: now.benchFees,
+  };
+  return {
+    fees,
+    snapshot,
+    /** Lamports someone sent to the wrapped-SOL account's address beforehand; 0 as a rule. */
+    sentAhead: now.wsolLying,
+    opened: fees.opened === true,
+  };
+}
+
+/** Bench's collection of a DLMM Pro token, with the settle job's own code: `dlmm_collect_fees`, its event from the program's call to itself. */
+async function collectOnDlmm(token: DlmmToken) {
+  const before = await dlmmFeeSnapshot(token);
+  say(
+    `before: ${formatSol(before.fees.fees)} SOL unclaimed in the position, ${formatSol(before.fees.bench)} SOL of it Bench's half; ${formatSol(before.fees.waiting)} SOL waiting for the owner`
+  );
+  const ahead = await sentAheadGoes(before);
+  const sent: Signature[] = [];
+  const outcome = await collectFees(token.mint, upkeepWith(sent), {
+    minLamports: 1n,
+  });
+  if (outcome.status !== "collected") {
+    say(
+      `collect: ${outcome.status}${"kind" in outcome ? ` (${outcome.kind})` : ""}`
+    );
+    failures.push("the collection");
+    return;
+  }
+  const signature = await landedOf(sent);
+  if (!signature) return check("the collection's transaction is found", false);
+  say(`collect: ${signature} (${await measured(signature)})`);
+  const after = await dlmmFeeSnapshot(token);
+  const landedTx = await served(signature);
+  report(
+    dlmmCollectChecks({
+      mint: token.mint,
+      before: before.snapshot,
+      after: after.snapshot,
+      event: dlmmEventIn(landedTx, token.mint, "collect"),
+      ahead,
+      fee: landedTx?.fee ?? -1n,
+    })
+  );
+}
+
+/**
+ * A collection that would bring Bench nothing, on DLMM Pro: Bench's code
+ * sends none, and the program refuses one built anyway, in simulation only:
+ * `NothingToCollect`, or `UnexpectedDlmmPool` for a pool DLMM Pro opened.
+ */
+async function expectCollectRefusalOnDlmm(token: DlmmToken) {
+  const before = await dlmmFeeSnapshot(token);
+  check(
+    "the position holds nothing for Bench",
+    before.fees.bench === 0n,
+    before.opened
+      ? "DLMM Pro opened the pool"
+      : `${before.fees.fees} lamports of fees in the position`
+  );
+  const sent: Signature[] = [];
+  const outcome = await collectFees(token.mint, upkeepWith(sent), {
+    minLamports: 1n,
+  });
+  check(
+    "Bench's code sends no collection",
+    outcome.status === "below-threshold" && sent.length === 0,
+    outcome.status
+  );
+  const [refusal, code] = before.opened
+    ? ["UnexpectedDlmmPool", BENCH_ERROR__UNEXPECTED_DLMM_POOL]
+    : ["NothingToCollect", BENCH_ERROR__NOTHING_TO_COLLECT];
+  const simulated = await sendBenchTransaction(
+    {
+      instructions: [
+        await buildDlmmCollectFeesInstruction({
+          payer: payer.address,
+          owner: token.wallet,
+          mint: token.mint,
+          accounts: token.dlmm.accounts,
+        }),
+      ],
+      signers: [],
+      computeUnitLimit: DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      landed: async () => false,
+    },
+    {
+      benchPayer: payer,
+      rpc: {
+        ...createSenderRpc(rpcUrl),
+        // The simulation comes first and must fail: nothing may be sent.
+        send: async () => {
+          throw new Error(
+            "a collection with nothing in it was about to be sent"
+          );
+        },
+      },
+    }
+  );
+  check(
+    `the program refuses one built anyway (${refusal}), in simulation`,
+    simulated.status === "failed" &&
+      simulated.kind === "simulation-failed" &&
+      (simulated.logs ?? []).some((line) =>
+        line.includes(`Error Number: ${code}.`)
+      ),
+    simulated.status === "failed" ? simulated.kind : simulated.status
+  );
+  const after = await dlmmFeeSnapshot(token);
+  check(
+    "nothing moved",
+    after.snapshot.owner === before.snapshot.owner &&
+      after.snapshot.payer === before.snapshot.payer &&
+      after.snapshot.benchFees === before.snapshot.benchFees &&
+      after.fees.waiting === before.fees.waiting
+  );
+}
+
+/** The owner's claim of a DLMM Pro token, as their browser makes it, and its read-back: its event from the program's call to itself. */
+async function claimOnDlmm(owner: GeneratedMember, token: DlmmToken) {
+  const before = await dlmmFeeSnapshot(token);
+  const shown = await shownTo(token);
+  say(
+    `before: ${formatSol(before.fees.fees)} SOL unclaimed in the position (${formatSol(before.fees.bench)} SOL Bench's half), ${formatSol(
+      before.fees.waiting
+    )} SOL waiting; the wallet holds ${formatSol(before.snapshot.owner)} SOL`
+  );
+  check(
+    "the owner's page shows what Bench's server reads",
+    shown !== null &&
+      shown.owner === before.fees.owner &&
+      shown.bench === before.fees.bench &&
+      shown.waiting === before.fees.waiting,
+    shown ? `a claim pays ${shown.owner} lamports` : "nothing to show"
+  );
+  check("the page offers the claim", shown?.payable === true);
+  const ahead = await sentAheadGoes(before);
+
+  let outcome: ClaimFeesOutcome;
+  try {
+    outcome = await claimAs(owner, token);
+  } catch (error) {
+    say(`claim: FAILED (${reasonOf(error)})`);
+    if (error instanceof ClaimFeesRequestError)
+      for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
+    failures.push("the claim");
+    return;
+  }
+  const signature = outcome.signature as Signature;
+  say(`claim: ${signature} (${await measured(signature)})`);
+  const after = await dlmmFeeSnapshot(token);
+  const landedTx = await served(signature);
+  report(
+    dlmmClaimChecks({
+      mint: token.mint,
+      owner: token.wallet,
+      before: before.snapshot,
+      after: after.snapshot,
+      told: outcome.payout,
+      event: dlmmEventIn(landedTx, token.mint, "claim"),
+      ahead,
+      fee: landedTx?.fee ?? -1n,
+    })
+  );
+}
+
+/** A claim of a DLMM Pro token that Bench must refuse before the owner signs: nothing is prepared, signed or sent. */
+async function expectClaimRefusalOnDlmm(
+  owner: GeneratedMember,
+  token: DlmmToken
+) {
+  const before = await dlmmFeeSnapshot(token);
+  const shown = await shownTo(token);
+  say(
+    `a claim would pay ${formatSol(before.fees.owner)} SOL into a wallet that holds ${formatSol(before.snapshot.owner)} SOL (rent minimum ${formatSol(before.fees.rentMinimum)} SOL)${before.opened ? "; DLMM Pro opened the pool" : ""}`
+  );
+  check(
+    "the owner's page offers no claim",
+    shown?.payable === false,
+    shown?.refusal ?? "nothing to show"
+  );
+  let signed = 0;
+  let code = "accepted";
+  try {
+    await claimFees(askedClaimOf(token), {
+      signTransaction: (wire) => {
+        signed += 1;
+        return signAsMember(owner, wire);
+      },
+      fetch: (path, init) =>
+        handleClaimFeesPrepare(
+          new Request(new URL(String(path), "http://localhost"), init),
+          {
+            sameOrigin: () => true,
+            sessionUser: async () => ({
+              id: owner.id,
+              xUserId: owner.xUserId,
+            }),
+            isNetworkMember: async () => true,
+            dependencies: () =>
+              createClaimFeesDependencies(allowClaimFeesPrepare),
+          }
+        ),
+    });
+  } catch (error) {
+    code = reasonOf(error);
+  }
+  check(
+    "Bench refuses to prepare it, with the reason the page gave",
+    shown?.refusal != null && code === shown.refusal,
+    code
+  );
+  check("nothing was signed", signed === 0);
+  const after = await dlmmFeeSnapshot(token);
+  check(
+    "nothing moved",
+    after.snapshot.owner === before.snapshot.owner &&
+      after.snapshot.payer === before.snapshot.payer &&
+      after.snapshot.benchFees === before.snapshot.benchFees &&
+      after.fees.fees >= before.fees.fees &&
+      after.fees.waiting === before.fees.waiting
+  );
+}
+
+/** What a pull of a DLMM Pro token can change, as the chain has it now (scripts/lib/dlmm-devnet-pull.ts: PullSnapshot). */
+async function dlmmPullSnapshot(
+  token: DlmmToken,
+  pulls: number,
+  counter: bigint
+): Promise<PullSnapshot & { wsolExists: boolean }> {
+  const now = await dlmmRead(token);
+  return {
+    sqrtPrice: now.market.sqrtPrice,
+    tickCurrent: now.market.tickCurrent,
+    rangeLiquidity: now.market.rangeLiquidity,
+    positionLiquidity: now.market.positionLiquidity,
+    vaultTokens: now.vaultTokens,
+    reserveXTokens: now.reserveXTokens,
+    reserveYLamports: now.reserveYLamports,
+    owner: now.owner,
+    payer: now.payer,
+    benchFees: now.benchFees,
+    saleVault: now.saleVault,
+    wsolLying: now.wsolLying,
+    orderLying: now.orderLying,
+    pulls,
+    counter,
+    wsolExists: now.wsolExists,
+  };
+}
+
+/**
+ * The pull of a DLMM Pro token, as the owner's browser makes it (the same
+ * page, passkey, wallet and relay as on DAMM v2), and the script's
+ * read-back (scripts/lib/dlmm-devnet-pull.ts: dlmmPullChecks): what the
+ * page showed before it ("trusted with", from the market's snapshot, and
+ * the claim box) against what the pool paid out and the owner received;
+ * the price on the floor; Bench's payer as it was, or higher by exactly the
+ * gifts; the pull's event from the program's call to itself.
+ */
+async function pullOnDlmm(owner: GeneratedMember, token: DlmmToken) {
+  const config = await pageConfig();
+  const global = await readGlobal();
+  check(
+    "the server's passkey origin is the one in the global settings",
+    config.origin === originOf(global),
+    config.origin
+  );
+  // As on DAMM v2: the owner pays the pull's fee and the tip; a wallet
+  // short of its minimum plus those gets the difference first.
+  const rentMinimum = await rpc.getMinimumBalanceForRentExemption(0n).send();
+  const tokenAccountRent = await rpc
+    .getMinimumBalanceForRentExemption(165n)
+    .send();
+  const tip = config.tip ? BigInt(config.tip.lamports) : 0n;
+  const needs = pullWalletNeeds({
+    walletMinimum: rentMinimum,
+    tipLamports: tip,
+  });
+  const held = await balance(token.wallet);
+  if (held < needs) {
+    await sendAs(payerSigner, [
+      transferSol(payer.address, token.wallet, needs - held),
+    ]);
+    say(
+      `the owner's wallet held ${formatSol(held)} SOL: given ${formatSol(needs - held)} SOL for the pull's fee and tip`
+    );
+  }
+
+  // The page: read from the browser's RPC, before the owner decides. What
+  // it shows: "trusted with" as the market's snapshot has it, and the claim
+  // box.
+  const loaded = await loadPullInput(
+    createPullChainReader(serverEnv.PUBLIC_SOLANA_RPC_URL),
+    config,
+    token.wallet
+  );
+  if (loaded.status !== "ready")
+    return check("the owner's page has a pull ready", false, loaded.status);
+  const snapshot = await readMarketSnapshot({
+    reader: createAccountReader(rpcUrl),
+    listLiveTokens: async () => [{ number: token.number, mint: token.mint }],
+  });
+  const trustedWith = snapshot.tokens.find(
+    (shown) => shown.mint === token.mint
+  )?.trustedWithLamports;
+  const claimBox = await shownTo(token);
+  if (trustedWith === undefined || !claimBox)
+    return check(
+      "the owner's page shows 'trusted with' and what a claim would pay",
+      false
+    );
+  const record = token.dlmm.record;
+  const before = await dlmmPullSnapshot(
+    token,
+    token.record.pulls,
+    loaded.input.pullKeys.counter
+  );
+  say(
+    `before: price ${dlmmPriceLine(before, record)}, trusted with ${formatSol(trustedWith)} SOL, a claim would pay ${formatSol(
+      claimBox.owner
+    )} SOL (fees ${formatSol(claimBox.fees)} SOL, ${formatSol(claimBox.waiting)} SOL waiting), ${formatTokens(before.vaultTokens)} tokens in the vault, pulls ${token.record.pulls}, counter ${loaded.input.pullKeys.counter}`
+  );
+
+  let outcome: PullOutcome;
+  try {
+    outcome = await pullFrom(owner, loaded.input);
+  } catch (error) {
+    say(`pull: FAILED (${reasonOf(error)})`);
+    if (error instanceof PullRequestError)
+      for (const line of (error.logs ?? []).slice(-12)) say(`    ${line}`);
+    failures.push("the pull");
+    return;
+  }
+  if (outcome.status !== "landed") {
+    say(
+      `pull: ${outcome.status}${"signature" in outcome ? ` (${outcome.signature})` : ""}`
+    );
+    failures.push("the pull");
+    return;
+  }
+  const signature = outcome.signature as Signature;
+  say(`pull: ${signature} (${await measured(signature)})`);
+
+  // The read-back. The event comes from the program's call to itself, whole
+  // where the node cut the log.
+  const landedTx = await served(signature);
+  const event = dlmmEventIn(landedTx, token.mint, "pull");
+  if (landedTx?.watch.logMessages?.at(-1) === "Log truncated")
+    say(
+      "the node cut the pull's log: its event is read from the program's call to itself all the same"
+    );
+  const recorded = (await liveTokenOf(owner))?.record;
+  const keys = await readPullKeysState(
+    createPullChainReader(rpcUrl),
+    BENCH_PROGRAM_ADDRESS,
+    token.wallet
+  );
+  const after = await dlmmPullSnapshot(
+    token,
+    recorded?.pulls ?? -1,
+    keys?.counter ?? -1n
+  );
+  if (event)
+    say(
+      `the owner's wallet gained ${formatSol(after.owner - before.owner)} SOL; paid ${formatSol(event.paid)} SOL; fees claimed ${formatSol(
+        event.feesClaimed
+      )} SOL, Bench's half ${formatSol(event.benchFees)} SOL; the pull's own sale sold ${formatTokens(event.tokensSold)} tokens; the restart's liquidity ${event.restartLiquidity}`
+    );
+  report(
+    dlmmPullChecks({
+      mint: token.mint,
+      owner: token.wallet,
+      record,
+      shown: {
+        trustedWith,
+        fees: claimBox.fees,
+        bench: claimBox.bench,
+        owner: claimBox.owner,
+      },
+      before,
+      after,
+      event,
+      fee: landedTx?.fee ?? PULL_FEE_LAMPORTS,
+      tip,
+      rents: { wallet: rentMinimum, tokenAccount: tokenAccountRent },
+    })
+  );
+  say(
+    `after: price ${dlmmPriceLine(after, record)}, ${formatSol(after.reserveYLamports)} SOL in the pool's reserve, ${formatTokens(
+      after.vaultTokens
+    )} tokens in the vault`
+  );
+}
+
+/**
+ * `--inspect` of a DLMM Pro pull or claim made elsewhere: what was sent,
+ * for a pull which key approved it and how, and what the program recorded,
+ * its event read from the program's call to itself. False for any other
+ * transaction (the DAMM v2 read-back takes it), and for one the node
+ * doesn't serve.
+ */
+async function inspectDlmm(signature: Signature): Promise<boolean> {
+  const landedTx = await served(signature);
+  if (!landedTx) return false;
+  const kinds = landedTx.own
+    .filter(({ programAddress }) => programAddress === BENCH_PROGRAM_ADDRESS)
+    .map(({ data }) => dlmmInstructionKindOf(data));
+  if (kinds.includes("pull")) await inspectDlmmPull(signature, landedTx);
+  else if (kinds.includes("claim")) await inspectDlmmClaim(signature, landedTx);
+  else return false;
+  return true;
+}
+
+/** When and how a transaction landed, for the output. */
+function landedLine(transaction: Served, what: string): string {
+  const { found } = transaction;
+  return `landed ${found.blockTime ? new Date(Number(found.blockTime) * 1000).toISOString() : "at an unknown time"} in slot ${found.slot}: version ${found.version}, ${found.meta?.computeUnitsConsumed ?? "?"} compute units, fee ${transaction.fee} lamports, ${what}`;
+}
+
+/** A DLMM Pro pull made elsewhere (in a browser, say, with a real passkey), read back from its transaction. */
+async function inspectDlmmPull(signature: Signature, transaction: Served) {
+  say(`--- the pull ${signature}, on DLMM Pro ---`);
+  const { found, watch, own, signers } = transaction;
+  say(
+    landedLine(
+      transaction,
+      `${own.length} instructions${own.length > 2 ? " (with a tip)" : ""}`
+    )
+  );
+  check("it landed without an error", !watch.failed);
+  check("a version 1 transaction", found.version === 1, `${found.version}`);
+  // The owner pays a pull's fee: the first signer, Bench's payer the other.
+  check(
+    "the owner's wallet paid, and Bench's payer signed too",
+    signers.length === 2 && signers[1] === payer.address
+  );
+  const [passkeyCheck, withdrawAll] = own;
+  if (
+    passkeyCheck?.programAddress !== SECP256R1_PROGRAM_ADDRESS ||
+    withdrawAll?.programAddress !== BENCH_PROGRAM_ADDRESS ||
+    dlmmInstructionKindOf(withdrawAll.data) !== "pull"
+  )
+    return check("the passkey check, then Bench's dlmm_withdraw_all", false);
+  let approval;
+  try {
+    ({ approval } = getDlmmWithdrawAllInstructionDataDecoder().decode(
+      withdrawAll.data
+    ));
+  } catch {
+    return check("the second instruction is dlmm_withdraw_all", false);
+  }
+  // The owner is dlmm_withdraw_all's second account, the mint its eighth.
+  const owner = withdrawAll.accounts[1];
+  const mint = withdrawAll.accounts[7];
+  check("the owner's wallet is the one that paid", owner === signers[0]);
+  if (!owner || !mint) return;
+
+  // The passkey: its key, and what the authenticator said about the approval.
+  const check1 = passkeyCheck.data;
+  const key = check1.subarray(CHECK_PUBLIC_KEY_OFFSET, CHECK_MESSAGE_OFFSET);
+  const flags = check1[CHECK_MESSAGE_OFFSET + FLAGS_OFFSET];
+  const said = [
+    flags & 0x01 ? "user present" : "",
+    flags & 0x04 ? "user verified" : "",
+    flags & 0x08 ? "a passkey that can be synced" : "",
+    flags & 0x10 ? "backed up" : "",
+  ].filter(Boolean);
+  const format =
+    approval.clientData.__kind === "Standard"
+      ? "the standard client data"
+      : approval.clientData.__kind === "ChromeExtra"
+        ? "client data with Chrome's extra member"
+        : `client data sent in full (${approval.clientData.fields[0].length} bytes)`;
+  say(
+    `approved by the passkey ${bytesToHex(key).slice(0, 16)}… with ${format}; the authenticator says: ${said.join(", ")}`
+  );
+  const keys = await readPullKeysState(
+    createPullChainReader(rpcUrl),
+    BENCH_PROGRAM_ADDRESS,
+    owner
+  );
+  check(
+    "the approving key is one of the owner's pull keys",
+    Boolean(keys?.keys.some((registered) => sameKey(registered, key)))
+  );
+  let ownerMember: GeneratedMember | undefined;
+  for (const member of members)
+    if ((await memberWallet(member.id)) === owner) ownerMember = member;
+  if (ownerMember) {
+    const software = await createSoftwarePasskeyFromSeed(
+      originOf(await readGlobal()),
+      ownerMember.xUserId
+    );
+    say(
+      `the owner is ${ownerMember.handle}; the key ${sameKey(software.publicKey, key) ? "is this script's software passkey" : "is not a software passkey of these scripts: a real passkey"}`
+    );
+  }
+
+  if (watch.logMessages?.at(-1) === "Log truncated")
+    say(
+      "the node cut its log: the event is read from the program's call to itself"
+    );
+  const event = dlmmEventIn(transaction, mint, "pull");
+  if (!event)
+    return check(
+      "the pull's event can be read from the program's call to itself",
+      false
+    );
+  check(
+    "the event names the owner",
+    event.owner === owner,
+    `pull number ${event.pulls} of the token ${event.mint}`
+  );
+  say(
+    `paid to the owner ${formatSol(event.paid)} SOL; fees claimed ${formatSol(event.feesClaimed)} SOL, Bench's half ${formatSol(event.benchFees)} SOL; the pull's own sale sold ${formatTokens(event.tokensSold)} tokens; kept for the owner ${formatSol(event.kept)} SOL; the restart's liquidity ${event.restartLiquidity}`
+  );
+}
+
+/** A DLMM Pro claim made elsewhere (in a browser, say), read back from its transaction. */
+async function inspectDlmmClaim(signature: Signature, transaction: Served) {
+  say(`--- the claim ${signature}, on DLMM Pro ---`);
+  const { found, watch, own, signers } = transaction;
+  say(landedLine(transaction, `${own.length} instruction(s)`));
+  check("it landed without an error", !watch.failed);
+  check("a version 1 transaction", found.version === 1, `${found.version}`);
+  const [claim] = own;
+  check(
+    "it is Bench's dlmm_claim_fees and nothing else",
+    own.length === 1 &&
+      claim.programAddress === BENCH_PROGRAM_ADDRESS &&
+      dlmmInstructionKindOf(claim.data) === "claim"
+  );
+  // dlmm_claim_fees's sixth account is the mint, its tenth the wrapped-SOL account.
+  const mint = claim.accounts[5];
+  const pullWsol = claim.accounts[9];
+  const event = mint ? dlmmEventIn(transaction, mint, "claim") : null;
+  if (!event)
+    return check(
+      "the claim's event can be read from the program's call to itself",
+      false
+    );
+  check(
+    "Bench's payer paid, and the owner's wallet is the one other signer",
+    signers.length === 2 &&
+      signers[0] === payer.address &&
+      signers[1] === event.owner
+  );
+  let ownerMember: GeneratedMember | undefined;
+  for (const member of members)
+    if ((await memberWallet(member.id)) === event.owner) ownerMember = member;
+  say(
+    `the owner is ${ownerMember ? ownerMember.handle : "no generated member"}; the token ${event.mint}`
+  );
+  say(
+    `paid to the owner ${formatSol(event.paid)} SOL; fees claimed ${formatSol(event.feesClaimed)} SOL, Bench's half ${formatSol(event.benchFees)} SOL`
+  );
+  check(
+    "Bench's half is half of the fees, rounded down",
+    event.benchFees === event.feesClaimed / 2n
+  );
+  // The balances the transaction itself lists, before and after.
+  const [benchFees] = await findBenchFeesPda();
+  const change = (address: Address | undefined): bigint | null => {
+    const index = address ? watch.accountKeys.indexOf(address) : -1;
+    const pre = found.meta?.preBalances[index];
+    const post = found.meta?.postBalances[index];
+    return index < 0 || pre === undefined || post === undefined
+      ? null
+      : BigInt(post) - BigInt(pre);
+  };
+  check(
+    "the owner's wallet gained what the event says",
+    change(event.owner) === event.paid,
+    `${change(event.owner)} lamports`
+  );
+  check(
+    "Bench's fee account gained Bench's half",
+    change(benchFees) === event.benchFees,
+    `${change(benchFees)} lamports`
+  );
+  // Lamports the wrapped-SOL account's address held before the claim: up to
+  // that account's rent they end with the fee payer, the rest with the
+  // owner, inside `paid`.
+  const wsolAt = pullWsol ? watch.accountKeys.indexOf(pullWsol) : -1;
+  const sentAhead =
+    wsolAt < 0 ? 0n : BigInt(found.meta?.preBalances[wsolAt] ?? 0);
+  const wsolRent = await createAccountReader(rpcUrl).minimumBalance(165);
+  const toPayer = sentAhead < wsolRent ? sentAhead : wsolRent;
+  if (sentAhead > 0n)
+    say(
+      `sent to the wrapped-SOL address beforehand: ${sentAhead} lamports; ${toPayer} of them went to the fee payer (the account's rent is ${wsolRent}), ${sentAhead - toPayer} to the owner, within what was paid`
+    );
+  check(
+    "the owner was paid everything but Bench's half of the fees, and what waited or was sent ahead",
+    event.paid >= event.feesClaimed - event.benchFees + (sentAhead - toPayer),
+    `${event.paid - (event.feesClaimed - event.benchFees) - (sentAhead - toPayer)} lamports had waited in the token's SOL vault`
+  );
+  check(
+    "Bench's payer paid the fee, nothing else",
+    change(payer.address) === toPayer - transaction.fee,
+    `${(change(payer.address) ?? 0n) - toPayer} lamports`
+  );
+}
+
 // ---------------------------------------------------------------- the run
 
 try {
+  await refuseWhatDlmmHasNot(steps);
   if (steps.length === 0) await survey();
   for (const step of steps) {
     if (step.kind === "buy") await buy(step);
