@@ -14,8 +14,13 @@
  *   position holds nothing): no range earns any more, and what a claim
  *   pays is what each slot counted before, `feePendingY`. A claim still
  *   pays that, and what waits in the token's SOL vault with it.
- * - A pool DLMM Pro opened (pool.ts: dlmmPoolOpened): the program refuses
- *   every claim of it, for good. Said as such: nothing can be claimed.
+ * - A pool DLMM Pro opened (pool.ts: dlmmPoolOpened), and otherwise the one
+ *   Bench created, as the program holds it to before it pays out of it: the
+ *   program claims none of its fees any more, for good. The owner's claim
+ *   pays only what waits in the token's SOL vault, and Bench's collection
+ *   is refused. Said as such: no fees are read. An opened pool changed in
+ *   any other way is refused by the program outright, so it reads as
+ *   anything else here.
  * - Anything else: null, nothing is read into it.
  *
  * Pure: no server-only code, no chain access.
@@ -24,12 +29,21 @@ import type { Address } from "@solana/kit";
 import {
   decodeDlmmPool,
   decodeDlmmPositionArray,
+  DLMM_POOL_ACTIVATION_SIZE,
+  DLMM_POOL_HEADER_SIZE,
+  type DlmmPool,
   type DlmmPositionArray,
 } from "./accounts";
 import type { DlmmPoolAccounts } from "./bench-addresses";
 import { claimableFees } from "./claimable";
-import { benchPoolOf, dlmmPoolOpened, slotLiquidity } from "./pool";
-import { DLMM_PRO_PROGRAM_ADDRESS, type DlmmAccount } from "./program";
+import { benchPoolOf, dlmmPoolOpened, NOBODY, slotLiquidity } from "./pool";
+import {
+  ACTIVATION_MODE_BONDING_CURVE,
+  ACTIVATION_MODE_OPEN,
+  DLMM_PRO_PROGRAM_ADDRESS,
+  EXTENSION_ACTIVATION_ACCESS,
+  type DlmmAccount,
+} from "./program";
 import { WSOL_MINT_ADDRESS } from "../launch-addresses";
 
 /** The four accounts the fees are read from, in this order: pool, floor's tick array, top's tick array, position. */
@@ -48,13 +62,49 @@ export function dlmmFeeAccountsOf(
 }
 
 export type DlmmFeeRead =
-  /** The program refuses every claim of this pool (DLMM Pro opened it). */
+  /** DLMM Pro opened the pool: the program claims none of its fees any more. */
   | { opened: true }
   /** What a claim of everything would take out of the pool, in lamports. */
   | { opened: false; lamports: bigint };
 
 const owned = (account: DlmmAccount | null) =>
   account && account.owner === DLMM_PRO_PROGRAM_ADDRESS ? account : null;
+
+/** What the program holds an opened pool to: the token state and the token's DLMM Pro record's two reserves. */
+export type OpenedPoolBench = {
+  tokenState: Address;
+  reserveX: Address;
+  reserveY: Address;
+};
+
+/**
+ * Whether an opened pool is otherwise the one Bench created, as the program
+ * checks before the owner's claim pays what waits out of it (fees.rs:
+ * `WhenOpened`; layout.rs: `is_opened_from`): exactly a pool with the access
+ * extension alone, the record's reserves, and Bench's access rule (the token
+ * state the only address for adding and removing, nobody named for swaps,
+ * swaps open from the start, the rest at the target). Its starting price is
+ * set when DLMM Pro creates a pool and never changes, so it isn't read again.
+ */
+function openedAsBenchMadeIt(
+  pool: DlmmPool,
+  size: number,
+  bench: OpenedPoolBench
+): boolean {
+  const rule = pool.activation;
+  return (
+    size === DLMM_POOL_HEADER_SIZE + DLMM_POOL_ACTIVATION_SIZE &&
+    pool.extensions === EXTENSION_ACTIVATION_ACCESS &&
+    pool.reserveX === bench.reserveX &&
+    pool.reserveY === bench.reserveY &&
+    rule !== null &&
+    rule.whitelistedAddLiquidity === bench.tokenState &&
+    rule.whitelistedRemoveLiquidity === bench.tokenState &&
+    rule.whitelistedSwap === NOBODY &&
+    rule.activations[0].activationMode === ACTIVATION_MODE_OPEN &&
+    rule.activations[1].activationMode === ACTIVATION_MODE_BONDING_CURVE
+  );
+}
 
 /**
  * The fees of the program's position in the pool at `address` of `mint`,
@@ -64,6 +114,8 @@ const owned = (account: DlmmAccount | null) =>
 export function dlmmFeesOf(input: {
   address: Address;
   mint: Address;
+  /** What an opened pool must still be to read as opened (`openedAsBenchMadeIt`). */
+  bench: OpenedPoolBench;
   pool: DlmmAccount | null;
   floorTickArray: DlmmAccount | null;
   topTickArray: DlmmAccount | null;
@@ -86,7 +138,10 @@ export function dlmmFeesOf(input: {
     position.pool !== input.address
   )
     return null;
-  if (dlmmPoolOpened(header)) return { opened: true };
+  if (dlmmPoolOpened(header))
+    return openedAsBenchMadeIt(header, poolAccount.data.length, input.bench)
+      ? { opened: true }
+      : null;
 
   // A paused pool's fee counters are those of an open one: its status
   // switches off swaps and adding, not what has been earned.

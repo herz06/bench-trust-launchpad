@@ -211,12 +211,16 @@ export const PULL_THRESHOLDS: PullThresholds = {
 export type PullWatchDependencies = {
   rpc: PullWatchRpc;
   /**
-   * Bench's events for `mint` in a transaction that was fetched with its
-   * logs. Whoever provides it reads them from Bench's own call frames only,
-   * and can hold them against the instructions that ran in the
-   * transaction; a collection whose logs were cut off may come with what
-   * its own transfers moved instead (program-actions.ts). The watch never
-   * asks it about a transaction without logs: such a one excuses nothing.
+   * Bench's events for `mint` in a transaction that was fetched, with its
+   * logs or without them. Whoever provides it reads DAMM v2's instructions'
+   * events from Bench's own call frames in the logs only, and DLMM Pro's
+   * from the program's calls to itself among the instructions, which
+   * nothing cuts off; it holds them against the instructions that ran in
+   * the transaction, and a collection whose logs were cut off may come with
+   * what its own transfers moved instead (program-actions.ts:
+   * benchEventsOf). A transaction without logs in which a DAMM v2
+   * instruction ran for the token must come back unreadable, whatever its
+   * transfers say: such a one excuses nothing.
    */
   benchEvents(
     transaction: WatchTransaction,
@@ -731,15 +735,19 @@ function orderByChain(links: readonly Link[], end: bigint): Link[] | null {
  *
  * `claim_fees`, `collect_fees` and `reseed` can be sent by anyone and called
  * by another program, so one of them in a transaction excuses only its own
- * lamports, not a sell next to it. A transaction that wasn't fetched, one
- * without logs and one whose events can't be read excuse nothing.
+ * lamports, not a sell next to it. A transaction that wasn't fetched and one
+ * whose events can't be read excuse nothing. One the node gave without logs
+ * is read all the same: a DLMM Pro instruction's event is the program's
+ * call to itself among the instructions, which the logs don't hold, while
+ * a DAMM v2 instruction's is in the logs, so there it can't be read
+ * (`deps.benchEvents`).
  */
 async function takenByBench(
   deps: PullWatchDependencies,
   transaction: WatchTransaction | null,
   mint: Address
 ): Promise<bigint | "pull"> {
-  if (!transaction?.logMessages) return 0n;
+  if (!transaction) return 0n;
   const { events, readable } = await deps.benchEvents(transaction, mint);
   if (!readable) return 0n;
   let lamports = 0n;

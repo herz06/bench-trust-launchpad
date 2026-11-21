@@ -15,11 +15,14 @@
  *   the page sends the owner to Settings instead and sends nothing. Closing
  *   itself never asks for the passkey.
  * - **Claim fees**: on a live token, with the backend's own reason where no
- *   claim is offered (claim-fees/preview.ts: claimRefusal).
+ *   claim is offered (claim-fees/preview.ts: claimRefusal). A pool that was
+ *   opened to everyone earns no more fees: what already waited for the
+ *   owner is still offered, and says why it is all there is.
  * - **Publish profile**: permanent, asked twice by the page.
  * - **Pull liquidity**: the one place the passkey is asked for. Not while a
- *   restart is owed (the program refuses), not without a passkey (Settings),
- *   not where no SOL is behind the token, not while the owner's wallet
+ *   restart is owed (the program refuses), not while the token's pool is
+ *   paused (DLMM Pro refuses), not without a passkey (Settings), not where
+ *   no SOL is behind the token, not while the owner's wallet
  *   holds less than the pull costs it (its rent minimum, the fee and Jito's
  *   tip: the owner pays them, decided 2026-11-13), not before the code a
  *   pull needs is loaded, and only from what was read less than 45 seconds
@@ -53,8 +56,9 @@ export type MyTokenView =
       restartPending: boolean;
       /**
        * Only where it is so, on DLMM Pro: DLMM Pro opened the token's pool
-       * to everyone (holders bought every token in it), and the program
-       * refuses its pull and its fee claims for good.
+       * to everyone (holders bought every token in it). The program refuses
+       * its pull for good, and its fees are no longer claimed: a claim pays
+       * only what already waited for the owner.
        */
       opened?: true;
       /**
@@ -100,6 +104,17 @@ export function myTokenOf(
         pulls: readiness.pulls,
         restartPending: false,
         opened: true,
+        dlmm: readiness.dlmm,
+      };
+    // A paused pool's token is live as any other: its fees are claimed as
+    // usual, with its pool's accounts.
+    case "pool-paused":
+      return {
+        kind: "live",
+        mint: readiness.mint,
+        pool: readiness.pool,
+        pulls: readiness.pulls,
+        restartPending: false,
         dlmm: readiness.dlmm,
       };
     case "no-pull-keys":
@@ -159,9 +174,26 @@ export function closeBoxOf(input: {
 
 /** What the claim's control offers. */
 export type ClaimBox =
-  | { kind: "offer"; payout: bigint }
+  | {
+      kind: "offer";
+      payout: bigint;
+      /**
+       * Only where it is so: the token's pool was opened to everyone and
+       * earns no more fees, so `payout` is what already waited for the
+       * owner (claim-fees/chain.ts: Claimable.opened).
+       */
+      opened?: true;
+    }
   | { kind: "refused"; why: string }
   | { kind: "loading" };
+
+/**
+ * What the claim's control says where the token's pool was opened to
+ * everyone and something still waits for the owner (`ClaimBox.opened`): the
+ * claim is offered, and this says why it is all there is.
+ */
+export const CLAIM_OPENED_TEXT =
+  "Your pool was opened to everyone, so it earns you no more fees. What was already waiting for you can still be claimed.";
 
 /** The backend's reason a claim isn't offered, in plain words (claim-fees/preview.ts: claimRefusal). */
 export function claimRefusalText(
@@ -188,7 +220,12 @@ export function claimBoxOf(
 ): ClaimBox | null {
   if (view.kind !== "live") return null;
   if (!claimable) return { kind: "loading" };
-  if (claimable.payable) return { kind: "offer", payout: claimable.owner };
+  if (claimable.payable)
+    return {
+      kind: "offer",
+      payout: claimable.owner,
+      ...(claimable.opened ? { opened: true as const } : {}),
+    };
   return {
     kind: "refused",
     why: claimable.refusal
@@ -204,6 +241,12 @@ export type PullBox =
   | { kind: "restart_owed" }
   /** DLMM Pro opened the token's pool to everyone: the program refuses every pull of it, for good. */
   | { kind: "ended" }
+  /**
+   * Meteora's operators paused the token's pool (pull/chain.ts:
+   * "pool-paused"): DLMM Pro refuses a pull until it is switched on again,
+   * passkey or not. Fee claims go on.
+   */
+  | { kind: "paused" }
   | { kind: "no_passkey" }
   /** What a pull is built from is being loaded again (older than 45 seconds). */
   | { kind: "loading" }
@@ -215,6 +258,55 @@ export type PullBox =
    * is asked of the passkey until it holds that much.
    */
   | { kind: "wallet_short"; needs: bigint; tip: boolean };
+
+/** What the pull's control says while the token's pool is paused (`PullBox` "paused"). */
+export const PULL_PAUSED_TEXT =
+  "Your token's pool is paused right now, so you can't pull until it reopens. You can still claim your fees.";
+
+/**
+ * What the claim's control says (profile-view.tsx), by its box: what is
+ * offered, with why it is all there is for an opened pool; that it is being
+ * read; or the backend's reason none is offered. `money` writes an amount.
+ */
+export function claimBoxText(
+  box: ClaimBox,
+  money: (lamports: bigint) => string
+): string {
+  if (box.kind === "offer")
+    return box.opened
+      ? CLAIM_OPENED_TEXT
+      : `${money(box.payout)} ready to claim. All of it goes to your wallet in one go.`;
+  return box.kind === "loading" ? "Reading what you can claim…" : box.why;
+}
+
+/**
+ * What the pull's control says (profile-view.tsx), by its box. `trustedWith`
+ * is what a pull takes, as the page writes it; `least` writes the least a
+ * wallet must hold, rounded up.
+ */
+export function pullBoxText(
+  box: PullBox,
+  words: { trustedWith: string; least: (lamports: bigint) => string }
+): string {
+  switch (box.kind) {
+    case "offer":
+      return `Take all ${words.trustedWith}. Holders keep their tokens, and your profile becomes public. Your passkey approves it.`;
+    case "restart_owed":
+      return "Your last pull's restart is still owed: there is nothing to pull until holders' selling has brought the price to its start.";
+    case "ended":
+      return "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good.";
+    case "paused":
+      return PULL_PAUSED_TEXT;
+    case "no_passkey":
+      return "A pull is approved with your passkey: set one up first.";
+    case "nothing":
+      return "There is no SOL behind your token right now, so there is nothing to pull.";
+    case "wallet_short":
+      return pullWalletShortText(box, words.least);
+    case "loading":
+      return "Getting the pull ready…";
+  }
+}
 
 /** How old what a pull is built from may be: a blockhash lasts about a minute, and the relay needs the rest. */
 export const PULL_INPUT_MAX_AGE_MS = 45_000;
@@ -241,6 +333,9 @@ export function pullBoxOf(input: {
       return { kind: "restart_owed" };
     case "pool-opened":
       return { kind: "ended" };
+    // "Trusted with" reads 0 meanwhile: the pause is said instead of "nothing".
+    case "pool-paused":
+      return { kind: "paused" };
     case "no-pull-keys":
       return { kind: "no_passkey" };
     case "ready": {

@@ -320,7 +320,15 @@ fn write_u128(account: &mut solana_sdk::account::Account, offset: usize, value: 
     account.data[offset..offset + 16].copy_from_slice(&value.to_le_bytes());
 }
 
-/// What no pull, claim or launch accepts.
+/// DLMM Pro opened the pool to everyone, as it does once its range was bought
+/// empty: the pull, the collection and the launch refuse it, while the
+/// owner's claim calls nothing in DLMM Pro and pays only what waits
+/// (`dlmm_pull.rs`, `an_opened_pool_pays_its_owner_what_waits_…`).
+const OPENED: Change = ("the target was reached: the pool is open to all", |pool| {
+    pool.data[ACCESS_TARGET_REACHED] = 1
+});
+
+/// What no pull, collection or launch accepts, nor a claim but for `OPENED`.
 const NOT_BENCH_S_POOL: &[Change] = &[
     ("the starting price isn't the recorded floor", |pool| {
         write_u128(pool, INIT_SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)
@@ -334,7 +342,7 @@ const NOT_BENCH_S_POOL: &[Change] = &[
     ("someone is named for swaps", |pool| pool.data[ACCESS_SWAP] ^= 1),
     ("swaps aren't open from the start", |pool| pool.data[ACCESS_SLOT_0] = 1),
     ("everything is open from the start", |pool| pool.data[ACCESS_SLOT_1] = 0),
-    ("the target was reached: the pool is open to all", |pool| pool.data[ACCESS_TARGET_REACHED] = 1),
+    OPENED,
     ("the pool has another extension", |pool| pool.data[POOL_EXTENSIONS] = 3),
     ("the pool has no extension", |pool| pool.data[POOL_EXTENSIONS] = 0),
     ("the pool is one byte longer", |pool| pool.data.push(0)),
@@ -351,17 +359,42 @@ fn a_live_pool_that_isn_t_what_bench_created_is_refused_before_anything_is_calle
         let mut pad = bought();
         write_pool(&mut pad, change);
         eprintln!("{what}");
-        for (name, result, index) in [
-            ("the pull", pad.try_dlmm_pull(), PULL),
-            ("the claim", pad.try_dlmm_claim(), 0),
-            ("the collection", pad.try_dlmm_collect(), 0),
+        // Nothing waits for the owner here, so a claim of an opened pool has
+        // nothing to pay.
+        let claim_refusal = if *what == OPENED.0 {
+            BenchError::NothingToClaim
+        } else {
+            BenchError::UnexpectedDlmmPool
+        };
+        for (name, result, index, refusal) in [
+            ("the pull", pad.try_dlmm_pull(), PULL, BenchError::UnexpectedDlmmPool),
+            ("the claim", pad.try_dlmm_claim(), 0, claim_refusal),
+            ("the collection", pad.try_dlmm_collect(), 0, BenchError::UnexpectedDlmmPool),
         ] {
             eprintln!("  {name}");
-            fails_bench(result, index, BenchError::UnexpectedDlmmPool);
+            fails_bench(result, index, refusal);
         }
         // Nothing was called: the wrapped-SOL account isn't there.
         assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
         assert_eq!(pad.record().unwrap().pulls, 0);
+    }
+}
+
+#[test]
+fn an_opened_pool_that_isn_t_otherwise_bench_s_is_refused_by_the_claim_too() {
+    // The owner's claim of an opened pool pays what waits and calls nothing
+    // in DLMM Pro, but only where the pool is otherwise the one Bench
+    // created: opened and changed in any other way, it is refused as before.
+    for (what, change) in NOT_BENCH_S_POOL {
+        if *what == OPENED.0 {
+            continue;
+        }
+        let mut pad = bought();
+        write_pool(&mut pad, OPENED.1);
+        write_pool(&mut pad, change);
+        eprintln!("opened, and {what}");
+        fails_bench(pad.try_dlmm_claim(), 0, BenchError::UnexpectedDlmmPool);
+        assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
     }
 }
 

@@ -6,11 +6,13 @@
 //! the same rules for what waits in the token's SOL vault:
 //! - `dlmm_claim_fees`, signed by the owner: Bench's half goes to
 //!   `bench_fees`, and the owner gets theirs together with everything else
-//!   of theirs that waits in the token's SOL vault.
+//!   of theirs that waits in the token's SOL vault. Once DLMM Pro has opened
+//!   the pool to everyone (its range bought empty), it claims nothing more
+//!   and calls nothing in DLMM Pro, but still pays what waits.
 //! - `dlmm_collect_fees`, which anyone can send: Bench's half goes to
 //!   `bench_fees`, and the owner's half waits in the token's SOL vault for
 //!   their next claim or pull. It doesn't name the owner's wallet, so
-//!   nothing about that wallet can make it fail.
+//!   nothing about that wallet can make it fail. It refuses an opened pool.
 //!
 //! DLMM Pro pays a position's fees in two calls: `refresh_fees_and_rewards`
 //! counts them, `claim_fee` pays them, in SOL (`OnlyY`). The first writes the
@@ -68,33 +70,85 @@ struct Claim<'a, 'info> {
     system_program: &'a Program<'info, System>,
 }
 
+/// What a claim does with a pool DLMM Pro has opened to everyone, which it
+/// does for good once its range was bought empty (`docs/dlmm-pro.md`,
+/// section 2, item 6).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhenOpened {
+    /// The owner's claim: nothing more is claimed from the pool, and nothing
+    /// in DLMM Pro is called, but what already waits for the owner in the
+    /// token's SOL vault is paid (decided 2026-11-20, part 10: before any
+    /// audit).
+    PayWhatWaits,
+    /// Bench's collection: refused for good, as the pull is (decided
+    /// 2026-11-20: left as it is; `withdraw_all.rs` says more).
+    Refuse,
+}
+
 /// Claims the position's fees and unwraps them into the token's SOL vault,
 /// then pays the wrapped-SOL account's rent to whoever lent it. Returns the
 /// lamports claimed, as a difference: lamports sent to that account's address
 /// beforehand aren't fees (up to its rent they end with the fee payer, the
-/// rest in the SOL vault). Token fees, if any, stay in the token vault.
-fn claim_into_vault(c: &Claim, state_seeds: &[&[u8]], sale_seeds: &[&[u8]]) -> Result<u64> {
+/// rest in the SOL vault). Token fees, if any, stay in the token vault. A pool
+/// DLMM Pro opened claims nothing, or is refused (`WhenOpened`).
+fn claim_into_vault(
+    c: &Claim,
+    state_seeds: &[&[u8]],
+    sale_seeds: &[&[u8]],
+    when_opened: WhenOpened,
+) -> Result<u64> {
     let mint = c.token_state.mint;
-    let token_state = c.token_state.to_account_info();
-    let token_state_key = token_state.key();
+    let token_state_key = c.token_state.key();
     let floor_sqrt_price = c.dlmm_pool.floor_sqrt_price;
 
-    // The pool before the claim: this token's, still closed to everyone but
-    // the token state, with the recorded floor. Where its price stands isn't
+    // The pool before the claim: this token's, with the recorded floor, and
+    // still closed to everyone but the token state, or opened by DLMM Pro
+    // where `when_opened` lets a claim go on. Where its price stands isn't
     // asked (decided 2026-11-20): a claim moves no price, and no price may
-    // block one. A pool whose range was bought empty is no longer closed,
-    // and is refused here for good (decided the same day: left as it is;
-    // `withdraw_all.rs` says more).
+    // block one.
     let before = BenchPool::read(&c.pool)?;
+    let opened = when_opened == WhenOpened::PayWhatWaits && before.is_opened_from(&token_state_key);
     require!(
         before.token_x_mint == mint
             && before.token_y_mint == WSOL_MINT
             && before.reserve_x == c.reserve_x.key()
             && before.reserve_y == c.reserve_y.key()
-            && before.is_closed_to(&token_state_key)
+            && (before.is_closed_to(&token_state_key) || opened)
             && before.init_sqrt_price == floor_sqrt_price,
         BenchError::UnexpectedDlmmPool
     );
+    // Once the pool is open to everyone, Bench no longer vouches for what it
+    // would be handed: nothing is called there, and nothing is claimed.
+    let fees_claimed = if opened {
+        0
+    } else {
+        claim_from_pool(c, &before, state_seeds)?
+    };
+
+    token::close_account(CpiContext::new_with_signer(
+        c.token_program.key(),
+        CloseAccount {
+            account: c.pull_wsol.clone(),
+            destination: c.sale_vault.to_account_info(),
+            authority: c.token_state.to_account_info(),
+        },
+        &[state_seeds],
+    ))?;
+    pay_from_vault(
+        c.sale_vault,
+        sale_seeds,
+        c.system_program,
+        c.payer.clone(),
+        Rent::get()?.minimum_balance(TokenAccount::LEN),
+    )?;
+    Ok(fees_claimed)
+}
+
+/// DLMM Pro's two calls that pay the position's fees into `pull_wsol`, and
+/// the checks around them: nothing leaves the vaults, and the pool's price
+/// and liquidity are what they were (`before`). Returns the lamports claimed.
+fn claim_from_pool(c: &Claim, before: &BenchPool, state_seeds: &[&[u8]]) -> Result<u64> {
+    let token_state = c.token_state.to_account_info();
     let pool = Pool {
         program: &c.dlmm_program,
         event_authority: &c.dlmm_event_authority,
@@ -141,23 +195,6 @@ fn claim_into_vault(c: &Claim, state_seeds: &[&[u8]], sale_seeds: &[&[u8]]) -> R
         after.sqrt_price == before.sqrt_price && after.liquidity == before.liquidity,
         BenchError::DlmmPoolMoved
     );
-
-    token::close_account(CpiContext::new_with_signer(
-        c.token_program.key(),
-        CloseAccount {
-            account: c.pull_wsol.clone(),
-            destination: c.sale_vault.to_account_info(),
-            authority: token_state,
-        },
-        &[state_seeds],
-    ))?;
-    pay_from_vault(
-        c.sale_vault,
-        sale_seeds,
-        c.system_program,
-        c.payer.clone(),
-        Rent::get()?.minimum_balance(TokenAccount::LEN),
-    )?;
     Ok(fees_claimed)
 }
 
@@ -201,6 +238,7 @@ pub fn handle_dlmm_claim_fees(ctx: Context<DlmmClaimFees>) -> Result<()> {
         },
         state_seeds,
         sale_seeds,
+        WhenOpened::PayWhatWaits,
     )?;
 
     // Bench's half of what was just claimed; the odd lamport is the owner's.
@@ -282,6 +320,7 @@ pub fn handle_dlmm_collect_fees(ctx: Context<DlmmCollectFees>) -> Result<()> {
         },
         state_seeds,
         sale_seeds,
+        WhenOpened::Refuse,
     )?;
 
     // Bench's half. A collection that brings Bench nothing is refused: no

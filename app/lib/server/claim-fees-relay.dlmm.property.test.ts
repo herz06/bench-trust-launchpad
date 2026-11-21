@@ -17,6 +17,7 @@ import {
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { poolOfTokenState } from "../dlmm/test-pools";
 import {
   CLAIM_ACCOUNTS,
   expectedAccounts,
@@ -66,6 +67,7 @@ import {
   relayClaimFees,
   type ClaimFeesDependencies,
 } from "./claim-fees-relay";
+import { DLMM_OPENED_AT } from "./test-dlmm-claim-fees";
 import { liveDlmmToken, recordedAccounts } from "./test-dlmm-pull";
 import {
   createFakeChain,
@@ -83,7 +85,12 @@ import {
  * and no priority fee, written with the statement's own writer
  * (testing/v1-wire.ts), not with Bench's builder. The tokens' pools are the
  * states the real program recorded (dlmm.vectors.json): alice's from a
- * recorded claim, bob's from a recorded trade.
+ * recorded claim, bob's from a recorded trade, carol's and dave's from two
+ * recorded launches, each marked as opened to everyone by DLMM Pro. A claim
+ * of an opened pool is the same instruction with the same accounts, and
+ * pays what waits in the token's SOL vault: carol's holds 1 SOL, so hers is
+ * allowed as anyone's; nothing waits in dave's, so nothing of his may be
+ * signed.
  */
 
 const SOL = 1_000_000_000n;
@@ -93,11 +100,20 @@ const CLAIM_LOADED = 8 * 1024 * 1024;
 const bytes = (base64: string) =>
   new Uint8Array(getBase64Encoder().encode(base64));
 
-type Name = "alice" | "bob";
+type Name = "alice" | "bob" | "carol" | "dave";
+const NAMES: readonly Name[] = ["alice", "bob", "carol", "dave"];
 const ID: Record<Name, string> = {
   alice: "7b0e7a2c-5d3f-4c53-9d0f-0d3a4f6f6a31",
   bob: "7b0e7a2c-5d3f-4c53-9d0f-0d3a4f6f6a32",
+  carol: "7b0e7a2c-5d3f-4c53-9d0f-0d3a4f6f6a33",
+  dave: "7b0e7a2c-5d3f-4c53-9d0f-0d3a4f6f6a34",
 };
+
+/** A recorded launch's token and the pool state it left. */
+const launched = (name: string) => ({
+  token: vectors.tokens.find((token) => token.name === name)!,
+  state: vectors.launches.find((launch) => launch.token === name)!,
+});
 
 /** Each owner's recorded token and the pool state it is read in. */
 const RECORDED = {
@@ -113,6 +129,23 @@ const RECORDED = {
       .reverse()
       .find((trade) => trade.token === "thin" && trade.landed)!,
   },
+  carol: launched("launch-0"),
+  dave: launched("launch-1"),
+};
+
+/** The owners whose pool DLMM Pro opened to everyone. */
+const OPENED: Record<Name, boolean> = {
+  alice: false,
+  bob: false,
+  carol: true,
+  dave: true,
+};
+/** What waits for each owner in their token's SOL vault, above its rent. */
+const WAITING: Record<Name, bigint> = {
+  alice: SOL,
+  bob: SOL,
+  carol: SOL,
+  dave: 0n,
 };
 
 let payerKey: TestKey;
@@ -135,7 +168,12 @@ function hold(at: Address, lamports: bigint) {
 
 beforeAll(async () => {
   payerKey = await testKey(1);
-  keys = { alice: await testKey(711), bob: await testKey(712) };
+  keys = {
+    alice: await testKey(711),
+    bob: await testKey(712),
+    carol: await testKey(713),
+    dave: await testKey(714),
+  };
   chain = createFakeChain();
   await deployPrograms(chain, { benchPayer: payerKey.address });
   hold(payerKey.address, SOL);
@@ -145,31 +183,35 @@ beforeAll(async () => {
   claimAccounts = {} as typeof claimAccounts;
   const addresses: Address[] = [
     payerKey.address,
-    keys.alice.address,
-    keys.bob.address,
+    ...NAMES.map((name) => keys[name].address),
   ];
-  for (const name of ["alice", "bob"] as const) {
+  for (const name of NAMES) {
     const owner = keys[name].address;
     const { token, state } = RECORDED[name];
     const mint = address(token.mint);
     await liveDlmmToken(chain, owner, mint, {}, token);
     const pool = await recordedAccounts(token);
+    const { tokenState } = await findDlmmTokenAccounts({ owner, mint });
+    const poolData = poolOfTokenState(bytes(state.pool), tokenState);
+    // DLMM Pro's mark that the access rule's target was reached.
+    if (OPENED[name]) poolData[DLMM_OPENED_AT] = 1;
     for (const [at, data] of [
-      [pool.pool, state.pool],
-      [pool.tickArrayLower, state.floorTickArray],
-      [pool.tickArrayUpper, state.topTickArray],
-      [pool.position, state.position],
+      [pool.pool, poolData],
+      [pool.tickArrayLower, bytes(state.floorTickArray)],
+      [pool.tickArrayUpper, bytes(state.topTickArray)],
+      [pool.position, bytes(state.position)],
     ] as const)
       chain.set({
         address: at,
         owner: DLMM_PRO_PROGRAM_ADDRESS,
-        lamports: rentFor(bytes(data).length),
+        lamports: rentFor(data.length),
         executable: false,
-        data: bytes(data),
+        data,
       });
-    // What waits for the owner in the token's SOL vault: every claim pays.
+    // What waits for the owner in the token's SOL vault: every claim but
+    // dave's pays.
     const { saleVault } = await findDlmmTokenAccounts({ owner, mint });
-    hold(saleVault, rentFor(0) + SOL);
+    hold(saleVault, rentFor(0) + WAITING[name]);
     tokens[name] = { mint, pool };
     const want = await expectedAccounts(
       { ...token, mint, owner },
@@ -263,8 +305,14 @@ function theClaim(name: Name, blockhash: Uint8Array): Uint8Array {
 
 const no = (why: string): Verdict => ({ allowed: false, why });
 
-/** What the relay may sign for `name`: byte for byte their claim above, on whatever blockhash it names, Bench's payer's slot empty, the owner's signature valid. */
+/**
+ * What the relay may sign for `name`: byte for byte their claim above, on
+ * whatever blockhash it names, Bench's payer's slot empty, the owner's
+ * signature valid. Nothing at all where the owner's pool was opened and
+ * nothing waits for them: such a claim would pay nothing.
+ */
 async function allowed(wire: Uint8Array, name: Name): Promise<Verdict> {
+  if (OPENED[name] && WAITING[name] === 0n) return no("nothing waits");
   if (wire.length > 4096) return no("too large");
   const parsed = parseV1(wire);
   if (!parsed.ok) return no(parsed.why);
@@ -293,12 +341,10 @@ function bench() {
   const seen = { simulated: [] as string[], sent: [] as string[] };
   const deps: ClaimFeesDependencies = {
     accounts: chain.reader,
-    memberWallet: async (id) =>
-      id === ID.alice
-        ? keys.alice.address
-        : id === ID.bob
-          ? keys.bob.address
-          : null,
+    memberWallet: async (id) => {
+      const name = NAMES.find((one) => ID[one] === id);
+      return name ? keys[name].address : null;
+    },
     allow: () => true,
     benchPayer: payer,
     rpc: {
@@ -328,10 +374,12 @@ const send = (name: Name, wire: Uint8Array, deps: ClaimFeesDependencies) =>
 
 // ---------------------------------------------------------------- the owner's claim, as prepare builds it
 
-const claimOfTheirs = fc.record({
-  owner: fc.constantFrom<Name>("alice", "bob"),
-  blockhash: fc.uint8Array({ minLength: 32, maxLength: 32 }),
-});
+const claimOf = (...owners: Name[]) =>
+  fc.record({
+    owner: fc.constantFrom<Name>(...owners),
+    blockhash: fc.uint8Array({ minLength: 32, maxLength: 32 }),
+  });
+const claimOfTheirs = claimOf(...NAMES);
 type ClaimOfTheirs =
   typeof claimOfTheirs extends fc.Arbitrary<infer T> ? T : never;
 
@@ -446,10 +494,10 @@ describe("the claim relay for a token on DLMM Pro, against what it may sign", ()
   );
 
   test(
-    "the statement's claim is Bench's own, byte for byte (its writer checked against the builder)",
+    "the statement's claim is Bench's own, byte for byte (its writer checked against the builder), an opened pool's with something waiting included",
     async () => {
       await fc.assert(
-        fc.asyncProperty(claimOfTheirs, async (input) => {
+        fc.asyncProperty(claimOf("alice", "bob", "carol"), async (input) => {
           const wire = await build(input);
           expect(await allowed(wire, input.owner)).toEqual({
             allowed: true,
@@ -460,6 +508,55 @@ describe("the claim relay for a token on DLMM Pro, against what it may sign", ()
         }),
         propertyOptions(10)
       );
+    },
+    PROPERTY_TIMEOUT_MS
+  );
+
+  test(
+    "an opened pool's claim, then any change, signed again or not: Bench signs and sends exactly what the statement allows",
+    async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          claimOf("carol", "dave"),
+          changeArbitrary({ none: 6 }),
+          fc.boolean(),
+          async (input, change, signAgain) => {
+            const wrong = await oneCase(input, change, signAgain);
+            if (wrong) throw new Error(wrong);
+          }
+        ),
+        propertyOptions(60)
+      );
+    },
+    PROPERTY_TIMEOUT_MS
+  );
+
+  test(
+    "an opened pool with nothing waiting: the claim exactly as Bench builds it is refused as claims ended, before anything is simulated or signed",
+    async () => {
+      const wire = await build({
+        owner: "dave",
+        blockhash: new Uint8Array(32),
+      });
+      // Byte for byte the statement's claim of his: only what waits refuses it.
+      const parsed = parseV1(wire);
+      if (!parsed.ok) throw new Error(parsed.why);
+      expect(
+        sameBytes(
+          wire.subarray(0, parsed.messageLength),
+          theClaim("dave", parsed.tx.lifetime)
+        )
+      ).toBe(true);
+      expect(await allowed(wire, "dave")).toEqual({
+        allowed: false,
+        why: "nothing waits",
+      });
+      const { deps, payer, seen } = bench();
+      const outcome = await send("dave", wire, deps);
+      expect(outcome).toMatchObject({ kind: "refused", code: "claims_ended" });
+      expect(payer.signed).toHaveLength(0);
+      expect(seen.simulated).toHaveLength(0);
+      expect(seen.sent).toHaveLength(0);
     },
     PROPERTY_TIMEOUT_MS
   );

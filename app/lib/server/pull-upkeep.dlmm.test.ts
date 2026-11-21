@@ -33,6 +33,7 @@ import {
 import { findDlmmTokenAccounts } from "../dlmm/bench-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { COLLECT_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
+import { poolOfTokenState } from "../dlmm/test-pools";
 import { anchorDiscriminator } from "../testing/relay-harness";
 import {
   addressesOf,
@@ -182,7 +183,11 @@ async function world(
       executable: false,
       data,
     });
-  const pool = bytes(found.pool);
+  const { tokenState } = await findDlmmTokenAccounts({
+    owner: member.address,
+    mint,
+  });
+  const pool = poolOfTokenState(bytes(found.pool), tokenState);
   if (options.opened) pool[DLMM_OPENED_AT] = 1;
   if (options.status !== undefined)
     new DataView(pool.buffer).setUint16(POOL_STATUS_AT, options.status, true);

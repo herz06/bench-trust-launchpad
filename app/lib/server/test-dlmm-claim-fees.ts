@@ -17,6 +17,7 @@ import { findBenchFeesPda } from "../../generated/bench";
 import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import { findDlmmTokenAccounts } from "../dlmm/bench-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { poolOfTokenState } from "../dlmm/test-pools";
 import {
   prepareClaimFees,
   relayClaimFees,
@@ -71,13 +72,13 @@ export async function setupDlmmClaim(options: { opened?: boolean } = {}) {
       executable: false,
       data,
     });
-  const pool = bytes(DLMM_CLAIM.pool);
+  const bench = await findDlmmTokenAccounts({ owner: member.address, mint });
+  const pool = poolOfTokenState(bytes(DLMM_CLAIM.pool), bench.tokenState);
   if (options.opened) pool[DLMM_OPENED_AT] = 1;
   dlmm(accounts.pool, pool);
   dlmm(accounts.tickArrayLower, bytes(DLMM_CLAIM.floorTickArray));
   dlmm(accounts.tickArrayUpper, bytes(DLMM_CLAIM.topTickArray));
   dlmm(accounts.position, bytes(DLMM_CLAIM.position));
-  const bench = await findDlmmTokenAccounts({ owner: member.address, mint });
   const [benchFees] = await findBenchFeesPda();
   hold(chain, bench.saleVault, RENT);
   hold(chain, benchFees, RENT);

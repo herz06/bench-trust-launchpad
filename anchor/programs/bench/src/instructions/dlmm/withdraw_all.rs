@@ -56,7 +56,7 @@
 //!   base units at Bench's floor): they stay in the vault, what the sale
 //!   sold of them in the pool's own token account, and the pool is empty.
 //!
-//! One state does stop it, and both fee claims with it, for good (decided
+//! One state does stop it, and Bench's collection, for good (decided
 //! 2026-11-20: left as it is): a pool whose whole range someone bought
 //! empty, to the last lamport. DLMM Pro then marks the access rule's target
 //! as reached and opens the pool to everyone, and a pool that isn't closed

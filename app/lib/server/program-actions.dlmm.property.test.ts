@@ -214,34 +214,48 @@ describe("DLMM Pro's instructions beside DAMM v2's (readBenchActions)", () => {
   );
 
   test(
-    "in the pull watch's shape: readable only where every instruction came with its own event",
+    "in the pull watch's shape: readable only where every instruction came with its own event, and, without logs, only where none of DAMM v2's ran",
     () => {
       fc.assert(
         fc.property(
           transactions,
           fc.nat(),
-          fc.boolean(),
-          (transaction, pick, cut) => {
+          fc.constantFrom("whole", "cut", "none"),
+          (transaction, pick, logs) => {
             const { logMessages, instructions, ran } = landedMixed(
               transaction,
               MINT
             );
-            const logs = cut
-              ? truncated(logMessages, pick % (logMessages.length + 1))
-              : logMessages;
             const given = ran.map((run) =>
               run.source === "self-call"
                 ? fromItsCall(run)
-                : cut
-                  ? withoutLogs(run)
-                  : { kind: run.kind, event: run.event }
+                : logs === "whole"
+                  ? { kind: run.kind, event: run.event }
+                  : withoutLogs(run)
             );
             const events = given.flatMap(({ event }) => (event ? [event] : []));
             expect(
-              benchEventsOf({ logMessages: logs, instructions }, { mint: MINT })
+              benchEventsOf(
+                {
+                  logMessages:
+                    logs === "whole"
+                      ? logMessages
+                      : logs === "cut"
+                        ? truncated(
+                            logMessages,
+                            pick % (logMessages.length + 1)
+                          )
+                        : null,
+                  instructions,
+                },
+                { mint: MINT }
+              )
             ).toEqual({
               events,
-              readable: !ran.some(spoiled) && events.length === ran.length,
+              readable:
+                !ran.some(spoiled) &&
+                events.length === ran.length &&
+                (logs !== "none" || ran.every((run) => run.source !== "log")),
             });
           }
         ),

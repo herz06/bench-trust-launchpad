@@ -1,6 +1,7 @@
 import "./test-env";
 import { describe, expect, test } from "bun:test";
 import { getAddressDecoder, type Address, type Signature } from "@solana/kit";
+import { benchEventsOf } from "./program-actions";
 import {
   BLOCKHASH_LIFETIME_BLOCKS,
   checkPull,
@@ -15,6 +16,21 @@ import {
   type PullThresholds,
   type PullWatchOptions,
 } from "./pull-watch";
+import {
+  landed,
+  ranClaim,
+  ranCollect,
+  ranPull,
+  ranReseed,
+} from "./test-bench-actions";
+import {
+  asCall,
+  dlmmNames,
+  landedCalls,
+  ranDlmmClaim,
+  ranDlmmCollect,
+  ranDlmmPull,
+} from "./test-dlmm-actions";
 import type {
   ParsedBenchEvent,
   ParsedLogs,
@@ -22,10 +38,14 @@ import type {
   PullOutflow,
   PullToCheck,
   PullWatchRpc,
+  WatchInstruction,
   WatchSignature,
   WatchTokenBalance,
   WatchTransaction,
 } from "./token-events-types";
+
+/** Bench's accounts and the recorded pool's, for DLMM Pro's instructions as they ran (test-dlmm-actions.ts). */
+const DLMM_NAMES = await dlmmNames();
 
 /** A distinct, valid address from a seed byte. */
 const address = (seed: number): Address =>
@@ -97,7 +117,7 @@ type Move = {
   /** How the pool's SOL vault and its token vault change. */
   sol?: bigint;
   tokens?: bigint;
-  /** Bench's events in its logs, and whether the logs can be read to their end. */
+  /** Bench's events in it as Bench's reader reads them, and whether they are all of what ran. */
   events?: ParsedBenchEvent[];
   readable?: boolean;
   /** It landed and failed: nothing changes. */
@@ -126,8 +146,8 @@ function world(
 
   /** Every landed transaction in the ledger's order, with its logs. */
   const ledger: WatchTransaction[] = [];
-  /** What the logs of each say, by their first line. */
-  const logs = new Map<string, ParsedLogs>();
+  /** What Bench's reader says of each, by its signature. */
+  const readings = new Map<Signature, ParsedLogs>();
   /** Stretches of slots without a block. */
   const skipped: [bigint, bigint][] = [];
   /** What the pool's vaults hold; null until the launch creates them. */
@@ -221,7 +241,7 @@ function world(
     if (vaults && (vaults.sol < 0n || vaults.tokens < 0n))
       throw new Error("a vault can't hold less than nothing");
     const line = `Program log: ${signature}`;
-    logs.set(line, {
+    readings.set(signature, {
       events: move.events ?? [],
       readable: move.readable ?? true,
     });
@@ -328,19 +348,19 @@ function world(
     leaderOf,
     deps: {
       rpc,
-      // Every event of the transaction, whatever its token: the watch must
-      // pick its own. Only a transaction that was fetched has logs to read
-      // them from: one out of a block has none.
+      // What Bench's reader says of the transaction (`Move.events` and
+      // `Move.readable`): every event of it, whatever its token, so the
+      // watch must pick its own. Asked only of a transaction that was
+      // fetched, with its logs or without them: never of a copy out of a
+      // block, which has neither logs nor instructions.
       async benchEvents(
         transaction: WatchTransaction,
         mint: Address
       ): Promise<ParsedLogs> {
         calls.benchEvents.push({ transaction, mint });
-        const parsed = transaction.logMessages
-          ? logs.get(transaction.logMessages[0])
-          : undefined;
-        if (!parsed) throw new Error("logs of no transaction");
-        return parsed;
+        if (!ledger.includes(transaction))
+          throw new Error("asked of a transaction that wasn't fetched");
+        return readings.get(transaction.signature)!;
       },
       benchPayer: BENCH_PAYER,
     },
@@ -834,18 +854,29 @@ describe("checkPull: what Bench's own events account for", () => {
     ]);
   });
 
-  test("a transaction the node gives no logs for accounts for nothing", async () => {
+  test("a transaction the node gives without logs is asked of Bench's reader all the same: what it reads is excused, what it can't read accounts for nothing", async () => {
     const { w } = launched();
-    const collection = w.add(9_900n, {
+    // As a DAMM v2 collection reads without its logs.
+    const unread = w.add(9_900n, {
       sol: -120_010n,
       events: [collected(120_010n)],
+      readable: false,
     });
-    collection.logMessages = null;
+    unread.logMessages = null;
+    // As a DLMM Pro collection reads without its logs: from its call to itself.
+    const read = w.add(9_950n, {
+      sol: -30_000n,
+      events: [collected(30_000n)],
+    });
+    read.logMessages = null;
     const pull = w.pull(PULL_SLOT);
     expect((await checked(w, pull)).outflows).toEqual([
-      outflowOf(w, collection, 120_010n, 0n),
+      outflowOf(w, unread, 120_010n, 0n),
     ]);
-    expect(w.calls.benchEvents).toEqual([]);
+    expect(w.calls.benchEvents).toEqual([
+      { transaction: unread, mint: MINT },
+      { transaction: read, mint: MINT },
+    ]);
   });
 
   test("another token's events account for nothing here", async () => {
@@ -3478,5 +3509,165 @@ describe("checkPull and pullVerdict together", () => {
         .verdict
     ).toBe("leak suspected");
     expect(w.calls).toEqual(read);
+  });
+});
+
+describe("checkPull with Bench's own reader (program-actions.ts): transactions the node gives without logs", () => {
+  /** The watch's dependencies with Bench's reader of what its program did, as the server wires them (index-tokens-runtime.ts). */
+  const withReader = (w: World) => ({
+    ...w.deps,
+    async benchEvents(transaction: WatchTransaction, mint: Address) {
+      w.calls.benchEvents.push({ transaction, mint });
+      return benchEventsOf(transaction, { mint });
+    },
+  });
+  /** What ran in `transaction`, and its logs as the node gave them: none unless given. */
+  const ranIn = (
+    transaction: WatchTransaction,
+    ran: { logMessages: string[]; instructions: WatchInstruction[] },
+    logs: "whole" | "cut" | "none" = "none"
+  ) => {
+    transaction.instructions = ran.instructions;
+    transaction.logMessages =
+      logs === "whole"
+        ? ran.logMessages
+        : logs === "cut"
+          ? [...ran.logMessages.slice(0, 2), "Log truncated"]
+          : null;
+  };
+
+  test("DLMM Pro: Bench's collection and the owner's claim are excused by the amounts of their calls to themselves, and an earlier pull is the owner's own, logs or none", async () => {
+    for (const logs of ["none", "cut", "whole"] as const) {
+      const { w } = launched();
+      const collection = w.add(9_900n, { sol: -120_010n });
+      ranIn(
+        collection,
+        landedCalls([
+          ranDlmmCollect(DLMM_NAMES, {
+            mint: MINT,
+            feesClaimed: 120_010n,
+            benchFees: 60_005n,
+          }).call,
+        ]),
+        logs
+      );
+      const claim = w.add(9_920n, { sol: -40_000n });
+      ranIn(
+        claim,
+        landedCalls([
+          ranDlmmClaim(DLMM_NAMES, {
+            mint: MINT,
+            feesClaimed: 40_000n,
+            benchFees: 20_000n,
+            paid: 20_000n,
+          }).call,
+        ]),
+        logs
+      );
+      const earlier = w.add(9_940n, { sol: -SOL });
+      ranIn(
+        earlier,
+        landedCalls([ranDlmmPull(DLMM_NAMES, { mint: MINT }).call]),
+        logs
+      );
+      const pull = w.pull(PULL_SLOT);
+      expect(await checkPull(withReader(w), pull)).toEqual({
+        checked: checkOf(pull, []),
+      });
+      expect(w.calls.benchEvents.map(({ transaction }) => transaction)).toEqual(
+        [collection, claim, earlier]
+      );
+    }
+  });
+
+  test("DLMM Pro without logs: an instruction whose call to itself is missing, or another token's, excuses nothing", async () => {
+    const { w } = launched();
+    const spoiled = w.add(9_900n, { sol: -120_010n });
+    ranIn(
+      spoiled,
+      landedCalls([
+        ranDlmmCollect(DLMM_NAMES, {
+          mint: MINT,
+          feesClaimed: 120_010n,
+          benchFees: 60_005n,
+          selfCall: null,
+        }).call,
+      ])
+    );
+    const other = w.add(9_950n, { sol: -40_000n });
+    ranIn(
+      other,
+      landedCalls([
+        ranDlmmCollect(DLMM_NAMES, {
+          mint: OTHER_MINT,
+          feesClaimed: 40_000n,
+          benchFees: 20_000n,
+        }).call,
+      ])
+    );
+    const pull = w.pull(PULL_SLOT);
+    expect(
+      (await checked({ ...w, deps: withReader(w) }, pull)).outflows
+    ).toEqual([
+      outflowOf(w, spoiled, 120_010n, 0n),
+      outflowOf(w, other, 40_000n, 0n),
+    ]);
+  });
+
+  test("DAMM v2 without logs: a collection whose transfers add up, a claim, a restart and an earlier pull excuse nothing, each an outflow in full; with their logs, all are Bench's own", async () => {
+    for (const logs of ["none", "whole"] as const) {
+      const { w } = launched();
+      const collection = w.add(9_900n, { sol: -120_010n });
+      ranIn(collection, landed([ranCollect({ mint: MINT })]), logs);
+      const claim = w.add(9_910n, { sol: -120_010n });
+      ranIn(claim, landed([ranClaim({ mint: MINT })]), logs);
+      const restart = w.add(9_920n, { sol: -16_472n, tokens: 65_888n });
+      ranIn(
+        restart,
+        landed([ranReseed({ mint: MINT, lamports: 16_472n })]),
+        logs
+      );
+      const earlier = w.add(9_940n, { sol: -SOL });
+      ranIn(earlier, landed([ranPull({ mint: MINT, pulls: 1 })]), logs);
+      const pull = w.pull(PULL_SLOT);
+      expect(
+        (await checked({ ...w, deps: withReader(w) }, pull)).outflows
+      ).toEqual(
+        logs === "whole"
+          ? []
+          : [
+              outflowOf(w, collection, 120_010n, 0n),
+              outflowOf(w, claim, 120_010n, 0n),
+              outflowOf(w, restart, 16_472n, 65_888n),
+              outflowOf(w, earlier, SOL, 0n),
+            ]
+      );
+    }
+  });
+
+  test("without logs, a DLMM Pro collection beside a DAMM v2 one of the same token excuses nothing; neither logs nor instructions, nothing either", async () => {
+    const { w } = launched();
+    const both = w.add(9_900n, { sol: -240_020n });
+    ranIn(
+      both,
+      landedCalls([
+        ranDlmmCollect(DLMM_NAMES, {
+          mint: MINT,
+          feesClaimed: 120_010n,
+          benchFees: 60_005n,
+        }).call,
+        asCall(ranCollect({ mint: MINT })),
+      ])
+    );
+    const bare = w.add(9_950n, { sol: -30_000n });
+    bare.logMessages = null;
+    bare.instructions = null;
+    const pull = w.pull(PULL_SLOT);
+    expect(
+      (await checked({ ...w, deps: withReader(w) }, pull)).outflows
+    ).toEqual([
+      outflowOf(w, both, 240_020n, 0n),
+      outflowOf(w, bare, 30_000n, 0n),
+    ]);
   });
 });

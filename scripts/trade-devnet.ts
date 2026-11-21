@@ -24,8 +24,10 @@
  *       on <owner>'s token, what the page relies on:
  *       - a trade that names no referral account lands and fills the same;
  *       - a trade whose minimum is one base unit above what the pool gives
- *         is refused in the simulation with DAMM v2's ExceededSlippage, and
- *         nothing is signed;
+ *         is refused in the simulation with the ExceededSlippage of the
+ *         token's AMM (DAMM v2's 6002, DLMM Pro's 6019: each numbers its own
+ *         errors), and nothing is signed; the page's words for it are the
+ *         AMM's (app/lib/amm/trade-errors.ts);
  *       - a swap that names a referral account which doesn't exist is
  *         refused in the simulation: that is why the page looks first;
  *       - how long the holders request trails a first buy and a last sale.
@@ -40,7 +42,9 @@
  * - Everything else is the page's own: the chain read with the launch
  *   record's check (chain.ts), the quote (quote.ts), the checks before a
  *   trade (plan.ts), the trade itself (client.ts, instructions.ts), the
- *   simulation and the following of it (send.ts).
+ *   simulation and the following of it (send.ts). Each goes through the
+ *   AMM switch (app/lib/amm/), so a token on DLMM Pro is traded, quoted and
+ *   held to its quote on DLMM Pro, with the same steps and checks.
  *
  * Settings come from .env.local (SOLANA_RPC_URL, DATABASE_URL). Dev builds
  * with the fake Turnkey organization only, on a local database: never real
@@ -66,6 +70,7 @@ import {
   quoteBuyOn,
   type TradePool,
 } from "../app/lib/amm/trade";
+import { tradeErrorMessageOn } from "../app/lib/amm/trade-errors";
 import { getTradeInstructionsFor } from "../app/lib/amm/trade-instructions";
 import { feeSharesOf } from "../app/lib/dlmm/quote";
 import { WSOL_MINT_ADDRESS } from "../app/lib/launch-addresses";
@@ -90,10 +95,6 @@ import {
 } from "../app/lib/trade/chain";
 import { makeTrade } from "../app/lib/trade/client";
 import {
-  DAMM_EXCEEDED_SLIPPAGE,
-  tradeErrorMessage,
-} from "../app/lib/trade/errors";
-import {
   findTraderAccounts,
   TRADE_FEE_LAMPORTS,
   type PoolRef,
@@ -107,6 +108,7 @@ import {
   sendTrade,
   TradeSendError,
 } from "../app/lib/trade/send";
+import { slippageErrorOn } from "./lib/dlmm-devnet";
 import {
   generatedMembers,
   generatedMembersOnlyRefusal,
@@ -541,7 +543,7 @@ async function survey(members: readonly GeneratedMember[]) {
     }
     const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     say(
-      `TT ${token.number}: ${priceSol(state.pool.sqrtPrice)} SOL a token; ${formatSol(DEFAULT_BUY_LAMPORTS)} buys ${quote ? formatTokens(quote.amountOut) : "nothing"} at a fee of ${quote ? formatFee(quote.feeNumerator) : "?"}; ${formatTokens(maxSellTokensOn(state.pool))} tokens can be sold at the most`
+      `TT ${token.number}${state.venue.amm === "dlmm" ? " (on DLMM Pro)" : ""}: ${priceSol(state.pool.sqrtPrice)} SOL a token; ${formatSol(DEFAULT_BUY_LAMPORTS)} buys ${quote ? formatTokens(quote.amountOut) : "nothing"} at a fee of ${quote ? formatFee(quote.feeNumerator) : "?"}; ${formatTokens(maxSellTokensOn(state.pool))} tokens can be sold at the most`
     );
   }
   for (const member of members) {
@@ -728,9 +730,11 @@ async function checks(
     );
   }
 
-  // 2. A minimum the pool can't meet: refused in the simulation.
+  // 2. A minimum the pool can't meet: refused in the simulation, with the
+  //    program error of the token's AMM.
   {
     const state = await stateOf(trader, token, setting.treasury);
+    const slippage = slippageErrorOn(state.venue.amm);
     const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     const signedBefore = trader.signed;
     const outcome = quote
@@ -755,14 +759,14 @@ async function checks(
           () => ({ said: "sent", told: "" }),
           (error: unknown) => ({
             said: reasonOf(error),
-            told: tradeErrorMessage(error),
+            told: tradeErrorMessageOn(error, state.venue.amm),
           })
         )
       : { said: "no quote", told: "" };
     say(`${name}: a buy for one base unit more than the pool gives`);
     check(
-      "refused in the simulation with DAMM v2's ExceededSlippage, and nothing signed",
-      outcome.said === `refused, program error ${DAMM_EXCEEDED_SLIPPAGE}` &&
+      `refused in the simulation with ${slippage.name}, and nothing signed`,
+      outcome.said === `refused, program error ${slippage.code}` &&
         trader.signed === signedBefore,
       outcome.said
     );

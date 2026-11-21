@@ -87,6 +87,14 @@ export type Claimable = FeePreview & {
   refusal: ClaimRefusal | null;
   /** Whether a claim would go through: `refusal` is null. */
   payable: boolean;
+  /**
+   * Only on DLMM Pro, only where it is so: DLMM Pro opened the token's pool
+   * to everyone (app/lib/dlmm/pool.ts: dlmmPoolOpened). It earns the owner
+   * no more fees, and a claim pays out only what already waits for them in
+   * the token's SOL vault; with nothing waiting, `refusal` is
+   * `claims_ended`.
+   */
+  opened?: true;
 };
 
 /**
@@ -97,8 +105,11 @@ export type Claimable = FeePreview & {
  * A token on DLMM Pro (`dlmm`: its pool's accounts as its DLMM Pro record
  * names them) is read the same way, from its pool, its two tick arrays, the
  * position, the SOL vault, Bench's fee account and the owner's wallet in one
- * request (app/lib/dlmm/fee-read.ts); a pool DLMM Pro opened is refused
- * with `claims_ended`.
+ * request (app/lib/dlmm/fee-read.ts). A pool DLMM Pro opened earns the
+ * owner no more fees: a claim of it makes no call into the pool and pays
+ * only what waits in the token's SOL vault (their half of fees Bench
+ * collected before, payouts their wallet couldn't take). It is refused with
+ * `claims_ended` only where nothing waits; otherwise the usual rules apply.
  */
 export async function loadClaimable(
   reader: FeeChainReader,
@@ -188,12 +199,19 @@ async function loadDlmmClaimable(
   const fees = dlmmFeesOf({
     address: token.dlmm.pool,
     mint: token.mint,
+    bench: {
+      tokenState: bench.tokenState,
+      reserveX: token.dlmm.reserveX,
+      reserveY: token.dlmm.reserveY,
+    },
     pool,
     floorTickArray,
     topTickArray,
     position,
   });
   if (!fees) return null;
+  // An opened pool's fees are no longer claimed: what waits is all a claim
+  // pays.
   const preview = previewFees({
     fees: fees.opened ? 0n : fees.lamports,
     saleVaultLamports: saleVault?.lamports ?? 0n,
@@ -201,14 +219,16 @@ async function loadDlmmClaimable(
     rentMinimum,
   });
   const walletLamports = wallet?.lamports ?? 0n;
-  const refusal = fees.opened
-    ? "claims_ended"
-    : claimRefusal(preview.owner, walletLamports, rentMinimum);
+  const refusal =
+    fees.opened && preview.owner === 0n
+      ? "claims_ended"
+      : claimRefusal(preview.owner, walletLamports, rentMinimum);
   return {
     ...preview,
     walletLamports,
     rentMinimum,
     refusal,
     payable: refusal === null,
+    ...(fees.opened ? { opened: true as const } : {}),
   };
 }

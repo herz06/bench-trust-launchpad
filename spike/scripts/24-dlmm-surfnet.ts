@@ -148,12 +148,29 @@ const SDK_VERSION = "0.1.3";
 
 const REPO = path.resolve(__dirname, "..", "..");
 const INTERFACE_FILE = path.join(REPO, "anchor", "idls", "dlmm_pro.json");
-/** Mainnet's DLMM Pro build, which the surfnet was given (scripts/lib/surfnet.ts). */
-const FIXTURE_FILE = path.join(
-  REPO,
-  ...["anchor", "programs", "bench", "tests", "fixtures", "dlmm_pro.so"]
-);
-const RESULT_FILE = path.join(REPO, "spike", "results", "24-dlmm-surfnet.json");
+/**
+ * The DLMM Pro build the surfnet must run: mainnet's, which an offline
+ * surfnet is given (scripts/lib/surfnet.ts), or the one DLMM_PRO_SO names,
+ * for a surfnet that forks another cluster (devnet runs another build:
+ * docs/dlmm-pro.md, section 2, item 6). Such a run writes its counts to a
+ * file of its own, named after the build's hash.
+ */
+const OTHER_BUILD = process.env.DLMM_PRO_SO;
+const FIXTURE_FILE = OTHER_BUILD
+  ? path.resolve(OTHER_BUILD)
+  : path.join(
+      REPO,
+      ...["anchor", "programs", "bench", "tests", "fixtures", "dlmm_pro.so"]
+    );
+const resultFileFor = (programSha256: string) =>
+  path.join(
+    REPO,
+    "spike",
+    "results",
+    OTHER_BUILD
+      ? `24-dlmm-surfnet-${programSha256.slice(0, 8)}.json`
+      : "24-dlmm-surfnet.json"
+  );
 
 // -------------------------------------------------------------- the chain
 
@@ -1277,6 +1294,17 @@ async function replay(
           }
           break;
         }
+        case "evtsetpoolstatus":
+          // Meteora's operator switched the pool's swaps or its adding of
+          // liquidity off or on (`set_pool_status`; docs/dlmm-pro.md,
+          // section 2, item 9; the tests' stand-in operator signs it): no
+          // price or liquidity moves.
+          link(
+            `${where} EvtSetPoolStatus`,
+            state !== null,
+            () => "before the pool's creation"
+          );
+          break;
         case "evtopenlimitorder":
         case "evtcancellimitorder":
         case "evtcloselimitorder":
@@ -1393,20 +1421,25 @@ async function loadChain(): Promise<Chain> {
     });
   }
 
+  // Each Bench token's holders, by its mint: a surfnet that forks a cluster
+  // would hand a request for every token account on to that cluster.
   const holders = new Map<
     string,
     { address: PublicKey; owner: PublicKey; amount: bigint }[]
   >();
-  for (const account of await programAccounts(TOKEN_PROGRAM_ID, [
-    { dataSize: 165 },
-  ])) {
-    const mint = keyAt(account.data, 0).toBase58();
-    const list = holders.get(mint) ?? [];
-    list.push({
+  for (const token of tokens) {
+    const mint = token.record.mint.toBase58();
+    if (holders.has(mint)) continue;
+    const list = (
+      await programAccounts(TOKEN_PROGRAM_ID, [
+        { dataSize: 165 },
+        { memcmp: { offset: 0, bytes: mint } },
+      ])
+    ).map((account) => ({
       address: account.address,
       owner: keyAt(account.data, 32),
       amount: account.data.readBigUInt64LE(64),
-    });
+    }));
     holders.set(mint, list);
   }
 
@@ -2905,14 +2938,17 @@ async function tradesPart(chain: Chain): Promise<void> {
     ].filter(
       (address, n, all) => all.findIndex((other) => other.equals(address)) === n
     );
+    // A program's address can hold SOL too (on a copy of devnet DLMM Pro's
+    // pool authority does): a wallet is a key on the curve.
     const wallets = (await accountsOf(candidates)).found
       .map((account, n) => ({ address: candidates[n], account }))
       .filter(
-        ({ account }) =>
+        ({ address, account }) =>
           account !== null &&
           account.owner.equals(system) &&
           account.data.length === 0 &&
-          account.lamports > MARGIN
+          account.lamports > MARGIN &&
+          PublicKey.isOnCurve(address.toBytes())
       );
     // The seller: the wallet that holds the most of the token. The buyer: a
     // holder of the token first, in the same order, then whoever paid for a
@@ -3424,10 +3460,11 @@ function printAndWrite(chain: Chain, programSha256: string): void {
     })),
   };
   const body = JSON.stringify(result, null, 2) + "\n";
-  fs.mkdirSync(path.dirname(RESULT_FILE), { recursive: true });
-  fs.writeFileSync(RESULT_FILE, body);
+  const resultFile = resultFileFor(programSha256);
+  fs.mkdirSync(path.dirname(resultFile), { recursive: true });
+  fs.writeFileSync(resultFile, body);
   console.log(
-    `${path.relative(REPO, RESULT_FILE).split(path.sep).join("/")}: written (${body.length} bytes)`
+    `${path.relative(REPO, resultFile).split(path.sep).join("/")}: written (${body.length} bytes)`
   );
   if (failed > 0 || never.length > 0) process.exitCode = 1;
 }
@@ -3469,7 +3506,9 @@ async function main(): Promise<void> {
     !programData.data.subarray(45 + fixture.length).every((byte) => byte === 0)
   )
     throw new Error(
-      "the surfnet's DLMM Pro isn't mainnet's build (the fixture)"
+      OTHER_BUILD
+        ? `the surfnet's DLMM Pro isn't the build DLMM_PRO_SO names (${OTHER_BUILD})`
+        : "the surfnet's DLMM Pro isn't mainnet's build (the fixture)"
     );
   const programSha256 = createHash("sha256").update(fixture).digest("hex");
   if (!(await accountOf(BENCH_PROGRAM))?.executable)

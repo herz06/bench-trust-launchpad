@@ -7,9 +7,15 @@
  *
  * Test-only: no module of the app imports this.
  */
-import { address, getBase64Encoder, type Address } from "@solana/kit";
+import {
+  address,
+  getAddressEncoder,
+  getBase64Encoder,
+  type Address,
+} from "@solana/kit";
 import fc from "fast-check";
 import type { TradeQuote } from "../trade/quote";
+import { DLMM_POOL_HEADER_SIZE } from "./accounts";
 import { benchPoolOf, type BenchPoolInput, type DlmmBenchPool } from "./pool";
 import { DLMM_PRO_PROGRAM_ADDRESS, type DlmmAccount } from "./program";
 import vectors from "./sdk-parity.vectors.json";
@@ -30,6 +36,25 @@ export const owned = (data: Uint8Array): DlmmAccount => ({
   owner: DLMM_PRO_PROGRAM_ADDRESS,
   data,
 });
+
+/**
+ * A recorded pool's bytes as the pool of another token state. A test's
+ * made-up owner has a token on a recorded pool, whose access rule names the
+ * recorded token's state as the one address that may add and remove
+ * liquidity; the program holds an opened pool to that (fees.rs), and so does
+ * the app (fee-read.ts), so a made-up world names its own token state there.
+ */
+export function poolOfTokenState(
+  pool: Uint8Array,
+  tokenState: Address
+): Uint8Array {
+  const key = getAddressEncoder().encode(tokenState);
+  const data = Uint8Array.from(pool);
+  // The access rule after the header: swaps, adding, removing (32 bytes each).
+  data.set(key, DLMM_POOL_HEADER_SIZE + 32);
+  data.set(key, DLMM_POOL_HEADER_SIZE + 64);
+  return data;
+}
 
 export type StateVector = (typeof vectors.states)[number];
 export type TradeVector = StateVector["buys"][number];

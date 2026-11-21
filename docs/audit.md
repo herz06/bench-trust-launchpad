@@ -69,9 +69,9 @@ The accepted ones are said where they apply. The main places:
 ## How to build and test
 
 - **Toolchain,** pinned and checksummed in `scripts/ci/install-solana-toolchain.sh`: Solana CLI, platform-tools, Anchor 1.2.2 and Surfpool; Rust from `anchor/rust-toolchain.toml`.
-- **The program:** `cd anchor && anchor build --ignore-keys`, then `cargo test` (294 tests). Longer runs: `PROPTEST_CASES` and `PROPTEST_RNG_SEED` for the properties; `BENCH_SEQUENCES`, `BENCH_SEQUENCES_STEPS` and `BENCH_SEQUENCES_SEED` for the random sequences (a failure names its seed, which replays it); `BENCH_PROGRAM_SO` runs the tests against another build; `BENCH_WRITE_SUBSTITUTIONS=1` and `BENCH_WRITE_VECTORS=1` write the records anew. Coverage: the command in `README.md`.
+- **The program:** `cd anchor && anchor build --ignore-keys`, then `cargo test` (294 tests). Longer runs: `PROPTEST_CASES` and `PROPTEST_RNG_SEED` for the properties; `BENCH_SEQUENCES`, `BENCH_SEQUENCES_STEPS` and `BENCH_SEQUENCES_SEED` for the random sequences (a failure names its seed, which replays it); `BENCH_PROGRAM_SO` runs the tests against another build, `DLMM_PRO_SO` against another build of DLMM Pro; `BENCH_WRITE_SUBSTITUTIONS=1` and `BENCH_WRITE_VECTORS=1` write the records anew. Coverage: the command in `README.md`.
 - **The app:** `npm test` (unit tests; `PROPERTY_RUNS` and `PROPERTY_SEED` for longer property runs), and `npm run test:e2e` against a local Surfpool with the environment CI sets (`.github/workflows/ci.yml`, the program job).
-- **The live DAMM v2:** `.github/workflows/live-damm.yml` checks every week that mainnet's DAMM v2 is the build the tests run, and runs the end-to-end tests against it on a mainnet fork.
+- **The live programs:** `.github/workflows/live-programs.yml` checks every week that mainnet's DAMM v2 and DLMM Pro are the builds the tests run and that Token-2022 hasn't changed, and runs both AMMs' end-to-end tests against the live programs on mainnet forks when one did (decided 2026-11-21; until then DAMM v2's ran every week).
 
 ## Devnet
 

@@ -23,7 +23,7 @@
     "settle-sales": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/settle-sales.ts",
     "setup": "npm run anchor-build && npm run codama:js",
     "start": "next start",
-    "test": "bun test --conditions=react-server ./app",
+    "test": "bun test --conditions=react-server ./app ./scripts/lib",
     "test:e2e": "bun test --conditions=react-server ./tests/e2e",
     "test:e2e:dlmm": "bun test --conditions=react-server ./tests/dlmm-e2e",
     "trade:devnet": "node --env-file-if-exists=.env.local --conditions=react-server --experimental-transform-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./scripts/resolve-ts.mjs scripts/trade-devnet.ts",

@@ -11,7 +11,7 @@
 mod common;
 
 use bench::math::U256;
-use bench::{dlmm_pro, BenchError, Pulled};
+use bench::{dlmm_pro, BenchError, FeesClaimed, Pulled};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::payouts::stranger;
@@ -35,6 +35,9 @@ const MAX_TRACE: usize = 64;
 const PULL_FEE: u64 = 15_000;
 /// A pull that only claims and pays makes this many calls.
 const SHORT_PULL_TRACE: usize = 10;
+/// Fee, in lamports, of a claim's transaction: Bench's payer and the owner
+/// sign.
+const CLAIM_FEE: u64 = 10_000;
 
 /// A launched token. Its treasury is set, as launches require, and the
 /// owner's wallet is empty, as most owners' are.
@@ -486,25 +489,7 @@ fn a_pool_bought_empty_is_opened_by_dlmm_pro_and_refused_from_then_on() {
         assert_eq!(pad.dlmm_position().unlocked_liquidity, liquidity);
         assert_eq!(reached(&pad), 0);
 
-        // The buyer has to hit the top's price exactly: a buy that would go
-        // past it is refused whole, and one that stops short leaves the pool
-        // closed. Here: the largest pieces that land, each a power of two so
-        // that any amount can be made up, down to two lamports (one lamport
-        // is all fee).
-        let mut spent = 0u64;
-        let mut piece = 1u64 << 54;
-        while piece > 1 {
-            let price = pad.dlmm_pool().0.sqrt_price;
-            match pad.try_dlmm_buy(&trader, piece) {
-                Ok(_) => {
-                    spent += piece;
-                    if pad.dlmm_pool().0.sqrt_price == price {
-                        piece /= 2;
-                    }
-                }
-                Err(_) => piece /= 2,
-            }
-        }
+        let spent = buy_the_range_empty(&mut pad, &trader);
         // The range is bought empty: the price is the top's, to the last
         // digit, and DLMM Pro has marked the target as reached.
         assert_eq!(spent, costs);
@@ -512,9 +497,11 @@ fn a_pool_bought_empty_is_opened_by_dlmm_pro_and_refused_from_then_on() {
         assert_eq!((pool.sqrt_price, pool.liquidity), (TOP_SQRT_PRICE, 0));
         assert_eq!(access.slots[1].1[0], 1);
         // The pool no longer reads as the one Bench created, closed to
-        // everyone but the token state, and Bench's instructions refuse it.
+        // everyone but the token state: the collection and the pull refuse
+        // it. The owner's claim would pay what waits in the token's SOL
+        // vault, and here nothing does (the next test has something waiting).
         fails_bench(pad.try_dlmm_collect(), 0, BenchError::UnexpectedDlmmPool);
-        fails_bench(pad.try_dlmm_claim(), 0, BenchError::UnexpectedDlmmPool);
+        fails_bench(pad.try_dlmm_claim(), 0, BenchError::NothingToClaim);
         fails_bench(pad.try_dlmm_pull(), 1, BenchError::UnexpectedDlmmPool);
 
         // For good: the buyer sells everything back and has all but the
@@ -536,6 +523,82 @@ fn a_pool_bought_empty_is_opened_by_dlmm_pro_and_refused_from_then_on() {
         fails_bench(pad.try_dlmm_pull(), 1, BenchError::UnexpectedDlmmPool);
         assert_supply(&pad, &[&trader]);
     }
+}
+
+/// Buys `pad`'s range empty with `trader`'s SOL, which takes a buy that ends
+/// exactly on the top's price: one that would go past it is refused whole,
+/// and one that stops short leaves the pool closed. The largest pieces that
+/// land, each a power of two so that any amount can be made up, down to two
+/// lamports (one lamport is all fee). Returns what was spent.
+fn buy_the_range_empty(pad: &mut Launchpad, trader: &Trader) -> u64 {
+    let mut spent = 0u64;
+    let mut piece = 1u64 << 54;
+    while piece > 1 {
+        let price = pad.dlmm_pool().0.sqrt_price;
+        match pad.try_dlmm_buy(trader, piece) {
+            Ok(_) => {
+                spent += piece;
+                if pad.dlmm_pool().0.sqrt_price == price {
+                    piece /= 2;
+                }
+            }
+            Err(_) => piece /= 2,
+        }
+    }
+    spent
+}
+
+#[test]
+fn an_opened_pool_pays_its_owner_what_waits_and_calls_nothing_in_dlmm_pro() {
+    // What waits for the owner in the token's SOL vault (their half of the
+    // fees Bench collected, and any payout their wallet couldn't take) isn't
+    // stuck once DLMM Pro opens the pool (part 10, before any audit): the
+    // owner's claim pays it, claims nothing more and calls nothing in DLMM
+    // Pro. Bench's collection and the pull still refuse the pool, for good.
+    let (mut pad, trader) = nearly_sold_out(&[100 * SOL, 10_000 * SOL, 50_000 * SOL, 9_000_000]);
+    // Bench collects the fees of those trades: the owner's half waits.
+    pad.dlmm_buy(&trader, SOL);
+    let collected = pad.dlmm_collect();
+    let waiting = pad.waiting();
+    assert!(waiting > 0);
+    assert_eq!(waiting, collected.pool_paid - collected.bench_gained);
+    buy_the_range_empty(&mut pad, &trader);
+    assert_eq!(pad.dlmm_pool().1.slots[1].1[0], 1);
+
+    let a = pad.dlmm_addresses();
+    let accounts_before: Vec<_> = [a.pool, a.position, a.reserve_x, a.reserve_y]
+        .iter()
+        .map(|address| pad.env.svm.get_account(address).unwrap())
+        .collect();
+    let claimed = pad.dlmm_claim();
+
+    // Exactly what waited, and nothing claimed: nothing for Bench either.
+    assert_eq!(claimed.owner_gained, waiting);
+    assert_eq!((claimed.bench_gained, claimed.pool_paid), (0, 0));
+    assert_eq!(claimed.vault_after, pad.env.rent_exempt(0));
+    let events = cpi_events::<FeesClaimed>(&claimed.meta);
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!((event.mint, event.owner), (pad.mint, pad.owner.pubkey()));
+    assert_eq!((event.fees_claimed, event.bench_fees, event.paid), (0, 0, waiting));
+    // Nothing in DLMM Pro was called: no call of it in the log, and the
+    // pool, the position and its two token accounts are as they were.
+    let dlmm = dlmm_pro::ID.to_string();
+    assert!(!claimed.meta.logs.iter().any(|line| line.contains(&dlmm)));
+    for (address, before) in [a.pool, a.position, a.reserve_x, a.reserve_y].iter().zip(&accounts_before) {
+        assert_eq!(&pad.env.svm.get_account(address).unwrap(), before);
+    }
+    // The wrapped-SOL account came and went, and Bench's payer has its rent
+    // back: it paid the fee only.
+    assert!(!pad.exists(&pull_wsol_pda(&pad.mint)));
+    assert_eq!(claimed.payer_spent, CLAIM_FEE);
+
+    // Nothing waits now, so a second claim is refused; the collection and
+    // the pull refuse the opened pool as before.
+    fails_bench(pad.try_dlmm_claim(), 0, BenchError::NothingToClaim);
+    fails_bench(pad.try_dlmm_collect(), 0, BenchError::UnexpectedDlmmPool);
+    fails_bench(pad.try_dlmm_pull(), 1, BenchError::UnexpectedDlmmPool);
+    assert_supply(&pad, &[&trader]);
 }
 
 #[test]

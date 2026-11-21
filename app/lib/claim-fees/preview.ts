@@ -94,10 +94,11 @@ export type ClaimRefusal =
   /** The payout is below CLAIM_MIN_PAYOUT_LAMPORTS: Bench's rule, not the program's. */
   | "below_minimum"
   /**
-   * DLMM Pro only: DLMM Pro opened the token's pool to everyone, and the
-   * program refuses every claim of it, for good (`UnexpectedDlmmPool`;
-   * docs/dlmm-pro.md, section 2, item 6). Never from `claimRefusal`: the
-   * readers of the pool say it.
+   * DLMM Pro only: DLMM Pro opened the token's pool to everyone, and nothing
+   * waits for the owner in the token's SOL vault. Such a pool earns them no
+   * more fees, and the program's claim of it pays out only what waits there
+   * (docs/dlmm-pro.md, section 2, item 6): nothing is left to claim. Never
+   * from `claimRefusal`: the readers of the pool say it.
    */
   | "claims_ended";
 

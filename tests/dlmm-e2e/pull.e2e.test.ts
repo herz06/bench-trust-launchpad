@@ -13,13 +13,16 @@
  *   validator, through the relay's own check).
  * - Dust: a position holding less than the pull's order needs stays.
  * - A claim pays exactly what the owner's page showed.
- * - A pool DLMM Pro opened (its mark written with a surfnet cheat code): the
- *   page's two states, and both relays refuse.
+ * - A pool DLMM Pro opened (its mark written with a surfnet cheat code)
+ *   after Bench collected: the owner's half waits, and their claim through
+ *   the page and the relay pays exactly that without touching the pool;
+ *   then claims have ended, and the pull stays ended.
  * - A pool Meteora paused, with DLMM Pro's own `set_pool_status` signed by a
  *   stand-in operator, in each state (swaps off, adding off, both): trades
- *   stop while swaps are off, the pull in every state ("trusted with" 0);
- *   the owner's claim and Bench's collection go on; switched on again, a
- *   pull lands on the floor.
+ *   stop while swaps are off, the pull in every state ("trusted with" 0, and
+ *   the owner's page says the pool is paused); the owner's claim and Bench's
+ *   collection go on; switched on again, the page offers the pull, and it
+ *   lands on the floor.
  * - Run 4's second half: whether the surfnet cuts a pull's log.
  *
  *   DLMM_E2E_RPC=http://127.0.0.1:8897 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so \
@@ -38,9 +41,26 @@ import {
   type Claimable,
 } from "@/app/lib/claim-fees/chain";
 import { claimFees, type AskedClaim } from "@/app/lib/claim-fees/client";
+import {
+  toWatchTransaction,
+  type RpcTransaction,
+} from "@/app/lib/chain/transactions";
 import { decodeDlmmPool, DLMM_POOL_HEADER_SIZE } from "@/app/lib/dlmm/accounts";
-import { findDlmmOrderAddresses } from "@/app/lib/dlmm/bench-addresses";
-import { createPullChainReader, loadPullInput } from "@/app/lib/pull/chain";
+import {
+  dlmmPoolAccountsOf,
+  findDlmmOrderAddresses,
+} from "@/app/lib/dlmm/bench-addresses";
+import {
+  claimBoxOf,
+  claimRefusalText,
+  myTokenOf,
+  pullBoxOf,
+} from "@/app/lib/my-token/screen";
+import {
+  createPullChainReader,
+  loadPullInput,
+  type PullReadiness,
+} from "@/app/lib/pull/chain";
 import {
   pullLiquidity,
   PullRequestError,
@@ -57,6 +77,7 @@ import {
 import { prepareClaimFees } from "@/app/lib/server/claim-fees-relay";
 import { createClaimFeesRpc } from "@/app/lib/server/claim-fees-runtime";
 import { readMarketSnapshot } from "@/app/lib/server/market-chain";
+import { readBenchActions } from "@/app/lib/server/program-actions";
 import { handlePullRelay } from "@/app/lib/server/pull-handler";
 import {
   createPullRpc,
@@ -120,6 +141,8 @@ import {
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 /** Where DLMM Pro marks that the pool's access rule reached its target (app/lib/dlmm/pool.ts: dlmmPoolOpened). */
 const OPENED_AT = DLMM_POOL_HEADER_SIZE + 96 + 17;
+/** The pool's status, what Meteora's operators switched off (app/lib/dlmm/accounts.ts: `poolStatus`, a u16). */
+const POOL_STATUS_AT = 566;
 /**
  * The least a transfer can leave at a new address (an empty account's rent)
  * and an SPL Token account's rent (what Bench's payer lends for the pull's
@@ -209,9 +232,55 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       });
     };
 
-  /** The owner pulls from what their page loaded: passkey, wallet, then Bench. */
-  async function pullFrom(ownerId: string): Promise<PullOutcome> {
-    const loaded = await page(ownerId);
+  /**
+   * The owner's page as it read the chain just before their pool was
+   * paused: the pool's status as it was then, nothing switched off, and
+   * everything else as it is now. The page reads every 20 seconds, so a pull
+   * from such a read can reach Bench while the pool is paused.
+   */
+  const pageBeforePause =
+    (pool: Address) =>
+    (ownerId: string): Promise<PullReadiness> => {
+      const reader = createPullChainReader(RPC!);
+      return loadPullInput(
+        {
+          ...reader,
+          async account(at) {
+            const found = await reader.account(at);
+            if (at !== pool || !found) return found;
+            const data = Uint8Array.from(found.data);
+            data.fill(0, POOL_STATUS_AT, POOL_STATUS_AT + 2);
+            return { ...found, data };
+          },
+        },
+        pageConfig(),
+        world.walletOf(ownerId)
+      );
+    };
+
+  /** What the owner's page shows in its pull box, from a read of it ("trusted with" as the market has it). */
+  async function pullBox(
+    ownerId: string,
+    mint: Address,
+    loaded: PullReadiness
+  ) {
+    const at = Date.now();
+    return pullBoxOf({
+      view: myTokenOf(loaded, Number(world.clock)),
+      readiness: loaded,
+      loadedAt: at,
+      nowMs: at,
+      trustedLamports: await trustedWith(ownerId, mint),
+      prepared: true,
+    });
+  }
+
+  /** The owner pulls from what their page loaded (or `read` says it loaded): passkey, wallet, then Bench. */
+  async function pullFrom(
+    ownerId: string,
+    read: (ownerId: string) => Promise<PullReadiness> = page
+  ): Promise<PullOutcome> {
+    const loaded = await read(ownerId);
     if (loaded.status !== "ready")
       throw new Error(`the page has no pull ready: ${loaded.status}`);
     await world.tick();
@@ -270,7 +339,9 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
     const loaded = await page(ownerId);
     return loaded.status === "ready"
       ? loaded.input.dlmm
-      : loaded.status === "no-pull-keys" || loaded.status === "pool-opened"
+      : loaded.status === "no-pull-keys" ||
+          loaded.status === "pool-opened" ||
+          loaded.status === "pool-paused"
         ? loaded.dlmm
         : undefined;
   }
@@ -790,11 +861,27 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
   );
 
   test(
-    "a pool DLMM Pro opened: the owner's page says pulls and claims have ended, and both relays refuse",
+    "a pool DLMM Pro opened after Bench collected: the owner's page says pulls have ended and offers what waits; the claim through the page and the relay pays exactly that, without touching the pool; then claims have ended, and both stay so",
     async () => {
       const { owner, mint } = await launchedToken("opened", [SOL]);
       await world.buy(await world.trader(), mint, SOL);
       const { record } = await world.dlmmPool(mint);
+
+      // Bench collects its half while the pool is closed: the owner's half
+      // then waits in the token's SOL vault.
+      const upkeep = {
+        accounts: createAccountReader(RPC!),
+        sender: world.sender(),
+      };
+      const due = await claimable(owner, mint);
+      expect(due.bench).toBeGreaterThan(0n);
+      expect(await collectFees(mint, upkeep, { minLamports: 1n })).toEqual({
+        status: "collected",
+        lamports: due.bench,
+      });
+      const waiting = (await claimable(owner, mint)).waiting;
+      expect(waiting).toBe(due.owner);
+
       // DLMM Pro's mark that the target was reached, written by hand: the
       // real way there is buying the whole range.
       const found = (await world.account(record.pool))!;
@@ -806,6 +893,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         data,
       });
 
+      // The owner's page: pulls have ended, and what waits is offered.
       const loaded = await page(owner);
       expect(loaded.status).toBe("pool-opened");
       const shown = await loadClaimable(
@@ -818,8 +906,93 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           dlmm: loaded.status === "pool-opened" ? loaded.dlmm : null,
         }
       );
-      expect(shown?.refusal).toBe("claims_ended");
+      expect(shown).toMatchObject({
+        fees: 0n,
+        bench: 0n,
+        waiting,
+        owner: waiting,
+        refusal: null,
+        payable: true,
+        opened: true,
+      });
+      const view = myTokenOf(loaded, Number(world.clock));
+      expect(claimBoxOf(view, shown, String)).toEqual({
+        kind: "offer",
+        payout: waiting,
+        opened: true,
+      });
+      expect(await pullBox(owner, mint, loaded)).toEqual({ kind: "ended" });
       expect(await trustedWith(owner, mint)).toBe(0n);
+      // Bench's collection stays refused: nothing is read to collect.
+      expect(
+        await readCollectableFees(
+          { owner: world.walletOf(owner), mint },
+          upkeep
+        )
+      ).toBe(0n);
+
+      // The claim, as the page sends it through Bench's routes: it pays
+      // exactly what waited, and the pool and the position are as they were.
+      const before = {
+        wallet: await world.balance(world.walletOf(owner)),
+        pool: (await world.account(record.pool))!.data,
+        position: (await world.account(record.position))!.data,
+      };
+      const claimed = await claimFees(await askedClaim(owner, mint), {
+        fetch: benchClaims(owner),
+        signTransaction: (wire) => world.signAsMember(owner, wire),
+      });
+      world.sent.push(claimed.signature as Signature);
+      expect(claimed.payout).toEqual({ owner: waiting, bench: 0n });
+      expect(await world.balance(world.walletOf(owner))).toBe(
+        before.wallet + waiting
+      );
+      expect((await world.account(record.pool))!.data).toEqual(before.pool);
+      expect((await world.account(record.position))!.data).toEqual(
+        before.position
+      );
+      // Its event, read as Bench's records read it: no fees, none for Bench,
+      // and what waited paid.
+      const signature = claimed.signature as Signature;
+      const { actions, unreadable } = readBenchActions(
+        toWatchTransaction(
+          signature,
+          (await transactionOf(signature)) as unknown as RpcTransaction
+        ),
+        { mint }
+      );
+      expect(unreadable).toBe(false);
+      expect(actions).toEqual([
+        {
+          kind: "fees_claimed",
+          event: {
+            kind: "fees_claimed",
+            mint,
+            feesClaimed: 0n,
+            benchFees: 0n,
+            paid: waiting,
+          },
+        },
+      ]);
+
+      // Nothing waits now: the next claim box says claims have ended, Bench
+      // refuses a claim, and the pull stays ended.
+      const again = await page(owner);
+      expect(again.status).toBe("pool-opened");
+      const after = await claimable(owner, mint);
+      expect(after).toMatchObject({
+        fees: 0n,
+        owner: 0n,
+        refusal: "claims_ended",
+        payable: false,
+        opened: true,
+      });
+      expect(
+        claimBoxOf(myTokenOf(again, Number(world.clock)), after, String)
+      ).toEqual({
+        kind: "refused",
+        why: claimRefusalText("claims_ended", String, after),
+      });
       await expect(
         prepareClaimFees(
           { id: owner },
@@ -832,6 +1005,8 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           }
         )
       ).rejects.toMatchObject({ code: "claims_ended" });
+      expect(await pullBox(owner, mint, again)).toEqual({ kind: "ended" });
+      expect(await trustedWith(owner, mint)).toBe(0n);
     },
     TIMEOUT_MS
   );
@@ -946,11 +1121,26 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         });
         expect(box === null).toBe(swapsOff);
 
+        // The owner's page: no pull while anything is switched off, and it
+        // says so, where it used to say there was nothing to pull.
+        const loaded = await page(owner);
+        expect(loaded).toEqual({
+          status: "pool-paused",
+          mint,
+          pool: record.pool,
+          pulls: 0,
+          dlmm: await dlmmPoolAccountsOf(record),
+        });
+        expect(await pullBox(owner, mint, loaded)).toEqual({ kind: "paused" });
+
         // The fees: the owner's page reads them, Bench's collection takes
         // its half, the owner's claim pays theirs, each to the lamport.
         const shown = await claimable(owner, mint);
         expect(shown.fees).toBeGreaterThan(0n);
         expect(shown.payable).toBe(true);
+        expect(
+          claimBoxOf(myTokenOf(loaded, Number(world.clock)), shown, String)
+        ).toEqual({ kind: "offer", payout: shown.owner });
         expect(
           await readCollectableFees(
             { owner: world.walletOf(owner), mint },
@@ -975,9 +1165,17 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
 
         // The pull: DLMM Pro refuses it in every such state, so "trusted
         // with" says 0, and the owner's page offers none (my-token/screen.ts).
+        // One built from a read just before the pause, sent anyway, is
+        // refused in simulation.
         expect(await trustedWith(owner, mint)).toBe(0n);
         await fundForPull(owner);
-        const refused = await pullFrom(owner).then(
+        expect(await pullBox(owner, mint, await page(owner))).toEqual({
+          kind: "paused",
+        });
+        const refused = await pullFrom(
+          owner,
+          pageBeforePause(record.pool)
+        ).then(
           () => null,
           (error: unknown) => error
         );
@@ -992,10 +1190,14 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         await setDlmmPoolStatus(RPC!, record.pool, 0, operator);
       }
 
-      // Switched on again: a buy, and a pull that lands on the floor.
+      // Switched on again: a buy, the page offers the pull, and it lands on
+      // the floor.
       await world.buy(trader, mint, SOL);
       expect(await trustedWith(owner, mint)).toBeGreaterThan(0n);
       await fundForPull(owner);
+      const reopened = await page(owner);
+      expect(reopened.status).toBe("ready");
+      expect(await pullBox(owner, mint, reopened)).toEqual({ kind: "offer" });
       await pull(owner);
       const { pool } = await world.dlmmPool(mint);
       expect(pool!.sqrtPrice).toBe(record.floorSqrtPrice);

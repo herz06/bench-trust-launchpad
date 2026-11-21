@@ -54,6 +54,8 @@ import {
   DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../dlmm/claim";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { poolOfTokenState } from "../dlmm/test-pools";
+import { loadMyToken } from "../my-token/load";
 import {
   buildDlmmWithdrawAllInstruction,
   DLMM_PULL_COMPUTE_UNIT_LIMIT,
@@ -86,6 +88,10 @@ const RENT = 890_880n;
 const CHAIN_TIME = 1_800_000_123n;
 /** Where DLMM Pro marks that the pool's access rule reached its target. */
 const OPENED_AT = DLMM_POOL_HEADER_SIZE + 96 + 17;
+/** The pool's status, what Meteora's operators switched off (dlmm/accounts.ts: `poolStatus`, a u16). */
+const POOL_STATUS_AT = 566;
+/** What waits for the owner in the token's SOL vault unless a test says otherwise. */
+const WAITING = 5_000_000n;
 
 const bytes = (base64: string) =>
   new Uint8Array(getBase64Encoder().encode(base64));
@@ -314,8 +320,14 @@ async function dlmmChain(
     record?: "missing" | "other-pool" | "other-position" | "other-mint";
     amm?: number;
     opened?: boolean;
+    /** The pool's status bits: what Meteora's operators switched off. */
+    paused?: number;
     poolOwner?: Address;
     keys?: boolean;
+    /** What waits for the owner in the token's SOL vault, above its rent. */
+    waiting?: bigint;
+    /** What the owner's wallet holds. */
+    walletLamports?: bigint;
   } = {}
 ) {
   const accounts = new Map<
@@ -331,7 +343,7 @@ async function dlmmChain(
   const clock = new Uint8Array(40);
   new DataView(clock.buffer).setBigInt64(32, CHAIN_TIME, true);
   write(CLOCK, clock, SYSVARS);
-  write(OWNER, new Uint8Array(), SYSTEM, 2_000_000n);
+  write(OWNER, new Uint8Array(), SYSTEM, options.walletLamports ?? 2_000_000n);
   const [tokenState] = await findTokenStatePda({ owner: OWNER });
   write(
     tokenState,
@@ -407,8 +419,10 @@ async function dlmmChain(
         })
       )
     );
-  const pool = bytes(CLAIM.pool);
+  const pool = poolOfTokenState(bytes(CLAIM.pool), tokenState);
   if (options.opened) pool[OPENED_AT] = 1;
+  if (options.paused !== undefined)
+    new DataView(pool.buffer).setUint16(POOL_STATUS_AT, options.paused, true);
   write(
     ACCOUNTS.pool,
     pool,
@@ -430,7 +444,12 @@ async function dlmmChain(
     owner: OWNER,
     mint: MINT,
   });
-  write(saleVault, new Uint8Array(), SYSTEM, RENT + 5_000_000n);
+  write(
+    saleVault,
+    new Uint8Array(),
+    SYSTEM,
+    RENT + (options.waiting ?? WAITING)
+  );
   const [benchFees] = await findBenchFeesPda();
   write(benchFees, new Uint8Array(), BENCH_PROGRAM_ADDRESS, RENT);
   if (options.keys !== false) {
@@ -552,20 +571,143 @@ describe("what the owner's browser reads of a token on DLMM Pro", () => {
     expect(c.requests[0]).toHaveLength(7);
   });
 
-  test("a pool DLMM Pro opened: claims have ended, and only what waits in the vault is the owner's", async () => {
+  test("a pool DLMM Pro opened: its fees are no longer claimed, and what waits in the vault is the owner's claim, marked as such", async () => {
     const c = await dlmmChain({ opened: true });
-    const claimable = await loadClaimable(c.feeReader, BENCH_PROGRAM_ADDRESS, {
-      owner: OWNER,
-      mint: MINT,
-      pool: ACCOUNTS.pool,
-      dlmm: ACCOUNTS,
-    });
-    expect(claimable).toMatchObject({
+    expect(await claimOf(c)).toEqual({
       fees: 0n,
       bench: 0n,
-      owner: 5_000_000n,
+      waiting: WAITING,
+      owner: WAITING,
+      walletLamports: 2_000_000n,
+      rentMinimum: RENT,
+      refusal: null,
+      payable: true,
+      opened: true,
+    });
+    // One request, as for any other pool.
+    expect(c.requests).toEqual([
+      [
+        ACCOUNTS.pool,
+        ACCOUNTS.tickArrayLower,
+        ACCOUNTS.tickArrayUpper,
+        ACCOUNTS.position,
+        (await findDlmmTokenAccounts({ owner: OWNER, mint: MINT })).saleVault,
+        (await findBenchFeesPda())[0],
+        OWNER,
+      ],
+    ]);
+    // A pool that isn't opened is never marked.
+    expect("opened" in (await claimOf(await dlmmChain()))!).toBe(false);
+  });
+
+  test("a pool DLMM Pro opened: claims have ended only once nothing waits; until then the usual rules decide", async () => {
+    expect(
+      await claimOf(await dlmmChain({ opened: true, waiting: 0n }))
+    ).toEqual({
+      fees: 0n,
+      bench: 0n,
+      waiting: 0n,
+      owner: 0n,
+      walletLamports: 2_000_000n,
+      rentMinimum: RENT,
       refusal: "claims_ended",
       payable: false,
+      opened: true,
     });
+    // One lamport waiting is something: Bench's own minimum refuses it.
+    expect(
+      await claimOf(await dlmmChain({ opened: true, waiting: 1n }))
+    ).toMatchObject({ owner: 1n, refusal: "below_minimum", payable: false });
+    expect(
+      await claimOf(await dlmmChain({ opened: true, waiting: 9_999n }))
+    ).toMatchObject({ owner: 9_999n, refusal: "below_minimum", opened: true });
+    expect(
+      await claimOf(await dlmmChain({ opened: true, waiting: 10_000n }))
+    ).toMatchObject({ owner: 10_000n, refusal: null, payable: true });
+    // An empty wallet can't take less than its rent minimum.
+    expect(
+      await claimOf(
+        await dlmmChain({
+          opened: true,
+          waiting: RENT - 1n,
+          walletLamports: 0n,
+        })
+      )
+    ).toMatchObject({ refusal: "owner_below_rent", payable: false });
+    expect(
+      await claimOf(
+        await dlmmChain({ opened: true, waiting: RENT, walletLamports: 0n })
+      )
+    ).toMatchObject({ refusal: null, payable: true, opened: true });
+  });
+
+  test("a pool Meteora paused: no pull until it is switched on again, with or without a passkey, its pool's accounts along for the claim; its fees are read and claimed as usual", async () => {
+    const unpaused = await claimOf(await dlmmChain());
+    for (const paused of [1, 2, 3, 4, 0x8000]) {
+      for (const keys of [true, false]) {
+        const c = await dlmmChain({ paused, keys });
+        expect(await loadPullInput(c.pullReader, CONFIG, OWNER)).toEqual({
+          status: "pool-paused",
+          mint: MINT,
+          pool: ACCOUNTS.pool,
+          pulls: 1,
+          dlmm: ACCOUNTS,
+        });
+      }
+      expect(await claimOf(await dlmmChain({ paused }))).toEqual(unpaused);
+    }
+    expect(unpaused).toMatchObject({ refusal: null, payable: true });
+    // Nothing switched off: ready.
+    expect(
+      (
+        await loadPullInput(
+          (await dlmmChain({ paused: 0 })).pullReader,
+          CONFIG,
+          OWNER
+        )
+      ).status
+    ).toBe("ready");
+    // The page's own read still says whether a passkey is set up.
+    for (const keys of [true, false]) {
+      const read = await loadMyToken(
+        (await dlmmChain({ paused: 1, keys })).pullReader,
+        CONFIG,
+        OWNER
+      );
+      expect(read.readiness.status).toBe("pool-paused");
+      expect(read.hasPasskey).toBe(keys);
+    }
+  });
+
+  test("a pool both opened and paused: pulls have ended, which outlasts the pause", async () => {
+    for (const keys of [true, false]) {
+      const c = await dlmmChain({ opened: true, paused: 1, keys });
+      expect((await loadPullInput(c.pullReader, CONFIG, OWNER)).status).toBe(
+        "pool-opened"
+      );
+    }
+  });
+
+  test("a pause is read only from DLMM Pro's own pool of a token on DLMM Pro: never from another program's account, never for a token on DAMM v2", async () => {
+    const foreign = await dlmmChain({ paused: 1, poolOwner: SYSTEM });
+    expect(
+      (await loadPullInput(foreign.pullReader, CONFIG, OWNER)).status
+    ).toBe("ready");
+    // A launch record that says DAMM v2, whatever lies at its pool's address.
+    const damm = await dlmmChain({ amm: 0, paused: 1 });
+    const loaded = await loadPullInput(damm.pullReader, CONFIG, OWNER);
+    expect(loaded.status).toBe("ready");
+    if (loaded.status !== "ready") return;
+    expect("dlmm" in loaded.input).toBe(false);
   });
 });
+
+/** What the owner's page reads a claim of OWNER's token on `c` to pay. */
+function claimOf(c: Awaited<ReturnType<typeof dlmmChain>>) {
+  return loadClaimable(c.feeReader, BENCH_PROGRAM_ADDRESS, {
+    owner: OWNER,
+    mint: MINT,
+    pool: ACCOUNTS.pool,
+    dlmm: ACCOUNTS,
+  });
+}
