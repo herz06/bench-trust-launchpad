@@ -506,7 +506,7 @@ describe("a token's holders from the server's holders book", () => {
 
   test("the pool's and Bench's own accounts are no holders; a wallet's accounts add up; equal amounts in the order of the wallets' addresses", async () => {
     const own = await findOwnTokenAccounts({ mint: MINT, pool: POOL });
-    expect(own).toHaveLength(5);
+    expect(own).toHaveLength(6);
     const book = createHoldersBook({
       rpc: { tokenAccountsOfMint: () => accountsOnChain() },
       now: () => START,

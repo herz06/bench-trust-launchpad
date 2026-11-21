@@ -26,6 +26,8 @@ import {
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
 import idl from "../../../anchor/idls/cp_amm.json";
+import dlmmIdl from "../../../anchor/idls/dlmm_pro.json";
+import dlmmRecord from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import { findTokenVaultPda } from "../../generated/bench";
 import {
   findLaunchAddresses,
@@ -350,6 +352,11 @@ describe("the token's own accounts", () => {
         // Bench's has one to hold them against.
         address("8uEMKN1Lkp5cFT587npH3nAatQ8Xmupt3nC9t1fdYRbp"),
         address("9treeLCTWNNSsGSVZSUMttmj1J4AR5NZwd8e6Rqm1rJC"),
+        // DLMM Pro's reserve of the token in a pool at this address, from
+        // the seeds of DLMM Pro's interface file (below). TT 10's pool is on
+        // DAMM v2, so DLMM Pro has no account there: naming it leaves out
+        // nothing anyone holds.
+        address("2w8uDYmfk7mNDXktb1KYvZCAcqKMe3gooarVtKdPymW5"),
       ]
     );
   });
@@ -363,8 +370,8 @@ describe("the token's own accounts", () => {
         launch.payoutVault,
         launch.dammTokenAVault,
       ]);
-      // Five accounts, and none of them the pool's wrapped-SOL vault.
-      expect(new Set([...own, launch.dammTokenBVault]).size).toBe(6);
+      // Six accounts, and none of them the pool's wrapped-SOL vault.
+      expect(new Set([...own, launch.dammTokenBVault]).size).toBe(7);
       const pull = await findPullAccounts({
         owner: wallet(1),
         mint,
@@ -415,19 +422,86 @@ describe("the token's own accounts", () => {
     expect(rewards).toEqual({
       array: [{ defined: { name: "RewardInfo" } }, 2],
     });
-    expect(own).toHaveLength(5);
+    expect(own).toHaveLength(6);
   });
 
   test("the pool's vaults follow the pool it is given; Bench's two follow the mint alone", async () => {
     const here = await findOwnTokenAccounts({ mint: TT10, pool: TT10_POOL });
     const there = await findOwnTokenAccounts({ mint: TT10, pool: POOL });
     expect(there.slice(0, 2)).toEqual(here.slice(0, 2));
-    for (const index of [2, 3, 4]) expect(there[index]).not.toBe(here[index]);
+    for (const index of [2, 3, 4, 5])
+      expect(there[index]).not.toBe(here[index]);
     // Another token in the same pool, which no token of Bench's is: its
-    // own three differ, and the reward vaults are the pool's alone.
+    // own three differ, and so does DLMM Pro's reserve, which is of the
+    // mint too; the reward vaults are the pool's alone.
     const other = await findOwnTokenAccounts({ mint: MINT, pool: TT10_POOL });
-    for (const index of [0, 1, 2]) expect(other[index]).not.toBe(here[index]);
-    expect(other.slice(3)).toEqual(here.slice(3));
+    for (const index of [0, 1, 2, 5])
+      expect(other[index]).not.toBe(here[index]);
+    expect(other.slice(3, 5)).toEqual(here.slice(3, 5));
+  });
+
+  test("on DLMM Pro, the pool's reserve of the token: every recorded pool's own, by the seeds of DLMM Pro's interface file", async () => {
+    const key = getAddressEncoder();
+    // Bench's pools are created through a dynamic config.
+    const seeds = (dlmmIdl.instructions as unknown as IdlInstruction[])
+      .find(({ name }) => name === "initialize_pool_with_dynamic_config")
+      ?.accounts.find(({ name }) => name === "reserve_x")?.pda?.seeds;
+    if (!seeds) throw new Error("the interface file seeds no reserve_x");
+    expect(
+      seeds.map((seed) =>
+        seed.kind === "const"
+          ? new TextDecoder().decode(Uint8Array.from(seed.value))
+          : seed.path
+      )
+    ).toEqual(["reserve", "token_x_mint", "pool"]);
+    for (const token of dlmmRecord.tokens) {
+      const mint = address(token.mint);
+      const pool = address(token.pool);
+      const named: Record<string, ReadonlyUint8Array> = {
+        token_x_mint: key.encode(mint),
+        pool: key.encode(pool),
+      };
+      const [fromIdl] = await getProgramDerivedAddress({
+        programAddress: address(dlmmIdl.address),
+        seeds: seeds.map((seed) =>
+          seed.kind === "const" ? Uint8Array.from(seed.value) : named[seed.path]
+        ),
+      });
+      const own = await findOwnTokenAccounts({ mint, pool });
+      // The reserve the real program's pool has, as the record wrote it
+      // down, last of the six.
+      expect([token.name, own[5], fromIdl]).toEqual([
+        token.name,
+        address(token.reserveX),
+        address(token.reserveX),
+      ]);
+      expect(own).toHaveLength(6);
+      // The pool's wrapped-SOL reserve holds no token of the mint anyway.
+      expect(own).not.toContain(address(token.reserveY));
+    }
+    // So the tokens nobody has bought, in the reserve, are nobody's holding.
+    const life = dlmmRecord.tokens.find(({ name }) => name === "life")!;
+    const own = await findOwnTokenAccounts({
+      mint: address(life.mint),
+      pool: address(life.pool),
+    });
+    expect(
+      holdersOf(
+        [
+          {
+            address: address(life.reserveX),
+            owner: wallet(90),
+            amount: 20_000_000_000_000n,
+          },
+          account(1, wallet(1), 5n),
+        ],
+        new Set(own)
+      )
+    ).toEqual({
+      holders: [{ wallet: wallet(1), amount: 5n }],
+      count: 1,
+      cut: false,
+    });
   });
 });
 

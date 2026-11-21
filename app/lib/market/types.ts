@@ -84,7 +84,7 @@ export type MarketToken = {
   /** The token's number: the n in "TT n". */
   number: number;
   mint: string;
-  /** The token's DAMM v2 pool. */
+  /** The token's pool, as its launch record names it: on Meteora DAMM v2 or Meteora DLMM Pro. */
   pool: string;
   price: MarketPrice;
   /** The price times the fixed supply of 21,000,000 tokens. */
