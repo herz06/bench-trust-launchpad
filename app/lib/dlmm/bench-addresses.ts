@@ -29,6 +29,7 @@ import {
   LAUNCH_SEED,
   LAUNCH_WSOL_SEED,
   PAYOUT_VAULT_SEED,
+  PULL_WSOL_SEED,
   SALE_VAULT_SEED,
   TOKEN_STATE_SEED,
   TOKEN_VAULT_SEED,
@@ -170,6 +171,52 @@ export async function dlmmPoolAccountsOf(
     tickArrayLower: record.tickArrayLower,
     tickArrayUpper: record.tickArrayUpper,
     bitmapExtension: await findDlmmBitmapExtensionAddress(record.pool),
+  };
+}
+
+/** Bench's own accounts a launched DLMM Pro token's pull and fee claims name. */
+export type DlmmTokenAccounts = {
+  tokenState: Address;
+  launchRecord: Address;
+  dlmmPoolRecord: Address;
+  tokenVault: Address;
+  saleVault: Address;
+  /** The wrapped-SOL account a pull or a claim creates and closes again. */
+  pullWsol: Address;
+  eventAuthority: Address;
+};
+
+/** Bench's own accounts of `owner`'s token `mint` that its pull and its fee claims name. */
+export async function findDlmmTokenAccounts(
+  input: { owner: Address; mint: Address },
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<DlmmTokenAccounts> {
+  const mint = key(input.mint);
+  const [
+    tokenState,
+    launchRecord,
+    dlmmPoolRecord,
+    tokenVault,
+    saleVault,
+    pullWsol,
+    eventAuthority,
+  ] = await Promise.all([
+    bench(programAddress, TOKEN_STATE_SEED, key(input.owner)),
+    bench(programAddress, LAUNCH_SEED, mint),
+    findDlmmPoolRecordAddress(input.mint, programAddress),
+    bench(programAddress, TOKEN_VAULT_SEED, mint),
+    bench(programAddress, SALE_VAULT_SEED, mint),
+    bench(programAddress, PULL_WSOL_SEED, mint),
+    findBenchEventAuthorityAddress(programAddress),
+  ]);
+  return {
+    tokenState,
+    launchRecord,
+    dlmmPoolRecord,
+    tokenVault,
+    saleVault,
+    pullWsol,
+    eventAuthority,
   };
 }
 
