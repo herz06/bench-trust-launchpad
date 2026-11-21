@@ -169,23 +169,50 @@ export async function buildPullTransaction(
   context: PullTransactionContext,
   approval: SignedPasskeyApproval
 ): Promise<Base64EncodedWireTransaction> {
+  return compilePullTransaction(context, approval, {
+    instruction: await buildWithdrawAllInstruction({
+      payer: context.benchPayer,
+      owner: context.owner,
+      mint: context.mint,
+      pool: context.pool,
+      approval: approval.approval,
+    }),
+    computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
+    loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  });
+}
+
+/** A pull's own instruction with the budget its AMM's pull states. */
+export type PullPlan = {
+  instruction: Instruction;
+  computeUnitLimit: number;
+  loadedAccountsDataSizeLimit: number;
+};
+
+/**
+ * The pull as `buildPullTransaction` shapes it (see there), around `plan`:
+ * the passkey check, the pull's instruction, the tip if there is one, in a
+ * version 1 message paid by the owner with the plan's budget. Shared by the
+ * pulls of both AMMs (app/lib/amm/pull.ts).
+ */
+export function compilePullTransaction(
+  context: Pick<
+    PullTransactionContext,
+    "programId" | "owner" | "lifetime" | "tip"
+  >,
+  approval: SignedPasskeyApproval,
+  plan: PullPlan
+): Base64EncodedWireTransaction {
   if (context.programId !== BENCH_PROGRAM_ADDRESS) {
     throw new Error(
       `The relay runs program ${context.programId}, but this client was generated for ${BENCH_PROGRAM_ADDRESS}`
     );
   }
   const feePayer = createNoopSigner(context.owner);
-  const withdrawAll = await buildWithdrawAllInstruction({
-    payer: context.benchPayer,
-    owner: context.owner,
-    mint: context.mint,
-    pool: context.pool,
-    approval: approval.approval,
-  });
   const instructions: Instruction[] = [
     // The program reads the instruction directly before its own.
     getSecp256r1Instruction(approval.signature),
-    withdrawAll,
+    plan.instruction,
   ];
   // After the pull, which pays the owner first.
   if (context.tip)
@@ -200,8 +227,8 @@ export async function buildPullTransaction(
     (m) =>
       setTransactionMessageConfig(
         {
-          computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
-          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          computeUnitLimit: plan.computeUnitLimit,
+          loadedAccountsDataSizeLimit: plan.loadedAccountsDataSizeLimit,
         },
         m
       )

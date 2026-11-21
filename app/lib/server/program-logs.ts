@@ -45,6 +45,11 @@ import type { ParsedBenchEvent, ParsedLogs } from "./token-events-types";
  * bytes (app/lib/chain/program-data.ts, which a member's browser reads a
  * trusted sale's payouts with too); `readBenchEvents` decodes the four
  * events the reader stores from them and passes Bench's other events over.
+ *
+ * The program's DLMM Pro instructions write the same events as a call of
+ * the program to itself instead, which the node lists among the
+ * instructions and never cuts off (app/lib/chain/self-calls.ts):
+ * `decodeBenchEvent` reads one of those.
  * Nothing here logs.
  */
 
@@ -115,6 +120,24 @@ const KINDS: readonly {
 // sale's payouts with it: app/lib/chain/program-data.ts.
 export { readProgramData, type ProgramData };
 
+/** The one of the four kinds whose discriminator `bytes` start with. */
+const kindOf = (bytes: Uint8Array) =>
+  KINDS.find(({ discriminator }) =>
+    discriminator.every((byte, at) => bytes[at] === byte)
+  );
+
+/**
+ * One of the four events from its bytes, its discriminator first: as a DLMM
+ * Pro instruction of Bench's writes it into its call to itself
+ * (app/lib/chain/self-calls.ts; program-actions.ts reads them there). null
+ * for anything else, Bench's other events included, and for one of the four
+ * in another shape than this client knows: nothing of it can be trusted.
+ */
+export function decodeBenchEvent(bytes: Uint8Array): ParsedBenchEvent | null {
+  const found = kindOf(bytes);
+  return found && bytes.length === found.size ? found.decode(bytes) : null;
+}
+
 /**
  * The events Bench's program emitted in a transaction that landed, in the
  * order it logged them, and whether the logs could be read whole.
@@ -132,9 +155,7 @@ export function readBenchEvents(
   );
   const events: ParsedBenchEvent[] = [];
   for (const bytes of data) {
-    const found = KINDS.find(({ discriminator }) =>
-      discriminator.every((byte, at) => bytes[at] === byte)
-    );
+    const found = kindOf(bytes);
     // One of Bench's other events, which the reader doesn't store.
     if (!found) continue;
     // Bench's own event in another shape than this client knows: nothing of

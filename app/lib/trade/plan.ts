@@ -1,4 +1,5 @@
 import {
+  maxBuyOn,
   maxSellTokensOn,
   quoteBuyOn,
   quoteSellOn,
@@ -58,6 +59,11 @@ export type TradeForm = {
  * can be from the same SOL (protection.ts). The most is then a buy that
  * still goes privately with that put aside, or else the largest buy that
  * goes the normal way: a lamport below the line.
+ *
+ * And never more than the largest buy the pool fills on Bench, where it
+ * has one (app/lib/amm/trade.ts: maxBuyOn): null where nobody can buy.
+ * The wallet can pay for that limit wherever it can pay for more: a
+ * smaller buy never needs more besides its amount than a larger one.
  */
 export function maxBuyLamports(
   member: TradeState["member"],
@@ -67,6 +73,22 @@ export function maxBuyLamports(
     pool: TradePool;
     protection: TradeProtectionConfig | null;
   } | null = null
+): bigint | null {
+  const most = walletMostToBuy(member, rents, privately);
+  const limit = privately ? maxBuyOn(privately.pool) : null;
+  if (most === null || limit === null) return most;
+  const capped = most < limit ? most : limit;
+  return capped > 0n ? capped : null;
+}
+
+/** `maxBuyLamports` as far as the wallet goes, before the pool's own limit. */
+function walletMostToBuy(
+  member: TradeState["member"],
+  rents: TradeRents,
+  privately: {
+    pool: TradePool;
+    protection: TradeProtectionConfig | null;
+  } | null
 ): bigint | null {
   if (!member) return null;
   const { needed } = tradeCosts({
@@ -144,8 +166,10 @@ export function checkTrade(
   const { side, amountIn, pool, member } = input;
   let quote: TradeQuote | null = null;
   let maxSell = 0n;
+  let maxBuy: bigint | null = null;
   try {
     maxSell = maxSellTokensOn(pool);
+    maxBuy = maxBuyOn(pool);
     if (amountIn !== null && amountIn > 0n)
       quote =
         side === "buy"
@@ -172,6 +196,7 @@ export function checkTrade(
       quote,
       sellsForAtMost: input.sellsForAtMost ?? null,
       maxSell,
+      maxBuy,
       holding: member.holding,
       walletLamports: member.walletLamports,
       costs: tradeCosts({

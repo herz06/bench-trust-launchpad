@@ -16,6 +16,7 @@ import {
   findTokenVaultPda,
   PAYOUT_VAULT_SEED,
 } from "../../generated/bench";
+import { findDlmmReserveAddress } from "../dlmm/addresses";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
 import type { PacedSender } from "./chain-history";
 import { within } from "./within";
@@ -46,9 +47,10 @@ import { within } from "./within";
  *   token accounts of the mint. A wallet that holds nothing is no holder.
  *   The largest first, equal amounts in the order of the wallets' addresses
  *   (`holdersOf`).
- * - **The token's own accounts are no holders:** its pool's token vault
- *   and reward vaults, Bench's token vault of the mint and its payout
- *   vault, each left out by its own address (`findOwnTokenAccounts`).
+ * - **The token's own accounts are no holders:** its pool's token account
+ *   (DAMM v2's token vault and reward vaults, or DLMM Pro's reserve),
+ *   Bench's token vault of the mint and its payout vault, each left out by
+ *   its own address (`findOwnTokenAccounts`).
  * - **Read again only when the token has moved, and at most every 15
  *   seconds per token.** Whoever asks gives a mark (`moved`) that changes
  *   whenever the holders may have. It is only ever compared: while it is
@@ -255,13 +257,18 @@ export function createHoldersRpc(
  *   liquidity into it as a reward. Bench's program sets up no reward. Were
  *   a pool ever given one that is paid in the token itself, its vault would
  *   be the pool's, not a holder's.
+ * - On DLMM Pro, the pool's reserve of the token, `["reserve", mint, pool]`
+ *   of DLMM Pro: the tokens nobody has bought, and those sold back, as in
+ *   DAMM v2's token vault.
  *
  * `pool` is the one the token's launch record names: its address depends on
- * the DAMM v2 config the token was launched through, and the settings may
+ * the AMM's config the token was launched through, and the settings may
  * name another by now (app/lib/pull/accounts.ts). Bench's two and the pool's
  * token vault have the seeds of the launch and the pull
  * (app/lib/launch-addresses.ts), the reward vaults those of DAMM v2's IDL
- * (anchor/idls/cp_amm.json: `initialize_reward`).
+ * (anchor/idls/cp_amm.json: `initialize_reward`), and DLMM Pro's reserve
+ * those of its interface file (anchor/idls/dlmm_pro.json: `reserve_x` of
+ * `initialize_pool_with_dynamic_config`; app/lib/dlmm/addresses.ts).
  *
  * These are the only token accounts that Bench's program and the token's
  * pool have for its mint. Somebody else's pool of the same token isn't
@@ -319,15 +326,23 @@ async function dammPoolTokenAccounts(token: {
   return found.map(([address]) => address);
 }
 
+/** The token account a DLMM Pro pool has for the token: its reserve of it (see above). */
+async function dlmmPoolTokenAccounts(token: {
+  mint: Address;
+  pool: Address;
+}): Promise<Address[]> {
+  return [await findDlmmReserveAddress({ mint: token.mint, pool: token.pool })];
+}
+
 /**
  * What each AMM's pool has for a token besides what holders hold, one
- * finder per AMM, in the order `findOwnTokenAccounts` gives them. A second
- * AMM's joins here.
+ * finder per AMM, in the order `findOwnTokenAccounts` gives them: DAMM v2's,
+ * then DLMM Pro's.
  */
 const POOL_TOKEN_ACCOUNTS: readonly ((token: {
   mint: Address;
   pool: Address;
-}) => Promise<Address[]>)[] = [dammPoolTokenAccounts];
+}) => Promise<Address[]>)[] = [dammPoolTokenAccounts, dlmmPoolTokenAccounts];
 
 // ---------------------------------------------------------------- holders from token accounts
 

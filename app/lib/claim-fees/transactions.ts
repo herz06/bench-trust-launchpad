@@ -114,15 +114,37 @@ export async function buildClaimFeesTransaction(
   input: ClaimFeesTransactionInput,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<Transaction> {
-  const claim = await buildClaimFeesInstruction(
-    {
-      payer: input.benchPayer,
-      owner: input.owner,
-      mint: input.mint,
-      pool: input.pool,
-    },
-    programAddress
-  );
+  return compileClaimFeesTransaction(input, {
+    instruction: await buildClaimFeesInstruction(
+      {
+        payer: input.benchPayer,
+        owner: input.owner,
+        mint: input.mint,
+        pool: input.pool,
+      },
+      programAddress
+    ),
+    computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT,
+    loadedAccountsDataSizeLimit: CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  });
+}
+
+/** A claim's own instruction with the budget its AMM's claim states. */
+export type ClaimFeesPlan = {
+  instruction: Instruction;
+  computeUnitLimit: number;
+  loadedAccountsDataSizeLimit: number;
+};
+
+/**
+ * The claim as `buildClaimFeesTransaction` shapes it (see there), around
+ * `plan`: the claim's instruction alone, `bench_payer` the fee payer, the
+ * plan's budget. Shared by the claims of both AMMs (app/lib/amm/fees.ts).
+ */
+export function compileClaimFeesTransaction(
+  input: Pick<ClaimFeesTransactionInput, "benchPayer" | "lifetime">,
+  plan: ClaimFeesPlan
+): Transaction {
   const message = pipe(
     createTransactionMessage({ version: 1 }),
     (m) =>
@@ -131,13 +153,12 @@ export async function buildClaimFeesTransaction(
         m
       ),
     (m) => setTransactionMessageLifetimeUsingBlockhash(input.lifetime, m),
-    (m) => appendTransactionMessageInstruction(claim, m),
+    (m) => appendTransactionMessageInstruction(plan.instruction, m),
     (m) =>
       setTransactionMessageConfig(
         {
-          computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-          loadedAccountsDataSizeLimit:
-            CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          computeUnitLimit: plan.computeUnitLimit,
+          loadedAccountsDataSizeLimit: plan.loadedAccountsDataSizeLimit,
         },
         m
       )

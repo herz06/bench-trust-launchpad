@@ -1,0 +1,161 @@
+/**
+ * Bench's own DLMM Pro addresses (bench-addresses.ts), held to the ones the
+ * real program used for the 13 tokens of its recorded run
+ * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json) and to the DAMM v2
+ * launch's derivations of the accounts both launches share. No network:
+ *   bun test --conditions=react-server app/lib/dlmm/bench-addresses.test.ts
+ */
+import { describe, expect, test } from "bun:test";
+import { address, type Address } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
+import { findLaunchAddresses } from "../launch-addresses";
+import {
+  dlmmPoolAccountsOf,
+  findBenchEventAuthorityAddress,
+  findDlmmLaunchAddresses,
+  findDlmmOrderAddresses,
+  findDlmmOrderNftMintAddress,
+  findDlmmPoolRecordAddress,
+  findDlmmPositionNftMintAddress,
+} from "./bench-addresses";
+import {
+  DLMM_EVENT_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
+} from "./program";
+import { tickArrayIndexOf } from "./ticks";
+
+type RecordedToken = (typeof vectors.tokens)[number];
+
+const PROGRAM = address(vectors.benchProgram);
+const { floorTick, topTick, tickSpacing } = vectors.template;
+const FLOOR_ARRAY = tickArrayIndexOf(floorTick, tickSpacing);
+const TOP_ARRAY = tickArrayIndexOf(topTick, tickSpacing);
+
+const launchOf = (token: RecordedToken) =>
+  findDlmmLaunchAddresses(
+    {
+      mint: address(token.mint),
+      owner: address(token.owner),
+      config: address(token.config),
+      floorArrayIndex: FLOOR_ARRAY,
+      topArrayIndex: TOP_ARRAY,
+    },
+    PROGRAM
+  );
+
+describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
+  test("the template's two tick arrays: -14 and 108 at tick spacing 32", () => {
+    expect(tickSpacing).toBe(32);
+    expect(FLOOR_ARRAY).toBe(-14);
+    expect(TOP_ARRAY).toBe(108);
+  });
+
+  test.each(vectors.tokens.map((token) => [token.name, token] as const))(
+    "%s: every address of its launch and of its pool",
+    async (_name, token) => {
+      const found = await launchOf(token);
+      const recorded: Record<string, Address> = {
+        tokenState: address(token.tokenState),
+        pool: address(token.pool),
+        oracle: address(token.oracle),
+        reserveX: address(token.reserveX),
+        reserveY: address(token.reserveY),
+        bitmapExtension: address(token.bitmapExtension),
+        position: address(token.position),
+        positionNftMint: address(token.positionNftMint),
+        positionNftAccount: address(token.positionNftAccount),
+        tickArrayLower: address(token.floorTickArray),
+        tickArrayUpper: address(token.topTickArray),
+      };
+      for (const [name, expected] of Object.entries(recorded))
+        expect({ name, address: found[name as keyof typeof found] }).toEqual({
+          name,
+          address: expected,
+        });
+      expect(
+        await findDlmmPositionNftMintAddress(address(token.mint), PROGRAM)
+      ).toBe(address(token.positionNftMint));
+    }
+  );
+
+  test.each(vectors.tokens.map((token) => [token.name, token] as const))(
+    "%s: a pull's temporary order, held by the token state",
+    async (_name, token) => {
+      const order = await findDlmmOrderAddresses(
+        { mint: address(token.mint), tokenState: address(token.tokenState) },
+        PROGRAM
+      );
+      expect(order).toEqual({
+        orderNftMint: address(token.orderNftMint),
+        orderNftAccount: address(token.orderNftAccount),
+        limitOrder: address(token.limitOrder),
+      });
+      expect(
+        await findDlmmOrderNftMintAddress(address(token.mint), PROGRAM)
+      ).toBe(address(token.orderNftMint));
+    }
+  );
+
+  test("a launched token's pool accounts as its record names them, with the bitmap extension worked out", async () => {
+    const token = vectors.tokens[0];
+    const accounts = await dlmmPoolAccountsOf({
+      pool: address(token.pool),
+      oracle: address(token.oracle),
+      reserveX: address(token.reserveX),
+      reserveY: address(token.reserveY),
+      position: address(token.position),
+      positionNftAccount: address(token.positionNftAccount),
+      tickArrayLower: address(token.floorTickArray),
+      tickArrayUpper: address(token.topTickArray),
+    });
+    expect(accounts.bitmapExtension).toBe(address(token.bitmapExtension));
+    expect(accounts.pool).toBe(address(token.pool));
+    expect(accounts.tickArrayUpper).toBe(address(token.topTickArray));
+  });
+
+  test("the accounts both launches share are the DAMM v2 launch's own", async () => {
+    // Any config: none of these depend on it.
+    const token = vectors.tokens[3];
+    const mint = address(token.mint);
+    const [dlmm, damm] = await Promise.all([
+      launchOf(token),
+      findLaunchAddresses(
+        { mint, dammConfig: address(token.config) },
+        { programAddress: PROGRAM }
+      ),
+    ]);
+    expect({
+      launchRecord: dlmm.launchRecord,
+      tokenVault: dlmm.tokenVault,
+      saleVault: dlmm.saleVault,
+      payoutVault: dlmm.payoutVault,
+      launchPayer: dlmm.launchPayer,
+      launchWsol: dlmm.launchWsol,
+    }).toEqual({
+      launchRecord: damm.launchRecord,
+      tokenVault: damm.tokenVault,
+      saleVault: damm.saleVault,
+      payoutVault: damm.payoutVault,
+      launchPayer: damm.launchPayer,
+      launchWsol: damm.launchWsol,
+    });
+    // DLMM Pro's position NFT has a seed of its own, not DAMM v2's.
+    expect(dlmm.positionNftMint).not.toBe(damm.positionNftMint);
+    expect(dlmm.dlmmPoolRecord).toBe(
+      await findDlmmPoolRecordAddress(mint, PROGRAM)
+    );
+  });
+
+  test("the address the program signs its events with: Anchor's ['__event_authority'] under the program", async () => {
+    // The same seed under DLMM Pro gives the event authority DLMM Pro's
+    // interface file names, so the seed is Anchor's.
+    expect(await findBenchEventAuthorityAddress(DLMM_PRO_PROGRAM_ADDRESS)).toBe(
+      DLMM_EVENT_AUTHORITY_ADDRESS
+    );
+    // Bench's (the program's own tests derive it the same way:
+    // tests/common/dlmm.rs, bench_event_authority).
+    expect(await findBenchEventAuthorityAddress(PROGRAM)).toBe(
+      address("6PNA1w4TnmbWjnyVof3hbTbcVAUpj6veNb37ZaphngdW")
+    );
+  });
+});

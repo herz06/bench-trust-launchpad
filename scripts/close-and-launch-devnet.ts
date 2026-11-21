@@ -7,8 +7,9 @@
  * trusted sale).
  *
  *   npm run close-and-launch:devnet
- *       the survey: the launch settings and every generated member's token,
- *       trusted sale and connections. Sends nothing.
+ *       the survey: the launch settings (with where new launches go and the
+ *       DLMM Pro settings) and every generated member's token, trusted sale
+ *       and connections. Sends nothing.
  *   npm run close-and-launch:devnet -- --deposit <from>:<owner>:<SOL>
  *       <from> deposits into <owner>'s trusted sale, through Bench's prepare
  *       and relay code (to shape a sale before closing it).
@@ -32,7 +33,9 @@
  *       through Bench's prepare and relay, the launch and the payouts
  *       through the launcher, and the script's own read-back. For a token
  *       that is closed or live already (after `--close` and the settle job),
- *       it goes on from there and reads everything back.
+ *       it goes on from there and reads everything back. Refused while new
+ *       launches go to DLMM Pro: DLMM Pro launches on devnet come with part
+ *       10 (docs-index.md, step 11), and the read-back here is DAMM v2's.
  *
  * Members are named by their handle (`dn3` for `fake_dn3`). The steps run in
  * the order given and may be repeated; a `--launch` picks up where an earlier
@@ -81,16 +84,21 @@ import {
   type Signature,
 } from "@solana/kit";
 import {
+  AMM_DAMM_V2,
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
+  fetchMaybeDlmmSettings,
   fetchMaybeLaunchRecord,
   fetchMaybePullKeys,
   fetchMaybeTicket,
   fetchMaybeTokenState,
+  findDlmmSettingsPda,
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
   SalePhase,
+  type DlmmSettings,
   type Global,
 } from "../app/generated/bench";
 import {
@@ -99,6 +107,7 @@ import {
   type FetchLike,
 } from "../app/lib/close-sale/client";
 import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
+import { dlmmSettingsReadiness } from "../app/lib/dlmm/bench-settings";
 import {
   DAMM_V2_PROGRAM_ADDRESS,
   findLaunchAddresses,
@@ -358,6 +367,33 @@ function templateOf(global: Global): LaunchTemplate | null {
   return launchTemplate(global.startingMarketCap);
 }
 
+/** Where new launches go, as `set_launch_amm` last set it (DAMM v2 until then). */
+function launchAmmName(launchAmm: number): string {
+  if (launchAmm === AMM_DAMM_V2) return "DAMM v2";
+  if (launchAmm === AMM_DLMM_PRO) return "DLMM Pro";
+  return `an AMM this app doesn't know (${launchAmm})`;
+}
+
+/** Bench's DLMM Pro settings (`["dlmm_settings"]`), or null until the admin set some. */
+async function readDlmmSettings(): Promise<DlmmSettings | null> {
+  const [address] = await findDlmmSettingsPda();
+  const found = await fetchMaybeDlmmSettings(rpc, address, confirmed);
+  return found.exists ? found.data : null;
+}
+
+/** The DLMM Pro settings in one line, with whether a DLMM Pro launch could run on them today. */
+function dlmmSettingsLine(settings: DlmmSettings | null, global: Global) {
+  if (!settings) return "DLMM Pro settings: none";
+  const unset = "11111111111111111111111111111111";
+  return `DLMM Pro settings (${dlmmSettingsReadiness(settings, global.startingMarketCap)}): config ${
+    settings.config === unset ? "not set" : settings.config
+  }; template ${
+    settings.startingMarketCap === 0n
+      ? "not set"
+      : `for M0 ${formatSol(settings.startingMarketCap)} SOL, tick spacing ${settings.tickSpacing}, floor tick ${settings.floorTick}, a pull's order ${formatSol(settings.orderLamports)} SOL`
+  }`;
+}
+
 // ---------------------------------------------------------------- the generated members
 
 const members = await generatedMembers();
@@ -404,6 +440,8 @@ async function survey() {
         : "not set"
     }; DAMM v2 config ${global.dammConfig}`
   );
+  say(`new launches go to ${launchAmmName(global.launchAmm)}`);
+  say(dlmmSettingsLine(await readDlmmSettings(), global));
   say(
     `Bench's payer ${payer.address}: ${formatSol(await balance(payer.address))} SOL`
   );
@@ -784,6 +822,14 @@ async function launchSale(owner: GeneratedMember) {
   const { wallet, statePda } = token;
   const mint = token.state.mint;
   const global = await readGlobal();
+  // The launcher would launch on DLMM Pro, and this script's own read-back
+  // is DAMM v2's: before anything is sent, the close included.
+  if (global.launchAmm === AMM_DLMM_PRO)
+    return check(
+      "new launches go to DAMM v2",
+      false,
+      "DLMM Pro launches on devnet come with part 10"
+    );
   const template = templateOf(global);
   if (!global.launchesOpen || !template)
     return check(

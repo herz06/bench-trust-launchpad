@@ -432,7 +432,12 @@ function bench(
           balances: simulated.nodeBalances
             ? {
                 before,
-                after: accounts.map((account, i) => before[i] + moved(account)),
+                // A pull closes its wrapped-SOL account.
+                after: accounts.map((account, i) =>
+                  account === pullWsolOf.alice || account === pullWsolOf.bob
+                    ? 0n
+                    : before[i] + moved(account)
+                ),
               }
             : null,
           benchPayerAfter: lamportsOf(benchPayer) + moved(benchPayer),

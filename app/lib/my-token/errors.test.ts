@@ -279,6 +279,17 @@ describe("what the owner is told", () => {
     );
   });
 
+  test("a claim of a pool DLMM Pro opened: refused for that reason, and nothing was claimed", () => {
+    expect(
+      myTokenFailureOf(failed("claim", "preparing", claim("claims_ended")))
+    ).toEqual({ kind: "refused", code: "claims_ended" });
+    expect(
+      myTokenErrorMessage(failed("claim", "confirming", claim("claims_ended")))
+    ).toBe(
+      "Your pool was opened to everyone: fees can no longer be claimed. Nothing was claimed."
+    );
+  });
+
   test("a close that ran out each time it was sent: sent, but nothing changed", () => {
     const told = myTokenErrorMessage(
       failed("close", "confirming", close("expired"))

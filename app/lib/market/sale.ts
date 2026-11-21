@@ -13,6 +13,11 @@
  */
 import { CLOSE_LAPSE, REOPEN_WAIT, SalePhase } from "../../generated/bench";
 import {
+  dlmmLaunchTemplate,
+  dlmmOpeningSqrtPrice,
+  dlmmPresaleTokens,
+} from "../dlmm/launch-template";
+import {
   launchTemplate,
   openingSqrtPrice,
   presaleTokens,
@@ -90,14 +95,28 @@ export function closableFrom(state: {
  * fee: the market cap is then the starting market cap itself, not the
  * lamport less that the starting price's rounded square root would give.
  *
- * Throws for a starting market cap that is no template's, and for a
- * negative amount.
+ * `dlmmTickSpacing` is given while new launches go to Meteora DLMM Pro, in
+ * pools of that tick spacing (app/lib/server/sale-book.ts: SaleTemplate).
+ * The launch then opens on DLMM Pro's curve, from the floor its price grid
+ * puts nearest the starting market cap (app/lib/dlmm/launch-template.ts):
+ * with nothing committed, at `saleStartingMarketCap`. Without it, DAMM
+ * v2's curve, as before DLMM Pro.
+ *
+ * Throws for a starting market cap that is no template's, a tick spacing
+ * no DLMM Pro template can have, and a negative amount.
  */
 export function projectedOpening(
   startingMarketCap: bigint,
-  committedLamports: bigint
+  committedLamports: bigint,
+  dlmmTickSpacing: number | null = null
 ): { marketCapLamports: bigint; tokens: bigint } {
   if (committedLamports < 0n) throw new Error("An amount can't be negative");
+  if (dlmmTickSpacing !== null)
+    return dlmmProjectedOpening(
+      startingMarketCap,
+      committedLamports,
+      dlmmTickSpacing
+    );
   const template = launchTemplate(startingMarketCap);
   const sqrtPrice = openingSqrtPrice(template, committedLamports);
   return {
@@ -107,4 +126,47 @@ export function projectedOpening(
         : tokenMarketCapLamports(sqrtPrice),
     tokens: presaleTokens(template, committedLamports),
   };
+}
+
+/**
+ * `projectedOpening` on DLMM Pro: the market cap at the pool's price right
+ * after the trusted sale's buy (`dlmmOpeningSqrtPrice`) and the tokens that
+ * buy gets (`dlmmPresaleTokens`), from the template of `startingMarketCap`
+ * in pools of `tickSpacing`. With nothing committed, or too little to leave
+ * anything after the fee, the price is the floor's, and the market cap the
+ * snapped start itself (`saleStartingMarketCap`: the same arithmetic).
+ */
+function dlmmProjectedOpening(
+  startingMarketCap: bigint,
+  committedLamports: bigint,
+  tickSpacing: number
+): { marketCapLamports: bigint; tokens: bigint } {
+  const template = dlmmLaunchTemplate(startingMarketCap, tickSpacing);
+  return {
+    marketCapLamports: tokenMarketCapLamports(
+      dlmmOpeningSqrtPrice(template, committedLamports)
+    ),
+    tokens: dlmmPresaleTokens(template, committedLamports),
+  };
+}
+
+/**
+ * The starting market cap a sale shows, in lamports: the template's M0
+ * (`startingMarketCap`), or while new launches go to DLMM Pro in pools of
+ * `dlmmTickSpacing`, the market cap at the floor its price grid puts
+ * nearest M0, which is where a token really starts there: 100.017 SOL
+ * (100,017,488,818 lamports) for 100 SOL at tick spacing 32
+ * (docs/dlmm-pro.md, section 2, item 1).
+ *
+ * Throws, with a tick spacing, for one or a starting market cap that no
+ * DLMM Pro template can have.
+ */
+export function saleStartingMarketCap(
+  startingMarketCap: bigint,
+  dlmmTickSpacing: number | null = null
+): bigint {
+  return dlmmTickSpacing === null
+    ? startingMarketCap
+    : dlmmLaunchTemplate(startingMarketCap, dlmmTickSpacing)
+        .snappedStartingMarketCap;
 }

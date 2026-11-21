@@ -27,6 +27,7 @@
  *   start from an older read starts nothing, and the page reads again.
  */
 import type { Claimable } from "../claim-fees/chain";
+import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import { closableFrom, salePhaseOf } from "../market/sale";
 import type { OwnSale, PullReadiness } from "../pull/chain";
 import { walletNeedsFor } from "../pull/client";
@@ -50,6 +51,18 @@ export type MyTokenView =
       pool: string;
       pulls: number;
       restartPending: boolean;
+      /**
+       * Only where it is so, on DLMM Pro: DLMM Pro opened the token's pool
+       * to everyone (holders bought every token in it), and the program
+       * refuses its pull and its fee claims for good.
+       */
+      opened?: true;
+      /**
+       * Only for a token on DLMM Pro: its pool's accounts as its DLMM Pro
+       * record names them, read from the chain with the rest. Its fee claim
+       * names them (app/lib/claim-fees: loadClaimable, claimFees).
+       */
+      dlmm?: DlmmPoolAccounts;
     };
 
 export function myTokenOf(
@@ -79,6 +92,16 @@ export function myTokenOf(
         pulls: readiness.pulls,
         restartPending: true,
       };
+    case "pool-opened":
+      return {
+        kind: "live",
+        mint: readiness.mint,
+        pool: readiness.pool,
+        pulls: readiness.pulls,
+        restartPending: false,
+        opened: true,
+        dlmm: readiness.dlmm,
+      };
     case "no-pull-keys":
       return {
         kind: "live",
@@ -86,6 +109,7 @@ export function myTokenOf(
         pool: readiness.pool,
         pulls: readiness.pulls,
         restartPending: false,
+        ...(readiness.dlmm ? { dlmm: readiness.dlmm } : {}),
       };
     case "ready":
       return {
@@ -94,6 +118,7 @@ export function myTokenOf(
         pool: readiness.input.pool,
         pulls: readiness.pulls,
         restartPending: false,
+        ...(readiness.input.dlmm ? { dlmm: readiness.input.dlmm } : {}),
       };
   }
 }
@@ -151,6 +176,8 @@ export function claimRefusalText(
       return `A claim of ${money(claimable.owner)} would leave your wallet below the minimum the network asks a wallet to hold. Add some SOL to your wallet first, or wait until more fees have come in.`;
     case "below_minimum":
       return `${money(claimable.owner)} is waiting: a claim is made from 0.00001 SOL on.`;
+    case "claims_ended":
+      return "Holders bought every token in your pool, which opened it to everyone. Fees can no longer be claimed.";
   }
 }
 
@@ -175,6 +202,8 @@ export type PullBox =
   | { kind: "offer" }
   /** An earlier pull's restart is still owed: the program refuses another pull until it has run. */
   | { kind: "restart_owed" }
+  /** DLMM Pro opened the token's pool to everyone: the program refuses every pull of it, for good. */
+  | { kind: "ended" }
   | { kind: "no_passkey" }
   /** What a pull is built from is being loaded again (older than 45 seconds). */
   | { kind: "loading" }
@@ -210,6 +239,8 @@ export function pullBoxOf(input: {
   switch (input.readiness.status) {
     case "restart-pending":
       return { kind: "restart_owed" };
+    case "pool-opened":
+      return { kind: "ended" };
     case "no-pull-keys":
       return { kind: "no_passkey" };
     case "ready": {

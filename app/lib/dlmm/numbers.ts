@@ -81,6 +81,9 @@ export function pullLamports(
   pool: DlmmBenchPool,
   pull: { vaultTokens: bigint; orderLamports: bigint; orderSaleTokens: bigint }
 ): bigint {
+  // A pool DLMM Pro opened can't be pulled any more: the program refuses
+  // it (pool.ts: dlmmPoolOpened).
+  if (pool.opened) return 0n;
   const floor = pool.floor.sqrtPrice;
   if (pool.sqrtPrice <= floor) return 0n;
   const held = positionLamports(pool);

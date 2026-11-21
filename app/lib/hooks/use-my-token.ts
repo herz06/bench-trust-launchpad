@@ -4,6 +4,7 @@ import { address } from "@solana/kit";
 import { useCallback, useMemo } from "react";
 import useSWR from "swr";
 import { createFeeChainReader, loadClaimable } from "../claim-fees/chain";
+import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import { fetchMyHolders } from "../my-token/holders";
 import { fetchMyTokenConfig, loadMyToken } from "../my-token/load";
 import { createPullChainReader } from "../pull/chain";
@@ -59,12 +60,17 @@ export function useMyToken(wallet: string | null) {
   };
 }
 
-/** What a fee claim would pay the owner now, read in their own browser (app/lib/claim-fees/chain.ts), while the token is live. */
+/**
+ * What a fee claim would pay the owner now, read in their own browser
+ * (app/lib/claim-fees/chain.ts), while the token is live. `token.dlmm`: a
+ * token on DLMM Pro's pool accounts, as the owner's own read found them.
+ */
 export function useClaimable(
   config: { rpcUrl: string; programId: string } | null,
   owner: string | null,
-  token: { mint: string; pool: string } | null
+  token: { mint: string; pool: string; dlmm?: DlmmPoolAccounts } | null
 ) {
+  const dlmm = token?.dlmm ?? null;
   const { data, error, mutate } = useSWR(
     config && owner && token
       ? ([
@@ -74,6 +80,9 @@ export function useClaimable(
           owner,
           token.mint,
           token.pool,
+          // A token's AMM never changes; its DLMM Pro accounts follow from
+          // its record, which never changes either.
+          dlmm ? "dlmm" : "damm",
         ] as const)
       : null,
     ([, rpcUrl, programId, ownerWallet, mint, pool]) =>
@@ -81,6 +90,7 @@ export function useClaimable(
         owner: address(ownerWallet),
         mint: address(mint),
         pool: address(pool),
+        dlmm,
       }),
     {
       refreshInterval: MY_TOKEN_POLL_MS,

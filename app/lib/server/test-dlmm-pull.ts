@@ -1,0 +1,311 @@
+/**
+ * TESTS ONLY. A member with a live token on DLMM Pro on a made-up chain,
+ * bench_payer, and the pull relay's dependencies, as test-pull.ts has them
+ * for DAMM v2: the token's launch record names DLMM Pro, and its DLMM Pro
+ * record names the pool's accounts (one of the real program's recorded
+ * tokens, anchor/programs/bench/tests/fixtures/dlmm.vectors.json). The
+ * simulation moves bench_payer as `state` says and closes the temporary
+ * order's accounts or leaves them, as a pull does.
+ */
+import { address, type Address } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findTokenStatePda,
+  getDlmmPoolEncoder,
+  getLaunchRecordEncoder,
+  getTokenStateDecoder,
+  getTokenStateEncoder,
+  SalePhase,
+} from "../../generated/bench";
+import { buildPullTransactionFor } from "../amm/pull";
+import {
+  dlmmPoolAccountsOf,
+  findDlmmOrderAddresses,
+  findDlmmPoolRecordAddress,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
+import { findPullAccounts } from "../pull/accounts";
+import { relayPull, type PullRelayDependencies } from "./pull-relay";
+import type { PullOutcome, PullSubmission } from "./pull-submitter";
+import { SECRET_RPC_URL } from "./test-env";
+import {
+  accountsOf,
+  APPROVAL,
+  LIFETIME,
+  MEMBER,
+  newKeys,
+  PAYER_LAMPORTS,
+  signAs,
+  TIP,
+  URI,
+} from "./test-pull";
+import {
+  createFakeChain,
+  deployPrograms,
+  rentFor,
+  SYSTEM_PROGRAM,
+  testPayer,
+  writeToken,
+  type FakeChain,
+} from "./test-token-chain";
+
+/** A token the real program launched on DLMM Pro, as the fixture recorded it. */
+export type RecordedToken = (typeof vectors.tokens)[number];
+
+/** The recorded token whose pool the made-up chain's token is on. */
+export const DLMM_TOKEN: RecordedToken = vectors.tokens[0];
+
+/** The pool's accounts as a recorded token's DLMM Pro record names them. */
+export function recordedAccounts(
+  token: RecordedToken
+): Promise<DlmmPoolAccounts> {
+  return dlmmPoolAccountsOf({
+    pool: address(token.pool),
+    oracle: address(token.oracle),
+    reserveX: address(token.reserveX),
+    reserveY: address(token.reserveY),
+    position: address(token.position),
+    positionNftAccount: address(token.positionNftAccount),
+    tickArrayLower: address(token.floorTickArray),
+    tickArrayUpper: address(token.topTickArray),
+  });
+}
+
+/** The pool's accounts as the recorded token's DLMM Pro record names them. */
+export const DLMM_ACCOUNTS: Promise<DlmmPoolAccounts> =
+  recordedAccounts(DLMM_TOKEN);
+
+/**
+ * `owner`'s token `mint` as `dlmm_launch` leaves it: live, its launch record
+ * naming DLMM Pro and the pool, its DLMM Pro record naming the pool's
+ * accounts (`token`'s, a token the real program recorded).
+ * `record.restartPending` writes the flag DLMM Pro never sets;
+ * `record.dlmmRecord: false` leaves the DLMM Pro record out.
+ */
+export async function liveDlmmToken(
+  chain: FakeChain,
+  owner: Address,
+  mint: Address,
+  record: { restartPending?: boolean; dlmmRecord?: boolean } = {},
+  token: RecordedToken = DLMM_TOKEN
+) {
+  const accounts = await recordedAccounts(token);
+  await writeToken(chain, { owner, mint, number: 32, uri: URI });
+  const a = await findPullAccounts({ owner, mint, pool: accounts.pool });
+  const state = chain.accounts.get(a.tokenState)!;
+  chain.set({
+    ...state,
+    data: Uint8Array.from(
+      getTokenStateEncoder().encode({
+        ...getTokenStateDecoder().decode(state.data),
+        phase: SalePhase.Live,
+      })
+    ),
+  });
+  chain.set({
+    address: a.launchRecord,
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: rentFor(191),
+    executable: false,
+    data: Uint8Array.from(
+      getLaunchRecordEncoder().encode({
+        mint,
+        pool: accounts.pool,
+        position: accounts.position,
+        launchedAt: 1_800_000_600n,
+        tokensBought: 1_000_000n,
+        unpaidTickets: 0,
+        bump: 255,
+        payoutVaultBump: 255,
+        positionNftMintBump: 255,
+        restartPending: record.restartPending ?? false,
+        pulls: 0,
+        lastPullAt: 0n,
+        amm: 1,
+        reserved: new Uint8Array(50),
+      })
+    ),
+  });
+  if (record.dlmmRecord === false) return;
+  chain.set({
+    address: await findDlmmPoolRecordAddress(mint),
+    owner: BENCH_PROGRAM_ADDRESS,
+    lamports: rentFor(413),
+    executable: false,
+    data: Uint8Array.from(
+      getDlmmPoolEncoder().encode({
+        mint,
+        pool: accounts.pool,
+        oracle: accounts.oracle,
+        reserveX: accounts.reserveX,
+        reserveY: accounts.reserveY,
+        position: accounts.position,
+        positionNftAccount: accounts.positionNftAccount,
+        tickArrayLower: accounts.tickArrayLower,
+        tickArrayUpper: accounts.tickArrayUpper,
+        floorSqrtPrice: BigInt(vectors.template.floorSqrtPrice),
+        floorTick: vectors.template.floorTick,
+        topTick: vectors.template.topTick,
+        tickSpacing: vectors.template.tickSpacing,
+        orderLamports: BigInt(vectors.template.orderLamports),
+        orderSaleTokens: BigInt(vectors.template.orderSaleTokens),
+        createdAt: 1_800_000_500n,
+        bump: 255,
+        positionNftMintBump: 255,
+        orderNftMintBump: 255,
+        reserved: new Uint8Array(64),
+      })
+    ),
+  });
+}
+
+/** A member with a live DLMM Pro token, bench_payer, and the relay's dependencies. */
+export async function setupDlmm(
+  options: {
+    tip?: boolean;
+    restartPending?: boolean;
+    dlmmRecord?: boolean;
+  } = {}
+) {
+  const chain = createFakeChain();
+  const payer = await testPayer();
+  await deployPrograms(chain, { benchPayer: payer.address });
+  chain.set({
+    address: payer.address,
+    owner: SYSTEM_PROGRAM,
+    lamports: PAYER_LAMPORTS,
+    executable: false,
+    data: new Uint8Array(),
+  });
+  const member = await newKeys();
+  const mint = (await newKeys()).address;
+  await liveDlmmToken(chain, member.address, mint, options);
+  const accounts = await DLMM_ACCOUNTS;
+  const [tokenState] = await findTokenStatePda({ owner: member.address });
+  const order = await findDlmmOrderAddresses({ mint, tokenState });
+  const { pullWsol } = await findPullAccounts({
+    owner: member.address,
+    mint,
+    pool: accounts.pool,
+  });
+
+  const simulated: string[] = [];
+  /** What each simulation was asked to watch besides bench_payer. */
+  const watchedAsked: (readonly Address[] | undefined)[] = [];
+  const submissions: PullSubmission[] = [];
+  const state = {
+    simulation: { err: null as unknown, logs: ["Program log: ok"] as string[] },
+    outcome: { status: "landed" } as PullOutcome,
+    /** What the simulated pull does to bench_payer's lamports. */
+    payerMoves: 0n,
+    /** Whether the simulated pull made an order: its three accounts end closed. */
+    orderMade: true,
+    /** Per order account (mint, NFT account, order): closed after the pull; overrides `orderMade`. */
+    closed: null as readonly boolean[] | null,
+    nodeBalances: true,
+    payerAfterKnown: true,
+    /** Whether the node answers the watched accounts after the simulation. */
+    watchedKnown: true,
+  };
+  const orderAccounts = [
+    order.orderNftMint,
+    order.orderNftAccount,
+    order.limitOrder,
+  ];
+  const closedAfter = (address: Address) => {
+    const index = orderAccounts.indexOf(address);
+    if (index < 0) return false;
+    return state.closed ? state.closed[index] : state.orderMade;
+  };
+  const lamportsOf = (address: Address) =>
+    chain.accounts.get(address)?.lamports ?? 0n;
+  const deps: PullRelayDependencies = {
+    accounts: chain.reader,
+    memberWallet: async (id) => (id === MEMBER ? member.address : null),
+    allow: () => true,
+    benchPayer: payer,
+    rpc: {
+      async simulate(transaction, benchPayer, watch) {
+        simulated.push(transaction);
+        watchedAsked.push(watch);
+        const accountsInMessage = accountsOf(transaction);
+        const before = accountsInMessage.map(lamportsOf);
+        const after = accountsInMessage.map((account, i) =>
+          account === benchPayer
+            ? before[i] + state.payerMoves
+            : // A pull closes its wrapped-SOL account, and its order's
+              // accounts where it made one.
+              closedAfter(account) || account === pullWsol
+              ? 0n
+              : before[i]
+        );
+        return {
+          ...state.simulation,
+          balances: state.nodeBalances ? { before, after } : null,
+          benchPayerAfter: state.payerAfterKnown
+            ? lamportsOf(benchPayer) + state.payerMoves
+            : null,
+          ...(watch
+            ? {
+                watchedAfter: state.watchedKnown
+                  ? watch.map((account) =>
+                      closedAfter(account) ? 0n : lamportsOf(account)
+                    )
+                  : null,
+              }
+            : {}),
+        };
+      },
+    },
+    submitter: {
+      async submit(submission) {
+        submissions.push(submission);
+        return state.outcome;
+      },
+    },
+    tip: options.tip ?? false,
+  };
+  /** Lamports sent beforehand to `at`, as anyone may send them. */
+  const gift = (at: Address, lamports: bigint) =>
+    chain.set({
+      address: at,
+      owner: SYSTEM_PROGRAM,
+      lamports,
+      executable: false,
+      data: new Uint8Array(),
+    });
+  const context = {
+    programId: BENCH_PROGRAM_ADDRESS,
+    benchPayer: payer.address,
+    owner: member.address,
+    venue: { amm: "dlmm" as const, mint, pool: accounts.pool },
+    dlmm: accounts,
+    lifetime: LIFETIME,
+    tip: options.tip ? TIP : null,
+  };
+  /** The member's DLMM Pro pull as their browser sends it. */
+  const pull = async () =>
+    signAs(member, await buildPullTransactionFor(context, APPROVAL));
+  const relay = (transaction: string, memberId = MEMBER) =>
+    relayPull({ memberId, transaction }, deps);
+  return {
+    chain,
+    payer,
+    member,
+    mint,
+    accounts,
+    order,
+    pullWsol,
+    deps,
+    state,
+    context,
+    simulated,
+    watchedAsked,
+    submissions,
+    gift,
+    pull,
+    relay,
+    secret: SECRET_RPC_URL,
+  };
+}

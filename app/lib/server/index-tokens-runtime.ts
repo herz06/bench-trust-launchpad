@@ -2,7 +2,12 @@ import "server-only";
 import type { Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
 import { decodeDammPool } from "../damm-pool";
-import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
+import { decodeDlmmPool } from "../dlmm/accounts";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import {
+  DAMM_V2_PROGRAM_ADDRESS,
+  WSOL_MINT_ADDRESS,
+} from "../launch-addresses";
 import {
   createChainHistory,
   withReadCache,
@@ -63,14 +68,30 @@ const dammPoolVaults: PoolVaultsReader = (data) => {
 };
 
 /**
+ * A DLMM Pro pool's two accounts: its reserve of the token (X) and its
+ * reserve of wrapped SOL (Y). Bench's program creates the pool that way and
+ * refuses a pool of other tokens in every instruction after
+ * (app/lib/dlmm/pool.ts); one whose Y isn't wrapped SOL is no pool here.
+ */
+const dlmmPoolVaults: PoolVaultsReader = (data) => {
+  const { tokenYMint, reserveX, reserveY } = decodeDlmmPool(data);
+  if (tokenYMint !== WSOL_MINT_ADDRESS)
+    throw new Error("A DLMM Pro pool of another token than wrapped SOL");
+  return { tokenVault: reserveX, solVault: reserveY };
+};
+
+/**
  * Each AMM's reader, by the program that owns the pool's account: a pool
  * account is its AMM's own, so its owner says which AMM's layout its data
- * has. A second AMM's joins here.
+ * has.
  */
 const POOL_VAULTS_BY_OWNER: ReadonlyMap<Address, PoolVaultsReader> = new Map<
   Address,
   PoolVaultsReader
->([[DAMM_V2_PROGRAM_ADDRESS, dammPoolVaults]]);
+>([
+  [DAMM_V2_PROGRAM_ADDRESS, dammPoolVaults],
+  [DLMM_PRO_PROGRAM_ADDRESS, dlmmPoolVaults],
+]);
 
 /**
  * A pool's token vault and wrapped-SOL vault at "finalized", on whichever

@@ -1,6 +1,7 @@
 import "server-only";
 import { createSolanaRpc, getBase64Encoder, type Address } from "@solana/kit";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   findTokenStatePda,
   getTokenStateDecoder,
@@ -8,9 +9,12 @@ import {
   SalePhase,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
+import { dlmmSettingsReadiness } from "../dlmm/bench-settings";
 import type { PacedSender } from "./chain-history";
 import {
   listUnpaidTickets,
+  readDlmmSettings,
+  readLaunchConfiguration,
   readLaunchSettings,
   TOKEN_STATE_PHASE_OFFSET,
 } from "./launch-chain";
@@ -37,7 +41,10 @@ import { within } from "./within";
  *   program's accounts, which the node bills dearly, and a read per hundred
  *   tickets. Of one token the 100 largest are kept, with the count of all.
  * - **The template's starting market cap,** from the program's global
- *   settings: one request, at most once a minute.
+ *   settings: one request, at most once a minute. While those say that new
+ *   launches go to Meteora DLMM Pro, Bench's DLMM Pro settings
+ *   (`["dlmm_settings"]`) in a second request: a sale then launches on DLMM
+ *   Pro's curve, in pools of their tick spacing (`SaleTemplate`).
  *
  * Wallets and amounts, and never a member: nothing here knows who is behind
  * a wallet, and nothing here is told (docs/docs-index.md, step 9: the two
@@ -81,10 +88,11 @@ import { within } from "./within";
  *   participants requests wait in that line than tokens are kept, one per
  *   token.
  * - **The starting market cap** changes only when the admin sets the
- *   template, and never once that is frozen. One read at a time, at most
- *   once a minute, 10 seconds for it; if a read fails, its last reading is
- *   served for up to ten minutes, and with none to serve it is tried again
- *   five seconds later.
+ *   template, and never once that is frozen; where new launches go, only
+ *   when the admin moves the switch. One read at a time, at most once a
+ *   minute, 10 seconds for it; if a read fails, its last reading is served
+ *   for up to ten minutes, and with none to serve it is tried again five
+ *   seconds later.
  *
  * A read that fails is logged as one fixed line, once per failed read, and
  * never with what it threw: the error's text can carry the RPC URL's API
@@ -135,6 +143,16 @@ export type BookedSale = { number: number; mint: Address; owner: Address };
 export type SaleTemplate = {
   /** Its starting market cap, in lamports; null while the settings have no template: nothing can launch then. */
   startingMarketCap: bigint | null;
+  /**
+   * DLMM Pro's tick spacing, while new launches go to Meteora DLMM Pro and
+   * Bench's DLMM Pro settings are ready for this starting market cap (the
+   * program's own condition for such a launch: app/lib/dlmm/bench-settings.ts,
+   * dlmmSettingsReadiness). A sale then opens on DLMM Pro's curve
+   * (app/lib/market/sale.ts: projectedOpening, saleStartingMarketCap).
+   * Absent while launches go to DAMM v2, and while the DLMM Pro settings
+   * aren't ready: what a sale shows is then DAMM v2's, as before DLMM Pro.
+   */
+  dlmmTickSpacing?: number;
 };
 
 export type SaleBook = {
@@ -307,6 +325,13 @@ export type SaleRpc = {
   tickets(mint: Address, reading: SaleReading): Promise<readonly SaleTicket[]>;
   /** The template's starting market cap, in lamports; null while the settings have none. */
   startingMarketCap(): Promise<bigint | null>;
+  /**
+   * The launch template with where new launches go (`SaleTemplate`), from
+   * the same read of the settings, and Bench's DLMM Pro settings where those
+   * say DLMM Pro. The book asks this where it is there, and else
+   * `startingMarketCap` alone: DAMM v2's template.
+   */
+  launchTemplate?(): Promise<SaleTemplate>;
 };
 
 /**
@@ -379,6 +404,8 @@ export function createSaleRpc(
   send: PacedSender,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): SaleRpc & {
+  /** Always there on the chain's RPC (see `SaleRpc`). */
+  launchTemplate(): Promise<SaleTemplate>;
   /** In the order asked; null where no account exists. At most 100, the node's own limit. */
   accounts(addresses: readonly Address[]): Promise<(ChainAccount | null)[]>;
 } {
@@ -397,6 +424,31 @@ export function createSaleRpc(
       return settings && settings.startingMarketCap > 0n
         ? settings.startingMarketCap
         : null;
+    },
+    async launchTemplate() {
+      const configuration = await readLaunchConfiguration(
+        reader,
+        programAddress
+      );
+      // 0 while the admin hasn't set a template.
+      const startingMarketCap =
+        configuration && configuration.settings.startingMarketCap > 0n
+          ? configuration.settings.startingMarketCap
+          : null;
+      // Launches go to DAMM v2: one request, as `startingMarketCap` makes.
+      if (
+        startingMarketCap === null ||
+        configuration?.launchAmm !== AMM_DLMM_PRO
+      )
+        return { startingMarketCap };
+      const dlmm = await readDlmmSettings(reader, programAddress);
+      // A DLMM Pro launch runs only on settings that are ready for this
+      // starting market cap. Until they are, no launch runs at all, and
+      // nothing tells which curve the next one will take: DAMM v2's
+      // figures are shown, as before the switch.
+      return dlmm && dlmmSettingsReadiness(dlmm, startingMarketCap) === "ready"
+        ? { startingMarketCap, dlmmTickSpacing: dlmm.tickSpacing }
+        : { startingMarketCap };
     },
     accounts: (addresses) => reader.getAccounts(addresses),
   };
@@ -667,14 +719,14 @@ export function createSaleBook(deps: {
     },
   });
 
-  /** The last starting market cap, if it is young enough to stand in for a read that failed. */
-  const standIn = (entry: Kept<bigint | null, undefined>) => {
+  /** The last template, if it is young enough to stand in for a read that failed. */
+  const standIn = (entry: Kept<SaleTemplate, undefined>) => {
     if (!entry.last) return null;
     const age = now() - entry.last.beganAt;
     // A value from "later" than now is of no known age.
     return age >= 0 && age < SALE_TEMPLATE_STALE_MS ? entry.last : null;
   };
-  const template = createKeptReads<bigint | null, undefined>({
+  const template = createKeptReads<SaleTemplate, undefined>({
     rules: {
       due: (entry) =>
         spaced(
@@ -716,10 +768,12 @@ export function createSaleBook(deps: {
       return read && { ...read.value, readAt: read.readAt, stale: read.stale };
     },
     async template() {
-      const read = await template.get("template", undefined, () =>
-        rpc.startingMarketCap()
+      const read = await template.get("template", undefined, async () =>
+        rpc.launchTemplate
+          ? await rpc.launchTemplate()
+          : { startingMarketCap: await rpc.startingMarketCap() }
       );
-      return read && { startingMarketCap: read.value };
+      return read && { ...read.value };
     },
   };
 }

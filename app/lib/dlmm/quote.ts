@@ -40,6 +40,7 @@ import type { TradeQuote } from "../trade/quote";
 import { schedulerFeeNumerator, splitFee, type FeeShares } from "./fee";
 import type { DlmmBenchPool } from "./pool";
 import { FEE_DENOMINATOR, MAX_FEE_NUMERATOR } from "./program";
+import { sqrtPriceAtTick } from "./ticks";
 
 /** The most a token account holds, so the most a trade can pay or bring. */
 const U64_MAX = (1n << 64n) - 1n;
@@ -281,6 +282,57 @@ export function maxSellTokens(pool: DlmmBenchPool): bigint {
   // The quote has the last word: nothing where this sale brings nothing,
   // and nothing below the floor's tick, where nothing is active.
   return quoteSell(pool, most) === null ? 0n : most;
+}
+
+/**
+ * The price no buy made on Bench reaches: the price of the tick one below
+ * the top of the range. Every buy the trade box sends ends strictly below
+ * it (app/lib/amm/trade.ts: quoteBuyOn and maxBuyOn).
+ *
+ * Why not the top itself: the access rule opens a Bench pool to everyone
+ * once a swap takes its price to the rule's target, and the target is the
+ * top's price in basis points of the floor's, rounded down
+ * (launch-template.ts: targetIncreaseBps), so it can sit up to a
+ * ten-thousandth of the floor's price below the top's. A buy that ends in
+ * that sliver opens the pool too (docs/dlmm-pro.md, section 2, item 6).
+ * The range above this tick holds less than a fiftieth of a base unit at a
+ * launch's liquidity, so stopping here costs a buyer nothing, and a buy
+ * made on Bench is never the one that opens a pool.
+ */
+export function buyLimitSqrtPrice(pool: DlmmBenchPool): bigint {
+  return sqrtPriceAtTick(pool.top.tick - 1);
+}
+
+/**
+ * The largest buy, in lamports, that ends below `buyLimitSqrtPrice`: the
+ * most the trade box offers or sends. 0 where no buy can: a pool bought
+ * empty, or one whose price is at the limit or above it.
+ *
+ * A buy moves the price along the range's liquidity from where it stands,
+ * or from the floor's price where a sale crossed the floor (`quoteBuy`
+ * starts there too). Short of the top it ends at
+ * `from + (paid - fee) * 2^64 / liquidity`, rounded down, so it ends below
+ * the limit exactly while what is left after the fee is less than
+ * `liquidity * (limit - from) / 2^64`, rounded up. The fee is
+ * `paid * fee / 10^9` rounded up, so what is left grows with what is paid,
+ * and the largest buy is the one just under that line: worked out here
+ * without a search, and held against the quote itself by the tests
+ * (app/lib/amm/trade.dlmm.test.ts). Never more than a token account holds.
+ */
+export function largestBuyLamports(pool: DlmmBenchPool): bigint {
+  // Bought empty: nothing is left to buy.
+  if (pool.tickCurrent >= pool.top.tick) return 0n;
+  const from =
+    pool.tickCurrent < pool.floor.tick ? pool.floor.sqrtPrice : pool.sqrtPrice;
+  const limit = buyLimitSqrtPrice(pool);
+  if (from >= limit) return 0n;
+  // What may be left after the fee: less than this.
+  const toLimit = divideUp(pool.liquidity * (limit - from), 1n << 64n);
+  // The largest `paid` with `paid - ceil(paid * fee / D) < toLimit`, which
+  // is `paid * (D - fee) < toLimit * D`.
+  const numerator = feeNumerator(pool);
+  const most = (toLimit * FEE_DENOMINATOR - 1n) / (FEE_DENOMINATOR - numerator);
+  return most > U64_MAX ? U64_MAX : most;
 }
 
 /**

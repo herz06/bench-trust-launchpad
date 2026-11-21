@@ -10,6 +10,12 @@ import {
   getReseedInstruction,
   getSweepTreasuryInstructionAsync,
 } from "../../generated/bench";
+import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
+import {
+  buildDlmmCollectFeesInstruction,
+  DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
+  DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../dlmm/claim";
 import { findPullAccounts } from "../pull/accounts";
 import {
   sendBenchTransaction,
@@ -20,6 +26,7 @@ import {
 import { readFeeState } from "./fee-chain";
 import { readLaunchRecord, readTreasury } from "./launch-chain";
 import type { AccountReader } from "./token-chain";
+import { readTokenVenue } from "./token-venue";
 import { findBenchToken } from "./trusted-sale-access";
 
 /**
@@ -31,10 +38,13 @@ import { findBenchToken } from "./trusted-sale-access";
  *   the half of the vault its price drop may sell. The program refuses it
  *   until holders' selling has brought the price to within a finishing sell
  *   of the pool's minimum, so Bench simply tries: "not yet" is the normal
- *   answer for a while.
+ *   answer for a while. DAMM v2 only: on DLMM Pro a pull leaves no restart
+ *   (docs/dlmm-pro.md), and no launch record there ever says one is owed.
  * - `collect_fees`: Bench's half of a token's trading fees, from the
  *   program's position to the program's account, without the owner. The
  *   owner's half waits in the token's SOL vault for their next claim or pull.
+ *   On DLMM Pro it is `dlmm_collect_fees`, with its own accounts and budget
+ *   (app/lib/dlmm/claim.ts); the token's launch record says which.
  * - `sweep_treasury`: Bench's share of the fees, from the program's account
  *   to the treasury in the settings.
  *
@@ -202,8 +212,9 @@ export type ReseedOutcome =
 /**
  * Whether a simulation's logs carry this error of Bench's program, by its
  * name and its number as Anchor logs them. The number alone could one day be
- * another program's: these instructions call DAMM v2, whose own errors are
- * numbered in the same range (they end at 6072 in cp_amm 0.2.5).
+ * another program's: these instructions call DAMM v2 or DLMM Pro, whose own
+ * errors are numbered in the same range (DAMM v2's end at 6072 in cp_amm
+ * 0.2.5, DLMM Pro's run from 6000 to 6050).
  */
 const refusedWith = (
   logs: readonly string[] | undefined,
@@ -296,12 +307,23 @@ export type CollectOutcome =
       kind: FailureKind | "not-live" | "no-token";
     };
 
-/** A live token as a collection names it: its owner's wallet finds its state, its launch record names its pool. */
-type LiveToken = { owner: Address; mint: Address; pool: Address };
+/**
+ * A live token as a collection names it: its owner's wallet finds its state,
+ * its launch record names its pool, and on DLMM Pro its DLMM Pro record
+ * names the pool's other accounts (token-venue.ts; null on DAMM v2).
+ */
+type LiveToken = {
+  owner: Address;
+  mint: Address;
+  pool: Address;
+  dlmm: DlmmPoolAccounts | null;
+};
 
 /**
  * Bench's half of the fees `token`'s position holds right now (fee-chain.ts):
- * already 0 if the program's fee account couldn't take it.
+ * already 0 if the program's fee account couldn't take it, and 0 for a DLMM
+ * Pro pool that DLMM Pro opened to everyone, which the program refuses
+ * every collection of.
  */
 async function readBenchHalf(
   token: LiveToken,
@@ -317,28 +339,41 @@ async function readBenchHalf(
 
 /**
  * What a collection would bring Bench from `token` right now: Bench's half
- * of the fees its position holds. 0 for a token without a launch record: it
- * isn't live, so it has no position. Throws if the chain can't be read, or
- * the record's pool and the position aren't DAMM v2's.
+ * of the fees its position holds, on whichever AMM the token's launch
+ * record names. 0 for a token without a launch record: it isn't live, so
+ * it has no position.
+ *
+ * Nothing to collect is no failure: three failures in a row stop the settle
+ * job's collections of every token (launcher.ts). So a DLMM Pro pool that
+ * DLMM Pro opened reads as 0, and one a pull emptied as what its position
+ * still counts, 0 once a pull has claimed it (fee-chain.ts).
+ *
+ * Throws if the chain can't be read, for a DLMM Pro token whose DLMM Pro
+ * record is missing or names another pool (token-venue.ts), and for a pool
+ * and a position that don't read as the token's.
  */
 export async function readCollectableFees(
   token: { owner: Address; mint: Address },
   deps: Pick<UpkeepDependencies, "accounts" | "programAddress">
 ): Promise<bigint> {
-  const record = await readLaunchRecord(
+  const live = await readTokenVenue(
     deps.accounts,
     token.mint,
     deps.programAddress ?? BENCH_PROGRAM_ADDRESS
   );
-  return record
-    ? await readBenchHalf({ ...token, pool: record.pool }, deps)
-    : 0n;
+  if (!live) return 0n;
+  return await readBenchHalf(
+    { ...token, pool: live.record.pool, dlmm: live.dlmm?.accounts ?? null },
+    deps
+  );
 }
 
 /**
  * Sends `collect_fees` for `mint` once Bench's half of its position's fees
- * has reached `minLamports` (default: COLLECT_MIN_LAMPORTS). Below that, and
- * while there is nothing for Bench at all, nothing is simulated or sent.
+ * has reached `minLamports` (default: COLLECT_MIN_LAMPORTS); `dlmm_collect_fees`
+ * with its own budget where the token is on DLMM Pro. Below that, and while
+ * there is nothing for Bench at all (a DLMM Pro pool DLMM Pro opened among
+ * them), nothing is simulated or sent.
  */
 export async function collectFees(
   mint: Address,
@@ -352,27 +387,49 @@ export async function collectFees(
   let token: LiveToken;
   let lamports: bigint;
   try {
-    const record = await readLaunchRecord(deps.accounts, mint, programAddress);
-    if (!record) return { status: "failed", kind: "not-live" };
+    const live = await readTokenVenue(deps.accounts, mint, programAddress);
+    if (!live) return { status: "failed", kind: "not-live" };
     const found = await findBenchToken(deps.accounts, mint, programAddress);
     if (!found) return { status: "failed", kind: "no-token" };
-    token = { owner: found.owner, mint, pool: record.pool };
+    token = {
+      owner: found.owner,
+      mint,
+      pool: live.record.pool,
+      dlmm: live.dlmm?.accounts ?? null,
+    };
     lamports = await readBenchHalf(token, deps);
   } catch {
     return { status: "failed", kind: "chain-error" };
   }
   if (!due(lamports)) return { status: "below-threshold", lamports };
 
-  const instruction = await buildCollectFeesInstruction(
-    { payer: deps.sender.benchPayer.address, ...token },
-    programAddress
-  );
+  const payer = deps.sender.benchPayer.address;
+  // Each AMM's own instruction and budget.
+  const { instruction, computeUnitLimit, loadedAccountsDataSizeLimit } =
+    token.dlmm
+      ? {
+          instruction: await buildDlmmCollectFeesInstruction(
+            { payer, owner: token.owner, mint, accounts: token.dlmm },
+            programAddress
+          ),
+          computeUnitLimit: DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit:
+            DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        }
+      : {
+          instruction: await buildCollectFeesInstruction(
+            { payer, owner: token.owner, mint, pool: token.pool },
+            programAddress
+          ),
+          computeUnitLimit: COLLECT_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit: COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        };
   const outcome = await sendBenchTransaction(
     {
       instructions: [instruction],
       signers: [],
-      computeUnitLimit: COLLECT_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      computeUnitLimit,
+      loadedAccountsDataSizeLimit,
       priorityFee: COLLECT_PRIORITY_FEE,
       // Collected anyway (another sender, or a late landing): Bench's half
       // of the position's fees is under the minimum again.

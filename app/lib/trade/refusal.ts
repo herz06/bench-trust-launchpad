@@ -18,13 +18,24 @@ export type TradeRefusalCode =
   | "no_amount"
   | "nothing_held"
   | "nobody_can_sell"
+  | "nobody_can_buy"
   | "more_than_it_brings"
   | "more_than_held"
   | "more_than_the_pool_pays"
+  | "more_than_the_pool_fills"
   | "too_small"
   | "not_enough_sol";
 
 export type TradeRefusal = { code: TradeRefusalCode; message: string };
+
+/**
+ * The pool can't fill a trade of the size asked: what the page says when a
+ * program refuses one for that (errors.ts), and, for a buy larger than the
+ * largest the pool fills on Bench, before anything is signed
+ * (`more_than_the_pool_fills`).
+ */
+export const POOL_CANT_FILL =
+  "The pool can't fill a trade of this size right now. Try a smaller amount.";
 
 /**
  * The token's pool isn't one Bench trades on: not the pool the program
@@ -79,6 +90,12 @@ export type TradeAttempt = {
   sellsForAtMost: bigint | null;
   /** The most tokens one sale can be filled for (app/lib/amm/trade.ts: maxSellTokensOn). */
   maxSell: bigint;
+  /**
+   * The largest buy the pool fills on Bench, in lamports, and 0 where
+   * nobody can buy (app/lib/amm/trade.ts: maxBuyOn). Null or absent where
+   * the pool sets no such limit: a DAMM v2 pool's.
+   */
+  maxBuy?: bigint | null;
   /** The member's tokens, in base units. */
   holding: bigint;
   /** The SOL in the member's wallet, in lamports. */
@@ -146,6 +163,13 @@ export function tradeWords(solUsd: number | null): TradeWords {
  * - **A sale the pool can't pay for.** At its lowest price a pool holds no
  *   SOL: nobody can sell until someone has bought. Above it a sale is filled
  *   whole or not at all, up to what the pool can pay.
+ * - **A buy the pool can't fill,** where the pool's range has a top (DLMM
+ *   Pro: app/lib/amm/trade.ts, maxBuyOn). Bought up to the tick below its
+ *   top, a pool has no tokens left to sell: nobody can buy until someone
+ *   has sold. Below that a buy is filled up to the largest that ends there,
+ *   and a larger one is refused before anything is signed, in the words
+ *   the page has for a program's refusal of it (errors.ts), once the wallet
+ *   has been looked at.
  * - **An amount without a quote is too small,** once the wallet has been
  *   looked at: an amount beyond every wallet has no quote either, and what
  *   is wrong with it is the wallet.
@@ -187,6 +211,13 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
             message: `You can sell for ${words.atMost(attempt.sellsForAtMost)} at the most right now. Max sells that much.`,
           };
   }
+  const maxBuy = attempt.maxBuy ?? null;
+  if (side === "buy" && maxBuy === 0n)
+    return {
+      code: "nobody_can_buy",
+      message:
+        "Nobody can buy this token right now. The pool has no tokens left to sell: that changes with the next sale.",
+    };
   if (amountIn === null || amountIn === 0n)
     return { code: "no_amount", message: "Enter an amount." };
 
@@ -232,6 +263,8 @@ export function tradeRefusal(attempt: TradeAttempt): TradeRefusal | null {
           : `Not enough SOL for the network fee. This sale needs ${needs} in your wallet, and you have ${holds}.${note}`,
     };
   }
+  if (side === "buy" && maxBuy !== null && amountIn > maxBuy)
+    return { code: "more_than_the_pool_fills", message: POOL_CANT_FILL };
   if (quote === null)
     return {
       code: "too_small",

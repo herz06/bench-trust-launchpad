@@ -23,8 +23,9 @@ import type {
 
 /**
  * One of Bench's events, read from Bench's own call frame in a transaction's
- * logs (program-logs.ts). Only the kinds the reader stores, and only the
- * fields it uses.
+ * logs (program-logs.ts), or, for a DLMM Pro instruction, from the program's
+ * call to itself that follows it (app/lib/chain/self-calls.ts). Only the
+ * kinds the reader stores, and only the fields it uses.
  */
 export type ParsedBenchEvent =
   | {
@@ -95,7 +96,8 @@ export type BenchAction = {
    * instructions say. That it ran is known all the same. A collection is
    * the exception: where the logs don't give its event, this holds the
    * amounts of the transfers the instruction itself made, which are the
-   * event's.
+   * event's. A DLMM Pro instruction's comes from the program's call to
+   * itself, whatever the logs say; null where that call isn't there.
    */
   event: ParsedBenchEvent | null;
 };
@@ -106,8 +108,10 @@ export type BenchActions = {
   actions: BenchAction[];
   /**
    * True if it can't be told: the node gave no instructions and the logs
-   * can't vouch for themselves, or the logs show an event of the token that
-   * no instruction accounts for. A person has to look at the transaction.
+   * can't vouch for themselves (they show Bench's program calling itself,
+   * for one), the logs show an event of the token that no instruction
+   * accounts for, or a DLMM Pro instruction came without its call's event.
+   * A person has to look at the transaction.
    */
   unreadable: boolean;
 };
@@ -176,7 +180,10 @@ export type PullToCheck = {
   /** Unix seconds. */
   blockTime: bigint;
   mint: Address;
-  /** The pool's token vault (token A) and its wrapped-SOL vault (token B). */
+  /**
+   * The pool's token vault and its wrapped-SOL vault: token A's and token
+   * B's on DAMM v2, the reserves of X and Y on DLMM Pro.
+   */
   tokenVault: Address;
   solVault: Address;
   /** What the pull paid the owner and what it left for them in the token's SOL vault. */

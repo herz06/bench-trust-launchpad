@@ -20,19 +20,25 @@ import {
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  DLMM_WITHDRAW_ALL_DISCRIMINATOR,
+  findTokenStatePda,
+  getDlmmWithdrawAllInstructionDataDecoder,
   getWithdrawAllInstructionDataDecoder,
   SalePhase,
   WITHDRAW_ALL_DISCRIMINATOR,
   type PasskeyApprovalArgs,
 } from "../../generated/bench";
+import { pullPlanFor } from "../amm/pull";
+import {
+  findDlmmOrderAddresses,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
 import { findPullAccounts } from "../pull/accounts";
 import { getTipInstruction, parseTipInstruction } from "../pull/jito";
-import {
-  buildWithdrawAllInstruction,
-  PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-} from "../pull/transactions";
+import { PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT } from "../pull/transactions";
 import type { MessageSigner } from "./bench-payer";
-import { readLaunchRecord, readTokenState } from "./launch-chain";
+import { readTokenState } from "./launch-chain";
+import { readTokenVenue } from "./token-venue";
 import {
   decodeWireTransaction,
   malformedV1Message,
@@ -51,16 +57,18 @@ import type { AccountReader } from "./token-chain";
  * 1. It must be exactly the member's own pull: a version 1 message paid by
  *    the token's owner (the owner pays their pull's fee and tip, decided
  *    2026-11-13), within the pull's budget and without a priority fee; the
- *    passkey check; `withdraw_all` for the member's own wallet and token,
- *    with exactly the accounts Bench derives itself and bench_payer as its
- *    payer; and, where pulls go through Jito, one tip from the owner after
- *    it, within the limits. bench_payer signs only as `withdraw_all`'s
- *    payer: nothing else can ride along on it.
+ *    passkey check; the pull of the AMM the chain names for the token
+ *    (`withdraw_all` on DAMM v2, `dlmm_withdraw_all` on DLMM Pro) for the
+ *    member's own wallet and token, with exactly the accounts Bench derives
+ *    itself and bench_payer as its payer; and, where pulls go through Jito,
+ *    one tip from the owner after it, within the limits. bench_payer signs
+ *    only as the pull's payer: nothing else can ride along on it.
  * 2. It carries the member's own signature, and no other.
  * 3. It is simulated on the server's RPC, as the member sent it, and
  *    bench_payer must come out of the simulation with exactly the lamports
  *    it went in with (payerMovement): it only lends the rent of the pull's
- *    wrapped-SOL account, which the program pays back.
+ *    wrapped-SOL account, which the program pays back, and on DLMM Pro that
+ *    of the pull's temporary order, which DLMM Pro pays back.
  * 4. Only then does bench_payer sign. The pull is handed over
  *    (pull-submitter.ts) and followed until it has landed or can't anymore.
  *
@@ -83,6 +91,12 @@ import type { AccountReader } from "./token-chain";
 export const MAX_PULL_COMPUTE_UNIT_LIMIT = 400_000;
 export const MAX_PULL_LOADED_ACCOUNTS_DATA_SIZE =
   PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT;
+/**
+ * The same for a token on DLMM Pro, whose pull asks for 450,000
+ * (app/lib/dlmm/pull.ts). Which cap applies is the chain's to say: the
+ * token's launch record names its AMM, never the instruction sent.
+ */
+export const MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT = 600_000;
 
 /** An SPL Token account's size: the pull's wrapped-SOL account's, whose rent bench_payer lends. */
 const TOKEN_ACCOUNT_SIZE = 165;
@@ -162,6 +176,12 @@ export type PullSimulation = {
   balances: { before: readonly bigint[]; after: readonly bigint[] } | null;
   /** bench_payer's lamports after the simulated pull; null where the node doesn't say. */
   benchPayerAfter: bigint | null;
+  /**
+   * Only where the relay watched accounts (a DLMM Pro pull: the temporary
+   * order's three): their lamports after the simulated pull, in the order
+   * asked, 0 for an account closed; null where the node doesn't say.
+   */
+  watchedAfter?: readonly bigint[] | null;
 };
 
 /** The RPC call the relay itself makes; tests replace it. */
@@ -169,11 +189,13 @@ export type PullRelayRpc = {
   /**
    * Without signature checks: bench_payer's isn't there yet, by design. The
    * relay checks the member's signature itself. At "confirmed", with
-   * `benchPayer`'s account after the simulation asked for.
+   * `benchPayer`'s account and the `watch`ed ones after the simulation
+   * asked for.
    */
   simulate(
     transaction: Base64EncodedWireTransaction,
-    benchPayer: Address
+    benchPayer: Address,
+    watch?: readonly Address[]
   ): Promise<PullSimulation>;
 };
 
@@ -206,16 +228,19 @@ const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
 
 /** Refuses a budget that's missing, over the caps, or asks for more heap. */
-function checkBudget(config: V1TransactionConfig | undefined) {
+function checkBudget(
+  config: V1TransactionConfig | undefined,
+  maxComputeUnits: number
+) {
   const {
     computeUnitLimit,
     loadedAccountsDataSizeLimit,
     priorityFeeLamports,
     heapSize,
   } = config ?? {};
-  if (!computeUnitLimit || computeUnitLimit > MAX_PULL_COMPUTE_UNIT_LIMIT)
+  if (!computeUnitLimit || computeUnitLimit > maxComputeUnits)
     throw badTransaction(
-      `The transaction must set a compute unit limit of at most ${MAX_PULL_COMPUTE_UNIT_LIMIT}`
+      `The transaction must set a compute unit limit of at most ${maxComputeUnits}`
     );
   if (
     !loadedAccountsDataSizeLimit ||
@@ -245,6 +270,13 @@ export type ExpectedPull = {
   pool: Address;
   /** Whether it must carry Jito's tip. */
   tip: boolean;
+  /**
+   * Only for a token on DLMM Pro, as the chain names it: the pool's
+   * accounts from the token's DLMM Pro record. The pull must then be
+   * `dlmm_withdraw_all`, within DLMM Pro's cap; without it, DAMM v2's
+   * `withdraw_all` within DAMM v2's.
+   */
+  dlmm?: DlmmPoolAccounts | null;
 };
 
 /**
@@ -253,16 +285,18 @@ export type ExpectedPull = {
  * - a version 1 message a cluster can read as kit does (malformedV1Message),
  *   with both limits within the caps and no priority fee;
  * - one passkey check of one signature, with no accounts;
- * - `withdraw_all`, the same instruction, account for account and byte for
- *   byte, that Bench builds for this wallet, token and pool with the
- *   approval the transaction carries: bench_payer as its payer;
+ * - the pull of the token's AMM as the chain names it (`withdraw_all` on
+ *   DAMM v2, `dlmm_withdraw_all` on DLMM Pro: `expected.dlmm`), the same
+ *   instruction, account for account and byte for byte, that Bench builds
+ *   for this wallet, token and pool with the approval the transaction
+ *   carries: bench_payer as its payer;
  * - paid by the token's owner: the fee payer is the owner;
  * - with `tip`: after it, one transfer from the owner to one of Jito's tip
  *   accounts, within the limits, naming Jito's marker; without: no third
  *   instruction;
  * - no account that these don't use, no signer besides bench_payer and the
  *   wallet, and nothing writable that these don't write.
- * So bench_payer is named by `withdraw_all` alone, as its payer.
+ * So bench_payer is named by the pull alone, as its payer.
  */
 export async function checkPullTransaction(
   transaction: Transaction,
@@ -294,14 +328,20 @@ export async function checkPullTransaction(
   } catch {
     throw badTransaction("The transaction message can't be read");
   }
-  checkBudget(message.config);
+  // The token's AMM, as the chain named it to the caller, and its pull.
+  const dlmm = expected.dlmm ?? null;
+  const pullName = dlmm ? "dlmm_withdraw_all" : "withdraw_all";
+  checkBudget(
+    message.config,
+    dlmm ? MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT : MAX_PULL_COMPUTE_UNIT_LIMIT
+  );
 
   const instructions = message.instructions as readonly Instruction[];
   if (instructions.length !== (expected.tip ? 3 : 2))
     throw badTransaction(
       expected.tip
-        ? "A pull is exactly the passkey check, withdraw_all and the tip"
-        : "A pull is exactly the passkey check and withdraw_all"
+        ? `A pull is exactly the passkey check, ${pullName} and the tip`
+        : `A pull is exactly the passkey check and ${pullName}`
     );
   const [check, pull, tip] = instructions;
 
@@ -316,34 +356,42 @@ export async function checkPullTransaction(
       "The first instruction must be the passkey check: one secp256r1 signature, no accounts"
     );
 
-  // withdraw_all, rebuilt here for the member's own wallet and token.
+  // The pull of the token's AMM (withdraw_all on DAMM v2, dlmm_withdraw_all
+  // on DLMM Pro), rebuilt here for the member's own wallet and token.
   const data = pull.data ?? new Uint8Array();
   if (
     pull.programAddress !== programAddress ||
-    !startsWith(data, WITHDRAW_ALL_DISCRIMINATOR)
+    !startsWith(
+      data,
+      dlmm ? DLMM_WITHDRAW_ALL_DISCRIMINATOR : WITHDRAW_ALL_DISCRIMINATOR
+    )
   )
-    throw badTransaction("The second instruction must be withdraw_all");
+    throw badTransaction(`The second instruction must be ${pullName}`);
   let approval: PasskeyApprovalArgs;
   try {
-    const [decoded, end] = getWithdrawAllInstructionDataDecoder().read(data, 0);
+    const [decoded, end] = (
+      dlmm
+        ? getDlmmWithdrawAllInstructionDataDecoder()
+        : getWithdrawAllInstructionDataDecoder()
+    ).read(data, 0);
     if (end !== data.length) throw new Error("trailing bytes");
     approval = decoded.approval;
   } catch {
-    throw badTransaction("The withdraw_all instruction's data can't be read");
+    throw badTransaction(`The ${pullName} instruction's data can't be read`);
   }
-  const want = await buildWithdrawAllInstruction(
+  const { instruction: want } = await pullPlanFor(
     {
-      payer: expected.benchPayer,
-      owner: expected.wallet,
-      mint: expected.mint,
-      pool: expected.pool,
-      approval,
+      venue: dlmm
+        ? { amm: "dlmm", mint: expected.mint, pool: expected.pool }
+        : { amm: "damm", mint: expected.mint, pool: expected.pool },
+      dlmm,
     },
+    { payer: expected.benchPayer, owner: expected.wallet, approval },
     programAddress
   );
   const wantAccounts = want.accounts ?? [];
   const gotAccounts = pull.accounts ?? [];
-  // The owner is withdraw_all's second account.
+  // The owner is the pull's second account, on both AMMs.
   if (gotAccounts[1] && gotAccounts[1].address !== expected.wallet)
     throw new PullError(
       "not_own_wallet",
@@ -359,7 +407,7 @@ export async function checkPullTransaction(
     !sameBytes(data, want.data ?? new Uint8Array())
   )
     throw badTransaction(
-      "The withdraw_all instruction isn't the one for the member's token"
+      `The ${pullName} instruction isn't the one for the member's token`
     );
 
   // The owner pays the fee: bench_payer, withdraw_all's payer, pays nothing.
@@ -423,7 +471,7 @@ export async function checkPullTransaction(
     accounts.some((account, index) => writable(index) !== written.has(account))
   )
     throw badTransaction(
-      "Only what withdraw_all and the tip write may be writable"
+      `Only what ${pullName} and the tip write may be writable`
     );
 
   return {
@@ -476,45 +524,98 @@ async function checkMemberSignature(
  * The balances are the simulation's own where the node gives them: before
  * and after in the same bank. Where it doesn't (Surfpool), bench_payer's
  * lamports after the simulation are held against what it and that address
- * hold now, read right after: another of Bench's transactions landing in
- * between makes the pull be refused, never signed. Null where nothing says
- * what bench_payer holds after.
+ * hold now, read right after. Another of Bench's transactions landing in
+ * between moves that reading: mostly the pull is then refused, never
+ * signed; it could make a loss look allowed only for a pull that cost
+ * bench_payer something in the simulation, which the instruction checked
+ * above rules out (the program refuses any pull that would). Null where
+ * nothing says what bench_payer holds after.
+ *
+ * On DLMM Pro bench_payer also lends the rent of the pull's temporary
+ * order's three accounts (`order`), when the pull makes an order: DLMM Pro
+ * creates them from what lies there and the lender's lamports, and closes
+ * them again to the lender, whole. So where lamports lay at those addresses
+ * the lender ends higher by exactly that if the pull made an order, and the
+ * addresses keep them if it made none (on the floor, or with dust left).
+ * Measured to the lamport against mainnet's DLMM Pro for gifts below, at
+ * and above each account's rent (2026-11-21, parts 7-9 of the DLMM Pro
+ * build, run 3). Each order account must end closed or untouched, and not
+ * some of each: an order is made whole or not at all. Where the node gives
+ * no balances the simulation is asked for those accounts after the pull
+ * (`watchedAfter`); where it doesn't say either, bench_payer may end at
+ * either of the two values an order or none would leave it with.
  */
 async function payerMovement(
   simulation: PullSimulation,
   accounts: readonly Address[],
-  watched: { benchPayer: Address; pullWsol: Address },
+  watched: {
+    benchPayer: Address;
+    pullWsol: Address;
+    order: readonly Address[];
+  },
   reader: AccountReader
-): Promise<{ moved: bigint; allowed: bigint } | null> {
+): Promise<{ moved: bigint; allowed: readonly bigint[] } | null> {
   const payerAt = accounts.indexOf(watched.benchPayer);
   const wsolAt = accounts.indexOf(watched.pullWsol);
+  const orderAt = watched.order.map((address) => accounts.indexOf(address));
+  const rent = await reader.minimumBalance(TOKEN_ACCOUNT_SIZE);
+  /** What bench_payer gets back of the wrapped-SOL account's rent beyond what it lent: the gift there, up to the rent. */
+  const lent = (lying: bigint) => (lying < rent ? lying : rent);
+  /** What the order's accounts gave bench_payer: everything that lay there, if they were closed; nothing, if untouched. */
+  const fromOrder = (
+    before: readonly bigint[],
+    after: readonly bigint[]
+  ): bigint | null => {
+    let back = 0n;
+    let closed = false;
+    let untouched = false;
+    for (const [index, was] of before.entries()) {
+      const is = after[index];
+      if (is !== 0n && is !== was) return null;
+      if (was > 0n && is === 0n) closed = true;
+      if (was > 0n && is === was) untouched = true;
+      back += was - is;
+    }
+    return closed && untouched ? null : back;
+  };
+
   const { balances } = simulation;
-  let before: bigint;
-  let after: bigint;
-  let lying: bigint;
   if (
     balances &&
     payerAt >= 0 &&
     wsolAt >= 0 &&
+    orderAt.every((at) => at >= 0) &&
     balances.before.length === accounts.length &&
     balances.after.length === accounts.length
   ) {
-    before = balances.before[payerAt];
-    after = balances.after[payerAt];
-    lying = balances.before[wsolAt];
-  } else {
-    if (simulation.benchPayerAfter === null) return null;
-    const [payer, wsol] = await reader.getAccounts([
-      watched.benchPayer,
-      watched.pullWsol,
-    ]);
-    if (!payer) return null;
-    before = payer.lamports;
-    after = simulation.benchPayerAfter;
-    lying = wsol?.lamports ?? 0n;
+    const moved = balances.after[payerAt] - balances.before[payerAt];
+    const back = fromOrder(
+      orderAt.map((at) => balances.before[at]),
+      orderAt.map((at) => balances.after[at])
+    );
+    return {
+      moved,
+      allowed: back === null ? [] : [lent(balances.before[wsolAt]) + back],
+    };
   }
-  const rent = await reader.minimumBalance(TOKEN_ACCOUNT_SIZE);
-  return { moved: after - before, allowed: lying < rent ? lying : rent };
+  if (simulation.benchPayerAfter === null) return null;
+  const [payer, wsol, ...lying] = await reader.getAccounts([
+    watched.benchPayer,
+    watched.pullWsol,
+    ...watched.order,
+  ]);
+  if (!payer) return null;
+  const moved = simulation.benchPayerAfter - payer.lamports;
+  const base = lent(wsol?.lamports ?? 0n);
+  if (watched.order.length === 0) return { moved, allowed: [base] };
+  const before = lying.map((account) => account?.lamports ?? 0n);
+  const after = simulation.watchedAfter;
+  if (after && after.length === before.length) {
+    const back = fromOrder(before, after);
+    return { moved, allowed: back === null ? [] : [base + back] };
+  }
+  const all = before.reduce((sum, lamports) => sum + lamports, 0n);
+  return { moved, allowed: [base, base + all] };
 }
 
 /**
@@ -545,29 +646,32 @@ export async function relayPull(
     );
   }
 
-  // The member's token and its pool, as the chain has them.
+  // The member's token, its pool and the AMM it is on, as the chain has them.
   const programAddress = deps.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  let state, record;
+  let state, live;
   try {
     state = await readTokenState(deps.accounts, wallet, programAddress);
-    record =
+    live =
       state && state.phase === SalePhase.Live
-        ? await readLaunchRecord(deps.accounts, state.mint, programAddress)
+        ? await readTokenVenue(deps.accounts, state.mint, programAddress)
         : null;
   } catch {
     throw new PullError("send_failed", "The chain couldn't be read");
   }
   if (!state) throw new PullError("no_token", "This wallet has no token");
-  if (!record)
+  if (!live)
     throw new PullError(
       "not_live",
       "The token hasn't launched: there is nothing to pull"
     );
-  if (record.restartPending)
+  const { record } = live;
+  // DAMM v2 only: on DLMM Pro no restart is ever owed.
+  if (live.venue.amm === "damm" && record.restartPending)
     throw new PullError(
       "restart_pending",
       "The last pull's restart hasn't run yet: no pull until it has"
     );
+  const dlmm = live.dlmm?.accounts ?? null;
 
   const benchPayer = deps.benchPayer.address;
   const { blockhash, accounts } = await checkPullTransaction(
@@ -579,18 +683,36 @@ export async function relayPull(
       mint: state.mint,
       pool: record.pool,
       tip: deps.tip,
+      ...(dlmm ? { dlmm } : {}),
     },
     programAddress
   );
   await checkMemberSignature(transaction, wallet, benchPayer);
 
+  // On DLMM Pro the pull also lends the rent of its temporary order's three
+  // accounts, and the simulation is asked what they hold afterwards.
+  const order = dlmm
+    ? await findDlmmOrderAddresses(
+        {
+          mint: state.mint,
+          tokenState: (
+            await findTokenStatePda({ owner: wallet }, { programAddress })
+          )[0],
+        },
+        programAddress
+      )
+    : null;
+  const watched = order
+    ? [order.orderNftMint, order.orderNftAccount, order.limitOrder]
+    : [];
+
   // As the member sent it: bench_payer signs only what passed.
   let simulation: PullSimulation;
   try {
-    simulation = await deps.rpc.simulate(
-      getBase64EncodedWireTransaction(transaction),
-      benchPayer
-    );
+    const wire = getBase64EncodedWireTransaction(transaction);
+    simulation = await (watched.length > 0
+      ? deps.rpc.simulate(wire, benchPayer, watched)
+      : deps.rpc.simulate(wire, benchPayer));
   } catch {
     throw new PullError("send_failed", "The RPC didn't answer the simulation");
   }
@@ -601,7 +723,8 @@ export async function relayPull(
       simulation.logs ?? undefined
     );
 
-  // bench_payer only lends: it ends where it began.
+  // bench_payer only lends: it ends where it began, or higher by exactly
+  // what others had sent to the addresses it lent rent for.
   const { pullWsol } = await findPullAccounts(
     { owner: wallet, mint: state.mint, pool: record.pool },
     { programAddress }
@@ -611,7 +734,7 @@ export async function relayPull(
     movement = await payerMovement(
       simulation,
       accounts,
-      { benchPayer, pullWsol },
+      { benchPayer, pullWsol, order: watched },
       deps.accounts
     );
   } catch {
@@ -622,7 +745,7 @@ export async function relayPull(
       "send_failed",
       "Bench couldn't tell what the pull does to its payer"
     );
-  if (movement.moved !== movement.allowed)
+  if (!movement.allowed.includes(movement.moved))
     throw new PullError(
       "payer_changed",
       "In simulation the pull doesn't leave Bench's payer with what it had: Bench's payer only lends a rent that comes back"

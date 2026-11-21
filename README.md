@@ -509,6 +509,48 @@ CLOSE_LAUNCH_E2E_RPC=http://127.0.0.1:8899 CLOSE_LAUNCH_E2E_PROGRAM_SO=anchor/ta
 
 Opening launches can't be undone, so on a surfnet where an earlier run opened them the refusal before the switch is skipped. CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
 
+## Tokens on Meteora DLMM Pro
+
+Bench's program and app run a token's pool on DAMM v2 or on Meteora DLMM Pro (`docs/dlmm-pro.md`; which of the two mainnet launches on is decided later). A setting of the admin says where new launches go: DAMM v2 until it is set. Each launch record says which AMM its token is on, and the app reads it in one place (`app/lib/amm/venue.ts`). Devnet's tokens are all on DAMM v2.
+
+1. **The settings,** one script each, from the repository root; each checks what it can before it sends, and prints the settings before and after:
+
+   ```bash
+   bun scripts/set-dlmm-config.ts   <rpc-url> <admin-keypair.json> <config address>        # Bench's DLMM Pro config, made by Meteora
+   bun scripts/set-dlmm-template.ts <rpc-url> <admin-keypair.json> 32 [order lamports]     # tick spacing 32: the start at 100.017 SOL for M0 = 100 SOL
+   bun scripts/set-launch-amm.ts    <rpc-url> <admin-keypair.json> <damm|dlmm>             # where new launches go
+   ```
+
+   - The template is worked out from the starting market cap `M0` the settings hold; after a new `M0` it is set again. While launches go to DLMM Pro a new `M0` stops every launch until then: `set-template.ts` says so.
+   - The switch takes DLMM Pro only once the config is set and the template is for today's `M0`.
+
+2. **A local surfnet** gets mainnet's DLMM Pro build from the fixtures and a config of Bench's made the way Meteora makes one (a stand-in for their operator account, then their own `create_dynamic_config`):
+
+   ```bash
+   bun scripts/surfnet-load-dlmm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
+   ```
+
+3. **The launcher and the settle job** launch on the AMM the settings name. On DLMM Pro a launch is two instructions: both in one transaction where they fit, one after the other where they don't (SOL sent beforehand to the pool's future addresses), and the second alone where anyone's first step landed. The settle job's dry run says how many launches take two transactions. While launches go to DLMM Pro, Bench's payer must hold 0.085 SOL before it takes a close.
+
+### End-to-end tests
+
+`tests/dlmm-e2e/` runs on a surfnet of its own: where new launches go is one setting for the whole chain, and the DAMM v2 suites need it on DAMM v2. Start it with mainnet's limit on nested calls (a surfnet raises it by default):
+
+```bash
+surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
+  --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
+DLMM_E2E_RPC=http://127.0.0.1:8897 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e:dlmm
+```
+
+From WSL, run the script's own command (`bun test --conditions=react-server ./tests/dlmm-e2e`) with the variables in front: WSL's `npm` may be Windows' and not pass them on, and then every test skips.
+
+- `close-and-launch.e2e.test.ts`: the switch; one transaction; every future address funded below its rent, so two; a stranger's first step and extra index account, finished by the settle job; a close that lapsed between the steps; the switch moved back to DAMM v2 between them; payouts.
+- `pull.e2e.test.ts`: a pull through the relay after a buy, exactly as "trusted with" showed; a second pull at once; lamports sent beforehand to the addresses whose rent Bench's payer lends; dust; a claim exactly as shown; after a pull, the largest sale exactly onto the floor; the settle job's collection and the token's history read back with each event's amounts; a pool DLMM Pro opened. With `DLMM_E2E_RECORD=app/lib/server/test-fixtures/program-actions/dlmm-e2e.json` it writes the collection, the claim and the pull as the node keeps them, which the event reader's unit tests run on.
+- `trade.e2e.test.ts`: buys and sales through the trade box's code, fills exactly as quoted across the floor's tick array's boundary; the race that settled which tick arrays a buy names; slippage; a trade made the page's way while someone else's buy lands.
+- `market.e2e.test.ts`: a sale's projection against what its launch then does, the snapshot against the pool, the trades list's mark, the holders.
+
+CI's "Program" job runs them as a step of their own on a second surfnet, also when the DAMM v2 suites failed. The same files run on a local copy of mainnet, against the live DLMM Pro build: start the surfnet with `--rpc-url` naming a mainnet RPC instead of `--offline` (nothing is sent to mainnet).
+
 ## The pull
 
 A token's owner can pull its liquidity: every SOL buyers put in goes to the owner's wallet, the price drops to the pool's minimum and the position restarts with the unsold tokens, all in one instruction (`withdraw_all`). It needs the owner's passkey, checked on-chain, and nothing may show that a pull is coming before it has landed (`docs/creator-withdrawal-model.md`, Pull and restart and Pull without warning).

@@ -141,6 +141,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "nothing_to_claim",
     "owner_below_rent",
     "below_minimum",
+    "claims_ended",
     "payer_low",
     "bad_transaction",
     "not_own_wallet",
@@ -304,6 +305,8 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "A claim would leave your wallet below the minimum the network asks a wallet to hold.";
     case "below_minimum":
       return "What is waiting is below the 0.00001 SOL a claim is made from.";
+    case "claims_ended":
+      return "Your pool was opened to everyone: fees can no longer be claimed.";
     // The pull.
     case "restart_pending":
       return "Your last pull's restart is still owed: no pull until it has run.";

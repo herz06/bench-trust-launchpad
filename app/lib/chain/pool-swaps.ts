@@ -1,5 +1,6 @@
 import type { Address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { placedTradesOf as dlmmPlacedTradesOf } from "./dlmm-swaps";
 import {
   placedTradesOf as dammPlacedTradesOf,
   type PlacedTrade,
@@ -17,15 +18,16 @@ import type { WatchTransaction } from "./transactions";
  * **Nobody has to say which AMM the pool is on.** Each AMM has a reader of
  * its own, and a reader takes only the instructions that went to its own
  * program: DAMM v2's is ./swaps.ts, where what a trade is, and why Bench's
- * own swaps are none, is written out. A pool is an account of one program,
- * and only that program can write to it, so a swap of the pool went to the
- * program that owns it. For a given pool at most one reader therefore finds
- * anything, and what it finds is the pool's trades of that transaction,
- * placed and numbered by that reader. A transaction that swaps on other
- * pools too, of any AMM, changes nothing: every reader holds each swap
- * against the pool.
+ * own swaps are none, is written out; DLMM Pro's is ./dlmm-swaps.ts. A
+ * pool is an account of one program, and only that program can write to
+ * it, so a swap of the pool went to the program that owns it. For a given
+ * pool at most one reader therefore finds anything, and what it finds is
+ * the pool's trades of that transaction, placed and numbered by that
+ * reader. A transaction that swaps on other pools too, of any AMM, changes
+ * nothing: every reader holds each swap against the pool.
  *
- * Every pool is DAMM v2's today, so this reads exactly as ./swaps.ts does.
+ * DAMM v2's reader goes first: a DAMM v2 pool's trades read exactly as
+ * ./swaps.ts reads them.
  */
 
 export type { PlacedTrade, PoolTrade };
@@ -47,8 +49,8 @@ type SwapReader = (
   programAddress: Address
 ) => PlacedTrade[] | null;
 
-/** The readers, one per AMM. A second AMM's joins here. */
-const READERS: readonly SwapReader[] = [dammPlacedTradesOf];
+/** The readers, one per AMM. */
+const READERS: readonly SwapReader[] = [dammPlacedTradesOf, dlmmPlacedTradesOf];
 
 /**
  * The trades in one transaction of `pool`, in the order they ran, each with

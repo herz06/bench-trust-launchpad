@@ -1,8 +1,9 @@
 /**
  * Shared by the admin scripts for the launch settings (set-damm-config.ts,
- * set-template.ts, freeze-template.ts, open-launches.ts): load the admin's
- * keypair, check it is the global settings' admin, and send one instruction
- * as a version 1 transaction.
+ * set-template.ts, freeze-template.ts, open-launches.ts, set-dlmm-config.ts,
+ * set-dlmm-template.ts, set-launch-amm.ts): load the admin's keypair, check
+ * it is the global settings' admin, and send one instruction as a version 1
+ * transaction.
  */
 import { readFileSync } from "node:fs";
 import {
@@ -25,10 +26,16 @@ import {
   type Signature,
 } from "@solana/kit";
 import {
+  AMM_DAMM_V2,
+  AMM_DLMM_PRO,
+  fetchMaybeDlmmSettings,
   fetchMaybeGlobal,
+  findDlmmSettingsPda,
   findGlobalPda,
+  type DlmmSettings,
   type Global,
 } from "../../app/generated/bench";
+import { dlmmSettingsReadiness } from "../../app/lib/dlmm/bench-settings";
 
 export type Rpc = ReturnType<typeof createSolanaRpc>;
 
@@ -115,10 +122,46 @@ export function launchSettings(global: Global) {
   return {
     launchesOpen: global.launchesOpen,
     templateFrozen: global.templateFrozen,
+    // Where new launches go (`set_launch_amm`).
+    launchAmm:
+      global.launchAmm === AMM_DAMM_V2
+        ? "DAMM v2"
+        : global.launchAmm === AMM_DLMM_PRO
+          ? "DLMM Pro"
+          : `unknown (${global.launchAmm})`,
     dammConfig: global.dammConfig === ZERO_ADDRESS ? null : global.dammConfig,
     startingMarketCapLamports: global.startingMarketCap.toString(),
     sqrtMinPrice: global.sqrtMinPrice.toString(),
     launchLiquidity: global.launchLiquidity.toString(),
     feeSqrtPriceStepBps: global.feeSqrtPriceStepBps,
+  };
+}
+
+/** Bench's DLMM Pro settings (`["dlmm_settings"]`) as they are now; null until the admin has set the config or a template. */
+export async function readDlmmSettings(rpc: Rpc): Promise<DlmmSettings | null> {
+  const [address] = await findDlmmSettingsPda();
+  const settings = await fetchMaybeDlmmSettings(rpc, address);
+  return settings.exists ? settings.data : null;
+}
+
+/** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them today. */
+export function dlmmSettingsOutput(
+  settings: DlmmSettings | null,
+  global: Global
+) {
+  const readiness = dlmmSettingsReadiness(settings, global.startingMarketCap);
+  if (!settings) return { readiness, config: null };
+  return {
+    readiness,
+    config: settings.config === ZERO_ADDRESS ? null : settings.config,
+    templateFor: settings.startingMarketCap.toString(),
+    tickSpacing: settings.tickSpacing,
+    floorTick: settings.floorTick,
+    topTick: settings.topTick,
+    floorSqrtPrice: settings.floorSqrtPrice.toString(),
+    feeSqrtPriceStepBps: settings.feeSqrtPriceStepBps,
+    orderLamports: settings.orderLamports.toString(),
+    orderSaleTokens: settings.orderSaleTokens.toString(),
+    tickArrays: [settings.floorArrayIndex, settings.topArrayIndex],
   };
 }

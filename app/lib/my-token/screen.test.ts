@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { address, type Blockhash } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS, SalePhase } from "../../generated/bench";
 import type { Claimable } from "../claim-fees/chain";
+import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import type { OwnSale, PullReadiness } from "../pull/chain";
 import type { PullInput } from "../pull/client";
 import { DEFAULT_TIP_LAMPORTS } from "../pull/jito";
@@ -71,6 +72,18 @@ const readyWith = (over: Partial<PullInput>): PullReadiness => ({
 });
 const ready = readyWith({});
 const money = (lamports: bigint) => `${lamports} lamports`;
+/** A token on DLMM Pro's pool accounts, as its DLMM Pro record names them: only carried, never read here. */
+const DLMM: DlmmPoolAccounts = {
+  pool: POOL,
+  oracle: address("SysvarC1ock11111111111111111111111111111111"),
+  reserveX: address("SysvarEpochSchedu1e111111111111111111111111"),
+  reserveY: address("SysvarRecentB1ockHashes11111111111111111111"),
+  position: address("SysvarS1otHashes111111111111111111111111111"),
+  positionNftAccount: address("SysvarStakeHistory1111111111111111111111111"),
+  tickArrayLower: address("Sysvar1nstructions1111111111111111111111111"),
+  tickArrayUpper: address("SysvarFees111111111111111111111111111111111"),
+  bitmapExtension: address("SysvarRewards111111111111111111111111111111"),
+};
 
 describe("the owner's token as the page shows it", () => {
   test("none yet, its sale in each phase, a launch landing, and live", () => {
@@ -115,6 +128,58 @@ describe("the owner's token as the page shows it", () => {
         NOW
       )
     ).toMatchObject({ kind: "live", restartPending: false, pulls: 0 });
+  });
+
+  test("a pool DLMM Pro opened: live, with no restart owed, and marked so", () => {
+    expect(
+      myTokenOf(
+        {
+          status: "pool-opened",
+          mint: MINT,
+          pool: POOL,
+          pulls: 1,
+          dlmm: DLMM,
+        },
+        NOW
+      )
+    ).toEqual({
+      kind: "live",
+      mint: MINT,
+      pool: POOL,
+      pulls: 1,
+      restartPending: false,
+      opened: true,
+      dlmm: DLMM,
+    });
+    // Nowhere else.
+    expect("opened" in myTokenOf(ready, NOW)).toBe(false);
+  });
+
+  test("a token on DLMM Pro carries its pool's accounts, which its claim names, whether or not it can be pulled; a token on DAMM v2 none", () => {
+    expect(myTokenOf(readyWith({ dlmm: DLMM }), NOW)).toMatchObject({
+      kind: "live",
+      dlmm: DLMM,
+    });
+    expect(
+      myTokenOf(
+        {
+          status: "no-pull-keys",
+          mint: MINT,
+          pool: POOL,
+          pulls: 0,
+          dlmm: DLMM,
+        },
+        NOW
+      )
+    ).toMatchObject({ kind: "live", dlmm: DLMM });
+    expect("dlmm" in myTokenOf(ready, NOW)).toBe(false);
+    expect(
+      "dlmm" in
+        myTokenOf(
+          { status: "no-pull-keys", mint: MINT, pool: POOL, pulls: 0 },
+          NOW
+        )
+    ).toBe(false);
   });
 });
 
@@ -249,6 +314,19 @@ describe("the claim's control", () => {
     ).toEqual({
       kind: "refused",
       why: "9000 lamports is waiting: a claim is made from 0.00001 SOL on.",
+    });
+  });
+
+  test("a pool DLMM Pro opened: claims have ended, in plain words", () => {
+    expect(
+      claimBoxOf(
+        live,
+        claimable({ payable: false, refusal: "claims_ended", fees: 0n }),
+        money
+      )
+    ).toEqual({
+      kind: "refused",
+      why: "Holders bought every token in your pool, which opened it to everyone. Fees can no longer be claimed.",
     });
   });
 
@@ -465,6 +543,24 @@ describe("the pull's control", () => {
         prepared: true,
       })
     ).toEqual({ kind: "no_passkey" });
+    // A pool DLMM Pro opened: pulls have ended, whatever else holds.
+    const opened: PullReadiness = {
+      status: "pool-opened",
+      mint: MINT,
+      pool: POOL,
+      pulls: 1,
+      dlmm: DLMM,
+    };
+    expect(
+      pullBoxOf({
+        view: myTokenOf(opened, NOW),
+        readiness: opened,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 1n,
+        prepared: true,
+      })
+    ).toEqual({ kind: "ended" });
     const before = notLive(sale());
     expect(
       pullBoxOf({

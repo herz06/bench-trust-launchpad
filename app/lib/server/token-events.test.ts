@@ -19,6 +19,7 @@ import {
 import {
   countUnreadTransactions,
   createdLaunchRecord,
+  DLMM_LAUNCH_RECORD_AT,
   eventGaps,
   LAUNCH_CLOCK_SLACK_SECONDS,
   LAUNCH_RECORD_AT,
@@ -30,6 +31,8 @@ import {
   type TokenEventsDependencies,
   type TokenEventsRpc,
 } from "./token-events";
+import { buildDlmmLaunchInstruction } from "./dlmm-launch-chain";
+import { findLaunchRecordAddress } from "./launch-chain";
 import { createMemoryTokenEventStore, isFlagged } from "./token-events-store";
 import type {
   StoredTokenEvent,
@@ -911,6 +914,44 @@ describe("a list that isn't the whole of it", () => {
         { failed: false, instructions: [other().instruction] },
         other().instruction.accounts[LAUNCH_RECORD_AT]
       )
+    ).toBe(false);
+  });
+
+  test("on DLMM Pro, `dlmm_launch` creates the record: its place there is the generated client's", async () => {
+    const accounts = {
+      pool: address(240),
+      oracle: address(241),
+      reserveX: address(242),
+      reserveY: address(243),
+      position: address(244),
+      positionNftAccount: address(245),
+      tickArrayLower: address(246),
+      tickArrayUpper: address(247),
+      bitmapExtension: address(248),
+    };
+    const built = await buildDlmmLaunchInstruction({
+      payer: address(220),
+      owner: address(249),
+      mint: MINT,
+      pool: accounts,
+    });
+    const record = built.accounts![DLMM_LAUNCH_RECORD_AT].address;
+    expect(record).toBe(await findLaunchRecordAddress(MINT));
+    const ran = {
+      failed: false,
+      instructions: [
+        {
+          programAddress: built.programAddress,
+          accounts: built.accounts!.map((account) => account.address),
+          data: new Uint8Array(built.data!),
+        },
+      ],
+    };
+    expect(createdLaunchRecord(ran, record)).toBe(true);
+    expect(createdLaunchRecord(ran, OTHER_RECORD)).toBe(false);
+    // DAMM v2's place in `dlmm_launch`'s accounts is another account.
+    expect(
+      createdLaunchRecord(ran, built.accounts![LAUNCH_RECORD_AT].address)
     ).toBe(false);
   });
 

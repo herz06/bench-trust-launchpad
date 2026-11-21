@@ -114,6 +114,7 @@ Script 21 has Meteora DLMM Pro driven by a program instead of a wallet: `bench_d
 | Not on a checklist: DLMM Pro from a program         | `21-dlmm-pro-program.ts`   | Done (76 PASS on devnet, 228 on a fork of mainnet)   | `results/21-dlmm-pro-program.json`   |
 | Not on a checklist: the SDK's numbers for Bench     | `22-dlmm-vectors.ts`       | Writes two vector files; reaches no chain, no key    | See "The SDK's numbers" below        |
 | Not on a checklist: the record against the SDK      | `23-dlmm-recorded.ts`      | Done (1,336 checks; reaches no chain, no key)        | `results/23-dlmm-recorded.json`      |
+| Not on a checklist: a local chain against the SDK   | `24-dlmm-surfnet.ts`       | Done (10,534 checks; simulates, sends nothing)       | `results/24-dlmm-surfnet.json`       |
 
 ## Notes from setup
 
@@ -341,6 +342,23 @@ It reaches no chain and reads no key. `app/lib/dlmm/recorded.test.ts` holds the 
 ```
 npx ts-node scripts/23-dlmm-recorded.ts           # writes results/23-dlmm-recorded.json
 npx ts-node scripts/23-dlmm-recorded.ts --check   # writes nothing; fails if the committed result isn't what it would write
+```
+
+## What Bench's program did on a local chain, held against the SDK (script 24)
+
+Script 23 holds a record made in LiteSVM against the SDK. This one reads a chain: the local surfnet the DLMM Pro end-to-end tests (`tests/dlmm-e2e/`) ran on, with mainnet's DLMM Pro build (the program tests' fixture, held to it byte for byte), after Bench's own code launched, traded, claimed and pulled there. `scripts/24-dlmm-surfnet.ts` reads it as it is when it runs:
+
+- every call Bench's five DLMM Pro instructions made into DLMM Pro, in every transaction of Bench's program: in the order script 23 expects, its arguments read with the SDK's interface, every address the SDK derives in its place and every other one Bench's own or the token's, and the SDK's own instruction for it byte for byte (337 built from the chain alone, 91 given the call's own tick arrays or the amount only the instruction's run decides);
+- what a pull should call depends on where the pool stood before it, and the chain keeps no old accounts. So each pool's history is replayed from DLMM Pro's own events: every swap begins where the last one ended, every claim, deposit and removal happens at the pool's price, and the history ends where the pool is now. The 31 pulls were 18 full ones, 9 on the floor and 4 with less than twice the order in the position, each with exactly the calls the program's rule gives;
+- every pool in Bench's records decodes with the SDK's decoders as a pool Bench creates: the addresses the SDK derives, the access rule, the fee schedule, one range from the floor to the top, a config only Bench's program may create pools with;
+- on each pool as it is now, three buys (0.001, 0.1 and 2 SOL) and three sales (1%, half and all of a holder's tokens) were simulated as a wallet of the tests sends them, with the SDK's own swap. Where the SDK's quote takes the whole amount, the swap did exactly what it quoted: what the trader paid and got, each part of the fee, the pool's price, tick and liquidity afterwards (276 trades, among them 123 buys from inside the floor's tick array, where the SDK names both arrays). Where it doesn't, DLMM Pro refused for the SDK's reason (72: sales on or just above the floor, `NotConsumingFullAmountIn`; every trade in the three pools created and then launched on DAMM v2, `LiquidityIsZero`).
+
+10,534 checks on the chain as the tests left it on 2026-11-21 (531 transactions of Bench's program, 58 pools). Two differences are known, and it prints them in full: script 23's bitmap extension, and four pools whose access rule a test marked as reached by hand, which no swap in their histories came near. A pool can also stand on the floor's price with its tick one below the floor's (a sale back to exactly the floor's price leaves it there); everything here handles it.
+
+It sends nothing and reads no key: it refuses any address but `http://127.0.0.1:<port>`, and its trades are simulations. Its result holds counts only, the same on every run over the same chain; the chain changes with every test run, so there is no `--check`.
+
+```
+RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts   # writes results/24-dlmm-surfnet.json
 ```
 
 ## Docs marked as verified

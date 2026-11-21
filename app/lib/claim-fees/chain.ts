@@ -13,7 +13,13 @@
  * The reader is a parameter, so tests pass their own. No server-only code.
  */
 import { createSolanaRpc, getBase64Encoder, type Address } from "@solana/kit";
+import { findBenchFeesPda } from "../../generated/bench";
 import { decodeDammPool, decodeDammPosition } from "../damm-pool";
+import {
+  findDlmmTokenAccounts,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
+import { dlmmFeeAccountsOf, dlmmFeesOf } from "../dlmm/fee-read";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
 import { findPullAccounts } from "../pull/accounts";
 import { unclaimedFees } from "./claimable";
@@ -87,12 +93,29 @@ export type Claimable = FeePreview & {
  * What `claim_fees` would pay `token.owner` right now. `pool` is the one in
  * the token's launch record. null if the pool or the position isn't DAMM
  * v2's, which a live token's always are.
+ *
+ * A token on DLMM Pro (`dlmm`: its pool's accounts as its DLMM Pro record
+ * names them) is read the same way, from its pool, its two tick arrays, the
+ * position, the SOL vault, Bench's fee account and the owner's wallet in one
+ * request (app/lib/dlmm/fee-read.ts); a pool DLMM Pro opened is refused
+ * with `claims_ended`.
  */
 export async function loadClaimable(
   reader: FeeChainReader,
   programId: Address,
-  token: { owner: Address; mint: Address; pool: Address }
+  token: {
+    owner: Address;
+    mint: Address;
+    pool: Address;
+    dlmm?: DlmmPoolAccounts | null;
+  }
 ): Promise<Claimable | null> {
+  if (token.dlmm)
+    return await loadDlmmClaimable(reader, programId, {
+      owner: token.owner,
+      mint: token.mint,
+      dlmm: token.dlmm,
+    });
   const accounts = await findPullAccounts(token, { programAddress: programId });
   const [[pool, position, saleVault, benchFees, wallet], rentMinimum] =
     await Promise.all([
@@ -123,6 +146,64 @@ export async function loadClaimable(
   });
   const walletLamports = wallet?.lamports ?? 0n;
   const refusal = claimRefusal(preview.owner, walletLamports, rentMinimum);
+  return {
+    ...preview,
+    walletLamports,
+    rentMinimum,
+    refusal,
+    payable: refusal === null,
+  };
+}
+
+/** `loadClaimable` for a token on DLMM Pro. */
+async function loadDlmmClaimable(
+  reader: FeeChainReader,
+  programId: Address,
+  token: { owner: Address; mint: Address; dlmm: DlmmPoolAccounts }
+): Promise<Claimable | null> {
+  const bench = await findDlmmTokenAccounts(token, programId);
+  const [benchFeesAddress] = await findBenchFeesPda({
+    programAddress: programId,
+  });
+  const [
+    [
+      pool,
+      floorTickArray,
+      topTickArray,
+      position,
+      saleVault,
+      benchFees,
+      wallet,
+    ],
+    rentMinimum,
+  ] = await Promise.all([
+    reader.accounts([
+      ...dlmmFeeAccountsOf(token.dlmm),
+      bench.saleVault,
+      benchFeesAddress,
+      token.owner,
+    ]),
+    reader.rentMinimum(),
+  ]);
+  const fees = dlmmFeesOf({
+    address: token.dlmm.pool,
+    mint: token.mint,
+    pool,
+    floorTickArray,
+    topTickArray,
+    position,
+  });
+  if (!fees) return null;
+  const preview = previewFees({
+    fees: fees.opened ? 0n : fees.lamports,
+    saleVaultLamports: saleVault?.lamports ?? 0n,
+    benchFeesLamports: benchFees?.lamports ?? 0n,
+    rentMinimum,
+  });
+  const walletLamports = wallet?.lamports ?? 0n;
+  const refusal = fees.opened
+    ? "claims_ended"
+    : claimRefusal(preview.owner, walletLamports, rentMinimum);
   return {
     ...preview,
     walletLamports,

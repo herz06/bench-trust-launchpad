@@ -251,6 +251,7 @@ describe("what a claim costs Bench, and what it answers", () => {
       nothing_to_claim: 409,
       owner_below_rent: 409,
       below_minimum: 409,
+      claims_ended: 409,
       payer_low: 503,
       bad_transaction: 400,
       not_own_wallet: 403,

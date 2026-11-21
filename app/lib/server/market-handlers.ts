@@ -5,7 +5,11 @@ import {
   priceSol,
   priceUsd,
 } from "../market/numbers";
-import { projectedOpening, salePhaseOf } from "../market/sale";
+import {
+  projectedOpening,
+  salePhaseOf,
+  saleStartingMarketCap,
+} from "../market/sale";
 import type {
   ChartSource,
   MarketAmount,
@@ -87,8 +91,11 @@ import type { StoredTokenEvent } from "./token-events-types";
  * - `startingMarketCap` is the launch template's, from the program's
  *   settings, and `projected` what the launch would open at with what is
  *   committed now: the opening market cap and the tokens the sale would buy
- *   (app/lib/market/sale.ts: projectedOpening). Both are null while the
- *   settings have no template: nothing can launch then, and nothing is
+ *   (app/lib/market/sale.ts: projectedOpening). While new launches go to
+ *   DLMM Pro, both are on its curve, and the starting market cap is the one
+ *   its price grid snaps M0 to, where a token really starts there
+ *   (saleStartingMarketCap: 100.017 SOL for 100 SOL). Both are null while
+ *   the settings have no template: nothing can launch then, and nothing is
  *   projected. The sale's own figures are answered all the same.
  * - `ownerConfirmed` says whether the wallet the token's state names
  *   belongs to the member whose token number this is (market-runtime.ts,
@@ -438,6 +445,20 @@ function startingMarketCapOf(
 }
 
 /**
+ * DLMM Pro's tick spacing a template answer gives while new launches go to
+ * DLMM Pro: null where it gives none (they go to DAMM v2), and undefined
+ * where what came is no spacing.
+ */
+function dlmmTickSpacingOf(
+  template: SaleTemplate | null
+): number | null | undefined {
+  if (typeof template !== "object" || template === null) return undefined;
+  const { dlmmTickSpacing } = template;
+  if (dlmmTickSpacing === undefined) return null;
+  return typeof dlmmTickSpacing === "number" ? dlmmTickSpacing : undefined;
+}
+
+/**
  * The answer for a number that no live token of the snapshot has: the
  * token's trusted sale, if the server's list has one under that number
  * (see above).
@@ -462,7 +483,12 @@ async function saleResponse(
       .catch(() => false),
   ]);
   const startingMarketCap = startingMarketCapOf(template);
-  if (!figures || startingMarketCap === undefined)
+  const dlmmTickSpacing = dlmmTickSpacingOf(template);
+  if (
+    !figures ||
+    startingMarketCap === undefined ||
+    dlmmTickSpacing === undefined
+  )
     return errorResponse(
       503,
       "unavailable",
@@ -477,7 +503,11 @@ async function saleResponse(
   const projected =
     startingMarketCap === null
       ? null
-      : projectedOpening(startingMarketCap, figures.presaleTotal);
+      : projectedOpening(
+          startingMarketCap,
+          figures.presaleTotal,
+          dlmmTickSpacing
+        );
   // Written out field by field: whatever else the server knows of the
   // token, its owner's wallet first of all, doesn't follow.
   const sale: MarketSale = {
@@ -493,7 +523,12 @@ async function saleResponse(
         ? null
         : Number(figures.closedAt),
     startingMarketCap:
-      startingMarketCap === null ? null : amountOf(startingMarketCap, solUsd),
+      startingMarketCap === null
+        ? null
+        : amountOf(
+            saleStartingMarketCap(startingMarketCap, dlmmTickSpacing),
+            solUsd
+          ),
     projected: projected && {
       marketCap: amountOf(projected.marketCapLamports, solUsd),
       tokens: projected.tokens.toString(),

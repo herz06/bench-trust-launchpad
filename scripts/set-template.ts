@@ -14,11 +14,16 @@
  * the fee. Prints the launch settings afterwards.
  */
 import { createSolanaRpc } from "@solana/kit";
-import { getSetTemplateInstructionAsync } from "../app/generated/bench";
+import {
+  AMM_DLMM_PRO,
+  getSetTemplateInstructionAsync,
+} from "../app/generated/bench";
 import { launchTemplate, solToLamports } from "../app/lib/launch-template";
 import {
+  dlmmSettingsOutput,
   launchSettings,
   loadKeypair,
+  readDlmmSettings,
   readGlobal,
   readGlobalAsAdmin,
   sendAdminInstruction,
@@ -55,6 +60,9 @@ if (after.launchLiquidity !== template.launchLiquidity)
   throw new Error(
     `the program stored launch liquidity ${after.launchLiquidity}, the script computed ${template.launchLiquidity}`
   );
+// A DLMM Pro template set for the old M0 no longer holds: while new launches
+// go to DLMM Pro, every launch stops until it is set again.
+const dlmm = dlmmSettingsOutput(await readDlmmSettings(rpc), after);
 console.log(
   JSON.stringify(
     {
@@ -63,8 +71,15 @@ console.log(
       global: before.address,
       previous: launchSettings(before.data),
       ...launchSettings(after),
+      dlmm,
     },
     null,
     2
   )
 );
+if (dlmm.readiness === "stale")
+  console.error(
+    after.launchAmm === AMM_DLMM_PRO
+      ? "New launches go to DLMM Pro, and its template was set for the old starting market cap: no launch runs until scripts/set-dlmm-template.ts sets it again."
+      : "The DLMM Pro template was set for the old starting market cap: run scripts/set-dlmm-template.ts again before new launches go to DLMM Pro."
+  );

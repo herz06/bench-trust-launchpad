@@ -1,9 +1,14 @@
 import "server-only";
 import type { Address } from "@solana/kit";
-import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { BENCH_PROGRAM_ADDRESS, findBenchFeesPda } from "../../generated/bench";
 import { unclaimedFees } from "../claim-fees/claimable";
 import { previewFees, type FeePreview } from "../claim-fees/preview";
 import { decodeDammPool, decodeDammPosition } from "../damm-pool";
+import {
+  findDlmmTokenAccounts,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
+import { dlmmFeeAccountsOf, dlmmFeesOf } from "../dlmm/fee-read";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
 import { findPullAccounts } from "../pull/accounts";
 import type { AccountReader } from "./token-chain";
@@ -17,7 +22,61 @@ import type { AccountReader } from "./token-chain";
 export type FeeState = FeePreview & {
   /** The rent minimum of an account without data, which the numbers use. */
   rentMinimum: bigint;
+  /**
+   * Only on DLMM Pro, only where it is so: DLMM Pro opened the token's pool
+   * (app/lib/dlmm/pool.ts: dlmmPoolOpened), and Bench's program refuses
+   * every claim and collection of it for good. The numbers are then those
+   * of a claim of nothing.
+   */
+  opened?: true;
 };
+
+/**
+ * The same for a token on DLMM Pro (`dlmm`: the pool's accounts from the
+ * token's DLMM Pro record): the pool, its two tick arrays and the position,
+ * the token's SOL vault and the program's fee account, in one request.
+ * Throws if they don't read as this token's pool and position
+ * (app/lib/dlmm/fee-read.ts); its errors name no address.
+ */
+async function readDlmmFeeState(
+  reader: Pick<AccountReader, "getAccounts" | "minimumBalance">,
+  token: { owner: Address; mint: Address; dlmm: DlmmPoolAccounts },
+  programAddress: Address
+): Promise<FeeState> {
+  const bench = await findDlmmTokenAccounts(token, programAddress);
+  const [benchFeesAddress] = await findBenchFeesPda({ programAddress });
+  const [
+    [pool, floorTickArray, topTickArray, position, saleVault, benchFees],
+    rentMinimum,
+  ] = await Promise.all([
+    reader.getAccounts([
+      ...dlmmFeeAccountsOf(token.dlmm),
+      bench.saleVault,
+      benchFeesAddress,
+    ]),
+    reader.minimumBalance(0),
+  ]);
+  const fees = dlmmFeesOf({
+    address: token.dlmm.pool,
+    mint: token.mint,
+    pool,
+    floorTickArray,
+    topTickArray,
+    position,
+  });
+  if (!fees)
+    throw new Error("The token's pool and position don't read as its own");
+  return {
+    ...previewFees({
+      fees: fees.opened ? 0n : fees.lamports,
+      saleVaultLamports: saleVault?.lamports ?? 0n,
+      benchFeesLamports: benchFees?.lamports ?? 0n,
+      rentMinimum,
+    }),
+    rentMinimum,
+    ...(fees.opened ? { opened: true as const } : {}),
+  };
+}
 
 /**
  * Reads the token's pool, the program's position in it, the token's SOL vault
@@ -36,9 +95,21 @@ export type FeeState = FeePreview & {
  */
 export async function readFeeState(
   reader: Pick<AccountReader, "getAccounts" | "minimumBalance">,
-  token: { owner: Address; mint: Address; pool: Address },
+  token: {
+    owner: Address;
+    mint: Address;
+    pool: Address;
+    /** A token on DLMM Pro: its pool's accounts, from its DLMM Pro record (launch-chain.ts: readTokenVenue). */
+    dlmm?: DlmmPoolAccounts | null;
+  },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<FeeState> {
+  if (token.dlmm)
+    return await readDlmmFeeState(
+      reader,
+      { owner: token.owner, mint: token.mint, dlmm: token.dlmm },
+      programAddress
+    );
   const accounts = await findPullAccounts(token, { programAddress });
   const [[pool, position, saleVault, benchFees], rentMinimum] =
     await Promise.all([

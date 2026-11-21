@@ -123,6 +123,12 @@ export async function setup(options: { tip?: boolean } = {}) {
   const mint = (await newKeys()).address;
   const { pool } = await findLaunchAddresses({ mint, dammConfig: CONFIG });
   await liveToken(chain, member.address, mint, pool);
+  /** The pull's wrapped-SOL account, which a pull closes again. */
+  const { pullWsol } = await findPullAccounts({
+    owner: member.address,
+    mint,
+    pool,
+  });
 
   const simulated: string[] = [];
   /** How many messages bench_payer had signed when each simulation ran. */
@@ -159,7 +165,11 @@ export async function setup(options: { tip?: boolean } = {}) {
         const accounts = accountsOf(transaction);
         const before = accounts.map(lamportsOf);
         const after = accounts.map((account, i) =>
-          account === benchPayer ? before[i] + state.payerMoves : before[i]
+          account === benchPayer
+            ? before[i] + state.payerMoves
+            : account === pullWsol
+              ? 0n
+              : before[i]
         );
         return {
           ...state.simulation,
