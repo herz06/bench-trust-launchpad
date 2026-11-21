@@ -7,7 +7,8 @@
  *
  * Read from four accounts, in one request by the caller
  * (`dlmmFeeAccountsOf`): the pool, its two tick arrays and the position.
- * - A pool that reads as Bench's (pool.ts): the position's fees of its range
+ * - A pool that reads as Bench's (pool.ts), whatever Meteora's operators
+ *   switched off in it (its status): the position's fees of its range
  *   (claimable.ts: claimableFees).
  * - A pool a pull emptied (holders own all but a few base units, so the
  *   position holds nothing): no range earns any more, and what a claim
@@ -87,14 +88,19 @@ export function dlmmFeesOf(input: {
     return null;
   if (dlmmPoolOpened(header)) return { opened: true };
 
-  const pool = benchPoolOf({
-    address: input.address,
-    mint: input.mint,
-    pool: input.pool,
-    floorTickArray: input.floorTickArray,
-    topTickArray: input.topTickArray,
-    position: input.position,
-  });
+  // A paused pool's fee counters are those of an open one: its status
+  // switches off swaps and adding, not what has been earned.
+  const pool = benchPoolOf(
+    {
+      address: input.address,
+      mint: input.mint,
+      pool: input.pool,
+      floorTickArray: input.floorTickArray,
+      topTickArray: input.topTickArray,
+      position: input.position,
+    },
+    { anyStatus: true }
+  );
   if (pool) {
     try {
       return {

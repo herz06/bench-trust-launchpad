@@ -32,11 +32,27 @@ export type FeeState = FeePreview & {
 };
 
 /**
+ * The chain answered, but a DLMM Pro token's pool and position don't read
+ * as its own (app/lib/dlmm/fee-read.ts): what a change of Meteora's to the
+ * pool could leave, rewards added to it for example, not a read that
+ * failed. Bench's settle job counts such a token on its own and goes on
+ * collecting from the others (launcher.ts). Its message names no address.
+ */
+export class UnrecognizedPoolError extends Error {
+  constructor() {
+    super("The token's pool and position don't read as its own");
+    this.name = "UnrecognizedPoolError";
+  }
+}
+
+/**
  * The same for a token on DLMM Pro (`dlmm`: the pool's accounts from the
  * token's DLMM Pro record): the pool, its two tick arrays and the position,
  * the token's SOL vault and the program's fee account, in one request.
- * Throws if they don't read as this token's pool and position
- * (app/lib/dlmm/fee-read.ts); its errors name no address.
+ * Whatever Meteora's operators switched off in the pool, its fees are read
+ * (app/lib/dlmm/pool.ts: dlmmPoolPaused). Throws `UnrecognizedPoolError` if
+ * the accounts don't read as this token's pool and position; its errors
+ * name no address.
  */
 async function readDlmmFeeState(
   reader: Pick<AccountReader, "getAccounts" | "minimumBalance">,
@@ -56,6 +72,10 @@ async function readDlmmFeeState(
     ]),
     reader.minimumBalance(0),
   ]);
+  // DLMM Pro never closes a pool or a position Bench's program holds: an
+  // answer without one isn't a reading of them.
+  if (!pool || !position)
+    throw new Error("The token's pool or position isn't in the answer");
   const fees = dlmmFeesOf({
     address: token.dlmm.pool,
     mint: token.mint,
@@ -64,8 +84,7 @@ async function readDlmmFeeState(
     topTickArray,
     position,
   });
-  if (!fees)
-    throw new Error("The token's pool and position don't read as its own");
+  if (!fees) throw new UnrecognizedPoolError();
   return {
     ...previewFees({
       fees: fees.opened ? 0n : fees.lamports,

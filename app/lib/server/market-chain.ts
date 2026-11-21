@@ -34,7 +34,7 @@ import {
   nobodyCanSell as nobodyCanSellOnDlmm,
   pullLamports,
 } from "../dlmm/numbers";
-import { benchPoolOf } from "../dlmm/pool";
+import { benchPoolOf, dlmmPoolPaused } from "../dlmm/pool";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { tickArrayIndexOf } from "../dlmm/ticks";
 import {
@@ -440,17 +440,19 @@ function isTickArrayOf(
  *   price and the market cap from it; "trusted with" what the program's
  *   pull would take (app/lib/dlmm/numbers.ts: pullLamports, with the order
  *   the record says a pull places; 0 for a pool DLMM Pro opened, whose pull
- *   the program refuses); nobody can sell where DLMM Pro's own quote says
- *   no sale would bring a lamport.
+ *   the program refuses, and 0 while Meteora has adding liquidity switched
+ *   off in it, when DLMM Pro refuses the pull: pool.ts, dlmmPoolPaused);
+ *   nobody can sell where DLMM Pro's own quote says no sale would bring a
+ *   lamport.
  * - The token's own pool that doesn't read as Bench's any more: a pull
- *   emptied it, holders bought it open and others joined it, or its swaps
- *   are off. The token is shown all the same: the price from the pool's
- *   own header, "trusted with" 0 (such a pull takes nothing, or the
- *   program refuses it), and nobody can sell on or below the pool's
- *   starting price, its floor. Left out, such a token would leave the
- *   leaderboard incomplete for good. Its own means: DLMM Pro's account,
- *   decoded, of the token against wrapped SOL, read with the two tick
- *   arrays its record names, each DLMM Pro's tick array of that pool.
+ *   emptied it, holders bought it open and others joined it, or Meteora
+ *   switched its swaps off. The token is shown all the same: the price from
+ *   the pool's own header, "trusted with" 0 (such a pull takes nothing, or
+ *   the program or DLMM Pro refuses it), and nobody can sell on or below
+ *   the pool's starting price, its floor. Left out, such a token would
+ *   leave the leaderboard incomplete for good. Its own means: DLMM Pro's
+ *   account, decoded, of the token against wrapped SOL, read with the two
+ *   tick arrays its record names, each DLMM Pro's tick array of that pool.
  *   DLMM Pro never closes a tick array, so an answer without them is no
  *   reading of the pool, and its "trusted with" would be a guess.
  * - Anything else, or a vault that isn't the token's: null.
@@ -478,6 +480,7 @@ function dlmmMarketOf(
       token.record.pulls === 0 ? null : Number(token.record.lastPullAt),
     restartPending: token.record.restartPending,
   };
+  const header = tokensDlmmPool(pool, token.mint);
   const bench = benchPoolOf({
     address: record.pool,
     mint: token.mint,
@@ -485,20 +488,21 @@ function dlmmMarketOf(
     floorTickArray,
     topTickArray,
   });
-  if (bench && bench.floor.sqrtPrice === record.floorSqrtPrice)
+  if (header && bench && bench.floor.sqrtPrice === record.floorSqrtPrice)
     return {
       ...launch,
       sqrtPrice: bench.sqrtPrice,
       feesTaken: bench.feeGrowthGlobalY,
       marketCapLamports: tokenMarketCapLamports(bench.sqrtPrice),
-      trustedWithLamports: pullLamports(bench, {
-        vaultTokens,
-        orderLamports: record.orderLamports,
-        orderSaleTokens: record.orderSaleTokens,
-      }),
+      trustedWithLamports: dlmmPoolPaused(header)
+        ? 0n
+        : pullLamports(bench, {
+            vaultTokens,
+            orderLamports: record.orderLamports,
+            orderSaleTokens: record.orderSaleTokens,
+          }),
       atMinimum: nobodyCanSellOnDlmm(bench),
     };
-  const header = tokensDlmmPool(pool, token.mint);
   const arrays = rangeTickArraysOf(record);
   if (
     !header ||

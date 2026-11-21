@@ -23,7 +23,7 @@ import {
   type SendDependencies,
   type SendOptions,
 } from "./bench-sender";
-import { readFeeState } from "./fee-chain";
+import { readFeeState, UnrecognizedPoolError } from "./fee-chain";
 import { readLaunchRecord, readTreasury } from "./launch-chain";
 import type { AccountReader } from "./token-chain";
 import { readTokenVenue } from "./token-venue";
@@ -303,8 +303,13 @@ export type CollectOutcome =
   | { status: "nothing" }
   | {
       status: "failed";
-      /** "not-live": the mint has no launch record. "no-token": the record's token can't be found. */
-      kind: FailureKind | "not-live" | "no-token";
+      /**
+       * "not-live": the mint has no launch record. "no-token": the record's
+       * token can't be found. "unrecognized-pool": the chain answered, but
+       * the token's DLMM Pro pool and position don't read as its own
+       * (fee-chain.ts: UnrecognizedPoolError), that token's own matter.
+       */
+      kind: FailureKind | "not-live" | "no-token" | "unrecognized-pool";
     };
 
 /**
@@ -346,11 +351,13 @@ async function readBenchHalf(
  * Nothing to collect is no failure: three failures in a row stop the settle
  * job's collections of every token (launcher.ts). So a DLMM Pro pool that
  * DLMM Pro opened reads as 0, and one a pull emptied as what its position
- * still counts, 0 once a pull has claimed it (fee-chain.ts).
+ * still counts, 0 once a pull has claimed it (fee-chain.ts). A pool Meteora
+ * paused reads as any other: its fees can still be collected.
  *
  * Throws if the chain can't be read, for a DLMM Pro token whose DLMM Pro
- * record is missing or names another pool (token-venue.ts), and for a pool
- * and a position that don't read as the token's.
+ * record is missing or names another pool (token-venue.ts), and, as
+ * `UnrecognizedPoolError`, for a pool and a position that don't read as the
+ * token's.
  */
 export async function readCollectableFees(
   token: { owner: Address; mint: Address },
@@ -398,8 +405,14 @@ export async function collectFees(
       dlmm: live.dlmm?.accounts ?? null,
     };
     lamports = await readBenchHalf(token, deps);
-  } catch {
-    return { status: "failed", kind: "chain-error" };
+  } catch (error) {
+    return {
+      status: "failed",
+      kind:
+        error instanceof UnrecognizedPoolError
+          ? "unrecognized-pool"
+          : "chain-error",
+    };
   }
   if (!due(lamports)) return { status: "below-threshold", lamports };
 

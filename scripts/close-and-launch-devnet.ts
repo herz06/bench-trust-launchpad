@@ -23,6 +23,10 @@
  *       while launches aren't open: a close must be refused, by Bench's
  *       prepare and by the program. The close is only simulated; a pull key
  *       is registered first if the owner has none.
+ *   npm run close-and-launch:devnet -- --expect-reopened <owner>
+ *       within a day of a lapsed close: a new close must be refused, by
+ *       Bench's prepare and by the program. The close is only simulated and
+ *       no pull key is registered: nothing is sent.
  *   npm run close-and-launch:devnet -- --close <owner>
  *       the owner's pull key (registered if they have none) and the close
  *       through Bench's prepare and relay, and nothing after it: the launch
@@ -183,7 +187,7 @@ import {
 const TAG = "close-and-launch:devnet";
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 const USAGE =
-  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--withdraw <from>:<owner>] [--expect-refusal <owner>] [--close <owner>] [--launch <owner>] …";
+  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--withdraw <from>:<owner>] [--expect-refusal <owner>] [--expect-reopened <owner>] [--close <owner>] [--launch <owner>] …";
 
 /**
  * For the simulated close of `--expect-refusal`: `close_sale` used 9,006
@@ -215,6 +219,7 @@ type Step =
   | { kind: "deposit"; from: string; owner: string; lamports: bigint }
   | { kind: "withdraw"; from: string; owner: string }
   | { kind: "expect-refusal"; owner: string }
+  | { kind: "expect-reopened"; owner: string }
   | { kind: "close"; owner: string }
   | { kind: "launch"; owner: string };
 
@@ -227,6 +232,8 @@ function parseSteps(args: readonly string[]): Step[] {
     else if (flag === "--close") steps.push({ kind: "close", owner: value });
     else if (flag === "--expect-refusal")
       steps.push({ kind: "expect-refusal", owner: value });
+    else if (flag === "--expect-reopened")
+      steps.push({ kind: "expect-reopened", owner: value });
     else if (flag === "--deposit") {
       const [from, owner, sol, ...rest] = value.split(":");
       if (!from || !owner || !sol || rest.length > 0)
@@ -690,6 +697,65 @@ async function expectRefusal(owner: GeneratedMember) {
   );
 }
 
+// ---------------------------------------------------------------- a close within a day of a lapse
+
+const isoTime = (seconds: bigint) =>
+  new Date(Number(seconds) * 1000).toISOString();
+
+/**
+ * `--expect-reopened`: a sale whose close lapsed less than a day ago
+ * (docs/creator-withdrawal-model.md, rule 5: the lapse, and the day after
+ * it). A new close must be refused by Bench's prepare, before the owner
+ * signs anything, and by the program, for a close that isn't Bench's. The
+ * close is only simulated and no pull key is registered: nothing is sent.
+ */
+async function expectReopened(owner: GeneratedMember) {
+  say(`--- ${owner.handle}: a close within a day of a lapsed close ---`);
+  const global = await readGlobal();
+  const token = await tokenOf(owner);
+  if (!token) return check(`${owner.handle} has a token`, false);
+  if (!global.launchesOpen)
+    return check("launches are open", false, "they aren't");
+  const state = token.state;
+  say(
+    `TT ${state.number} (mint ${state.mint}): ${PHASES[state.phase]} on the chain, closed at ${isoTime(state.closedAt)}; ${PHASES[effectivePhase(state, now())]} by the lapse; now ${isoTime(now())}`
+  );
+  check(
+    "the close has lapsed: the sale counts as open",
+    state.phase === SalePhase.Closed &&
+      effectivePhase(state, now()) === SalePhase.Open
+  );
+  // A sale that was closed has a pull key: its close needed one.
+  const [pullKeysPda] = await findPullKeysPda({ owner: token.wallet });
+  const pullKeys = await fetchMaybePullKeys(rpc, pullKeysPda, confirmed);
+  if (!pullKeys.exists)
+    return check("the owner has a pull key", false, "none registered");
+  // Bench refuses before the owner signs anything.
+  const prepared = await prepareCloseSale(
+    owner,
+    await createCloseSaleDependencies(() => true)
+  ).then(
+    () => "prepared",
+    (error) => reasonOf(error)
+  );
+  check(
+    "Bench's prepare refuses with reopened",
+    prepared === "reopened",
+    prepared
+  );
+  // And so does the program, for a close that isn't Bench's.
+  const simulation = await simulateBenchTransaction(
+    await closeTransaction(owner, token.wallet),
+    { rpc: sender, benchPayer: payer }
+  );
+  const logs = simulation.logs ?? [];
+  check(
+    "the program refuses the close with SaleJustReopened",
+    !simulation.ok && logs.some((line) => line.includes("SaleJustReopened")),
+    logs.find((line) => line.includes("Error")) ?? "no error in the logs"
+  );
+}
+
 // ---------------------------------------------------------------- close, launch, pay out, read back
 
 /**
@@ -1115,6 +1181,8 @@ try {
       await trustedSaleStep(step);
     else if (step.kind === "expect-refusal")
       await expectRefusal(memberNamed(step.owner));
+    else if (step.kind === "expect-reopened")
+      await expectReopened(memberNamed(step.owner));
     else if (step.kind === "close") await closeSale(memberNamed(step.owner));
     else await launchSale(memberNamed(step.owner));
   }

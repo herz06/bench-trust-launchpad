@@ -47,6 +47,8 @@ function read(vector: Recorded, change?: (pool: Uint8Array) => void) {
 }
 /** The access rule's "reached" byte: the second slot's first data byte. */
 const REACHED_AT = DLMM_POOL_HEADER_SIZE + 96 + 17;
+/** The pool's status, what Meteora's operators switched off (accounts.ts: `poolStatus`, a u16). */
+const POOL_STATUS_AT = 566;
 
 describe("what a DLMM Pro token's position has earned", () => {
   test("exactly what each recorded claim then took out of the pool", () => {
@@ -63,6 +65,21 @@ describe("what a DLMM Pro token's position has earned", () => {
     expect(dlmmFeesOf(read(claim, (pool) => (pool[REACHED_AT] = 1)))).toEqual({
       opened: true,
     });
+  });
+
+  test("a pool Meteora paused (its swaps, its adding or both switched off, or a bit this app doesn't know): exactly what each recorded claim took, as if it were open", () => {
+    for (const claim of vectors.claims)
+      for (const status of [1, 2, 3, 0x8000]) {
+        const paused = read(claim, (pool) =>
+          new DataView(pool.buffer).setUint16(POOL_STATUS_AT, status, true)
+        );
+        expect(decodeDlmmPool(paused.pool!.data).poolStatus).toBe(status);
+        expect({ note: claim.note, status, read: dlmmFeesOf(paused) }).toEqual({
+          note: claim.note,
+          status,
+          read: { opened: false, lamports: BigInt(claim.feesLamports) },
+        });
+      }
   });
 
   test("a pool a pull emptied: what each slot counted before, which a claim still pays", () => {

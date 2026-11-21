@@ -42,6 +42,7 @@ import {
   type V1,
 } from "../testing/v1-wire";
 import type { SenderRpc } from "./bench-sender";
+import { UnrecognizedPoolError } from "./fee-chain";
 import {
   COLLECT_MIN_LAMPORTS,
   COLLECT_PRIORITY_FEE,
@@ -96,6 +97,9 @@ const half = (fees: bigint) => fees / 2n;
 
 /** Where a slot of a position keeps the token-Y fees it counted (app/lib/dlmm/accounts.ts). */
 const FEE_PENDING_Y_AT = 144 + 104;
+/** The pool's status (u16) and how it collects its fee (u8), in its header (app/lib/dlmm/accounts.ts). */
+const POOL_STATUS_AT = 566;
+const COLLECT_FEE_MODE_AT = 574;
 
 /**
  * bench_payer's RPC for the sender (bench-sender.ts), recording what it is
@@ -146,7 +150,15 @@ function fakeSender() {
  */
 async function world(
   found: PoolBytes = EARNED,
-  options: { opened?: boolean; pendingFees?: bigint; dlmmRecord?: boolean } = {}
+  options: {
+    opened?: boolean;
+    pendingFees?: bigint;
+    dlmmRecord?: boolean;
+    /** What Meteora's operators switched off in the pool (its status). */
+    status?: number;
+    /** The pool's fee collected another way: it no longer reads as Bench's. */
+    unrecognized?: boolean;
+  } = {}
 ) {
   const chain = createFakeChain();
   const payer = await testPayer();
@@ -172,6 +184,9 @@ async function world(
     });
   const pool = bytes(found.pool);
   if (options.opened) pool[DLMM_OPENED_AT] = 1;
+  if (options.status !== undefined)
+    new DataView(pool.buffer).setUint16(POOL_STATUS_AT, options.status, true);
+  if (options.unrecognized) pool[COLLECT_FEE_MODE_AT] = 0;
   const position = bytes(found.position);
   if (options.pendingFees !== undefined)
     new DataView(position.buffer).setBigUint64(
@@ -292,6 +307,60 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
       status: "below-threshold",
       lamports: 0n,
     });
+  });
+
+  test("a pool Meteora paused (its swaps, its adding or both switched off): Bench's half read and collected as from an open pool", async () => {
+    const lamports = half(BigInt(EARNED.feesLamports));
+    for (const status of [1, 2, 3]) {
+      const w = await world(EARNED, { status });
+      expect(await readCollectableFees(w.listed, w.deps)).toBe(lamports);
+      expect(await collectFees(w.mint, w.deps)).toEqual({
+        status: "collected",
+        lamports,
+      });
+      expect(w.sender.sent).toHaveLength(1);
+    }
+  });
+
+  test("a pool that doesn't read as Bench's although the chain answered: its own error, and a collection's own kind of failure, not the chain's", async () => {
+    const w = await world(EARNED, { unrecognized: true });
+    const error = await readCollectableFees(w.listed, w.deps).catch(
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(UnrecognizedPoolError);
+    for (const minLamports of [undefined, 1n])
+      expect(await collectFees(w.mint, w.deps, { minLamports })).toEqual({
+        status: "failed",
+        kind: "unrecognized-pool",
+      });
+    expect(w.sender.simulated).toHaveLength(0);
+    // A chain that can't be read stays the chain's matter.
+    w.chain.failReads = true;
+    const unread = await readCollectableFees(w.listed, w.deps).catch(
+      (thrown: unknown) => thrown
+    );
+    expect(unread).toBeInstanceOf(Error);
+    expect(unread).not.toBeInstanceOf(UnrecognizedPoolError);
+    expect(await collectFees(w.mint, w.deps)).toEqual({
+      status: "failed",
+      kind: "chain-error",
+    });
+  });
+
+  test("an answer without the pool or the position isn't a reading of them: the chain's matter, not a pool that isn't Bench's", async () => {
+    for (const missing of ["pool", "position"] as const) {
+      const w = await world();
+      w.chain.accounts.delete(w.accounts[missing]);
+      const error = await readCollectableFees(w.listed, w.deps).catch(
+        (thrown: unknown) => thrown
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(UnrecognizedPoolError);
+      expect(await collectFees(w.mint, w.deps)).toEqual({
+        status: "failed",
+        kind: "chain-error",
+      });
+    }
   });
 
   test("a token whose DLMM Pro record is missing: the chain doesn't read as the program wrote it, a failure", async () => {

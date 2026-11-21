@@ -483,6 +483,7 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    npm run close-and-launch:devnet                              # a survey: settings, sales, wallets, connections. Sends nothing
    npm run close-and-launch:devnet -- --deposit dn4:dn3:0.001   # dn4 deposits into dn3's sale, through prepare and relay
    npm run close-and-launch:devnet -- --expect-refusal dn1      # while launches are closed: a close must be refused
+   npm run close-and-launch:devnet -- --expect-reopened dn9     # within a day of a lapsed close: a close must be refused, nothing sent
    npm run close-and-launch:devnet -- --launch dn1              # pull key, close, launch, payouts, then the read-back
    npm run close-and-launch:devnet -- --close dn3               # pull key and close only: the settle job launches and pays
    ```

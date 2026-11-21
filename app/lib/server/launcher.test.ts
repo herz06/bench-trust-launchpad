@@ -221,6 +221,7 @@ import {
   type RecordedLaunch,
   type RecordedToken,
 } from "./test-dlmm-launch";
+import { liveDlmmToken, recordedAccounts } from "./test-dlmm-pull";
 import { SECRET_RPC_URL } from "./test-env";
 import {
   createFakeChain,
@@ -3974,6 +3975,7 @@ describe("settleSales: run", () => {
       collectableTokens: 0,
       collectableLamports: 0n,
       feeReadFailures: 0,
+      unrecognizedPools: 0,
       collections: 0,
       collectionLamports: 0n,
       collectionFailures: {},
@@ -4552,6 +4554,7 @@ describe("settleSales: dry run", () => {
       collectableTokens: 0,
       collectableLamports: 0n,
       feeReadFailures: 0,
+      unrecognizedPools: 0,
       collections: 0,
       collectionLamports: 0n,
       collectionFailures: {},
@@ -5975,6 +5978,99 @@ describe("settleSales: collections", () => {
       collectionLamports: 3n * HALF,
     });
     expect(again.stopped).toBeUndefined();
+  });
+
+  test("DLMM Pro tokens whose pool doesn't read as their own though the chain answered, as many in a row as stop a run: counted on their own, and every other token is still collected", async () => {
+    const f = await liveWorld(2);
+    const { w } = f;
+    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    // A recorded pool on the chain, as DLMM Pro left it after a buy.
+    const life = RECORDED.tokens.find((token) => token.name === "life")!;
+    const claim = RECORDED.claims.find((found) => found.token === "life")!;
+    const accounts = await recordedAccounts(life);
+    for (const [at, base64] of [
+      [accounts.pool, claim.pool],
+      [accounts.tickArrayLower, claim.floorTickArray],
+      [accounts.tickArrayUpper, claim.topTickArray],
+      [accounts.position, claim.position],
+    ] as const) {
+      const data = bytes(base64);
+      w.chain.set({
+        address: at,
+        owner: DLMM_PRO_PROGRAM_ADDRESS,
+        lamports: rentFor(data.length),
+        executable: false,
+        data,
+      });
+    }
+    // Live tokens whose records name that pool, another token's: the chain
+    // answers, and the pool isn't theirs.
+    const odd: TokenRef[] = [];
+    for (let i = 0; i < FEE_READ_FAILURE_LIMIT; i++) {
+      const owner = (await generateKeyPairSigner()).address;
+      const mint = (await generateKeyPairSigner()).address;
+      await liveDlmmToken(w.chain, owner, mint, {}, life);
+      odd.push({ owner, mint });
+    }
+    const j = job(w);
+    // Those first, in a row, then the others.
+    const listed = j.deps.listLiveTokens;
+    j.deps.listLiveTokens = async () => [
+      ...odd,
+      ...(await listed()).filter(
+        (token) => !odd.some((one) => one.mint === token.mint)
+      ),
+    ];
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      feeReadFailures: 0,
+      unrecognizedPools: FEE_READ_FAILURE_LIMIT,
+      collectableTokens: 2,
+      collections: 2,
+      collectionLamports: 2n * HALF,
+      feesSweptLamports: 2n * HALF,
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(report.collectionFailures).toEqual({});
+    expect(j.lines).toContain(
+      `[settle-sales] tokens whose pool doesn't read as Bench's: ${FEE_READ_FAILURE_LIMIT}; nothing is collected from them`
+    );
+    expect(j.lines.some((line) => line.includes("couldn't be read"))).toBe(
+      false
+    );
+    expectCountsOnly(j.lines);
+
+    // Among failed reads the chain answered for them, so the row starts
+    // again after them: two failures, the odd ones, a third failure are no
+    // row of three.
+    const unread = f.tokens[0];
+    w.chain.set({
+      ...w.chain.accounts.get(unread.a.position)!,
+      owner: SYSTEM_PROGRAM,
+    });
+    const second = f.tokens[1];
+    addFees(w, second, 2n * HALF);
+    const mixed = job(w);
+    const failed = { owner: unread.owner, mint: unread.mint };
+    mixed.deps.listLiveTokens = async () => [
+      failed,
+      failed,
+      ...odd,
+      failed,
+      { owner: second.owner, mint: second.mint },
+    ];
+    expect(FEE_READ_FAILURE_LIMIT).toBe(3);
+    expect(await mixed.run(RUN)).toMatchObject({
+      ok: false,
+      feeReadFailures: 3,
+      unrecognizedPools: FEE_READ_FAILURE_LIMIT,
+      collections: 1,
+      collectionLamports: HALF,
+    });
+    expect(
+      mixed.lines.some((line) => line.includes("reading them keeps failing"))
+    ).toBe(false);
   });
 
   test("a listing of the live tokens that fails leaves the forwarding running, and its error's text is never printed", async () => {
