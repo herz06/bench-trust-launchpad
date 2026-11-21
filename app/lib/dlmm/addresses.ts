@@ -25,6 +25,7 @@ import {
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "./program";
+import { tickArrayIndexOf, tickAtSqrtPrice, topUsableTick } from "./ticks";
 
 const text = (value: string): ReadonlyUint8Array =>
   new TextEncoder().encode(value);
@@ -82,6 +83,38 @@ export function findDlmmTickArrayAddress(
   index: number
 ): Promise<Address> {
   return dlmm(text("tick_array"), key(pool), getI32Encoder().encode(index));
+}
+
+/**
+ * The two tick arrays that hold a Bench pool's range, the floor's and then
+ * the top's, from what the pool account itself says and never changes:
+ * the floor is the tick of the price the pool started at
+ * (`initSqrtPrice`), the top is the highest tick its spacing can use. A
+ * page that has read a pool account knows from it which two accounts to
+ * read beside it, without the token's DLMM Pro record
+ * (app/lib/trade/chain.ts). Whether the pool is a Bench pool at all, with
+ * its range on these two ticks, is for pool.ts to say once both are read.
+ *
+ * Null for a price or a tick spacing no pool can have.
+ */
+export async function findDlmmRangeTickArrays(
+  pool: Address,
+  header: { initSqrtPrice: bigint; tickSpacing: number }
+): Promise<readonly [Address, Address] | null> {
+  let indexes: [number, number];
+  try {
+    const { tickSpacing } = header;
+    indexes = [
+      tickArrayIndexOf(tickAtSqrtPrice(header.initSqrtPrice), tickSpacing),
+      tickArrayIndexOf(topUsableTick(tickSpacing), tickSpacing),
+    ];
+  } catch {
+    return null;
+  }
+  const [floor, top] = await Promise.all(
+    indexes.map((index) => findDlmmTickArrayAddress(pool, index))
+  );
+  return [floor, top];
 }
 
 /**

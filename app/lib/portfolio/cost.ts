@@ -38,11 +38,12 @@ import {
  *   transaction, or was someone else's). So tokens that move between the
  *   wallet's own accounts change nothing, a token account handed to the
  *   wallet brings its tokens in, and one handed away takes them out.
- * - **A buy by the wallet:** an `EvtSwap2` of the token's own pool whose
+ * - **A buy by the wallet:** a swap event of the token's own pool whose
  *   payer is the wallet, read as the server reads a trade
- *   (app/lib/chain/swaps.ts: from the call DAMM v2 makes to itself, never
- *   from the logs; Bench's own swaps are none). The tokens cost what the
- *   wallet paid, the fee included.
+ *   (app/lib/chain/pool-swaps.ts: from the call the pool's AMM makes to
+ *   itself, DAMM v2's `EvtSwap2` or DLMM Pro's `EvtSwap`, never from the
+ *   logs; Bench's own swaps are none). The tokens cost what the wallet
+ *   paid, the fee included.
  * - **A sale by the wallet,** the same swap the other way: the tokens leave
  *   at the average cost. What the sale brought doesn't count: "invested" is
  *   what the tokens still held cost.

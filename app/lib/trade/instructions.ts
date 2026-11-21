@@ -5,7 +5,9 @@
  * alone and trades between its own accounts. No Bench server is in a trade's
  * path, and no Bench program either: a trade is one `swap2` of Meteora's
  * DAMM v2 between the member's two token accounts, with what wrapped SOL
- * needs around it.
+ * needs around it. What is around the swap (`wrapTradeSwap`) and the checks
+ * of its amounts (`assertTradeAmounts`) are the same for a token on DLMM
+ * Pro, whose swap app/lib/amm/trade-instructions.ts puts in the middle.
  *
  * - A buy: the member's token account and their wrapped-SOL account are
  *   created if they are missing, the SOL to spend is wrapped, the swap runs,
@@ -338,7 +340,28 @@ function tipOf(
 }
 
 /**
- * The instructions of one trade, in order.
+ * Refuses a trade's amount or minimum that isn't between 1 and the largest
+ * u64, with a RangeError: before anything of the trade is built, on either
+ * AMM. A minimum of 0 would let the program take the member's SOL or
+ * tokens and give nothing back.
+ */
+export function assertTradeAmounts(
+  input: Pick<TradeInput, "amountIn" | "minimumOut">
+): void {
+  const { amountIn, minimumOut } = input;
+  if (amountIn < 1n || amountIn > U64_MAX)
+    throw new RangeError("Not an amount to trade");
+  if (minimumOut < 1n || minimumOut > U64_MAX)
+    throw new RangeError("A trade names the least it may bring");
+}
+
+/**
+ * The instructions of one trade around its `swap`, in order: what the
+ * member's wrapped SOL and token accounts need before and after it, and a
+ * private trade's tip. The swap is the AMM's own (DAMM v2's `swap2` here,
+ * DLMM Pro's `swap` in app/lib/amm/trade-instructions.ts) between the
+ * member's associated token accounts for `mint` and for wrapped SOL; what
+ * is around it is the same on either.
  *
  * A buy of `amountIn` lamports:
  * 1. the member's token account, created if it is missing;
@@ -362,32 +385,23 @@ function tipOf(
  * by an instruction that does nothing where the account exists, so a trade
  * doesn't depend on what the page last read.
  *
- * Throws a RangeError for an amount or a minimum that isn't between 1 and
- * the largest u64. A minimum of 0 would let the program take the member's
- * SOL or tokens and give nothing back. And throws for a tip outside a
- * trade's limits (TRADE_MIN_TIP_LAMPORTS to TRADE_MAX_TIP_LAMPORTS) or to
- * an account that isn't one of Jito's (jito/tip.ts).
+ * Throws for a tip outside a trade's limits (TRADE_MIN_TIP_LAMPORTS to
+ * TRADE_MAX_TIP_LAMPORTS) or to an account that isn't one of Jito's
+ * (jito/tip.ts). The amounts are `assertTradeAmounts`'s to check.
  */
-export async function getTradeInstructions(
-  ref: PoolRef,
-  input: TradeInput
+export async function wrapTradeSwap(
+  mint: Address,
+  input: TradeInput,
+  swap: Instruction
 ): Promise<Instruction[]> {
-  const { trader, side, amountIn, minimumOut } = input;
-  if (amountIn < 1n || amountIn > U64_MAX)
-    throw new RangeError("Not an amount to trade");
-  if (minimumOut < 1n || minimumOut > U64_MAX)
-    throw new RangeError("A trade names the least it may bring");
-
-  const [pool, accounts] = await Promise.all([
-    findPoolAccounts(ref),
-    findTraderAccounts(trader.address, ref.mint),
-  ]);
-  const create = (account: Address, mint: Address): Instruction =>
+  const { trader, side, amountIn } = input;
+  const accounts = await findTraderAccounts(trader.address, mint);
+  const create = (account: Address, of: Address): Instruction =>
     getCreateAssociatedTokenIdempotentInstruction({
       payer: trader,
       ata: account,
       owner: trader.address,
-      mint,
+      mint: of,
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     });
   const close = (account: Address): Instruction =>
@@ -396,14 +410,6 @@ export async function getTradeInstructions(
       destination: trader.address,
       owner: trader,
     });
-  const swap = swap2(ref, pool, accounts, {
-    trader,
-    side,
-    amountIn,
-    minimumOut,
-    referralAccount: input.referralAccount,
-    mode: SWAP_EXACT_IN,
-  });
   // Closing the wrapped-SOL account pays everything in it to the wallet: what
   // the swap left or brought, the account's rent, and any wrapped SOL the
   // member held there for another reason. That is unwrapped with the rest;
@@ -413,7 +419,7 @@ export async function getTradeInstructions(
 
   if (side === "buy")
     return [
-      create(accounts.tokens, ref.mint),
+      create(accounts.tokens, mint),
       create(accounts.wsol, WSOL_MINT_ADDRESS),
       getTransferInstruction({
         from: trader,
@@ -432,6 +438,37 @@ export async function getTradeInstructions(
     ...(input.sellsAll ? [close(accounts.tokens)] : []),
     ...tip,
   ];
+}
+
+/**
+ * The instructions of one trade on DAMM v2, in order: DAMM v2's `swap2`,
+ * exact in, with what wrapped SOL and a private trade's tip need around it
+ * (`wrapTradeSwap`, which lists them).
+ *
+ * Throws a RangeError for an amount or a minimum that isn't between 1 and
+ * the largest u64 (`assertTradeAmounts`). And throws for a tip outside a
+ * trade's limits (TRADE_MIN_TIP_LAMPORTS to TRADE_MAX_TIP_LAMPORTS) or to
+ * an account that isn't one of Jito's (jito/tip.ts).
+ */
+export async function getTradeInstructions(
+  ref: PoolRef,
+  input: TradeInput
+): Promise<Instruction[]> {
+  assertTradeAmounts(input);
+  const { trader, side, amountIn, minimumOut } = input;
+  const [pool, accounts] = await Promise.all([
+    findPoolAccounts(ref),
+    findTraderAccounts(trader.address, ref.mint),
+  ]);
+  const swap = swap2(ref, pool, accounts, {
+    trader,
+    side,
+    amountIn,
+    minimumOut,
+    referralAccount: input.referralAccount,
+    mode: SWAP_EXACT_IN,
+  });
+  return wrapTradeSwap(ref.mint, input, swap);
 }
 
 /**

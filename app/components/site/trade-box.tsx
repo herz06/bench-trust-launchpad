@@ -57,6 +57,7 @@ const STANDING: readonly TradeRefusalCode[] = [
   "not_traded_here",
   "nothing_held",
   "nobody_can_sell",
+  "nobody_can_buy",
 ];
 
 /**

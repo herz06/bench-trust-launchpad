@@ -60,6 +60,14 @@ import {
   fetchMaybeLaunchRecord,
   SalePhase,
 } from "../app/generated/bench";
+import {
+  isDlmmPool,
+  maxSellTokensOn,
+  quoteBuyOn,
+  type TradePool,
+} from "../app/lib/amm/trade";
+import { getTradeInstructionsFor } from "../app/lib/amm/trade-instructions";
+import { feeSharesOf } from "../app/lib/dlmm/quote";
 import { WSOL_MINT_ADDRESS } from "../app/lib/launch-addresses";
 import { solToLamports } from "../app/lib/launch-template";
 import { priceSol } from "../app/lib/market/numbers";
@@ -87,17 +95,11 @@ import {
 } from "../app/lib/trade/errors";
 import {
   findTraderAccounts,
-  getTradeInstructions,
   TRADE_FEE_LAMPORTS,
   type PoolRef,
 } from "../app/lib/trade/instructions";
 import { checkTrade, type TradeOrder } from "../app/lib/trade/plan";
-import {
-  maxSellTokens,
-  minimumOut,
-  quoteBuy,
-  type TradeQuote,
-} from "../app/lib/trade/quote";
+import { minimumOut, type TradeQuote } from "../app/lib/trade/quote";
 import { findReferralAccount } from "../app/lib/trade/referral";
 import { TradeRefusedError } from "../app/lib/trade/refusal";
 import {
@@ -309,6 +311,18 @@ async function traderNamed(
   return trader;
 }
 
+/**
+ * What a quoted trade pays the referral account it names, on the pool's
+ * AMM: on DAMM v2 Meteora's share of the fee and of that the referral's,
+ * each rounded down as the program does; on DLMM Pro its own split
+ * (app/lib/dlmm/fee.ts: splitFee).
+ */
+function referralShareOf(pool: TradePool, quote: TradeQuote): bigint {
+  if (isDlmmPool(pool)) return feeSharesOf(pool, quote, true).referral;
+  const meteora = (quote.feeLamports * BigInt(pool.protocolFeePercent)) / 100n;
+  return (meteora * BigInt(pool.referralFeePercent)) / 100n;
+}
+
 /** What a trade is worked out from, for `trader` on `token` (always with the treasury's referral account looked at). */
 async function stateOf(
   trader: Trader,
@@ -457,11 +471,7 @@ async function tradeAndCheck(
     }
     if (setting.referral) {
       const grew = referralAfter - referralBefore;
-      // Meteora's share of the fee, and of that the referral's: each
-      // rounded down, as the program does.
-      const meteora =
-        (quote.feeLamports * BigInt(before.pool.protocolFeePercent)) / 100n;
-      const share = (meteora * BigInt(before.pool.referralFeePercent)) / 100n;
+      const share = referralShareOf(before.pool, quote);
       if (options.nameReferral)
         check(
           "the treasury's referral account received its share of the fee, to the lamport",
@@ -529,9 +539,9 @@ async function survey(members: readonly GeneratedMember[]) {
       failures.push(`TT ${token.number}`);
       continue;
     }
-    const quote = quoteBuy(state.pool, DEFAULT_BUY_LAMPORTS);
+    const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     say(
-      `TT ${token.number}: ${priceSol(state.pool.sqrtPrice)} SOL a token; ${formatSol(DEFAULT_BUY_LAMPORTS)} buys ${quote ? formatTokens(quote.amountOut) : "nothing"} at a fee of ${quote ? formatFee(quote.feeNumerator) : "?"}; ${formatTokens(maxSellTokens(state.pool))} tokens can be sold at the most`
+      `TT ${token.number}: ${priceSol(state.pool.sqrtPrice)} SOL a token; ${formatSol(DEFAULT_BUY_LAMPORTS)} buys ${quote ? formatTokens(quote.amountOut) : "nothing"} at a fee of ${quote ? formatFee(quote.feeNumerator) : "?"}; ${formatTokens(maxSellTokensOn(state.pool))} tokens can be sold at the most`
     );
   }
   for (const member of members) {
@@ -616,7 +626,7 @@ async function run(
       "sell",
       (_member, pool) => {
         const rest = tokens - tokens / 2n;
-        const most = maxSellTokens(pool);
+        const most = maxSellTokensOn(pool);
         if (most < rest)
           say(
             `${name}: the pool can pay for ${formatTokens(most)} of the ${formatTokens(rest)} left`
@@ -644,7 +654,7 @@ async function sell(
     "sell",
     (member, pool) => {
       if (amount !== "max") return amount;
-      const most = maxSellTokens(pool);
+      const most = maxSellTokensOn(pool);
       return member.holding < most ? member.holding : most;
     }
   );
@@ -721,7 +731,7 @@ async function checks(
   // 2. A minimum the pool can't meet: refused in the simulation.
   {
     const state = await stateOf(trader, token, setting.treasury);
-    const quote = quoteBuy(state.pool, DEFAULT_BUY_LAMPORTS);
+    const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     const signedBefore = trader.signed;
     const outcome = quote
       ? await makeTrade(
@@ -762,7 +772,7 @@ async function checks(
   // 3. A referral account that doesn't exist: refused in the simulation.
   {
     const state = await stateOf(trader, token, setting.treasury);
-    const quote = quoteBuy(state.pool, DEFAULT_BUY_LAMPORTS);
+    const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     const nobody = await generateKeyPairSigner();
     const { wsol: missing } = await findTraderAccounts(
       nobody.address,
@@ -775,7 +785,7 @@ async function checks(
           {
             wallet: trader.wallet,
             instructions: (signer) =>
-              getTradeInstructions(token.ref, {
+              getTradeInstructionsFor(state.venue, state.pool, {
                 trader: signer,
                 side: "buy",
                 amountIn: DEFAULT_BUY_LAMPORTS,

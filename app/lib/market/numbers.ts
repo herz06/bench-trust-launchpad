@@ -12,7 +12,7 @@
  *
  * Pure arithmetic. No server-only code.
  */
-import { maxSellTokensOn, type TradePool } from "../amm/trade";
+import { maxSellTokensOn } from "../amm/trade";
 import {
   marketCapLamports,
   type DammPool,
@@ -109,9 +109,10 @@ export function atMinimum(
  * say so.
  *
  * For a pool the quote doesn't know (not Bench's fee schedule), by its
- * price alone.
+ * price alone. A DAMM v2 pool's: a DLMM Pro pool reads as one only with
+ * Bench's fee, and app/lib/dlmm/numbers.ts says the same of it.
  */
-export function nobodyCanSell(pool: TradePool): boolean {
+export function nobodyCanSell(pool: DammPool): boolean {
   try {
     return maxSellTokensOn(pool) === 0n;
   } catch {
