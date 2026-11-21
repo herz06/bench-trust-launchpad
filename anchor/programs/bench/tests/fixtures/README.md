@@ -22,7 +22,7 @@ Meteora DAMM v2 (`cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`), the program `la
 - **Size:** the dump is 2,174,352 bytes, the program-data account's whole capacity. This file is the dump cut at the end of the ELF (the section headers' end): 1,430,792 bytes. The 743,560 bytes after it are zero padding.
 - **SHA-256:** `ca7a32627e284798de74eab2c8c3fe5c904c02b282f93a3314d5ad5bc92e5a67` (this file); `967ff9fb161eec2e62f66d2c899100739fb747c445f697b8625c86b31b9a2022` (the dump).
 
-To check it against mainnet, dump it again and compare the dump's hash.
+To check it against mainnet: `bun scripts/ci/live-programs.ts [rpc-url]` (the weekly "Live mainnet programs" workflow runs it), or dump it again and compare the dump's hash.
 
 Devnet runs a different build (last deployed in slot 503,166,267; dump 1,559,448 bytes, ELF 1,430,800 bytes). The launch tests passed against it too on 2026-11-09, with 4–8k more compute units.
 
@@ -42,9 +42,9 @@ Meteora DLMM Pro (`dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`), the program th
 - **Size:** 1,552,520 bytes. The dump ends where the ELF ends (the section headers' end), so this file is the dump as it is.
 - **SHA-256:** `b33b1439be71e57f069a04d19c5158b80875ffc21b314dd405ff85475615d823`
 
-To check it against mainnet: `bun scripts/ci/live-dlmm.ts [rpc-url]` reads the program from a cluster and compares it with this file (it sends nothing; the "Live DLMM Pro" workflow runs the same, by hand). Or dump it again (`solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so -um`) and compare the hash.
+To check it against mainnet: `bun scripts/ci/live-programs.ts [rpc-url]` reads the program from a cluster and compares it with this file (it sends nothing; the weekly "Live mainnet programs" workflow runs the same). Or dump it again (`solana program dump dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n dlmm_pro.so -um`) and compare the hash.
 
-Devnet runs another build (last deployed in slot 510,944,085; 1,830,673 bytes). The tests of 2026-11-19 and 20 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`) found the two behaving alike.
+Devnet runs another build (last deployed in slot 510,944,085; its ELF ends at 1,830,688 bytes, the last non-zero byte at 1,830,673; SHA-256 of the ELF `e9c36377e00eb2317df16c81180e7b922ae0c82bc76b8be5880934c0f98dd9d9`). The tests of 2026-11-19 and 20 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`) found the two behaving alike, and so did Bench's own tests on 2026-11-21: `DLMM_PRO_SO=<a dump cut at the ELF's end> cargo test -p bench` runs them against it (`docs/dlmm-pro.md`, section 2, item 6).
 
 **Bench's config isn't a fixture.** Only Meteora can create a config. The tests write the one account that takes, an operator's (`["operator", key]`: the key, then the permission bits, here bit 0, "create configs"), and then call DLMM Pro's own `create_dynamic_config` for the PDA `["dlmm_pool_creator"]` of Bench's program ID, with no permission bits and no partner share (`common/dlmm.rs`). Meteora's devnet config joins as a fixture once it exists.
 

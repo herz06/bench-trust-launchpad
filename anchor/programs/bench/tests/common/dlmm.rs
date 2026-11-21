@@ -66,8 +66,21 @@ pub const POSITION_LEN: usize = 128;
 pub const TICK_ARRAY_HEADER: usize = 64;
 pub const TICK_LEN: usize = 160;
 
+/// DLMM Pro as the tests run it: mainnet's build (`fixtures/dlmm_pro.so`),
+/// or the build that `DLMM_PRO_SO` names, to see whether Bench's program
+/// works against another cluster's DLMM Pro (devnet runs another build than
+/// mainnet: `docs/dlmm-pro.md`, section 2, item 6). The recorded vectors name
+/// the fixture's hash, so `dlmm_vectors` fails under another build on purpose.
 pub fn dlmm_pro_bytes() -> &'static [u8] {
-    include_bytes!("../fixtures/dlmm_pro.so")
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| match std::env::var("DLMM_PRO_SO") {
+        Ok(path) => {
+            let bytes = std::fs::read(&path).unwrap_or_else(|_| panic!("DLMM_PRO_SO: {path} is missing"));
+            eprintln!("DLMM_PRO_SO: testing against {path}, SHA-256 {}", hex(&sha256(&bytes)));
+            bytes
+        }
+        Err(_) => include_bytes!("../fixtures/dlmm_pro.so").to_vec(),
+    })
 }
 
 /// The program's address that Bench's config names as its only pool creator.
