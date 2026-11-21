@@ -25,12 +25,18 @@ import {
   dlmmLaunchTemplate,
   dlmmOpeningSqrtPrice,
   dlmmPresaleTokens,
+  dlmmRangeTemplate,
   type DlmmLaunchTemplate,
 } from "./launch-template";
 import { MAX_TICK, MIN_TICK } from "./program";
 import { quoteBuy } from "./quote";
 import { VECTORS, poolNamed, stateNamed } from "./test-pools";
-import { inPoolBitmap, isUsableTick, sqrtPriceAtTick } from "./ticks";
+import {
+  inPoolBitmap,
+  isUsableTick,
+  sqrtPriceAtTick,
+  topUsableTick,
+} from "./ticks";
 
 const SOL = 1_000_000_000n;
 const U64_MAX = (1n << 64n) - 1n;
@@ -82,6 +88,24 @@ describe("the template, as worked out from Meteora's SDK", () => {
 
   test("the program's file carries the same templates", () => {
     expect(program.templates).toEqual(VECTORS.templates);
+  });
+
+  test("a pool's numbers follow from its floor tick and spacing alone, as its record keeps them", () => {
+    for (const vector of VECTORS.templates) {
+      const { startingMarketCap, exactTick, ...range } = dlmmLaunchTemplate(
+        BigInt(vector.startingMarketCap),
+        vector.tickSpacing
+      );
+      expect(startingMarketCap).toBe(BigInt(vector.startingMarketCap));
+      expect(exactTick).toBe(vector.exactTick);
+      expect(dlmmRangeTemplate(vector.floorTick, vector.tickSpacing)).toEqual(
+        range
+      );
+    }
+    // A floor the pool can't use is no pool's.
+    expect(() => dlmmRangeTemplate(-53_471, 32)).toThrow();
+    expect(() => dlmmRangeTemplate(-53_472, 0)).toThrow();
+    expect(() => dlmmRangeTemplate(topUsableTick(32), 32)).toThrow();
   });
 
   test("the planned template: 100 SOL at tick spacing 32", () => {

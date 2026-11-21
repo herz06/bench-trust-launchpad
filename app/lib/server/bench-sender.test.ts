@@ -270,14 +270,16 @@ describe("sending a Bench-only transaction", () => {
     const s = await setup();
     const result = await simulateBenchTransaction(s.transaction, s.deps);
     expect(result.ok).toBe(true);
+    expect(result.err).toBeNull();
     expect(result.unitsConsumed).toBe(84_452n);
     expect(s.rpc.simulations.length).toBe(1);
     expect(s.rpc.sends.length).toBe(0);
 
     const t = await setup({ simulationError: "refused" });
-    expect((await simulateBenchTransaction(t.transaction, t.deps)).ok).toBe(
-      false
-    );
+    const refused = await simulateBenchTransaction(t.transaction, t.deps);
+    expect(refused.ok).toBe(false);
+    // The node's own error, as it answered it.
+    expect(refused.err).toBe("refused");
   });
 });
 

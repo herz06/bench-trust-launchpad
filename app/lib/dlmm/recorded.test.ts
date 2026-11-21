@@ -1112,6 +1112,25 @@ describe("pullLamports where no recorded pull went", () => {
     expect(exactly(26_565_528_147n)).toBe(0n);
   });
 
+  test("a pool DLMM Pro opened gives nothing: the program refuses its pull", () => {
+    // The made-up pool bought empty, as if a buy had reached the access
+    // rule's target there.
+    const pool = poolNamed("one-token-bought-empty");
+    expect(pool.opened).toBe(false);
+    expect(
+      pullLamports(
+        { ...pool, opened: true },
+        { vaultTokens: 0n, ...TEMPLATE_PULL }
+      )
+    ).toBe(0n);
+    expect(
+      pullLamports(
+        { ...poolOf(pulls[0]), opened: true },
+        { vaultTokens: BigInt(pulls[0].vaultTokens), ...TEMPLATE_PULL }
+      )
+    ).toBe(0n);
+  });
+
   test("with no token to sell there is no sale: everything in the position", () => {
     // Bought empty: the position is all SOL, and the vault holds nothing.
     const pool = poolNamed("one-token-bought-empty");

@@ -43,10 +43,20 @@ describe("a token's venue, from its launch record", () => {
     expect(venue).toEqual({ amm: "damm", mint: MINT, pool: POOL });
   });
 
-  test("an AMM the app has no code for is no venue: never read as DAMM v2's", () => {
-    // The program's second AMM, which the app can't use yet, and bytes the
-    // program never writes.
-    for (const amm of [AMM_DLMM_PRO, 2, 255]) {
+  test("DLMM Pro for 1: the record's mint and pool, nothing more", () => {
+    expect(AMM_DLMM_PRO).toBe(1);
+    const venue: TokenVenue = venueOf({
+      mint: MINT,
+      pool: POOL,
+      amm: AMM_DLMM_PRO,
+      position: POSITION,
+    } as Parameters<typeof venueOf>[0]);
+    expect(venue).toEqual({ amm: "dlmm", mint: MINT, pool: POOL });
+  });
+
+  test("an AMM the app has no code for is no venue: never read as another AMM's", () => {
+    // Bytes the program never writes.
+    for (const amm of [2, 3, 255]) {
       let thrown: unknown = null;
       try {
         venueOf({ mint: MINT, pool: POOL, amm });
@@ -58,10 +68,10 @@ describe("a token's venue, from its launch record", () => {
     }
   });
 
-  test("the AMMs there are: DAMM v2 alone", () => {
-    // Every kind has to be named here: a second AMM's doesn't compile
-    // until it is, which is the moment to test its venue too.
-    const kinds: Record<AmmKind, true> = { damm: true };
-    expect(Object.keys(kinds)).toEqual(["damm"]);
+  test("the AMMs there are: DAMM v2 and DLMM Pro", () => {
+    // Every kind has to be named here: a third AMM's doesn't compile until
+    // it is, which is the moment to test its venue too.
+    const kinds: Record<AmmKind, true> = { damm: true, dlmm: true };
+    expect(Object.keys(kinds)).toEqual(["damm", "dlmm"]);
   });
 });

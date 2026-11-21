@@ -19,5 +19,10 @@ export function tradeErrorMessageOn(error: unknown, amm: AmmKind): string {
   switch (amm) {
     case "damm":
       return tradeErrorMessage(error);
+    case "dlmm":
+      // PLACEHOLDER until DLMM Pro's trading lands (docs-index.md, step 11,
+      // part 8): no DLMM Pro token can be traded yet (trade/chain.ts reads
+      // none), and DAMM v2's words would be wrong for DLMM Pro's numbers.
+      return "The trade couldn't be made. Nothing was sent.";
   }
 }

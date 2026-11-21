@@ -10,6 +10,7 @@ import {
   getReseedInstruction,
   getSweepTreasuryInstructionAsync,
 } from "../../generated/bench";
+import { venueOf } from "../amm/venue";
 import { findPullAccounts } from "../pull/accounts";
 import {
   sendBenchTransaction,
@@ -330,9 +331,12 @@ export async function readCollectableFees(
     token.mint,
     deps.programAddress ?? BENCH_PROGRAM_ADDRESS
   );
-  return record
-    ? await readBenchHalf({ ...token, pool: record.pool }, deps)
-    : 0n;
+  if (!record) return 0n;
+  // PLACEHOLDER until DLMM Pro's fees are read here (docs-index.md, step 11,
+  // part 9): nothing to collect yet, never a failure, which three times in
+  // a row would stop the settle job's collections for every token.
+  if (venueOf(record).amm === "dlmm") return 0n;
+  return await readBenchHalf({ ...token, pool: record.pool }, deps);
 }
 
 /**

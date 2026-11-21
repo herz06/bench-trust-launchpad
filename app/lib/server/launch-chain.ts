@@ -15,8 +15,15 @@ import {
 import {
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
+  DLMM_POOL_DISCRIMINATOR,
+  DLMM_SETTINGS_DISCRIMINATOR,
+  findDlmmSettingsPda,
   findGlobalPda,
   findTokenStatePda,
+  getDlmmPoolDecoder,
+  getDlmmPoolSize,
+  getDlmmSettingsDecoder,
+  getDlmmSettingsSize,
   getCloseSaleInstructionAsync,
   getGlobalDecoder,
   getGlobalSize,
@@ -36,9 +43,12 @@ import {
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
   TOKEN_VAULT_SEED,
+  type DlmmPool as DlmmPoolRecord,
+  type DlmmSettings,
   type LaunchRecord,
   type TokenState,
 } from "../../generated/bench";
+import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
 import { findLaunchAddresses } from "../launch-addresses";
 import type { PacedSender } from "./chain-history";
 import type { AccountReader } from "./token-chain";
@@ -270,7 +280,7 @@ export async function listUnpaidTickets(
 const UNSET_ADDRESS = "11111111111111111111111111111111" as Address;
 
 /** The data of `address`'s account if it is the program's own, with this size and discriminator; else null. */
-async function readProgramAccount(
+export async function readProgramAccount(
   reader: Pick<AccountReader, "getAccount">,
   address: Address,
   programAddress: Address,
@@ -349,6 +359,27 @@ export async function readLaunchSettings(
   reader: Pick<AccountReader, "getAccount">,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<LaunchSettings | null> {
+  return (
+    (await readLaunchConfiguration(reader, programAddress))?.settings ?? null
+  );
+}
+
+/**
+ * The launch settings with the switch that says where new launches go,
+ * from one read of the global settings: `launchAmm` is `AMM_DAMM_V2` (0) or
+ * `AMM_DLMM_PRO` (1), as `set_launch_amm` last set it (0 until then). Null
+ * if the global settings don't exist.
+ */
+export type LaunchConfiguration = {
+  settings: LaunchSettings;
+  launchAmm: number;
+};
+
+/** The launch configuration, read at "confirmed"; null if the global settings don't exist. */
+export async function readLaunchConfiguration(
+  reader: Pick<AccountReader, "getAccount">,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<LaunchConfiguration | null> {
   const [address] = await findGlobalPda({ programAddress });
   const data = await readProgramAccount(
     reader,
@@ -360,11 +391,60 @@ export async function readLaunchSettings(
   if (!data) return null;
   const global = getGlobalDecoder().decode(data);
   return {
-    benchPayer: global.benchPayer,
-    launchesOpen: global.launchesOpen,
-    dammConfig: global.dammConfig === UNSET_ADDRESS ? null : global.dammConfig,
-    startingMarketCap: global.startingMarketCap,
+    settings: {
+      benchPayer: global.benchPayer,
+      launchesOpen: global.launchesOpen,
+      dammConfig:
+        global.dammConfig === UNSET_ADDRESS ? null : global.dammConfig,
+      startingMarketCap: global.startingMarketCap,
+    },
+    launchAmm: global.launchAmm,
   };
+}
+
+/**
+ * Bench's DLMM Pro settings (`["dlmm_settings"]`: its DLMM Pro config and
+ * the DLMM Pro template), read at "confirmed"; null until the admin has set
+ * either. Whether they are complete and match today's starting market cap
+ * is app/lib/dlmm/bench-settings.ts's to say.
+ */
+export async function readDlmmSettings(
+  reader: Pick<AccountReader, "getAccount">,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<DlmmSettings | null> {
+  const [address] = await findDlmmSettingsPda({ programAddress });
+  const data = await readProgramAccount(
+    reader,
+    address,
+    programAddress,
+    getDlmmSettingsSize(),
+    DLMM_SETTINGS_DISCRIMINATOR
+  );
+  return data ? getDlmmSettingsDecoder().decode(data) : null;
+}
+
+/**
+ * `mint`'s DLMM Pro record (`["dlmm_pool", mint]`), read at "confirmed":
+ * written by the first step of a DLMM Pro launch and never changed, it
+ * names the token's pool and every account of it the program checks. Null
+ * before that step ran, or if the account there isn't the program's record
+ * of this mint.
+ */
+export async function readDlmmPoolRecord(
+  reader: Pick<AccountReader, "getAccount">,
+  mint: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<DlmmPoolRecord | null> {
+  const data = await readProgramAccount(
+    reader,
+    await findDlmmPoolRecordAddress(mint, programAddress),
+    programAddress,
+    getDlmmPoolSize(),
+    DLMM_POOL_DISCRIMINATOR
+  );
+  if (!data) return null;
+  const record = getDlmmPoolDecoder().decode(data);
+  return record.mint === mint ? record : null;
 }
 
 /**

@@ -19,10 +19,12 @@ import {
   DLMM_POSITION_SLOT_SIZE,
   DLMM_TICK_ARRAY_HEADER_SIZE,
   DLMM_TICK_SIZE,
+  decodeDlmmPool,
   decodeDlmmPositionArray,
 } from "./accounts";
 import {
   benchPoolOf,
+  dlmmPoolOpened,
   inspectBenchPool,
   slotLiquidity,
   swapTickArraysOf,
@@ -365,6 +367,20 @@ describe("what isn't a Bench pool", () => {
       bytes[firstSlot + 17] = 1;
     });
     expect(refusalOf(input)).toBe("none");
+  });
+
+  test("a target reached is carried along as `opened`, read from the pool account alone", () => {
+    const reachedAt = DLMM_POOL_HEADER_SIZE + 96 + 17;
+    expect(benchPoolOf(read())?.opened).toBe(false);
+    const opened = changed("pool", (bytes) => (bytes[reachedAt] = 1));
+    expect(benchPoolOf(opened)?.opened).toBe(true);
+    // Also once the pool no longer reads as Bench's: here its swaps are off.
+    const offToo = changed("pool", (bytes) => (bytes[reachedAt] = 1));
+    setPool(offToo.pool!.data, "poolStatus", 1);
+    expect(benchPoolOf(offToo)).toBeNull();
+    expect(dlmmPoolOpened(decodeDlmmPool(offToo.pool!.data))).toBe(true);
+    expect(dlmmPoolOpened(decodeDlmmPool(read().pool!.data))).toBe(false);
+    expect(dlmmPoolOpened({ activation: null })).toBe(false);
   });
 
   test("another fee", () => {

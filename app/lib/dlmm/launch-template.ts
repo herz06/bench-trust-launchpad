@@ -33,6 +33,7 @@ import {
 } from "../launch-template";
 import { MAX_BASIS_POINT, MAX_TICK_SPACING } from "./program";
 import {
+  isUsableTick,
   sqrtPriceAtTick,
   tickArrayIndexOf,
   tickAtSqrtPrice,
@@ -121,6 +122,46 @@ export function dlmmLaunchTemplate(
   const below = Math.floor(exactTick / tickSpacing) * tickSpacing;
   const above = below + tickSpacing;
   const floorTick = exactTick - below <= above - exactTick ? below : above;
+  return {
+    startingMarketCap,
+    exactTick,
+    ...dlmmRangeTemplate(floorTick, tickSpacing),
+  };
+}
+
+/**
+ * The part of a template that follows from the floor tick and the tick
+ * spacing alone: everything but the market cap asked for and the tick its
+ * exact price is in. A pool keeps the template it was created with, which
+ * its DLMM Pro record keeps as these two numbers (`["dlmm_pool", mint]`:
+ * `floorTick`, `tickSpacing`), so this is how a launched token's numbers
+ * are worked out, whatever today's settings say.
+ */
+export type DlmmRangeTemplate = Omit<
+  DlmmLaunchTemplate,
+  "startingMarketCap" | "exactTick"
+>;
+
+/**
+ * The range template of a pool whose floor is `floorTick` and whose tick
+ * spacing is `tickSpacing` (see `dlmmLaunchTemplate` for each number).
+ * Throws for a floor that isn't a tick the pool can use, and as
+ * `dlmmLaunchTemplate` does.
+ */
+export function dlmmRangeTemplate(
+  floorTick: number,
+  tickSpacing: number
+): DlmmRangeTemplate {
+  if (
+    !Number.isInteger(tickSpacing) ||
+    tickSpacing < 1 ||
+    tickSpacing > MAX_TICK_SPACING
+  )
+    throw new Error(
+      `The tick spacing is a whole number from 1 to ${MAX_TICK_SPACING}`
+    );
+  if (!isUsableTick(floorTick, tickSpacing))
+    throw new Error("The floor isn't a tick a pool of this spacing can use");
   const topTick = topUsableTick(tickSpacing);
   if (floorTick >= topTick)
     throw new Error("The starting price is at the top of DLMM Pro's grid");
@@ -136,9 +177,7 @@ export function dlmmLaunchTemplate(
   if (launchLiquidity <= 0n)
     throw new Error("The supply makes no liquidity at this price");
   return {
-    startingMarketCap,
     tickSpacing,
-    exactTick,
     floorTick,
     topTick,
     floorSqrtPrice,
@@ -160,7 +199,7 @@ export function dlmmLaunchTemplate(
  * all of it pays the top fee).
  */
 export function dlmmOpeningSqrtPrice(
-  template: DlmmLaunchTemplate,
+  template: Pick<DlmmRangeTemplate, "floorSqrtPrice" | "launchLiquidity">,
   presaleLamports: bigint
 ): bigint {
   const net = presaleLamports - presaleFee(presaleLamports);
@@ -174,7 +213,7 @@ export function dlmmOpeningSqrtPrice(
  * pool as the launch's first step leaves it.
  */
 export function dlmmPresaleTokens(
-  template: DlmmLaunchTemplate,
+  template: Pick<DlmmRangeTemplate, "floorSqrtPrice" | "launchLiquidity">,
   presaleLamports: bigint
 ): bigint {
   const floor = template.floorSqrtPrice;

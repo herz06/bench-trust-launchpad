@@ -348,7 +348,12 @@ export async function sendBenchTransaction(
   return { status: "failed", kind: "timeout" };
 }
 
-/** One simulation (sigVerify), nothing sent. */
+/**
+ * One simulation (sigVerify), nothing sent. `err` is the node's own error
+ * of a failed simulation, as it answered it (`{ InstructionError: [index,
+ * reason] }` for an instruction that failed), for a caller that has to
+ * tell one failure from another; null where it passed.
+ */
 export async function simulateBenchTransaction(
   transaction: Omit<BenchTransaction, "landed">,
   deps: SendDependencies
@@ -356,6 +361,7 @@ export async function simulateBenchTransaction(
   ok: boolean;
   unitsConsumed: bigint | null;
   logs: readonly string[] | null;
+  err: unknown;
 }> {
   const lifetime = await deps.rpc.latestBlockhash();
   const { wire } = await signBenchTransaction(
@@ -364,5 +370,5 @@ export async function simulateBenchTransaction(
     lifetime
   );
   const { err, logs, unitsConsumed } = await deps.rpc.simulate(wire);
-  return { ok: !err, unitsConsumed, logs };
+  return { ok: !err, unitsConsumed, logs, err: err ?? null };
 }

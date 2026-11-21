@@ -396,6 +396,9 @@ export async function loadTradeState(
   if (numberedMint(numberAccount, programId) !== mint) return null;
   const venue = recordedVenue(recordAccount, programId, mint);
   if (!venue || venue.pool !== input.pool) return null;
+  // PLACEHOLDER until DLMM Pro's trading lands (docs-index.md, step 11,
+  // part 8): a token on DLMM Pro isn't traded here yet.
+  if (venue.amm !== "damm") return null;
   if (!poolAccount || poolAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
     return null;
   let pool: DammPool;

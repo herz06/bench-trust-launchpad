@@ -1,12 +1,31 @@
 /**
  * Surfpool cheatcodes for local surfnets: loading a program at a fixed address,
  * as `solana-test-validator --upgradeable-program` did, and writing an account.
- * Used by `scripts/surfnet-load-program.ts`, `scripts/surfnet-load-damm.ts` and
- * the end-to-end tests. The cheatcodes exist only on a surfnet, never on devnet
- * or mainnet.
+ * Used by `scripts/surfnet-load-program.ts`, `scripts/surfnet-load-damm.ts`,
+ * `scripts/surfnet-load-dlmm.ts` and the end-to-end tests. The cheatcodes
+ * exist only on a surfnet, never on devnet or mainnet.
  */
 import { readFileSync } from "node:fs";
-import { address, type Address } from "@solana/kit";
+import {
+  AccountRole,
+  address,
+  createSolanaRpc,
+  generateKeyPairSigner,
+  getAddressEncoder,
+  getProgramDerivedAddress,
+  getU128Encoder,
+  getU16Encoder,
+  getU64Encoder,
+  type Address,
+  type Instruction,
+  type KeyPairSigner,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findDlmmPoolCreatorPda,
+} from "../../app/generated/bench";
+import { sendAdminInstruction } from "./admin-transaction";
 
 /** Meteora DAMM v2 (the same address on mainnet and devnet). */
 export const DAMM_V2_PROGRAM = address(
@@ -90,6 +109,18 @@ export async function writeAccount(
   ]);
 }
 
+/** Whether anything lives at `account` on the surfnet. */
+async function accountExists(rpcUrl: string, account: Address) {
+  return (
+    (
+      (await surfnetCall(rpcUrl, "getAccountInfo", [
+        account,
+        { encoding: "base64", dataSlice: { offset: 0, length: 0 } },
+      ])) as { value: unknown }
+    ).value !== null
+  );
+}
+
 /**
  * What a launch needs besides Bench's program, on a surfnet that doesn't fork
  * a cluster: Meteora DAMM v2 (the fixture, mainnet's build) at its program ID,
@@ -101,13 +132,7 @@ export async function writeDammFixtures(
   rpcUrl: string,
   upgradeAuthority: Address
 ): Promise<{ program: boolean; config: boolean }> {
-  const exists = async (account: Address) =>
-    (
-      (await surfnetCall(rpcUrl, "getAccountInfo", [
-        account,
-        { encoding: "base64", dataSlice: { offset: 0, length: 0 } },
-      ])) as { value: unknown }
-    ).value !== null;
+  const exists = (account: Address) => accountExists(rpcUrl, account);
   const loaded = { program: false, config: false };
   if (!(await exists(DAMM_V2_PROGRAM))) {
     await writeProgram(
@@ -126,4 +151,171 @@ export async function writeDammFixtures(
     loaded.config = true;
   }
   return loaded;
+}
+
+/** Meteora DLMM Pro (the same address on mainnet and devnet). */
+export const DLMM_PRO_PROGRAM = address(
+  "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n"
+);
+/** Mainnet's DLMM Pro build (anchor/programs/bench/tests/fixtures/README.md). */
+export const DLMM_PRO_FIXTURE =
+  "anchor/programs/bench/tests/fixtures/dlmm_pro.so";
+/** DLMM Pro's interface file: the SDK's own, unchanged. */
+export const DLMM_PRO_INTERFACE = "anchor/idls/dlmm_pro.json";
+/** SPL Memo, which every DLMM Pro instruction of Bench's names. */
+export const MEMO_PROGRAM = address(
+  "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"
+);
+
+const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
+
+/** The parts of DLMM Pro's interface file read here. */
+type DlmmInterface = {
+  instructions: {
+    name: string;
+    discriminator: number[];
+    accounts: { name: string; writable?: boolean; signer?: boolean }[];
+  }[];
+  accounts: { name: string; discriminator: number[] }[];
+};
+
+const seed = (text: string): ReadonlyUint8Array =>
+  new TextEncoder().encode(text);
+
+/**
+ * What a DLMM Pro launch needs besides Bench's program, on a surfnet that
+ * doesn't fork a cluster: Meteora DLMM Pro (the fixture, mainnet's build)
+ * at its program ID, and a config of Bench's whose only pool creator is
+ * `benchProgram`'s `["dlmm_pool_creator"]`, made the way Meteora makes one
+ * (as the program's own tests do: tests/common/dlmm.rs): a stand-in for
+ * Meteora's operator account, written here, with permission to create
+ * configs, then DLMM Pro's real `create_dynamic_config`, index 0,
+ * permission 0, no partner fee. Both are taken from DLMM Pro's interface
+ * file. A throwaway wallet pays for it. Skips what is there already.
+ *
+ * Returns what it loaded, the config's address, and whether SPL Memo is on
+ * the surfnet (`memo`): DLMM Pro's instructions as Bench sends them name it.
+ */
+export async function writeDlmmFixtures(
+  rpcUrl: string,
+  upgradeAuthority: Address,
+  benchProgram: Address = BENCH_PROGRAM_ADDRESS
+): Promise<{
+  program: boolean;
+  config: Address;
+  configCreated: boolean;
+  memo: boolean;
+}> {
+  const loaded = { program: false, configCreated: false };
+  if (!(await accountExists(rpcUrl, DLMM_PRO_PROGRAM))) {
+    await writeProgram(
+      rpcUrl,
+      DLMM_PRO_PROGRAM,
+      readFileSync(DLMM_PRO_FIXTURE),
+      upgradeAuthority
+    );
+    loaded.program = true;
+  }
+
+  const index = 0n;
+  const [poolCreator] = await findDlmmPoolCreatorPda({
+    programAddress: benchProgram,
+  });
+  const key = (value: Address) => getAddressEncoder().encode(value);
+  const [config] = await getProgramDerivedAddress({
+    programAddress: DLMM_PRO_PROGRAM,
+    seeds: [seed("d_config"), key(poolCreator), getU64Encoder().encode(index)],
+  });
+  if (!(await accountExists(rpcUrl, config))) {
+    const dlmm = JSON.parse(
+      readFileSync(DLMM_PRO_INTERFACE, "utf8")
+    ) as DlmmInterface;
+    // Meteora's operator, as a stand-in: an account of DLMM Pro's at
+    // ["operator", key] naming that key, with permission to create configs.
+    const operatorKey = await generateKeyPairSigner();
+    const [operator] = await getProgramDerivedAddress({
+      programAddress: DLMM_PRO_PROGRAM,
+      seeds: [seed("operator"), key(operatorKey.address)],
+    });
+    const operatorDiscriminator = dlmm.accounts.find(
+      ({ name }) => name === "Operator"
+    )?.discriminator;
+    if (!operatorDiscriminator)
+      throw new Error("DLMM Pro's interface file has no Operator account");
+    const operatorData = new Uint8Array(8 + 32 + 16);
+    operatorData.set(operatorDiscriminator, 0);
+    operatorData.set(key(operatorKey.address), 8);
+    operatorData.set(getU128Encoder().encode(1n), 40);
+    await writeAccount(rpcUrl, operator, {
+      owner: DLMM_PRO_PROGRAM,
+      data: operatorData,
+    });
+
+    // A wallet that pays the config's rent, written with some SOL.
+    const payer: KeyPairSigner = await generateKeyPairSigner();
+    await writeAccount(rpcUrl, payer.address, {
+      owner: SYSTEM_PROGRAM,
+      data: new Uint8Array(0),
+      lamports: 10_000_000_000n,
+    });
+
+    const create = dlmm.instructions.find(
+      ({ name }) => name === "create_dynamic_config"
+    );
+    if (!create)
+      throw new Error(
+        "DLMM Pro's interface file has no create_dynamic_config instruction"
+      );
+    const [eventAuthority] = await getProgramDerivedAddress({
+      programAddress: DLMM_PRO_PROGRAM,
+      seeds: [seed("__event_authority")],
+    });
+    const named: Record<string, Address> = {
+      config,
+      operator,
+      signer: operatorKey.address,
+      payer: payer.address,
+      system_program: SYSTEM_PROGRAM,
+      pool_creator_authority: poolCreator,
+      event_authority: eventAuthority,
+      program: DLMM_PRO_PROGRAM,
+    };
+    const signers: Record<string, KeyPairSigner> = {
+      signer: operatorKey,
+      payer,
+    };
+    const instruction: Instruction = {
+      programAddress: DLMM_PRO_PROGRAM,
+      accounts: create.accounts.map((meta) => {
+        const at = named[meta.name];
+        if (!at)
+          throw new Error(
+            `create_dynamic_config names an account this loader doesn't know: ${meta.name}`
+          );
+        const role = meta.signer
+          ? meta.writable
+            ? AccountRole.WRITABLE_SIGNER
+            : AccountRole.READONLY_SIGNER
+          : meta.writable
+            ? AccountRole.WRITABLE
+            : AccountRole.READONLY;
+        const signer = meta.signer ? signers[meta.name] : undefined;
+        return signer ? { address: at, role, signer } : { address: at, role };
+      }),
+      // index, then DynamicConfigParameters { permission: 0, partner_fee_bps: 0 }.
+      data: new Uint8Array([
+        ...create.discriminator,
+        ...getU64Encoder().encode(index),
+        ...getU128Encoder().encode(0n),
+        ...getU16Encoder().encode(0),
+      ]),
+    };
+    await sendAdminInstruction(createSolanaRpc(rpcUrl), payer, instruction);
+    loaded.configCreated = true;
+  }
+  return {
+    ...loaded,
+    config,
+    memo: await accountExists(rpcUrl, MEMO_PROGRAM),
+  };
 }

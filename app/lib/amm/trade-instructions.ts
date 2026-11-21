@@ -34,5 +34,10 @@ export function getTradeInstructionsFor(
   switch (venue.amm) {
     case "damm":
       return getTradeInstructions(venue, input);
+    case "dlmm":
+      // PLACEHOLDER until DLMM Pro's trading lands (docs-index.md, step 11,
+      // part 8): no DLMM Pro token can be traded yet (trade/chain.ts reads
+      // none).
+      return Promise.reject(new Error("This app can't trade on DLMM Pro yet"));
   }
 }
