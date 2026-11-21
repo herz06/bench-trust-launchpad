@@ -67,6 +67,7 @@ import {
   verifyDlmmLaunch,
   type DlmmLaunchCheck,
 } from "./dlmm-launch-chain";
+import { UnrecognizedPoolError } from "./fee-chain";
 import {
   buildLaunchInstruction,
   buildPayoutInstruction,
@@ -1456,6 +1457,13 @@ export type SettleReport = {
   collectableLamports: bigint;
   /** Live tokens whose fees couldn't be read: nothing is collected from them in this run. */
   feeReadFailures: number;
+  /**
+   * Live tokens whose DLMM Pro pool doesn't read as Bench's, though the
+   * chain answered (fee-chain.ts: UnrecognizedPoolError): nothing is
+   * collected from them, and they never count toward the reads that fail
+   * in a row. A pool Meteora paused isn't one: its fees are collected.
+   */
+  unrecognizedPools: number;
   /** Run: the collections that went through, and what they brought into the program's account. */
   collections: number;
   collectionLamports: bigint;
@@ -1630,6 +1638,7 @@ export async function settleSales(
     collectableTokens: 0,
     collectableLamports: 0n,
     feeReadFailures: 0,
+    unrecognizedPools: 0,
     collections: 0,
     collectionLamports: 0n,
     collectionFailures: {},
@@ -2007,10 +2016,18 @@ export async function settleSales(
       let lamports: bigint;
       try {
         lamports = await readCollectableFees(token, upkeep());
-      } catch {
+      } catch (error) {
+        problems++;
+        // A pool that doesn't read as Bench's, though the chain answered:
+        // that token's own matter, and no sign of the cluster's. The row of
+        // reads that failed starts again.
+        if (error instanceof UnrecognizedPoolError) {
+          report.unrecognizedPools++;
+          unreadInARow = 0;
+          continue;
+        }
         // One token's fees that can't be read are its own matter, and the
         // others are still collected. Several in a row are the cluster's.
-        problems++;
         report.feeReadFailures++;
         if (++unreadInARow >= FEE_READ_FAILURE_LIMIT) break;
         continue;
@@ -2020,6 +2037,10 @@ export async function settleSales(
       mints.push(token.mint);
       sum += lamports;
     }
+    if (report.unrecognizedPools > 0)
+      say(
+        `tokens whose pool doesn't read as Bench's: ${report.unrecognizedPools}; nothing is collected from them`
+      );
     if (unreadInARow >= FEE_READ_FAILURE_LIMIT) {
       say(
         `tokens whose fees couldn't be read: ${report.feeReadFailures}; reading them keeps failing, so nothing is collected`

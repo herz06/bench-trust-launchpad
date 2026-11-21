@@ -13,7 +13,7 @@ import {
   decodeDlmmTickArray,
 } from "../dlmm/accounts";
 import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
-import { benchPoolOf, dlmmPoolOpened } from "../dlmm/pool";
+import { benchPoolOf, dlmmPoolOpened, dlmmPoolPaused } from "../dlmm/pool";
 import { tickArraysInBitmap } from "../dlmm/ticks";
 import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
 import { tokenMarketCapLamports } from "../market/numbers";
@@ -435,6 +435,20 @@ describe("a DLMM Pro pool that isn't Bench's shape any more", () => {
     expect(pool.poolStatus & 1).toBe(1);
     expect(bench).toBeNull();
     expect(after).toEqual({ ...before, trustedWithLamports: 0n });
+  });
+
+  test("adding switched off, or a bit this app doesn't know: still Bench's pool, trades as before, but trusted with 0 (DLMM Pro refuses the pull)", async () => {
+    for (const bits of [2, 4, 0x80]) {
+      const { before, after, pool, bench } = await changed((data) => {
+        data[POOL_STATUS_AT] |= bits;
+      });
+      expect(pool.poolStatus).toBe(bits);
+      expect(dlmmPoolPaused(pool)).toBe(true);
+      // The trade box still quotes it: only "trusted with" changes.
+      expect(bench).not.toBeNull();
+      expect(before.trustedWithLamports).toBe(53_131_052_542n);
+      expect(after).toEqual({ ...before, trustedWithLamports: 0n });
+    }
   });
 
   test("emptied by a pull: the token stays, on its floor, where nobody can sell, and trusted with 0", async () => {

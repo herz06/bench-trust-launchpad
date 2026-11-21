@@ -25,6 +25,7 @@ import {
 import {
   benchPoolOf,
   dlmmPoolOpened,
+  dlmmPoolPaused,
   inspectBenchPool,
   slotLiquidity,
   swapTickArraysOf,
@@ -438,6 +439,44 @@ describe("what isn't a Bench pool", () => {
     expect(
       refusalOf(changed("pool", (data) => setPool(data, "poolStatus", 2)))
     ).toBe("none");
+  });
+
+  test("read whatever its status (`anyStatus`, for the fees): a paused pool is the same pool, and every other refusal stays", () => {
+    const open = benchPoolOf(read());
+    expect(open).not.toBeNull();
+    for (const status of [1, 2, 3, 4, 0x8000, 0xffff]) {
+      const paused = changed("pool", (data) =>
+        setPool(data, "poolStatus", status)
+      );
+      expect(inspectBenchPool(paused, { anyStatus: true })).toEqual({
+        pool: open!,
+      });
+      expect(benchPoolOf(paused, { anyStatus: true })).toEqual(open);
+    }
+    // Swaps off and Bench's fee changed: refused for the fee all the same.
+    const both = changed("pool", (data) => {
+      setPool(data, "poolStatus", 1);
+      setPool(data, "collectFeeMode", 0);
+    });
+    expect(inspectBenchPool(both, { anyStatus: true })).toEqual({
+      pool: null,
+      refusal: "other-fee",
+    });
+    // Left out, or false: swaps off is refused as before.
+    const swapsOff = changed("pool", (data) => setPool(data, "poolStatus", 1));
+    expect(inspectBenchPool(swapsOff, {}).pool).toBeNull();
+    expect(inspectBenchPool(swapsOff, { anyStatus: false }).pool).toBeNull();
+  });
+
+  test("dlmmPoolPaused: anything switched off, a bit this app doesn't know included", () => {
+    expect(dlmmPoolPaused({ poolStatus: 0 })).toBe(false);
+    for (const status of [1, 2, 3, 4, 0x8000, 0xffff])
+      expect(dlmmPoolPaused({ poolStatus: status })).toBe(true);
+    // Read from the pool account as decoded.
+    const input = read();
+    expect(dlmmPoolPaused(decodeDlmmPool(input.pool.data))).toBe(false);
+    setPool(input.pool.data, "poolStatus", 2);
+    expect(dlmmPoolPaused(decodeDlmmPool(input.pool.data))).toBe(true);
   });
 
   test("more or fewer tick arrays than the range's two", () => {

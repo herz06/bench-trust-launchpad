@@ -166,6 +166,19 @@ export function dlmmPoolOpened(pool: Pick<DlmmPool, "activation">): boolean {
   return pool.activation?.target?.reached === true;
 }
 
+/**
+ * Whether Meteora's operators have switched anything off in the pool
+ * (`set_pool_status`: swaps, adding liquidity, or a bit this app doesn't
+ * know). DLMM Pro then refuses a pull, which needs a swap, a limit order and
+ * an add, in each such state ("InvalidActivationAccess"); trades only while
+ * swaps are off. Fee claims and Bench's collections go on: DLMM Pro's
+ * `claim_fee` takes a paused pool (both tested on a local chain with
+ * mainnet's DLMM Pro build, 2026-11-21: tests/dlmm-e2e/pull.e2e.test.ts).
+ */
+export function dlmmPoolPaused(pool: Pick<DlmmPool, "poolStatus">): boolean {
+  return pool.poolStatus !== 0;
+}
+
 /** Why a pool isn't one Bench quotes. */
 export type BenchPoolRefusal =
   /** Not there, not DLMM Pro's, or not a pool account. */
@@ -283,13 +296,26 @@ function onlyTick(
   return used.length === 1 ? used[0] : null;
 }
 
+/** How a pool's status is taken: what Meteora's operators switched off in it. */
+export type BenchPoolOptions = {
+  /**
+   * Read the pool whatever its status. What Meteora's operators can switch
+   * off (`set_pool_status`: swaps, adding liquidity) touches no fee counter,
+   * so the fees of a paused pool read as those of an open one, and they can
+   * be claimed all the same (fee-read.ts; `dlmmPoolPaused`). Left out, a
+   * pool whose swaps are off isn't one Bench quotes ("swaps-off").
+   */
+  anyStatus?: boolean;
+};
+
 /**
  * A pool read as Bench's, or why it isn't one. `benchPoolOf` is this
  * without the reason; a check that has to say what is wrong (a launch's
  * read-back) uses this.
  */
 export function inspectBenchPool(
-  input: BenchPoolInput
+  input: BenchPoolInput,
+  options: BenchPoolOptions = {}
 ): { pool: DlmmBenchPool } | { pool: null; refusal: BenchPoolRefusal } {
   const refuse = (refusal: BenchPoolRefusal) => ({ pool: null, refusal });
   const { address, mint } = input;
@@ -315,7 +341,8 @@ export function inspectBenchPool(
     return refuse("other-access");
   const fee = benchFee(pool);
   if (!fee) return refuse("other-fee");
-  if (pool.poolStatus & POOL_STATUS_SWAPS_OFF) return refuse("swaps-off");
+  if (!options.anyStatus && pool.poolStatus & POOL_STATUS_SWAPS_OFF)
+    return refuse("swaps-off");
 
   // One range: two tick arrays, one tick in use in each.
   const arrays = tickArraysInBitmap(pool.tickArrayBitmap);
@@ -436,8 +463,11 @@ function isRangeOf(
  * (see the top of this file). Never throws: accounts that aren't what they
  * should be are a pool Bench doesn't quote.
  */
-export function benchPoolOf(input: BenchPoolInput): DlmmBenchPool | null {
-  return inspectBenchPool(input).pool;
+export function benchPoolOf(
+  input: BenchPoolInput,
+  options: BenchPoolOptions = {}
+): DlmmBenchPool | null {
+  return inspectBenchPool(input, options).pool;
 }
 
 /**
