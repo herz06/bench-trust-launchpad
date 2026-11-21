@@ -401,6 +401,10 @@ function customError(err: unknown): number | null {
  * Bench's in between changes the fees but not what the owner gets, so the
  * claim still goes through; a pull in between pays everything out. What the
  * program then refuses comes back under the codes `readPayout` uses for it.
+ * One exception: an opened pool whose last waiting lamports another claim
+ * paid out between the relay's read and the simulation reads as
+ * "nothing_to_claim" here, where `readPayout` would have said
+ * "claims_ended"; the page's next read says so.
  * `UnexpectedDlmmPool` is none of them: the program pays out what waits in
  * an opened pool's SOL vault, so it refuses a claim that way only where the
  * pool doesn't read as the token's for another reason. It comes back as any

@@ -39,6 +39,11 @@ function read(vector: Recorded, change?: (pool: Uint8Array) => void) {
   return {
     address: address(token.pool),
     mint: address(token.mint),
+    bench: {
+      tokenState: address(token.tokenState),
+      reserveX: address(token.reserveX),
+      reserveY: address(token.reserveY),
+    },
     pool: owned(pool),
     floorTickArray: owned(bytes(vector.floorTickArray)),
     topTickArray: owned(bytes(vector.topTickArray)),
@@ -49,6 +54,16 @@ function read(vector: Recorded, change?: (pool: Uint8Array) => void) {
 const REACHED_AT = DLMM_POOL_HEADER_SIZE + 96 + 17;
 /** The pool's status, what Meteora's operators switched off (accounts.ts: `poolStatus`, a u16). */
 const POOL_STATUS_AT = 566;
+/** The access rule after the pool's header: three addresses, then two slots of 16 bytes, each its mode first. */
+const ACCESS_SWAP_AT = DLMM_POOL_HEADER_SIZE;
+const ACCESS_ADD_AT = DLMM_POOL_HEADER_SIZE + 32;
+const ACCESS_REMOVE_AT = DLMM_POOL_HEADER_SIZE + 64;
+const SLOT_0_MODE_AT = DLMM_POOL_HEADER_SIZE + 96;
+const SLOT_1_MODE_AT = DLMM_POOL_HEADER_SIZE + 112;
+/** The pool's extension bits and its two reserves (accounts.ts). */
+const EXTENSIONS_AT = 575;
+const RESERVE_X_AT = 72;
+const RESERVE_Y_AT = 104;
 
 describe("what a DLMM Pro token's position has earned", () => {
   test("exactly what each recorded claim then took out of the pool", () => {
@@ -60,11 +75,55 @@ describe("what a DLMM Pro token's position has earned", () => {
       });
   });
 
-  test("a pool DLMM Pro opened: nothing can be claimed, said as such", () => {
+  test("a pool DLMM Pro opened, otherwise the one Bench created: the program claims nothing more from it, said as such", () => {
     const claim = vectors.claims[0];
     expect(dlmmFeesOf(read(claim, (pool) => (pool[REACHED_AT] = 1)))).toEqual({
       opened: true,
     });
+  });
+
+  test("an opened pool changed in any other way reads as no pool of the token's, as the program refuses it outright", () => {
+    // Each of what the program holds an opened pool to (layout.rs:
+    // is_opened_from; fees.rs: the record's reserves), changed alone.
+    const changes: [string, (pool: Uint8Array) => void][] = [
+      ["someone else may add liquidity", (pool) => (pool[ACCESS_ADD_AT] ^= 1)],
+      [
+        "someone else may remove liquidity",
+        (pool) => (pool[ACCESS_REMOVE_AT] ^= 1),
+      ],
+      ["someone is named for swaps", (pool) => (pool[ACCESS_SWAP_AT] ^= 1)],
+      [
+        "swaps aren't open from the start",
+        (pool) => (pool[SLOT_0_MODE_AT] = 1),
+      ],
+      [
+        "everything is open from the start",
+        (pool) => (pool[SLOT_1_MODE_AT] = 0),
+      ],
+      ["another token account", (pool) => (pool[RESERVE_X_AT] ^= 1)],
+      ["another SOL account", (pool) => (pool[RESERVE_Y_AT] ^= 1)],
+      [
+        "another extension beside it",
+        (pool) => (pool[EXTENSIONS_AT] |= 1 << 2),
+      ],
+    ];
+    const claim = vectors.claims[0];
+    for (const [what, change] of changes)
+      expect({
+        what,
+        read: dlmmFeesOf(
+          read(claim, (pool) => {
+            pool[REACHED_AT] = 1;
+            change(pool);
+          })
+        ),
+      }).toEqual({ what, read: null });
+    // One byte longer than a pool with the access extension alone.
+    const longer = read(claim, (pool) => (pool[REACHED_AT] = 1));
+    const bytesOf = longer.pool!.data;
+    const grown = new Uint8Array(bytesOf.length + 1);
+    grown.set(bytesOf);
+    expect(dlmmFeesOf({ ...longer, pool: owned(grown) })).toBeNull();
   });
 
   test("a pool Meteora paused (its swaps, its adding or both switched off, or a bit this app doesn't know): exactly what each recorded claim took, as if it were open", () => {

@@ -18,6 +18,7 @@ import {
   type Instruction,
 } from "@solana/kit";
 import {
+  BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__UNEXPECTED_DLMM_POOL,
   BENCH_PROGRAM_ADDRESS,
   CLAIM_FEES_DISCRIMINATOR,
@@ -30,6 +31,7 @@ import {
   DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
   DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../dlmm/claim";
+import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import { CLAIM_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
 import { buildClaimFeesTransactionFor } from "../amm/fees";
 import {
@@ -195,7 +197,7 @@ describe("a claim of a token on DLMM Pro", () => {
     expect(s.confirmed).toHaveLength(1);
   });
 
-  test("a pool DLMM Pro opened: prepare and relay refuse it with its own reason, before anything is simulated or signed", async () => {
+  test("a pool DLMM Pro opened, with nothing waiting: prepare and relay refuse it with its own reason, before anything is simulated or signed", async () => {
     const opened = await setupDlmmClaim({ opened: true });
     await refused(opened.prepare(), "claims_ended", "opened to everyone");
     expect(opened.simulated).toHaveLength(0);
@@ -300,6 +302,46 @@ describe("a claim of a token on DLMM Pro", () => {
     hold(low.chain, low.payer.address, WSOL_RENT + CLAIM_FEES_FEE_LAMPORTS);
     await low.prepare();
     for (const s of [short, empty, low]) untouched(s);
+  });
+
+  test("an opened pool with nothing waiting, while Bench's payer holds too little: claims have ended comes first, at prepare and at the relay", async () => {
+    const s = await setupDlmmClaim({ opened: true });
+    hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);
+    const wire = await s.claim();
+    hold(s.chain, s.bench.saleVault, RENT);
+    hold(s.chain, s.payer.address, WSOL_RENT + CLAIM_FEES_FEE_LAMPORTS - 1n);
+    await refused(s.prepare(), "claims_ended");
+    await refused(s.relay(wire), "claims_ended");
+    untouched(s);
+  });
+
+  test("an opened pool changed in any other way is no pool of the token's, which the program refuses outright: refused before anything is simulated", async () => {
+    // Someone else named for adding liquidity, as the access rule's second
+    // address (app/lib/dlmm/fee-read.ts: openedAsBenchMadeIt).
+    const s = await setupDlmmClaim({ opened: true });
+    hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);
+    const now = s.chain.accounts.get(s.accounts.pool)!;
+    const data = Uint8Array.from(now.data);
+    data[DLMM_POOL_HEADER_SIZE + 32] ^= 1;
+    s.chain.set({ ...now, data });
+    await refused(s.prepare(), "send_failed", "The chain couldn't be read");
+    expect(s.simulated).toHaveLength(0);
+    untouched(s);
+  });
+
+  test("an opened pool whose last waiting lamports another claim paid out between the relay's read and its simulation: the program's NothingToClaim reads as nothing to claim, and the page's next read says claims have ended", async () => {
+    const s = await setupDlmmClaim({ opened: true });
+    hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);
+    const wire = await s.claim();
+    s.state.simulation = {
+      err: { InstructionError: [0, { Custom: BENCH_ERROR__NOTHING_TO_CLAIM }] },
+      logs: [
+        "Program log: Instruction: DlmmClaimFees",
+        `Program log: AnchorError thrown in programs/bench/src/instructions/dlmm/fees.rs:260. Error Code: NothingToClaim. Error Number: ${BENCH_ERROR__NOTHING_TO_CLAIM}. Error Message: Nothing to claim.`,
+      ],
+    };
+    await refused(s.relay(wire), "nothing_to_claim");
+    untouched(s);
   });
 
   test("a claim prepared while something waited in an opened pool's vault, relayed once another claim paid it out: claims have ended, nothing signed", async () => {

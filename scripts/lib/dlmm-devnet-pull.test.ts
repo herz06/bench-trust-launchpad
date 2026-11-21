@@ -136,6 +136,11 @@ function feesOf(vector: Accounts): bigint {
   const read = dlmmFeesOf({
     address: address(token.pool),
     mint: address(token.mint),
+    bench: {
+      tokenState: address(token.tokenState),
+      reserveX: address(token.reserveX),
+      reserveY: address(token.reserveY),
+    },
     pool: dlmm(bytes(vector.pool)),
     floorTickArray: dlmm(bytes(vector.floorTickArray)),
     topTickArray: dlmm(bytes(vector.topTickArray)),

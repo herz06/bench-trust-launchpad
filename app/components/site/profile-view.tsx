@@ -40,17 +40,16 @@ import {
   type MyHolder,
 } from "@/app/lib/my-token/holders";
 import {
-  CLAIM_OPENED_TEXT,
   claimBoxOf,
+  claimBoxText,
   closeBoxOf,
   myTokenOf,
   profileIsPublic,
   publishBoxOf,
   pullBoxOf,
+  pullBoxText,
   pullDeadline,
   pullMayStart,
-  PULL_PAUSED_TEXT,
-  pullWalletShortText,
   type MyTokenView,
 } from "@/app/lib/my-token/screen";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
@@ -699,15 +698,7 @@ function MyTokenSection({
         {claim && (
           <div className="ctl">
             <b>Claim fees</b>
-            <p>
-              {claim.kind === "offer"
-                ? claim.opened
-                  ? CLAIM_OPENED_TEXT
-                  : `${lamports(claim.payout)} ready to claim. All of it goes to your wallet in one go.`
-                : claim.kind === "loading"
-                  ? "Reading what you can claim…"
-                  : claim.why}
-            </p>
+            <p>{claimBoxText(claim, lamports)}</p>
             <button
               type="button"
               className="btn primary"
@@ -742,23 +733,10 @@ function MyTokenSection({
           <div className="ctl">
             <b>Pull liquidity</b>
             <p>
-              {pull.kind === "offer"
-                ? `Take all ${trustedWith}. Holders keep their tokens, and your profile becomes public. Your passkey approves it.`
-                : pull.kind === "restart_owed"
-                  ? "Your last pull's restart is still owed: there is nothing to pull until holders' selling has brought the price to its start."
-                  : pull.kind === "ended"
-                    ? "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good."
-                    : pull.kind === "paused"
-                      ? PULL_PAUSED_TEXT
-                      : pull.kind === "no_passkey"
-                        ? "A pull is approved with your passkey: set one up first."
-                        : pull.kind === "nothing"
-                          ? "There is no SOL behind your token right now, so there is nothing to pull."
-                          : pull.kind === "wallet_short"
-                            ? pullWalletShortText(pull, (value) =>
-                                lamportsRounded(value, solUsd, "up")
-                              )
-                            : "Getting the pull ready…"}
+              {pullBoxText(pull, {
+                trustedWith,
+                least: (value) => lamportsRounded(value, solUsd, "up"),
+              })}
             </p>
             {pull.kind === "no_passkey" ? (
               <Link className="btn danger" href="/settings">

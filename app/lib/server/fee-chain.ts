@@ -80,6 +80,11 @@ async function readDlmmFeeState(
   const fees = dlmmFeesOf({
     address: token.dlmm.pool,
     mint: token.mint,
+    bench: {
+      tokenState: bench.tokenState,
+      reserveX: token.dlmm.reserveX,
+      reserveY: token.dlmm.reserveY,
+    },
     pool,
     floorTickArray,
     topTickArray,

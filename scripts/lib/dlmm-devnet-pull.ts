@@ -97,7 +97,7 @@ export type DlmmMarketInput = {
 export type DlmmMarket = {
   /** The pool's header, decoded whatever it holds; null if it isn't DLMM Pro's pool of the token against wrapped SOL. */
   header: DlmmPool | null;
-  /** DLMM Pro opened the pool (a swap reached the target): pulls and claims have ended. */
+  /** DLMM Pro opened the pool (a swap reached the target): pulls have ended, and a claim pays only what waits. */
   opened: boolean;
   /** Meteora's operators switched something off in the pool: no pull then. */
   paused: boolean;

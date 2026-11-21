@@ -17,6 +17,7 @@ import {
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { poolOfTokenState } from "../dlmm/test-pools";
 import {
   CLAIM_ACCOUNTS,
   expectedAccounts,
@@ -190,7 +191,8 @@ beforeAll(async () => {
     const mint = address(token.mint);
     await liveDlmmToken(chain, owner, mint, {}, token);
     const pool = await recordedAccounts(token);
-    const poolData = bytes(state.pool);
+    const { tokenState } = await findDlmmTokenAccounts({ owner, mint });
+    const poolData = poolOfTokenState(bytes(state.pool), tokenState);
     // DLMM Pro's mark that the access rule's target was reached.
     if (OPENED[name]) poolData[DLMM_OPENED_AT] = 1;
     for (const [at, data] of [

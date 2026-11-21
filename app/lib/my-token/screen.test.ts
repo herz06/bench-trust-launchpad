@@ -8,6 +8,8 @@ import type { PullInput } from "../pull/client";
 import { DEFAULT_TIP_LAMPORTS } from "../pull/jito";
 import {
   CLAIM_OPENED_TEXT,
+  claimBoxText,
+  pullBoxText,
   claimBoxOf,
   closeBoxOf,
   myTokenOf,
@@ -686,6 +688,46 @@ describe("what the page says in the approved words", () => {
     );
     for (const text of [CLAIM_OPENED_TEXT, PULL_PAUSED_TEXT])
       expect(text).not.toMatch(/meteora|dlmm|damm|amm\b/i);
+  });
+
+  test("the claim's control says the opened pool's sentence for its offer only, and the ordinary offer its amount", () => {
+    const money = (lamports: bigint) => `${lamports} lamports`;
+    expect(
+      claimBoxText({ kind: "offer", payout: 5_000n, opened: true }, money)
+    ).toBe(CLAIM_OPENED_TEXT);
+    expect(claimBoxText({ kind: "offer", payout: 5_000n }, money)).toBe(
+      "5000 lamports ready to claim. All of it goes to your wallet in one go."
+    );
+    expect(claimBoxText({ kind: "loading" }, money)).toBe(
+      "Reading what you can claim…"
+    );
+    expect(claimBoxText({ kind: "refused", why: "No fees." }, money)).toBe(
+      "No fees."
+    );
+  });
+
+  test("the pull's control says the paused pool's sentence for a paused pool, and each other state its own", () => {
+    const words = {
+      trustedWith: "1 SOL",
+      least: (lamports: bigint) => `${lamports} lamports`,
+    };
+    expect(pullBoxText({ kind: "paused" }, words)).toBe(PULL_PAUSED_TEXT);
+    const others = [
+      pullBoxText({ kind: "offer" }, words),
+      pullBoxText({ kind: "restart_owed" }, words),
+      pullBoxText({ kind: "ended" }, words),
+      pullBoxText({ kind: "no_passkey" }, words),
+      pullBoxText({ kind: "nothing" }, words),
+      pullBoxText({ kind: "loading" }, words),
+      pullBoxText({ kind: "wallet_short", needs: 7n, tip: false }, words),
+    ];
+    expect(others).not.toContain(PULL_PAUSED_TEXT);
+    expect(new Set(others).size).toBe(others.length);
+    expect(others[0]).toContain("Take all 1 SOL.");
+    expect(others[2]).toBe(
+      "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good."
+    );
+    expect(others[6]).toContain("7 lamports");
   });
 });
 

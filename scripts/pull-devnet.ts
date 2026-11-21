@@ -2239,7 +2239,7 @@ async function surveyDlmm(
   say(
     `${member.handle} (member ${member.id}): TT ${token.number} on DLMM Pro, price ${dlmmPriceLine(market, token.dlmm.record)}, trusted with ${formatSol(
       market.trustedWith
-    )} SOL (what a pull would pay)${market.opened ? ", POOL OPENED: its pulls and claims have ended" : ""}${
+    )} SOL (what a pull would pay)${market.opened ? ", POOL OPENED: its pulls have ended, and a claim pays only what waits" : ""}${
       market.paused
         ? `, POOL PAUSED (status ${market.header?.poolStatus}): no pull while it is`
         : ""

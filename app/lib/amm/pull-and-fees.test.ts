@@ -54,6 +54,7 @@ import {
   DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../dlmm/claim";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { poolOfTokenState } from "../dlmm/test-pools";
 import { loadMyToken } from "../my-token/load";
 import {
   buildDlmmWithdrawAllInstruction,
@@ -418,7 +419,7 @@ async function dlmmChain(
         })
       )
     );
-  const pool = bytes(CLAIM.pool);
+  const pool = poolOfTokenState(bytes(CLAIM.pool), tokenState);
   if (options.opened) pool[OPENED_AT] = 1;
   if (options.paused !== undefined)
     new DataView(pool.buffer).setUint16(POOL_STATUS_AT, options.paused, true);

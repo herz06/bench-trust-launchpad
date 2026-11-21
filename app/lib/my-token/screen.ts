@@ -263,6 +263,51 @@ export type PullBox =
 export const PULL_PAUSED_TEXT =
   "Your token's pool is paused right now, so you can't pull until it reopens. You can still claim your fees.";
 
+/**
+ * What the claim's control says (profile-view.tsx), by its box: what is
+ * offered, with why it is all there is for an opened pool; that it is being
+ * read; or the backend's reason none is offered. `money` writes an amount.
+ */
+export function claimBoxText(
+  box: ClaimBox,
+  money: (lamports: bigint) => string
+): string {
+  if (box.kind === "offer")
+    return box.opened
+      ? CLAIM_OPENED_TEXT
+      : `${money(box.payout)} ready to claim. All of it goes to your wallet in one go.`;
+  return box.kind === "loading" ? "Reading what you can claim…" : box.why;
+}
+
+/**
+ * What the pull's control says (profile-view.tsx), by its box. `trustedWith`
+ * is what a pull takes, as the page writes it; `least` writes the least a
+ * wallet must hold, rounded up.
+ */
+export function pullBoxText(
+  box: PullBox,
+  words: { trustedWith: string; least: (lamports: bigint) => string }
+): string {
+  switch (box.kind) {
+    case "offer":
+      return `Take all ${words.trustedWith}. Holders keep their tokens, and your profile becomes public. Your passkey approves it.`;
+    case "restart_owed":
+      return "Your last pull's restart is still owed: there is nothing to pull until holders' selling has brought the price to its start.";
+    case "ended":
+      return "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good.";
+    case "paused":
+      return PULL_PAUSED_TEXT;
+    case "no_passkey":
+      return "A pull is approved with your passkey: set one up first.";
+    case "nothing":
+      return "There is no SOL behind your token right now, so there is nothing to pull.";
+    case "wallet_short":
+      return pullWalletShortText(box, words.least);
+    case "loading":
+      return "Getting the pull ready…";
+  }
+}
+
 /** How old what a pull is built from may be: a blockhash lasts about a minute, and the relay needs the rest. */
 export const PULL_INPUT_MAX_AGE_MS = 45_000;
 

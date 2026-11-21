@@ -179,27 +179,35 @@ function liveToken(
   dlmm: DlmmPoolAccounts | null;
 } | null {
   if (!readiness) return null;
-  if (readiness.status === "ready")
-    return {
-      owner,
-      mint: readiness.input.mint,
-      pool: readiness.input.pool,
-      dlmm: readiness.input.dlmm ?? null,
-    };
-  if (readiness.status === "restart-pending")
-    return { owner, mint: readiness.mint, pool: readiness.pool, dlmm: null };
-  if (
-    readiness.status === "no-pull-keys" ||
-    readiness.status === "pool-opened" ||
-    readiness.status === "pool-paused"
-  )
-    return {
-      owner,
-      mint: readiness.mint,
-      pool: readiness.pool,
-      dlmm: readiness.dlmm ?? null,
-    };
-  return null;
+  // Every status by name, so that a new one doesn't pass the type check
+  // without a decision here.
+  switch (readiness.status) {
+    case "ready":
+      return {
+        owner,
+        mint: readiness.input.mint,
+        pool: readiness.input.pool,
+        dlmm: readiness.input.dlmm ?? null,
+      };
+    case "restart-pending":
+      return { owner, mint: readiness.mint, pool: readiness.pool, dlmm: null };
+    case "no-pull-keys":
+    case "pool-opened":
+    case "pool-paused":
+      return {
+        owner,
+        mint: readiness.mint,
+        pool: readiness.pool,
+        dlmm: readiness.dlmm ?? null,
+      };
+    case "no-token":
+    case "not-live":
+      return null;
+    default: {
+      const unhandled: never = readiness;
+      return unhandled;
+    }
+  }
 }
 
 const WHY_NOT: Record<Exclude<PullReadiness["status"], "ready">, string> = {

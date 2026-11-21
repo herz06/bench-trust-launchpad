@@ -97,7 +97,8 @@ import {
 } from "./ticks";
 
 /** An address of all zeroes: how DLMM Pro writes "nobody". */
-const NOBODY = "11111111111111111111111111111111" as Address;
+/** The address an access rule names where it names nobody. */
+export const NOBODY = "11111111111111111111111111111111" as Address;
 
 /** One end of the range: the floor or the top. */
 export type DlmmRangeEnd = {
