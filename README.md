@@ -542,8 +542,12 @@ surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
 DLMM_E2E_RPC=http://127.0.0.1:8897 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e:dlmm
 ```
 
+From WSL, run the script's own command (`bun test --conditions=react-server ./tests/dlmm-e2e`) with the variables in front: WSL's `npm` may be Windows' and not pass them on, and then every test skips.
+
 - `close-and-launch.e2e.test.ts`: the switch; one transaction; every future address funded below its rent, so two; a stranger's first step and extra index account, finished by the settle job; a close that lapsed between the steps; the switch moved back to DAMM v2 between them; payouts.
-- `pull.e2e.test.ts`: a pull through the relay after a buy, exactly as "trusted with" showed; a second pull at once; lamports sent beforehand to the addresses whose rent Bench's payer lends; dust; a claim exactly as shown; a pool DLMM Pro opened.
+- `pull.e2e.test.ts`: a pull through the relay after a buy, exactly as "trusted with" showed; a second pull at once; lamports sent beforehand to the addresses whose rent Bench's payer lends; dust; a claim exactly as shown; after a pull, the largest sale exactly onto the floor; the settle job's collection and the token's history read back with each event's amounts; a pool DLMM Pro opened. With `DLMM_E2E_RECORD=app/lib/server/test-fixtures/program-actions/dlmm-e2e.json` it writes the collection, the claim and the pull as the node keeps them, which the event reader's unit tests run on.
+- `trade.e2e.test.ts`: buys and sales through the trade box's code, fills exactly as quoted across the floor's tick array's boundary; the race that settled which tick arrays a buy names; slippage; a trade made the page's way while someone else's buy lands.
+- `market.e2e.test.ts`: a sale's projection against what its launch then does, the snapshot against the pool, the trades list's mark, the holders.
 
 CI's "Program" job runs them as a step of their own on a second surfnet, also when the DAMM v2 suites failed. The same files run on a local copy of mainnet, against the live DLMM Pro build: start the surfnet with `--rpc-url` naming a mainnet RPC instead of `--offline` (nothing is sent to mainnet).
 
