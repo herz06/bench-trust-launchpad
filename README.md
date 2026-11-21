@@ -156,16 +156,17 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 
 **The program's dependencies and a verifiable build** (step 10, part 6): CI's `program-lints` job runs `cargo audit`, which fails on any advisory not reviewed in `anchor/.cargo/audit.toml`, and clippy on the programs' own code with warnings as errors. `.github/workflows/verifiable-build.yml` builds the program with solana-verify in a pinned Docker image (started by hand before a deploy, `gh workflow run verifiable-build.yml --ref <branch>`; until 2026-11-20 also on every pull request that changed `anchor/`), records the build's hash in the run's summary, keeps the file for the deploy, and runs the program's tests against it. Locally, `cargo audit` from `anchor/` with cargo-audit 0.23.0 installed.
 
-**Against Meteora's live DAMM v2, weekly** (`.github/workflows/live-damm.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-damm.ts` checks that mainnet's DAMM v2 is still the build in `anchor/programs/bench/tests/fixtures/cp_amm.so`, and the end-to-end tests of the close and launch, the pull, trades and a member's cost run on a Surfpool that forks mainnet, so they call the live program. A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
+**Against the live mainnet programs, weekly** (`.github/workflows/live-programs.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-programs.ts` checks that mainnet's DAMM v2 and DLMM Pro are still the builds in `anchor/programs/bench/tests/fixtures/` (`cp_amm.so`, `dlmm_pro.so`) and that Token-2022 hasn't been deployed again since the slot it records. It exits 1 when one changed and 2 when the endpoint couldn't be read. Only when something changed, or when started by hand with "tests", the end-to-end tests run against the live programs on two Surfpools that fork mainnet: DAMM v2's (the close and launch, the pull, trades and a member's cost) and DLMM Pro's (`tests/dlmm-e2e/`). A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
 
 ```bash
-~/.bun/bin/bun scripts/ci/live-damm.ts
-NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   # then the e2e files with their *_E2E_RPC set
+~/.bun/bin/bun scripts/ci/live-programs.ts
+NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   # then the DAMM v2 e2e files with their *_E2E_RPC set
+# DLMM Pro: a second one with --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj, then DLMM_E2E_RPC=http://127.0.0.1:8897
 ```
 
 `anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`). `anchor/programs/damm_stand_in` is another: it stands in for DAMM v2 at DAMM v2's address and takes more than Bench offered it, one rule at a time, so the tests can show Bench refusing (`anchor/programs/bench/tests/damm_stand_in.rs`). `anchor/programs/dlmm_stand_in` does the same for DLMM Pro: it takes too much, pays too little, ends a pull's sale off the floor or moves the pool during a fee claim (`anchor/programs/bench/tests/dlmm_stand_in.rs`).
 
-The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build.
+The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build. `DLMM_PRO_SO=<path>` runs them against another build of DLMM Pro than the fixture, a dump of devnet's for one (the recorded vectors' test then fails on purpose: it names the fixture's hash).
 
 `anchor/programs/bench/tests/substitution.rs` sends each of the program's 37 instructions with one thing wrong at a time:
 

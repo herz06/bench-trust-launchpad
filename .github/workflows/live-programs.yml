@@ -1,0 +1,172 @@
+name: Live mainnet programs
+
+# Meteora can upgrade DAMM v2 and DLMM Pro on mainnet at any time, and every
+# launch, trade, claim and pull calls one of them (creator-withdrawal-model.md,
+# Launch reliability, item 9; dlmm-pro.md, section 2, item 6). Once a week,
+# scripts/ci/live-programs.ts compares the mainnet programs Bench's tests
+# depend on with the builds the tests run (a minute or two). Only when one of
+# them changed, or when started by hand with "tests", the end-to-end tests then
+# run against the live programs on copies of mainnet (about 23 minutes):
+# DAMM v2's and DLMM Pro's, each on a surfnet of its own. Decided 2026-11-21 to
+# save runner minutes; until then DAMM v2's tests ran every week. Bench's
+# configs there are the tests' own (devnet's DAMM v2 config from the fixtures,
+# DLMM Pro's made as Meteora makes one) until Meteora creates the mainnet ones.
+# Reads mainnet through its public endpoint; sends nothing to it.
+
+on:
+  schedule:
+    # Mondays, 05:17 UTC.
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      rpc:
+        description: "The endpoint whose programs the comparison reads. Devnet's (https://api.devnet.solana.com) runs other builds, so the comparison fails there: a way to see a failure and its mail."
+        required: false
+        default: https://api.mainnet-beta.solana.com
+      tests:
+        description: "Run the end-to-end tests on copies of mainnet whatever the comparison finds."
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    name: Mainnet's DAMM v2, DLMM Pro and Token-2022 are the builds the tests run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: npm ci
+      # Exit 1: a program changed, and the tests below run. Exit 2: the
+      # endpoint couldn't be read, which fails the run without the tests.
+      - name: Compare the live programs with the tests' builds
+        id: compare
+        env:
+          RPC: ${{ inputs.rpc || 'https://api.mainnet-beta.solana.com' }}
+        run: |
+          set +e
+          bun scripts/ci/live-programs.ts "$RPC"
+          code=$?
+          if [ "$code" -eq 1 ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "changed=false" >> "$GITHUB_OUTPUT"; fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - name: Fail when a program changed or couldn't be read (GitHub mails the repository's owner)
+        if: steps.compare.outputs.code != '0'
+        run: exit 1
+
+  tests:
+    name: The close, launch, pull and trades against the live programs (copies of mainnet)
+    needs: compare
+    if: ${{ !cancelled() && (needs.compare.outputs.changed == 'true' || inputs.tests == true) }}
+    # The Anchor 1.2.2 binary needs GLIBC 2.39 (Ubuntu 24.04).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      # As in ci.yml's program job: the build and node_modules need the room.
+      - name: Free disk space (preinstalled Android SDK, .NET, Haskell, CodeQL)
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+      - name: Cache the Solana toolchain
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/solana
+            ~/.cache/solana
+            ~/.local/bin/anchor
+            ~/.local/bin/surfpool
+          key: solana-toolchain-${{ runner.os }}-${{ hashFiles('scripts/ci/install-solana-toolchain.sh') }}
+      - name: Install Solana CLI, platform-tools, Anchor and Surfpool (pinned, checksummed)
+        run: bash scripts/ci/install-solana-toolchain.sh
+      - name: Install the Rust toolchain from anchor/rust-toolchain.toml
+        working-directory: anchor
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" --profile minimal
+      - name: Cache Cargo and the program build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            anchor/target
+          key: anchor-nodebug-${{ runner.os }}-${{ hashFiles('anchor/Cargo.lock', 'anchor/rust-toolchain.toml', 'scripts/ci/install-solana-toolchain.sh') }}
+          restore-keys: anchor-nodebug-${{ runner.os }}-
+      - name: Build the programs (SBPF v3)
+        working-directory: anchor
+        run: anchor build --ignore-keys
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+      - run: npm ci
+      - name: Start a surfnet that forks mainnet (Surfpool; accounts fetched from mainnet as they are read)
+        run: |
+          NO_DNA=1 surfpool start --network mainnet --ci --daemon --no-deploy --airdrop-amount 0
+          for attempt in $(seq 1 60); do
+            curl --silent --fail -X POST http://127.0.0.1:8899 -H 'content-type: application/json' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' && exit 0
+            sleep 1
+          done
+          echo "Surfpool didn't answer on port 8899" >&2
+          exit 1
+      # A second copy of mainnet for DLMM Pro: where new launches go is one
+      # setting for the whole chain, and the DAMM v2 suites need it on DAMM v2.
+      # It runs with mainnet's limit on nested calls, which a surfnet raises by
+      # default (ci.yml's program job does the same offline).
+      - name: Start a second surfnet that forks mainnet, for DLMM Pro (mainnet's nesting limit)
+        run: |
+          mkdir -p "$RUNNER_TEMP/dlmm-surfnet" && cd "$RUNNER_TEMP/dlmm-surfnet"
+          NO_DNA=1 surfpool start --network mainnet --ci --daemon --no-deploy --airdrop-amount 0 \
+            --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
+          for attempt in $(seq 1 60); do
+            curl --silent --fail -X POST http://127.0.0.1:8897 -H 'content-type: application/json' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' && exit 0
+            sleep 1
+          done
+          echo "Surfpool didn't answer on port 8897" >&2
+          exit 1
+      # The tests load Bench's program and its configs where the cluster lacks
+      # them, and leave DAMM v2, DLMM Pro and Token-2022 as the forks serve
+      # them: mainnet's own builds.
+      - name: DAMM v2 - the close, launch and payout; the pull and its fee claims; trades; a member's cost (end to end, live DAMM v2)
+        env:
+          CLOSE_LAUNCH_E2E_RPC: http://127.0.0.1:8899
+          CLOSE_LAUNCH_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+          PULL_E2E_RPC: http://127.0.0.1:8899
+          PULL_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+          TRADE_E2E_RPC: http://127.0.0.1:8899
+          TRADE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+          PORTFOLIO_E2E_RPC: http://127.0.0.1:8899
+          PORTFOLIO_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+        run: >-
+          bun test --conditions=react-server
+          ./tests/e2e/close-and-launch.e2e.test.ts
+          ./tests/e2e/pull.e2e.test.ts
+          ./tests/e2e/trade.e2e.test.ts
+          ./tests/e2e/portfolio-cost.e2e.test.ts
+      # Also when the DAMM v2 suites failed, so that one run reports both.
+      - if: ${{ !cancelled() }}
+        name: DLMM Pro - the launch, trades, the market, claims, collections, a pull through the relay, a paused pool (end to end, live DLMM Pro)
+        env:
+          DLMM_E2E_RPC: http://127.0.0.1:8897
+          DLMM_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
+        run: bun test --conditions=react-server ./tests/dlmm-e2e
