@@ -1,0 +1,184 @@
+{
+  "script": "24-dlmm-surfnet",
+  "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
+  "chain": "a local surfnet after the DLMM Pro end-to-end tests (tests/dlmm-e2e/)",
+  "dlmmProgramSha256": "b33b1439be71e57f069a04d19c5158b80875ffc21b314dd405ff85475615d823",
+  "seen": {
+    "transactions": 531,
+    "failedTransactions": 0,
+    "instructions": {
+      "dlmm_create_pool": 58,
+      "dlmm_launch": 55,
+      "dlmm_withdraw_all": 31,
+      "dlmm_claim_fees": 7,
+      "dlmm_collect_fees": 9
+    },
+    "calls": 428,
+    "pools": 58,
+    "poolTransactions": 208,
+    "trades": {
+      "simulated": 348,
+      "landed": 276,
+      "refused": 72
+    },
+    "instructionsByWhereThePoolStood": {
+      "dlmm_claim_fees: the fees": 7,
+      "dlmm_collect_fees: the fees": 9,
+      "dlmm_create_pool: the pool and the position": 58,
+      "dlmm_launch: the supply and the trusted sale's buy": 55,
+      "dlmm_withdraw_all: everything out, the sale into an order at the floor, the tokens back": 18,
+      "dlmm_withdraw_all: less than twice the order in the position: the fees only, the rest stays": 4,
+      "dlmm_withdraw_all: on the floor: the fees only": 9
+    },
+    "callsBuiltFromTheChainAlone": 337,
+    "callsGivenTheirOwnAmountOrTickArrays": {
+      "dlmm_launch, swap: its tick arrays follow from the pool once the supply is in (its amount is the whole presale, as the token's state keeps it)": 55,
+      "dlmm_withdraw_all, add_liquidity_imbalance: its amount is what the vault holds once the order is cancelled": 18,
+      "dlmm_withdraw_all, swap: its tick arrays follow from the pool once the order stands in it (its amount is the lesser of the template's sale and half the vault after the removal, from the vault's balance before the transaction)": 18
+    }
+  },
+  "passed": 10534,
+  "failed": 0,
+  "groups": [
+    {
+      "part": "1",
+      "checks": "instructions: each names the token's own accounts (its record's mint and pool, its token state by its seeds, a config its pool derives from); a launch finds the whole supply in the vault",
+      "passed": 160,
+      "failed": 0
+    },
+    {
+      "part": "1",
+      "checks": "history: each pool's history links up (it starts on its floor; every swap begins where the last one ended; every claim, deposit and removal at the pool's price; positions and orders the token state's)",
+      "passed": 463,
+      "failed": 0
+    },
+    {
+      "part": "1a",
+      "checks": "calls: each of Bench's instructions makes the calls it should, in order, for where the pool stood before it (the SDK's interface names them)",
+      "passed": 160,
+      "failed": 0
+    },
+    {
+      "part": "1a",
+      "checks": "calls: each call's arguments, decoded with the SDK's interface",
+      "passed": 428,
+      "failed": 0
+    },
+    {
+      "part": "1b",
+      "checks": "calls: every account the SDK derives or the interface file fixes is in its place",
+      "passed": 5177,
+      "failed": 0
+    },
+    {
+      "part": "1b",
+      "checks": "calls: every other account is Bench's own (its seeds) or the token's (mint, config, token state, payer)",
+      "passed": 1553,
+      "failed": 0
+    },
+    {
+      "part": "1c",
+      "checks": "calls: the SDK's own instruction, built from the chain alone, is the call byte for byte",
+      "passed": 337,
+      "failed": 0
+    },
+    {
+      "part": "1c",
+      "checks": "calls decided inside an instruction: the SDK's instruction, given the call's own tick arrays (and the amount only the run decides), is the call byte for byte",
+      "passed": 91,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: every address in Bench's record of the pool is the one the SDK derives",
+      "passed": 464,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: Bench's own addresses are the ones its seeds give (the record, the token state, the position's NFT and the order's, with the record's bumps)",
+      "passed": 58,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: each account decodes with the SDK's decoders, as the token's own",
+      "passed": 232,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: the pool is the one Bench creates (mints, access rule, fee schedule, floor, the top the SDK allows)",
+      "passed": 58,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: one range, the position's, from the floor's tick to the top's",
+      "passed": 58,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: the config the pool derives from is DLMM Pro's, with Bench's dlmm_pool_creator as its only pool creator",
+      "passed": 58,
+      "failed": 0
+    },
+    {
+      "part": "2",
+      "checks": "pools: the pool stands where its history says (price, tick, the position's liquidity, the bitmap extension)",
+      "passed": 58,
+      "failed": 0
+    },
+    {
+      "part": "2t",
+      "checks": "trades landed: the SDK's quote takes the whole amount, and the trader's accounts moved by it and by what the quote pays",
+      "passed": 276,
+      "failed": 0
+    },
+    {
+      "part": "2t",
+      "checks": "trades landed: the fee's parts are the swap event's (positions, Meteora, orders, referral, partner; in SOL)",
+      "passed": 276,
+      "failed": 0
+    },
+    {
+      "part": "2t",
+      "checks": "trades landed: the pool afterwards is the SDK's (price, tick, active liquidity), in the event and in the pool the simulation returns",
+      "passed": 276,
+      "failed": 0
+    },
+    {
+      "part": "2t",
+      "checks": "trades landed: the swap event, read by the SDK's interface, is this swap's (its pool, side and amount, from the price and tick before, nothing left over)",
+      "passed": 276,
+      "failed": 0
+    },
+    {
+      "part": "2t",
+      "checks": "trades refused: the SDK says why, and the simulation is refused for it (an amount left over for 6020, its own error otherwise)",
+      "passed": 72,
+      "failed": 0
+    },
+    {
+      "part": "-",
+      "checks": "every part ran to its end",
+      "passed": 3,
+      "failed": 0
+    }
+  ],
+  "failures": [],
+  "differences": [
+    {
+      "part": "1c",
+      "count": 3,
+      "what": "the call names the pool's bitmap extension, which a stranger created; the SDK's builder leaves it out unless told (its rule: only when a tick array lies outside the pool's own bitmap). With the SDK's tickArrayBitmapExtension parameter set, it builds the call byte for byte"
+    },
+    {
+      "part": "2",
+      "count": 4,
+      "what": "the access rule's target is marked as reached, which DLMM Pro does only when a swap takes the price to the target, the top of the range; no swap in the pool's history came near it. Written by hand with a surfnet cheat code (tests/dlmm-e2e/pull.e2e.test.ts, 'a pool DLMM Pro opened'); everything else of the rule is as Bench creates it"
+    }
+  ],
+  "countedApart": []
+}
