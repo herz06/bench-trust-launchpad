@@ -234,18 +234,30 @@ impl BenchPool {
         })
     }
 
-    /// Whether the pool is closed to everyone but `token_state`: it alone
-    /// may add and remove liquidity (and place orders), nobody is named for
-    /// swaps, swaps are open from the start (an open slot), and the rest
-    /// opens only at a target that hasn't been reached (a bonding-curve
-    /// slot).
-    pub fn is_closed_to(&self, token_state: &Pubkey) -> bool {
+    /// The access rule Bench gave the pool: `token_state` alone may add and
+    /// remove liquidity (and place orders), nobody is named for swaps, swaps
+    /// are open from the start (an open slot), and the rest opens only at a
+    /// target (a bonding-curve slot).
+    fn has_benchs_access_rule(&self, token_state: &Pubkey) -> bool {
         self.whitelisted_add_liquidity == *token_state
             && self.whitelisted_remove_liquidity == *token_state
             && self.whitelisted_swap == Pubkey::default()
             && self.slot_0_mode == ACTIVATION_OPEN
             && self.slot_1_mode == ACTIVATION_BONDING_CURVE
-            && !self.target_reached
+    }
+
+    /// Whether the pool is closed to everyone but `token_state`: Bench's
+    /// access rule, its target not reached.
+    pub fn is_closed_to(&self, token_state: &Pubkey) -> bool {
+        self.has_benchs_access_rule(token_state) && !self.target_reached
+    }
+
+    /// Whether DLMM Pro has opened the pool to everyone, which it does for
+    /// good once a swap takes the price to the access rule's target, the top
+    /// of the range (`docs/dlmm-pro.md`, section 2, item 6): Bench's access
+    /// rule, its target reached.
+    pub fn is_opened_from(&self, token_state: &Pubkey) -> bool {
+        self.has_benchs_access_rule(token_state) && self.target_reached
     }
 }
 
