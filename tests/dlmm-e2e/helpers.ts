@@ -29,9 +29,13 @@ import { randomInt, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   findAssociatedTokenPda,
+  getCloseAccountInstruction,
+  getCreateAssociatedTokenIdempotentInstructionAsync,
+  getSyncNativeInstruction,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
 import {
+  AccountRole,
   appendTransactionMessageInstructions,
   createSignerFromKeyPair,
   createSolanaRpc,
@@ -50,13 +54,16 @@ import {
   getSignatureFromTransaction,
   getTransactionDecoder,
   getTransactionEncoder,
+  getU32Encoder,
   getU64Decoder,
+  getU64Encoder,
   lamports,
   pipe,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signBytes,
   signTransactionMessageWithSigners,
+  type AccountSignerMeta,
   type Address,
   type Base64EncodedWireTransaction,
   type Instruction,
@@ -84,6 +91,9 @@ import {
   getSetTreasuryInstructionAsync,
 } from "@/app/generated/bench";
 import { dlmmTemplateArguments } from "@/app/lib/dlmm/bench-settings";
+import { benchPoolOf } from "@/app/lib/dlmm/pool";
+import { getDlmmSwapInstruction } from "@/app/lib/dlmm/swap";
+import { WSOL_MINT_ADDRESS } from "@/app/lib/launch-addresses";
 import { launchTemplate } from "@/app/lib/launch-template";
 import { approvalExpiry, pullKeyChallenge } from "@/app/lib/pull-keys/encoding";
 import { createSoftwarePasskey } from "@/app/lib/pull-keys/software-passkey.dev";
@@ -103,7 +113,13 @@ import {
   fakeXUserId,
   registerFakeTurnkeyAccounts,
 } from "@/app/lib/server/fake-turnkey.dev";
-import type { LauncherDependencies, TokenRef } from "@/app/lib/server/launcher";
+import { readDlmmPoolRecord } from "@/app/lib/server/launch-chain";
+import {
+  launchToken,
+  payOutToken,
+  type LauncherDependencies,
+  type TokenRef,
+} from "@/app/lib/server/launcher";
 import { createLauncherDependencies } from "@/app/lib/server/launcher-runtime";
 import { createFakePermanentStorage } from "@/app/lib/server/permanent-storage-fake.dev";
 import { relayPullKeyTransaction } from "@/app/lib/server/pull-key-relay";
@@ -561,10 +577,120 @@ export async function createDlmmWorld(name: string) {
       depositors.push(depositor);
     }
     await openOwnersToken(owner);
-    await registerPullKey(owner);
+    const passkey = await registerPullKey(owner);
     for (const [index, amount] of deposits.entries())
       await deposit(depositors[index], owner, amount);
-    return { owner, depositors };
+    return { owner, depositors, passkey };
+  }
+
+  /**
+   * An owner's token launched on DLMM Pro and paid out, through the close,
+   * the launcher and its payouts (close-and-launch.e2e.test.ts tests each
+   * of them); its depositors hold their tokens.
+   */
+  async function launched(label: string, deposits: readonly bigint[]) {
+    const sale = await ownerWithSale(label, deposits);
+    await close(sale.owner);
+    const deps = await launcher();
+    const outcome = await launchToken(tokenRef(sale.owner), deps);
+    if (outcome.status !== "launched")
+      throw new Error(`the launch didn't land: ${JSON.stringify(outcome)}`);
+    const paid = await payOutToken(tokenRef(sale.owner), deps);
+    if (paid.status !== "complete")
+      throw new Error(`the payout didn't complete: ${JSON.stringify(paid)}`);
+    return { ...sale, mint: mints.get(sale.owner)! };
+  }
+
+  /** The token's pool as the app reads it (app/lib/dlmm/pool.ts), with its DLMM Pro record; the pool null where it no longer reads as Bench's. */
+  async function dlmmPool(mint: Address) {
+    const reader = createAccountReader(rpcUrl);
+    const record = await readDlmmPoolRecord(reader, mint);
+    if (!record) throw new Error("the token has no DLMM Pro record");
+    const [pool, floorTickArray, topTickArray, position] =
+      await reader.getAccounts([
+        record.pool,
+        record.tickArrayLower,
+        record.tickArrayUpper,
+        record.position,
+      ]);
+    return {
+      record,
+      pool: benchPoolOf({
+        address: record.pool,
+        mint,
+        pool,
+        floorTickArray,
+        topTickArray,
+        position,
+      }),
+    };
+  }
+
+  /** A plain SOL transfer. */
+  const transfer = (
+    from: KeyPairSigner,
+    to: Address,
+    amount: bigint
+  ): Instruction => ({
+    programAddress: UNSET,
+    accounts: [
+      {
+        address: from.address,
+        role: AccountRole.WRITABLE_SIGNER,
+        signer: from,
+      } as AccountSignerMeta,
+      { address: to, role: AccountRole.WRITABLE },
+    ],
+    data: Uint8Array.from([
+      ...getU32Encoder().encode(2),
+      ...getU64Encoder().encode(amount),
+    ]),
+  });
+
+  /**
+   * A buy of `amount` lamports by `buyer`, as any wallet can send one: its
+   * token and wrapped-SOL accounts, the SOL wrapped, DLMM Pro's swap naming
+   * the floor's and the top's tick arrays (the rule run 2 settled), the
+   * wrapped SOL closed again. At least one base unit asked back.
+   */
+  async function buy(buyer: KeyPairSigner, mint: Address, amount: bigint) {
+    const { pool } = await dlmmPool(mint);
+    if (!pool) throw new Error("the pool doesn't read as Bench's");
+    const wsol = await associatedAccount(buyer.address, WSOL_MINT_ADDRESS);
+    return await send(buyer, [
+      await getCreateAssociatedTokenIdempotentInstructionAsync({
+        payer: buyer,
+        owner: buyer.address,
+        mint,
+      }),
+      await getCreateAssociatedTokenIdempotentInstructionAsync({
+        payer: buyer,
+        owner: buyer.address,
+        mint: WSOL_MINT_ADDRESS,
+      }),
+      transfer(buyer, wsol, amount),
+      getSyncNativeInstruction({ account: wsol }),
+      await getDlmmSwapInstruction(pool, {
+        trader: buyer,
+        side: "buy",
+        amountIn: amount,
+        minimumOut: 1n,
+        referralAccount: null,
+        tickArrayIndexes: [pool.floor.tickArrayIndex, pool.top.tickArrayIndex],
+      }),
+      getCloseAccountInstruction({
+        account: wsol,
+        destination: buyer.address,
+        owner: buyer,
+      }),
+    ]);
+  }
+
+  /** A wallet with `sol` SOL, to trade with. */
+  async function trader(sol: bigint = 20n) {
+    const someone = await generateKeyPairSigner();
+    await airdrop(someone.address, sol);
+    return someone;
   }
 
   /**
@@ -776,6 +902,11 @@ export async function createDlmmWorld(name: string) {
     registerPullKey,
     close,
     ownerWithSale,
+    launched,
+    dlmmPool,
+    transfer,
+    buy,
+    trader,
     reader: () => createAccountReader(rpcUrl),
   };
 }
