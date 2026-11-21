@@ -524,9 +524,12 @@ async function checkMemberSignature(
  * The balances are the simulation's own where the node gives them: before
  * and after in the same bank. Where it doesn't (Surfpool), bench_payer's
  * lamports after the simulation are held against what it and that address
- * hold now, read right after: another of Bench's transactions landing in
- * between makes the pull be refused, never signed. Null where nothing says
- * what bench_payer holds after.
+ * hold now, read right after. Another of Bench's transactions landing in
+ * between moves that reading: mostly the pull is then refused, never
+ * signed; it could make a loss look allowed only for a pull that cost
+ * bench_payer something in the simulation, which the instruction checked
+ * above rules out (the program refuses any pull that would). Null where
+ * nothing says what bench_payer holds after.
  *
  * On DLMM Pro bench_payer also lends the rent of the pull's temporary
  * order's three accounts (`order`), when the pull makes an order: DLMM Pro

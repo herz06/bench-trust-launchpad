@@ -392,7 +392,9 @@ function bench(
   const after = (at: Address, benchPayer: Address) =>
     at === benchPayer
       ? lamportsOf(at) + simulated.payerMoves
-      : order.has(at) && simulated.orderMade
+      : // A pull closes its wrapped-SOL account, and its order's accounts
+        // where it made one.
+        at === lentFor[name][0] || (order.has(at) && simulated.orderMade)
         ? 0n
         : lamportsOf(at);
   const deps: PullRelayDependencies = {

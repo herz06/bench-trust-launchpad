@@ -363,6 +363,27 @@ describe("whether the logs show the program calling itself", () => {
     ).toBe(true);
   });
 
+  test("only a frame of the program opened directly inside its own counts: logs whose depths don't add up are read no further", () => {
+    const B = BENCH_PROGRAM_ADDRESS;
+    expect(
+      programCalledItself([
+        `Program ${B} invoke [1]`,
+        `Program ${B} invoke [2]`,
+        `Program ${B} success`,
+        `Program ${B} success`,
+      ])
+    ).toBe(true);
+    // A depth that skips one: not what the runtime writes.
+    expect(
+      programCalledItself([
+        `Program ${B} invoke [1]`,
+        `Program ${B} invoke [3]`,
+        `Program ${B} success`,
+        `Program ${B} success`,
+      ])
+    ).toBe(false);
+  });
+
   test("another program calling itself is that program's, not Bench's", () => {
     const run = ranDlmmCollect(names, { selfCall: null });
     const { logMessages } = landedCalls([run.call]);

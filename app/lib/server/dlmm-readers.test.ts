@@ -41,7 +41,12 @@ const OWNER = address(TOKEN.owner);
 
 /** A made-up chain holding the token's launch record (`amm` its AMM byte) and its DLMM Pro record. */
 async function world(
-  options: { amm?: number; dlmmRecord?: boolean; otherPool?: boolean } = {}
+  options: {
+    amm?: number;
+    dlmmRecord?: boolean;
+    otherPool?: boolean;
+    otherPosition?: boolean;
+  } = {}
 ) {
   const chain = createFakeChain();
   const put = (
@@ -90,7 +95,7 @@ async function world(
           oracle: address(TOKEN.oracle),
           reserveX: address(TOKEN.reserveX),
           reserveY: address(TOKEN.reserveY),
-          position: address(TOKEN.position),
+          position: options.otherPosition ? SYSTEM : address(TOKEN.position),
           positionNftAccount: address(TOKEN.positionNftAccount),
           tickArrayLower: address(TOKEN.floorTickArray),
           tickArrayUpper: address(TOKEN.topTickArray),
@@ -152,6 +157,11 @@ describe("a live token's venue on the server", () => {
     const found = await readTokenVenue(chain.reader, MINT, PROGRAM);
     expect(found?.venue.amm).toBe("damm");
     expect(found?.dlmm).toBeNull();
+    // Not even read: a DAMM v2 token's pull, claim and collection cost no
+    // read more than before DLMM Pro.
+    expect(chain.reads).not.toContain(
+      await findDlmmPoolRecordAddress(MINT, PROGRAM)
+    );
   });
 
   test("not live: null; a DLMM Pro token without its record, or with another pool in it: refused", async () => {
@@ -163,6 +173,13 @@ describe("a live token's venue on the server", () => {
     ).rejects.toThrow();
     await expect(
       readTokenVenue((await world({ otherPool: true })).reader, MINT, PROGRAM)
+    ).rejects.toThrow();
+    await expect(
+      readTokenVenue(
+        (await world({ otherPosition: true })).reader,
+        MINT,
+        PROGRAM
+      )
     ).rejects.toThrow();
     await expect(
       readTokenVenue((await world({ amm: 7 })).reader, MINT, PROGRAM)

@@ -6,9 +6,13 @@
  *   bun test --conditions=react-server app/lib/dlmm/fee-read.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import { address, getBase64Encoder } from "@solana/kit";
+import { address, getAddressEncoder, getBase64Encoder } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
-import { DLMM_POOL_HEADER_SIZE } from "./accounts";
+import {
+  decodeDlmmPool,
+  decodeDlmmPositionArray,
+  DLMM_POOL_HEADER_SIZE,
+} from "./accounts";
 import { dlmmFeeAccountsOf, dlmmFeesOf } from "./fee-read";
 import { owned } from "./test-pools";
 
@@ -71,6 +75,46 @@ describe("what a DLMM Pro token's position has earned", () => {
     const found = dlmmFeesOf(read(emptied));
     expect(found).not.toBeNull();
     expect(found?.opened).toBe(false);
+  });
+
+  test("a pool a pull emptied is read only as this token's own: another pool's position, another mint beside the token, or another program's account read as nothing", () => {
+    const emptied = vectors.trades.find(
+      (trade) => trade.error === 6023 || trade.note.includes("holds nothing")
+    )!;
+    const right = read(emptied);
+    expect(dlmmFeesOf(right)).not.toBeNull();
+    const elsewhere = getAddressEncoder().encode(
+      address(
+        vectors.tokens.find((token) => token.name !== emptied.token)!.pool
+      )
+    );
+    // The position names another pool (its pool at byte 8).
+    const position = Uint8Array.from(right.position!.data);
+    position.set(elsewhere, 8);
+    expect(decodeDlmmPositionArray(position).pool).not.toBe(right.address);
+    expect(dlmmFeesOf({ ...right, position: owned(position) })).toBeNull();
+    // The pool pairs the token with another mint than wrapped SOL (its
+    // token Y at byte 40).
+    const pool = Uint8Array.from(right.pool!.data);
+    pool.set(elsewhere, 40);
+    expect(decodeDlmmPool(pool).tokenYMint).not.toBe(
+      decodeDlmmPool(right.pool!.data).tokenYMint
+    );
+    expect(dlmmFeesOf({ ...right, pool: owned(pool) })).toBeNull();
+    // Another program's accounts with the same bytes.
+    const benchProgram = address(vectors.benchProgram);
+    expect(
+      dlmmFeesOf({
+        ...right,
+        pool: { owner: benchProgram, data: right.pool!.data },
+      })
+    ).toBeNull();
+    expect(
+      dlmmFeesOf({
+        ...right,
+        position: { owner: benchProgram, data: right.position!.data },
+      })
+    ).toBeNull();
   });
 
   test("accounts that aren't this token's pool and position read as nothing", () => {

@@ -106,6 +106,9 @@ import type {
  * Nothing here logs.
  */
 
+/** A log line that starts one of the transaction's own instructions. */
+const TOP_LEVEL_INVOKE = /^Program \S+ invoke \[1\]$/;
+
 /**
  * Where an instruction's event is: in the logs (DAMM v2's instructions), or
  * in the program's call to itself that follows it (DLMM Pro's).
@@ -397,7 +400,18 @@ export function readBenchActions(
   const selfCallMissing = ran.some(
     ({ source }, at) => source === "self-call" && actions[at].event === null
   );
-  return { actions, unreadable: !agree || selfCallMissing };
+  // Whole logs that show the program calling itself (a DLMM Pro
+  // instruction's event), where the node's list holds no more instructions
+  // than the transaction's own: the list is missing what they called, so a
+  // DLMM Pro instruction another program called could hide in it. Looked
+  // at, never read as "nothing ran" (a node gives such a list only by
+  // mistake). DAMM v2's never show that, so nothing changes for them.
+  const callsMissing =
+    whole &&
+    programCalledItself(logMessages ?? [], programAddress) &&
+    instructions.length <=
+      (logMessages ?? []).filter((line) => TOP_LEVEL_INVOKE.test(line)).length;
+  return { actions, unreadable: !agree || selfCallMissing || callsMissing };
 }
 
 /**

@@ -350,6 +350,18 @@ describe("what Bench's program did: DLMM Pro's instructions", () => {
       });
   });
 
+  test("a node's list without the calls inside its instructions, where whole logs show the program calling itself: looked at, never read as nothing having run", () => {
+    const transaction = landedCalls([attacker([collect.call])]);
+    // Only the transaction's own instruction: the attacker's program, which
+    // called the collection.
+    const ownOnly = transaction.instructions!.slice(0, 1);
+    expect(ownOnly[0].programAddress).not.toBe(BENCH_PROGRAM_ADDRESS);
+    expect(read({ ...transaction, instructions: ownOnly })).toEqual({
+      actions: [],
+      unreadable: true,
+    });
+  });
+
   test("an event of the program's own in the logs, as a DLMM Pro instruction never writes one: the amounts still the call's, and unreadable", () => {
     // Inside the collection's own frame: as if the program had logged an
     // event of other amounts there. No DAMM v2 instruction accounts for it.

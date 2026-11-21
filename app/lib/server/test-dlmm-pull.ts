@@ -234,7 +234,9 @@ export async function setupDlmm(
         const after = accountsInMessage.map((account, i) =>
           account === benchPayer
             ? before[i] + state.payerMoves
-            : closedAfter(account)
+            : // A pull closes its wrapped-SOL account, and its order's
+              // accounts where it made one.
+              closedAfter(account) || account === pullWsol
               ? 0n
               : before[i]
         );

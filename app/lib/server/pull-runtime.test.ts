@@ -3,6 +3,7 @@ import {
   generateKeyPair,
   getAddressFromPublicKey,
   signBytes,
+  type Address,
 } from "@solana/kit";
 import { SECRET_RPC_URL } from "./test-env";
 
@@ -80,7 +81,10 @@ describe("the simulation the relay asks Bench's RPC for", () => {
   >[0];
 
   /** A node that answers one simulateTransaction with `value`, and keeps what it was asked. */
-  async function simulatedBy(value: Record<string, unknown>) {
+  async function simulatedBy(
+    value: Record<string, unknown>,
+    watch?: readonly Address[]
+  ) {
     const asked: { method: string; params: unknown[] }[] = [];
     const real = globalThis.fetch;
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
@@ -96,10 +100,10 @@ describe("the simulation the relay asks Bench's RPC for", () => {
       );
     }) as typeof fetch;
     try {
-      const answer = await createPullRpc("http://rpc.test").simulate(
-        WIRE,
-        payerAddress
-      );
+      const rpc = createPullRpc("http://rpc.test");
+      const answer = await (watch
+        ? rpc.simulate(WIRE, payerAddress, watch)
+        : rpc.simulate(WIRE, payerAddress));
       return { answer, asked };
     } finally {
       globalThis.fetch = real;
@@ -162,5 +166,32 @@ describe("the simulation the relay asks Bench's RPC for", () => {
     }
     const { answer } = await simulatedBy({ ...base, accounts: [null] });
     expect(answer.benchPayerAfter).toBeNull();
+  });
+
+  test("a DLMM Pro pull: the temporary order's three accounts after the pull are asked for too, an account closed read as 0; without a watch list nothing more is asked or answered", async () => {
+    const ORDER = [
+      "11111111111111111111111111111112",
+      "SysvarRent111111111111111111111111111111111",
+      "SysvarC1ock11111111111111111111111111111111",
+    ] as Address[];
+    const account = (lamports: number) => ({ ...base.accounts[0], lamports });
+    const { answer, asked } = await simulatedBy(
+      { ...base, accounts: [account(4_999_000), account(7), null, account(9)] },
+      ORDER
+    );
+    expect(asked[0].params[1]).toMatchObject({
+      accounts: { addresses: [payerAddress, ...ORDER], encoding: "base64" },
+    });
+    expect(answer.benchPayerAfter).toBe(4_999_000n);
+    expect(answer.watchedAfter).toEqual([7n, 0n, 9n]);
+    // A node that answers no accounts says nothing of them either.
+    const none = await simulatedBy({ ...base, accounts: null }, ORDER);
+    expect(none.answer.watchedAfter).toBeNull();
+    // DAMM v2's pull watches nothing: bench_payer alone, and no such key.
+    const damm = await simulatedBy(base);
+    expect(damm.asked[0].params[1]).toMatchObject({
+      accounts: { addresses: [payerAddress] },
+    });
+    expect("watchedAfter" in damm.answer).toBe(false);
   });
 });
