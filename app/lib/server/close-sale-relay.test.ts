@@ -34,6 +34,8 @@ import {
 import { checkPreparedClose } from "../close-sale/client";
 import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import {
+  AMM_DAMM_V2,
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   REOPEN_WAIT,
@@ -56,6 +58,7 @@ import {
   CLOSE_SALE_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   CloseSaleError,
   MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE,
+  minBenchPayerLamportsToClose,
   PREPARE_AGAIN_CODES,
   prepareCloseSale,
   relayCloseSale,
@@ -64,6 +67,7 @@ import {
   type CloseSaleRpc,
   type LaunchOutcome,
 } from "./close-sale-relay";
+import { DLMM_LAUNCH_MIN_PAYER_LAMPORTS } from "./dlmm-launch-chain";
 import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
 import {
   createRpcPullSubmitter,
@@ -737,6 +741,49 @@ describe("prepare", () => {
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
     chain.accounts.delete(payer.address);
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
+    setBalance(payer.address, MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE);
+    await prepareCloseSale(ownerMember(), deps());
+  });
+
+  test("while new launches go to DLMM Pro, Bench's payer must hold what a DLMM Pro launch asks for, and the close's fee", async () => {
+    const [address] = await findGlobalPda();
+    const setLaunchAmm = (launchAmm: number) => {
+      const account = chain.accounts.get(address)!;
+      chain.set({
+        ...account,
+        data: Uint8Array.from(
+          getGlobalEncoder().encode({
+            ...getGlobalDecoder().decode(account.data),
+            launchAmm,
+          })
+        ),
+      });
+    };
+    const dlmmMinimum = DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n;
+    expect(minBenchPayerLamportsToClose(AMM_DLMM_PRO)).toBe(dlmmMinimum);
+    expect(dlmmMinimum).toBe(85_010_000n);
+    // DAMM v2's stays what it was, and so does any value the program
+    // wouldn't set: no launch runs on that.
+    expect(minBenchPayerLamportsToClose(AMM_DAMM_V2)).toBe(
+      MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE
+    );
+    expect(minBenchPayerLamportsToClose(2)).toBe(
+      MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE
+    );
+
+    setLaunchAmm(AMM_DLMM_PRO);
+    // Enough for a DAMM v2 launch is short of a DLMM Pro one.
+    setBalance(payer.address, dlmmMinimum - 1n);
+    await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
+    setBalance(payer.address, dlmmMinimum);
+    const signed = await signedClose();
+    // The relay asks again before it signs anything.
+    setBalance(payer.address, dlmmMinimum - 1n);
+    await refused(relayCloseSale(ownerMember(), signed, deps()), "payer_low");
+    expectNothingSent();
+
+    // Back on DAMM v2, DAMM v2's minimum is enough again.
+    setLaunchAmm(AMM_DAMM_V2);
     setBalance(payer.address, MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE);
     await prepareCloseSale(ownerMember(), deps());
   });

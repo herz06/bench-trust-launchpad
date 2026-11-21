@@ -18,6 +18,7 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_SALE_DISCRIMINATOR,
   findGlobalPda,
@@ -43,6 +44,7 @@ import {
 } from "../close-sale/transactions";
 import { closableFrom } from "../market/sale";
 import type { MessageSigner } from "./bench-payer";
+import { DLMM_LAUNCH_MIN_PAYER_LAMPORTS } from "./dlmm-launch-chain";
 import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
 import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
 import { EXPIRY_GRACE_MS, type PullSubmitter } from "./pull-submitter";
@@ -111,6 +113,21 @@ export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
  */
 export const MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE =
   LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS;
+
+/**
+ * The same for the AMM the global settings send new launches to
+ * (`launchAmm`, as `set_launch_amm` set it): MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE
+ * on DAMM v2, and on DLMM Pro what the launcher asks for before a DLMM Pro
+ * launch (DLMM_LAUNCH_MIN_PAYER_LAMPORTS: the 0.05 SOL it lends DLMM Pro's
+ * new accounts and gets back, and what it costs in the end), with the
+ * close's fee on top. Any other value is read as DAMM v2, as before DLMM
+ * Pro: no launch runs on it anyway.
+ */
+export function minBenchPayerLamportsToClose(launchAmm: number): bigint {
+  return launchAmm === AMM_DLMM_PRO
+    ? DLMM_LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS
+    : MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE;
+}
 
 /** How long the relay's answer waits for the launch; a slower launch is reported as pending. */
 export const LAUNCH_WAIT_MS = 30_000;
@@ -420,15 +437,15 @@ async function checkClosePreconditions(
       pullKeysAddress,
       deps.benchPayer.address,
     ]);
-  if (
-    !isProgramAccount(
-      global,
-      programAddress,
-      getGlobalSize(),
-      GLOBAL_DISCRIMINATOR
-    ) ||
-    !getGlobalDecoder().decode(global.data).launchesOpen
+  const settings = isProgramAccount(
+    global,
+    programAddress,
+    getGlobalSize(),
+    GLOBAL_DISCRIMINATOR
   )
+    ? getGlobalDecoder().decode(global.data)
+    : null;
+  if (!settings?.launchesOpen)
     throw new CloseSaleError(
       "launches_not_open",
       "Launches aren't open yet, so no trusted sale can close"
@@ -451,7 +468,10 @@ async function checkClosePreconditions(
       "no_pull_key",
       "Register your passkey first: no token goes live without one"
     );
-  if ((payer?.lamports ?? 0n) < MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE)
+  // The launch that follows goes to the AMM the settings name now.
+  if (
+    (payer?.lamports ?? 0n) < minBenchPayerLamportsToClose(settings.launchAmm)
+  )
     throw new CloseSaleError(
       "payer_low",
       "Bench can't pay for launches right now; try again later"
