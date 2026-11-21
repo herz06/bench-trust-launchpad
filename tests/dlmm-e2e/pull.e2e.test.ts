@@ -59,6 +59,41 @@ import {
 import { createAccountReader } from "@/app/lib/server/token-chain";
 import { findTokenStatePda } from "@/app/generated/bench";
 import { findPullAccounts } from "@/app/lib/pull/accounts";
+import { tradeErrorMessageOn } from "@/app/lib/amm/trade-errors";
+import { getTradeInstructionsFor } from "@/app/lib/amm/trade-instructions";
+import { maxSellTokensOn, quoteSellOn } from "@/app/lib/amm/trade";
+import { DLMM_NOT_CONSUMING_FULL_AMOUNT_IN } from "@/app/lib/dlmm/program";
+import { getDlmmSwapInstruction } from "@/app/lib/dlmm/swap";
+import type { DlmmBenchPool } from "@/app/lib/dlmm/pool";
+import { createTradeChainReader, loadTradeState } from "@/app/lib/trade/chain";
+import {
+  findTraderAccounts,
+  wrapTradeSwap,
+} from "@/app/lib/trade/instructions";
+import { checkTrade } from "@/app/lib/trade/plan";
+import { DEFAULT_SLIPPAGE_BPS, minimumOut } from "@/app/lib/trade/quote";
+import { TradeSendError } from "@/app/lib/trade/send";
+import {
+  appendTransactionMessageInstructions,
+  createTransactionMessage,
+  getBase64EncodedWireTransaction,
+  getSignatureFromTransaction,
+  pipe,
+  setTransactionMessageConfig,
+  setTransactionMessageFeePayerSigner,
+  setTransactionMessageLifetimeUsingBlockhash,
+  signTransactionMessageWithSigners,
+  type Instruction,
+  type KeyPairSigner,
+} from "@solana/kit";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createChainHistory } from "@/app/lib/server/chain-history";
+import { settleSales } from "@/app/lib/server/launcher";
+import { readCollectableFees } from "@/app/lib/server/pull-upkeep";
+import { createSettleDependencies } from "@/app/lib/server/launcher-runtime";
+import { syncTokenEvents } from "@/app/lib/server/token-events";
+import { readFinalizedLaunch } from "@/app/lib/server/token-events-runtime";
+import { createMemoryTokenEventStore } from "@/app/lib/server/token-events-store";
 import { writeAccount } from "../../scripts/lib/surfnet";
 import {
   createDlmmWorld,
@@ -447,6 +482,295 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       );
       const after = await claimable(owner, mint);
       expect(after.refusal).toBe("nothing_to_claim");
+    },
+    TIMEOUT_MS
+  );
+
+  /** The trade box's state for `trader` on the token of `ownerId`, as the page reads it. */
+  async function tradeState(trader: Address, ownerId: string, mint: Address) {
+    const { number } = await world.tokenState(ownerId);
+    const { record } = await world.dlmmPool(mint);
+    const state = await loadTradeState(createTradeChainReader(RPC!), {
+      programId: BENCH_PROGRAM_ADDRESS,
+      number,
+      mint,
+      pool: record.pool,
+      member: { wallet: trader, ...(await findTraderAccounts(trader, mint)) },
+      treasury: null,
+    });
+    if (!state || state.venue.amm !== "dlmm")
+      throw new Error("the trade box reads no state");
+    return state as typeof state & { pool: DlmmBenchPool };
+  }
+
+  /** `instructions` in a version 1 transaction of `signer`'s with fixed limits, sent without the node's simulation: how it ended. */
+  async function sendUnchecked(
+    signer: KeyPairSigner,
+    instructions: readonly Instruction[]
+  ): Promise<{ signature: Signature; err: unknown }> {
+    const { value: lifetime } = await world.rpc
+      .getLatestBlockhash({ commitment: "confirmed" })
+      .send();
+    const transaction = await signTransactionMessageWithSigners(
+      setTransactionMessageConfig(
+        {
+          computeUnitLimit: 400_000,
+          loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+        },
+        pipe(
+          createTransactionMessage({ version: 1 }),
+          (m) => setTransactionMessageFeePayerSigner(signer, m),
+          (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+          (m) => appendTransactionMessageInstructions([...instructions], m)
+        )
+      )
+    );
+    const signature = getSignatureFromTransaction(transaction);
+    await world.rpc
+      .sendTransaction(getBase64EncodedWireTransaction(transaction), {
+        encoding: "base64",
+        skipPreflight: true,
+      })
+      .send();
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const {
+        value: [status],
+      } = await world.rpc.getSignatureStatuses([signature]).send();
+      if (
+        status?.confirmationStatus === "confirmed" ||
+        status?.confirmationStatus === "finalized"
+      )
+        return { signature, err: status.err };
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error(`${signature} wasn't confirmed`);
+  }
+
+  test(
+    "after a pull, a holder with spare tokens sells exactly the largest sale back onto the floor; there the box refuses any sale, and one sent anyway is refused by DLMM Pro in the box's words",
+    async () => {
+      const { owner, mint } = await launchedToken("floor", [SOL]);
+      const early = await world.trader(10n);
+      await world.buy(early, mint, 2n * SOL);
+      await fundForPull(owner);
+      await pull(owner);
+      const late = await world.trader(5n);
+      await world.buy(late, mint, SOL / 2n);
+
+      // The early buyer holds more than the pool can take back now.
+      const state = await tradeState(early.address, owner, mint);
+      const largest = maxSellTokensOn(state.pool);
+      const { tokens } = await findTraderAccounts(early.address, mint);
+      const held = (await world.tokenAccount(tokens))!.amount;
+      expect(largest).toBeGreaterThan(0n);
+      expect(held).toBeGreaterThan(largest);
+      const quote = quoteSellOn(state.pool, largest)!;
+      const sold = await world.send(
+        early,
+        await getTradeInstructionsFor(state.venue, state.pool, {
+          trader: early,
+          side: "sell",
+          amountIn: largest,
+          minimumOut: minimumOut(quote.amountOut, DEFAULT_SLIPPAGE_BPS),
+          referralAccount: null,
+        })
+      );
+      expect(sold).toBeDefined();
+      const { record } = await world.dlmmPool(mint);
+      const after = await tradeState(early.address, owner, mint);
+      expect(after.pool.sqrtPrice).toBe(record.floorSqrtPrice);
+      expect(maxSellTokensOn(after.pool)).toBe(0n);
+
+      // On the floor the box offers no sale.
+      const left = held - largest;
+      const { refusal } = checkTrade({
+        side: "sell",
+        amountIn: left,
+        pool: after.pool,
+        member: after.member!,
+        ownToken: false,
+        rents: { tokenAccount: WSOL_RENT, wallet: LEAST },
+        words: { atLeast: String, atMost: String } as never,
+        protection: null,
+      } as never);
+      expect(refusal?.code).toBe("nobody_can_sell");
+
+      // A sale sent anyway, built by hand: DLMM Pro refuses it whole.
+      const input = {
+        trader: early,
+        side: "sell" as const,
+        amountIn: left,
+        minimumOut: 1n,
+        referralAccount: null,
+      };
+      const refused = await sendUnchecked(
+        early,
+        await wrapTradeSwap(
+          mint,
+          input,
+          await getDlmmSwapInstruction(after.pool, input)
+        )
+      );
+      const code = Number(
+        (
+          (refused.err as { InstructionError?: [unknown, { Custom?: number }] })
+            ?.InstructionError?.[1] ?? {}
+        ).Custom
+      );
+      expect(code).toBe(DLMM_NOT_CONSUMING_FULL_AMOUNT_IN);
+      expect(
+        tradeErrorMessageOn(
+          new TradeSendError("failed", code, refused.signature),
+          "dlmm"
+        )
+      ).toBe(
+        "The pool can't fill a trade of this size right now. Try a smaller amount. Only the network fee was paid."
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  /** Waits until the surfnet has finalized the slot of `signature`: the history reader reads finalized slots only. */
+  async function finalized(signature: Signature) {
+    const found = await world.rpc
+      .getTransaction(signature, {
+        commitment: "confirmed",
+        encoding: "base64",
+        maxSupportedTransactionVersion: 1,
+      })
+      .send();
+    if (!found) throw new Error("the transaction isn't served");
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      const slot = await world.rpc.getSlot({ commitment: "finalized" }).send();
+      if (slot >= found.slot) return;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error("the surfnet didn't finalize the slot");
+  }
+
+  /** A JSON value of what kit returns: its bigints as numbers, as the node sent them. */
+  const asJson = (value: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(value, (_, inner) =>
+        typeof inner === "bigint" ? Number(inner) : inner
+      )
+    );
+
+  test(
+    "the settle job collects Bench's half; what Bench's program did is read from the chain's finalized history with the amounts of its own events, although the pull's log is cut",
+    async () => {
+      const { owner, mint } = await launchedToken("records", [SOL]);
+      const trader = await world.trader(20n);
+      await world.buy(trader, mint, 4n * SOL);
+
+      // The settle job, as `npm run settle-sales -- --run` runs it: Bench's
+      // half of the fees is over its minimum, so it collects. What it takes
+      // from this token is Bench's half as read just before.
+      const due = await readCollectableFees(
+        { owner: world.walletOf(owner), mint },
+        { accounts: createAccountReader(RPC!) }
+      );
+      expect(due).toBeGreaterThan(10_000_000n);
+      const lines: string[] = [];
+      await world.tick();
+      const report = await settleSales(
+        {
+          ...(await createSettleDependencies({
+            benchPayer: world.payer,
+            rpcUrl: RPC!,
+            print: (line) => lines.push(line),
+          })),
+          sender: world.sender(),
+          now: () => world.clock,
+        },
+        { mode: "run", maxLamports: SOL }
+      );
+      console.log(lines.map((line) => `[dlmm-e2e] ${line}`).join("\n"));
+      expect(report.stopped).toBeUndefined();
+      expect(report.feeReadFailures).toBe(0);
+      expect(report.feesCollectedLamports ?? 0n).toBeGreaterThan(0n);
+
+      // The owner's claim pays their half and what the collection left them.
+      const shown = await claimable(owner, mint);
+      expect(shown.waiting).toBeGreaterThan(0n);
+      const claimed = await claimFees(await askedClaim(owner, mint), {
+        fetch: benchClaims(owner),
+        signTransaction: (wire) => world.signAsMember(owner, wire),
+      });
+      expect(claimed.payout.owner).toBe(shown.owner);
+
+      // A buy, then the pull, whose log is cut.
+      await world.buy(trader, mint, SOL);
+      await fundForPull(owner);
+      const walletBefore = await world.balance(world.walletOf(owner));
+      const pulled = await pull(owner);
+      const fee = BigInt((await transactionOf(pulled)).meta!.fee);
+      const paid =
+        (await world.balance(world.walletOf(owner))) - walletBefore + fee;
+      await finalized(pulled);
+
+      const history = createChainHistory(RPC!);
+      const launch = await readFinalizedLaunch(history, mint);
+      expect(launch).not.toBeNull();
+      const store = createMemoryTokenEventStore();
+      const deps = {
+        rpc: history,
+        store,
+        launchCounts: async () => launch,
+      };
+      const token = { mint, launchRecord: launch!.address };
+      const sync = await syncTokenEvents(deps, token);
+      expect(sync).toMatchObject({
+        unreadable: 0,
+        more: false,
+        waiting: false,
+        incomplete: false,
+        pullsUnstored: 0,
+        gaps: [],
+      });
+      const events = await store.events(mint);
+      expect(events.map((event) => event.kind)).toEqual([
+        "fees_collected",
+        "fees_claimed",
+        "pulled",
+      ]);
+      const [collection, claim, pullEvent] = events;
+      expect(collection.benchFeesLamports).toBe(due);
+      expect(claim.paidLamports).toBe(shown.owner);
+      expect(pullEvent.paidLamports).toBe(paid);
+      expect(pullEvent.signature).toBe(pulled);
+      expect(await store.flagged()).toEqual([]);
+
+      // The three as the node keeps them, for the event reader's unit test
+      // (app/lib/server/program-actions.dlmm.fixture.test.ts).
+      const record = process.env.DLMM_E2E_RECORD;
+      if (record) {
+        const transactions: Record<string, unknown> = {};
+        for (const event of events)
+          transactions[event.signature] = asJson(
+            await world.rpc
+              .getTransaction(event.signature, {
+                commitment: "confirmed",
+                encoding: "json",
+                maxSupportedTransactionVersion: 1,
+              } as never)
+              .send()
+          );
+        mkdirSync(record.replace(/\/[^/]*$/, ""), { recursive: true });
+        writeFileSync(
+          record,
+          `${JSON.stringify(
+            {
+              note: "Bench's DLMM Pro collection (sent by the settle job), the owner's claim and a pull of one token, on the DLMM Pro surfnet of tests/dlmm-e2e (offline, mainnet's DLMM Pro build), each transaction by its signature as getTransaction gives it (encoding json, version 1 supported), and the events Bench's reader stored for them. The pull's log is cut by the node.",
+              mint,
+              events: asJson(events),
+              transactions,
+            },
+            null,
+            2
+          )}\n`
+        );
+      }
     },
     TIMEOUT_MS
   );
