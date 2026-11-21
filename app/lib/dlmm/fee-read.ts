@@ -14,8 +14,10 @@
  *   position holds nothing): no range earns any more, and what a claim
  *   pays is what each slot counted before, `feePendingY`. A claim still
  *   pays that, and what waits in the token's SOL vault with it.
- * - A pool DLMM Pro opened (pool.ts: dlmmPoolOpened): the program refuses
- *   every claim of it, for good. Said as such: nothing can be claimed.
+ * - A pool DLMM Pro opened (pool.ts: dlmmPoolOpened): the program claims
+ *   none of its fees any more, for good. The owner's claim pays only what
+ *   waits in the token's SOL vault, and Bench's collection is refused. Said
+ *   as such: no fees are read.
  * - Anything else: null, nothing is read into it.
  *
  * Pure: no server-only code, no chain access.
@@ -48,7 +50,7 @@ export function dlmmFeeAccountsOf(
 }
 
 export type DlmmFeeRead =
-  /** The program refuses every claim of this pool (DLMM Pro opened it). */
+  /** DLMM Pro opened the pool: the program claims none of its fees any more. */
   | { opened: true }
   /** What a claim of everything would take out of the pool, in lamports. */
   | { opened: false; lamports: bigint };

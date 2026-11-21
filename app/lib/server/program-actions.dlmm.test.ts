@@ -714,6 +714,27 @@ describe("for the pull watch: the token's events, and whether they are all of wh
       )
     ).toEqual({ events: [], readable: false });
   });
+
+  test("without logs, beside DAMM v2's: a DAMM v2 instruction of the token's leaves it unreadable, even a collection whose transfers add up; one of another token's doesn't", () => {
+    for (const damm of [
+      ranCollect({ mint: MINT }),
+      ranClaim({ mint: MINT }),
+      ranReseed({ mint: MINT, lamports: 99n }),
+    ]) {
+      const { instructions } = landedCalls([collect.call, asCall(damm)]);
+      expect(
+        benchEventsOf({ logMessages: null, instructions }, { mint: MINT })
+          .readable
+      ).toBe(false);
+    }
+    const { instructions } = landedCalls([
+      collect.call,
+      asCall(ranCollect({ mint: OTHER_MINT })),
+    ]);
+    expect(
+      benchEventsOf({ logMessages: null, instructions }, { mint: MINT })
+    ).toEqual({ events: [collect.event], readable: true });
+  });
 });
 
 test("the events the runs carry are the generated client's encodings of what they say", () => {

@@ -24,9 +24,10 @@ export type FeeState = FeePreview & {
   rentMinimum: bigint;
   /**
    * Only on DLMM Pro, only where it is so: DLMM Pro opened the token's pool
-   * (app/lib/dlmm/pool.ts: dlmmPoolOpened), and Bench's program refuses
-   * every claim and collection of it for good. The numbers are then those
-   * of a claim of nothing.
+   * (app/lib/dlmm/pool.ts: dlmmPoolOpened). Bench's program claims none of
+   * its fees any more: it refuses every collection of it for good, and the
+   * owner's claim pays only what waits in the token's SOL vault. The
+   * numbers are then those of no fees: `owner` is what waits.
    */
   opened?: true;
 };

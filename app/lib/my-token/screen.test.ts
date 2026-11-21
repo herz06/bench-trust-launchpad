@@ -7,11 +7,13 @@ import type { OwnSale, PullReadiness } from "../pull/chain";
 import type { PullInput } from "../pull/client";
 import { DEFAULT_TIP_LAMPORTS } from "../pull/jito";
 import {
+  CLAIM_OPENED_TEXT,
   claimBoxOf,
   closeBoxOf,
   myTokenOf,
   profileIsPublic,
   PULL_INPUT_MAX_AGE_MS,
+  PULL_PAUSED_TEXT,
   pullDeadline,
   pullMayStart,
   publishBoxOf,
@@ -84,6 +86,14 @@ const DLMM: DlmmPoolAccounts = {
   tickArrayUpper: address("SysvarFees111111111111111111111111111111111"),
   bitmapExtension: address("SysvarRewards111111111111111111111111111111"),
 };
+/** A token on DLMM Pro whose pool Meteora's operators paused. */
+const PAUSED: PullReadiness = {
+  status: "pool-paused",
+  mint: MINT,
+  pool: POOL,
+  pulls: 1,
+  dlmm: DLMM,
+};
 
 describe("the owner's token as the page shows it", () => {
   test("none yet, its sale in each phase, a launch landing, and live", () => {
@@ -153,6 +163,17 @@ describe("the owner's token as the page shows it", () => {
     });
     // Nowhere else.
     expect("opened" in myTokenOf(ready, NOW)).toBe(false);
+  });
+
+  test("a pool Meteora paused: live as any other, with no restart owed, its pool's accounts carried for the claim, and not marked as opened", () => {
+    expect(myTokenOf(PAUSED, NOW)).toEqual({
+      kind: "live",
+      mint: MINT,
+      pool: POOL,
+      pulls: 1,
+      restartPending: false,
+      dlmm: DLMM,
+    });
   });
 
   test("a token on DLMM Pro carries its pool's accounts, which its claim names, whether or not it can be pulled; a token on DAMM v2 none", () => {
@@ -330,6 +351,56 @@ describe("the claim's control", () => {
     });
   });
 
+  test("a pool opened to everyone with something waiting: offered, marked as such; refused only for the usual reasons; nowhere else marked", () => {
+    const opened = claimable({
+      fees: 0n,
+      bench: 0n,
+      waiting: 5_000_000n,
+      owner: 5_000_000n,
+      opened: true,
+    });
+    expect(claimBoxOf(live, opened, money)).toEqual({
+      kind: "offer",
+      payout: 5_000_000n,
+      opened: true,
+    });
+    // From the claim's own read, whatever the pull's read said.
+    const openedView = myTokenOf(
+      { status: "pool-opened", mint: MINT, pool: POOL, pulls: 1, dlmm: DLMM },
+      NOW
+    );
+    expect(claimBoxOf(openedView, opened, money)).toEqual({
+      kind: "offer",
+      payout: 5_000_000n,
+      opened: true,
+    });
+    expect(claimBoxOf(openedView, claimable(), money)).toEqual({
+      kind: "offer",
+      payout: 10_000_000n,
+    });
+    expect(
+      claimBoxOf(
+        openedView,
+        claimable({
+          ...opened,
+          owner: 9_000n,
+          waiting: 9_000n,
+          payable: false,
+          refusal: "below_minimum",
+        }),
+        money
+      )
+    ).toEqual({
+      kind: "refused",
+      why: "9000 lamports is waiting: a claim is made from 0.00001 SOL on.",
+    });
+    // Paused: offered as usual.
+    expect(claimBoxOf(myTokenOf(PAUSED, NOW), claimable(), money)).toEqual({
+      kind: "offer",
+      payout: 10_000_000n,
+    });
+  });
+
   test("loading until read, and none before the launch", () => {
     expect(claimBoxOf(live, undefined, money)).toEqual({ kind: "loading" });
     expect(claimBoxOf(live, null, money)).toEqual({ kind: "loading" });
@@ -500,6 +571,36 @@ describe("the pull's control", () => {
     ).toMatchObject({ kind: "wallet_short" });
   });
 
+  test('a pool Meteora paused: its own state, whatever "trusted with", the wallet or the page\'s readiness say; switched on again, the usual boxes', () => {
+    for (const trustedLamports of [0n, 1n, null])
+      for (const prepared of [true, false])
+        for (const nowMs of [at, at + PULL_INPUT_MAX_AGE_MS + 1])
+          expect(
+            pullBoxOf({
+              view: myTokenOf(PAUSED, NOW),
+              readiness: PAUSED,
+              loadedAt: at,
+              nowMs,
+              trustedLamports,
+              prepared,
+            })
+          ).toEqual({ kind: "paused" });
+    // Switched on again, the same token is ready: nothing while no SOL is
+    // behind it, the offer once there is.
+    const reopened = readyWith({ dlmm: DLMM });
+    const box = (trustedLamports: bigint) =>
+      pullBoxOf({
+        view: myTokenOf(reopened, NOW),
+        readiness: reopened,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports,
+        prepared: true,
+      });
+    expect(box(0n)).toEqual({ kind: "nothing" });
+    expect(box(1n)).toEqual({ kind: "offer" });
+  });
+
   test("a short wallet in plain words: what it needs at least, and what it pays", () => {
     const least = (lamports: bigint) => `${lamports} at least`;
     expect(pullWalletShortText({ needs: 765_240n, tip: true }, least)).toBe(
@@ -572,6 +673,19 @@ describe("the pull's control", () => {
         prepared: true,
       })
     ).toBeNull();
+  });
+});
+
+describe("what the page says in the approved words", () => {
+  test("the opened pool's claim and the paused pool's pull, word for word; neither names the AMM or Meteora", () => {
+    expect(CLAIM_OPENED_TEXT).toBe(
+      "Your pool was opened to everyone, so it earns you no more fees. What was already waiting for you can still be claimed."
+    );
+    expect(PULL_PAUSED_TEXT).toBe(
+      "Your token's pool is paused right now, so you can't pull until it reopens. You can still claim your fees."
+    );
+    for (const text of [CLAIM_OPENED_TEXT, PULL_PAUSED_TEXT])
+      expect(text).not.toMatch(/meteora|dlmm|damm|amm\b/i);
   });
 });
 

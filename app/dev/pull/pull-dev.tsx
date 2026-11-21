@@ -166,8 +166,8 @@ const OUTCOMES: Record<string, string> = {
 
 /**
  * The owner's live token and its pool, whenever the page knows them. Fees can
- * be claimed while a restart is owed and without a pull key, so this is wider
- * than "a pull is ready".
+ * be claimed while a restart is owed, without a pull key and while the pool
+ * is paused, so this is wider than "a pull is ready".
  */
 function liveToken(
   readiness: PullReadiness | null,
@@ -188,7 +188,11 @@ function liveToken(
     };
   if (readiness.status === "restart-pending")
     return { owner, mint: readiness.mint, pool: readiness.pool, dlmm: null };
-  if (readiness.status === "no-pull-keys" || readiness.status === "pool-opened")
+  if (
+    readiness.status === "no-pull-keys" ||
+    readiness.status === "pool-opened" ||
+    readiness.status === "pool-paused"
+  )
     return {
       owner,
       mint: readiness.mint,
@@ -205,6 +209,8 @@ const WHY_NOT: Record<Exclude<PullReadiness["status"], "ready">, string> = {
     "The last pull's restart is still owed (reseed): the program refuses another pull until it has run.",
   "pool-opened":
     "DLMM Pro opened this token's pool to everyone (its whole range was bought): the program refuses every pull of it.",
+  "pool-paused":
+    "This token's pool is paused (its swaps, its adding of liquidity, or both switched off): DLMM Pro refuses a pull until it is switched on again. Fees can still be claimed.",
   "no-pull-keys":
     "No passkey is registered for this wallet: register one on /dev/pull-keys.",
 };

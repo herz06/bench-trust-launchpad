@@ -46,13 +46,13 @@ import {
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
 import { venueOf, type TokenVenue } from "../amm/venue";
-import { decodeDlmmPool } from "../dlmm/accounts";
+import { decodeDlmmPool, type DlmmPool } from "../dlmm/accounts";
 import {
   dlmmPoolAccountsOf,
   findDlmmPoolRecordAddress,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
-import { dlmmPoolOpened } from "../dlmm/pool";
+import { dlmmPoolOpened, dlmmPoolPaused } from "../dlmm/pool";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import type { PullInput, PullKeysState, PullPageConfig } from "./client";
 
@@ -148,6 +148,10 @@ export async function readChainTime(
  * - "pool-opened": DLMM Pro opened the token's pool to everyone (holders
  *   bought every token in it); the program refuses every pull of it, for
  *   good. DLMM Pro only.
+ * - "pool-paused": Meteora's operators switched something off in the
+ *   token's pool (its swaps, its adding of liquidity, or both); DLMM Pro
+ *   refuses a pull, which needs all of them, until it is switched on again,
+ *   with or without a passkey. Fee claims go on. DLMM Pro only.
  * - "no-pull-keys": no passkey is registered for the wallet.
  */
 export type PullReadiness =
@@ -160,6 +164,14 @@ export type PullReadiness =
       mint: Address;
       pool: Address;
       pulls: number;
+      dlmm: DlmmPoolAccounts;
+    }
+  | {
+      status: "pool-paused";
+      mint: Address;
+      pool: Address;
+      pulls: number;
+      /** The pool's accounts, which the token's fee claims name. */
       dlmm: DlmmPoolAccounts;
     }
   | {
@@ -334,9 +346,14 @@ export async function loadPullInput(
       dlmm ? reader.account(pool) : null,
     ]);
   // A pool DLMM Pro opened can't be pulled, for good (app/lib/dlmm/pool.ts:
-  // dlmmPoolOpened).
-  if (dlmm && dlmmPool && isOpenedPool(dlmmPool))
+  // dlmmPoolOpened); one Meteora's operators paused, not until it is
+  // switched on again (dlmmPoolPaused). Either is said whatever the
+  // passkey, as a restart owed is.
+  const header = dlmm && dlmmPool ? dlmmPoolHeader(dlmmPool) : null;
+  if (dlmm && header && dlmmPoolOpened(header))
     return { status: "pool-opened", mint, pool, pulls: record.pulls, dlmm };
+  if (dlmm && header && dlmmPoolPaused(header))
+    return { status: "pool-paused", mint, pool, pulls: record.pulls, dlmm };
   if (!pullKeys)
     return {
       status: "no-pull-keys",
@@ -363,12 +380,15 @@ export async function loadPullInput(
   };
 }
 
-/** Whether `account` is DLMM Pro's pool and DLMM Pro has opened it to everyone. */
-function isOpenedPool(account: { owner: Address; data: Uint8Array }): boolean {
-  if (account.owner !== DLMM_PRO_PROGRAM_ADDRESS) return false;
+/** The pool as DLMM Pro keeps it, if `account` is DLMM Pro's pool; else null. */
+function dlmmPoolHeader(account: {
+  owner: Address;
+  data: Uint8Array;
+}): DlmmPool | null {
+  if (account.owner !== DLMM_PRO_PROGRAM_ADDRESS) return null;
   try {
-    return dlmmPoolOpened(decodeDlmmPool(account.data));
+    return decodeDlmmPool(account.data);
   } catch {
-    return false;
+    return null;
   }
 }

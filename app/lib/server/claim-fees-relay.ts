@@ -18,7 +18,6 @@ import { getTokenSize } from "@solana-program/token";
 import {
   BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__OWNER_BELOW_RENT,
-  BENCH_ERROR__UNEXPECTED_DLMM_POOL,
   BENCH_PROGRAM_ADDRESS,
   SalePhase,
 } from "../../generated/bench";
@@ -143,8 +142,10 @@ export type ClaimFeesErrorCode =
   /** The payout is below CLAIM_MIN_PAYOUT_LAMPORTS: Bench's policy, not the program's. */
   | "below_minimum"
   /**
-   * DLMM Pro only: DLMM Pro opened the token's pool to everyone, and the
-   * program refuses every claim of it for good (`UnexpectedDlmmPool`).
+   * DLMM Pro only: DLMM Pro opened the token's pool to everyone, and nothing
+   * waits for the owner in the token's SOL vault, which is all the program
+   * pays out of such a pool. Said from the relay's own read of the pool,
+   * never from a refusal of the program's.
    */
   | "claims_ended"
   /** bench_payer holds too little to lend the rent and pay the fee. */
@@ -320,6 +321,12 @@ async function readLiveToken(
  *   any claim while bench_payer can't lend the wrapped-SOL account's rent
  *   and pay the fee. The rent comes back inside the instruction, so the fee
  *   is all a claim costs bench_payer.
+ *
+ * A pool DLMM Pro opened earns the owner no more fees: the program's claim
+ * of it makes no call into the pool and pays only what waits in the token's
+ * SOL vault, with the same instruction, accounts and rent lent as any
+ * other claim. So it is relayed by the same rules while something waits,
+ * and refused as "claims_ended" where nothing does.
  */
 async function readPayout(
   wallet: Address,
@@ -342,8 +349,9 @@ async function readPayout(
   } catch {
     throw chainUnread();
   }
-  // A pool DLMM Pro opened: the program refuses every claim of it.
-  if (fees.opened) throw claimsEnded();
+  // A pool DLMM Pro opened, with nothing waiting: nothing is left to claim.
+  // Its fees read as none, so `owner` is what waits.
+  if (fees.opened && fees.owner === 0n) throw claimsEnded();
   // The rule an owner's page shows its reason by (preview.ts).
   const refusal = claimRefusal(
     fees.owner,
@@ -393,6 +401,11 @@ function customError(err: unknown): number | null {
  * Bench's in between changes the fees but not what the owner gets, so the
  * claim still goes through; a pull in between pays everything out. What the
  * program then refuses comes back under the codes `readPayout` uses for it.
+ * `UnexpectedDlmmPool` is none of them: the program pays out what waits in
+ * an opened pool's SOL vault, so it refuses a claim that way only where the
+ * pool doesn't read as the token's for another reason. It comes back as any
+ * other refusal in simulation ("simulation_failed": nothing was sent),
+ * never as "claims_ended", which only the relay's own read of the pool says.
  * A claim calls the token's AMM, the SPL Token program and the System
  * Program. DAMM v2's own errors end at 6072 (cp_amm 0.2.5), DLMM Pro's at
  * 6050 (its interface file), and the other two's are far below, so today
@@ -427,8 +440,6 @@ async function simulateClaim(
     throw nothingToClaim();
   if (refusedWith("OwnerBelowRent", BENCH_ERROR__OWNER_BELOW_RENT))
     throw ownerBelowRent();
-  if (refusedWith("UnexpectedDlmmPool", BENCH_ERROR__UNEXPECTED_DLMM_POOL))
-    throw claimsEnded();
   throw new ClaimFeesError(
     "simulation_failed",
     "The claim failed in simulation",

@@ -45,7 +45,8 @@
  * does change who gets which part of the fee (`launchPool`). Whether the
  * target was reached is carried along as `opened`: such a pool trades as
  * before for as long as Bench's range is all that is in it, but Bench's
- * program refuses its pull and both fee claims for good
+ * program refuses its pull and Bench's collection for good, and the owner's
+ * claim of it pays only what waits in the token's SOL vault
  * (docs/dlmm-pro.md, section 2, item 6).
  *
  * No server-only code: it runs in a browser.
@@ -149,7 +150,7 @@ export type DlmmBenchPool = {
   /**
    * DLMM Pro opened the pool to everyone (`dlmmPoolOpened`): a buy took its
    * price to the access rule's target. It trades as before, but nothing of
-   * it can be pulled or claimed any more.
+   * it can be pulled, and none of its fees claimed, any more.
    */
   readonly opened: boolean;
 };
@@ -159,8 +160,10 @@ export type DlmmBenchPool = {
  * the access rule's target, which DLMM Pro then marks as reached, for good.
  * Read from the pool account itself, so it is known also once the pool no
  * longer reads as Bench's (anyone may add liquidity to it from then on).
- * Bench's program refuses such a pool's pull and both fee claims
- * (`UnexpectedDlmmPool`; docs/dlmm-pro.md, section 2, item 6).
+ * Bench's program refuses such a pool's pull and Bench's collection
+ * (`UnexpectedDlmmPool`); the owner's claim makes no call into it and pays
+ * only what waits in the token's SOL vault (docs/dlmm-pro.md, section 2,
+ * item 6).
  */
 export function dlmmPoolOpened(pool: Pick<DlmmPool, "activation">): boolean {
   return pool.activation?.target?.reached === true;

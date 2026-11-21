@@ -420,7 +420,14 @@ export function readBenchActions(
  * out of a pool: the token's events, and `readable` only if every
  * instruction that ran for it came with its event. Anything less excuses
  * nothing there. A collection's amounts read from its own transfers count
- * as its event: what it took out of the pool is known.
+ * as its event where its logs were cut off: what it took out of the pool is
+ * known.
+ *
+ * The watch asks this of a transaction the node gave without logs too. A
+ * DLMM Pro instruction's event is there all the same (its call to itself),
+ * but a DAMM v2 instruction of the token's leaves such a transaction
+ * unreadable, even a collection whose transfers add up: on DAMM v2 the
+ * watch excuses nothing without logs.
  */
 export function benchEventsOf(
   transaction: Pick<WatchTransaction, "logMessages" | "instructions">,
@@ -428,8 +435,17 @@ export function benchEventsOf(
 ): ParsedLogs {
   const { actions, unreadable } = readBenchActions(transaction, options);
   const events = actions.flatMap(({ event }) => (event ? [event] : []));
+  const dammWithoutLogs =
+    !transaction.logMessages &&
+    transaction.instructions !== null &&
+    benchRunsAt(
+      transaction.instructions,
+      options.mint,
+      options.programAddress ?? BENCH_PROGRAM_ADDRESS
+    ).some(({ source }) => source === "log");
   return {
     events,
-    readable: !unreadable && events.length === actions.length,
+    readable:
+      !unreadable && !dammWithoutLogs && events.length === actions.length,
   };
 }

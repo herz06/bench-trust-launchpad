@@ -1046,17 +1046,20 @@ describe("for the pull watch: the token's events, and whether they are all of wh
       expect(benchEventsOf(transaction, { mint: MINT })).toEqual(nothing);
   });
 
-  test("a collection whose logs were cut off counts with the amounts of its transfers: readable", () => {
+  test("a collection whose logs were cut off counts with the amounts of its transfers: readable; one that came without logs doesn't", () => {
     const { instructions } = landed([oddCollect(OTHER_MINT)]);
     const itsEvent = collected(ODD, OTHER_MINT).event!;
     for (const logMessages of [
       ["Log truncated"],
       [`Program ${OTHER_PROGRAM} invoke [1]`, "Log truncated"],
-      null,
     ])
       expect(
         benchEventsOf({ logMessages, instructions }, { mint: OTHER_MINT })
       ).toEqual({ events: [itsEvent], readable: true });
+    // The watch excuses no DAMM v2 transaction without logs.
+    expect(
+      benchEventsOf({ logMessages: null, instructions }, { mint: OTHER_MINT })
+    ).toEqual({ events: [itsEvent], readable: false });
     // In whole logs it counts with its event, as before.
     expect(
       benchEventsOf(landed([oddCollect(OTHER_MINT)]), { mint: OTHER_MINT })
@@ -1064,6 +1067,33 @@ describe("for the pull watch: the token's events, and whether they are all of wh
       events: [collected(USUAL, OTHER_MINT).event!],
       readable: true,
     });
+  });
+
+  test("without logs: a DAMM v2 instruction of the token's, any of the four, leaves nothing readable; where none of the token's ran, nothing was taken", () => {
+    for (const ran of [
+      ranClaim({ mint: MINT }),
+      ranCollect({ mint: MINT }),
+      ranReseed({ mint: MINT, lamports: 99n }),
+      ranPull({ mint: MINT, pulls: 1 }),
+    ]) {
+      const { instructions } = landed([ran, ranOther({ mint: MINT })]);
+      expect(
+        benchEventsOf({ logMessages: null, instructions }, { mint: MINT })
+          .readable
+      ).toBe(false);
+    }
+    // Another token's collection, Bench's other instructions, a stranger's.
+    const { instructions } = landed([
+      ranCollect({ mint: OTHER_MINT }),
+      ranOther({ mint: MINT }),
+    ]);
+    expect(
+      benchEventsOf({ logMessages: null, instructions }, { mint: MINT })
+    ).toEqual({ events: [], readable: true });
+    // And no instructions either: nothing can be told.
+    expect(
+      benchEventsOf({ logMessages: null, instructions: null }, { mint: MINT })
+    ).toEqual({ events: [], readable: false });
   });
 
   test("next to an instruction that came without its event, it isn't all of what ran: not readable", () => {
