@@ -4,12 +4,39 @@
   --font-sans: "Inter Display", var(--font-inter), "Inter", ui-sans-serif, system-ui, sans-serif;
 }
 
+/*
+ * The colors of bench.css's variables as Tailwind colors, so the components
+ * write `text-ink/60` or `bg-raised` and keep no color of their own.
+ */
+@theme inline {
+  --color-page: var(--bg);
+  --color-raised: var(--raised);
+  --color-mint: var(--mint);
+  --color-field: var(--field);
+  --color-field-hover: var(--field-hover);
+  --color-ok-soft: var(--ok-soft);
+  --color-ink: var(--ink);
+  /* Faint ink, as variables of their own. */
+  --color-ink35: var(--ink35);
+  --color-ink50: var(--ink50);
+  --color-on-ink: var(--on-ink);
+  --color-on-color: var(--on-color);
+  --color-brand: var(--brand);
+  --color-brand-text: var(--brand-text);
+  --color-brand-strong: var(--brand-strong);
+  --color-fail: var(--fail);
+  --color-fail-fill: var(--fail-fill);
+  --color-error: var(--error);
+  --color-scrim-ink: var(--scrim-ink);
+  --color-rim: var(--rim);
+}
+
 @layer base {
   * {
     box-sizing: border-box;
   }
   html {
-    background: #ffffff;
+    background: var(--bg);
   }
   body {
     margin: 0;

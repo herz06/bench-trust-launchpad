@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { XLogoIcon } from "./bench-ui";
 
-const link = "inline-flex items-center gap-2 transition hover:text-[#008B7F]";
+const link = "inline-flex items-center gap-2 transition hover:text-brand-text";
 
 function TelegramLogo() {
   return (
@@ -27,8 +27,8 @@ function TelegramLogo() {
  */
 export function SiteFooter() {
   return (
-    <footer className="site-footer border-t border-[#002B2F]/8 bg-white">
-      <div className="mx-auto flex w-[min(100%-32px,1180px)] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 py-3.5 text-[13px] text-[#002B2F]/65 sm:w-[min(100%-64px,1180px)] sm:gap-x-8 sm:gap-y-4 sm:py-[22px] sm:text-sm">
+    <footer className="site-footer border-t border-ink/8 bg-page">
+      <div className="mx-auto flex w-[min(100%-32px,1180px)] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 py-3.5 text-[13px] text-ink/65 sm:w-[min(100%-64px,1180px)] sm:gap-x-8 sm:gap-y-4 sm:py-[22px] sm:text-sm">
         <nav
           aria-label="Community"
           className="flex flex-wrap items-center gap-4 sm:gap-6"

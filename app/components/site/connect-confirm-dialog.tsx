@@ -56,7 +56,7 @@ export function ConnectConfirmDialog({
             height: 2,
             width: 40,
             background:
-              "repeating-linear-gradient(90deg,#9CC7C2 0 6px,transparent 6px 10px)",
+              "repeating-linear-gradient(90deg,var(--dash) 0 6px,transparent 6px 10px)",
           }}
         />
         <Avatar handle={`@${shown.handle}`} url={shown.avatarUrl} />

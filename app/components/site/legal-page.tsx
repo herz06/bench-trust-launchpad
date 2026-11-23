@@ -17,7 +17,7 @@ export function TextLink({
   children: ReactNode;
 }) {
   const className =
-    "text-[#008B7F] underline underline-offset-2 transition hover:text-[#002B2F]";
+    "text-brand-text underline underline-offset-2 transition hover:text-ink";
   if (href.startsWith("/")) {
     return (
       <Link prefetch={false} href={href} className={className}>
@@ -65,7 +65,7 @@ export function List({ children }: { children: ReactNode }) {
 }
 
 export function Strong({ children }: { children: ReactNode }) {
-  return <strong className="font-medium text-[#002B2F]">{children}</strong>;
+  return <strong className="font-medium text-ink">{children}</strong>;
 }
 
 export function LegalPage({

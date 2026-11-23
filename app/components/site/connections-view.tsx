@@ -475,12 +475,12 @@ function InNetwork({ me, invite }: { me: MePayload; invite: string }) {
         <form className="colo-invite" autoComplete="off" onSubmit={askToInvite}>
           <div className="colo-field" style={{ position: "relative" }}>
             <svg
-              className="ico"
+              className="ico text-brand-text"
               viewBox="0 0 24 24"
               width="16"
               height="16"
               fill="none"
-              stroke="#008B7F"
+              stroke="currentColor"
               strokeWidth="2"
               strokeLinecap="round"
               aria-hidden="true"
