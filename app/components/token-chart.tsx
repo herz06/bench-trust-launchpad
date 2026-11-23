@@ -72,8 +72,12 @@ export function TokenChart({
       "Charts are shown on mainnet: Birdeye, which draws them, doesn't follow this cluster."
     );
 
-  // Without a theme of its own the frame waits for the site's.
-  if (!theme && !inBrowser) return note("");
+  // Without a theme of its own the frame waits for the site's, in a box of
+  // the frame's own look, so nothing changes shape when it comes.
+  if (!theme && !inBrowser)
+    return (
+      <div className={`rounded-xl border border-border bg-card ${className}`} />
+    );
 
   let url: string;
   try {

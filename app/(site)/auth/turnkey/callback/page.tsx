@@ -27,7 +27,7 @@ export default function TurnkeyCallbackPage() {
   }, []);
 
   return (
-    <main className="relative min-h-dvh overflow-hidden bg-white text-[#002B2F]">
+    <main className="relative min-h-dvh overflow-hidden bg-page text-ink">
       <div
         inert
         aria-hidden="true"
@@ -35,19 +35,19 @@ export default function TurnkeyCallbackPage() {
       >
         <HomeView forceSignedOut />
       </div>
-      <div className="fixed inset-0 grid place-items-center bg-white/35 p-6 backdrop-blur-[2px]">
-        <section className="w-[min(calc(100%-32px),430px)] rounded-[28px] border border-white/70 bg-white/95 p-6 text-center shadow-[0_30px_90px_rgba(0,43,47,0.22)] sm:p-8">
-          <Mark className="mx-auto mb-4 h-7 w-7 text-[#008B7F]" />
+      <div className="fixed inset-0 grid place-items-center bg-page/35 p-6 backdrop-blur-[2px]">
+        <section className="w-[min(calc(100%-32px),430px)] rounded-[28px] border border-rim/70 bg-raised/95 p-6 text-center [box-shadow:var(--sh-glass)] sm:p-8">
+          <Mark className="mx-auto mb-4 h-7 w-7 text-brand" />
           <h1 className="text-sm font-medium tracking-[-0.015em]">
             {error ? "Sign-in failed" : "Connecting your X account..."}
           </h1>
           {error ? (
             <>
-              <p className="mt-2 max-w-xs text-xs leading-5 text-[#002B2F]/50">
+              <p className="mt-2 max-w-xs text-xs leading-5 text-ink50">
                 {error}
               </p>
               <button
-                className="mt-5 rounded-full bg-[#002B2F] px-5 py-2 text-xs font-medium text-white transition hover:bg-[#008B7F]"
+                className="mt-5 rounded-full bg-ink px-5 py-2 text-xs font-medium text-on-ink transition hover:bg-brand hover:text-on-color"
                 onClick={() => router.replace("/")}
               >
                 Return home

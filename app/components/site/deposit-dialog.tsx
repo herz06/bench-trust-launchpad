@@ -99,12 +99,12 @@ export function DepositDialog({
     >
       {/* The address only with its cluster: nobody sends real SOL to it by mistake. */}
       {cluster === null ? (
-        <p className="m-0 text-center text-sm text-[#002B2F]/60" role="status">
+        <p className="m-0 text-center text-sm text-ink/60" role="status">
           Loading…
         </p>
       ) : (
         <div className="flex flex-col items-center">
-          <div className="rounded-2xl border border-[#002B2F]/10 bg-white p-3 shadow-[0_8px_30px_rgba(0,43,47,0.08)]">
+          <div className="rounded-2xl border border-ink/10 bg-white p-3 [box-shadow:var(--sh-qr)]">
             <QRCodeSVG
               value={walletAddress}
               size={208}
@@ -125,28 +125,28 @@ export function DepositDialog({
             onClick={() => void copyAddress()}
             className={`group mt-5 flex w-full items-center gap-3 rounded-xl border px-4 py-3 text-left transition ${
               copied
-                ? "border-[#008B7F]/25 bg-[#F0F9F6]"
-                : "border-[#002B2F]/10 bg-[#F4F8F7] hover:border-[#008B7F]/30 hover:bg-[#EDF6F4]"
+                ? "border-brand/25 bg-ok-soft"
+                : "border-ink/10 bg-field hover:border-brand/30 hover:bg-field-hover"
             }`}
             aria-label={
               copied ? "Deposit address copied" : "Copy deposit address"
             }
           >
             <span
-              className="min-w-0 flex-1 truncate font-mono text-xs text-[#002B2F]/75"
+              className="min-w-0 flex-1 truncate font-mono text-xs text-ink/75"
               title={walletAddress}
             >
               {walletAddress}
             </span>
             <span
-              className={`shrink-0 ${copied ? "text-[#00766C]" : "text-[#002B2F]/45 group-hover:text-[#00766C]"}`}
+              className={`shrink-0 ${copied ? "text-brand-strong" : "text-ink/45 group-hover:text-brand-strong"}`}
             >
               <CopyIcon copied={copied} />
             </span>
           </button>
           <p
             aria-live="polite"
-            className="mt-2 min-h-5 text-xs font-medium text-[#00766C]"
+            className="mt-2 min-h-5 text-xs font-medium text-brand-strong"
           >
             {copied ? "Address copied" : "Click the address to copy it"}
           </p>
