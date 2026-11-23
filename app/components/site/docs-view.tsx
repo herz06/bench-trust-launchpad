@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentType } from "react";
 import { AppShell } from "./app-shell";
 import {
   CONTENTS,
@@ -9,6 +9,14 @@ import {
   type PreviewPage,
 } from "./docs/concept-paper";
 import { FeeModel } from "./docs/fee-model";
+import {
+  ConnectionsPreview,
+  LeaderboardPreview,
+  ProfilePreview,
+  SignUpPreview,
+  TokenPagePreview,
+  TradePreview,
+} from "./docs/previews";
 
 /**
  * Bench's docs (UI round 6, 2026-11-23): the user's concept paper
@@ -181,11 +189,17 @@ function GraphicSlot() {
   );
 }
 
-/** A How it works part's preview of its page: its place until the previews are in. */
+/** Under each part of How it works, a small working preview of the page it describes (docs/previews.tsx). */
+const PREVIEWS: Record<PreviewPage, ComponentType> = {
+  signUp: SignUpPreview,
+  connections: ConnectionsPreview,
+  trade: TradePreview,
+  tokenPage: TokenPagePreview,
+  leaderboard: LeaderboardPreview,
+  profile: ProfilePreview,
+};
+
 function Preview({ page }: { page: PreviewPage }) {
-  return (
-    <figure className="docs-slot docs-slot-preview" data-page={page}>
-      <span>A preview of this page comes here.</span>
-    </figure>
-  );
+  const Page = PREVIEWS[page];
+  return <Page />;
 }

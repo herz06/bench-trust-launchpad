@@ -1063,3 +1063,97 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .v-trade main.wrap,.v-leaderboard main.wrap,.v-profile main.wrap,.v-token main.wrap,.v-terms main.wrap{padding-top:24px}
 @media (min-width:640px){.v-trade main.wrap,.v-leaderboard main.wrap,.v-profile main.wrap,.v-token main.wrap,.v-terms main.wrap{padding-top:32px}}
 .st,.terms{padding-top:0}
+
+/* ==== Docs: How it works previews (UI round 6) ==== */
+/* Small copies of the pages to click and type into, one under each "How it works" section of the Docs (app/components/site/docs/previews.tsx; the user, 2026-11-23: "add interactive clicking dummies in the how it works pages, scaled down by a lot"). Each is a figure: a frame as wide as the text column, a stage in it that lays its page out at a desktop width with the page's own classes, and a caption. The stage is shrunk with zoom, which (unlike a transform) keeps clicks where they are drawn and gives the page the shrunk height. The zoom follows the frame's width: .6 in the Docs' column of about 720 px, down to .28 on the narrowest phone, so a stage is always laid out between about 1,000 and 1,270 px wide, as on a laptop. */
+.dp{display:flex;flex-direction:column;gap:8px;min-width:0;margin:8px 0}
+.dp-frame{position:relative;isolation:isolate;container-type:inline-size;overflow:hidden;border:1px solid var(--ink10);border-radius:16px;background:var(--bg)}
+.dp-stage{position:relative;width:100%;zoom:.6;background:var(--bg);color:var(--ink);font-size:14px;line-height:1.5;text-align:left}
+@container (max-width:659px){.dp-stage{zoom:.52}}
+@container (max-width:559px){.dp-stage{zoom:.45}}
+@container (max-width:479px){.dp-stage{zoom:.38}}
+@container (max-width:399px){.dp-stage{zoom:.32}}
+@container (max-width:339px){.dp-stage{zoom:.28}}
+.dp-cap{margin:0;color:var(--ink60);font-size:12.5px;line-height:1.5;text-align:center}
+/* A press shows; rows open nothing here. */
+.dp-stage button:not(:disabled):active{transform:translateY(1px)}
+.dp-stage tbody tr{cursor:default}
+/* A page's column, as main.wrap and its tab panel lay it out. */
+.dp-page{display:flex;flex-direction:column;gap:32px;max-width:1164px;margin:0 auto;padding:32px}
+.dp-col{display:flex;flex-direction:column;gap:32px;min-width:0}
+.dp-col.tight{gap:12px}
+/* Headings are text here, in the headings' look: the Docs keep their own outline, and their rules for h1, h2 and p (.terms, .legal) stay out of the previews. */
+.dp-h{margin:0;font-family:var(--font-display);font-weight:400;letter-spacing:-.04em;line-height:1.2;text-wrap:balance;color:var(--ink)}
+.dp-h1{font-size:40px}
+.dp-hero{max-width:760px;font-size:42px}
+.dp-h2{font-size:30px;letter-spacing:-1.05px}
+.dp-h3{font-size:15px;font-weight:500;letter-spacing:-.01em}
+.dp-stage .ph-name{font-family:var(--font-display);font-size:42px;line-height:1.2;text-wrap:balance}
+.dp-h1 .xlink,.dp-stage .ph-name .xlink{width:30px;height:30px}
+.dp-h1 .xlink svg,.dp-stage .ph-name .xlink svg{width:18px;height:18px}
+.dp-stage .ctl .dp-p{flex:1;margin:0 0 6px;color:var(--ink60);font-size:13px;line-height:1.45}
+/* The header (app-shell.tsx) in classes of its own: the header's rules hide its parts on a narrow window, and the window isn't the stage. */
+.dp-top{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:24px;height:80px;padding:0 32px;background:var(--bg)}
+.dp-logo{display:flex;align-items:center}
+.dp-logo img{display:block;width:112px;height:24px}
+.dp-tabs{display:flex;gap:40px;margin-left:40px}
+.dp-tab{display:flex;align-items:center;padding:0;border:0;background:none;font-size:14px;font-weight:400;color:var(--ink60)}
+.dp-tab:hover,.dp-tab[aria-current="page"]{color:var(--ink)}
+.dp-right{display:flex;align-items:center;justify-content:flex-end;gap:10px}
+.dp-right .btn.primary{min-height:40px;padding:0 16px;font-size:14px;gap:8px}
+.dp-right .dp-round{width:40px;height:40px;min-height:40px;padding:0;justify-content:center;flex:none;background:var(--soft);border-color:var(--soft);color:var(--ink)}
+.dp-right .dp-dep{min-height:40px;padding:0 16px;gap:8px;font-size:14px;background:var(--soft);border-color:var(--soft);color:var(--ink)}
+.dp-right .dp-round:hover,.dp-right .dp-dep:hover{background:var(--soft2);border-color:var(--soft2)}
+/* The light/dark switch only turns its own icon here: the other one of the theme's. */
+.dp-round.dp-flip .theme-ic-moon{display:none}
+.dp-round.dp-flip .theme-ic-sun{display:block}
+:root[data-theme="dark"] .dp-round.dp-flip .theme-ic-moon{display:block}
+:root[data-theme="dark"] .dp-round.dp-flip .theme-ic-sun{display:none}
+.dp-bal{display:flex;flex-direction:column;align-items:flex-end;line-height:1.1}
+.dp-bal small{font-size:11px;color:var(--muted)}
+.dp-bal b{font-size:14px;font-weight:600}
+.dp-bal+.dp-bal{margin-left:6px}
+.dp-pill{display:flex;align-items:center;gap:8px;padding:6px 10px 6px 6px;border:1px solid var(--ink10);border-radius:999px;background:var(--bg);color:var(--ink);font-size:14px}
+.dp-pill:hover,.dp-pill:focus-visible,.dp-pill[aria-expanded="true"]{border-color:var(--teal);background:var(--surface-2)}
+.dp-signup .colo-hero{min-height:380px;justify-content:center}
+.dp-stage>.colo-hero:last-child{border-bottom-color:transparent}
+/* The account menu (profile-menu.tsx) and the deposit dialog (deposit-dialog.tsx), opened inside the stage. */
+.dp-veil,.dp-veil-clear{position:absolute;inset:0;z-index:7}
+.dp-veil{background:color-mix(in srgb,var(--scrim-ink) 35%,transparent)}
+.dp-menu{position:absolute;top:72px;right:32px;z-index:8;width:300px;--gap:var(--raised);background:var(--raised);border:1px solid var(--ink10);border-radius:18px;box-shadow:var(--sh-menu);overflow:hidden}
+.dp-menu .pmenu-row{border:0;background:none;text-align:left}
+.dp-menu .pmenu-row+.pmenu-row{border-top:1px solid var(--ink08)}
+.dp-menu .pmenu-row:hover,.dp-menu .pmenu-row:focus-visible{background:var(--menu-hl)}
+.dp-card{position:absolute;left:50%;top:50%;z-index:8;transform:translate(-50%,-50%);width:400px;display:flex;flex-direction:column;align-items:center;padding:24px;border-radius:24px;--gap:var(--raised);background:var(--raised);box-shadow:var(--sh-dialog);color:var(--ink);text-align:center}
+.dp-card-t{font-size:20px;font-weight:500;letter-spacing:-.025em}
+.dp-card-d{margin-top:8px;font-size:14px;color:var(--ink55)}
+.dp-qr{width:144px;height:144px;margin-top:24px;border:1px solid var(--ink10);border-radius:16px;background:var(--surface-2);box-shadow:var(--sh-qr)}
+.dp-addr{width:100%;margin-top:20px;padding:12px 16px;border:1px solid var(--ink10);border-radius:12px;background:var(--field);font-size:12px;color:var(--ink70);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.dp-card-n{margin-top:10px;font-size:12px;font-weight:500;color:var(--ink60)}
+.dp-x{position:absolute;top:16px;right:16px;display:grid;place-items:center;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:none;color:var(--ink45)}
+.dp-x:hover{background:var(--mint);color:var(--ink)}
+/* Connections (connections-view.tsx): the band and the rows as on a wide window; the band's top line isn't drawn against the frame's. */
+.dp-stage .colo-hero{padding:56px 32px}
+.dp-stage>.colo>.colo-hero{border-top-color:transparent}
+.dp-stage .colo-invite{grid-template-columns:minmax(0,1fr) auto}
+.dp-stage .cx{width:min(100% - 64px,1100px);padding:40px 0 48px}
+.dp-stage .cl-row{grid-template-columns:auto minmax(0,1fr) auto auto;gap:28px;padding:12px 20px}
+.dp-stage .cl-row.cl-conn{grid-template-columns:auto minmax(0,1.2fr) minmax(0,1fr) 230px 104px}
+.dp-stage .cl-status,.dp-stage .cl-hold,.dp-stage .cl-acts{grid-column:auto}
+.dp-stage .cl-status{align-items:flex-end;text-align:right}
+.dp-stage .cl-status.cl-when{align-items:flex-start;text-align:left}
+.dp-stage .cl-hold{gap:32px}
+.dp-stage .cl-hold div{align-items:center;min-width:72px}
+.dp-stage .cl-conn .cl-hold,.dp-stage .cl-conn .cl-acts{justify-content:flex-end}
+/* Trade, a token's page and the profile as on a wide window; a flat block where a token's chart stands. */
+.dp-stage .stats{grid-template-columns:repeat(4,minmax(0,1fr))}
+.dp-stage .tp-strip.ts-strip{grid-template-columns:repeat(4,minmax(0,1fr))}
+.dp-stage .tp-price{align-items:flex-end;width:auto}
+.dp-stage .tp-grid.tp-live{grid-template-columns:minmax(0,1fr) 340px;grid-template-areas:"chart side" "act side";grid-template-rows:auto 1fr}
+.dp-chart{display:grid;place-items:center;background:repeating-linear-gradient(to bottom,transparent 0 63px,var(--ink08) 63px 64px),var(--mint);color:var(--ink45);font-size:13px}
+.dp-go{justify-content:center;height:44px}
+.dp-stage .ph-figs{margin-left:auto;width:auto;gap:60px}
+.dp-stage .ph-fig b{font-size:40px!important}
+.dp-stage .ctl-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.dp-stage .row{flex-wrap:nowrap}
+/* ==== end of the previews ==== */
