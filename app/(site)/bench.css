@@ -999,3 +999,7 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* UI round 6 (2026-11-23). The Trade page's connection pictures (trade-view.tsx) without a broad white circle (the user: "There shouldnt be that big of a white circle around connections"). Each was a 16 px picture inside 2 px of white border and 2 px of white ring, so a stack showed thin strips between white bands, and a hovered row a white circle around every picture. Now the picture fills its 20 px, and a thin ring in the row's own color parts it from the next one: on a hovered row the mint (--gap-mint), as in dark. */
 .av.xs{border:0}
 :is(.v-trade,.v-leaderboard,.v-profile,.v-token) .av.xs{box-shadow:0 0 0 1.5px var(--gap)}
+/* Every page starts 32 px under the header, 24 on a phone (the user: "there's a lot of white space between the header and where the page starts"). It was the prototype's 64 (48 on a phone) on Trade, the Leaderboard, the profile and a token's page; 92 on Settings, whose own 28 came on top; 56 on Terms and Privacy. The Connections page keeps its band right under the header. */
+.v-trade main.wrap,.v-leaderboard main.wrap,.v-profile main.wrap,.v-token main.wrap,.v-terms main.wrap{padding-top:24px}
+@media (min-width:640px){.v-trade main.wrap,.v-leaderboard main.wrap,.v-profile main.wrap,.v-token main.wrap,.v-terms main.wrap{padding-top:32px}}
+.st,.terms{padding-top:0}
