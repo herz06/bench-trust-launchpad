@@ -189,13 +189,14 @@ export function ProfileMenu({
 
             <DropdownMenu.Item asChild className="pmenu-row">
               <Link prefetch={false} href="/settings">
+                {/* A gear wheel: the circle with rays it was is the header's sun (UI round 6, 2026-11-23). */}
                 <svg
                   className="pmenu-start"
                   viewBox="0 0 16 16"
                   aria-hidden="true"
                 >
-                  <circle cx="8" cy="8" r="2.25" />
-                  <path d="M8 1.75v1.6M8 12.65v1.6M1.75 8h1.6M12.65 8h1.6M3.6 3.6l1.13 1.13M11.27 11.27l1.13 1.13M3.6 12.4l1.13-1.13M11.27 4.73l1.13-1.13" />
+                  <path d="M6.81 3.25L6.93 1.59A6.5 6.5 0 0 1 9.07 1.59L9.19 3.25A4.9 4.9 0 0 1 10.52 3.8L11.77 2.71A6.5 6.5 0 0 1 13.29 4.23L12.2 5.48A4.9 4.9 0 0 1 12.75 6.81L14.41 6.93A6.5 6.5 0 0 1 14.41 9.07L12.75 9.19A4.9 4.9 0 0 1 12.2 10.52L13.29 11.77A6.5 6.5 0 0 1 11.77 13.29L10.52 12.2A4.9 4.9 0 0 1 9.19 12.75L9.07 14.41A6.5 6.5 0 0 1 6.93 14.41L6.81 12.75A4.9 4.9 0 0 1 5.48 12.2L4.23 13.29A6.5 6.5 0 0 1 2.71 11.77L3.8 10.52A4.9 4.9 0 0 1 3.25 9.19L1.59 9.07A6.5 6.5 0 0 1 1.59 6.93L3.25 6.81A4.9 4.9 0 0 1 3.8 5.48L2.71 4.23A6.5 6.5 0 0 1 4.23 2.71L5.48 3.8A4.9 4.9 0 0 1 6.81 3.25Z" />
+                  <circle cx="8" cy="8" r="2" />
                 </svg>
                 <b>Settings</b>
                 <svg
@@ -206,6 +207,33 @@ export function ProfileMenu({
                   <path d="M6 3.5 10.5 8 6 12.5" />
                 </svg>
               </Link>
+            </DropdownMenu.Item>
+
+            {/* Bench's docs, in a new tab (UI round 6, 2026-11-23); the footer links there too. */}
+            <DropdownMenu.Item asChild className="pmenu-row">
+              <a
+                href="/docs"
+                target="_blank"
+                rel="noopener"
+                aria-label="Docs, opens in a new tab"
+              >
+                <svg
+                  className="pmenu-start"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <path d="M4 1.75h5.25L12 4.5v9.75H4Z" />
+                  <path d="M9.25 1.75V4.5H12M6.25 8.25h3.5M6.25 10.75h3.5" />
+                </svg>
+                <b>Docs</b>
+                <svg
+                  className="pmenu-end"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <path d="M6.5 3.5h6v6M12.5 3.5 4.5 11.5" />
+                </svg>
+              </a>
             </DropdownMenu.Item>
 
             <DropdownMenu.Item
