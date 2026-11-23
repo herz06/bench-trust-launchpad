@@ -92,7 +92,7 @@
   --wb-3:#fff;
   /* gaps, edges, overlays, shadows */
   --gap:#fff;            /* between an avatar and its ring: the surface it sits on */
-  --gap-mint:#fff;       /* the same on a mint row */
+  --gap-mint:#F3F8F7;    /* the same on a mint row: the row's own mint (white until 2026-11-23, UI round 6) */
   --rim:#FFFFFF;         /* the edge of a glass dialog */
   --chart-edge:currentColor;
   --scrim:rgba(0,0,0,.55);
@@ -995,3 +995,7 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of Birdeye's page, so the browser paints no white backdrop behind it while it loads in dark. */
 .tp-chart>*{border-color:var(--chart-edge)}
 .tp-chart>iframe{color-scheme:normal}
+
+/* UI round 6 (2026-11-23). The Trade page's connection pictures (trade-view.tsx) without a broad white circle (the user: "There shouldnt be that big of a white circle around connections"). Each was a 16 px picture inside 2 px of white border and 2 px of white ring, so a stack showed thin strips between white bands, and a hovered row a white circle around every picture. Now the picture fills its 20 px, and a thin ring in the row's own color parts it from the next one: on a hovered row the mint (--gap-mint), as in dark. */
+.av.xs{border:0}
+:is(.v-trade,.v-leaderboard,.v-profile,.v-token) .av.xs{box-shadow:0 0 0 1.5px var(--gap)}

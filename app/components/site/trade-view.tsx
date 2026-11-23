@@ -209,8 +209,8 @@ export function TradeView() {
                   <th>Price</th>
                   <th>24h</th>
                   <th>Market cap</th>
-                  <th>Volume 24h</th>
                   <th>Trusted</th>
+                  <th>Volume 24h</th>
                 </tr>
               </thead>
               <tbody>
@@ -269,8 +269,9 @@ export function TradeView() {
                         <td>{priceLabel(token.price)}</td>
                         <Change token={token} />
                         <td>{money(token.marketCap)}</td>
-                        <Volume token={token} />
+                        {/* Trusted before the 24h volume (UI round 6, 2026-11-23). */}
                         <td>{money(token.trustedWith)}</td>
+                        <Volume token={token} />
                       </tr>
                     );
                   })}
