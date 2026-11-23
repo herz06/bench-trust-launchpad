@@ -189,12 +189,18 @@ export function createConnectionsDependencies(
 }
 
 const TEN_MINUTES = 10 * 60_000;
-/** Per member and ten minutes: the lists (a page asks every ten seconds), searches, invites, accepts. */
+/**
+ * Per member and ten minutes: the lists (a page asks every ten seconds),
+ * searches, invites, accepts. Sending has its own limit besides, 20 a day
+ * (invites.ts); accepting has none (decided 2026-11-23), so its guard here
+ * is only against a script: a person accepting by hand, a pop-up each time,
+ * doesn't reach 120 in ten minutes (it was 20).
+ */
 const limiters: Record<ConnectionsAction, (memberId: string) => boolean> = {
   list: createRateLimiter(300, TEN_MINUTES),
   search: createRateLimiter(120, TEN_MINUTES),
   invite: createRateLimiter(20, TEN_MINUTES),
-  accept: createRateLimiter(20, TEN_MINUTES),
+  accept: createRateLimiter(120, TEN_MINUTES),
 };
 
 /**

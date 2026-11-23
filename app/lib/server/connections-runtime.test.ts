@@ -336,13 +336,14 @@ describe("the rest is passed through", () => {
 describe("this server's own dependencies: what the route files pass", () => {
   const MINUTE = 60_000;
 
-  test("each route's limit per member and ten minutes: 300 lists, 120 searches, 20 invites, 20 accepts", () => {
+  test("each route's limit per member and ten minutes: 300 lists, 120 searches, 20 invites, 120 accepts", () => {
     const deps = connectionsDependencies(() => {});
     const limits: Record<ConnectionsAction, number> = {
       list: 300,
       search: 120,
       invite: 20,
-      accept: 20,
+      // Accepting has no limit of its own (decided 2026-11-23): only a guard against scripts.
+      accept: 120,
     };
     const start = new Date("2026-11-12T12:00:00Z");
     for (const [what, limit] of Object.entries(limits) as Array<

@@ -35,7 +35,8 @@ import { MEMBER_ID } from "./member-sql";
  *   thing that can be done with an invite. Invites and connections are
  *   permanent: the database refuses to change or remove them
  *   (migrations 0006 and 0007), so nothing here tries.
- * - **A member sends at most 50 invites in 24 hours.** The count and the
+ * - **A member sends at most 20 invites in 24 hours** (decided
+ *   2026-11-23; it was 50). Accepting has no such limit. The count and the
  *   invite that follows it are one step per sender (a lock on the sender,
  *   taken after the pair's), so invites sent at once can't pass it.
  *   `assertInvitesLeft` says the same before an X account is looked up, so
@@ -47,8 +48,8 @@ import { MEMBER_ID } from "./member-sql";
  * nothing else of them. No wallet is read here at all.
  */
 
-/** The most invites one member can send in 24 hours. */
-export const DAILY_INVITE_LIMIT = 50;
+/** The most invites one member can send in 24 hours (decided 2026-11-23; it was 50). */
+export const DAILY_INVITE_LIMIT = 20;
 /** Rows of one list in one answer at the most, so a single request stays cheap. */
 export const CONNECTIONS_MAX_ROWS = 1_000;
 /** Rows per list at first, and how many more each "Load more" adds. */

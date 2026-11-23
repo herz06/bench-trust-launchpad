@@ -269,7 +269,7 @@ run("invites: sending, accepting, and what the page lists", () => {
       expect([row.status, row.respondedAt]).toEqual(["pending", null]);
     });
 
-    test("50 invites in 24 hours, and the 51st a day later", async () => {
+    test(`${DAILY_INVITE_LIMIT} invites in 24 hours, and the next a day later`, async () => {
       const start = new Date("2026-11-01T12:00:00Z");
       const at = (minutes: number) => () =>
         new Date(start.getTime() + minutes * 60_000);
@@ -280,20 +280,20 @@ run("invites: sending, accepting, and what the page lists", () => {
         });
       expect(
         await refusal(
-          sendInvite(members.busy, account("guest50"), {
+          sendInvite(members.busy, account(`guest${DAILY_INVITE_LIMIT}`), {
             database: appDb,
             now: at(DAILY_INVITE_LIMIT),
           })
         )
       ).toEqual(["daily_limit", 429]);
       // The first invite is 24 hours old, to the minute: one more may go.
-      await sendInvite(members.busy, account("guest50"), {
+      await sendInvite(members.busy, account(`guest${DAILY_INVITE_LIMIT}`), {
         database: appDb,
         now: at(24 * 60),
       });
       expect(
         await refusal(
-          sendInvite(members.busy, account("guest51"), {
+          sendInvite(members.busy, account(`guest${DAILY_INVITE_LIMIT + 1}`), {
             database: appDb,
             now: at(24 * 60),
           })
@@ -301,7 +301,7 @@ run("invites: sending, accepting, and what the page lists", () => {
       ).toEqual(["daily_limit", 429]);
     });
 
-    test("whether an invite is left today can be asked first: not past 50 in 24 hours, and again once the first is a day old", async () => {
+    test(`whether an invite is left today can be asked first: not past ${DAILY_INVITE_LIMIT} in 24 hours, and again once the first is a day old`, async () => {
       const member = await addMember("counted");
       const start = new Date("2026-11-03T09:00:00Z");
       const at = (minutes: number) => () =>
@@ -315,9 +315,9 @@ run("invites: sending, accepting, and what the page lists", () => {
           database: appDb,
           now: at(n),
         });
-      // 49 sent: one is left.
+      // One short of the limit: one is left.
       await left(DAILY_INVITE_LIMIT);
-      await sendInvite(member, account("visitor49"), {
+      await sendInvite(member, account(`visitor${DAILY_INVITE_LIMIT - 1}`), {
         database: appDb,
         now: at(DAILY_INVITE_LIMIT - 1),
       });
@@ -329,7 +329,7 @@ run("invites: sending, accepting, and what the page lists", () => {
       expect(refused).toMatchObject({
         code: "daily_limit",
         status: 429,
-        message: "You can send up to 50 invites a day. Try again tomorrow.",
+        message: `You can send up to ${DAILY_INVITE_LIMIT} invites a day. Try again tomorrow.`,
       });
       // A minute before the first is a day old: still none. Then one.
       expect(await refusal(left(24 * 60 - 1))).toEqual(["daily_limit", 429]);
@@ -723,15 +723,18 @@ run("invites: sending, accepting, and what the page lists", () => {
       );
       expect(first.sent).toHaveLength(CONNECTIONS_PAGE);
       expect(first.totals.sent).toBe(DAILY_INVITE_LIMIT + 1);
+      // More than a page, fewer than were sent (the day's limit and one).
+      const asked = CONNECTIONS_PAGE + 5;
+      expect(asked).toBeLessThan(DAILY_INVITE_LIMIT + 1);
       const more = await connectionsOverview(
         members.busy,
-        { received: 10, sent: 30, connected: 10 },
+        { received: 10, sent: asked, connected: 10 },
         appDb
       );
-      expect(more.sent).toHaveLength(30);
+      expect(more.sent).toHaveLength(asked);
       // The same rows first, then the next ones: the newest first.
       expect(more.sent.slice(0, CONNECTIONS_PAGE)).toEqual(first.sent);
-      expect(more.sent[0].to.xHandle).toBe("guest50");
+      expect(more.sent[0].to.xHandle).toBe(`guest${DAILY_INVITE_LIMIT}`);
       // Whatever is asked for, a list has an upper bound.
       for (const asked of [-5, 1.5, Number.NaN, 1e9]) {
         const page = await connectionsOverview(
