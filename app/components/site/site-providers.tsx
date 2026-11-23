@@ -1,6 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
+import { ThemeProvider } from "next-themes";
 import { SWRConfig } from "swr";
 import { isQuiet } from "@/app/lib/quiet";
 import { SessionProvider } from "@/app/lib/session/session";
@@ -15,7 +16,48 @@ import { TransactionPopupProvider } from "./transaction-popup-provider";
  * member has done both: the terms and the account's setup
  * (sign-up-gates.tsx). Every SWR read waits while the site is quiet, which
  * a pull's confirmation turns on (app/lib/quiet.ts).
+ *
+ * The theme (decided 2026-11-23): light until a member presses the switch
+ * (theme-switch.tsx), then their choice, kept in their browser under a key
+ * of its own (the dev pages keep theirs under next-themes' default). It is
+ * set as `data-theme` on <html> by a small script before the page is shown,
+ * and bench.css takes every color from it.
+ *
+ * That script only ever runs in the server's HTML. A page the browser draws
+ * without it (Next's not-found page, sent as a bare error document because
+ * the site has two root layouts) would make React create it in the browser,
+ * where scripts never run, and warn about it: there it is marked as data,
+ * and the provider sets the theme itself.
  */
+const subscribe = () => () => {};
+const SCRIPT_AS_DATA = { type: "application/json" };
+
+/**
+ * The theme's provider, apart from the rest: when it renders again once the
+ * page runs (the script's type changes), the providers inside it don't.
+ */
+function SiteThemeProvider({ children }: { children: ReactNode }) {
+  // True on the server and while React takes over the server's HTML;
+  // false once the page runs, and on a page drawn without that HTML.
+  const fromServer = useSyncExternalStore(
+    subscribe,
+    () => false,
+    () => true
+  );
+  return (
+    <ThemeProvider
+      scriptProps={fromServer ? undefined : SCRIPT_AS_DATA}
+      attribute="data-theme"
+      defaultTheme="light"
+      enableSystem={false}
+      storageKey="bench-theme"
+      disableTransitionOnChange
+    >
+      {children}
+    </ThemeProvider>
+  );
+}
+
 export function SiteProviders({
   initial,
   children,
@@ -25,15 +67,17 @@ export function SiteProviders({
   children: ReactNode;
 }) {
   return (
-    <SWRConfig value={{ isPaused: isQuiet }}>
-      <SessionProvider initial={initial}>
-        <ToastProvider>
-          <TransactionPopupProvider>
-            {children}
-            <SignUpGates />
-          </TransactionPopupProvider>
-        </ToastProvider>
-      </SessionProvider>
-    </SWRConfig>
+    <SiteThemeProvider>
+      <SWRConfig value={{ isPaused: isQuiet }}>
+        <SessionProvider initial={initial}>
+          <ToastProvider>
+            <TransactionPopupProvider>
+              {children}
+              <SignUpGates />
+            </TransactionPopupProvider>
+          </ToastProvider>
+        </SessionProvider>
+      </SWRConfig>
+    </SiteThemeProvider>
   );
 }

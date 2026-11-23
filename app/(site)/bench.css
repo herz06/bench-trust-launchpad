@@ -1,4 +1,4 @@
-/* Bench product styles: the design from the prototype, as class rules. Every color is a variable in the color block below, and the rules name only variables. */
+/* Bench product styles: the design from the prototype, as class rules. Two themes, light and dark: every color is a variable in the two blocks below, and the rules name only variables. */
 /* Element defaults stay in a layer, so Tailwind utilities on the existing dialogs still win. */
 @layer base {
   button,input{font:inherit;color:inherit}
@@ -15,7 +15,7 @@
   --font-mono:var(--font-jetbrains),"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
   --r:12px;
 }
-/* The colors: every color the rules use is a variable here, and each value is the color its rules had before. The block stays outside any layer, so it wins over Tailwind's base layer; site.css maps the variables to Tailwind colors for the components. */
+/* The colors, once per theme (dark mode since 2026-11-23: the switch in the header, theme-switch.tsx, sets data-theme on <html>; light until a member switches). Every variable in the light block has one in the dark block, and each light value is the color its rules had before (app/components/site/theme-tokens.test.ts). Both blocks stay outside any layer, so they win over Tailwind's base layer; site.css maps them to Tailwind colors for the components. */
 /* theme: light */
 :root{
   color-scheme:light;
@@ -94,6 +94,7 @@
   --gap:#fff;            /* between an avatar and its ring: the surface it sits on */
   --gap-mint:#fff;       /* the same on a mint row */
   --rim:#FFFFFF;         /* the edge of a glass dialog */
+  --chart-edge:currentColor;
   --scrim:rgba(0,0,0,.55);
   --scrim-soft:rgba(0,43,47,.35);
   --scrim-ink:#002B2F;
@@ -108,6 +109,95 @@
   --sh-qr:0 8px 30px rgba(0,43,47,.08);
   --sh-seg:0 1px 2px rgba(0,43,47,.08);
   --sh-soon:0 1px 2px rgba(0,0,0,.05);
+  --sh-dot:0 0 0 2px rgba(255,255,255,.2);
+}
+/* theme: dark. A teal-black from the brand's deep teal. Same structure as light: flat surfaces divided by thin lines, tinted bands and soft buttons; what floats is a step lighter, with a hairline edge in its shadow because shadows don't show on dark. Text at least 4.5:1 on every surface it sits on. */
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --bg:#0A1A1C;
+  --raised:#11282B;
+  --surface:#0F2427;
+  --surface-2:#163235;
+  --mint:#0F2427;
+  --soft:#163235;
+  --soft2:#1D3D40;
+  --menu-hl:#1D3D40;
+  --chip:#1A383B;
+  --seg-on:#2A4D50;
+  --field:#0D2023;
+  --field-hover:#142D30;
+  --ok-soft:rgba(61,201,185,.12);
+  --deep:#E4EFEE;
+  --fg:#E4EFEE;
+  --ink:#E4EFEE;
+  --ink70:rgba(228,239,238,.78);
+  --ink60:rgba(228,239,238,.7);
+  --ink55:rgba(228,239,238,.66);
+  --ink50:rgba(228,239,238,.6);
+  --ink45:rgba(228,239,238,.58);
+  --ink35:rgba(228,239,238,.52);
+  --ink30:rgba(228,239,238,.4);
+  --ink25:rgba(228,239,238,.34);
+  --ink15:rgba(228,239,238,.2);
+  --ink12:rgba(228,239,238,.16);
+  --ink10:rgba(228,239,238,.12);
+  --ink08:rgba(228,239,238,.09);
+  --muted:#9BB0AE;
+  --faint:#8BA09E;
+  --line:rgba(228,239,238,.12);
+  --trackline:#3E5B5D;
+  --tracktext:#93ABAD;
+  --on-ink:#072023;
+  --on-color:#fff;
+  --teal:#00806F;
+  --brand:#00806F;
+  --brand-text:#3DC9B9;
+  --teal-text:#3DC9B9;
+  --brand-strong:#3DC9B9;
+  --teal-soft:rgba(61,201,185,.1);
+  --live-soft:rgba(61,201,185,.14);
+  --on-teal:#FFFFFF;
+  --up:#3DC9B9;
+  --down:#F07272;
+  --warn:#E3AE45;
+  --warn-soft:rgba(227,174,69,.14);
+  --red:#D93036;
+  --red-deep:rgba(217,48,54,.16);
+  --fail:#F07272;
+  --fail-fill:#D93036;
+  --error:#F07272;
+  --pulled:#F25C61;
+  --pulled-more:#C02E35;
+  --sell:#A3242B;
+  --sell-hover:#D93036;
+  --dash:#2F6B66;
+  --note-bg:rgba(227,174,69,.12);
+  --note-line:rgba(227,174,69,.3);
+  --over-pic:rgba(17,40,43,.85);
+  --over-pic-fg:rgba(228,239,238,.8);
+  --over-band:rgba(17,40,43,.7);
+  --over-band-hover:#1D3D40;
+  --wb-1:#183538;
+  --wb-2:#0F2427;
+  --wb-3:#11282B;
+  --gap:#0A1A1C;
+  --gap-mint:#0F2427;
+  --rim:rgba(228,239,238,.16);
+  --chart-edge:rgba(228,239,238,.12);
+  --scrim:rgba(0,0,0,.65);
+  --scrim-soft:rgba(0,0,0,.55);
+  --scrim-ink:#000;
+  --veil:rgba(0,0,0,.25);
+  --sh-toast:0 8px 30px rgba(0,0,0,.5);
+  --sh-sugg:0 12px 30px rgba(0,0,0,.5);
+  --sh-modal:0 0 0 1px rgba(228,239,238,.12),0 24px 60px rgba(0,0,0,.6);
+  --sh-dialog:0 0 0 1px rgba(228,239,238,.12),0 24px 80px rgba(0,0,0,.6);
+  --sh-glass:0 30px 90px rgba(0,0,0,.6);
+  --sh-menu:0 12px 40px rgba(0,0,0,.5);
+  --sh-popup:0 16px 48px rgba(0,0,0,.5);
+  --sh-qr:0 8px 30px rgba(0,0,0,.3);
+  --sh-seg:0 1px 2px rgba(0,0,0,.4);
+  --sh-soon:0 1px 2px rgba(0,0,0,.3);
   --sh-dot:0 0 0 2px rgba(255,255,255,.2);
 }
 
@@ -878,3 +968,26 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .mt-head .mt-label{color:var(--ink);font-weight:500}
 /* The trusted sale's page: the info box under the deposit box (sale-view.tsx). */
 .tp-side .ts-panel{margin:0}
+
+/* Dark mode (2026-11-23). The logo in both themes: shared.tsx renders each picture twice, the dark one and the white one, and only the one for the theme shows (without JavaScript the light one; !important because .logo img and .colo-mark set display). */
+:root[data-theme="dark"] .on-light,:root:not([data-theme="dark"]) .on-dark{display:none!important}
+/* The light/dark switch (theme-switch.tsx): in the header left of Deposit, round and as soft as the Deposit button, the same on every page; its icon is a moon in light mode and a sun in dark mode. Where the header has no room for it, it moves into the account menu by Deposit, or into the footer when signed out (no menu then): up to 740 px wide, and up to 1024 px when the header holds Deposit, the balance and the portfolio (.with-wallet), which need more room. Measured: below those widths the switch would squeeze the logo. */
+.top-right .btn.theme-btn{width:40px;height:40px;min-height:40px;padding:0;justify-content:center;flex:none;background:var(--soft);border-color:var(--soft);color:var(--ink)}
+.top-right .btn.theme-btn:hover{background:var(--soft2);border-color:var(--soft2);color:var(--ink)}
+.theme-ic{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.theme-ic-sun,:root[data-theme="dark"] .theme-ic-moon{display:none}
+:root[data-theme="dark"] .theme-ic-sun{display:block}
+.pmenu-row.pmenu-theme{display:none}
+.pmenu-theme .switch-track{margin-left:auto}
+.switch-track{position:relative;flex:none;width:32px;height:18px;border-radius:999px;background:var(--ink55);transition:background .15s}
+.switch-track::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:var(--on-color);box-shadow:var(--sh-seg);transition:transform .15s}
+:root[data-theme="dark"] .switch-track{background:var(--brand)}
+:root[data-theme="dark"] .switch-track::after{transform:translateX(14px)}
+.foot-theme{display:none;align-items:center;gap:10px;border:0;background:none;padding:0;color:inherit;font:inherit;cursor:pointer}
+@media (max-width:740px){.top-right .btn.theme-btn{display:none}.pmenu-row.pmenu-theme{display:flex}.foot-theme{display:inline-flex}}
+@media (max-width:1024px){.top-right .btn.theme-btn.with-wallet{display:none}.pmenu-row.pmenu-theme.with-wallet{display:flex}}
+/* A dialog's other buttons (Cancel, Close) take the dialog's own surface: dialogs open outside the pages' containers, where the soft style of .btn doesn't reach, and the page's color would look like a hole in a dark dialog. In light both are white. */
+.modal .btn:not(.primary){background:var(--raised)}
+/* The chart's frame and its devnet note (token-chart.tsx) draw their border in the text color: the classes it has from the dev pages mean nothing here. A thin line in dark instead of a bright one; in light the same as before. The frame keeps the light color scheme of Birdeye's page, so the browser paints no white backdrop behind it while it loads in dark. */
+.tp-chart>*{border-color:var(--chart-edge)}
+.tp-chart>iframe{color-scheme:normal}

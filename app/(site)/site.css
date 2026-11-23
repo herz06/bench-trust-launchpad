@@ -5,8 +5,10 @@
 }
 
 /*
- * The colors of bench.css's variables as Tailwind colors, so the components
- * write `text-ink/60` or `bg-raised` and keep no color of their own.
+ * The colors of bench.css's two theme blocks as Tailwind colors, so the
+ * components write `text-ink/60` or `bg-raised` and follow the light/dark
+ * switch: no color of their own, and no `dark:` classes (those follow the
+ * device, not the switch).
  */
 @theme inline {
   --color-page: var(--bg);
@@ -16,7 +18,7 @@
   --color-field-hover: var(--field-hover);
   --color-ok-soft: var(--ok-soft);
   --color-ink: var(--ink);
-  /* Faint ink, as variables of their own. */
+  /* Faint ink that stays readable in dark, where `ink/35` wouldn't. */
   --color-ink35: var(--ink35);
   --color-ink50: var(--ink50);
   --color-on-ink: var(--on-ink);

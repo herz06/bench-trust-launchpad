@@ -34,7 +34,13 @@ export default async function SiteLayout({
   // signed-out page flash.
   const me = await loadMe();
   return (
-    <html lang="en" className={`${inter.variable} ${jetBrainsMono.variable}`}>
+    // The theme's script sets data-theme and color-scheme on <html> before
+    // React starts (site-providers.tsx): React is told not to mind.
+    <html
+      lang="en"
+      className={`${inter.variable} ${jetBrainsMono.variable}`}
+      suppressHydrationWarning
+    >
       <body>
         <SiteProviders initial={me}>{children}</SiteProviders>
       </body>

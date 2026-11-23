@@ -440,7 +440,6 @@ function LivePage({
             source={market.chart}
             mint={token.mint}
             pool={token.pool}
-            theme="light"
             className="h-full w-full"
           />
         </div>

@@ -12,6 +12,7 @@ import { DepositDialog } from "./deposit-dialog";
 import { ProfileMenu } from "./profile-menu";
 import { Logo } from "./shared";
 import { SiteFooter } from "./site-footer";
+import { ThemeSwitch } from "./theme-switch";
 
 export type AppView =
   "connect" | "trade" | "leaderboard" | "profile" | "token" | "terms";
@@ -35,6 +36,7 @@ function TopRight({ profileActive }: { profileActive: boolean }) {
             {error}
           </span>
         )}
+        <ThemeSwitch />
         <button
           type="button"
           className="btn primary"
@@ -62,6 +64,7 @@ function TopRight({ profileActive }: { profileActive: boolean }) {
   if (!me.wallet)
     return (
       <div className="top-right">
+        <ThemeSwitch />
         <ProfileMenu
           handle={`@${me.handle}`}
           image={me.avatarUrl}
@@ -76,13 +79,15 @@ function TopRight({ profileActive }: { profileActive: boolean }) {
 }
 
 /**
- * The header's right side for a member with a wallet: the Deposit button,
- * the balance and the portfolio (docs/README__Bench.md, Header), in
+ * The header's right side for a member with a wallet: the light/dark
+ * switch, the Deposit button, the balance and the portfolio
+ * (docs/README__Bench.md, Header), in
  * dollars, read by the member's own browser from the chain
  * (app/lib/hooks/use-portfolio.ts), then the account menu. **On a phone**
- * (bench.css) the button and the two figures are left out, and Deposit is
- * in the account menu instead, with the balance beside it (decided
- * 2026-11-12): the tabs keep their room. One deposit dialog serves both.
+ * (bench.css) the switch, the button and the two figures are left out, and
+ * Deposit is in the account menu instead, with the balance beside it
+ * (decided 2026-11-12), and the switch under it (2026-11-23): the tabs keep
+ * their room. One deposit dialog serves both.
  */
 function WalletTopRight({
   me,
@@ -116,6 +121,7 @@ function WalletTopRight({
   const portfolio = figure(worth);
   return (
     <div className="top-right">
+      <ThemeSwitch withWallet />
       <button
         type="button"
         className="btn sm dep-btn"

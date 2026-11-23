@@ -1,6 +1,5 @@
 "use client";
 
-import Image from "next/image";
 import { usePathname } from "next/navigation";
 import { useEffect, useReducer, useRef, useState, type FormEvent } from "react";
 import { Dialog } from "radix-ui";
@@ -32,7 +31,7 @@ import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { Modal } from "./bench-ui";
-import logoText from "./assets/logo-text.svg";
+import { LogoImage } from "./shared";
 
 /** What a failed request is told as: Bench's own sentence, or a general one. */
 const sentenceOf = (cause: unknown, fallback: string) =>
@@ -102,7 +101,7 @@ function TermsGate() {
           onInteractOutside={(event) => event.preventDefault()}
         >
           <div className="welcome-band">
-            <Image src={logoText} alt="Bench" width={112} height={24} />
+            <LogoImage />
             <button
               type="button"
               className="welcome-x"

@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
 import { useSession } from "@/app/lib/session/session";
 import { Avatar } from "./bench-ui";
+import { ThemeMenuItem } from "./theme-switch";
 import { WithdrawDialog } from "./withdraw-dialog";
 
 function shortWallet(address: string) {
@@ -166,6 +167,9 @@ export function ProfileMenu({
                 </span>
               </DropdownMenu.Item>
             )}
+
+            {/* Where the header has no room for the switch (bench.css: .pmenu-theme). */}
+            <ThemeMenuItem withWallet={deposit !== undefined} />
 
             {walletAddress && (
               <DropdownMenu.Item

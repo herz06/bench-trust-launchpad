@@ -24,8 +24,9 @@ export type BirdeyeChartTheme = "dark" | "light";
 
 /**
  * The widget's theme for the site's own, as the site's light/dark switch
- * has it: light where the site is light, dark otherwise. Dark is the
- * site's default, and what holds before the browser knows.
+ * has it: light where the site is light, dark otherwise. Dark is what holds
+ * before the browser knows, as on the dev pages, which open dark; the real
+ * pages open light (site-providers.tsx).
  */
 export function chartThemeForSite(
   siteTheme: string | undefined
