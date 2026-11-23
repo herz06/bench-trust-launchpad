@@ -13,7 +13,7 @@
 - People outside the network can still sign up, hold a balance and trade live tokens like anyone else. Without connections they have no trusted-sale access and no on-chain token.
 - **As built (2026-11-12):**
     - An invite is sent, and accepted, in one database transaction each, with a lock per pair of people: two requests at once leave one invite and one connection.
-    - A member can send 50 invites in 24 hours.
+    - A member can send 20 invites in 24 hours (decided 2026-11-23; 50 until then). Accepting has no limit.
     - Someone who has already been invited by the other person is pointed to that invite instead of sending a second one.
     - Only the invited X account can accept an invite.
     - The browser sends a handle and nothing else, and never learns an X account's id. The suggestions shown while a handle is typed come from twitterapi.io too. They say nothing about Bench: not whether an account is a member.
