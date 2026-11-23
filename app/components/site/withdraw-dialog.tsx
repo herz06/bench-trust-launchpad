@@ -22,7 +22,7 @@ import { useTransactionPopup } from "./transaction-popup-provider";
 import { ResponsiveDialog } from "./ui/responsive-dialog";
 
 const INPUT_CLASS =
-  "w-full rounded-xl border border-[#002B2F]/10 bg-[#F4F8F7] px-4 py-3 text-sm text-[#002B2F] outline-none transition placeholder:text-[#002B2F]/40 focus:border-[#008B7F]/50 focus:bg-white";
+  "w-full rounded-xl border border-ink/10 bg-field px-4 py-3 text-sm text-ink outline-none transition placeholder:text-ink/40 focus:border-brand/50 focus:bg-raised";
 
 /** "devnet" as a name: "Devnet". */
 function clusterName(cluster: string): string {
@@ -159,7 +159,7 @@ function WithdrawForm({
         submit();
       }}
     >
-      <label className="flex flex-col gap-1.5 text-sm font-medium text-[#002B2F]">
+      <label className="flex flex-col gap-1.5 text-sm font-medium text-ink">
         To address
         <input
           className={`${INPUT_CLASS} font-mono`}
@@ -175,7 +175,7 @@ function WithdrawForm({
           spellCheck={false}
         />
         {newAddress && (
-          <span className="text-xs font-normal text-[#002B2F]/60">
+          <span className="text-xs font-normal text-ink/60">
             Nothing lives at this address yet: check it before you send.
           </span>
         )}
@@ -184,7 +184,7 @@ function WithdrawForm({
       <div className="flex flex-col gap-1.5">
         <label
           htmlFor="withdraw-amount"
-          className="text-sm font-medium text-[#002B2F]"
+          className="text-sm font-medium text-ink"
         >
           Amount in SOL
         </label>
@@ -203,7 +203,7 @@ function WithdrawForm({
           />
           <button
             type="button"
-            className="absolute right-3 top-1/2 -translate-y-1/2 text-sm font-medium text-[#00766C] disabled:opacity-40"
+            className="absolute right-3 top-1/2 -translate-y-1/2 text-sm font-medium text-brand-strong disabled:opacity-40"
             disabled={most === null || most === 0n}
             onClick={() => {
               if (most === null) return;
@@ -214,7 +214,7 @@ function WithdrawForm({
             Max
           </button>
         </div>
-        <p className="m-0 text-xs text-[#002B2F]/60">
+        <p className="m-0 text-xs text-ink/60">
           {balance === null
             ? "Loading your balance…"
             : `Available: ${money(balance)}`}
@@ -225,7 +225,7 @@ function WithdrawForm({
       </div>
 
       {shown && (
-        <p role="alert" className="m-0 text-sm text-[#B4322B]">
+        <p role="alert" className="m-0 text-sm text-error">
           {shown}
         </p>
       )}

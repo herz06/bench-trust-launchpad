@@ -18,7 +18,7 @@ Open [http://localhost:3002](http://localhost:3002): the home page, with "Sign i
 
 ## What's Included
 
-- **The real pages** (`app/(site)/`): the header with its tabs, sign-in and the account menu, and the pages behind them, which `docs/docs-index.md` (step 9) lists part by part. They have one light theme and their own root layout and stylesheet (`app/(site)/bench.css`).
+- **The real pages** (`app/(site)/`): the header with its tabs, sign-in and the account menu, and the pages behind them, which `docs/docs-index.md` (step 9) lists part by part. They have a light and a dark theme (a switch in the header; light until a member switches) and their own root layout and stylesheet (`app/(site)/bench.css`, every color a variable of the two themes).
 - **The dev pages** (`app/dev/`, `next dev` only): market data, the pull, pull keys and the fake X login, with a root layout of their own and a light/dark switch. No production build contains them (`npm run check:production-build`).
 - **Sign in with X** through Turnkey, and a session the pages read with `useSession()` (`app/lib/session/`).
 - **The `bench` program** and its Codama-generated client (`app/generated/bench`), with the routes and browser helpers for each of its instructions (sections below).
@@ -41,7 +41,7 @@ Open [http://localhost:3002](http://localhost:3002): the home page, with "Sign i
 ├── app/
 │   ├── (site)/                 # The real pages, with their root layout
 │   │   ├── layout.tsx          # Fonts, stylesheets, who is signed in
-│   │   ├── bench.css           # The pages' stylesheet (one light theme)
+│   │   ├── bench.css           # The pages' stylesheet (light and dark)
 │   │   └── …/page.tsx          # Home, trade, token, profile, leaderboard
 │   ├── dev/                    # The dev pages (`next dev` only)
 │   │   └── layout.dev.tsx      # Their root layout and light/dark switch

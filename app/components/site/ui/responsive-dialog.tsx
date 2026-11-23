@@ -89,17 +89,17 @@ export function ResponsiveDialog({
 }) {
   const isDesktop = useIsDesktop();
   const overlayClassName = blocking
-    ? "fixed inset-0 z-[200] bg-[#002B2F]/25 backdrop-blur-md"
-    : "fixed inset-0 z-50 bg-[#002B2F]/35 backdrop-blur-[2px]";
+    ? "fixed inset-0 z-[200] bg-scrim-ink/25 backdrop-blur-md"
+    : "fixed inset-0 z-50 bg-scrim-ink/35 backdrop-blur-[2px]";
   const contentLayer = blocking ? "z-[201]" : "z-50";
   const surface = blocking
-    ? "border border-white/70 bg-white/95 shadow-[0_30px_90px_rgba(0,43,47,0.22)]"
-    : "bg-white shadow-[0_24px_80px_rgba(0,43,47,0.24)]";
+    ? "border border-rim/70 bg-raised/95 [box-shadow:var(--sh-glass)]"
+    : "bg-raised [box-shadow:var(--sh-dialog)]";
   const expandButton = onExpandedChange && (
     <button
       type="button"
       onClick={() => onExpandedChange(!expanded)}
-      className="absolute left-4 top-4 grid h-8 w-8 place-items-center rounded-full text-[#002B2F]/45 transition hover:bg-[#F3F8F7] hover:text-[#002B2F]"
+      className="absolute left-4 top-4 grid h-8 w-8 place-items-center rounded-full text-ink/45 transition hover:bg-mint hover:text-ink"
       aria-label={expanded ? "Exit full screen" : "Expand terms"}
     >
       <ExpandIcon expanded={expanded} />
@@ -112,7 +112,7 @@ export function ResponsiveDialog({
         <Dialog.Portal>
           <Dialog.Overlay className={overlayClassName} />
           <Dialog.Content
-            className={`${contentLayer} ${surface} fixed text-[#002B2F] outline-none ${
+            className={`${contentLayer} ${surface} fixed text-ink outline-none ${
               edgeToEdge ? "overflow-hidden p-0" : "p-6"
             } ${
               expanded
@@ -130,14 +130,14 @@ export function ResponsiveDialog({
               {title}
             </Dialog.Title>
             {description && (
-              <Dialog.Description className="mt-2 text-center text-sm text-[#002B2F]/55">
+              <Dialog.Description className="mt-2 text-center text-sm text-ink/55">
                 {description}
               </Dialog.Description>
             )}
             <div className={edgeToEdge ? "" : "mt-6"}>{children}</div>
             {expandButton}
             <Dialog.Close
-              className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-[#002B2F]/45 transition hover:bg-[#F3F8F7] hover:text-[#002B2F]"
+              className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-ink/45 transition hover:bg-mint hover:text-ink"
               aria-label="Close"
             >
               <CloseIcon />
@@ -153,7 +153,7 @@ export function ResponsiveDialog({
       <Drawer.Portal>
         <Drawer.Overlay className={overlayClassName} />
         <Drawer.Content
-          className={`${contentLayer} ${surface} fixed pb-[max(1.25rem,env(safe-area-inset-bottom))] text-[#002B2F] outline-none ${
+          className={`${contentLayer} ${surface} fixed pb-[max(1.25rem,env(safe-area-inset-bottom))] text-ink outline-none ${
             edgeToEdge ? "overflow-hidden px-0" : "px-5"
           } ${
             expanded
@@ -166,7 +166,7 @@ export function ResponsiveDialog({
               className={
                 edgeToEdge
                   ? "absolute left-1/2 top-3 z-10 h-1.5 w-11 -translate-x-1/2 rounded-full bg-white/65 shadow-sm"
-                  : "mx-auto mb-5 h-1.5 w-11 rounded-full bg-[#002B2F]/15"
+                  : "mx-auto mb-5 h-1.5 w-11 rounded-full bg-ink/15"
               }
             />
           )}
@@ -180,14 +180,14 @@ export function ResponsiveDialog({
             {title}
           </Drawer.Title>
           {description && (
-            <Drawer.Description className="mt-2 text-center text-sm text-[#002B2F]/55">
+            <Drawer.Description className="mt-2 text-center text-sm text-ink/55">
               {description}
             </Drawer.Description>
           )}
           <div className={edgeToEdge ? "" : "mt-6"}>{children}</div>
           {expandButton}
           <Drawer.Close
-            className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-[#002B2F]/45 transition hover:bg-[#F3F8F7] hover:text-[#002B2F]"
+            className="absolute right-4 top-4 grid h-8 w-8 place-items-center rounded-full text-ink/45 transition hover:bg-mint hover:text-ink"
             aria-label="Close"
           >
             <CloseIcon />

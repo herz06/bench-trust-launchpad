@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { XLogoIcon } from "./bench-ui";
+import { FooterThemeSwitch } from "./theme-switch";
 
-const link = "inline-flex items-center gap-2 transition hover:text-[#008B7F]";
+const link = "inline-flex items-center gap-2 transition hover:text-brand-text";
 
 function TelegramLogo() {
   return (
@@ -22,13 +23,15 @@ function TelegramLogo() {
  * The site's footer, taken from phase 1 (Bench-games/frontend_demo,
  * apps/frontend/src/components/site-footer.tsx; the user, 2026-11-14:
  * "only the footer"): the same links as the bench.markets footer, in the
- * light style. It stands at the end of the page, after everything else,
- * and doesn't stay in place while the page scrolls (app-shell.tsx).
+ * site's light or dark theme. It stands at the end of the page, after
+ * everything else, and doesn't stay in place while the page scrolls
+ * (app-shell.tsx). Where the header has no room for the light/dark switch
+ * and the visitor isn't signed in, the switch is here (theme-switch.tsx).
  */
 export function SiteFooter() {
   return (
-    <footer className="site-footer border-t border-[#002B2F]/8 bg-white">
-      <div className="mx-auto flex w-[min(100%-32px,1180px)] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 py-3.5 text-[13px] text-[#002B2F]/65 sm:w-[min(100%-64px,1180px)] sm:gap-x-8 sm:gap-y-4 sm:py-[22px] sm:text-sm">
+    <footer className="site-footer border-t border-ink/8 bg-page">
+      <div className="mx-auto flex w-[min(100%-32px,1180px)] flex-wrap items-center justify-between gap-x-5 gap-y-2.5 py-3.5 text-[13px] text-ink/65 sm:w-[min(100%-64px,1180px)] sm:gap-x-8 sm:gap-y-4 sm:py-[22px] sm:text-sm">
         <nav
           aria-label="Community"
           className="flex flex-wrap items-center gap-4 sm:gap-6"
@@ -52,6 +55,7 @@ export function SiteFooter() {
             <TelegramLogo />
           </a>
         </nav>
+        <FooterThemeSwitch />
         <nav
           aria-label="Legal"
           className="flex flex-wrap items-center gap-4 sm:gap-6"
