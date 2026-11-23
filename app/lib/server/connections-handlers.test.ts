@@ -384,7 +384,7 @@ describe("POST /api/connections/invites", () => {
     const limit = new InviteError(
       "daily_limit",
       429,
-      "You can send up to 50 invites a day. Try again tomorrow."
+      "You can send up to 20 invites a day. Try again tomorrow."
     );
     const response = await handleInvite(
       post("/api/connections/invites", { handle: "mira" }),
@@ -504,7 +504,7 @@ describe("POST /api/connections/invites", () => {
         new InviteError(
           "daily_limit",
           429,
-          "You can send up to 50 invites a day."
+          "You can send up to 20 invites a day."
         ),
         429,
       ],
