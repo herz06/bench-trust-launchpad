@@ -956,6 +956,9 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .how-img{height:auto;aspect-ratio:1068/720}
 .how-body p{min-height:96px}
 @media (max-width:480px){.how-body p{min-height:144px}}
+/* How it works fits the window (2026-11-23; the user, of a scrollbar on its right side in both themes: it "shouldn't be there"). The dialog is about 0.674 × its width + 277 px tall (the picture whole, 1068 × 720, then the text, four lines down to 360 px wide, and the buttons) and keeps 16 px above and below: on a window under 594 px tall it narrows to fit, down to 360 px wide (a window of about 551 px). Below that it still scrolls, without a scrollbar. */
+.how{width:min(calc(100% - 32px),420px,max(360px,calc((100dvh - 311px) * 1.4833)));scrollbar-width:none}
+.how::-webkit-scrollbar{display:none}
 /* The Trade page's connections: up to five pictures stacked close in a stack of one width, the count always beside it on one line (trade-view.tsx). */
 .backers{flex-wrap:nowrap}
 .backers .bstack{width:62px;flex:none}
