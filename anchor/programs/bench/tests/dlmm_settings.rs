@@ -43,23 +43,6 @@ fn world() -> (Launchpad, Keypair) {
     (pad, admin)
 }
 
-/// The step DAMM v2's template takes for `m0`: the largest with
-/// `(10_000 + 19 * step)^2 * m0 <= 98_240 SOL * 10^8` (`docs/fee-schedule.md`).
-fn damm_fee_step(m0: u64) -> u32 {
-    const LIMIT: u128 = 98_240_000_000_000 * 10_000 * 10_000;
-    let fits = |step: u128| (10_000 + 19 * step).pow(2) * u128::from(m0) <= LIMIT;
-    let (mut low, mut high) = (0u128, 1u128 << 31);
-    while high - low > 1 {
-        let middle = (low + high) / 2;
-        if fits(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    low as u32
-}
-
 /// An account of `owner` holding `data`, at a new address.
 fn planted(pad: &mut Launchpad, owner: Pubkey, data: Vec<u8>) -> Pubkey {
     let address = Pubkey::new_unique();
@@ -363,7 +346,7 @@ fn the_switch_moves_to_dlmm_pro_only_once_it_can_launch_there() {
 
 #[test]
 fn the_switch_knows_two_amms_and_one_admin() {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     let admin = pad.env.admin.insecure_clone();
     let a = admin.pubkey();
     for unknown in [2u8, 3, 255] {

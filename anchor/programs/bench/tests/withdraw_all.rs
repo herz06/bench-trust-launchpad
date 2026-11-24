@@ -13,7 +13,7 @@ use solana_sdk::signature::{Keypair, Signer};
 
 /// A launched token with a treasury set, as on a live deployment.
 fn live(deposits: &[u64]) -> Launchpad {
-    let (mut pad, _) = Launchpad::live(deposits);
+    let (mut pad, _) = Launchpad::damm_live(deposits);
     pad.set_treasury();
     pad
 }
@@ -230,7 +230,7 @@ fn chrome_s_extra_member_is_accepted() {
 fn a_token_that_isn_t_live_can_t_be_pulled() {
     // Closed but not launched: there is no launch record, so the accounts
     // don't even load.
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     fails_on_account(
@@ -417,7 +417,7 @@ fn a_payout_an_empty_wallet_can_t_take_waits_for_the_next_pull() {
 #[test]
 fn a_pull_never_depends_on_bench_s_fee_account() {
     // The smallest launch: Bench's half of the fees is 6,000 lamports.
-    let (mut pad, _) = Launchpad::live_without_treasury(&[MIN_DEPOSIT]);
+    let (mut pad, _) = Launchpad::damm_live_without_treasury(&[MIN_DEPOSIT]);
     assert_eq!(pad.env.balance(&bench_fees_pda()), 0);
     let pulled = pad.pull();
     let event = pulled_event(&pulled.meta.logs);
@@ -428,7 +428,7 @@ fn a_pull_never_depends_on_bench_s_fee_account() {
     assert!(pulled.owner_gained > MIN_DEPOSIT * 98 / 100);
 
     // A launch whose fees are worth an account: it comes to exist.
-    let (mut pad, _) = Launchpad::live_without_treasury(&[LAMPORTS_PER_SOL]);
+    let (mut pad, _) = Launchpad::damm_live_without_treasury(&[LAMPORTS_PER_SOL]);
     let pulled = pad.pull();
     let event = pulled_event(&pulled.meta.logs);
     assert_eq!(event.bench_fees, event.fees_claimed / 2);

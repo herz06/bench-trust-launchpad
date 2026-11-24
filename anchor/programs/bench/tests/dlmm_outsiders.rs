@@ -177,7 +177,7 @@ fn pool_at(pad: &Launchpad) -> (u128, i32, u128) {
 
 /// A live token whose pool a trader bought from, with SOL left to spend.
 fn bought(lamports: u64) -> (Launchpad, Trader) {
-    let (mut pad, _) = Launchpad::dlmm_live(&[SOL]);
+    let (mut pad, _) = Launchpad::live(&[SOL]);
     let trader = pad.trader();
     pad.dlmm_buy(&trader, lamports);
     pad.fund_wsol(&trader, 5 * SOL);
@@ -237,7 +237,7 @@ fn nobody_else_can_create_a_token_s_launch_pool() {
     // liquidity, for good. DLMM Pro lets only someone create it who holds
     // some of both tokens, and until the launch the program's vault holds
     // every token there is.
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
     let a = pad.dlmm_addresses();
@@ -527,7 +527,7 @@ struct Life {
 /// arrays all along the price's way and for room in the oracle, between the
 /// launch's two steps and again once the token is live.
 fn life(stranger: bool) -> (Life, Vec<u64>) {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(200 * SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();

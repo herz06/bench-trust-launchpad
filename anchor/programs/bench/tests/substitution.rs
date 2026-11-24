@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 37 instructions a world is built where the
+//! For each of the program's 36 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -538,7 +538,15 @@ fn wallet(env: &mut Env) -> Keypair {
 /// Token A (TT 31) and token B (TT 32), both with their trusted sale open
 /// and a deposit, launches open, each owner with a registered pull key.
 fn open_world() -> (Launchpad, OtherToken) {
-    let mut pad = Launchpad::new();
+    open_world_on(Launchpad::new())
+}
+
+/// The same in a world whose launches go to DAMM v2.
+fn damm_open_world() -> (Launchpad, OtherToken) {
+    open_world_on(Launchpad::damm_new())
+}
+
+fn open_world_on(mut pad: Launchpad) -> (Launchpad, OtherToken) {
     pad.deposit(MIN_DEPOSIT * 10);
     pad.register_pull_key();
     let (other, _) = pad.other_token(32, &[MIN_DEPOSIT * 10]);
@@ -550,6 +558,17 @@ fn open_world() -> (Launchpad, OtherToken) {
 fn live_world() -> (Launchpad, OtherToken, Vec<Keypair>, Vec<Keypair>) {
     let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL]);
     let (other, other_wallets) = pad.other_live_token(32, &[LAMPORTS_PER_SOL]);
+    let trader = pad.trader();
+    pad.dlmm_buy(&trader, 3 * LAMPORTS_PER_SOL);
+    let trader = pad.as_token(&other, |pad| pad.trader());
+    pad.as_token(&other, |pad| pad.dlmm_buy(&trader, 3 * LAMPORTS_PER_SOL));
+    (pad, other, wallets, other_wallets)
+}
+
+/// The same with both tokens on DAMM v2.
+fn damm_live_world() -> (Launchpad, OtherToken, Vec<Keypair>, Vec<Keypair>) {
+    let (mut pad, wallets) = Launchpad::damm_live(&[LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL]);
+    let (other, other_wallets) = pad.damm_other_live_token(32, &[LAMPORTS_PER_SOL]);
     let trader = pad.trader();
     pad.buy(&trader, 3 * LAMPORTS_PER_SOL);
     let trader = pad.as_token(&other, |pad| pad.trader());
@@ -697,7 +716,7 @@ fn cases() -> Vec<Case> {
     {
         // Bench's half of a collection waits in `bench_fees`.
         let (mut pad, _, _, _) = live_world();
-        pad.collect();
+        pad.dlmm_collect();
         let treasury = pad.env.global().treasury;
         let ix = sweep_treasury_ix(&treasury);
         let env = pad.env;
@@ -829,7 +848,7 @@ fn cases() -> Vec<Case> {
     }
     {
         // Both sales closed, neither launched.
-        let (mut pad, other) = open_world();
+        let (mut pad, other) = damm_open_world();
         pad.close();
         pad.as_token(&other, |pad| pad.close());
         let payer = pad.env.payer.insecure_clone();
@@ -971,7 +990,7 @@ fn cases() -> Vec<Case> {
 
     // ---- live tokens
     {
-        let (mut pad, other, _, _) = live_world();
+        let (mut pad, other, _, _) = damm_live_world();
         let (check, approval) = pad.pull_approval(&Opts::default());
         let payer = pad.env.payer.insecure_clone();
         let ix = pad.withdraw_all_ix(&payer.pubkey(), approval.clone());
@@ -992,7 +1011,7 @@ fn cases() -> Vec<Case> {
     {
         // Token A pulled into an outsider's liquidity, its restart owed, and
         // holders sold the price to within the finishing sell's reach.
-        let (mut pad, holder, _, _) = Launchpad::with_outside_liquidity();
+        let (mut pad, holder, _, _) = Launchpad::damm_with_outside_liquidity();
         ok(pad.try_pull());
         let near = pad.tokens_to_minimum();
         let held = pad.token_amount(&holder.tokens);
@@ -1000,7 +1019,7 @@ fn cases() -> Vec<Case> {
         // Sell until what is left to the minimum fits 0.1% of the vault.
         let sell = near.saturating_sub(vault / 1000 / 2).min(held);
         pad.sell(&holder, sell);
-        let (other, _) = pad.other_live_token(32, &[LAMPORTS_PER_SOL]);
+        let (other, _) = pad.damm_other_live_token(32, &[LAMPORTS_PER_SOL]);
         let payer = pad.env.payer.insecure_clone();
         let ix = pad.reseed_ix(&payer.pubkey());
         let theirs = pad.as_token(&other, |pad| pad.reseed_ix(&payer.pubkey()));
@@ -1017,7 +1036,7 @@ fn cases() -> Vec<Case> {
         });
     }
     {
-        let (mut pad, other, _, _) = live_world();
+        let (mut pad, other, _, _) = damm_live_world();
         let payer = pad.env.payer.insecure_clone();
         let ix = pad.claim_fees_ix(&payer.pubkey());
         let theirs = pad.as_token(&other, |pad| pad.claim_fees_ix(&payer.pubkey()));
@@ -1034,7 +1053,7 @@ fn cases() -> Vec<Case> {
         });
     }
     {
-        let (mut pad, other, _, _) = live_world();
+        let (mut pad, other, _, _) = damm_live_world();
         let payer = pad.env.payer.insecure_clone();
         let ix = pad.collect_fees_ix(&payer.pubkey());
         let theirs = pad.as_token(&other, |pad| pad.collect_fees_ix(&payer.pubkey()));
@@ -1078,7 +1097,7 @@ fn cases() -> Vec<Case> {
     // Token A (TT 31) and token B (TT 32), both closed, in a world whose new
     // launches go to DLMM Pro.
     let dlmm_closed_world = || {
-        let mut pad = Launchpad::dlmm();
+        let mut pad = Launchpad::new();
         pad.deposit(MIN_DEPOSIT * 10);
         let (other, _) = pad.other_token(32, &[MIN_DEPOSIT * 10]);
         pad.close();

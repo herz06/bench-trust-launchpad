@@ -134,7 +134,7 @@ struct World {
 
 impl World {
     fn new(seed: u64) -> Self {
-        let mut pad = Launchpad::new();
+        let mut pad = Launchpad::damm_new();
         let first = Side::new(None, pad.owner.pubkey(), pad.mint);
         let (other, _) = pad.other_token(32, &[]);
         let (owner, mint) = (other.owner.pubkey(), other.mint);

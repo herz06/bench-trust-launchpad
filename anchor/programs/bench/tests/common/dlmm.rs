@@ -184,8 +184,8 @@ impl DlmmAddresses {
         let pool = launch_pool_pda(mint, &WSOL);
         Self {
             dlmm_pool: dlmm_pool_pda(mint),
-            launch_record: pda(&[b"launch", mint.as_ref()], &PROGRAM_ID),
-            payout_vault: pda(&[b"payout_vault", mint.as_ref()], &PROGRAM_ID),
+            launch_record: launch_record_pda(mint),
+            payout_vault: payout_vault_pda(mint),
             launch_payer: pda(&[b"launch_payer", mint.as_ref()], &PROGRAM_ID),
             launch_wsol: pda(&[b"launch_wsol", mint.as_ref()], &PROGRAM_ID),
             launch_tokens: pda(&[b"launch_tokens", mint.as_ref()], &PROGRAM_ID),
@@ -440,16 +440,38 @@ pub struct Cost {
 }
 
 /// Tokens a buy of `net` lamports gets from the floor of a pool whose
-/// position holds `liquidity` from `FLOOR_SQRT_PRICE` up:
+/// position holds `liquidity` from the floor's price `p0` up:
 /// `liquidity * (1/p0 - 1/p1)` with `p1 = p0 + net / liquidity`, which is
 /// `net * liquidity * 2^128 / (p0 * (p0 * liquidity + net * 2^64))`, rounded
 /// down, in two divisions that each fit (`floor(floor(a / b) / c)` is
 /// `floor(a / (b * c))`).
-pub fn dlmm_curve_tokens(liquidity: u128, net: u64) -> u64 {
+pub fn dlmm_curve_tokens_from(floor_sqrt_price: u128, liquidity: u128, net: u64) -> u64 {
     let net = u128::from(net);
-    let reach = FLOOR_SQRT_PRICE * liquidity + (net << 64);
+    let reach = floor_sqrt_price * liquidity + (net << 64);
     let first = U256::new(net * liquidity, 0).checked_div_u128(reach).unwrap();
-    u64::try_from(first / FLOOR_SQRT_PRICE).unwrap()
+    u64::try_from(first / floor_sqrt_price).unwrap()
+}
+
+/// The same from the planned template's floor.
+pub fn dlmm_curve_tokens(liquidity: u128, net: u64) -> u64 {
+    dlmm_curve_tokens_from(FLOOR_SQRT_PRICE, liquidity, net)
+}
+
+/// The step DAMM v2's template takes for `m0`: the largest with
+/// `(10_000 + 19 * step)^2 * m0 <= 98_240 SOL * 10^8` (`docs/fee-schedule.md`).
+pub fn damm_fee_step(m0: u64) -> u32 {
+    const LIMIT: u128 = 98_240_000_000_000 * 10_000 * 10_000;
+    let fits = |step: u128| (10_000 + 19 * step).pow(2) * u128::from(m0) <= LIMIT;
+    let (mut low, mut high) = (0u128, 1u128 << 31);
+    while high - low > 1 {
+        let middle = (low + high) / 2;
+        if fits(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    low as u32
 }
 
 /// DLMM Pro's fee on a buy of `lamports` at the start of Bench's schedule:
@@ -459,17 +481,6 @@ pub fn dlmm_presale_fee(lamports: u64) -> u64 {
 }
 
 impl Launchpad {
-    /// A token (TT 31) whose owner can close, in a world whose new launches
-    /// go to DLMM Pro: the admin has set everything `Launchpad::new` sets
-    /// (with M0 = 100 SOL), then the planned DLMM Pro template and the
-    /// switch.
-    pub fn dlmm() -> Self {
-        let mut pad = Self::before_launches(31);
-        pad.open_launches_at_100_sol();
-        pad.switch_to_dlmm();
-        pad
-    }
-
     /// The admin sets DAMM v2's config, the template for M0 = 100 SOL and a
     /// treasury, then opens launches. New launches go to DAMM v2.
     pub fn open_launches_at_100_sol(&mut self) {
@@ -495,18 +506,6 @@ impl Launchpad {
     pub fn set_launch_amm(&mut self, launch_amm: u8) {
         let admin = self.env.admin.insecure_clone();
         ok(self.env.send(&[set_launch_amm_ix(&admin.pubkey(), launch_amm)], &[&admin]));
-    }
-
-    /// A token launched on DLMM Pro: one deposit per amount, the owner's
-    /// close, and both launch steps in one transaction from Bench's payer.
-    /// Returns the depositors' wallets, in order.
-    pub fn dlmm_live(deposits: &[u64]) -> (Self, Vec<Keypair>) {
-        let mut pad = Self::dlmm();
-        let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
-        pad.close();
-        let payer = pad.env.payer.insecure_clone();
-        send_dlmm_launch(&mut pad, &payer);
-        (pad, wallets)
     }
 
     pub fn dlmm_addresses(&self) -> DlmmAddresses {
@@ -557,9 +556,12 @@ impl Launchpad {
         }
     }
 
-    /// The launch's second step.
+    /// The launch's second step, with the planned template's tick arrays.
     pub fn dlmm_launch_ix(&self, payer: &Pubkey) -> Instruction {
-        let a = self.dlmm_addresses();
+        self.dlmm_launch_ix_with(payer, &self.dlmm_addresses())
+    }
+
+    pub fn dlmm_launch_ix_with(&self, payer: &Pubkey, a: &DlmmAddresses) -> Instruction {
         Instruction {
             program_id: PROGRAM_ID,
             accounts: bench::accounts::DlmmLaunch {

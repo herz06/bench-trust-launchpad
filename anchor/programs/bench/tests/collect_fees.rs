@@ -22,7 +22,7 @@ const COLLECT_FEE: u64 = 5_000;
 /// A launched token. Its treasury is set, as launches require, and the
 /// owner's wallet is empty, as most owners' are.
 fn live(deposits: &[u64]) -> Launchpad {
-    Launchpad::live(deposits).0
+    Launchpad::damm_live(deposits).0
 }
 
 // ------------------------------------------------------------------ the collection
@@ -251,7 +251,7 @@ fn a_collection_that_brings_bench_nothing_is_refused() {
 /// them earlier.
 #[test]
 fn without_a_treasury_a_small_half_can_t_be_collected() {
-    let (mut pad, _) = Launchpad::live_without_treasury(&[MIN_DEPOSIT]);
+    let (mut pad, _) = Launchpad::damm_live_without_treasury(&[MIN_DEPOSIT]);
     let pool_sol = pad.token_amount(&pad.addresses().damm_token_b_vault);
     fails_bench(pad.try_collect(), 0, BenchError::NothingToCollect);
     assert_eq!(pad.token_amount(&pad.addresses().damm_token_b_vault), pool_sol);
@@ -259,7 +259,7 @@ fn without_a_treasury_a_small_half_can_t_be_collected() {
     assert_eq!(pad.waiting(), 0);
 
     // A half worth an account creates it.
-    let (mut pad, _) = Launchpad::live_without_treasury(&[SOL]);
+    let (mut pad, _) = Launchpad::damm_live_without_treasury(&[SOL]);
     let collected = pad.collect();
     assert_eq!(pad.env.balance(&bench_fees_pda()), collected.pool_paid / 2);
     assert_eq!(pad.waiting(), collected.pool_paid - collected.pool_paid / 2);

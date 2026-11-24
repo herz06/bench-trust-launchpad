@@ -19,7 +19,7 @@ const SOL: u64 = LAMPORTS_PER_SOL;
 /// outsider who bought for 40 SOL and put those tokens, with SOL of their
 /// own, into a position in Bench's pool.
 fn with_outside_liquidity() -> (Launchpad, Trader, Trader) {
-    let (mut pad, _) = Launchpad::live(&[200 * SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[200 * SOL]);
     pad.set_treasury();
     let holder = pad.trader();
     pad.buy(&holder, 150 * SOL);
@@ -145,7 +145,7 @@ fn tokens_in(_pad: &Launchpad, position: &bench::cp_amm::accounts::Position, poo
 
 #[test]
 fn reseed_needs_a_pending_restart() {
-    let (mut pad, _) = Launchpad::live(&[SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[SOL]);
     pad.set_treasury();
     // Before any pull, and after a pull that restarted by itself.
     fails_bench(pad.try_reseed(), 0, BenchError::NoRestartPending);

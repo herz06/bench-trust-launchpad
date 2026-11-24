@@ -374,12 +374,12 @@ impl Launchpad {
         result
     }
 
-    /// A token launched with 200 SOL, a holder who bought for 150 SOL, and an
-    /// outsider who bought for 40 SOL and put those tokens, with SOL of their
-    /// own, into a position in Bench's pool. Returns the holder, the outsider
-    /// and the outsider's position.
-    pub fn with_outside_liquidity() -> (Self, Trader, Trader, Pubkey) {
-        let (mut pad, _) = Self::live(&[200 * LAMPORTS_PER_SOL]);
+    /// A token launched on DAMM v2 with 200 SOL, a holder who bought for 150
+    /// SOL, and an outsider who bought for 40 SOL and put those tokens, with
+    /// SOL of their own, into a position in Bench's pool. Returns the holder,
+    /// the outsider and the outsider's position.
+    pub fn damm_with_outside_liquidity() -> (Self, Trader, Trader, Pubkey) {
+        let (mut pad, _) = Self::damm_live(&[200 * LAMPORTS_PER_SOL]);
         let holder = pad.trader();
         pad.buy(&holder, 150 * LAMPORTS_PER_SOL);
         let outsider = pad.trader();

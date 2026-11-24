@@ -8,6 +8,7 @@
 mod common;
 
 use bench::BenchError;
+use common::dlmm::send_v1_signed;
 use common::launchpad::*;
 use common::*;
 use solana_sdk::signature::Signer;
@@ -23,19 +24,23 @@ fn a_pull_through_another_program_is_refused() {
     let mut pad = with_probe(pad);
     pad.set_treasury();
     let owner = pad.owner.insecure_clone();
+    let payer = pad.env.payer.insecure_clone();
     let (check, approval) = pad.pull_approval(&Opts::default());
-    let pull = pad.withdraw_all_ix(&pad.env.payer.pubkey(), approval);
+    let pull = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
 
-    // The same pull, valid in every other respect, called by the probe.
+    // The same pull, valid in every other respect, called by the probe. (A
+    // pull on DLMM Pro is larger than the 1,232 bytes of a legacy
+    // transaction, so both go out as version 1 transactions, as Bench sends
+    // them.)
     fails_bench(
-        pad.env.send(&[check.clone(), through_cpi(&pull)], &[&owner]),
+        send_v1_signed(&mut pad, &payer, &[&owner], &[check.clone(), through_cpi(&pull)]),
         1,
         BenchError::NotTopLevel,
     );
     assert_eq!(pad.record().unwrap().pulls, 0);
 
     // Directly, it lands.
-    ok(pad.env.send(&[check, pull], &[&owner]));
+    ok(send_v1_signed(&mut pad, &payer, &[&owner], &[check, pull]));
     assert_eq!(pad.record().unwrap().pulls, 1);
 }
 

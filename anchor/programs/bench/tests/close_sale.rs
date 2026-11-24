@@ -10,6 +10,7 @@ mod common;
 
 use anchor_lang::error::ErrorCode;
 use bench::{BenchError, SaleClosed, SalePhase, SaleReopened};
+use common::dlmm::*;
 use common::launchpad::*;
 use common::*;
 use solana_sdk::{
@@ -113,16 +114,17 @@ fn a_closed_sale_launches() {
     let (mut pad, _) = closable(&[SOL, 3 * SOL]);
     ok(close(&mut pad));
     let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
+    send_dlmm_launch(&mut pad, &payer);
     let state = pad.state();
     assert_eq!(state.phase, SalePhase::Live);
     // What launched is what the close froze.
     assert_eq!(state.presale_total, 4 * SOL);
-    let a = pad.addresses();
-    assert_eq!(pad.token_amount(&a.damm_token_b_vault), 4 * SOL);
+    let a = pad.dlmm_addresses();
+    assert_eq!(pad.token_amount(&a.reserve_y), 4 * SOL);
+    // On DLMM Pro the buy is the curve's to the base unit: 1.5% of the sale
+    // is the pool's fee, the rest buys from the floor.
     let bought = pad.token_amount(&a.payout_vault);
-    let expected = curve_tokens(4 * SOL - presale_fee(4 * SOL));
-    assert!(bought.abs_diff(expected) <= 2, "bought {bought}, the curve gives {expected}");
+    assert_eq!(bought, dlmm_curve_tokens(DLMM_LIQUIDITY, 4 * SOL - dlmm_presale_fee(4 * SOL)));
     assert_eq!(pad.record().unwrap().unpaid_tickets, 2);
 }
 
@@ -457,7 +459,7 @@ fn the_owner_can_close_again_after_a_lapse() {
     fails_bench(close(&mut pad), 0, BenchError::SaleNotOpen);
     // and it launches.
     let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
+    send_dlmm_launch(&mut pad, &payer);
     assert_eq!(pad.state().phase, SalePhase::Live);
 }
 
@@ -545,7 +547,7 @@ fn the_settings_the_close_and_the_launch_work_together() {
     // Launches aren't open: nothing is even set.
     fails_bench(close(&mut pad), 0, BenchError::LaunchesNotOpen);
     ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
-    ok(pad.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
+    ok(pad.env.send(&[set_template_ix(&a, M0_100, SQRT_MIN_PRICE_100, FEE_STEP_100)], &[&admin]));
     fails_bench(close(&mut pad), 0, BenchError::LaunchesNotOpen);
     // Depositors come and go meanwhile.
     ok(pad.withdraw(&wallet));
@@ -555,67 +557,30 @@ fn the_settings_the_close_and_the_launch_work_together() {
     fails_bench(pad.env.send(&[open_launches_ix(&a)], &[&admin]), 0, BenchError::TreasuryNotSet);
     pad.set_treasury();
     ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
-    let global = pad.env.global();
-    assert!(global.launches_open);
-    // The program computed the launch liquidity itself: the SDK's number.
-    assert_eq!(global.launch_liquidity, LAUNCH_LIQUIDITY);
+    assert!(pad.env.global().launches_open);
+
+    // New launches go to DLMM Pro once its template is set. The program
+    // worked out the rest of the template itself: the SDK's numbers.
+    load_dlmm_program(&mut pad.env);
+    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
+    ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
+    let settings = pad.dlmm_settings().unwrap();
+    assert_eq!((settings.floor_sqrt_price, settings.top_tick), (FLOOR_SQRT_PRICE, TOP_TICK));
+    assert_eq!((settings.target_increase_bps, settings.order_sale_tokens), (TARGET_BPS, ORDER_SALE_TOKENS));
 
     ok(close(&mut pad));
     assert_eq!(pad.state().phase, SalePhase::Closed);
     let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
+    send_dlmm_launch(&mut pad, &payer);
     assert_eq!(pad.state().phase, SalePhase::Live);
-    let bought = pad.token_amount(&pad.addresses().payout_vault);
-    let expected = curve_tokens(SOL - presale_fee(SOL));
-    assert!(bought.abs_diff(expected) <= 2, "bought {bought}, the curve gives {expected}");
+    // DLMM Pro made the SDK's liquidity of the supply, and the buy is the
+    // curve's to the base unit.
+    assert_eq!(pad.dlmm_pool().0.liquidity, DLMM_LIQUIDITY);
+    let bought = pad.token_amount(&pad.dlmm_addresses().payout_vault);
+    assert_eq!(bought, dlmm_curve_tokens(DLMM_LIQUIDITY, SOL - dlmm_presale_fee(SOL)));
     assert_eq!(pad.record().unwrap().tokens_bought, bought);
 
     // Live: the trusted sale is over for good.
     fails_bench(pad.withdraw(&wallet), 0, BenchError::SaleNotOpen);
     fails_bench(close(&mut pad), 0, BenchError::SaleNotOpen);
-}
-
-/// A template the program accepts must launch: DAMM v2 takes the starting
-/// price, the liquidity the program computed and the fee step, and the
-/// presale buys along that template's curve, to the base unit. (Python's
-/// numbers, as in `settings.rs`.)
-#[test]
-fn a_token_launches_on_whatever_template_the_program_accepted() {
-    let templates: [(u64, u128, u32); 5] = [
-        (1_000_000, 4_025_409_573_488_193, 5_216_110),            // 0.001 SOL
-        (1_000_000_000, 127_294_627_672_696_395, 164_438),         // 1 SOL
-        (M0, SQRT_MIN_PRICE, FEE_STEP_BPS),                        // 50 SOL
-        (1_000_000_000_000, 4_025_409_573_488_193_887, 4_690),     // 1,000 SOL
-        (97_000_000_000_000, 39_645_686_483_273_928_714, 3),       // 97,000 SOL
-    ];
-    for (number, (m0, sqrt_min_price, step)) in (1u32..).zip(templates) {
-        let mut pad = Launchpad::before_launches(number);
-        let admin = pad.env.admin.insecure_clone();
-        let a = admin.pubkey();
-        ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
-        ok(pad.env.send(&[set_template_ix(&a, m0, sqrt_min_price, step)], &[&admin]));
-        pad.set_treasury();
-        ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
-        let presale = 2 * SOL;
-        pad.deposit(presale);
-        pad.register_pull_key();
-        ok(close(&mut pad));
-        let payer = pad.env.payer.insecure_clone();
-        let sent = send_launch(&mut pad, &payer);
-        assert_eq!(pad.state().phase, SalePhase::Live, "M0 {m0}");
-        let a = pad.addresses();
-        let bought = pad.token_amount(&a.payout_vault);
-        let expected = curve_tokens_from(m0, sqrt_min_price, presale - presale_fee(presale));
-        assert!(
-            bought.abs_diff(expected) <= 2,
-            "M0 {m0}: bought {bought}, the curve gives {expected}"
-        );
-        // The whole supply went into the position.
-        let left = pad.token_amount(&token_vault_pda(&pad.mint));
-        assert_eq!(pad.token_amount(&a.damm_token_a_vault), SUPPLY - left - bought, "M0 {m0}");
-        println!(
-            "M0 {m0} lamports: launched with {} compute units; bought {bought} (curve {expected}); {left} left in the vault",
-            sent.compute_units
-        );
-    }
 }

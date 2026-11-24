@@ -11,7 +11,7 @@
 mod common;
 
 use bench::math::U256;
-use bench::{dlmm_pro, BenchError, FeesClaimed, Pulled};
+use bench::{dlmm_pro, BenchError, ClientData, FeesClaimed, Pulled};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::payouts::stranger;
@@ -21,7 +21,7 @@ use litesvm::types::TransactionMetadata;
 use solana_sdk::{
     instruction::{Instruction, InstructionError},
     pubkey::Pubkey,
-    signature::Signer,
+    signature::{Keypair, Signer},
     transaction::TransactionError,
 };
 
@@ -42,7 +42,7 @@ const CLAIM_FEE: u64 = 10_000;
 /// A launched token. Its treasury is set, as launches require, and the
 /// owner's wallet is empty, as most owners' are.
 fn live(deposits: &[u64]) -> Launchpad {
-    Launchpad::dlmm_live(deposits).0
+    Launchpad::live(deposits).0
 }
 
 /// A live token whose trusted sale was `presale` and which a trader then
@@ -128,6 +128,7 @@ fn a_pull_pays_the_owner_everything_lands_on_the_floor_and_puts_the_tokens_back(
     assert_eq!(pool_sol, 23 * SOL);
     assert_eq!(pad.env.balance(&owner), 0);
     assert_eq!(pad.waiting(), 0);
+    let counter_before = pad.env.pull_keys(&owner).unwrap().counter;
 
     let out = pad.dlmm_pull();
     println!(
@@ -199,6 +200,9 @@ fn a_pull_pays_the_owner_everything_lands_on_the_floor_and_puts_the_tokens_back(
     assert_eq!(pad.waiting(), 0);
     assert_eq!(out.payer_spent, PULL_FEE);
     assert!(out.trace <= MAX_TRACE);
+
+    // The approval is used up.
+    assert_eq!(pad.env.pull_keys(&owner).unwrap().counter, counter_before + 1);
 }
 
 #[test]
@@ -263,6 +267,54 @@ fn the_token_trades_on_after_a_pull_and_every_later_pull_lands_on_the_floor() {
         assert!(result.is_err(), "a sale on the floor landed");
     }
     assert_eq!(pad.record().unwrap().pulls, pulls);
+}
+
+/// From the smallest launch to a very large one, a pull right after the
+/// launch pays out the trusted sale less the fee's other shares: what the
+/// sale's buy left in the position, and the owner's half of the position's
+/// part of its fee.
+#[test]
+fn every_size_of_launch_pulls_and_lands_on_the_floor() {
+    for deposit in [MIN_DEPOSIT, SOL / 10, 50 * SOL, 10_000 * SOL] {
+        let mut pad = live(&[deposit]);
+        // The sale paid 1.5%, and the position holds the rest of it, a
+        // lamport of rounding aside.
+        let fee = dlmm_presale_fee(deposit);
+        let held = position_sol(&pad);
+        assert!(held <= deposit - fee && held + 1 >= deposit - fee, "deposit {deposit}: the position holds {held}");
+
+        let out = pad.dlmm_pull();
+        let event = pulled(&out.meta);
+        // A fifth of the fee is Meteora's, and Bench gets half of the rest.
+        let lp_fee = fee - fee / 5;
+        assert!(event.fees_claimed <= lp_fee && event.fees_claimed + 2 >= lp_fee, "deposit {deposit}: {}", event.fees_claimed);
+        assert_eq!(event.bench_fees, event.fees_claimed / 2, "deposit {deposit}");
+        assert_eq!(out.bench_gained, event.bench_fees, "deposit {deposit}");
+        assert_eq!((event.paid, event.kept), (out.owner_gained, pad.waiting()), "deposit {deposit}");
+        assert!(!event.restart_pending, "deposit {deposit}");
+        assert_eq!(out.payer_spent, PULL_FEE, "deposit {deposit}");
+        let got = event.paid + event.kept;
+        if held < 2 * ORDER_LAMPORTS {
+            // The smallest sale's position holds less than twice the pull's
+            // order: it stays where it is. The owner's half of the fees is
+            // too little for their empty wallet and waits.
+            assert_eq!(deposit, MIN_DEPOSIT);
+            assert_eq!(position_sol(&pad), held);
+            assert_eq!(event.tokens_sold, 0);
+            assert_eq!((event.paid, got), (0, event.fees_claimed - event.bench_fees));
+        } else {
+            // The owner gets everything else, less what the pull's own sale cost.
+            assert_on_the_floor(&pad);
+            assert_eq!(event.tokens_sold, ORDER_SALE_TOKENS, "deposit {deposit}");
+            assert_eq!(event.kept, 0, "deposit {deposit}");
+            let expected = held + event.fees_claimed - event.bench_fees;
+            assert!(got <= expected && got + 3_752 >= expected, "deposit {deposit}: the owner got {got} of {expected}");
+        }
+        println!(
+            "pull after a {deposit}-lamport launch: {} compute units, {} calls, owner {got}, Bench {}",
+            out.meta.compute_units_consumed, out.trace, event.bench_fees
+        );
+    }
 }
 
 #[test]
@@ -704,6 +756,16 @@ fn an_approval_works_once_and_only_for_this_pull() {
         1,
         BenchError::WrongPasskeyChallenge,
     );
+    // A format code that doesn't match what was signed.
+    fails_bench(
+        pad.try_dlmm_pull_with(&Opts { client_data: Some(ClientData::ChromeExtra), ..Opts::default() }),
+        1,
+        BenchError::WrongPasskeyChallenge,
+    );
+
+    // Two signatures in the check, or a high S (the precompile's refusal).
+    fails_bench(pad.try_dlmm_pull_with(&Opts { count: 2, ..Opts::default() }), 1, BenchError::BadPasskeySignature);
+    fails_at(pad.try_dlmm_pull_with(&Opts { high_s: true, ..Opts::default() }), 0);
 
     // The check must sit directly before the pull.
     let (check, approval) = pad.pull_approval(&Opts::default());
@@ -720,6 +782,13 @@ fn an_approval_works_once_and_only_for_this_pull() {
     ok(send_v1_signed(&mut pad, &payer, &[&owner], &[check.clone(), ix]));
     let ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
     fails_bench(send_v1_signed(&mut pad, &payer, &[&owner], &[check, ix]), 1, BenchError::WrongPasskeyChallenge);
+    assert_eq!(pad.record().unwrap().pulls, 1);
+}
+
+#[test]
+fn chrome_s_extra_member_is_accepted() {
+    let (mut pad, _) = traded(SOL, SOL);
+    ok(pad.try_dlmm_pull_with(&Opts { extra: CHROME_EXTRA_MEMBER.into(), ..Opts::default() }));
     assert_eq!(pad.record().unwrap().pulls, 1);
 }
 
@@ -761,6 +830,87 @@ fn the_owner_can_pay_for_their_own_pull() {
     assert_on_the_floor(&pad);
 }
 
+/// The program doesn't ask who pays or who lends the rent: an owner pulls
+/// with their wallet as both accounts and its one signature, without Bench.
+#[test]
+fn an_owner_can_pull_alone_with_their_wallet_as_both_accounts() {
+    let (mut pad, _) = traded(SOL, 3 * SOL);
+    let owner = pad.owner.insecure_clone();
+    pad.set_owner_balance(SOL);
+    let before = pad.env.balance(&owner.pubkey());
+    let bench_payer_before = pad.env.balance(&pad.env.payer.pubkey());
+    let held = position_sol(&pad);
+
+    let (check, approval) = pad.pull_approval(&Opts::default());
+    let ix = pad.dlmm_withdraw_all_ix(&owner.pubkey(), approval);
+    let meta = ok(send_v1_signed(&mut pad, &owner, &[], &[check, ix]));
+
+    // One signature and the passkey check: 10,000 lamports, out of what the
+    // pull paid them. Every lamport of rent they lent came back.
+    let event = pulled(&meta);
+    assert_eq!(event.kept, 0);
+    assert_eq!(pad.env.balance(&owner.pubkey()), before + event.paid - 10_000);
+    assert!(held + event.fees_claimed - event.paid - event.bench_fees <= 3_752);
+    assert_eq!(pad.env.balance(&pad.env.payer.pubkey()), bench_payer_before);
+    assert_eq!(pad.record().unwrap().pulls, 1);
+    assert_on_the_floor(&pad);
+}
+
+/// Bench's half goes to `["bench_fees"]` and nowhere else: the pull doesn't
+/// take another account in its place.
+#[test]
+fn another_account_in_place_of_bench_s_fee_account_is_refused() {
+    let (mut pad, _) = traded(SOL, SOL);
+    let owner = pad.owner.insecure_clone();
+    let payer = pad.env.payer.insecure_clone();
+    let someone = Keypair::new().pubkey();
+    for target in [someone, owner.pubkey(), payer.pubkey()] {
+        let (check, approval) = pad.pull_approval(&Opts::default());
+        let mut ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
+        let at = ix.accounts.iter().position(|meta| meta.pubkey == bench_fees_pda()).unwrap();
+        ix.accounts[at].pubkey = target;
+        fails_on_account(
+            send_v1_signed(&mut pad, &payer, &[&owner], &[check, ix]),
+            1,
+            anchor_lang::error::ErrorCode::ConstraintSeeds,
+            "bench_fees",
+        );
+    }
+    assert_eq!(pad.record().unwrap().pulls, 0);
+}
+
+/// Without a treasury ever set, the account Bench's share collects in doesn't
+/// exist. A share too small to create it goes to the owner instead of failing
+/// the pull; a larger one creates it. Launches open only with a treasury, so
+/// this is the state of a deployment that opened them earlier, as devnet did.
+#[test]
+fn a_pull_never_depends_on_bench_s_fee_account() {
+    // A sale of 0.003 SOL: small, yet its position holds more than twice the
+    // pull's order, so the pull takes it out. Bench's half of the fees is
+    // 18,000 lamports.
+    let (mut pad, _) = Launchpad::live_without_treasury(&[3 * MIN_DEPOSIT]);
+    assert_eq!(pad.env.balance(&bench_fees_pda()), 0);
+    let held = position_sol(&pad);
+    assert!(held >= 2 * ORDER_LAMPORTS);
+    let out = pad.dlmm_pull();
+    let event = pulled(&out.meta);
+    assert_eq!(event.bench_fees, 0);
+    assert_eq!(out.bench_gained, 0);
+    assert!(event.fees_claimed > 0);
+    assert_eq!(event.paid, out.owner_gained);
+    // Everything the position held and all of its fees, less the sale's cost.
+    assert!(held + event.fees_claimed - out.owner_gained <= 3_752);
+    assert_eq!(pad.env.balance(&bench_fees_pda()), 0);
+    assert_on_the_floor(&pad);
+
+    // A launch whose fees are worth an account: it comes to exist.
+    let (mut pad, _) = Launchpad::live_without_treasury(&[SOL]);
+    let out = pad.dlmm_pull();
+    let event = pulled(&out.meta);
+    assert_eq!(event.bench_fees, event.fees_claimed / 2);
+    assert_eq!(pad.env.balance(&bench_fees_pda()), event.bench_fees);
+}
+
 #[test]
 fn what_whoever_lends_a_pull_s_rent_has_to_hold() {
     // The owner pays the fee. Whoever stands as `payer` lends the rent of the
@@ -771,7 +921,7 @@ fn what_whoever_lends_a_pull_s_rent_has_to_hold() {
     let (mut pad, _) = traded(SOL, 3 * SOL);
     let owner = pad.owner.insecure_clone();
     pad.set_owner_balance(SOL / 100);
-    let lender = solana_sdk::signature::Keypair::new();
+    let lender = Keypair::new();
     let lands_with = |pad: &mut Launchpad, lamports: u64| -> bool {
         let world = pad.env.svm.clone();
         pad.env.svm.airdrop(&lender.pubkey(), lamports).unwrap();
@@ -820,7 +970,7 @@ fn what_whoever_lends_a_pull_s_rent_has_to_hold() {
 #[test]
 fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_can_t_be_pulled_here() {
     // Closed, its pool created, not launched: there is no launch record.
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
@@ -852,7 +1002,7 @@ fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_can_t_be_pulled_here() {
     // DAMM v2 because the admin had moved the switch back: it has a DLMM Pro
     // record and an empty pool there, but it is a DAMM v2 token. Its owner's
     // pull is DAMM v2's.
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
@@ -918,6 +1068,61 @@ fn a_bitmap_extension_someone_else_paid_for_changes_nothing() {
     pad.dlmm_collect();
     pad.dlmm_buy(&trader, SOL);
     pad.dlmm_pull();
+    assert_on_the_floor(&pad);
+}
+
+/// The pool and the position are the ones in the token's DLMM Pro record:
+/// another token's can't be passed in.
+#[test]
+fn another_token_s_pool_or_position_is_refused() {
+    let (mut pad, _) = traded(SOL, SOL);
+    let (other, _) = pad.other_live_token(32, &[SOL]);
+    let theirs = pad.as_token(&other, |pad| pad.dlmm_addresses());
+    let a = pad.dlmm_addresses();
+    let owner = pad.owner.insecure_clone();
+    let payer = pad.env.payer.insecure_clone();
+    for (mine, other) in [(a.pool, theirs.pool), (a.position, theirs.position)] {
+        let (check, approval) = pad.pull_approval(&Opts::default());
+        let mut ix = pad.dlmm_withdraw_all_ix(&payer.pubkey(), approval);
+        let at = ix.accounts.iter().position(|meta| meta.pubkey == mine).unwrap();
+        ix.accounts[at].pubkey = other;
+        fails_bench(send_v1_signed(&mut pad, &payer, &[&owner], &[check, ix]), 1, BenchError::WrongDlmmAccount);
+    }
+    assert_eq!(pad.record().unwrap().pulls, 0);
+}
+
+/// Lamports someone sent beforehand to the accounts a pull pays through
+/// change nothing for Bench's payer and can't block it: what the token's SOL
+/// vault holds above its rent is the owner's, whoever sent it.
+#[test]
+fn lamports_sent_beforehand_can_t_block_a_pull() {
+    let (mut pad, trader) = traded(SOL, 6 * SOL);
+    let rent = pad.env.rent_exempt(0);
+    let wsol = pull_wsol_pda(&pad.mint);
+    let sale_vault = sale_vault_pda(&pad.mint);
+    pad.env.send_lamports(&wsol, rent);
+    pad.env.send_lamports(&sale_vault, 12_345);
+    pad.env.send_lamports(&token_vault_pda(&pad.mint), 777);
+
+    let held = position_sol(&pad);
+    let out = pad.dlmm_pull();
+    let event = pulled(&out.meta);
+    assert_on_the_floor(&pad);
+    assert!(!pad.exists(&wsol));
+    assert_eq!(pad.env.balance(&sale_vault), rent);
+    // The owner got what a pull pays, and the 12,345 lamports on top.
+    assert_eq!(out.bench_gained, event.fees_claimed / 2);
+    let cost = held + event.fees_claimed + 12_345 - out.owner_gained - out.bench_gained;
+    assert!(cost <= 3_752, "{cost}");
+    // Bench's payer is never out of pocket for it.
+    assert!(out.payer_spent <= PULL_FEE, "payer spent {}", out.payer_spent);
+
+    // A much larger gift than the wrapped-SOL account's rent ends up with the owner.
+    pad.dlmm_buy(&trader, SOL);
+    pad.env.send_lamports(&wsol, 5 * SOL);
+    let out = pad.dlmm_pull();
+    assert!(out.owner_gained > 5 * SOL);
+    assert!(out.payer_spent <= PULL_FEE);
     assert_on_the_floor(&pad);
 }
 

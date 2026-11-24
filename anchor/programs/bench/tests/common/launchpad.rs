@@ -1,6 +1,12 @@
 //! Shared harness for the close, the launch and the payout: a token with
-//! deposits, the real DAMM v2 program (mainnet's build) and a copy of Bench's
-//! devnet config account (`tests/fixtures/README.md`).
+//! deposits in a world whose launches go to Meteora DLMM Pro
+//! (`Launchpad::new`, `Launchpad::live`; the DLMM Pro side is in `dlmm.rs`).
+//!
+//! The DAMM v2 tests have a world of their own, under names that say so
+//! (`Launchpad::damm_new`, `Launchpad::damm_live`): the real DAMM v2 program
+//! (mainnet's build) and a copy of Bench's devnet config account
+//! (`tests/fixtures/README.md`). Both are loaded in every world, because
+//! opening launches needs DAMM v2's config whichever AMM they go to.
 
 use super::*;
 use anchor_lang::{AccountDeserialize, AccountSerialize};
@@ -37,6 +43,17 @@ pub fn pda(seeds: &[&[u8]], program: &Pubkey) -> Pubkey {
     Pubkey::find_program_address(seeds, program).0
 }
 
+/// A launched token's record, whichever AMM it launched on.
+pub fn launch_record_pda(mint: &Pubkey) -> Pubkey {
+    pda(&[b"launch", mint.as_ref()], &PROGRAM_ID)
+}
+
+/// The vault that holds the depositors' tokens until `payout` has handed
+/// them out, whichever AMM the token launched on.
+pub fn payout_vault_pda(mint: &Pubkey) -> Pubkey {
+    pda(&[b"payout_vault", mint.as_ref()], &PROGRAM_ID)
+}
+
 /// Loads DAMM v2 and Bench's config account, and makes sure the native mint
 /// (wrapped SOL) exists.
 pub fn load_damm(env: &mut Env) {
@@ -68,7 +85,7 @@ pub fn load_damm(env: &mut Env) {
     }
 }
 
-/// Every address the launch touches for `mint`.
+/// Every address DAMM v2's launch touches for `mint`.
 pub struct Addresses {
     pub launch_record: Pubkey,
     pub payout_vault: Pubkey,
@@ -92,8 +109,8 @@ impl Addresses {
         let (first, second) = if mint.to_bytes() > WSOL.to_bytes() { (*mint, WSOL) } else { (WSOL, *mint) };
         let pool = pda(&[b"pool", CONFIG.as_ref(), first.as_ref(), second.as_ref()], &CP_AMM);
         Self {
-            launch_record: pda(&[b"launch", mint.as_ref()], &PROGRAM_ID),
-            payout_vault: pda(&[b"payout_vault", mint.as_ref()], &PROGRAM_ID),
+            launch_record: launch_record_pda(mint),
+            payout_vault: payout_vault_pda(mint),
             launch_payer: pda(&[b"launch_payer", mint.as_ref()], &PROGRAM_ID),
             launch_wsol: pda(&[b"launch_wsol", mint.as_ref()], &PROGRAM_ID),
             pool_creator: pda(&[b"damm_pool_creator"], &PROGRAM_ID),
@@ -246,11 +263,19 @@ pub struct Launchpad {
 }
 
 impl Launchpad {
-    /// A token (TT 31) whose owner can close: the admin has set Bench's
-    /// config, the template (M0 = 50 SOL) and a treasury, and opened launches.
+    /// A token (TT 31) whose owner can close, in a world whose launches go
+    /// to DLMM Pro: the admin has opened launches (`open_launches`).
     pub fn new() -> Self {
         let mut pad = Self::before_launches(31);
         pad.open_launches();
+        pad
+    }
+
+    /// The same in a world whose launches go to DAMM v2
+    /// (`damm_open_launches`).
+    pub fn damm_new() -> Self {
+        let mut pad = Self::before_launches(31);
+        pad.damm_open_launches();
         pad
     }
 
@@ -268,9 +293,18 @@ impl Launchpad {
         Self { env, approver, owner, mint: mint.pubkey() }
     }
 
-    /// The admin sets Bench's config, the template (M0 = 50 SOL) and a
-    /// treasury, then opens launches.
+    /// The admin sets what opening launches needs (DAMM v2's config, the
+    /// template for M0 = 100 SOL and a treasury) and opens them, then sets
+    /// the planned DLMM Pro template and moves the switch: new launches go
+    /// to DLMM Pro.
     pub fn open_launches(&mut self) {
+        self.open_launches_at_100_sol();
+        self.switch_to_dlmm();
+    }
+
+    /// The admin sets Bench's config, the template (M0 = 50 SOL) and a
+    /// treasury, then opens launches. New launches go to DAMM v2.
+    pub fn damm_open_launches(&mut self) {
         let admin = self.env.admin.insecure_clone();
         let a = admin.pubkey();
         ok(self.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
@@ -281,10 +315,16 @@ impl Launchpad {
         assert_eq!(self.env.global().launch_liquidity, LAUNCH_LIQUIDITY);
     }
 
-    /// A launched token: one deposit per amount, closed by its owner and
-    /// launched by Bench's payer. Returns the depositors' wallets, in order.
+    /// A launched token: one deposit per amount, the owner's close, and both
+    /// steps of the launch on DLMM Pro in one transaction from Bench's
+    /// payer. Returns the depositors' wallets, in order.
     pub fn live(deposits: &[u64]) -> (Self, Vec<Keypair>) {
-        Self::new().go_live(deposits)
+        let mut pad = Self::new();
+        let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
+        pad.close();
+        let payer = pad.env.payer.insecure_clone();
+        super::dlmm::send_dlmm_launch(&mut pad, &payer);
+        (pad, wallets)
     }
 
     /// A launched token on a deployment whose launches were opened before
@@ -292,6 +332,33 @@ impl Launchpad {
     /// set, so `["bench_fees"]` doesn't exist. No instruction leads here any
     /// more, so the switch is written into the settings directly.
     pub fn live_without_treasury(deposits: &[u64]) -> (Self, Vec<Keypair>) {
+        use super::dlmm::{FEE_STEP_100, M0_100, SQRT_MIN_PRICE_100};
+        let mut pad = Self::before_launches(31);
+        let admin = pad.env.admin.insecure_clone();
+        let a = admin.pubkey();
+        ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
+        ok(pad.env.send(&[set_template_ix(&a, M0_100, SQRT_MIN_PRICE_100, FEE_STEP_100)], &[&admin]));
+        pad.rewrite::<Global>(global_pda(), |global| global.launches_open = true);
+        assert!(!pad.env.global().has_treasury());
+        pad.switch_to_dlmm();
+        let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
+        pad.close();
+        let payer = pad.env.payer.insecure_clone();
+        super::dlmm::send_dlmm_launch(&mut pad, &payer);
+        assert!(!pad.exists(&bench_fees_pda()));
+        (pad, wallets)
+    }
+
+    /// A token launched on DAMM v2: one deposit per amount, closed by its
+    /// owner and launched by Bench's payer. Returns the depositors' wallets,
+    /// in order.
+    pub fn damm_live(deposits: &[u64]) -> (Self, Vec<Keypair>) {
+        Self::damm_new().damm_go_live(deposits)
+    }
+
+    /// A token launched on DAMM v2 on a deployment without a treasury
+    /// (`live_without_treasury`).
+    pub fn damm_live_without_treasury(deposits: &[u64]) -> (Self, Vec<Keypair>) {
         let mut pad = Self::before_launches(31);
         let admin = pad.env.admin.insecure_clone();
         let a = admin.pubkey();
@@ -299,11 +366,11 @@ impl Launchpad {
         ok(pad.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
         pad.rewrite::<Global>(global_pda(), |global| global.launches_open = true);
         assert!(!pad.env.global().has_treasury());
-        pad.go_live(deposits)
+        pad.damm_go_live(deposits)
     }
 
-    /// One deposit per amount, the owner's close and the launch.
-    fn go_live(mut self, deposits: &[u64]) -> (Self, Vec<Keypair>) {
+    /// One deposit per amount, the owner's close and DAMM v2's launch.
+    fn damm_go_live(mut self, deposits: &[u64]) -> (Self, Vec<Keypair>) {
         let wallets = deposits.iter().map(|amount| self.deposit(*amount)).collect();
         self.close();
         let payer = self.env.payer.insecure_clone();
@@ -436,7 +503,7 @@ impl Launchpad {
     }
 
     pub fn record(&self) -> Option<LaunchRecord> {
-        let account = self.env.svm.get_account(&self.addresses().launch_record)?;
+        let account = self.env.svm.get_account(&launch_record_pda(&self.mint))?;
         if account.data.is_empty() || account.owner != PROGRAM_ID {
             return None;
         }
@@ -482,8 +549,21 @@ impl Launchpad {
         (other, wallets)
     }
 
-    /// The same, closed by its owner and launched by Bench's payer.
+    /// The same, closed by its owner and launched on DLMM Pro by Bench's
+    /// payer.
     pub fn other_live_token(&mut self, number: u32, deposits: &[u64]) -> (OtherToken, Vec<Keypair>) {
+        let (other, wallets) = self.other_token(number, deposits);
+        let payer = self.env.payer.insecure_clone();
+        self.as_token(&other, |pad| {
+            pad.close();
+            super::dlmm::send_dlmm_launch(pad, &payer);
+        });
+        (other, wallets)
+    }
+
+    /// The same, closed by its owner and launched on DAMM v2 by Bench's
+    /// payer.
+    pub fn damm_other_live_token(&mut self, number: u32, deposits: &[u64]) -> (OtherToken, Vec<Keypair>) {
         let (other, wallets) = self.other_token(number, deposits);
         let payer = self.env.payer.insecure_clone();
         self.as_token(&other, |pad| {

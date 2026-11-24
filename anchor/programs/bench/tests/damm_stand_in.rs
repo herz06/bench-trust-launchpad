@@ -30,7 +30,7 @@ const SQRT_PRICE: usize = 456;
 /// A live token with a treasury, its DAMM v2 replaced by the stand-in in
 /// `mode`, and `VAULT` tokens in Bench's vault.
 fn stand_in(mode: u8) -> Launchpad {
-    let (mut pad, _) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[LAMPORTS_PER_SOL]);
     pad.set_treasury();
     pad.env.svm.add_program(CP_AMM, &damm_stand_in_bytes()).expect("load the stand-in");
     let pool = pad.addresses().pool;

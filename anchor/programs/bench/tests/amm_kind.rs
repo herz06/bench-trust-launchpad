@@ -34,7 +34,7 @@ fn set_byte(pad: &mut Launchpad, address: Pubkey, offset: usize, value: u8) {
 
 #[test]
 fn accounts_keep_their_size_and_read_as_damm_v2() {
-    let (pad, _) = Launchpad::live(&[SOL]);
+    let (pad, _) = Launchpad::damm_live(&[SOL]);
     assert_eq!(AMM_DAMM_V2, 0);
     assert_eq!(AMM_DLMM_PRO, 1);
 
@@ -57,7 +57,7 @@ fn accounts_keep_their_size_and_read_as_damm_v2() {
 
 #[test]
 fn the_bytes_are_where_the_layout_puts_them() {
-    let (mut pad, _) = Launchpad::live(&[SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[SOL]);
     set_byte(&mut pad, global_pda(), GLOBAL_LAUNCH_AMM, AMM_DLMM_PRO);
     assert_eq!(pad.env.global().launch_amm, AMM_DLMM_PRO);
     // Nothing else of the settings moved.
@@ -78,7 +78,7 @@ fn the_bytes_are_where_the_layout_puts_them() {
 
 #[test]
 fn a_launch_runs_only_while_new_launches_go_to_damm_v2() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
@@ -101,7 +101,7 @@ fn a_launch_runs_only_while_new_launches_go_to_damm_v2() {
 fn a_live_token_isnt_touched_by_the_switch() {
     // The switch is about new launches: a token already live on DAMM v2
     // keeps pulling and claiming whatever the settings say.
-    let (mut pad, _) = Launchpad::live(&[SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[SOL]);
     let holder = pad.trader();
     pad.buy(&holder, 2 * SOL);
     set_byte(&mut pad, global_pda(), GLOBAL_LAUNCH_AMM, AMM_DLMM_PRO);
@@ -115,7 +115,7 @@ fn a_live_token_isnt_touched_by_the_switch() {
 
 #[test]
 fn damm_v2_instructions_take_only_a_token_on_damm_v2() {
-    let (mut pad, _) = Launchpad::live(&[SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[SOL]);
     let holder = pad.trader();
     pad.buy(&holder, 2 * SOL);
     let record_address = pad.addresses().launch_record;

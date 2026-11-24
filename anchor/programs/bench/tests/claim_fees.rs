@@ -25,7 +25,7 @@ const CLAIM_FEE: u64 = 10_000;
 /// A launched token. Its treasury is set, as launches require, and the
 /// owner's wallet is empty, as most owners' are.
 fn live(deposits: &[u64]) -> Launchpad {
-    Launchpad::live(deposits).0
+    Launchpad::damm_live(deposits).0
 }
 
 /// The position's share of a presale's fee: 1.5% of it, less Meteora's 20%.
@@ -222,7 +222,7 @@ fn a_claim_through_another_program_lands() {
 fn a_token_that_isn_t_live_has_no_fees_to_claim_or_collect() {
     // Closed but not launched: there is no launch record, so the accounts
     // don't even load.
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(SOL);
     pad.close();
     fails_on_account(pad.try_claim(), 0, ErrorCode::AccountNotInitialized, "launch_record");
@@ -233,7 +233,7 @@ fn a_token_that_isn_t_live_has_no_fees_to_claim_or_collect() {
 /// outsider's position in the same pool, can't be passed in.
 #[test]
 fn another_pool_or_position_is_refused() {
-    let (mut pad, _, _, outsiders_position) = Launchpad::with_outside_liquidity();
+    let (mut pad, _, _, outsiders_position) = Launchpad::damm_with_outside_liquidity();
     let other = Addresses::of(&Pubkey::new_unique());
     let owner = pad.owner.insecure_clone();
     let payer = pad.env.payer.pubkey();
@@ -335,7 +335,7 @@ fn an_empty_wallet_is_paid_only_once_its_share_reaches_the_rent_minimum() {
 /// so this is a deployment that opened them earlier.
 #[test]
 fn without_a_treasury_a_small_half_goes_to_the_owner() {
-    let (mut pad, _) = Launchpad::live_without_treasury(&[MIN_DEPOSIT]);
+    let (mut pad, _) = Launchpad::damm_live_without_treasury(&[MIN_DEPOSIT]);
     pad.set_owner_balance(SOL);
     assert_eq!(pad.env.balance(&bench_fees_pda()), 0);
     let claimed = pad.claim();
@@ -346,7 +346,7 @@ fn without_a_treasury_a_small_half_goes_to_the_owner() {
     assert_eq!(claimed.owner_gained, claimed.pool_paid);
     assert_eq!(pad.env.balance(&bench_fees_pda()), 0);
 
-    let (mut pad, _) = Launchpad::live_without_treasury(&[SOL]);
+    let (mut pad, _) = Launchpad::damm_live_without_treasury(&[SOL]);
     let claimed = pad.claim();
     assert_eq!(claimed.bench_gained, claimed.pool_paid / 2);
     assert_eq!(pad.env.balance(&bench_fees_pda()), claimed.pool_paid / 2);
@@ -468,7 +468,7 @@ fn an_approval_made_before_a_claim_still_pulls_after_it() {
 /// program's position's share and nothing of theirs.
 #[test]
 fn with_an_outsider_s_position_a_claim_takes_only_the_program_s_share() {
-    let (mut pad, _, _, _) = Launchpad::with_outside_liquidity();
+    let (mut pad, _, _, _) = Launchpad::damm_with_outside_liquidity();
     pad.claim();
 
     let buyer = pad.trader();
@@ -491,7 +491,7 @@ fn with_an_outsider_s_position_a_claim_takes_only_the_program_s_share() {
 /// owner's next claim.
 #[test]
 fn fees_stay_claimable_and_collectable_while_a_restart_is_owed() {
-    let (mut pad, holder, _, _) = Launchpad::with_outside_liquidity();
+    let (mut pad, holder, _, _) = Launchpad::damm_with_outside_liquidity();
     pad.pull();
     assert!(pad.record().unwrap().restart_pending);
     assert_eq!(pad.position().unlocked_liquidity, 0);

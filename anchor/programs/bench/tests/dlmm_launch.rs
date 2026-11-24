@@ -97,7 +97,7 @@ fn planned_pool() -> Value {
 
 /// A closed sale with one deposit per amount, in a world on DLMM Pro.
 fn closed(deposits: &[u64]) -> (Launchpad, Vec<Keypair>) {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     let wallets = deposits.iter().map(|amount| pad.deposit(*amount)).collect();
     pad.close();
     (pad, wallets)
@@ -301,7 +301,7 @@ fn the_two_steps_launch_in_two_transactions() {
 
 #[test]
 fn the_pool_carries_the_template_and_is_closed_to_everyone_but_the_program() {
-    let (pad, _) = Launchpad::dlmm_live(&[2 * SOL]);
+    let (pad, _) = Launchpad::live(&[2 * SOL]);
     let a = pad.dlmm_addresses();
     let token_state = token_state_pda(&pad.owner.pubkey());
     let planned = planned_pool();
@@ -449,6 +449,87 @@ fn trusted_sales_of_every_size_launch_on_the_curve() {
     }
 }
 
+/// A template the program accepts must launch: DLMM Pro takes the tick
+/// spacing, the floor's price and the fee step the program worked out, makes
+/// the SDK's liquidity of the supply, and the trusted sale buys along that
+/// template's curve, to the base unit. (The SDK's numbers:
+/// `fixtures/dlmm_math.vectors.json`, as in `dlmm_settings.rs`.)
+#[test]
+fn a_token_launches_on_whatever_template_the_program_accepted() {
+    let v = vectors();
+    let templates = v["templates"].as_array().unwrap();
+    let text = |value: &Value| value.as_str().unwrap().to_string();
+    let mut launched = 0;
+    for (number, template) in (1u32..).zip(templates) {
+        // A template whose tick arrays lie outside a pool's own bitmap is
+        // refused when the admin sets it (`dlmm_settings.rs`).
+        if !template["tickArraysInsidePoolBitmap"].as_bool().unwrap() {
+            continue;
+        }
+        let m0: u64 = text(&template["startingMarketCap"]).parse().unwrap();
+        let exact: u128 = text(&template["exactSqrtPrice"]).parse().unwrap();
+        let tick_spacing = template["tickSpacing"].as_u64().unwrap() as u16;
+        let floor_tick = template["floorTick"].as_i64().unwrap() as i32;
+        let step = template["feeSqrtPriceStepBps"].as_u64().unwrap() as u32;
+        let floor_sqrt_price: u128 = text(&template["floorSqrtPrice"]).parse().unwrap();
+        let liquidity: u128 = text(&template["launchLiquidity"]).parse().unwrap();
+        let label = format!("{m0} lamports at tick spacing {tick_spacing}");
+
+        let mut pad = Launchpad::before_launches(number);
+        let admin = pad.env.admin.insecure_clone();
+        let a = admin.pubkey();
+        ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
+        ok(pad.env.send(&[set_template_ix(&a, m0, exact, damm_fee_step(m0))], &[&admin]));
+        pad.set_treasury();
+        ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
+        load_dlmm_program(&mut pad.env);
+        ok(pad.env.send(&[set_dlmm_template_ix(&a, tick_spacing, floor_tick, step, ORDER_LAMPORTS)], &[&admin]));
+        ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
+
+        let presale = 2 * SOL;
+        pad.deposit(presale);
+        pad.close();
+        // The range's two tick arrays are the template's.
+        let settings = pad.dlmm_settings().unwrap();
+        let addresses = DlmmAddresses::with_arrays(
+            &pad.mint,
+            &token_state_pda(&pad.owner.pubkey()),
+            settings.floor_array_index,
+            settings.top_array_index,
+        );
+        let payer = pad.env.payer.insecure_clone();
+        let ixs = [
+            pad.dlmm_create_pool_ix_with(&payer.pubkey(), DLMM_RENT_BUDGET, &addresses),
+            pad.dlmm_launch_ix_with(&payer.pubkey(), &addresses),
+        ];
+        let meta = ok(send_v1(&mut pad, &payer, &ixs));
+        assert_eq!(pad.state().phase, SalePhase::Live, "{label}");
+
+        // DLMM Pro took the template: the pool starts on the floor, at the
+        // tick spacing, and made the SDK's liquidity of the supply.
+        let (pool, _) = read_pool(&pad.env, &addresses.pool);
+        assert_eq!(pool.tick_spacing, tick_spacing, "{label}");
+        assert_eq!(pool.init_sqrt_price, floor_sqrt_price, "{label}");
+        assert_eq!(pool.liquidity, liquidity, "{label}");
+        // The buy is that template's curve, to the base unit.
+        let bought = pad.token_amount(&addresses.payout_vault);
+        let expected = dlmm_curve_tokens_from(floor_sqrt_price, liquidity, presale - dlmm_presale_fee(presale));
+        assert_eq!(bought, expected, "{label}");
+        assert_eq!(pad.record().unwrap().tokens_bought, bought, "{label}");
+        // The whole supply went into the position.
+        let left = pad.token_amount(&token_vault_pda(&pad.mint));
+        assert!(left <= 1_000, "{label}: {left} base units stayed in the vault");
+        assert_eq!(pad.token_amount(&addresses.reserve_x), SUPPLY - left - bought, "{label}");
+        assert_eq!(pad.token_amount(&addresses.reserve_y), presale, "{label}");
+        launched += 1;
+        println!(
+            "{label}: launched with {} compute units; bought {bought}; {left} left in the vault",
+            meta.compute_units_consumed
+        );
+    }
+    assert!(launched >= 20, "{launched} templates launched");
+}
+
 /// A closed sale of `presale` lamports where someone has sent `lamports` to
 /// every address the launch will create, the bitmap extension's included.
 fn closed_with_every_future_address_funded(presale: u64, lamports: u64) -> Launchpad {
@@ -507,7 +588,7 @@ fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
     // than the account's rent, and two more when they are less (the least an
     // address can be sent: the rent of an empty account). Either way both
     // steps no longer fit one transaction ...
-    let least = Launchpad::dlmm().env.rent_exempt(0);
+    let least = Launchpad::new().env.rent_exempt(0);
     for (sent, label) in [(SOL / 5, "above"), (least, "below")] {
         let mut pad = closed_with_every_future_address_funded(presale, sent);
         let a = pad.dlmm_addresses();
@@ -550,6 +631,41 @@ fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
             assert_eq!(first.payer_gained, 3 * sent - SIGNATURE_FEE - ticks);
         }
     }
+}
+
+#[test]
+fn lamports_on_the_wrapped_sol_account_stay_out_of_the_buy() {
+    let presale = SOL;
+    // The second step alone, after `gift` lamports were sent to the address
+    // of the wrapped-SOL account it creates. (Sent before the first step,
+    // they would be gone by the second: the first step uses the same
+    // address and empties it.)
+    let second_step_after_gift = |gift: u64| {
+        let (mut pad, _) = closed(&[presale]);
+        let a = pad.dlmm_addresses();
+        let payer = pad.env.payer.insecure_clone();
+        send_dlmm_create_pool(&mut pad, &payer);
+        if gift > 0 {
+            pad.env.send_lamports(&a.launch_wsol, gift);
+        }
+        let someone = stranger(&mut pad);
+        let cost = send_dlmm_second_step(&mut pad, &someone);
+        // The pool got the presale, exactly; the sale vault keeps its rent.
+        assert_eq!(pad.token_amount(&a.reserve_y), presale);
+        assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), pad.env.rent_exempt(0));
+        assert!(!pad.exists(&a.launch_wsol));
+        assert_eq!(pad.env.balance(&a.launch_payer), 0);
+        (cost.payer_spent, pad.token_amount(&a.payout_vault), pad.env.rent_exempt(165))
+    };
+    let (usual, bought, token_account_rent) = second_step_after_gift(0);
+    assert_eq!(bought, dlmm_curve_tokens(DLMM_LIQUIDITY, presale - dlmm_presale_fee(presale)));
+    // Someone sends more than the account's rent beforehand: the surplus
+    // counts as wrapped SOL, but the buy takes only the presale, and the
+    // gift ends up with whoever pays for the launch.
+    let gift = token_account_rent + 12_345;
+    let (spent, bought_after_gift, _) = second_step_after_gift(gift);
+    assert_eq!(bought_after_gift, bought);
+    assert_eq!(spent, usual - gift);
 }
 
 #[test]
@@ -724,7 +840,7 @@ fn a_lapsed_close_doesn_t_launch_and_the_next_close_finishes_it() {
 
 #[test]
 fn only_a_closed_sale_launches() {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     let a = pad.dlmm_addresses();
     let payer = pad.env.payer.insecure_clone();
@@ -738,7 +854,7 @@ fn only_a_closed_sale_launches() {
 
 #[test]
 fn a_token_launches_once() {
-    let (mut pad, _) = Launchpad::dlmm_live(&[SOL]);
+    let (mut pad, _) = Launchpad::live(&[SOL]);
     let a = pad.dlmm_addresses();
     let bought = pad.token_amount(&a.payout_vault);
     let payer = pad.env.payer.insecure_clone();
@@ -952,7 +1068,7 @@ fn the_second_step_takes_only_the_accounts_the_first_recorded() {
 #[test]
 fn depositors_are_paid_out_as_after_any_launch() {
     let deposits = [300_000_000, 700_000_000, 1_234_567_891, MIN_DEPOSIT];
-    let (mut pad, wallets) = Launchpad::dlmm_live(&deposits);
+    let (mut pad, wallets) = Launchpad::live(&deposits);
     let a = pad.dlmm_addresses();
     let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
@@ -976,7 +1092,7 @@ fn depositors_are_paid_out_as_after_any_launch() {
 
 #[test]
 fn the_pool_trades_once_the_token_is_live() {
-    let (mut pad, _) = Launchpad::dlmm_live(&[SOL]);
+    let (mut pad, _) = Launchpad::live(&[SOL]);
     let a = pad.dlmm_addresses();
     let before = pad.dlmm_pool().0.sqrt_price;
     let trader = pad.trader();
@@ -1019,4 +1135,73 @@ fn the_launch_stays_within_the_transaction_limits() {
     println!("both steps: {} CU, {} of {MAX_TRACE} calls", cost.compute_units, cost.trace);
     assert!(cost.trace <= MAX_TRACE);
     assert!(cost.compute_units < 400_000, "{} CU", cost.compute_units);
+}
+
+// ------------------------------------------------------------------ the fee schedule and the clock
+
+/// Why Bench's quote takes no clock (`app/lib/dlmm/quote.ts`). DLMM Pro's
+/// schedule ends at the pool's activation point plus its expiry, after which
+/// the fee is the floor for good, and it counts the time before the
+/// activation point as run out too (the SDK's `getPassedPeriod`). A Bench
+/// pool is activated by timestamp at its creation and its schedule runs for
+/// u32::MAX seconds, about 136 years, so neither can happen to a member's
+/// trade. This holds DLMM Pro to exactly that.
+#[test]
+fn the_fee_follows_the_clock_only_136_years_after_the_launch() {
+    let (mut pad, _) = Launchpad::live(&[MIN_DEPOSIT]);
+    let trader = pad.trader();
+    let created = pad.env.now();
+    let (pool, _) = pad.dlmm_pool();
+    assert_eq!(pool.activation_type, 1);
+    assert_eq!(pool.activation_point, created as u64);
+    // The schedule in the pool's fee bytes, as the SDK's
+    // `encodeMarketCapSchedulerBaseFeeData` lays them out: the fee at the
+    // start and what a step takes off it (both parts in 10^9), the step,
+    // the expiry and the number of steps.
+    let data = pool.fee_config.base_fee.data;
+    let top = u64::from_le_bytes(data[..8].try_into().unwrap());
+    let reduction = u64::from_le_bytes(data[8..16].try_into().unwrap());
+    let expiry = u32::from_le_bytes(data[20..24].try_into().unwrap());
+    let steps = u16::from_le_bytes(data[24..26].try_into().unwrap());
+    let floor = top - u64::from(steps) * reduction;
+    assert_eq!(expiry, u32::MAX);
+    assert_eq!((top, floor), (15_000_000, 3_600_000));
+    let fee_of = |lamports: u64, rate: u64| (u128::from(lamports) * u128::from(rate)).div_ceil(1_000_000_000) as u64;
+
+    let held = pad.dlmm_buy(&trader, SOL);
+    // At `time`, each on a copy of the world: the fee of a buy of 1 SOL, and
+    // the fee of a sale of half the trader's tokens with the SOL the sale
+    // brought before the fee. All by DLMM Pro's own account of the trade.
+    let fees_at = |pad: &mut Launchpad, time: i64| {
+        let world = pad.env.svm.clone();
+        pad.env.set_time(time);
+        let buy = cpi_events::<dlmm_pro::events::EvtSwap>(&ok(pad.try_dlmm_buy(&trader, SOL))).remove(0);
+        pad.env.svm = world.clone();
+        pad.env.set_time(time);
+        let sale = cpi_events::<dlmm_pro::events::EvtSwap>(&ok(pad.try_dlmm_sell(&trader, held / 2))).remove(0);
+        pad.env.svm = world;
+        // Either way the fee is in SOL: of what a buy pays in, of what a sale pays out.
+        assert!(buy.fees_on_input && !sale.fees_on_input);
+        assert!(!buy.fees_on_token_x && !sale.fees_on_token_x);
+        let sale_fee = sale.mm_fee + sale.protocol_fee;
+        (buy.mm_fee + buy.protocol_fee, sale_fee, sale.amount_out + sale_fee)
+    };
+
+    // At the launch, a century later, and in the schedule's last second: the
+    // top fee, for the price is still below the first step.
+    for later in [0, 100 * 365 * DAY, i64::from(u32::MAX)] {
+        let (buy, sale, sale_brought) = fees_at(&mut pad, created + later);
+        assert_eq!(buy, fee_of(SOL, top), "{later} seconds after the launch");
+        assert_eq!(sale, fee_of(sale_brought, top), "{later} seconds after the launch");
+    }
+    // One second on: the floor, at the same price, for buys and for sales.
+    let (buy, sale, sale_brought) = fees_at(&mut pad, created + i64::from(u32::MAX) + 1);
+    assert_eq!(buy, fee_of(SOL, floor));
+    assert_eq!(sale, fee_of(sale_brought, floor));
+
+    // Before the activation point (the clock set back, which no chain does)
+    // DLMM Pro doesn't refuse a trade: it charges the floor then too.
+    let (buy, sale, sale_brought) = fees_at(&mut pad, created - 1);
+    assert_eq!(buy, fee_of(SOL, floor));
+    assert_eq!(sale, fee_of(sale_brought, floor));
 }

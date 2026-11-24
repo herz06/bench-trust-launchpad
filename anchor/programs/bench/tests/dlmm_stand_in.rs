@@ -63,7 +63,7 @@ const POSITION_VESTING: usize = POSITION_HEADER + 32;
 /// price is above the floor, and its SOL account holds what the stand-in
 /// pays out.
 fn bought() -> Launchpad {
-    let (mut pad, _) = Launchpad::dlmm_live(&[SOL]);
+    let (mut pad, _) = Launchpad::live(&[SOL]);
     let trader = pad.trader();
     pad.dlmm_buy(&trader, 3 * SOL);
     pad
@@ -102,7 +102,7 @@ fn stand_in(mode: u8) -> Launchpad {
 /// A token whose launch's first step ran on the real DLMM Pro, with the
 /// stand-in in `mode` in its place for the second.
 fn stand_in_before_the_second_step(mode: u8) -> (Launchpad, Keypair) {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
@@ -480,7 +480,7 @@ fn a_pool_that_isn_t_as_the_first_step_left_it_doesn_t_launch() {
         ("the pool isn't empty", |pool| write_u128(pool, LIQUIDITY_OFFSET, 1)),
     ];
     for (what, change) in NOT_BENCH_S_POOL.iter().chain(moved.iter()) {
-        let mut pad = Launchpad::dlmm();
+        let mut pad = Launchpad::new();
         pad.deposit(SOL);
         pad.close();
         let payer = pad.env.payer.insecure_clone();
@@ -529,7 +529,7 @@ fn real_first_step(pad: &mut Launchpad, payer: &Keypair) -> Created {
 /// in a world where DLMM Pro's accounts are already written: as the real
 /// program creates them, but for `change` to the account named `which`.
 fn first_step_reading(which: &str, change: fn(&mut Account)) -> (TxResult, Launchpad, Created) {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
@@ -663,7 +663,7 @@ fn a_first_step_refuses_a_position_tick_arrays_or_an_oracle_that_aren_t_the_pool
 
 #[test]
 fn the_floor_s_tick_is_the_first_of_its_array_as_the_test_above_takes_it() {
-    let mut pad = Launchpad::dlmm();
+    let mut pad = Launchpad::new();
     pad.deposit(SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();

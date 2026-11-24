@@ -27,6 +27,13 @@ const DAMM_CONFIG: usize = 14;
 const POOL_AUTHORITY: usize = 15;
 const DAMM_PROGRAM: usize = 24;
 
+const SOL: u64 = LAMPORTS_PER_SOL;
+
+/// The owner closes; Bench's payer pays the fee.
+fn close(pad: &mut Launchpad) -> TxResult {
+    pad.try_close()
+}
+
 /// A funded wallet that has nothing to do with Bench.
 fn stranger(pad: &mut Launchpad) -> Keypair {
     let wallet = Keypair::new();
@@ -52,7 +59,7 @@ fn launch_with(pad: &mut Launchpad, position: usize, address: Pubkey) -> TxResul
 
 #[test]
 fn the_launch_creates_the_pool_locks_the_anchor_and_buys_in_one_instruction() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     let deposits = [LAMPORTS_PER_SOL / 2, LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 4];
     for amount in deposits {
         pad.deposit(amount);
@@ -128,7 +135,7 @@ fn the_launch_creates_the_pool_locks_the_anchor_and_buys_in_one_instruction() {
 
 #[test]
 fn lamports_sent_to_every_future_address_change_nothing() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     let presale = LAMPORTS_PER_SOL;
     pad.deposit(presale);
     pad.close();
@@ -163,7 +170,7 @@ fn lamports_sent_to_every_future_address_change_nothing() {
 
 #[test]
 fn the_smallest_trusted_sale_launches() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(MIN_DEPOSIT);
     pad.close();
     let a = pad.addresses();
@@ -179,7 +186,7 @@ fn the_smallest_trusted_sale_launches() {
 #[test]
 fn the_pool_carries_the_template_and_the_position_its_anchor() {
     let presale = LAMPORTS_PER_SOL;
-    let (pad, _) = Launchpad::live(&[presale]);
+    let (pad, _) = Launchpad::damm_live(&[presale]);
     let a = pad.addresses();
     let token_state = token_state_pda(&pad.owner.pubkey());
     let pool = pad.pool();
@@ -238,7 +245,7 @@ fn the_pool_carries_the_template_and_the_position_its_anchor() {
 
 #[test]
 fn the_launch_is_logged() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     let presale = LAMPORTS_PER_SOL / 10;
     pad.deposit(presale);
     pad.close();
@@ -261,7 +268,7 @@ fn the_launch_is_logged() {
 
 #[test]
 fn a_token_launches_once() {
-    let (mut pad, _) = Launchpad::live(&[LAMPORTS_PER_SOL]);
+    let (mut pad, _) = Launchpad::damm_live(&[LAMPORTS_PER_SOL]);
     let a = pad.addresses();
     let bought = pad.token_amount(&a.payout_vault);
     // The record exists, so a second launch stops at its creation.
@@ -274,7 +281,7 @@ fn a_token_launches_once() {
 
 #[test]
 fn only_a_closed_sale_launches() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     let a = pad.addresses();
     let payer = pad.env.payer.insecure_clone();
@@ -289,7 +296,7 @@ fn only_a_closed_sale_launches() {
 #[test]
 fn a_lapsed_close_doesn_t_launch() {
     // One second before the 7 days are over, the launch still runs.
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     pad.env.advance(7 * DAY - 1);
@@ -298,7 +305,7 @@ fn a_lapsed_close_doesn_t_launch() {
     assert_eq!(pad.state().phase, SalePhase::Live);
 
     // At 7 days the close has lapsed: the owner has to close again.
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     pad.env.advance(7 * DAY);
@@ -310,7 +317,7 @@ fn a_lapsed_close_doesn_t_launch() {
 
 #[test]
 fn the_launch_needs_its_settings() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
@@ -327,7 +334,7 @@ fn the_launch_needs_its_settings() {
 
 #[test]
 fn the_launch_takes_only_this_token_s_accounts() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     let (other_owner, other_mint) = another_token(&mut pad);
@@ -366,7 +373,7 @@ fn the_launch_takes_only_this_token_s_accounts() {
 #[test]
 fn the_rent_budget_is_lent_not_spent() {
     let spent_with = |budget: u64| {
-        let mut pad = Launchpad::new();
+        let mut pad = Launchpad::damm_new();
         pad.deposit(LAMPORTS_PER_SOL);
         pad.close();
         let payer = stranger(&mut pad);
@@ -379,7 +386,7 @@ fn the_rent_budget_is_lent_not_spent() {
     assert_eq!(spent_with(5 * LAMPORTS_PER_SOL), usual);
 
     // Too little, and DAMM v2 can't pay for its accounts: nothing happens.
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     let payer = stranger(&mut pad);
@@ -397,7 +404,7 @@ fn the_rent_budget_is_lent_not_spent() {
 fn lamports_on_the_wrapped_sol_account_stay_out_of_the_swap() {
     let presale = LAMPORTS_PER_SOL;
     let launch_after_gift = |gift: u64| {
-        let mut pad = Launchpad::new();
+        let mut pad = Launchpad::damm_new();
         pad.deposit(presale);
         pad.close();
         let a = pad.addresses();
@@ -426,7 +433,7 @@ fn lamports_on_the_wrapped_sol_account_stay_out_of_the_swap() {
 #[test]
 fn a_large_trusted_sale_launches() {
     let presale = 10_000 * LAMPORTS_PER_SOL;
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(presale);
     pad.close();
     let a = pad.addresses();
@@ -456,7 +463,7 @@ fn a_large_trusted_sale_launches() {
 fn the_launch_stays_within_the_transaction_limits() {
     // The instruction trace (64 entries per transaction, CPIs included) is
     // the tight one. Pre-funding an address costs up to two more entries.
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     let a = pad.addresses();
@@ -477,7 +484,7 @@ fn the_launch_stays_within_the_transaction_limits() {
 /// own range and fees, and nothing launches.
 #[test]
 fn damm_v2_takes_only_a_dynamic_config() {
-    let mut pad = Launchpad::new();
+    let mut pad = Launchpad::damm_new();
     pad.deposit(LAMPORTS_PER_SOL);
     pad.close();
     let mut config = pad.env.svm.get_account(&CONFIG).unwrap();
@@ -509,4 +516,92 @@ fn the_config_fixture_names_this_program_s_pda() {
     assert_eq!(config.len(), 328);
     let pool_creator = Addresses::of(&Pubkey::new_unique()).pool_creator;
     assert_eq!(&config[40..72], pool_creator.as_ref());
+}
+
+// ------------------------------------------------------------------ with the real settings
+
+#[test]
+fn the_settings_the_close_and_the_launch_work_together() {
+    let mut pad = Launchpad::before_launches(7);
+    let admin = pad.env.admin.insecure_clone();
+    let a = admin.pubkey();
+    let wallet = pad.deposit(SOL);
+    pad.register_pull_key();
+
+    // Launches aren't open: nothing is even set.
+    fails_bench(close(&mut pad), 0, BenchError::LaunchesNotOpen);
+    ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
+    ok(pad.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
+    fails_bench(close(&mut pad), 0, BenchError::LaunchesNotOpen);
+    // Depositors come and go meanwhile.
+    ok(pad.withdraw(&wallet));
+    let wallet = pad.deposit(SOL);
+
+    // Launches also need a treasury.
+    fails_bench(pad.env.send(&[open_launches_ix(&a)], &[&admin]), 0, BenchError::TreasuryNotSet);
+    pad.set_treasury();
+    ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
+    let global = pad.env.global();
+    assert!(global.launches_open);
+    // The program computed the launch liquidity itself: the SDK's number.
+    assert_eq!(global.launch_liquidity, LAUNCH_LIQUIDITY);
+
+    ok(close(&mut pad));
+    assert_eq!(pad.state().phase, SalePhase::Closed);
+    let payer = pad.env.payer.insecure_clone();
+    send_launch(&mut pad, &payer);
+    assert_eq!(pad.state().phase, SalePhase::Live);
+    let bought = pad.token_amount(&pad.addresses().payout_vault);
+    let expected = curve_tokens(SOL - presale_fee(SOL));
+    assert!(bought.abs_diff(expected) <= 2, "bought {bought}, the curve gives {expected}");
+    assert_eq!(pad.record().unwrap().tokens_bought, bought);
+
+    // Live: the trusted sale is over for good.
+    fails_bench(pad.withdraw(&wallet), 0, BenchError::SaleNotOpen);
+    fails_bench(close(&mut pad), 0, BenchError::SaleNotOpen);
+}
+
+/// A template the program accepts must launch: DAMM v2 takes the starting
+/// price, the liquidity the program computed and the fee step, and the
+/// presale buys along that template's curve, to the base unit. (Python's
+/// numbers, as in `settings.rs`.)
+#[test]
+fn a_token_launches_on_whatever_template_the_program_accepted() {
+    let templates: [(u64, u128, u32); 5] = [
+        (1_000_000, 4_025_409_573_488_193, 5_216_110),            // 0.001 SOL
+        (1_000_000_000, 127_294_627_672_696_395, 164_438),         // 1 SOL
+        (M0, SQRT_MIN_PRICE, FEE_STEP_BPS),                        // 50 SOL
+        (1_000_000_000_000, 4_025_409_573_488_193_887, 4_690),     // 1,000 SOL
+        (97_000_000_000_000, 39_645_686_483_273_928_714, 3),       // 97,000 SOL
+    ];
+    for (number, (m0, sqrt_min_price, step)) in (1u32..).zip(templates) {
+        let mut pad = Launchpad::before_launches(number);
+        let admin = pad.env.admin.insecure_clone();
+        let a = admin.pubkey();
+        ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
+        ok(pad.env.send(&[set_template_ix(&a, m0, sqrt_min_price, step)], &[&admin]));
+        pad.set_treasury();
+        ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
+        let presale = 2 * SOL;
+        pad.deposit(presale);
+        pad.register_pull_key();
+        ok(close(&mut pad));
+        let payer = pad.env.payer.insecure_clone();
+        let sent = send_launch(&mut pad, &payer);
+        assert_eq!(pad.state().phase, SalePhase::Live, "M0 {m0}");
+        let a = pad.addresses();
+        let bought = pad.token_amount(&a.payout_vault);
+        let expected = curve_tokens_from(m0, sqrt_min_price, presale - presale_fee(presale));
+        assert!(
+            bought.abs_diff(expected) <= 2,
+            "M0 {m0}: bought {bought}, the curve gives {expected}"
+        );
+        // The whole supply went into the position.
+        let left = pad.token_amount(&token_vault_pda(&pad.mint));
+        assert_eq!(pad.token_amount(&a.damm_token_a_vault), SUPPLY - left - bought, "M0 {m0}");
+        println!(
+            "M0 {m0} lamports: launched with {} compute units; bought {bought} (curve {expected}); {left} left in the vault",
+            sent.compute_units
+        );
+    }
 }
