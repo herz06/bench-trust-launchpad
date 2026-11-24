@@ -16,7 +16,7 @@ use anchor_lang::prelude::*;
 pub struct DlmmPool {
     /// The token's mint.
     pub mint: Pubkey,
-    /// The token's DLMM Pro pool, created through Bench's config.
+    /// The token's DLMM Pro pool: the launch pool of the token and wrapped SOL.
     pub pool: Pubkey,
     /// The pool's oracle account.
     pub oracle: Pubkey,

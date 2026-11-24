@@ -3,9 +3,9 @@ use anchor_lang::prelude::*;
 /// Bench's settings for Meteora DLMM Pro (`["dlmm_settings"]`;
 /// `docs/dlmm-pro.md`, section 2, item 1): the DLMM Pro template. An account
 /// of its own, beside the global settings. Created by `set_dlmm_template`.
-/// (Until 2026-11-24 it began with the address of a dedicated config; Bench's
-/// pools are launch pools, which need none, and no such account was ever
-/// created on a public cluster.)
+/// It names no config of Meteora's: Bench's pools on DLMM Pro are launch
+/// pools, one per token and wrapped SOL, which need none
+/// (`dlmm_create_pool`).
 ///
 /// The admin passes the template's four free values (the tick spacing, the
 /// floor tick, the fee step, the size of the pull's temporary order). The

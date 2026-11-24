@@ -27,10 +27,9 @@
 //! accounts alone, and by `spike/scripts/23-dlmm-recorded.ts`, which holds
 //! the accounts, the trades and the calls against Meteora's SDK.
 //!
-//! The owners, the mints, the fee payer of the recorded calls and the
-//! operator that creates Bench's config are derived from fixed seeds, and the
-//! clock stands where the tests put it, so the file comes out the same on
-//! every run. The test checks that the committed file is current. Regenerate
+//! The owners, the mints and the fee payer of the recorded calls are derived
+//! from fixed seeds, and the clock stands where the tests put it, so the
+//! file comes out the same on every run. The test checks that the committed file is current. Regenerate
 //! it with `BENCH_WRITE_VECTORS=1 cargo test --test dlmm_vectors`.
 
 mod common;
@@ -46,7 +45,6 @@ use common::*;
 use litesvm::types::TransactionMetadata;
 use serde_json::{json, Map, Value};
 use solana_sdk::{
-    account::Account,
     instruction::{Instruction, InstructionError},
     message::{v1, VersionedMessage},
     pubkey::Pubkey,

@@ -1,10 +1,6 @@
 //! Shared harness for a token on Meteora DLMM Pro (`docs/dlmm-pro.md`):
 //! mainnet's DLMM Pro build (`tests/fixtures/README.md`), in which Bench's
-//! pools are launch pools and need no config of Meteora's. Where a test
-//! wants a pool of the other kind, it makes a config the way Meteora would,
-//! by DLMM Pro's own `create_dynamic_config`; the one thing faked there is
-//! the account that lets someone call that instruction: an operator's, which
-//! only Meteora's admin can create.
+//! pools are launch pools and need no config of Meteora's.
 //!
 //! Addresses, account layouts and instruction data follow Meteora's SDK
 //! (`@meteora-ag/dlmm-pro-sdk` 0.1.3: `src/helpers/pda.ts`, `layouts.ts`) and
@@ -18,7 +14,6 @@ use anchor_lang::{AccountDeserialize, AnchorDeserialize, Discriminator};
 use bench::math::U256;
 use bench::{dlmm_pro, DlmmPool, DlmmSettings};
 use litesvm::types::TransactionMetadata;
-use solana_sdk::account::Account;
 
 /// Meteora DLMM Pro.
 pub const DLMM_PRO: Pubkey = dlmm_pro::ID;
@@ -84,12 +79,6 @@ pub fn dlmm_pro_bytes() -> &'static [u8] {
     })
 }
 
-/// DLMM Pro's dynamic config number `index` for `pool_creator`
-/// (`deriveDynamicConfig`).
-pub fn dynamic_config_pda(pool_creator: &Pubkey, index: u64) -> Pubkey {
-    pda(&[b"d_config", pool_creator.as_ref(), &index.to_le_bytes()], &DLMM_PRO)
-}
-
 pub fn dlmm_event_authority() -> Pubkey {
     pda(&[b"__event_authority"], &DLMM_PRO)
 }
@@ -110,48 +99,6 @@ pub fn dlmm_pool_pda(mint: &Pubkey) -> Pubkey {
 /// Loads DLMM Pro. The native mint comes with `load_damm`.
 pub fn load_dlmm_program(env: &mut Env) {
     env.svm.add_program(DLMM_PRO, dlmm_pro_bytes()).expect("load DLMM Pro");
-}
-
-/// A dynamic config for `pool_creator`, created by DLMM Pro itself: a
-/// stand-in operator account with the permission to create configs (bit 0;
-/// `Operator` in the interface file: the whitelisted address, then a u128),
-/// then `create_dynamic_config` signed by that operator, with no permission
-/// bits and no partner share, as Meteora would create Bench's.
-pub fn create_dynamic_config(env: &mut Env, pool_creator: &Pubkey, index: u64) -> Pubkey {
-    let operator_key = Keypair::new();
-    let operator = pda(&[b"operator", operator_key.pubkey().as_ref()], &DLMM_PRO);
-    let mut data = dlmm_pro::accounts::Operator::DISCRIMINATOR.to_vec();
-    data.extend_from_slice(operator_key.pubkey().as_ref());
-    data.extend_from_slice(&1u128.to_le_bytes());
-    let lamports = env.rent_exempt(data.len());
-    env.svm
-        .set_account(
-            operator,
-            Account { lamports, data, owner: DLMM_PRO, executable: false, rent_epoch: u64::MAX },
-        )
-        .unwrap();
-    let config = dynamic_config_pda(pool_creator, index);
-    let ix = Instruction {
-        program_id: DLMM_PRO,
-        accounts: dlmm_pro::client::accounts::CreateDynamicConfig {
-            config,
-            operator,
-            signer: operator_key.pubkey(),
-            payer: env.payer.pubkey(),
-            system_program: SYSTEM_PROGRAM_ID,
-            pool_creator_authority: *pool_creator,
-            event_authority: dlmm_event_authority(),
-            program: DLMM_PRO,
-        }
-        .to_account_metas(None),
-        data: dlmm_pro::client::args::CreateDynamicConfig {
-            index,
-            config_parameters: dlmm_pro::types::DynamicConfigParameters { permission: 0, partner_fee_bps: 0 },
-        }
-        .data(),
-    };
-    ok(env.send(&[ix], &[&operator_key]));
-    config
 }
 
 pub fn set_dlmm_template_ix(
@@ -311,13 +258,6 @@ impl DlmmAddresses {
 pub fn launch_pool_pda(a: &Pubkey, b: &Pubkey) -> Pubkey {
     let (first, second) = if a.to_bytes() > b.to_bytes() { (a, b) } else { (b, a) };
     pda(&[b"l_pool", first.as_ref(), second.as_ref()], &DLMM_PRO)
-}
-
-/// A pool of the pair through the dynamic config `config` (`derivePool`): the
-/// kind of pool Bench doesn't make.
-pub fn config_pool_pda(config: &Pubkey, a: &Pubkey, b: &Pubkey) -> Pubkey {
-    let (first, second) = if a.to_bytes() > b.to_bytes() { (a, b) } else { (b, a) };
-    pda(&[b"pool", config.as_ref(), first.as_ref(), second.as_ref()], &DLMM_PRO)
 }
 
 /// DLMM Pro's tick array number `index` of `pool` (`deriveTickArray`).

@@ -7,7 +7,6 @@
 
 mod common;
 
-use anchor_lang::Discriminator;
 use bench::{BenchError, DlmmTemplateSet, LaunchAmmSet};
 use common::dlmm::*;
 use common::launchpad::*;

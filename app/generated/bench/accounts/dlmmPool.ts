@@ -63,7 +63,7 @@ export type DlmmPool = {
   discriminator: ReadonlyUint8Array;
   /** The token's mint. */
   mint: Address;
-  /** The token's DLMM Pro pool, created through Bench's config. */
+  /** The token's DLMM Pro pool: the launch pool of the token and wrapped SOL. */
   pool: Address;
   /** The pool's oracle account. */
   oracle: Address;
@@ -111,7 +111,7 @@ export type DlmmPool = {
 export type DlmmPoolArgs = {
   /** The token's mint. */
   mint: Address | HasAddress;
-  /** The token's DLMM Pro pool, created through Bench's config. */
+  /** The token's DLMM Pro pool: the launch pool of the token and wrapped SOL. */
   pool: Address | HasAddress;
   /** The pool's oracle account. */
   oracle: Address | HasAddress;

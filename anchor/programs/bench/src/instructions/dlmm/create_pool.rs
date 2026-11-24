@@ -163,7 +163,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         a.dlmm_settings.fee_sqrt_price_step_bps,
     );
 
-    // 1. The fee payer lends DLMM Pro's rent; the rest comes back in step 5.
+    // 1. The fee payer lends DLMM Pro's rent; the rest comes back in step 7.
     system_program::transfer(
         CpiContext::new(
             a.system_program.key(),
