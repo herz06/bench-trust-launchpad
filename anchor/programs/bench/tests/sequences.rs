@@ -71,7 +71,7 @@ mod common;
 
 use anchor_lang::{AccountDeserialize, Discriminator};
 use bench::math::U256;
-use bench::{dlmm_pro, BenchError, FeesClaimed, FeesCollected, Pulled, SalePhase, Ticket, AMM_DLMM_PRO, TOTAL_SUPPLY};
+use bench::{dlmm_pro, BenchError, FeesClaimed, FeesCollected, Pulled, SalePhase, Ticket, AMM_DLMM_PRO, DROP_DIVISOR, TOTAL_SUPPLY};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::payouts::*;
@@ -706,8 +706,11 @@ fn collect(world: &mut World, t: usize) -> String {
 }
 
 /// The owner's pull. It lands, whatever the pool's state: with everything
-/// out of the position and the price on the floor, or leaving a position
-/// that holds less than twice the pull's order where it was.
+/// out of the position and the price on the floor; with everything out and
+/// nothing left to sell, where holders own all but a base unit of the
+/// supply, the pool empty and its price where the last buy left it; or
+/// leaving a position that holds less than twice the pull's order where it
+/// was.
 fn pull(world: &mut World, t: usize) -> String {
     let before = moved(world, t);
     let (held, order, pulls) = world.on(t, |pad| {
@@ -741,17 +744,26 @@ fn pull(world: &mut World, t: usize) -> String {
             event.paid, event.kept, after.sale_vault
         ));
     }
-    // Everything out and the price on the floor, or a small position left
-    // where it was.
+    // Everything out and the price on the floor; everything out with under
+    // two base units in the vault to sell, no order and no sale, the pool
+    // empty and its price where the last buy left it (`DROP_DIVISOR`: the
+    // sale is at most half the vault); or a small position left where it was.
     let taken = held >= 2 * order;
-    if after.price != if taken { FLOOR_SQRT_PRICE } else { before.price } {
-        world.fail(format!("token {t}: a pull of a position that held {held} lamports left the price at {}", after.price));
+    let emptied = taken && event.tokens_sold == 0;
+    let vault = world.on(t, |pad| pad.token_amount(&token_vault_pda(&pad.mint)));
+    let expected = if taken && !emptied { FLOOR_SQRT_PRICE } else { before.price };
+    if after.price != expected || emptied && (vault >= DROP_DIVISOR || after.liquidity != 0) {
+        world.fail(format!(
+            "token {t}: a pull of a position that held {held} lamports left the price at {}, {vault} base units in the vault and liquidity {}",
+            after.price, after.liquidity
+        ));
     }
     let record = world.on(t, |pad| pad.record().unwrap());
     if record.restart_pending || event.restart_pending || record.pulls != pulls + 1 || event.pulls != record.pulls {
         world.fail(format!("token {t}: a pull left the record at {} pulls, restart owed: {}", record.pulls, record.restart_pending));
     }
     let how = match (taken, held) {
+        (true, _) if emptied => "everything out, nothing left to sell, and the pool empty",
         (true, _) => "everything out and the price on the floor",
         (false, 0) => "nothing in the position to take",
         (false, _) => "the position holds less than twice the order and stays",
@@ -1145,6 +1157,7 @@ fn random_sequences_keep_every_invariant() {
             for (how, what) in [
                 ("and stays", "pulls that left a position below twice the order"),
                 ("nothing in the position", "pulls that found nothing in the position"),
+                ("nothing left to sell", "pulls that found nothing left to sell"),
             ] {
                 if action.contains(how) {
                     *landed.entry(what.into()).or_default() += 1;
