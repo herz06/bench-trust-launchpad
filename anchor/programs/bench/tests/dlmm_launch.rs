@@ -884,12 +884,16 @@ fn the_first_step_takes_only_this_token_s_and_dlmm_pro_s_own_accounts() {
         // The pool is the pair's launch pool, at DLMM Pro's own address for it.
         (first::POOL, "pool"),
     ] {
-        let result = create_pool_with(&mut pad, position, other);
-        let err = fails_at(result, 0);
+        let failed = create_pool_with(&mut pad, position, other).expect_err(account);
         assert!(
-            matches!(err, TransactionError::InstructionError(0, InstructionError::Custom(_))),
-            "{account}: {err:?}"
+            matches!(failed.err, TransactionError::InstructionError(0, InstructionError::Custom(_))),
+            "{account}: {:?}",
+            failed.err
         );
+        // It is Bench's own check of the address that refuses it: DLMM Pro,
+        // which would refuse a wrong pool too, is never called.
+        let logs = failed.meta.logs.join("\n");
+        assert!(!logs.contains(&format!("Program {DLMM_PRO} invoke")), "{account}: DLMM Pro was called\n{logs}");
     }
     // Another token's state: its mint isn't the one named.
     let (other_token, _) = pad.other_token(32, &[SOL]);
