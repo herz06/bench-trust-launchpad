@@ -1040,8 +1040,25 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .docs-file svg{flex:none;width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .docs-video{margin:6px 0;border:1px solid var(--ink10);border-radius:14px;overflow:hidden;background:var(--surface-2)}
 .docs-video video{display:block;width:100%;height:auto;aspect-ratio:1288/720}
-.docs-slot{margin:6px 0;display:grid;place-items:center;aspect-ratio:16/9;padding:16px;border:1px dashed var(--ink25);border-radius:14px;color:var(--ink45);font-size:14px;text-align:center}
-.docs-slot-preview{aspect-ratio:auto;min-height:140px}
+/* The Missing Piece's graphic (UI round 7, 2026-11-24; docs/missing-piece.tsx): the user's sketch of the model, drawn with its arrows. The token in the brand's teal; the arrows where money moves in teal, those that tie the owner to it in grey; each label in its arrow's color. Lines and arrowheads are opaque colors, so where they meet nothing shows darker. In the fee model's frame. */
+.docs-piece{margin:6px 0;padding:20px;border:1px solid var(--ink10);border-radius:16px}
+.docs-piece svg{display:block;overflow:visible}
+.docs-piece .piece-part rect{fill:var(--surface);stroke:var(--line);stroke-width:1}
+.docs-piece .piece-part text{fill:var(--ink);font-size:15px;font-weight:600;letter-spacing:-.01em}
+.docs-piece .piece-part.is-token rect{fill:var(--brand);stroke:var(--brand)}
+.docs-piece .piece-part.is-token text{fill:var(--on-color)}
+.docs-piece .piece-icon{fill:none;stroke:var(--teal-text);stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.docs-piece .is-token .piece-icon{stroke:var(--on-color)}
+.docs-piece .piece-edge{fill:none;stroke:var(--muted);stroke-width:1.5}
+.docs-piece .piece-edge.money{stroke:var(--teal-text);stroke-width:1.75}
+.docs-piece .piece-head{fill:var(--muted)}
+.docs-piece .piece-head.money{fill:var(--teal-text)}
+.docs-piece .piece-label{fill:var(--ink70);font-size:13px;font-weight:500}
+.docs-piece .piece-label.money{fill:var(--teal-text);font-weight:600}
+.docs-piece .piece-label.on-line{paint-order:stroke;stroke:var(--bg);stroke-width:8px;stroke-linejoin:round}
+.docs-piece svg.narrow .piece-part text{font-size:13px}
+.docs-piece svg.narrow .piece-label{font-size:12px}
+@media (max-width:560px){.docs-piece{padding:16px 12px}}
 /* The paper's fee model (docs/fee-model.tsx), drawn as the user's picture has it: the fee's steps over the market cap on a log scale, each step split into who gets what (Bench at the base, Meteora, the token owner on top), a line and a dot where the slider is, the fee and its parts there in a sentence above. Marks after the dataviz rules: a hairline of the surface between steps, recessive grid and ticks, a 2 px surface ring on the dot. */
 .docs-fees{position:relative;margin:6px 0;padding:20px 20px 18px;border:1px solid var(--ink10);border-radius:16px;display:flex;flex-direction:column;gap:12px}
 .docs-fees-head{display:flex;justify-content:space-between;align-items:baseline;gap:4px 12px;flex-wrap:wrap}
