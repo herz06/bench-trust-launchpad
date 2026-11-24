@@ -5,10 +5,11 @@
  * of a DLMM Pro launch, so a token whose first step ran while it said DLMM
  * Pro launches on DAMM v2 if it is switched back before the second.
  *
- * DLMM Pro only once Bench's DLMM Pro config and a DLMM Pro template for
- * today's starting market cap are set (set-dlmm-config.ts,
- * set-dlmm-template.ts): the script checks that before sending, and the
- * program refuses otherwise (`LaunchAmmNotReady`).
+ * DLMM Pro only once a DLMM Pro template for today's starting market cap is
+ * set (set-dlmm-template.ts): the script checks that before sending, and
+ * the program refuses otherwise (`LaunchAmmNotReady`). The template is all
+ * it takes: a token's pool there is its pair's launch pool, which needs no
+ * config of Meteora's.
  *
  *   bun scripts/set-launch-amm.ts <rpc-url> <admin-keypair.json> <damm|dlmm>
  *
@@ -21,9 +22,9 @@ import {
   AMM_DLMM_PRO,
   getSetLaunchAmmInstructionAsync,
 } from "../app/generated/bench";
-import { dlmmSettingsReadiness } from "../app/lib/dlmm/bench-settings";
 import {
   dlmmSettingsOutput,
+  dlmmSwitchProblem,
   launchSettings,
   loadKeypair,
   readDlmmSettings,
@@ -52,20 +53,8 @@ const before = await readGlobalAsAdmin(rpc, admin.address);
 const dlmm = await readDlmmSettings(rpc);
 if (launchAmm === AMM_DLMM_PRO) {
   // The program's own check, for a clear message up front.
-  const readiness = dlmmSettingsReadiness(dlmm, before.data.startingMarketCap);
-  if (readiness !== "ready")
-    throw new Error(
-      {
-        "no-settings":
-          "there are no DLMM Pro settings yet: run scripts/set-dlmm-config.ts and scripts/set-dlmm-template.ts first",
-        "no-config":
-          "Bench's DLMM Pro config isn't set: run scripts/set-dlmm-config.ts first",
-        "no-template":
-          "the DLMM Pro template isn't set: run scripts/set-dlmm-template.ts first",
-        stale:
-          "the DLMM Pro template was set for another starting market cap: run scripts/set-dlmm-template.ts again",
-      }[readiness]
-    );
+  const problem = dlmmSwitchProblem(dlmm, before.data);
+  if (problem) throw new Error(problem);
 }
 
 const signature = await sendAdminInstruction(

@@ -403,10 +403,10 @@ export async function readLaunchConfiguration(
 }
 
 /**
- * Bench's DLMM Pro settings (`["dlmm_settings"]`: its DLMM Pro config and
- * the DLMM Pro template), read at "confirmed"; null until the admin has set
- * either. Whether they are complete and match today's starting market cap
- * is app/lib/dlmm/bench-settings.ts's to say.
+ * Bench's DLMM Pro settings (`["dlmm_settings"]`: the DLMM Pro template),
+ * read at "confirmed"; null until the admin has set one. Whether they are
+ * complete and match today's starting market cap is
+ * app/lib/dlmm/bench-settings.ts's to say.
  */
 export async function readDlmmSettings(
   reader: Pick<AccountReader, "getAccount">,

@@ -133,7 +133,7 @@ describe("DLMM Pro's addresses", () => {
     );
   });
 
-  test("a Bench token's pool and what belongs to it, from its mint and the config", async () => {
+  test("a token's pool through a config and what belongs to it, from its mint and the config", async () => {
     for (const set of addresses.sets.filter(
       (entry) => entry.mintY === (WSOL_MINT_ADDRESS as string)
     )) {

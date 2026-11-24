@@ -442,9 +442,9 @@ describe("the token's own accounts", () => {
 
   test("on DLMM Pro, the pool's reserve of the token: every recorded pool's own, by the seeds of DLMM Pro's interface file", async () => {
     const key = getAddressEncoder();
-    // Bench's pools are created through a dynamic config.
+    // Bench's pools are created as their pairs' launch pools.
     const seeds = (dlmmIdl.instructions as unknown as IdlInstruction[])
-      .find(({ name }) => name === "initialize_pool_with_dynamic_config")
+      .find(({ name }) => name === "initialize_launch_pool")
       ?.accounts.find(({ name }) => name === "reserve_x")?.pda?.seeds;
     if (!seeds) throw new Error("the interface file seeds no reserve_x");
     expect(

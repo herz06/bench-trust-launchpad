@@ -35,9 +35,9 @@ import {
   decodeDlmmSwapEvent,
 } from "./accounts";
 import {
+  findDlmmLaunchPoolAddresses,
   findDlmmLimitOrderAddress,
   findDlmmNftAccountAddress,
-  findDlmmPoolAddresses,
   findDlmmPositionAddress,
   findDlmmTickArrayAddress,
 } from "./addresses";
@@ -393,10 +393,8 @@ describe("the addresses of every recorded token", () => {
     test(`${token.name}: the pool, its accounts, the position and the pull's order`, async () => {
       const mint = address(token.mint);
       const tokenState = address(token.tokenState);
-      const found = await findDlmmPoolAddresses({
-        mint,
-        config: address(token.config),
-      });
+      // The launch pool of the token and wrapped SOL: from the mint alone.
+      const found = await findDlmmLaunchPoolAddresses({ mint });
       const pool = found.pool;
       const tickArray = (tick: number) =>
         findDlmmTickArrayAddress(
@@ -473,7 +471,7 @@ describe("every recorded state of a pool, read as a Bench pool", () => {
         fee: pool.fee,
         // A stranger paid for one token's bitmap extension.
         bitmapExtensionInitialized: pool.bitmapExtensionInitialized,
-        // The config's pool creator is every pool's partner, with no share.
+        // Every pool is its pair's launch pool, and has no partner.
         hasPartner: pool.hasPartner,
         partnerFeeBps: pool.partnerFeeBps,
         launchPool: pool.launchPool,
@@ -496,9 +494,9 @@ describe("every recorded state of a pool, read as a Bench pool", () => {
           numberOfPeriod: BENCH_FEE_NUMBER_OF_PERIOD,
         },
         bitmapExtensionInitialized: token.name === "calls-with-extension",
-        hasPartner: true,
+        hasPartner: false,
         partnerFeeBps: 0,
-        launchPool: false,
+        launchPool: true,
       });
       // The range's liquidity is the program's position, whole.
       const [slot] = decodeDlmmPositionArray(bytes(vector.position)).slots;
@@ -753,6 +751,37 @@ describe("trades as the real program filled them", () => {
         liquidity: next.activeLiquidity.toString(),
       }).toEqual(after);
     });
+
+  test("by hand: of every recorded fee Meteora got a fifth, rounded down, and the position the rest", () => {
+    // A launch pool's split (the interface file's
+    // MM_LAUNCH_POOL_PROTOCOL_FEE_BPS), said from the record's events alone:
+    // no trade named a referral account, and the pools have no partner.
+    expect(BigInt(constantOf("MM_LAUNCH_POOL_PROTOCOL_FEE_BPS")) * 5n).toBe(
+      MAX_BASIS_POINT
+    );
+    let moved = 0;
+    for (const [i, trade] of trades.entries()) {
+      if (!trade.event) continue;
+      const fee = feeOf(trade.event);
+      // What the fee was charged on: the SOL going in, or the SOL coming out.
+      const charged =
+        trade.side === "buy"
+          ? BigInt(trade.amountIn)
+          : BigInt(trade.amountOut ?? 0) + fee.total;
+      // A trade whose fee was all it paid moved nothing, and Meteora gets
+      // that fee whole.
+      const meteora = charged > fee.total ? fee.total / 5n : fee.total;
+      expect({ i, ...fee.parts }).toEqual({
+        i,
+        positions: fee.total - meteora,
+        meteora,
+        referral: 0n,
+        partner: 0n,
+      });
+      if (charged > fee.total && fee.total >= 5n) moved++;
+    }
+    expect(moved).toBeGreaterThan(15);
+  });
 
   test("two trades landed for nothing: DLMM Pro takes such a trade, the app offers no quote for it", () => {
     // What the record says: both landed, and the trader received nothing.

@@ -84,7 +84,7 @@ type PoolBytes = {
   position: string;
 };
 
-/** The first recorded claim: the position had earned 27,201,511 lamports. */
+/** The first recorded claim: the position had earned 24,179,120 lamports. */
 const EARNED = vectors.claims[0];
 /** The recorded claim right after another: nothing left to claim. */
 const NOTHING = vectors.claims.find((claim) => claim.feesLamports === "0")!;
@@ -252,7 +252,7 @@ describe("what a collection would bring Bench from a DLMM Pro token", () => {
   test("Bench's half of what the position earned, read from the pool, its tick arrays, the position, the SOL vault and Bench's fee account in one request", async () => {
     const w = await world();
     const fees = BigInt(EARNED.feesLamports);
-    expect(fees).toBe(27_201_511n);
+    expect(fees).toBe(24_179_120n);
     expect(await readCollectableFees(w.listed, w.deps)).toBe(half(fees));
     expect(w.chain.requests).toContainEqual([
       w.accounts.pool,

@@ -586,17 +586,35 @@ describe("who gets the fee of a quoted trade", () => {
     expect(partners).toBeGreaterThan(3);
   });
 
-  test("on a trade made on Bench, 2% of the fee goes to Bench's referral account and 90% to the position", () => {
-    const pool = poolNamed("after-10-sol");
+  test("on a trade made on Bench, 4% of the fee goes to Bench's referral account and 80% to the position: a Bench pool is a launch pool", () => {
+    const pool = poolNamed("as-a-launch-pool");
+    expect(pool.launchPool).toBe(true);
     const quote = quoteBuy(pool, 100n * SOL)!;
     expect(quote.feeLamports).toBe(1_500_000_000n);
     expect(feeSharesOf(pool, quote, true)).toEqual({
+      positions: 1_200_000_000n,
+      meteora: 240_000_000n,
+      referral: 60_000_000n,
+      partner: 0n,
+    });
+    expect(feeSharesOf(pool, quote, false)).toEqual({
+      positions: 1_200_000_000n,
+      meteora: 300_000_000n,
+      referral: 0n,
+      partner: 0n,
+    });
+    // The same pool as one created through a config, which Bench's aren't:
+    // Meteora's cut is a tenth there, so a referral account gets 2%.
+    const throughConfig = poolNamed("after-10-sol");
+    expect(throughConfig.launchPool).toBe(false);
+    expect(quoteBuy(throughConfig, 100n * SOL)).toEqual(quote);
+    expect(feeSharesOf(throughConfig, quote, true)).toEqual({
       positions: 1_350_000_000n,
       meteora: 120_000_000n,
       referral: 30_000_000n,
       partner: 0n,
     });
-    expect(feeSharesOf(pool, quote, false)).toEqual({
+    expect(feeSharesOf(throughConfig, quote, false)).toEqual({
       positions: 1_350_000_000n,
       meteora: 150_000_000n,
       referral: 0n,

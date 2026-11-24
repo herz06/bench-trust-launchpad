@@ -51,7 +51,6 @@ import {
   DLMM_POOL_DISCRIMINATOR,
   DLMM_SETTINGS_DISCRIMINATOR,
   findBenchFeesPda,
-  findDlmmPoolCreatorPda,
   findDlmmSettingsPda,
   findGlobalPda,
   findTokenStatePda,
@@ -75,6 +74,7 @@ import {
   GLOBAL_DISCRIMINATOR,
   LAUNCH_DISCRIMINATOR,
   LAUNCH_RECORD_DISCRIMINATOR,
+  LAUNCH_TOKENS_SEED,
   PAYOUT_DISCRIMINATOR,
   PULL_WSOL_SEED,
   RESEED_DISCRIMINATOR,
@@ -96,6 +96,12 @@ import {
   type DlmmPool,
   type DlmmPositionArray,
 } from "../dlmm/accounts";
+import {
+  findDlmmOracleAddress,
+  findDlmmPoolAddress,
+  findDlmmReserveAddress,
+  findDlmmTickArrayAddress,
+} from "../dlmm/addresses";
 import { decodeMarketCapScheduler } from "../dlmm/fee";
 import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
@@ -103,6 +109,7 @@ import {
   DLMM_PRO_PROGRAM_ADDRESS,
   MEMO_PROGRAM_ADDRESS,
 } from "../dlmm/program";
+import { tickArrayIndexOf } from "../dlmm/ticks";
 import {
   DAMM_POOL_SIZE,
   DAMM_POSITION_SIZE,
@@ -582,6 +589,11 @@ type Env = {
   priceAtMinimum: Set<Address>;
   /** Changes what a DLMM Pro launch's second step leaves behind, before it's committed. */
   tamperDlmmLaunch?: (ledger: Ledger, token: RecordedToken) => void;
+  /**
+   * Calls a DLMM Pro launch's first step makes on top of its 42, as a later
+   * build of DLMM Pro or of Bench's program might.
+   */
+  extraFirstStepCalls: number;
 };
 
 /** The limits measured in the program's tests (tests/payout.rs). */
@@ -1102,7 +1114,9 @@ async function runSweepTreasury(
  * The rent of DLMM Pro's nine accounts of a pool, made in the launch's first
  * step (the pool, its oracle and two reserves, the position, its NFT's mint
  * and account, the two tick arrays), as the program's tests measured it
- * (docs/dlmm-pro.md, section 2, item 2).
+ * (docs/dlmm-pro.md, section 2, item 2). The real figure is a byte's rent
+ * less for a pool whose address is a character shorter, which DLMM Pro
+ * writes into the NFT's name; the made-up chain has the one.
  */
 const DLMM_RENT = 25_967_760n;
 /** The token's DLMM Pro record, `["dlmm_pool", mint]`. */
@@ -1112,9 +1126,20 @@ const DLMM_RECORD_RENT = rentFor(getDlmmPoolSize());
  * below this is below its rent.
  */
 const DLMM_LEAST_RENT = TOKEN_ACCOUNT_RENT;
-/** The calls each step makes when nothing was sent to its addresses beforehand. */
-const DLMM_CREATE_POOL_CALLS = 32;
+/**
+ * The calls each step makes when nothing was sent to its addresses
+ * beforehand, as the program's tests pin them (tests/dlmm_launch.rs): 60 of
+ * a transaction's 64 together.
+ */
+const DLMM_CREATE_POOL_CALLS = 42;
 const DLMM_LAUNCH_CALLS = 18;
+/**
+ * The compute units the made-up chain charges the first step, and for each
+ * call more than the 42: within what the program's tests measured (205,868
+ * to 246,368 alone, up to 281,299 with every address funded below its rent).
+ */
+const DLMM_CREATE_POOL_UNITS = 226_000n;
+const DLMM_UNITS_PER_EXTRA_CALL = 1_500n;
 
 /** Bench's DLMM Pro settings in the ledger; null without them. */
 async function dlmmSettingsOf(ledger: Ledger): Promise<DlmmSettings | null> {
@@ -1143,37 +1168,56 @@ function readDlmmRecordAt(ledger: Ledger, at: Address): DlmmPoolRecord | null {
  * Bench's own accounts of a recorded token's DLMM Pro launch, worked out
  * here rather than with the app's helpers: those the DAMM v2 launch shares
  * (its launch record, its vaults, the launch payer and its wrapped SOL), the
- * settings, the pool creator and the token's DLMM Pro record.
+ * account that shows DLMM Pro a base unit of the token, the settings and
+ * the token's DLMM Pro record.
  */
 async function benchAccountsOf(token: RecordedToken) {
   const mint = address(token.mint);
   const a = await findLaunchAddresses({ mint, dammConfig: CONFIG });
-  const [[global], [dlmmSettings], [poolCreator], dlmmRecord] =
+  const [[global], [dlmmSettings], [launchTokens], dlmmRecord] =
     await Promise.all([
       findGlobalPda(),
       findDlmmSettingsPda(),
-      findDlmmPoolCreatorPda(),
+      getProgramDerivedAddress({
+        programAddress: BENCH_PROGRAM_ADDRESS,
+        seeds: [LAUNCH_TOKENS_SEED, getAddressEncoder().encode(mint)],
+      }),
       dlmmRecordAddress(mint),
     ]);
-  return { ...a, global, dlmmSettings, poolCreator, dlmmRecord };
+  return { ...a, global, dlmmSettings, launchTokens, dlmmRecord };
 }
 
 const namesExactly = (accounts: Address[], expected: Address[]) =>
   accounts.length === expected.length &&
   expected.every((account, i) => accounts[i] === account);
 
+/** Whether DLMM Pro can't create an account at `at`: one is there that the System Program doesn't own, or that has data. Lamports alone don't stop it. */
+const inUse = (ledger: Ledger, at: Address) => {
+  const account = ledger.get(at);
+  return (
+    account !== undefined &&
+    (account.owner !== SYSTEM_PROGRAM || account.data.length > 0)
+  );
+};
+
 /**
  * `dlmm_create_pool`, as create_pool.rs does it, for a token of the
  * recorded run (test-dlmm-launch.ts; the made-up chain has those pools
  * only): its accounts must be the ones the real program named for that
- * token, then the program's refusals come in its order. It lends the budget
- * and has back what DLMM Pro's rent leaves of it, pays the record's rent,
- * and writes the record and the account that holds the position's NFT.
+ * token, then the program's refusals come in its order, and DLMM Pro's for
+ * a pool that exists already. The payer pays the record's rent and that of
+ * the two token accounts DLMM Pro is shown, and lends the budget; what DLMM
+ * Pro's rent leaves of the budget comes back, with those two accounts'
+ * rent, which the step closes again. It writes the record and the account
+ * that holds the position's NFT.
  *
  * SOL sent beforehand to the nine addresses DLMM Pro creates makes it create
- * each in more calls: two more below its rent, one above
- * (docs/dlmm-pro.md, section 2, item 2). With every one below its rent the
- * two steps make 32 + 18 + 18 = 68 calls, more than a transaction may.
+ * each in more calls: two more below its rent, and here one more above it.
+ * The program's tests measured 60 calls with every one below its rent, as
+ * here, and 50 with every one above, one fewer than here: either way the
+ * two steps make more than a transaction's 64, and the first alone doesn't.
+ * Three addresses below their rent are enough: 42 + 6 + 18 = 66. SOL on
+ * Bench's own three addresses of the step adds no call.
  */
 async function runDlmmCreatePool(
   ledger: Ledger,
@@ -1198,8 +1242,9 @@ async function runDlmmCreatePool(
     state.mint,
     WSOL_MINT_ADDRESS,
     a.launchPayer,
-    a.poolCreator,
-    settings.config,
+    a.tokenVault,
+    a.launchTokens,
+    a.launchWsol,
     ...[
       token.positionNftMint,
       token.positionNftAccount,
@@ -1228,27 +1273,28 @@ async function runDlmmCreatePool(
   if (state.phase !== SalePhase.Closed) throw custom(6050, "SaleNotClosed");
   if (env.now >= state.closedAt + CLOSE_LAPSE)
     throw custom(6051, "CloseLapsed");
-  if (
-    settings.config === SYSTEM_PROGRAM ||
-    settings.startingMarketCap === 0n ||
-    settings.floorSqrtPrice === 0n
-  )
+  if (settings.startingMarketCap === 0n || settings.floorSqrtPrice === 0n)
     throw custom(6102, "DlmmSettingsNotSet");
   if (settings.startingMarketCap !== global.startingMarketCap)
     throw custom(6103, "DlmmTemplateStale");
   if (state.presaleTotal === 0n) throw custom(6053, "EmptySale");
+  // A pair has one launch pool. Where someone else's stands, DLMM Pro's
+  // creation fails in the System Program, as the record's does above.
+  if (inUse(ledger, address(token.pool))) throw custom(0, "already in use");
 
-  let calls = DLMM_CREATE_POOL_CALLS;
+  let calls = DLMM_CREATE_POOL_CALLS + env.extraFirstStepCalls;
   for (const at of createdByFirstStep(token)) {
     const held = ledger.get(at)?.lamports ?? 0n;
     if (held > 0n) calls += held < DLMM_LEAST_RENT ? 2 : 1;
   }
-  // The payer lends the budget and pays for the record; what DLMM Pro's
-  // rent leaves of the budget comes back.
+  // The payer pays for the record and for the two token accounts DLMM Pro
+  // is shown, and lends the budget. DLMM Pro's rent is paid from the budget
+  // and, once those two are closed, from their rent; the rest comes back.
   const rentBudget = getU64Decoder().decode(data, 8);
-  debit(ledger, payer, rentBudget + DLMM_RECORD_RENT);
-  if (rentBudget < DLMM_RENT) throw custom(1, "insufficient lamports");
-  credit(ledger, payer, rentBudget - DLMM_RENT);
+  debit(ledger, payer, DLMM_RECORD_RENT + 2n * TOKEN_ACCOUNT_RENT + rentBudget);
+  if (rentBudget + 2n * TOKEN_ACCOUNT_RENT < DLMM_RENT)
+    throw custom(1, "insufficient lamports");
+  credit(ledger, payer, rentBudget + 2n * TOKEN_ACCOUNT_RENT - DLMM_RENT);
   ledger.set(a.dlmmRecord, {
     address: a.dlmmRecord,
     owner: BENCH_PROGRAM_ADDRESS,
@@ -1273,7 +1319,9 @@ async function runDlmmCreatePool(
   });
   return {
     trace: calls,
-    units: 195_000n + 1_000n * BigInt(calls - DLMM_CREATE_POOL_CALLS),
+    units:
+      DLMM_CREATE_POOL_UNITS +
+      DLMM_UNITS_PER_EXTRA_CALL * BigInt(calls - DLMM_CREATE_POOL_CALLS),
   };
 }
 
@@ -1680,9 +1728,9 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
   };
   if (options.settings !== false) setSettings();
   /**
-   * Bench's DLMM Pro settings as the recorded run had them (its config, the
-   * template for 100 SOL at tick spacing 32), with `change`; null removes
-   * the account.
+   * Bench's DLMM Pro settings as the recorded run had them (the template
+   * for 100 SOL at tick spacing 32), with `change`; null removes the
+   * account.
    */
   const setDlmmSettings = async (
     change: Partial<DlmmSettingsFields> | null = {}
@@ -1708,6 +1756,7 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
     boughtOffset: 0n,
     payoutsRefused: false,
     priceAtMinimum: new Set(),
+    extraFirstStepCalls: 0,
   };
   const rpc = createFakeRpc(chain, env);
   let time = 0;
@@ -3671,6 +3720,31 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
       expect(w.rpc.landed).toHaveLength(0);
     } finally {
       f.restore();
+    }
+  });
+
+  test("a launch that can't run on DLMM Pro at all is failed for the owner, and logged by its own kind, for a person to look into", async () => {
+    // Someone else's pool where the token's would go, and a pool's creation
+    // that makes too many calls by itself.
+    const taken = await dlmmWorld();
+    const sale = await taken.addRecordedSale("launch-1");
+    takePoolAddress(taken, sale);
+    const tooMany = await dlmmWorld();
+    const other = await tooMany.addRecordedSale("launch-1");
+    tooMany.env.extraFirstStepCalls = 23;
+    for (const [w, token, line] of [
+      [taken, sale, "[close-sale] launch failed: pool-taken"],
+      [tooMany, other, "[close-sale] launch failed: too-many-calls"],
+    ] as const) {
+      const f = followUp(w);
+      try {
+        expect(await f.launch(token)).toBe("failed");
+        await f.kept[0];
+        expect(f.logged).toEqual([line]);
+        expect(w.rpc.sends).toHaveLength(0);
+      } finally {
+        f.restore();
+      }
     }
   });
 
@@ -6342,10 +6416,32 @@ const stepsOf = (sents: Sent[]) =>
 const dlmmRecordOf = async (w: World, sale: DlmmSale) =>
   readDlmmRecordAt(w.chain.accounts, await dlmmRecordAddress(sale.mint));
 
-/** SOL sent beforehand to each of the nine addresses DLMM Pro creates in the launch's first step. */
-function fundFutureAddresses(w: World, sale: DlmmSale, lamports: bigint) {
-  for (const at of createdByFirstStep(sale.token))
+/** SOL sent beforehand to each of the nine addresses DLMM Pro creates in the launch's first step, or to the first `count` of them. */
+function fundFutureAddresses(
+  w: World,
+  sale: DlmmSale,
+  lamports: bigint,
+  count = 9
+) {
+  for (const at of createdByFirstStep(sale.token).slice(0, count))
     credit(w.chain.accounts, at, lamports);
+}
+
+/**
+ * Someone else's pool where the token's launch pool would go: an account of
+ * DLMM Pro's at the pair's one launch pool address, and no DLMM Pro record
+ * of Bench's with it. DLMM Pro's rule keeps the real chain from showing
+ * this before a launch (only a holder of the token can create the pool).
+ */
+function takePoolAddress(w: World, sale: DlmmSale) {
+  const data = bytes(sale.launch.pool);
+  w.chain.set({
+    address: address(sale.token.pool),
+    owner: DLMM_PRO_PROGRAM_ADDRESS,
+    lamports: rentFor(data.length),
+    executable: false,
+    data,
+  });
 }
 
 /** The node's error for each simulation from now on, in order (null where it passed). */
@@ -6467,12 +6563,14 @@ describe("launchToken on DLMM Pro", () => {
     expect(LAUNCH_MIN_PAYER_LAMPORTS < DLMM_LAUNCH_MIN_PAYER_LAMPORTS).toBe(
       true
     );
-    // The first step's peak: the budget it lends, the record and the fee.
+    // The first step's peak: the budget it lends, the record, the two token
+    // accounts it shows DLMM Pro, and the fee; after a transaction of both
+    // steps that failed on landing, that one's fee too.
     expect(
       DLMM_LAUNCH_RENT_BUDGET_LAMPORTS +
         DLMM_RECORD_RENT +
-        LAMPORTS_PER_SIGNATURE +
-        LAUNCH_PRIORITY_FEE.maxLamports
+        2n * TOKEN_ACCOUNT_RENT +
+        2n * (LAMPORTS_PER_SIGNATURE + LAUNCH_PRIORITY_FEE.maxLamports)
     ).toBeLessThan(DLMM_LAUNCH_MIN_PAYER_LAMPORTS);
     expect(DLMM_LAUNCH_RENT).toBeLessThan(DLMM_LAUNCH_COST_LAMPORTS);
   });
@@ -6531,21 +6629,53 @@ describe("launchToken on DLMM Pro", () => {
     expectNothingNamed(outcome);
   });
 
-  test("every future address funded above its rent: 59 of 64 calls, still one transaction", async () => {
+  test("every future address funded above its rent: too many calls for one transaction as well, and the steps go one after the other", async () => {
     const w = await dlmmWorld();
     const sale = await w.addRecordedSale("launch-1");
     fundFutureAddresses(w, sale, SOL);
+    const answers = recordSimulations(w);
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
-    expect(stepsOf(w.rpc.landed)).toEqual([
-      ["dlmm-create-pool", "dlmm-launch"],
+    expect(answers).toEqual([
+      { InstructionError: [1, "MaxInstructionTraceLengthExceeded"] },
+      { InstructionError: [1, "MaxInstructionTraceLengthExceeded"] },
+      null,
+      null,
     ]);
-    expect(w.rpc.simulations).toHaveLength(1);
+    expect(stepsOf(w.rpc.landed)).toEqual([
+      ["dlmm-create-pool"],
+      ["dlmm-launch"],
+    ]);
   });
 
-  test("any other refusal, or too many calls in the pool's creation itself: nothing is sent, and the node was asked once more", async () => {
+  test("four calls are all the room one transaction has: two future addresses funded below their rent still fit, a third doesn't", async () => {
+    // 42 + 18 calls untouched, and two more for each address funded below
+    // its rent: 64 of 64 with two of them, 66 with three.
+    const fits = await dlmmWorld();
+    const two = await fits.addRecordedSale("launch-1");
+    fundFutureAddresses(fits, two, rentFor(0), 2);
+    expect(await launchToken(two, fits.deps)).toEqual({ status: "launched" });
+    expect(stepsOf(fits.rpc.landed)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+    expect(fits.rpc.simulations).toHaveLength(1);
+
+    const w = await dlmmWorld();
+    const three = await w.addRecordedSale("launch-1");
+    fundFutureAddresses(w, three, rentFor(0), 3);
+    const answers = recordSimulations(w);
+    expect(await launchToken(three, w.deps)).toEqual({ status: "launched" });
+    expect(answers[0]).toEqual({
+      InstructionError: [1, "MaxInstructionTraceLengthExceeded"],
+    });
+    expect(stepsOf(w.rpc.landed)).toEqual([
+      ["dlmm-create-pool"],
+      ["dlmm-launch"],
+    ]);
+  });
+
+  test("any other refusal: nothing is sent, and the node was asked once more", async () => {
     for (const err of [
       { InstructionError: [1, { Custom: 6059 }] },
-      { InstructionError: [0, "MaxInstructionTraceLengthExceeded"] },
       { InstructionError: [1, "ComputationalBudgetExceeded"] },
       { InstructionError: [0, { Custom: 6106 }] },
       "InsufficientFundsForFee",
@@ -6586,9 +6716,259 @@ describe("launchToken on DLMM Pro", () => {
     ]);
   });
 
+  test("the pool's creation makes too many calls by itself: too-many-calls, nothing is sent, and it isn't tried alone", async () => {
+    // A build of DLMM Pro's or of Bench's whose first step makes more calls
+    // than a transaction's 64: on a clean launch, and one where it only
+    // does with SOL sent to the pool's future addresses.
+    for (const scenario of ["untouched", "addresses funded"]) {
+      const w = await dlmmWorld();
+      const sale = await w.addRecordedSale("launch-1");
+      if (scenario === "untouched") w.env.extraFirstStepCalls = 23;
+      else {
+        w.env.extraFirstStepCalls = 5;
+        fundFutureAddresses(w, sale, rentFor(0));
+      }
+      const answers = recordSimulations(w);
+      const outcome = await launchToken(sale, w.deps);
+      expect([scenario, outcome]).toEqual([
+        scenario,
+        { status: "failed", kind: "too-many-calls" },
+      ]);
+      // Refused once before anything was sent, and asked once more why:
+      // the first instruction's own calls are too many.
+      expect(stepsOf(w.rpc.simulations)).toEqual([
+        ["dlmm-create-pool", "dlmm-launch"],
+        ["dlmm-create-pool", "dlmm-launch"],
+      ]);
+      expect(answers).toEqual([
+        { InstructionError: [0, "MaxInstructionTraceLengthExceeded"] },
+        { InstructionError: [0, "MaxInstructionTraceLengthExceeded"] },
+      ]);
+      expect(w.rpc.sends).toHaveLength(0);
+      expect(await dlmmRecordOf(w, sale)).toBeNull();
+      expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+      expectNothingNamed(outcome);
+      // The next attempt ends the same way, and sends nothing either.
+      expect(await launchToken(sale, w.deps)).toEqual(outcome);
+      expect(w.rpc.sends).toHaveLength(0);
+    }
+  });
+
+  test("the pool's creation alone, refused for too many calls: too-many-calls, never sent, and the two together aren't tried again", async () => {
+    // The two together make too many calls, the pool's creation alone
+    // fits; by the time it is simulated alone it doesn't any more.
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-2");
+    fundFutureAddresses(w, sale, rentFor(0));
+    w.rpc.options.beforeSimulation = (sent) => {
+      if (sent.instructions.length === 1) w.env.extraFirstStepCalls = 5;
+    };
+    const answers = recordSimulations(w);
+    const outcome = await launchToken(sale, w.deps);
+    expect(outcome).toEqual({ status: "failed", kind: "too-many-calls" });
+    expect(stepsOf(w.rpc.simulations)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+      ["dlmm-create-pool", "dlmm-launch"],
+      ["dlmm-create-pool"],
+      ["dlmm-create-pool"],
+    ]);
+    expect(answers).toEqual([
+      { InstructionError: [1, "MaxInstructionTraceLengthExceeded"] },
+      { InstructionError: [1, "MaxInstructionTraceLengthExceeded"] },
+      { InstructionError: [0, "MaxInstructionTraceLengthExceeded"] },
+      { InstructionError: [0, "MaxInstructionTraceLengthExceeded"] },
+    ]);
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(await dlmmRecordOf(w, sale)).toBeNull();
+    expectNothingNamed(outcome);
+  });
+
+  test("the pool's creation alone, failing on landing for too many calls: too-many-calls, and it was sent that once", async () => {
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-2");
+    fundFutureAddresses(w, sale, rentFor(0));
+    w.rpc.options.beforeLanding = (sent) => {
+      if (sent.instructions.length === 1) w.env.extraFirstStepCalls = 5;
+    };
+    const before = w.balance();
+    const outcome = await launchToken(sale, w.deps);
+    expect(outcome).toEqual({ status: "failed", kind: "too-many-calls" });
+    expect(stepsOf(w.rpc.sends)).toEqual([["dlmm-create-pool"]]);
+    expect(w.rpc.landed).toHaveLength(0);
+    // Its fee is all it cost.
+    expect(before - w.balance()).toBe(LAUNCH_FEE);
+    expect(await dlmmRecordOf(w, sale)).toBeNull();
+  });
+
+  test("the pool's creation alone, refused for another reason: the refusal stands as it came, after the node was asked why", async () => {
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-2");
+    fundFutureAddresses(w, sale, rentFor(0));
+    w.rpc.options.simulationError = (sent) =>
+      sent.instructions.length === 1
+        ? { InstructionError: [0, { Custom: 6107 }] }
+        : null;
+    const outcome = await launchToken(sale, w.deps);
+    expect(outcome).toMatchObject({
+      status: "failed",
+      kind: "simulation-failed",
+    });
+    expect(stepsOf(w.rpc.simulations)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+      ["dlmm-create-pool", "dlmm-launch"],
+      ["dlmm-create-pool"],
+      ["dlmm-create-pool"],
+    ]);
+    expect(w.rpc.sends).toHaveLength(0);
+    expectNothingNamed(outcome);
+  });
+
+  test("the pool's creation alone refused, and a node that can't be asked why or a chain that can't be read: rpc-error or chain-error, and nothing is sent", async () => {
+    const refusedAlone = (sent: Sent) =>
+      sent.instructions.length === 1
+        ? { InstructionError: [0, { Custom: 6107 }] }
+        : null;
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-2");
+    fundFutureAddresses(w, sale, rentFor(0));
+    w.rpc.options.simulationError = refusedAlone;
+    const simulate = w.rpc.simulate;
+    let asked = 0;
+    w.rpc.simulate = async (wire) => {
+      // The two together twice, the pool's creation once, then why.
+      if (++asked === 4) throw new Error(`${SECRET_RPC_URL} refused`);
+      return simulate(wire);
+    };
+    const rpcError = await launchToken(sale, w.deps);
+    expect(rpcError).toMatchObject({ status: "failed", kind: "rpc-error" });
+    expect(asked).toBe(4);
+    expect(w.rpc.sends).toHaveLength(0);
+    expectNothingNamed(rpcError);
+
+    const v = await dlmmWorld();
+    const other = await v.addRecordedSale("launch-2");
+    fundFutureAddresses(v, other, rentFor(0));
+    v.rpc.options.simulationError = refusedAlone;
+    v.rpc.options.beforeSimulation = (sent) => {
+      if (sent.instructions.length === 1) v.chain.failReads = true;
+    };
+    const chainError = await launchToken(other, v.deps);
+    expect(chainError).toMatchObject({ status: "failed", kind: "chain-error" });
+    // Not asked why: what the chain shows comes first.
+    expect(v.rpc.simulations).toHaveLength(3);
+    expect(v.rpc.sends).toHaveLength(0);
+    expectNothingNamed(chainError);
+  });
+
+  test("someone else's pool at the pair's one launch pool address, and no record: pool-taken, nothing simulated or sent, now or on the next attempt", async () => {
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-3", { depositors: 2 });
+    takePoolAddress(w, sale);
+    const before = w.balance();
+    const outcome = await launchToken(sale, w.deps);
+    expect(outcome).toEqual({ status: "failed", kind: "pool-taken" });
+    expect(await launchToken(sale, w.deps)).toEqual(outcome);
+    expect(w.rpc.simulations).toHaveLength(0);
+    expect(w.rpc.sends).toHaveLength(0);
+    expect(before - w.balance()).toBe(0n);
+    expect(await dlmmRecordOf(w, sale)).toBeNull();
+    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
+    expectNothingNamed(outcome);
+    // The record and the pool's address came in one request each time, so a
+    // first step landing in between is never read as a pool without its
+    // record.
+    const [recordAt, poolAt] = [
+      await dlmmRecordAddress(sale.mint),
+      address(sale.token.pool),
+    ];
+    expect(w.chain.requests).toEqual([
+      [recordAt, poolAt],
+      [recordAt, poolAt],
+    ]);
+    // It says nothing about the settings: with none it is the same answer.
+    await w.setDlmmSettings(null);
+    expect(await launchToken(sale, w.deps)).toEqual(outcome);
+  });
+
+  test("lamports alone don't take the pool's address, and Bench's own pool with its record isn't someone else's: both launch", async () => {
+    const funded = await dlmmWorld();
+    const sale = await funded.addRecordedSale("launch-3");
+    credit(funded.chain.accounts, address(sale.token.pool), 10n * SOL);
+    expect(await launchToken(sale, funded.deps)).toEqual({
+      status: "launched",
+    });
+    expect(stepsOf(funded.rpc.landed)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+
+    // After a first step, the pool as DLMM Pro left it stands at the
+    // address, with the token's record: the launch goes alone.
+    const w = await dlmmWorld();
+    const started = await w.addRecordedSale("launch-3");
+    await strangersFirstStep(w, started);
+    takePoolAddress(w, started);
+    expect(await launchToken(started, w.deps)).toEqual({ status: "launched" });
+    expect(stepsOf(w.rpc.landed)).toEqual([["dlmm-launch"]]);
+  });
+
+  test("someone else's pool appears while ours waits to be simulated: refused, pool-taken, and the node isn't asked why", async () => {
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-5");
+    w.rpc.options.beforeSimulation = () => {
+      w.rpc.options.beforeSimulation = undefined;
+      takePoolAddress(w, sale);
+    };
+    const answers = recordSimulations(w);
+    const outcome = await launchToken(sale, w.deps);
+    expect(outcome).toEqual({ status: "failed", kind: "pool-taken" });
+    // The System Program's "already in use", as for a record in use: the
+    // chain says which of the two it was.
+    expect(answers).toEqual([{ InstructionError: [0, { Custom: 0 }] }]);
+    expect(stepsOf(w.rpc.simulations)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+    expect(w.rpc.sends).toHaveLength(0);
+  });
+
+  test("someone else's pool appears between the simulation and the landing, or while the pool's creation goes alone: pool-taken, and nothing more is sent", async () => {
+    const w = await dlmmWorld();
+    const sale = await w.addRecordedSale("launch-5");
+    w.rpc.options.beforeLanding = () => {
+      w.rpc.options.beforeLanding = undefined;
+      takePoolAddress(w, sale);
+    };
+    expect(await launchToken(sale, w.deps)).toEqual({
+      status: "failed",
+      kind: "pool-taken",
+    });
+    // Landed with its error, once; not asked why, and nothing after it.
+    expect(stepsOf(w.rpc.sends)).toEqual([["dlmm-create-pool", "dlmm-launch"]]);
+    expect(w.rpc.landed).toHaveLength(0);
+    expect(w.rpc.simulations).toHaveLength(1);
+
+    const v = await dlmmWorld();
+    const other = await v.addRecordedSale("launch-6");
+    fundFutureAddresses(v, other, rentFor(0));
+    v.rpc.options.beforeSimulation = (sent) => {
+      if (sent.instructions.length !== 1) return;
+      v.rpc.options.beforeSimulation = undefined;
+      takePoolAddress(v, other);
+    };
+    expect(await launchToken(other, v.deps)).toEqual({
+      status: "failed",
+      kind: "pool-taken",
+    });
+    expect(stepsOf(v.rpc.simulations)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+      ["dlmm-create-pool", "dlmm-launch"],
+      ["dlmm-create-pool"],
+    ]);
+    expect(v.rpc.sends).toHaveLength(0);
+  });
+
   test("a stranger's first step: only the launch is sent, built from the token's DLMM Pro record whatever the settings say now", async () => {
     for (const change of [
-      "another config, another starting market cap",
+      "another template, for another starting market cap",
       "no DLMM Pro settings",
     ]) {
       const w = await dlmmWorld();
@@ -6596,7 +6976,13 @@ describe("launchToken on DLMM Pro", () => {
       await strangersFirstStep(w, sale);
       if (change === "no DLMM Pro settings") await w.setDlmmSettings(null);
       else {
-        await w.setDlmmSettings({ config: STRANGER });
+        // Other tick arrays than the pool's own: a launch built from these
+        // settings would name accounts the record doesn't.
+        await w.setDlmmSettings({
+          startingMarketCap: 60n * SOL,
+          floorArrayIndex: -7,
+          topArrayIndex: 54,
+        });
         w.setSettings({
           startingMarketCap: 60n * SOL,
           launchAmm: AMM_DLMM_PRO,
@@ -6744,13 +7130,11 @@ describe("launchToken on DLMM Pro", () => {
     expect(v.clock.sleeps.filter((ms) => ms === 1_000)).toHaveLength(9);
   });
 
-  test("without DLMM Pro settings, a config or a template, with a template for another starting market cap, or a switch this app doesn't know: settings-not-set, nothing sent", async () => {
+  test("without DLMM Pro settings or a template, with a template for another starting market cap, or a switch this app doesn't know: settings-not-set, nothing sent", async () => {
     const w = await dlmmWorld();
     const sale = await w.addRecordedSale("launch-0");
     const notSet = { status: "failed", kind: "settings-not-set" } as const;
     await w.setDlmmSettings(null);
-    expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings({ config: SYSTEM_PROGRAM });
     expect(await launchToken(sale, w.deps)).toEqual(notSet);
     await w.setDlmmSettings({ startingMarketCap: 0n, floorSqrtPrice: 0n });
     expect(await launchToken(sale, w.deps)).toEqual(notSet);
@@ -6919,6 +7303,7 @@ const POOL_AT = {
   sqrtPrice: 360,
   tickSpacing: 564,
   poolStatus: 566,
+  partnerFeeBps: 568,
   poolType: 570,
   activationType: 573,
   collectFeeMode: 574,
@@ -6991,6 +7376,51 @@ async function patchDlmmRecord(
   );
 }
 
+/**
+ * Moves a launched token's pool to the address `pool`: the pool's account,
+ * its two tick arrays to the addresses that follow from the new one, the
+ * position (which names its pool), the token's DLMM Pro record with the
+ * accounts that follow from the pool, and the launch record. The launch
+ * then holds together as before, around another pool.
+ */
+async function moveLaunchToPool(w: World, sale: DlmmSale, pool: Address) {
+  const { token } = sale;
+  const move = (from: Address, to: Address) => {
+    const account = w.chain.accounts.get(from)!;
+    w.chain.accounts.delete(from);
+    w.chain.set({ ...account, address: to });
+  };
+  const [reserveX, reserveY, oracle, tickArrayLower, tickArrayUpper] =
+    await Promise.all([
+      findDlmmReserveAddress({ mint: sale.mint, pool }),
+      findDlmmReserveAddress({ mint: WSOL_MINT_ADDRESS, pool }),
+      findDlmmOracleAddress(pool),
+      findDlmmTickArrayAddress(
+        pool,
+        tickArrayIndexOf(RECORDED.template.floorTick, RECORDED_TICK_SPACING)
+      ),
+      findDlmmTickArrayAddress(
+        pool,
+        tickArrayIndexOf(RECORDED_TOP_TICK, RECORDED_TICK_SPACING)
+      ),
+    ]);
+  move(address(token.pool), pool);
+  move(address(token.floorTickArray), tickArrayLower);
+  move(address(token.topTickArray), tickArrayUpper);
+  // A tick array and a position name their pool right after their 8-byte tag.
+  for (const at of [tickArrayLower, tickArrayUpper, address(token.position)])
+    writeAt(w, at, POSITION_AT.pool, keyBytes(pool));
+  await patchDlmmRecord(w, sale, {
+    pool,
+    reserveX,
+    reserveY,
+    oracle,
+    tickArrayLower,
+    tickArrayUpper,
+  });
+  patchRecord(w, sale, { pool });
+}
+
 /** The pool's, the floor tick's and the position's numbers as the real launch left them. */
 const poolOf = (w: World, sale: DlmmSale): DlmmPool =>
   decodeDlmmPool(w.chain.accounts.get(address(sale.token.pool))!.data);
@@ -7015,8 +7445,9 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
     writeAt(w, pool, POOL_AT.sqrtPrice, u128Bytes(12n));
     writeAt(w, pool, POOL_AT.tickSpacing, getU16Encoder().encode(64));
     writeAt(w, pool, POOL_AT.poolStatus, getU16Encoder().encode(1));
+    writeAt(w, pool, POOL_AT.partnerFeeBps, getU16Encoder().encode(21));
     writeAt(w, pool, POOL_AT.dynamicFee, [1]);
-    writeAt(w, pool, POOL_AT.poolType, [2]);
+    writeAt(w, pool, POOL_AT.poolType, [1]);
     writeAt(w, pool, POOL_AT.activationType, [0]);
     writeAt(w, pool, POOL_AT.collectFeeMode, [0]);
     writeAt(w, pool, POOL_AT.openSlot, [2, 9]);
@@ -7034,6 +7465,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
       sqrtPrice: read.sqrtPrice,
       tickSpacing: read.tickSpacing,
       poolStatus: read.poolStatus,
+      partnerFeeBps: read.partnerFeeBps,
       dynamicFee: read.feeConfig.dynamicFee.initialized,
       poolType: read.poolType,
       activationType: read.activationType,
@@ -7057,8 +7489,9 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
       sqrtPrice: 12n,
       tickSpacing: 64,
       poolStatus: 1,
+      partnerFeeBps: 21,
       dynamicFee: 1,
-      poolType: 2,
+      poolType: 1,
       activationType: 0,
       collectFeeMode: 0,
       openSlot: [2, 9],
@@ -7248,20 +7681,50 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
         ),
     ],
     [
-      "the pool names no partner: not created through Bench's config",
+      "the pool names a partner, who could be given a part of Meteora's cut",
       ["pool-creator"],
       (w, sale) =>
         writeAt(
           w,
           address(sale.token.pool),
           POOL_AT.partner,
-          new Uint8Array(32)
+          keyBytes(STRANGER)
         ),
     ],
     [
-      "a launch pool, not one through a dynamic config",
+      "a partner's share of Meteora's cut is set, though no partner is named",
       ["pool-creator"],
-      (w, sale) => writeAt(w, address(sale.token.pool), POOL_AT.poolType, [2]),
+      (w, sale) =>
+        writeAt(
+          w,
+          address(sale.token.pool),
+          POOL_AT.partnerFeeBps,
+          getU16Encoder().encode(1)
+        ),
+    ],
+    [
+      "a pool through a dynamic config, where Meteora's cut is a tenth: not a launch pool",
+      ["pool-creator"],
+      (w, sale) => writeAt(w, address(sale.token.pool), POOL_AT.poolType, [1]),
+    ],
+    [
+      "a pool through a static config: not a launch pool",
+      ["pool-creator"],
+      (w, sale) => writeAt(w, address(sale.token.pool), POOL_AT.poolType, [0]),
+    ],
+    [
+      "the whole launch in another pool of the pair, one through a config: not the pair's launch pool, though everything follows from it",
+      ["dlmm-record"],
+      async (w, sale) =>
+        moveLaunchToPool(
+          w,
+          sale,
+          await findDlmmPoolAddress({
+            config: STRANGER,
+            mintA: sale.mint,
+            mintB: WSOL_MINT_ADDRESS,
+          })
+        ),
     ],
     [
       "someone is named for swaps",
@@ -7641,7 +8104,7 @@ describe("simulateLaunch on DLMM Pro", () => {
     const sale = await w.addRecordedSale("launch-1");
     expect(await simulateLaunch(sale, w.deps)).toEqual({
       ok: true,
-      unitsConsumed: 322_000n,
+      unitsConsumed: 353_000n,
     });
     expect(stepsOf(w.rpc.simulations)).toEqual([
       ["dlmm-create-pool", "dlmm-launch"],
@@ -7655,7 +8118,7 @@ describe("simulateLaunch on DLMM Pro", () => {
     fundFutureAddresses(w, sale, rentFor(0));
     expect(await simulateLaunch(sale, w.deps)).toEqual({
       ok: true,
-      unitsConsumed: 213_000n,
+      unitsConsumed: 253_000n,
       transactions: 2,
     });
     expect(stepsOf(w.rpc.simulations)).toEqual([
@@ -7703,6 +8166,34 @@ describe("simulateLaunch on DLMM Pro", () => {
     });
     expect(w.rpc.sends).toHaveLength(0);
   });
+
+  test("not ok either: someone else's pool at the token's address, which isn't simulated at all, and a pool's creation that makes too many calls by itself", async () => {
+    const w = await dlmmWorld();
+    const taken = await w.addRecordedSale("launch-1");
+    takePoolAddress(w, taken);
+    expect(await simulateLaunch(taken, w.deps)).toEqual({
+      ok: false,
+      unitsConsumed: null,
+    });
+    expect(w.rpc.simulations).toHaveLength(0);
+
+    // Too many together, and the pool's creation alone as well: not a
+    // launch in two transactions.
+    const v = await dlmmWorld();
+    const sale = await v.addRecordedSale("launch-2");
+    v.env.extraFirstStepCalls = 23;
+    expect(await simulateLaunch(sale, v.deps)).toMatchObject({ ok: false });
+    expect(stepsOf(v.rpc.simulations)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+    fundFutureAddresses(v, sale, rentFor(0));
+    v.env.extraFirstStepCalls = 0;
+    v.rpc.options.beforeSimulation = (sent) => {
+      if (sent.instructions.length === 1) v.env.extraFirstStepCalls = 5;
+    };
+    expect(await simulateLaunch(sale, v.deps)).toMatchObject({ ok: false });
+    expect(v.rpc.sends).toHaveLength(0);
+  });
 });
 
 describe("settleSales on DLMM Pro", () => {
@@ -7736,6 +8227,110 @@ describe("settleSales on DLMM Pro", () => {
       "[settle-sales] launches: launched 2, already live 0, failed 0"
     );
     expectCountsOnly(j.lines);
+  });
+
+  test("a sale whose pool someone else took is counted as pool-taken in every run, with nothing sent for it; the others launch and are paid", async () => {
+    const w = await dlmmWorld();
+    const taken = await w.addRecordedSale("launch-1", {
+      depositors: 2,
+      closedAt: CLOSED_AT - 100n,
+    });
+    const fine = await w.addRecordedSale("launch-2", { depositors: 3 });
+    takePoolAddress(w, taken);
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      closedSales: 2,
+      launched: 1,
+      launchFailures: { "pool-taken": 1 },
+      payoutsComplete: 1,
+      ticketsPaid: 3,
+    });
+    // Its own matter: the job went on to the next sale, and to its end.
+    expect(report.stopped).toBeUndefined();
+    expect(w.phaseOf(taken)).toBe(SalePhase.Closed);
+    expect(w.phaseOf(fine)).toBe(SalePhase.Live);
+    expect(stepsOf(w.rpc.sends.filter((sent) => !isPayout(sent)))).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+    expect(j.lines).toContain(
+      "[settle-sales] launches: launched 1, already live 0, failed 1"
+    );
+    expect(j.lines).toContain("[settle-sales] launch failed: pool-taken 1");
+    expectCountsOnly(j.lines);
+
+    // The next run names it again, and neither simulates nor sends anything.
+    const [sends, simulations] = [w.rpc.sends.length, w.rpc.simulations.length];
+    const again = job(w);
+    expect(await again.run(RUN)).toMatchObject({
+      ok: false,
+      closedSales: 1,
+      launched: 0,
+      launchFailures: { "pool-taken": 1 },
+      spentLamports: 0n,
+    });
+    expect(again.lines).toContain("[settle-sales] launch failed: pool-taken 1");
+    expect(w.rpc.sends).toHaveLength(sends);
+    expect(w.rpc.simulations).toHaveLength(simulations);
+
+    // A dry run counts it as a launch that wouldn't go through, and isn't ok.
+    const dry = job(w);
+    expect(await dry.run({ mode: "dry-run" })).toMatchObject({
+      ok: false,
+      simulations: { ok: 0, failed: 1 },
+    });
+    expect(w.rpc.simulations).toHaveLength(simulations);
+  });
+
+  test("a pool's creation that makes too many calls is counted as too-many-calls for each sale it stops, with nothing sent; a sale it doesn't stop launches", async () => {
+    // A first step that makes five calls more: 65 of 64 where SOL was sent
+    // to the pool's future addresses, 47 where none was.
+    const w = await dlmmWorld();
+    w.env.extraFirstStepCalls = 5;
+    const funded = await w.addRecordedSale("launch-1", {
+      closedAt: CLOSED_AT - 100n,
+    });
+    fundFutureAddresses(w, funded, rentFor(0));
+    const untouched = await w.addRecordedSale("launch-2");
+    const j = job(w);
+    const report = await j.run(RUN);
+    expect(report).toMatchObject({
+      ok: false,
+      closedSales: 2,
+      launched: 1,
+      launchFailures: { "too-many-calls": 1 },
+    });
+    expect(report.stopped).toBeUndefined();
+    expect(w.phaseOf(funded)).toBe(SalePhase.Closed);
+    expect(w.phaseOf(untouched)).toBe(SalePhase.Live);
+    // 47 and 18 are 65 as well: the untouched sale's steps went one after
+    // the other. Nothing of the funded sale's was sent.
+    expect(stepsOf(w.rpc.sends.filter((sent) => !isPayout(sent)))).toEqual([
+      ["dlmm-create-pool"],
+      ["dlmm-launch"],
+    ]);
+    expect(j.lines).toContain("[settle-sales] launch failed: too-many-calls 1");
+    expectCountsOnly(j.lines);
+
+    // A dry run: the one doesn't go through, the other takes two transactions.
+    const v = await dlmmWorld();
+    v.env.extraFirstStepCalls = 5;
+    fundFutureAddresses(
+      v,
+      await v.addRecordedSale("launch-1", { closedAt: CLOSED_AT - 100n }),
+      rentFor(0)
+    );
+    await v.addRecordedSale("launch-2");
+    const dry = job(v);
+    expect(await dry.run({ mode: "dry-run" })).toMatchObject({
+      ok: false,
+      simulations: { ok: 1, failed: 1 },
+    });
+    expect(dry.lines).toContain(
+      "[settle-sales] launches that take two transactions (the pool first, then the launch): 1"
+    );
+    expect(v.rpc.sends).toHaveLength(0);
   });
 
   test("--max-sol between the two AMMs' reserves: a DAMM v2 launch goes, a DLMM Pro launch doesn't", async () => {

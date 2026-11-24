@@ -64,7 +64,9 @@ import {
   DLMM_LAUNCH_MIN_PAYER_LAMPORTS,
   DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT,
   isTraceLimitAt,
+  readDlmmFirstStep,
   verifyDlmmLaunch,
+  type DlmmFirstStep,
   type DlmmLaunchCheck,
 } from "./dlmm-launch-chain";
 import { UnrecognizedPoolError } from "./fee-chain";
@@ -535,10 +537,22 @@ async function verifyDammLaunch(
  * - `close-lapsed`: the close is 7 days old; the sale is open again and the
  *   owner has to close it again;
  * - `settings-not-set`: the global settings have no DAMM v2 config or template;
- *   while new launches go to DLMM Pro, the DLMM Pro settings have no config
- *   or no template, or a template for another starting market cap (stale),
- *   unless the token's pool was created already; or the settings name an AMM
- *   this app doesn't know;
+ *   while new launches go to DLMM Pro, the DLMM Pro settings have no
+ *   template, or a template for another starting market cap (stale), unless
+ *   the token's pool was created already; or the settings name an AMM this
+ *   app doesn't know;
+ * - `pool-taken`: on DLMM Pro, the token has no DLMM Pro record, and the one
+ *   launch pool its pair has exists all the same: someone else created it
+ *   (dlmm-launch-chain.ts: readDlmmFirstStep). The first step can't run, now
+ *   or later, so none is sent, and the token can't launch on DLMM Pro. DLMM
+ *   Pro's own rule keeps this from happening, so it is for a person to look
+ *   into;
+ * - `too-many-calls`: on DLMM Pro, the pool's creation alone makes more
+ *   calls than a transaction may. Sending the two steps apart doesn't help,
+ *   so nothing more is sent. Bench's program and DLMM Pro, as built, stay
+ *   within the limit whatever was sent to the pool's future addresses (60
+ *   of 64 calls at the most), so this means one of the two has changed: for
+ *   a person to look into as well;
  * - `payer-short`: bench_payer holds less than LAUNCH_MIN_PAYER_LAMPORTS, or
  *   DLMM_LAUNCH_MIN_PAYER_LAMPORTS for a launch on DLMM Pro;
  * - `simulation-failed`, `landed-with-error`, `timeout`, `rpc-error`: how the
@@ -552,6 +566,8 @@ export type LaunchFailureKind =
   | "not-closed"
   | "close-lapsed"
   | "settings-not-set"
+  | "pool-taken"
+  | "too-many-calls"
   | "payer-short"
   | "simulation-failed"
   | "landed-with-error"
@@ -591,8 +607,8 @@ const launchFailed = (
  * - on DLMM Pro, both steps (`dlmm_create_pool`, then `dlmm_launch`) from
  *   Bench's DLMM Pro settings, or the second alone where the token's DLMM
  *   Pro record says the first has run, sent by anyone. Its pool keeps the
- *   config and template it was created with, so that second step needs
- *   nothing of today's settings, and a template gone stale doesn't stop it.
+ *   template it was created with, so that second step needs nothing of
+ *   today's settings, and a template gone stale doesn't stop it.
  */
 type DueLaunch =
   | { status: "due"; amm: "damm"; dammConfig: Address }
@@ -634,13 +650,16 @@ async function readDueLaunch(
   }
   if (configuration.launchAmm !== AMM_DLMM_PRO)
     return launchFailed("settings-not-set");
-  // The first step ran, by Bench or by anyone: the second goes alone.
-  const record = await readDlmmPoolRecord(
+  const first = await readDlmmFirstStep(
     deps.accounts,
     token.mint,
     programAddress
   );
-  if (record) return { status: "due", amm: "dlmm", step: "second", record };
+  // The first step ran, by Bench or by anyone: the second goes alone.
+  if (first.status === "ran")
+    return { status: "due", amm: "dlmm", step: "second", record: first.record };
+  // Someone else's pool where this token's would go: no first step can run.
+  if (first.status === "pool-taken") return launchFailed("pool-taken");
   // The program refuses the first step on settings that aren't ready for
   // today's starting market cap (DlmmSettingsNotSet, DlmmTemplateStale).
   const settings = await readDlmmSettings(deps.accounts, programAddress);
@@ -770,14 +789,24 @@ type SendResult = SendOutcome | { status: "error"; cause: unknown };
  *   - live (another sender's launch) is done;
  *   - the token's DLMM Pro record (a stranger's first step, landed before
  *     ours) leaves the second step alone;
+ *   - the pair's launch pool without that record (someone else's pool,
+ *     created since the launch was read as due) ends the launch as
+ *     `pool-taken`;
  *   - otherwise the same transaction is simulated once more, for the node's
- *     own error: only "too many calls" at the second instruction
- *     (`isTraceLimitAt`) means the two don't fit one transaction, because
- *     SOL sent beforehand to the pool's future addresses makes DLMM Pro
- *     create its accounts in more calls. Then the pool's creation goes
- *     alone, and the launch after it. Any other refusal is the outcome as it
- *     came, with nothing sent: no pool is created for a launch that would
- *     fail anyway.
+ *     own error (`isTraceLimitAt`). "Too many calls" at the second
+ *     instruction means the two don't fit one transaction, because SOL sent
+ *     beforehand to the pool's future addresses makes DLMM Pro create its
+ *     accounts in more calls: then the pool's creation goes alone, and the
+ *     launch after it. "Too many calls" at the first means the pool's
+ *     creation doesn't fit a transaction by itself: the launch ends as
+ *     `too-many-calls`, and the pool's creation isn't tried alone. Any other
+ *     refusal is the outcome as it came, with nothing sent: no pool is
+ *     created for a launch that would fail anyway.
+ * - A pool's creation that went alone and didn't land is settled the same
+ *   way, and never sent a second time: a stranger's record leaves the second
+ *   step alone, a pool without one is `pool-taken`, and where the node
+ *   refused it, it is asked once more why: "too many calls" is
+ *   `too-many-calls`, anything else the outcome as it came.
  * - Nothing that landed is sent again: each step's `landed()` is the account
  *   it creates, and the second step is built from the record the first wrote.
  */
@@ -801,6 +830,10 @@ async function sendDlmmLaunch(
       return { status: "error", cause };
     }
   };
+  /** Refused in simulation, or failed on landing: the node can say why. */
+  const refused = (sent: SendResult) =>
+    sent.status === "failed" &&
+    (sent.kind === "simulation-failed" || sent.kind === "landed-with-error");
   const launchRecordExists = async () =>
     (await readLaunchRecord(deps.accounts, token.mint, programAddress)) !==
     null;
@@ -829,15 +862,10 @@ async function sendDlmmLaunch(
     async () => transactions.both,
     launchRecordExists
   );
-  if (
-    together.status !== "failed" ||
-    (together.kind !== "simulation-failed" &&
-      together.kind !== "landed-with-error")
-  )
-    return { sent: together };
+  if (!refused(together)) return { sent: together };
 
   // 2. Refused whole: what the chain shows now.
-  let record: DlmmPoolRecord | null;
+  let first: DlmmFirstStep;
   try {
     const state = await readTokenState(
       deps.accounts,
@@ -849,15 +877,13 @@ async function sendDlmmLaunch(
       (await launchRecordExists())
     )
       return { outcome: { status: "already-live" } };
-    record = await readDlmmPoolRecord(
-      deps.accounts,
-      token.mint,
-      programAddress
-    );
+    first = await readDlmmFirstStep(deps.accounts, token.mint, programAddress);
   } catch (cause) {
     return { outcome: launchFailed("chain-error", cause) };
   }
-  if (record) return await second(record);
+  if (first.status === "ran") return await second(first.record);
+  if (first.status === "pool-taken")
+    return { outcome: launchFailed("pool-taken") };
 
   // 3. Why: the node's own error, from one more simulation.
   let simulation: Awaited<ReturnType<typeof simulateBenchTransaction>>;
@@ -866,6 +892,9 @@ async function sendDlmmLaunch(
   } catch (cause) {
     return { outcome: launchFailed("rpc-error", cause) };
   }
+  // The pool's creation makes too many calls by itself: alone it would too.
+  if (isTraceLimitAt(simulation.err, 0))
+    return { outcome: launchFailed("too-many-calls") };
   if (!isTraceLimitAt(simulation.err, 1)) return { sent: together };
 
   // 4. Too many calls for one transaction: the pool's creation alone. It
@@ -876,32 +905,53 @@ async function sendDlmmLaunch(
       (await readDlmmPoolRecord(deps.accounts, token.mint, programAddress)) !==
       null
   );
-  const landed = created.status === "confirmed" || created.status === "landed";
-  // The second step is built from the record, which a node that is behind
-  // may not show yet. A first step that didn't land may still have been
-  // beaten by a stranger's.
-  const sleep = sleeper(deps);
-  let chainError: unknown;
-  for (
-    let attempt = 0;
-    attempt < (landed ? READ_BACK_ATTEMPTS : 1);
-    attempt++
-  ) {
-    if (attempt > 0) await sleep(READ_BACK_INTERVAL_MS);
-    try {
-      record = await readDlmmPoolRecord(
-        deps.accounts,
-        token.mint,
-        programAddress
-      );
-    } catch (cause) {
-      chainError = cause;
-      continue;
+  if (created.status === "confirmed" || created.status === "landed") {
+    // The second step is built from the record, which a node that is behind
+    // may not show yet.
+    const sleep = sleeper(deps);
+    let chainError: unknown;
+    for (let attempt = 0; attempt < READ_BACK_ATTEMPTS; attempt++) {
+      if (attempt > 0) await sleep(READ_BACK_INTERVAL_MS);
+      let record: DlmmPoolRecord | null;
+      try {
+        record = await readDlmmPoolRecord(
+          deps.accounts,
+          token.mint,
+          programAddress
+        );
+      } catch (cause) {
+        chainError = cause;
+        continue;
+      }
+      if (record) return await second(record);
     }
-    if (record) return await second(record);
+    return { outcome: launchFailed("chain-error", chainError) };
   }
-  return landed
-    ? { outcome: launchFailed("chain-error", chainError) }
+
+  // 5. It didn't land. A stranger's may have, just before it, or someone
+  //    else's pool may stand at its address by now.
+  try {
+    first = await readDlmmFirstStep(deps.accounts, token.mint, programAddress);
+  } catch {
+    // How the sender's attempt ended stands.
+    return { sent: created };
+  }
+  if (first.status === "ran") return await second(first.record);
+  if (first.status === "pool-taken")
+    return { outcome: launchFailed("pool-taken") };
+  if (!refused(created)) return { sent: created };
+  // Refused alone: the node's own error, as for the two together. Too many
+  // calls in the one instruction there is leaves no way of sending it.
+  try {
+    simulation = await simulateBenchTransaction(
+      transactions.first,
+      deps.sender
+    );
+  } catch (cause) {
+    return { outcome: launchFailed("rpc-error", cause) };
+  }
+  return isTraceLimitAt(simulation.err, 0)
+    ? { outcome: launchFailed("too-many-calls") }
     : { sent: created };
 }
 
@@ -1021,7 +1071,9 @@ export async function launchToken(
  * for making too many calls together (`isTraceLimitAt`), the launch takes
  * two transactions: it is ok if the pool's creation passes alone, and
  * `transactions` says 2. The second step can't be simulated before the first
- * has landed.
+ * has landed. Not ok, as any launch that wouldn't go through, where
+ * `launchToken` would end as `pool-taken` (nothing is simulated then) or as
+ * `too-many-calls`.
  */
 export async function simulateLaunch(
   token: TokenRef,
@@ -1501,8 +1553,11 @@ export function formatSol(lamports: bigint): string {
 /**
  * Failures the next token would meet too: the job stops rather than repeat
  * them. Anything else is one token's own (a launch or payouts the cluster
- * refuses, a read-back that fails): counted, and the job goes on, so one
- * token that can't be settled never holds up the others.
+ * refuses, a read-back that fails, a pool someone else took): counted, and
+ * the job goes on, so one token that can't be settled never holds up the
+ * others. A pool's creation that makes too many calls is counted per token
+ * as well: whether the next token's would fit depends on what was sent to
+ * its addresses, and finding out sends nothing.
  */
 const STOP_REASONS: Partial<
   Record<
@@ -1569,7 +1624,12 @@ export async function checkSettlePreflight(
  *   a. Launches every sale that is closed and whose close hasn't lapsed, the
  *      oldest close first, on the AMM the settings send new launches to. On
  *      DLMM Pro that includes the second step of a launch whose first step
- *      landed alone, by anyone.
+ *      landed alone, by anyone. A sale that can't launch there at all
+ *      (`pool-taken`, `too-many-calls`: LaunchFailureKind) is counted under
+ *      that name in every run while its close stands: the job has no
+ *      memory, and the name is what tells a person to look. Nothing is sent
+ *      for it: a taken pool is read from the chain, and too many calls are
+ *      the node's answer to a simulation.
  *   b. Pays out every live token whose launch record still counts unpaid
  *      tickets (those launched in a. included).
  *   c. Closes the empty tickets whose last approval expired at least a minute

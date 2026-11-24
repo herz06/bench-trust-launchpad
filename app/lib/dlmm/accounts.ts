@@ -487,7 +487,7 @@ export function decodeDlmmTickArray(data: Uint8Array): DlmmTickArray {
   return { pool: read.key(8), tickIndex: read.i32(40), ticks };
 }
 
-/** A config through which only one address may create pools: Bench's is such a one. */
+/** A config through which only one address may create pools. Bench's pools are launch pools, created through none. */
 export type DlmmDynamicConfig = {
   index: bigint;
   /** The only address that may create a pool through this config. */

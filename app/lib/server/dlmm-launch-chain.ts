@@ -36,6 +36,7 @@ import {
   type DlmmTickArray,
 } from "../dlmm/accounts";
 import {
+  findDlmmLaunchPoolAddress,
   findDlmmNftAccountAddress,
   findDlmmOracleAddress,
   findDlmmPositionAddress,
@@ -97,33 +98,46 @@ import type { AccountReader, ChainAccount } from "./token-chain";
  *
  * A DLMM Pro launch is two instructions, both permissionless and both for a
  * sale the owner has closed:
- * - `dlmm_create_pool` creates the token's pool through Bench's DLMM Pro
- *   config, empty and closed to everyone but the token state, opens the
- *   program's position from the floor to the top, and writes the token's
- *   DLMM Pro record (`["dlmm_pool", mint]`), which names every account of
- *   the pool from then on;
+ * - `dlmm_create_pool` creates the launch pool of the token and wrapped SOL,
+ *   empty and closed to everyone but the token state, opens the program's
+ *   position from the floor to the top, and writes the token's DLMM Pro
+ *   record (`["dlmm_pool", mint]`), which names every account of the pool
+ *   from then on. A pair has one launch pool, at an address that follows
+ *   from its two mints, and DLMM Pro creates it only for a payer who holds
+ *   some of both tokens: before the launch that is the program alone, which
+ *   has the whole supply in its vault;
  * - `dlmm_launch` puts the whole supply into the position and buys with the
  *   trusted sale, then sets the token live.
  * Bench sends both in one transaction where they fit in its 64 calls, and
- * one after the other where they don't (SOL sent beforehand to the pool's
- * future addresses makes DLMM Pro create its accounts in more calls).
+ * one after the other where they don't. Untouched, the two make 60 calls
+ * (42 and 18). SOL sent beforehand to one of the nine addresses DLMM Pro
+ * creates in the first step costs that step up to two calls more (DLMM Pro
+ * then creates the account in three calls), so three such addresses are
+ * enough for the two not to fit. SOL on the addresses Bench's own program
+ * creates costs none: it creates an account that already holds lamports in
+ * one call all the same. So the first step alone makes 60 calls at the
+ * most, and fits.
  *
  * Here: the two instructions with their budgets, how to tell the node's
- * "too many calls" from any other refusal, and the read-back of a launched
- * token. Nothing here sends or signs.
+ * "too many calls" from any other refusal, whether someone else has taken a
+ * token's pool, and the read-back of a launched token. Nothing here sends or
+ * signs.
  */
 
 // ---------------------------------------------------------------- what a launch costs
 
 /**
  * The budgets, stated in each version 1 message's config (on v1 an unset
- * limit means zero). Measured in LiteSVM on 2026-11-20 with Bench's program
- * against mainnet's DLMM Pro build (docs/dlmm-pro.md, section 2, item 2):
- * both steps in one transaction 299,000 to 350,000 compute units (the most
- * with every future address funded above its rent), the pool's creation
- * alone 180,000 to 219,000, the launch alone 123,000 to 130,000. The figures
- * move with each token's addresses, by 1,500 for each address search that
- * takes one try more.
+ * limit means zero). Measured in LiteSVM on 2026-11-24 with Bench's program
+ * against mainnet's DLMM Pro build, over 50 tokens and trusted sales from
+ * 0.001 to 10,000 SOL (docs/dlmm-pro.md, section 2, item 2):
+ * - both steps in one transaction: 324,341 to 374,418 compute units;
+ * - the pool's creation alone: 205,868 to 246,368, and up to 281,299 with
+ *   every address the launch creates funded below its rent (252,968 with
+ *   each funded above it);
+ * - the launch alone: 122,062 to 143,973, whatever was sent beforehand.
+ * The figures move with each token's addresses, by 1,500 for each address
+ * search that takes one try more.
  */
 export const DLMM_LAUNCH_COMPUTE_UNIT_LIMIT = 500_000;
 export const DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT = 400_000;
@@ -134,9 +148,10 @@ export const DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT = 300_000;
  */
 export const DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
 /**
- * What the payer lends the first step for DLMM Pro's new accounts (about
- * 0.026 SOL of rent); the instruction gives back whatever isn't used,
- * whatever its size.
+ * What the payer lends the first step for DLMM Pro's nine new accounts:
+ * about 0.026 SOL of rent, a byte's rent more or less with the length of the
+ * pool's address, which DLMM Pro writes into the name of the position's NFT.
+ * The instruction gives back whatever isn't used, whatever its size.
  */
 export const DLMM_LAUNCH_RENT_BUDGET_LAMPORTS = 50_000_000n;
 
@@ -145,18 +160,22 @@ export const DLMM_LAUNCH_RENT_BUDGET_LAMPORTS = 50_000_000n;
  * rent of DLMM Pro's accounts, the token's DLMM Pro record, the launch record
  * and the payout vault. 0.0340 SOL in the program's tests, against 0.0196 on
  * DAMM v2; the payout vault's rent comes back when the payouts complete.
- * Rounded up.
+ * The two token accounts the first step shows DLMM Pro cost nothing: the
+ * step closes them again. Rounded up.
  */
 export const DLMM_LAUNCH_COST_LAMPORTS = 35_000_000n;
 
 /**
  * What bench_payer must hold before a DLMM Pro launch is sent: what it costs,
  * and the 0.05 SOL it lends for DLMM Pro's rent, which the same instruction
- * gives back. The first step needs about 0.055 SOL at its peak (the budget,
- * the record and the fee), so this also covers the fees and leaves the
- * payer's own account rent-exempt. DAMM v2's is LAUNCH_MIN_PAYER_LAMPORTS
- * (launch-chain.ts); the close relay asks for the one of the AMM new
- * launches go to.
+ * gives back. Beside its fee the first step needs 0.0578 SOL at its peak:
+ * the budget, the token's record (0.0038 SOL) and the two token accounts it
+ * shows DLMM Pro (0.0041 SOL together), which the payer pays for itself and
+ * has back when the step closes them. With the highest priority fee on both
+ * transactions a launch can have sent by then, that stays under 0.06 SOL, so
+ * this also covers the fees and leaves the payer's own account rent-exempt.
+ * DAMM v2's is LAUNCH_MIN_PAYER_LAMPORTS (launch-chain.ts); the close relay
+ * asks for the one of the AMM new launches go to.
  */
 export const DLMM_LAUNCH_MIN_PAYER_LAMPORTS =
   DLMM_LAUNCH_RENT_BUDGET_LAMPORTS + DLMM_LAUNCH_COST_LAMPORTS;
@@ -237,9 +256,9 @@ export async function buildDlmmCreatePoolInstruction(
 /**
  * `dlmm_launch` for `owner`'s token `mint`, paid by `payer`. `pool` names the
  * pool's accounts: once the first step has run, the ones the token's DLMM
- * Pro record names (`dlmmPoolAccountsOf`), because a pool keeps the config
- * and the template it was created with, whatever the settings say today;
- * sent together with the first step, the ones that step will create
+ * Pro record names (`dlmmPoolAccountsOf`), because a pool keeps the template
+ * it was created with, whatever the settings say today; sent together with
+ * the first step, the ones that step will create
  * (`findDlmmLaunchAddresses`). The pool's bitmap extension is named always:
  * the program passes it on to DLMM Pro only where the pool says it exists.
  * The instruction takes no argument.
@@ -309,8 +328,10 @@ export async function buildDlmmLaunchInstruction(
  * "MaxInstructionTraceLengthExceeded"] }`. When both steps go in one
  * transaction (version 1: no compute-budget instructions in front), index 1
  * is the launch: the pool's creation fitted, and the launch alone will fit
- * after it. Any other error, at any index, means something else is wrong.
- * The index is compared as a number: a client may decode it as a bigint.
+ * after it. Index 0 is the pool's creation, there and where it is sent
+ * alone: it makes too many calls by itself, and no way of sending it helps.
+ * Any other error, at any index, means something else is wrong. The index
+ * is compared as a number: a client may decode it as a bigint.
  */
 export function isTraceLimitAt(err: unknown, index: number): boolean {
   if (typeof err !== "object" || err === null || !("InstructionError" in err))
@@ -323,6 +344,68 @@ export function isTraceLimitAt(err: unknown, index: number): boolean {
     Number(failure[0]) === index &&
     failure[1] === "MaxInstructionTraceLengthExceeded"
   );
+}
+
+// ---------------------------------------------------------------- what has become of the first step
+
+/** The System Program, which owns an address that holds lamports and nothing else. */
+const SYSTEM_PROGRAM_ADDRESS = "11111111111111111111111111111111" as Address;
+
+/**
+ * What has become of the first step of a token's launch:
+ * - `ran`: the token has its DLMM Pro record, written by the first step,
+ *   sent by Bench or by anyone;
+ * - `pool-taken`: it has none, and the launch pool of the token and wrapped
+ *   SOL is taken all the same: an account lives at its address that DLMM
+ *   Pro can't create a pool in, because the System Program doesn't own it
+ *   or it has data (DLMM Pro's own account, once anyone has created the
+ *   pool). Lamports alone don't take an address: DLMM Pro creates its
+ *   accounts whatever they already hold;
+ * - `due`: neither.
+ */
+export type DlmmFirstStep =
+  | { status: "ran"; record: DlmmPoolRecord }
+  | { status: "pool-taken" }
+  | { status: "due" };
+
+/**
+ * Reads what has become of the first step of `mint`'s launch
+ * (DlmmFirstStep), at "confirmed".
+ *
+ * A pair has one launch pool, so a token whose pool is taken can't launch
+ * on DLMM Pro at all: its first step fails every time, with the System
+ * Program's "already in use". DLMM Pro creates a launch pool only for a
+ * payer who holds some of both tokens, and until the launch the program's
+ * vault holds the whole supply, so nobody else can take a token's pool
+ * unless Meteora ever drops that rule.
+ *
+ * The record and the pool's address come from one request. The first step
+ * writes the record in the transaction that creates the pool, and anyone
+ * may send it: two requests could show the pool of a first step that landed
+ * between them without its record. RPC errors throw.
+ */
+export async function readDlmmFirstStep(
+  reader: Pick<AccountReader, "getAccounts">,
+  mint: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<DlmmFirstStep> {
+  const [recordAccount = null, poolAccount = null] = await reader.getAccounts([
+    await findDlmmPoolRecordAddress(mint, programAddress),
+    await findDlmmLaunchPoolAddress({ mintA: mint, mintB: WSOL_MINT_ADDRESS }),
+  ]);
+  // The record as every reader takes it (launch-chain.ts), from the account
+  // this request brought.
+  const record = await readDlmmPoolRecord(
+    { getAccount: async () => recordAccount },
+    mint,
+    programAddress
+  );
+  if (record) return { status: "ran", record };
+  return poolAccount !== null &&
+    (poolAccount.owner !== SYSTEM_PROGRAM_ADDRESS ||
+      poolAccount.data.length > 0)
+    ? { status: "pool-taken" }
+    : { status: "due" };
 }
 
 // ---------------------------------------------------------------- the read-back
@@ -339,10 +422,11 @@ const NOBODY = "11111111111111111111111111111111" as Address;
  *   position of the token's DLMM Pro record, with the same position NFT; no
  *   restart owed;
  * - `dlmm-record`: the token's DLMM Pro record is the program's, for this
- *   mint, and names the accounts that follow from its pool and its NFT (the
- *   reserves, the oracle, the position and the NFT's account, the tick
- *   arrays of its floor and its top), a floor the pool can use, the highest
- *   usable tick as its top, and DLMM Pro's own price for the floor;
+ *   mint, and names the launch pool of the token and wrapped SOL, the
+ *   accounts that follow from that pool and the NFT (the reserves, the
+ *   oracle, the position and the NFT's account, the tick arrays of its
+ *   floor and its top), a floor the pool can use, the highest usable tick
+ *   as its top, and DLMM Pro's own price for the floor;
  * - `pool`: the pool reads as a Bench pool, with both tick arrays and the
  *   position, in the app's own reader (dlmm/pool.ts), the one every page uses;
  * - `pool-creator`: the token state created it, as a launch pool with no
@@ -434,7 +518,12 @@ function templateOf(record: DlmmPoolRecord | null): DlmmRangeTemplate | null {
   }
 }
 
-/** The record names a floor a pool can use, the highest usable tick and DLMM Pro's price of the floor, and the accounts that follow from its pool and its NFT. */
+/**
+ * The record names a floor a pool can use, the highest usable tick and DLMM
+ * Pro's price of the floor, the launch pool of the token and wrapped SOL
+ * (the one pool the program creates for a token: its address follows from
+ * the mint alone), and the accounts that follow from that pool and the NFT.
+ */
 async function recordHoldsTogether(
   record: DlmmPoolRecord,
   mint: Address,
@@ -446,7 +535,12 @@ async function recordHoldsTogether(
       !isUsableTick(record.floorTick, record.tickSpacing) ||
       record.topTick !== topUsableTick(record.tickSpacing) ||
       record.floorTick >= record.topTick ||
-      record.floorSqrtPrice !== sqrtPriceAtTick(record.floorTick)
+      record.floorSqrtPrice !== sqrtPriceAtTick(record.floorTick) ||
+      record.pool !==
+        (await findDlmmLaunchPoolAddress({
+          mintA: mint,
+          mintB: WSOL_MINT_ADDRESS,
+        }))
     )
       return false;
     const [reserveX, reserveY, oracle, position, nftAccount, lower, upper] =
