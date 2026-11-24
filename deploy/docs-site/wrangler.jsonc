@@ -1,0 +1,29 @@
+{
+  // The public Docs page at bench.markets/docs (decided 2026-11-24): the
+  // concept paper as plain files, served by Cloudflare. Cloudflare sits in
+  // front of bench.markets, so requests for /docs never reach the app behind
+  // it. Built and sent by `npm run deploy:docs-site`.
+  "name": "bench-docs-site",
+  "compatibility_date": "2026-11-01",
+  // Only the clip's requests run code (worker.js): Cloudflare's file serving
+  // answers a request for part of a file with the whole file, and Safari
+  // plays a video only from a server that sends parts.
+  "main": "./worker.js",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // dist/docs.html answers /docs, and /docs/ is sent on to /docs.
+    "html_handling": "auto-trailing-slash",
+    // Anything else under /docs gets dist/docs/404.html.
+    "not_found_handling": "404-page",
+    "run_worker_first": ["/docs/media/*"],
+  },
+  // Two routes, not "bench.markets/docs*", which would also take /docsomething.
+  "routes": [
+    { "pattern": "bench.markets/docs", "zone_name": "bench.markets" },
+    { "pattern": "bench.markets/docs/*", "zone_name": "bench.markets" },
+  ],
+  // No second public address beside bench.markets/docs.
+  "workers_dev": false,
+  "preview_urls": false,
+}

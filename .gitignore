@@ -16,6 +16,10 @@
 # next.js
 /.next/
 /out/
+# the public Docs page's build (npm run build:docs-site) and Wrangler's local state
+/.next-docs/
+/deploy/docs-site/dist/
+.wrangler/
 
 # production
 /build

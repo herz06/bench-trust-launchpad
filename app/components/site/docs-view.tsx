@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type ComponentType } from "react";
+import { publicPath } from "@/app/lib/public-path";
 import { AppShell } from "./app-shell";
 import {
   CONTENTS,
@@ -30,30 +31,9 @@ import {
  * navigate"); on a phone it folds into a "Contents" list under the title.
  */
 export function DocsView() {
-  const active = useActiveSection();
-  const [contentsOpen, setContentsOpen] = useState(false);
-  const [title, ...rest] = PAPER;
   return (
     <AppShell view="terms">
-      <div className="docs">
-        <nav className="docs-toc" aria-label="Contents">
-          <Contents active={active} />
-        </nav>
-        <article className="docs-body">
-          <Block block={title} />
-          <details
-            className="docs-toc-phone"
-            open={contentsOpen}
-            onToggle={(event) => setContentsOpen(event.currentTarget.open)}
-          >
-            <summary>Contents</summary>
-            <Contents active={active} onPick={() => setContentsOpen(false)} />
-          </details>
-          {rest.map((block, index) => (
-            <Block key={index} block={block} />
-          ))}
-        </article>
-      </div>
+      <DocsPaper />
     </AppShell>
   );
 }
@@ -62,11 +42,48 @@ export function DocsView() {
 const READING_LINE = 120;
 
 /**
+ * The paper itself, with its contents column and nothing around it. The app
+ * shows it inside its shell (`DocsView`); the public Docs page at
+ * bench.markets/docs shows it alone (app/(docs-export)/page.docs.tsx), where
+ * no header sits above the reading line.
+ */
+export function DocsPaper({
+  readingLine = READING_LINE,
+}: {
+  readingLine?: number;
+}) {
+  const active = useActiveSection(readingLine);
+  const [contentsOpen, setContentsOpen] = useState(false);
+  const [title, ...rest] = PAPER;
+  return (
+    <div className="docs">
+      <nav className="docs-toc" aria-label="Contents">
+        <Contents active={active} />
+      </nav>
+      <article className="docs-body">
+        <Block block={title} />
+        <details
+          className="docs-toc-phone"
+          open={contentsOpen}
+          onToggle={(event) => setContentsOpen(event.currentTarget.open)}
+        >
+          <summary>Contents</summary>
+          <Contents active={active} onPick={() => setContentsOpen(false)} />
+        </details>
+        {rest.map((block, index) => (
+          <Block key={index} block={block} />
+        ))}
+      </article>
+    </div>
+  );
+}
+
+/**
  * The part being read: of the headings the contents name, the last one
  * above the reading line (the contents list two parts out of the page's
  * order, as the paper does, so it goes by the page, not the list).
  */
-function useActiveSection(): string | null {
+function useActiveSection(readingLine: number): string | null {
   const [active, setActive] = useState<string | null>(null);
   useEffect(() => {
     let frame = 0;
@@ -76,7 +93,7 @@ function useActiveSection(): string | null {
       let highest = -Infinity;
       for (const { id } of CONTENTS) {
         const top = document.getElementById(id)?.getBoundingClientRect().top;
-        if (top !== undefined && top <= READING_LINE && top > highest) {
+        if (top !== undefined && top <= readingLine && top > highest) {
           highest = top;
           current = id;
         }
@@ -94,7 +111,7 @@ function useActiveSection(): string | null {
       window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [readingLine]);
   return active;
 }
 
@@ -178,12 +195,12 @@ function Clip() {
         controls
         playsInline
         preload="metadata"
-        poster="/media/ansem-clip-poster.jpg"
+        poster={publicPath("/media/ansem-clip-poster.jpg")}
         width={1288}
         height={720}
         aria-label="Ansem on Market Bubble: the first 20 seconds"
       >
-        <source src="/media/ansem-clip.mp4" type="video/mp4" />
+        <source src={publicPath("/media/ansem-clip.mp4")} type="video/mp4" />
       </video>
     </figure>
   );

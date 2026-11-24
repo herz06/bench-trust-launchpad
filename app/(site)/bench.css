@@ -1035,6 +1035,9 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 /* Lines the paper sets one under the other, its own numbers in the text ("1) …", "2) …"; round 8, 2026-11-24). */
 .docs-body .docs-list{list-style:none;margin:0;padding:0;color:var(--ink70);font-size:15.5px;line-height:1.75}
 .docs-toc-phone{display:none}
+/* The public Docs page (bench.markets/docs) has no header: the contents column and a heading jumped to sit nearer the window's top. */
+.docs-bare .docs-toc{top:32px;max-height:calc(100dvh - 56px)}
+.docs-bare .docs-body h2,.docs-bare .docs-body h3{scroll-margin-top:32px}
 @media (max-width:900px){.docs{grid-template-columns:minmax(0,1fr);gap:0}.docs-toc{display:none}.docs-toc-phone{display:block;border:1px solid var(--ink10);border-radius:12px;padding:2px 6px}.docs-toc-phone summary{cursor:pointer;padding:9px 8px;font-weight:500;color:var(--ink)}.docs-toc-phone .docs-toc-list{padding-bottom:8px}.docs-body h1{font-size:30px}}
 @media (prefers-reduced-motion:no-preference){:root:has(.docs){scroll-behavior:smooth}}
 /* Its file, clip and the places still waiting for the user's file and graphic. */
