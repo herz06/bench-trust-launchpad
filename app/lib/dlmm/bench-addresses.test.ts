@@ -1,8 +1,9 @@
 /**
  * Bench's own DLMM Pro addresses (bench-addresses.ts), held to the ones the
  * real program used for the 13 tokens of its recorded run
- * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json) and to the DAMM v2
- * launch's derivations of the accounts both launches share. No network:
+ * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json), to the accounts
+ * it named in its recorded call for a token's launch pool, and to the DAMM
+ * v2 launch's derivations of the accounts both launches share. No network:
  *   bun test --conditions=react-server app/lib/dlmm/bench-addresses.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -21,7 +22,11 @@ import {
 import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_PRO_PROGRAM_ADDRESS,
+  hasDiscriminator,
+  INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
 } from "./program";
+import { INTERFACE_FILE } from "./test-interface";
+import { fromHex } from "./test-pools";
 import { tickArrayIndexOf } from "./ticks";
 
 type RecordedToken = (typeof vectors.tokens)[number];
@@ -30,13 +35,14 @@ const PROGRAM = address(vectors.benchProgram);
 const { floorTick, topTick, tickSpacing } = vectors.template;
 const FLOOR_ARRAY = tickArrayIndexOf(floorTick, tickSpacing);
 const TOP_ARRAY = tickArrayIndexOf(topTick, tickSpacing);
+/** Bench's devnet DAMM v2 config, for the DAMM v2 launch's own derivations. */
+const DAMM_CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
 
 const launchOf = (token: RecordedToken) =>
   findDlmmLaunchAddresses(
     {
       mint: address(token.mint),
       owner: address(token.owner),
-      config: address(token.config),
       floorArrayIndex: FLOOR_ARRAY,
       topArrayIndex: TOP_ARRAY,
     },
@@ -78,6 +84,55 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
     }
   );
 
+  test("the first step's call for the launch pool: the pool, its payer and the two accounts DLMM Pro is shown, as the real program named them", async () => {
+    // `launchTokens` and `launchWsol` exist only inside the first step, so
+    // the record has no address of theirs among a token's: it has them in
+    // the one first step whose calls into DLMM Pro it wrote down.
+    const step = vectors.calls.find(
+      (entry) => entry.instruction === "dlmm_create_pool"
+    );
+    const token = vectors.tokens.find((entry) => entry.name === step?.token);
+    const call = step?.calls.find((made) =>
+      hasDiscriminator(fromHex(made.data), INITIALIZE_LAUNCH_POOL_DISCRIMINATOR)
+    );
+    if (!token || !call) throw new Error("the record has no launch pool call");
+    const names = (
+      INTERFACE_FILE.instructions as {
+        name: string;
+        accounts: { name: string }[];
+      }[]
+    )
+      .find((instruction) => instruction.name === "initialize_launch_pool")!
+      .accounts.map((account) => account.name);
+    expect(call.accounts).toHaveLength(names.length);
+    const named = (name: string) =>
+      address(call.accounts[names.indexOf(name)].address);
+    const found = await launchOf(token);
+    expect({
+      pool: found.pool,
+      creator: found.tokenState,
+      payer: found.launchPayer,
+      user_token_x: found.launchTokens,
+      user_token_y: found.launchWsol,
+      reserve_x: found.reserveX,
+      reserve_y: found.reserveY,
+      oracle: found.oracle,
+    }).toEqual({
+      pool: named("pool"),
+      creator: named("creator"),
+      payer: named("payer"),
+      user_token_x: named("user_token_x"),
+      user_token_y: named("user_token_y"),
+      reserve_x: named("reserve_x"),
+      reserve_y: named("reserve_y"),
+      oracle: named("oracle"),
+    });
+    // An address of its own: no other account of the launch is at it.
+    expect(
+      Object.entries(found).filter(([, at]) => at === found.launchTokens)
+    ).toEqual([["launchTokens", found.launchTokens]]);
+  });
+
   test.each(vectors.tokens.map((token) => [token.name, token] as const))(
     "%s: a pull's temporary order, held by the token state",
     async (_name, token) => {
@@ -114,13 +169,13 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
   });
 
   test("the accounts both launches share are the DAMM v2 launch's own", async () => {
-    // Any config: none of these depend on it.
+    // Any DAMM v2 config: none of these depend on it.
     const token = vectors.tokens[3];
     const mint = address(token.mint);
     const [dlmm, damm] = await Promise.all([
       launchOf(token),
       findLaunchAddresses(
-        { mint, dammConfig: address(token.config) },
+        { mint, dammConfig: DAMM_CONFIG },
         { programAddress: PROGRAM }
       ),
     ]);
@@ -139,8 +194,10 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
       launchPayer: damm.launchPayer,
       launchWsol: damm.launchWsol,
     });
-    // DLMM Pro's position NFT has a seed of its own, not DAMM v2's.
+    // DLMM Pro's position NFT has a seed of its own, not DAMM v2's, and so
+    // has the account that shows DLMM Pro a base unit of the token.
     expect(dlmm.positionNftMint).not.toBe(damm.positionNftMint);
+    expect(Object.values(damm)).not.toContain(dlmm.launchTokens);
     expect(dlmm.dlmmPoolRecord).toBe(
       await findDlmmPoolRecordAddress(mint, PROGRAM)
     );

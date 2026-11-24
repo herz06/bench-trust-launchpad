@@ -11,6 +11,8 @@ import { WSOL_MINT_ADDRESS } from "../launch-addresses";
 import {
   findDlmmBitmapExtensionAddress,
   findDlmmEventAuthorityAddress,
+  findDlmmLaunchPoolAddress,
+  findDlmmLaunchPoolAddresses,
   findDlmmLimitOrderAddress,
   findDlmmNftAccountAddress,
   findDlmmOracleAddress,
@@ -24,21 +26,21 @@ import {
 import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_POOL_AUTHORITY_ADDRESS,
+  DLMM_PRO_PROGRAM_ADDRESS,
 } from "./program";
 import { VECTORS, key } from "./test-pools";
 
 const { addresses } = VECTORS;
 
+/** Whether `a` sorts before `b`, as bytes. */
+const before = (a: string, b: string) => {
+  const [x, y] = [a, b].map((mint) => getAddressEncoder().encode(key(mint)));
+  const first = x.findIndex((byte, i) => byte !== y[i]);
+  return first !== -1 && x[first] < y[first];
+};
+
 describe("DLMM Pro's addresses", () => {
   test("the vectors hold mints on both sides of the other mint", () => {
-    /** Whether `a` sorts before `b`, as bytes. */
-    const before = (a: string, b: string) => {
-      const [x, y] = [a, b].map((mint) =>
-        getAddressEncoder().encode(key(mint))
-      );
-      const first = x.findIndex((byte, i) => byte !== y[i]);
-      return first !== -1 && x[first] < y[first];
-    };
     const sides = addresses.sets.map((set) => before(set.mintX, set.mintY));
     expect(sides).toContain(true);
     expect(sides).toContain(false);
@@ -131,7 +133,7 @@ describe("DLMM Pro's addresses", () => {
     );
   });
 
-  test("a Bench token's pool and what belongs to it, from its mint and the config", async () => {
+  test("a token's pool through a config and what belongs to it, from its mint and the config", async () => {
     for (const set of addresses.sets.filter(
       (entry) => entry.mintY === (WSOL_MINT_ADDRESS as string)
     )) {
@@ -147,6 +149,83 @@ describe("DLMM Pro's addresses", () => {
         bitmapExtension: set.bitmapExtension,
       });
     }
+  });
+
+  test("a pair's launch pool, whichever way round its mints are given", async () => {
+    for (const vector of addresses.launchPoolSets)
+      for (const [mintA, mintB] of [
+        [vector.mintX, vector.mintY],
+        [vector.mintY, vector.mintX],
+      ])
+        expect(
+          (await findDlmmLaunchPoolAddress({
+            mintA: key(mintA),
+            mintB: key(mintB),
+          })) as string
+        ).toBe(vector.pool);
+    // With wrapped SOL, the token's mint on both sides of it: every Bench
+    // mint sorts before it, and a mint that sorts after it has the two
+    // seeds the other way round. And pairs without wrapped SOL.
+    const withWsol = addresses.launchPoolSets.filter(
+      (vector) => vector.mintY === (WSOL_MINT_ADDRESS as string)
+    );
+    const sides = withWsol.map((vector) => before(vector.mintX, vector.mintY));
+    expect(sides.filter((side) => side).length).toBeGreaterThanOrEqual(2);
+    expect(sides.filter((side) => !side).length).toBeGreaterThanOrEqual(2);
+    expect(withWsol.length).toBeLessThan(addresses.launchPoolSets.length);
+  });
+
+  test("a Bench token's launch pool and what belongs to it, from its mint alone", async () => {
+    for (const vector of addresses.launchPoolSets.filter(
+      (entry) => entry.mintY === (WSOL_MINT_ADDRESS as string)
+    )) {
+      const found = await findDlmmLaunchPoolAddresses({
+        mint: key(vector.mintX),
+      });
+      expect(found as Record<string, string>).toEqual({
+        pool: vector.pool,
+        reserveX: vector.reserveX,
+        reserveY: vector.reserveY,
+        oracle: vector.oracle,
+        bitmapExtension: vector.bitmapExtension,
+      });
+    }
+  });
+
+  test("the pools Bench's program creates are where the SDK's own call puts them", async () => {
+    // The call the SDK's client builds for each planned pool
+    // (pool.initializeLaunchPool) names the pool and what it creates with
+    // it; all of it is derived here from the mint alone.
+    for (const created of VECTORS.launchPools) {
+      expect(before(created.mint, WSOL_MINT_ADDRESS)).toBe(true);
+      const found = await findDlmmLaunchPoolAddresses({
+        mint: key(created.mint),
+      });
+      expect(found as Record<string, string>).toEqual({
+        pool: created.address,
+        reserveX: created.reserveX,
+        reserveY: created.reserveY,
+        oracle: created.oracle,
+        bitmapExtension: created.bitmapExtension,
+      });
+      const named = (name: string) =>
+        created.instructionAccounts.find((account) => account.name === name)!
+          .address;
+      expect(named("pool")).toBe(found.pool);
+      expect(named("reserve_x")).toBe(found.reserveX);
+      expect(named("reserve_y")).toBe(found.reserveY);
+      expect(named("oracle")).toBe(found.oracle);
+      expect(named("pool_authority")).toBe(DLMM_POOL_AUTHORITY_ADDRESS);
+      expect(named("event_authority")).toBe(DLMM_EVENT_AUTHORITY_ADDRESS);
+      // The call leaves the bitmap extension out, which DLMM Pro's own
+      // address says: the pool's own bitmap reaches the floor's tick array.
+      expect(named("tick_array_bitmap_extension")).toBe(
+        DLMM_PRO_PROGRAM_ADDRESS
+      );
+    }
+    expect(VECTORS.launchPools.map((created) => created.tickSpacing)).toEqual([
+      32, 64,
+    ]);
   });
 
   test("the made-up Bench pools sit where their tick arrays and reserves are derived", async () => {

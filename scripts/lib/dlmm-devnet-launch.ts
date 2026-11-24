@@ -8,6 +8,14 @@
  * two tick arrays, the position and its NFT's account, and the token
  * accounts of the supply (docs/dlmm-pro.md, section 2, items 1 and 2).
  *
+ * A token's pool is the launch pool of the token and wrapped SOL: it needs
+ * no config of Meteora's, its address follows from the two mints alone, and
+ * it has no partner, so Meteora keeps a fifth of each trading fee and none
+ * of that fifth is a partner's. DLMM Pro creates a launch pool only for a
+ * payer who holds some of both tokens, so the first step shows it one base
+ * unit of the token and one lamport of wrapped SOL, in two accounts that
+ * exist only inside that step, and puts the unit back into Bench's vault.
+ *
  * The template a token is checked against is the one its pool was created
  * with, from its DLMM Pro record (floor tick and tick spacing): a pool keeps
  * it whatever the settings say later. Where this run created the pool, the
@@ -17,12 +25,13 @@
  * 100,017,488,818 lamports of market cap, fee step 15,968.
  *
  * Also here: which way the launcher's DLMM Pro launch went (one transaction,
- * two, or the second step alone), and what it cost Bench's payer, to the
- * lamport.
+ * two, or the second step alone), how many calls each step made of the 64 a
+ * transaction may make, whether the first step put back the base unit it
+ * showed DLMM Pro, and what the launch cost Bench's payer, to the lamport.
  *
  * Pure: no chain access beyond address math, no server-only code.
  */
-import { getAddressDecoder, type Address } from "@solana/kit";
+import { getAddressDecoder, getU64Decoder, type Address } from "@solana/kit";
 import {
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
@@ -34,14 +43,22 @@ import {
   type LaunchRecord,
   type TokenState,
 } from "../../app/generated/bench";
+import type {
+  RpcMeta,
+  WatchInstruction,
+} from "../../app/lib/chain/transactions";
 import {
   decodeDlmmPool,
   decodeDlmmPositionArray,
+  decodeDlmmSwapEvent,
   decodeDlmmTickArray,
+  isDlmmPartnerlessLaunchPool,
   type DlmmPool,
+  type DlmmSwapEvent,
   type DlmmTick,
 } from "../../app/lib/dlmm/accounts";
 import {
+  findDlmmLaunchPoolAddress,
   findDlmmNftAccountAddress,
   findDlmmOracleAddress,
   findDlmmPositionAddress,
@@ -51,6 +68,7 @@ import {
 import {
   dlmmSettingsReadiness,
   dlmmTemplateArguments,
+  type DlmmSettingsReadiness,
 } from "../../app/lib/dlmm/bench-settings";
 import {
   BENCH_FEE_CLIFF_NUMERATOR,
@@ -58,6 +76,7 @@ import {
   BENCH_FEE_NUMBER_OF_PERIOD,
   BENCH_FEE_REDUCTION_FACTOR,
   decodeMarketCapScheduler,
+  splitFee,
 } from "../../app/lib/dlmm/fee";
 import {
   dlmmOpeningSqrtPrice,
@@ -74,7 +93,6 @@ import {
   COLLECT_FEE_ONLY_Y,
   DLMM_PRO_PROGRAM_ADDRESS,
   EXTENSION_ACTIVATION_ACCESS,
-  POOL_TYPE_DYNAMIC,
   TOKEN_FLAG_SPL_TOKEN,
 } from "../../app/lib/dlmm/program";
 import {
@@ -85,15 +103,18 @@ import {
 } from "../../app/lib/dlmm/ticks";
 import {
   TOKEN_2022_PROGRAM_ADDRESS,
+  TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../../app/lib/launch-addresses";
 import { presaleFee, TOTAL_SUPPLY } from "../../app/lib/launch-template";
 import {
   check,
   dlmmInstructionKindOf,
+  dlmmRunsOf,
   formatSol,
   tokenAmountOf,
   type Check,
+  type DlmmInstructionKind,
 } from "./dlmm-devnet";
 
 /** An account as it was read: its owner and its data. */
@@ -105,6 +126,17 @@ const NOBODY = "11111111111111111111111111111111" as Address;
 export const SUPPLY_DUST = 1_000n;
 
 // ---------------------------------------------------------------- the template in Bench's settings
+
+/** Each state of Bench's DLMM Pro settings in words, with what the admin does about it. */
+const READINESS: Record<DlmmSettingsReadiness, string> = {
+  ready: "ready",
+  "no-settings":
+    "there are no DLMM Pro settings yet: the admin sets the template first (scripts/set-dlmm-template.ts)",
+  "no-template":
+    "no DLMM Pro template is set: the admin sets it first (scripts/set-dlmm-template.ts)",
+  stale:
+    "the DLMM Pro template was set for another starting market cap than today's: the admin sets it again (scripts/set-dlmm-template.ts)",
+};
 
 /**
  * Bench's DLMM Pro settings against the template today's starting market
@@ -120,7 +152,7 @@ export function dlmmSettingsChecks(
   const ready = check(
     "Bench's DLMM Pro settings are ready for today's starting market cap",
     readiness === "ready",
-    readiness
+    READINESS[readiness]
   );
   if (!settings || readiness !== "ready") return [ready];
   let made: ReturnType<typeof dlmmTemplateArguments>;
@@ -168,9 +200,10 @@ export function dlmmSettingsChecks(
 
 // ---------------------------------------------------------------- the addresses a record names
 
-/** The accounts of a pool that follow from its address, the token's mint and the position NFT's mint. */
+/** A token's pool, and the pool's accounts that follow from its address, the token's mint and the position NFT's mint. */
 export type DlmmRecordAddresses = Pick<
   DlmmPoolRecord,
+  | "pool"
   | "reserveX"
   | "reserveY"
   | "oracle"
@@ -181,11 +214,13 @@ export type DlmmRecordAddresses = Pick<
 >;
 
 /**
- * What a token's DLMM Pro record must name, worked out from its pool, its
- * range and Bench's position NFT mint (`["dlmm_position_nft_mint", mint]`)
- * with DLMM Pro's own seeds (app/lib/dlmm/addresses.ts): the reserves, the
- * oracle, the position, the NFT's account (the token state's) and the tick
- * arrays of the floor and the top. Null for a range no pool can have.
+ * What a token's DLMM Pro record must name, with DLMM Pro's own seeds
+ * (app/lib/dlmm/addresses.ts). The pool is the launch pool of the token and
+ * wrapped SOL, which follows from the two mints alone. The rest is worked
+ * out from the pool the record names, its range and Bench's position NFT
+ * mint (`["dlmm_position_nft_mint", mint]`): the reserves, the oracle, the
+ * position, the NFT's account (the token state's) and the tick arrays of
+ * the floor and the top. Null for a range no pool can have.
  */
 export async function dlmmRecordAddressesOf(
   record: Pick<
@@ -197,8 +232,9 @@ export async function dlmmRecordAddressesOf(
   positionNftMint: Address
 ): Promise<DlmmRecordAddresses | null> {
   try {
-    const [reserveX, reserveY, oracle, position, positionNftAccount] =
+    const [pool, reserveX, reserveY, oracle, position, positionNftAccount] =
       await Promise.all([
+        findDlmmLaunchPoolAddress({ mintA: mint, mintB: WSOL_MINT_ADDRESS }),
         findDlmmReserveAddress({ mint, pool: record.pool }),
         findDlmmReserveAddress({ mint: WSOL_MINT_ADDRESS, pool: record.pool }),
         findDlmmOracleAddress(record.pool),
@@ -219,6 +255,7 @@ export async function dlmmRecordAddressesOf(
       ),
     ]);
     return {
+      pool,
       reserveX,
       reserveY,
       oracle,
@@ -237,10 +274,9 @@ export async function dlmmRecordAddressesOf(
 /** What the script read right after a DLMM Pro launch. */
 export type DlmmLaunchInput = {
   mint: Address;
-  /** Bench's addresses: the token state `["token_state", owner]`, the position NFT's mint, and the config's pool creator `["dlmm_pool_creator"]`. */
+  /** Bench's addresses: the token state `["token_state", owner]` and the position NFT's mint. */
   tokenState: Address;
   positionNftMint: Address;
-  poolCreator: Address;
   /** The trusted sale's frozen amount, as the close left it. */
   presale: bigint;
   state: Pick<
@@ -274,7 +310,12 @@ export type DlmmLaunchInput = {
   tokenVault: AccountData | null;
   reserveX: AccountData | null;
   payoutVault: AccountData | null;
-  /** Whether either of the launch's two helper accounts (`["launch_payer", mint]`, `["launch_wsol", mint]`) is still there. */
+  /**
+   * Whether any of the launch's three helper accounts is still there:
+   * `["launch_payer", mint]`, and the two that held what the first step
+   * showed DLMM Pro, `["launch_tokens", mint]` and `["launch_wsol", mint]`
+   * (the second step wraps the trusted sale's SOL in the latter).
+   */
   helpersLeft: boolean;
 };
 
@@ -445,6 +486,15 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
         : "no record"
     )
   );
+  checks.push(
+    check(
+      "the token's pool is the launch pool of the token and wrapped SOL, at the one address the two mints give",
+      record !== null && derived !== null && record.pool === derived.pool,
+      record && derived && record.pool !== derived.pool
+        ? `the record names ${record.pool}, the pair's launch pool is ${derived.pool}`
+        : ""
+    )
+  );
   // A pool created in this run was created from today's settings; one
   // created earlier keeps its own template, whatever the settings say now.
   if (input.createdNow)
@@ -477,13 +527,18 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
         pool.reserveY === record.reserveY
     )
   );
+  // The pool's type is all that says what Meteora keeps of each fee: a
+  // fifth in a launch pool. With no partner and no partner's share, none of
+  // that fifth goes to anyone else.
   checks.push(
     check(
-      "the token state created the pool, through Bench's config",
+      "the token state created the pool, as a launch pool with no partner",
       pool !== null &&
         pool.creator === tokenState &&
-        pool.poolPartner.partner === input.poolCreator &&
-        pool.poolType === POOL_TYPE_DYNAMIC
+        isDlmmPartnerlessLaunchPool(pool),
+      pool
+        ? `pool type ${pool.poolType} (2 is a launch pool), ${pool.poolPartner.partner === NOBODY ? "no partner" : "a PARTNER"}, a partner's share of ${pool.partnerFeeBps} bps`
+        : ""
     )
   );
   checks.push(
@@ -690,7 +745,10 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
     );
   }
   checks.push(
-    check("the launch's helper accounts are gone", !input.helpersLeft)
+    check(
+      "the launch's helper accounts are gone: its payer of rent, and the two that held what the first step showed DLMM Pro",
+      !input.helpersLeft
+    )
   );
   return checks;
 }
@@ -704,12 +762,35 @@ function addressAt(data: Uint8Array, at: number): Address | null {
 // ---------------------------------------------------------------- what the launch wrote of itself
 
 /**
+ * Every event DLMM Pro wrote for a swap in `pool` among the instructions
+ * that ran, in order: DLMM Pro writes its events as calls to itself
+ * (app/lib/dlmm/accounts.ts: decodeDlmmSwapEvent).
+ */
+export function dlmmSwapEventsOf(
+  instructions: readonly WatchInstruction[],
+  pool: Address
+): DlmmSwapEvent[] {
+  return instructions.flatMap((instruction) => {
+    if (instruction.programAddress !== DLMM_PRO_PROGRAM_ADDRESS) return [];
+    const event = decodeDlmmSwapEvent(instruction.data);
+    return event && event.pool === pool ? [event] : [];
+  });
+}
+
+/**
  * The launch's own events, read from the program's calls to itself
  * (dlmm-devnet.ts: dlmmRunsOf): where this run created the pool, its
  * `DlmmPoolCreated` names the record's pool, position, range and floor
  * price; `Launched` names the pool and the position, the frozen amount, the
  * tokens bought, the launch liquidity and no anchor (docs/dlmm-pro.md,
  * section 2, item 7).
+ *
+ * And DLMM Pro's own event of the trusted sale's buy, the one swap a launch
+ * makes (`dlmmSwapEventsOf` over what landed): the whole frozen amount in,
+ * the tokens the launch record counts out, and the pool's fee on it split
+ * as a launch pool without a partner splits one (app/lib/dlmm/fee.ts:
+ * splitFee): a fifth Meteora's, the rest the position's, nothing for a
+ * referral or a partner.
  */
 export function dlmmLaunchEventChecks(input: {
   mint: Address;
@@ -719,6 +800,7 @@ export function dlmmLaunchEventChecks(input: {
   launchRecord: Pick<LaunchRecord, "tokensBought"> | null;
   created: DlmmPoolCreatedEvent | null;
   launched: LaunchedEvent | null;
+  swaps: readonly DlmmSwapEvent[];
 }): Check[] {
   const { record, created, launched } = input;
   const template = templateOf(record);
@@ -757,10 +839,40 @@ export function dlmmLaunchEventChecks(input: {
         : "no event"
     )
   );
+  const fee = presaleFee(input.presale);
+  const shares = splitFee({
+    fee,
+    moved: input.presale > fee,
+    referral: false,
+    partnerFeeBps: 0,
+    hasPartner: false,
+    launchPool: true,
+  });
+  const [swap] = input.swaps;
+  checks.push(
+    check(
+      "DLMM Pro's event of the trusted sale's buy: the whole frozen amount in, the tokens bought out, and of the pool's fee a fifth Meteora's, nothing a referral's or a partner's",
+      input.swaps.length === 1 &&
+        !swap.swapForY &&
+        swap.amountIn === input.presale &&
+        swap.amountLeft === 0n &&
+        swap.amountOut === input.launchRecord?.tokensBought &&
+        swap.feesOnInput &&
+        !swap.feesOnTokenX &&
+        swap.mmFee === shares.positions &&
+        swap.protocolFee === shares.meteora &&
+        swap.limitOrderFee === 0n &&
+        swap.hostFee === 0n &&
+        swap.partnerFee === 0n,
+      input.swaps.length === 1
+        ? `a fee of ${swap.mmFee + swap.protocolFee + swap.limitOrderFee + swap.hostFee + swap.partnerFee} lamports (${fee} expected): ${swap.protocolFee} Meteora's (${shares.meteora} expected), ${swap.mmFee} the position's, ${swap.hostFee} a referral's, ${swap.partnerFee} a partner's`
+        : `${input.swaps.length} swap events of the pool`
+    )
+  );
   return checks;
 }
 
-// ---------------------------------------------------------------- which way it went, and what it cost
+// ---------------------------------------------------------------- which way it went
 
 /** How the launcher's DLMM Pro launch went (docs/dlmm-pro.md, section 2, item 2). */
 export type DlmmLaunchPath =
@@ -797,6 +909,210 @@ export function dlmmLaunchPathOf(
   return null;
 }
 
+// ---------------------------------------------------------------- the calls each step made
+
+/**
+ * A transaction may make this many calls, its own instructions and every
+ * call inside them counted (the runtime's limit on a transaction's trace of
+ * instructions). Both steps of a launch fit it together only while nothing
+ * was sent to the addresses the launch creates.
+ */
+export const MAX_TRANSACTION_CALLS = 64;
+
+/** One of a landed transaction's own instructions, with every call made inside it, however deep, in the order they ran. */
+export type OwnInstruction = WatchInstruction & {
+  called: readonly WatchInstruction[];
+};
+
+/**
+ * A landed transaction's own instructions, each with the calls made inside
+ * it. `instructions` is every instruction that ran, each of the
+ * transaction's own followed by the ones called inside it
+ * (app/lib/chain/transactions.ts: toWatchTransaction). `inner` is the
+ * node's list of the called ones under the index of the transaction's own
+ * instruction they ran in (`meta.innerInstructions`): it says where each of
+ * the transaction's own begins. Null where the node gave either list not at
+ * all, or the two don't add up.
+ */
+export function ownInstructionsOf(
+  instructions: readonly WatchInstruction[] | null,
+  inner: RpcMeta["innerInstructions"]
+): OwnInstruction[] | null {
+  if (!instructions || !inner) return null;
+  const own: OwnInstruction[] = [];
+  let at = 0;
+  for (let index = 0; at < instructions.length; index++) {
+    const called = inner
+      .filter((group) => group.index === index)
+      .reduce((count, group) => count + group.instructions.length, 0);
+    own.push({
+      ...instructions[at],
+      called: instructions.slice(at + 1, at + 1 + called),
+    });
+    at += 1 + called;
+  }
+  return at === instructions.length ? own : null;
+}
+
+/** The calls one of a transaction's own instructions made, itself included. */
+export const callsOf = (instruction: OwnInstruction): number =>
+  1 + instruction.called.length;
+
+/**
+ * The one step of `kind` for `mint` among a launch's own instructions; null
+ * where there is none, or more than one.
+ */
+export function dlmmStepOf(
+  own: readonly OwnInstruction[],
+  mint: Address,
+  kind: "create-pool" | "launch",
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): OwnInstruction | null {
+  const found = own.filter((instruction) =>
+    dlmmRunsOf([instruction], mint, programAddress)?.some(
+      (run) => run.kind === kind
+    )
+  );
+  return found.length === 1 ? found[0] : null;
+}
+
+/** Bench's two launch steps, as the scripts' output names them. */
+const STEP_NAMES: Partial<Record<DlmmInstructionKind, string>> = {
+  "create-pool": "the pool's creation",
+  launch: "the launch",
+};
+
+/**
+ * The calls one landed transaction of a DLMM Pro launch made, in words: each
+ * of its own instructions with its calls, and how many of the 64 a
+ * transaction may make they are together. The program's tests pin what each
+ * step makes where nothing was sent to the launch's addresses beforehand
+ * (anchor/programs/bench/tests/dlmm_launch.rs: FIRST_STEP_CALLS,
+ * SECOND_STEP_CALLS).
+ */
+export function dlmmLaunchCallsLine(
+  own: readonly OwnInstruction[],
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): string {
+  const parts = own.map((instruction) => {
+    const kind =
+      instruction.programAddress === programAddress
+        ? dlmmInstructionKindOf(instruction.data)
+        : null;
+    const name = (kind && STEP_NAMES[kind]) ?? "another instruction";
+    return `${name} made ${callsOf(instruction)} call(s)`;
+  });
+  const total = own.reduce((sum, instruction) => sum + callsOf(instruction), 0);
+  return `${parts.join(", ")}: ${total} of the ${MAX_TRANSACTION_CALLS} a transaction may make`;
+}
+
+// ---------------------------------------------------------------- what the first step showed DLMM Pro
+
+/**
+ * SPL Token's two instructions that move tokens from one account to
+ * another, by their first byte, with the places of the source and the
+ * destination among their accounts. The amount is the u64 after that byte.
+ */
+const TOKEN_TRANSFERS: readonly {
+  tag: number;
+  sourceAt: number;
+  destinationAt: number;
+}[] = [
+  // Transfer: source, destination, authority.
+  { tag: 3, sourceAt: 0, destinationAt: 1 },
+  // TransferChecked: source, mint, destination, authority.
+  { tag: 12, sourceAt: 0, destinationAt: 2 },
+];
+
+/** What some calls moved out of a token account and back into it, in base units. */
+export type VaultMoves = { out: bigint; back: bigint };
+
+/**
+ * What `called` moved out of the token account `vault` and back into it:
+ * the SPL Token transfers among them that name it as their source or their
+ * destination. Null where the Token program was called with the vault among
+ * its accounts for anything else: what that did to the vault isn't read
+ * here.
+ */
+export function vaultMovesOf(
+  called: readonly WatchInstruction[],
+  vault: Address
+): VaultMoves | null {
+  const moves = { out: 0n, back: 0n };
+  for (const { programAddress, accounts, data } of called) {
+    if (programAddress !== TOKEN_PROGRAM_ADDRESS || !accounts.includes(vault))
+      continue;
+    const transfer = TOKEN_TRANSFERS.find(({ tag }) => data[0] === tag);
+    if (!transfer || data.length < 9) return null;
+    const amount = getU64Decoder().decode(data, 1);
+    if (accounts[transfer.sourceAt] === vault) moves.out += amount;
+    else if (accounts[transfer.destinationAt] === vault) moves.back += amount;
+    else return null;
+  }
+  return moves;
+}
+
+/**
+ * The first step, where this run sent it, held to what it may do with the
+ * token's supply (docs/creator-withdrawal-model.md, Access guarantees 1):
+ * before it Bench's vault holds every token there is, and the step takes
+ * exactly one base unit out, to show DLMM Pro, and puts it back. So the
+ * vault held the whole supply again when the step ended, also where the
+ * second step ran right behind it in the same transaction and no state
+ * between the two was ever on the chain. Read from the step's own calls as
+ * the node lists them (`ownInstructionsOf`, `vaultMovesOf`).
+ */
+export function dlmmFirstStepChecks(input: {
+  /** Base units in Bench's token vault, read before the launch was sent; null if it couldn't be read. */
+  vaultBefore: bigint | null;
+  /** What the first step's calls moved out of that vault and back; null where they couldn't be read. */
+  moves: VaultMoves | null;
+}): Check[] {
+  const { vaultBefore, moves } = input;
+  return [
+    check(
+      "before the launch Bench's vault held the whole supply",
+      vaultBefore === TOTAL_SUPPLY,
+      `${vaultBefore ?? "?"} base units`
+    ),
+    check(
+      "the first step took one base unit out of Bench's vault to show DLMM Pro and put it back: the vault held the whole supply again when the step ended",
+      moves !== null && moves.out === 1n && moves.back === 1n,
+      moves
+        ? `${moves.out} base unit(s) out, ${moves.back} back`
+        : "the step's calls couldn't be read"
+    ),
+  ];
+}
+
+/**
+ * What the first step left, read between the two steps: where the token's
+ * pool was created earlier and its launch hasn't run yet. Bench's vault
+ * holds the whole supply, and the two accounts that held what the step
+ * showed DLMM Pro (`["launch_tokens", mint]`, `["launch_wsol", mint]`) are
+ * gone.
+ */
+export function dlmmBetweenStepsChecks(input: {
+  /** Base units in Bench's token vault; null if it couldn't be read. */
+  vaultTokens: bigint | null;
+  /** Whether either of the two accounts is there. */
+  shownLeft: boolean;
+}): Check[] {
+  return [
+    check(
+      "the first step left the whole supply in Bench's vault",
+      input.vaultTokens === TOTAL_SUPPLY,
+      `${input.vaultTokens ?? "?"} base units`
+    ),
+    check(
+      "the two accounts that held what the first step showed DLMM Pro are gone",
+      !input.shownLeft
+    ),
+  ];
+}
+
+// ---------------------------------------------------------------- what it cost
+
 /** An account's lamports before the launch and after it. */
 export type Lamports = { before: bigint; after: bigint };
 
@@ -811,7 +1127,8 @@ export type Lamports = { before: bigint; after: bigint };
  * - of the pool's SOL reserve only its rent: the trusted sale's wrapped SOL
  *   came from the token's SOL vault, not from the payer, and what someone
  *   sent to its address beforehand counts against its rent;
- * - less what lay at the two helper accounts, which exist only inside the
+ * - less what lay at the helper accounts (`launch_payer`, and the two that
+ *   hold what the first step shows DLMM Pro), which exist only inside the
  *   launch and give everything to the payer.
  * Lamports someone sent beforehand to any of these addresses spare the
  * payer exactly as much (docs/dlmm-pro.md, section 2, item 2).

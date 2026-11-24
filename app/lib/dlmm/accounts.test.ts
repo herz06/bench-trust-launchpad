@@ -28,8 +28,16 @@ import {
   decodeDlmmPositionArray,
   decodeDlmmSwapEvent,
   decodeDlmmTickArray,
+  isDlmmPartnerlessLaunchPool,
+  type DlmmPool,
 } from "./accounts";
-import { EVENT_TAG, EVT_SWAP_DISCRIMINATOR } from "./program";
+import {
+  EVENT_TAG,
+  EVT_SWAP_DISCRIMINATOR,
+  POOL_TYPE_DYNAMIC,
+  POOL_TYPE_LAUNCH,
+  POOL_TYPE_STATIC,
+} from "./program";
 import {
   accountLayout,
   discriminatorOf,
@@ -37,7 +45,10 @@ import {
   structLayout,
   type Leaf,
 } from "./test-interface";
-import { VECTORS, bytes, fromHex, toHex } from "./test-pools";
+import { VECTORS, bytes, fromHex, stateNamed, toHex } from "./test-pools";
+
+/** An address of all zeroes: nobody. */
+const NOBODY = "11111111111111111111111111111111";
 
 /** Bytes that are the same on every run and different in every place. */
 function noise(length: number, seed: number): Uint8Array {
@@ -225,32 +236,47 @@ describe("the headers, field by field from the interface file", () => {
   });
 });
 
+/**
+ * A pool account is decoded to what the SDK read from the same bytes: the
+ * header as its coder has it and, where the pool has one, the access rule as
+ * its decodePoolExtensionsFromData has it. Gives the decoded pool back.
+ */
+function expectPoolAsTheSdkReadsIt(
+  data: Uint8Array,
+  sdk: {
+    header: unknown;
+    activation?: { targetReached: boolean; targetIncreaseBps: string };
+  }
+): DlmmPool {
+  const pool = decodeDlmmPool(data);
+  const { activation, ...header } = pool;
+  const expected = withoutPadding(sdk.header) as Record<string, unknown>;
+  // The SDK has the bitmap as its 16 numbers, the lowest first.
+  expected.tickArrayBitmap = (expected.tickArrayBitmap as string)
+    .split(" ")
+    .reduceRight((value, limb) => (value << 64n) | BigInt(limb), 0n)
+    .toString();
+  expect(plain(header)).toEqual(expected);
+
+  if (!sdk.activation) {
+    expect(activation).toBeNull();
+    return pool;
+  }
+  expect(activation).not.toBeNull();
+  const { target, ...rule } = activation!;
+  const { targetReached, targetIncreaseBps, ...expectedRule } = sdk.activation;
+  expect(plain(rule)).toEqual(expectedRule);
+  expect(target).toEqual({
+    increaseBps: BigInt(targetIncreaseBps),
+    reached: targetReached,
+  });
+  return pool;
+}
+
 describe("accounts as the SDK reads them", () => {
   test("pools: the header, and the access rule wherever it sits", () => {
-    for (const vector of VECTORS.layouts.pools) {
-      const { activation, ...header } = decodeDlmmPool(bytes(vector.data));
-      const expected = withoutPadding(vector.header) as Record<string, unknown>;
-      // The SDK has the bitmap as its 16 numbers, the lowest first.
-      expected.tickArrayBitmap = (expected.tickArrayBitmap as string)
-        .split(" ")
-        .reduceRight((value, limb) => (value << 64n) | BigInt(limb), 0n)
-        .toString();
-      expect(plain(header)).toEqual(expected);
-
-      if (!("activation" in vector)) {
-        expect(activation).toBeNull();
-        continue;
-      }
-      expect(activation).not.toBeNull();
-      const { target, ...rule } = activation!;
-      const { targetReached, targetIncreaseBps, ...expectedRule } =
-        vector.activation!;
-      expect(plain(rule)).toEqual(expectedRule);
-      expect(target).toEqual({
-        increaseBps: BigInt(targetIncreaseBps),
-        reached: targetReached,
-      });
-    }
+    for (const vector of VECTORS.layouts.pools)
+      expectPoolAsTheSdkReadsIt(bytes(vector.data), vector);
     // Every kind of pool is among them.
     expect(
       VECTORS.layouts.pools.map((vector) => vector.header.extensions)
@@ -260,6 +286,104 @@ describe("accounts as the SDK reads them", () => {
         "activation" in vector ? vector.activation!.targetReached : null
       )
     ).toEqual([false, true, null, false, null]);
+  });
+
+  test("a launch pool, as Bench's program creates each token's: its kind, and no partner", () => {
+    for (const vector of VECTORS.launchPools) {
+      const data = bytes(vector.pool);
+      expect(data).toHaveLength(
+        DLMM_POOL_HEADER_SIZE + DLMM_POOL_ACTIVATION_SIZE
+      );
+      const pool = expectPoolAsTheSdkReadsIt(data, vector);
+      // What the SDK read: its own number for a launch pool, and the
+      // address of all zeroes, which is how its quote knows that a pool has
+      // no partner.
+      expect(vector.header.poolType).toBe(VECTORS.constants.poolTypeLaunchPool);
+      expect(vector.header.poolPartner.partner).toBe(NOBODY);
+      // And the decoder reads the same.
+      expect(pool.poolType).toBe(POOL_TYPE_LAUNCH);
+      expect(pool.poolPartner.partner as string).toBe(NOBODY);
+      expect(pool.partnerFeeBps).toBe(0);
+      expect(isDlmmPartnerlessLaunchPool(pool)).toBe(true);
+      // It is the pool the SDK's own call creates (pool.initializeLaunchPool):
+      // at that address, of those mints, with those reserves, created by
+      // the token's state, which is the one address let in.
+      const named = (name: string) =>
+        vector.instructionAccounts.find((account) => account.name === name)!
+          .address;
+      expect(named("pool")).toBe(vector.address);
+      expect(pool.tokenXMint as string).toBe(named("token_x_mint"));
+      expect(pool.tokenYMint as string).toBe(named("token_y_mint"));
+      expect(pool.reserveX as string).toBe(named("reserve_x"));
+      expect(pool.reserveY as string).toBe(named("reserve_y"));
+      expect(pool.creator as string).toBe(named("creator"));
+      expect(pool.creator as string).toBe(vector.tokenState);
+      expect(pool.activation!.whitelistedAddLiquidity as string).toBe(
+        vector.tokenState
+      );
+      expect(pool.activation!.whitelistedRemoveLiquidity as string).toBe(
+        vector.tokenState
+      );
+      expect(pool.activation!.whitelistedSwap as string).toBe(NOBODY);
+      expect(pool.tickSpacing).toBe(vector.tickSpacing);
+    }
+    expect(VECTORS.launchPools.map((vector) => vector.tickSpacing)).toEqual([
+      32, 64,
+    ]);
+
+    // The made-up pools of the states are of another kind, a dynamic
+    // config's, with the config's pool creator as partner: the decoder
+    // tells them apart. One of them was given a launch pool's type and
+    // keeps that partner, so the two readings don't follow from each other.
+    const viaConfig = decodeDlmmPool(bytes(stateNamed("fresh").pool));
+    expect(viaConfig.poolType).toBe(POOL_TYPE_DYNAMIC);
+    expect(viaConfig.poolPartner.partner as string).not.toBe(NOBODY);
+    const typedOnly = decodeDlmmPool(
+      bytes(stateNamed("as-a-launch-pool").pool)
+    );
+    expect(typedOnly.poolType).toBe(POOL_TYPE_LAUNCH);
+    expect(typedOnly.poolPartner.partner as string).not.toBe(NOBODY);
+  });
+
+  test("only a launch pool with no partner and no partner's share is the kind Bench creates", () => {
+    const data = bytes(VECTORS.launchPools[0].pool);
+    expect(isDlmmPartnerlessLaunchPool(decodeDlmmPool(data))).toBe(true);
+    // Each of the three readings alone makes it another kind: a byte
+    // changed where the interface file puts the field.
+    const { fields } = accountLayout("Pool");
+    const changed = (path: string, byte: number, value: number) => {
+      const leaf = fields.find((entry) => entry.path === path)!;
+      expect(byte).toBeLessThan(leaf.size);
+      const copy = data.slice();
+      copy[leaf.offset + byte] = value;
+      return decodeDlmmPool(copy);
+    };
+    for (const pool of [
+      changed("poolType", 0, POOL_TYPE_DYNAMIC),
+      changed("poolType", 0, POOL_TYPE_STATIC),
+      changed("poolType", 0, 3),
+      // The partner's first byte and its last.
+      changed("poolPartner.partner", 0, 1),
+      changed("poolPartner.partner", 31, 1),
+      // A partner's share of one basis point, and of 256.
+      changed("partnerFeeBps", 0, 1),
+      changed("partnerFeeBps", 1, 1),
+    ])
+      expect(isDlmmPartnerlessLaunchPool(pool)).toBe(false);
+    // A byte of another field changes nothing.
+    expect(isDlmmPartnerlessLaunchPool(changed("poolStatus", 0, 2))).toBe(true);
+
+    // And none of the states' pools is one: made up through a dynamic
+    // config with a partner, one of them with a share for it, one with a
+    // launch pool's type.
+    for (const state of VECTORS.states)
+      expect(
+        `${state.name}: ${isDlmmPartnerlessLaunchPool(decodeDlmmPool(bytes(state.pool)))}`
+      ).toBe(`${state.name}: false`);
+    expect(
+      decodeDlmmPool(bytes(stateNamed("with-a-partner-share").pool))
+        .partnerFeeBps
+    ).toBe(2_000);
   });
 
   test("an access rule without a slot that waits for a price has no target", () => {

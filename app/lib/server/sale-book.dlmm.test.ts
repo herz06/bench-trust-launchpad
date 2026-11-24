@@ -136,6 +136,9 @@ describe("the launch template, while new launches go to DLMM Pro", () => {
       startingMarketCap: M0,
       tickSpacing: 32,
     });
+    // The template is all the settings hold, and all a launch asks of them:
+    // 143 bytes, with no address of a config of Meteora's among them.
+    expect(w.chain.accounts.get(w.dlmmSettings)?.data).toHaveLength(143);
     expect(await w.rpc.launchTemplate()).toStrictEqual({
       startingMarketCap: M0,
       dlmmTickSpacing: 32,
@@ -159,12 +162,6 @@ describe("the launch template, while new launches go to DLMM Pro", () => {
   test("while it says DLMM Pro on settings that aren't ready, no launch runs at all: the template is DAMM v2's, as before the switch", async () => {
     const unready: Record<string, (chain: FakeChain) => Promise<unknown>> = {
       "no DLMM Pro settings": async () => {},
-      "no config": (chain) =>
-        writeDlmmSettings(chain, {
-          startingMarketCap: M0,
-          tickSpacing: 32,
-          config: null,
-        }),
       // The admin set another starting market cap since: the template has
       // to be set again (`DlmmTemplateStale`).
       "a template for another starting market cap": (chain) =>

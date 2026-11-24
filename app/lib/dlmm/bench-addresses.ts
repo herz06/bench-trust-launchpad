@@ -27,6 +27,7 @@ import {
   DLMM_POSITION_NFT_MINT_SEED,
   LAUNCH_PAYER_SEED,
   LAUNCH_SEED,
+  LAUNCH_TOKENS_SEED,
   LAUNCH_WSOL_SEED,
   PAYOUT_VAULT_SEED,
   PULL_WSOL_SEED,
@@ -37,9 +38,9 @@ import {
 } from "../../generated/bench";
 import {
   findDlmmBitmapExtensionAddress,
+  findDlmmLaunchPoolAddresses,
   findDlmmLimitOrderAddress,
   findDlmmNftAccountAddress,
-  findDlmmPoolAddresses,
   findDlmmPositionAddress,
   findDlmmTickArrayAddress,
 } from "./addresses";
@@ -228,6 +229,14 @@ export type DlmmLaunchAddresses = DlmmPoolAccounts & {
   saleVault: Address;
   payoutVault: Address;
   launchPayer: Address;
+  /**
+   * The two token accounts that exist only inside the launch, in
+   * `launchPayer`'s name. The first step shows DLMM Pro one base unit of
+   * the token in `launchTokens` and one lamport of wrapped SOL in
+   * `launchWsol`, takes both back and closes them; the second step wraps
+   * the trusted sale's SOL in `launchWsol` and closes it again.
+   */
+  launchTokens: Address;
   launchWsol: Address;
   dlmmPoolRecord: Address;
   positionNftMint: Address;
@@ -236,19 +245,18 @@ export type DlmmLaunchAddresses = DlmmPoolAccounts & {
 
 /**
  * Every address of a token's DLMM Pro launch, worked out before its pool
- * exists: the pool through `config`, its tick arrays by the template's
- * `floorArrayIndex` and `topArrayIndex`, the position from the program's
- * NFT mint, and Bench's own accounts of the launch. Once the first step has
- * run, the token's record names the pool's accounts (`dlmmPoolAccountsOf`):
- * a pool keeps the config and the template it was created with.
+ * exists: the launch pool of the token and wrapped SOL (which needs no
+ * config: its address follows from the two mints), its tick arrays by the
+ * template's `floorArrayIndex` and `topArrayIndex`, the position from the
+ * program's NFT mint, and Bench's own accounts of the launch. Once the
+ * first step has run, the token's record names the pool's accounts
+ * (`dlmmPoolAccountsOf`): a pool keeps the template it was created with.
  */
 export async function findDlmmLaunchAddresses(
   input: {
     mint: Address;
     /** The token's owner: the token state is `["token_state", owner]`. */
     owner: Address;
-    /** Bench's DLMM Pro config, from the DLMM Pro settings. */
-    config: Address;
     floorArrayIndex: number;
     topArrayIndex: number;
   },
@@ -262,6 +270,7 @@ export async function findDlmmLaunchAddresses(
     saleVault,
     payoutVault,
     launchPayer,
+    launchTokens,
     launchWsol,
     dlmmPoolRecord,
     positionNftMint,
@@ -274,11 +283,12 @@ export async function findDlmmLaunchAddresses(
     bench(programAddress, SALE_VAULT_SEED, mint),
     bench(programAddress, PAYOUT_VAULT_SEED, mint),
     bench(programAddress, LAUNCH_PAYER_SEED, mint),
+    bench(programAddress, LAUNCH_TOKENS_SEED, mint),
     bench(programAddress, LAUNCH_WSOL_SEED, mint),
     findDlmmPoolRecordAddress(input.mint, programAddress),
     findDlmmPositionNftMintAddress(input.mint, programAddress),
     findBenchEventAuthorityAddress(programAddress),
-    findDlmmPoolAddresses({ mint: input.mint, config: input.config }),
+    findDlmmLaunchPoolAddresses({ mint: input.mint }),
   ]);
   const [position, positionNftAccount, tickArrayLower, tickArrayUpper] =
     await Promise.all([
@@ -297,6 +307,7 @@ export async function findDlmmLaunchAddresses(
     saleVault,
     payoutVault,
     launchPayer,
+    launchTokens,
     launchWsol,
     dlmmPoolRecord,
     positionNftMint,

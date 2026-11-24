@@ -9,8 +9,10 @@ name: Live mainnet programs
 # run against the live programs on copies of mainnet (about 23 minutes):
 # DAMM v2's and DLMM Pro's, each on a surfnet of its own. Decided 2026-11-21 to
 # save runner minutes; until then DAMM v2's tests ran every week. Bench's
-# configs there are the tests' own (devnet's DAMM v2 config from the fixtures,
-# DLMM Pro's made as Meteora makes one) until Meteora creates the mainnet ones.
+# DAMM v2 config there is the tests' own (devnet's, from the fixtures) until
+# Meteora creates the mainnet one. On DLMM Pro Bench's pools are launch pools,
+# which need no config: the tests there also try to create a token's pool as
+# a stranger would, which DLMM Pro must refuse.
 # Reads mainnet through its public endpoint; sends nothing to it.
 
 on:
@@ -144,9 +146,9 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8897" >&2
           exit 1
-      # The tests load Bench's program and its configs where the cluster lacks
-      # them, and leave DAMM v2, DLMM Pro and Token-2022 as the forks serve
-      # them: mainnet's own builds.
+      # The tests load Bench's program and its DAMM v2 config where the cluster
+      # lacks them, and leave DAMM v2, DLMM Pro and Token-2022 as the forks
+      # serve them: mainnet's own builds.
       - name: DAMM v2 - the close, launch and payout; the pull and its fee claims; trades; a member's cost (end to end, live DAMM v2)
         env:
           CLOSE_LAUNCH_E2E_RPC: http://127.0.0.1:8899
@@ -165,7 +167,7 @@ jobs:
           ./tests/e2e/portfolio-cost.e2e.test.ts
       # Also when the DAMM v2 suites failed, so that one run reports both.
       - if: ${{ !cancelled() }}
-        name: DLMM Pro - the launch, trades, the market, claims, collections, a pull through the relay, a paused pool (end to end, live DLMM Pro)
+        name: DLMM Pro - the launch, a stranger's attempts to create a token's pool, trades, the market, claims, collections, a pull through the relay, a paused pool (end to end, live DLMM Pro)
         env:
           DLMM_E2E_RPC: http://127.0.0.1:8897
           DLMM_E2E_PROGRAM_SO: anchor/target/deploy/bench.so

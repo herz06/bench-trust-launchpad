@@ -261,14 +261,14 @@ export function createHoldersRpc(
  *   of DLMM Pro: the tokens nobody has bought, and those sold back, as in
  *   DAMM v2's token vault.
  *
- * `pool` is the one the token's launch record names: its address depends on
- * the AMM's config the token was launched through, and the settings may
- * name another by now (app/lib/pull/accounts.ts). Bench's two and the pool's
- * token vault have the seeds of the launch and the pull
+ * `pool` is the one the token's launch record names: on DAMM v2 its address
+ * depends on the config the token was launched through, and the settings
+ * may name another by now (app/lib/pull/accounts.ts). Bench's two and the
+ * pool's token vault have the seeds of the launch and the pull
  * (app/lib/launch-addresses.ts), the reward vaults those of DAMM v2's IDL
  * (anchor/idls/cp_amm.json: `initialize_reward`), and DLMM Pro's reserve
  * those of its interface file (anchor/idls/dlmm_pro.json: `reserve_x` of
- * `initialize_pool_with_dynamic_config`; app/lib/dlmm/addresses.ts).
+ * `initialize_launch_pool`; app/lib/dlmm/addresses.ts).
  *
  * These are the only token accounts that Bench's program and the token's
  * pool have for its mint. Somebody else's pool of the same token isn't

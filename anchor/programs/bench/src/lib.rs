@@ -267,16 +267,22 @@ pub const AMM_DAMM_V2: u8 = 0;
 /// Meteora DLMM Pro (`docs/dlmm-pro.md`).
 #[constant]
 pub const AMM_DLMM_PRO: u8 = 1;
-/// Seed of Bench's DLMM Pro settings: its config and the DLMM Pro template.
+/// Seed of Bench's DLMM Pro settings: the DLMM Pro template.
 #[constant]
 pub const DLMM_SETTINGS_SEED: &[u8] = b"dlmm_settings";
 /// Seed of a token's DLMM Pro record, followed by the mint: the pool's
 /// accounts, its floor and its ticks, written by `dlmm_create_pool`.
 #[constant]
 pub const DLMM_POOL_SEED: &[u8] = b"dlmm_pool";
-/// Seed of the PDA that is the pool creator authority of Bench's DLMM Pro config.
+/// Seed of the token account that holds one base unit of the token in
+/// `launch_payer`'s name while `dlmm_create_pool` has DLMM Pro create the
+/// launch pool, followed by the mint. It exists only inside that instruction.
 #[constant]
-pub const DLMM_POOL_CREATOR_SEED: &[u8] = b"dlmm_pool_creator";
+pub const LAUNCH_TOKENS_SEED: &[u8] = b"launch_tokens";
+/// DLMM Pro's own seed of a launch pool's address, which the larger and then
+/// the smaller of the pair's two mints follow (its SDK's `deriveLaunchPool`).
+/// Not a seed of this program.
+pub const DLMM_LAUNCH_POOL_SEED: &[u8] = b"l_pool";
 /// Seed of the mint of a DLMM Pro position's NFT (DLMM Pro creates it),
 /// followed by the token's mint. Not DAMM v2's `position_nft_mint`: a token
 /// whose DLMM Pro pool exists can still launch on DAMM v2 if the settings
@@ -563,19 +569,10 @@ pub mod bench {
 
     /// Sets which AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
     /// (`docs/dlmm-pro.md`, section 2, item 1). Admin only. DLMM Pro only
-    /// once its config and its template are set for the current starting
-    /// market cap. Tokens already live stay on the AMM their launch record
-    /// names.
+    /// once its template is set for the current starting market cap. Tokens
+    /// already live stay on the AMM their launch record names.
     pub fn set_launch_amm(ctx: Context<SetLaunchAmm>, launch_amm: u8) -> Result<()> {
         instructions::handle_set_launch_amm(ctx, launch_amm)
-    }
-
-    /// Sets Bench's dedicated DLMM Pro config, through which `dlmm_create_pool`
-    /// creates every DLMM Pro pool. Admin only. The account must be a DLMM
-    /// Pro dynamic config whose pool creator authority is this program's PDA
-    /// `["dlmm_pool_creator"]`.
-    pub fn set_dlmm_config(ctx: Context<SetDlmmConfig>) -> Result<()> {
-        instructions::handle_set_dlmm_config(ctx)
     }
 
     /// Sets the DLMM Pro template for the starting market cap in the global
@@ -602,12 +599,15 @@ pub mod bench {
 
     /// The first step of a launch on DLMM Pro (`docs/dlmm-pro.md`, section 2,
     /// item 2). Anyone can send it, for a sale its owner has closed, while
-    /// new launches go to DLMM Pro. Creates the token's pool through Bench's
-    /// config, with parameters the program builds itself, closed to everyone
-    /// but the token state, and the program's empty position from the floor
-    /// to the top; reads both back and records them. `rent_budget` is what
-    /// the fee payer lends for DLMM Pro's accounts; the unused part comes
-    /// back before the instruction ends. Runs once per token.
+    /// new launches go to DLMM Pro. Creates the token's launch pool, with
+    /// parameters the program builds itself, closed to everyone but the token
+    /// state, and the program's empty position from the floor to the top;
+    /// reads both back and records them. DLMM Pro creates a launch pool only
+    /// for a payer who holds both tokens: one base unit of the supply and one
+    /// lamport of wrapped SOL are shown to it and taken back inside the
+    /// instruction. `rent_budget` is what the fee payer lends for DLMM Pro's
+    /// accounts; the unused part comes back before the instruction ends.
+    /// Runs once per token.
     pub fn dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -> Result<()> {
         instructions::handle_dlmm_create_pool(ctx, rent_budget)
     }

@@ -411,18 +411,15 @@ export async function setLaunchAmm(
 
 /**
  * Writes Bench's DLMM Pro settings (`["dlmm_settings"]`) onto `chain` as
- * `set_dlmm_config` and `set_dlmm_template` leave them: a config, and the
- * template for `startingMarketCap` in pools of `tickSpacing`
- * (app/lib/dlmm/bench-settings.ts: dlmmTemplateArguments). Without a
- * config where `config` is null. Returns the settings' address.
+ * `set_dlmm_template` leaves them: the template for `startingMarketCap` in
+ * pools of `tickSpacing` (app/lib/dlmm/bench-settings.ts:
+ * dlmmTemplateArguments), and nothing else. Returns the settings' address.
  */
 export async function writeDlmmSettings(
   chain: FakeChain,
   fields: {
     startingMarketCap: bigint;
     tickSpacing: number;
-    /** Default: a config; null for none. */
-    config?: Address | null;
     programAddress?: Address;
   }
 ): Promise<Address> {
@@ -434,11 +431,6 @@ export async function writeDlmmSettings(
   const [at, bump] = await findDlmmSettingsPda({ programAddress });
   const data = Uint8Array.from(
     getDlmmSettingsEncoder().encode({
-      // An unset config reads as the zero address.
-      config:
-        fields.config === null
-          ? ("11111111111111111111111111111111" as Address)
-          : (fields.config ?? addressOf(6, 7)),
       startingMarketCap: fields.startingMarketCap,
       tickSpacing: settings.tickSpacing,
       floorTick: settings.floorTick,

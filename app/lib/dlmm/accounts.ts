@@ -41,6 +41,7 @@ import {
   EXTENSION_ACTIVATION_ACCESS,
   EXTENSION_LIQUIDITY_MINING,
   POOL_DISCRIMINATOR,
+  POOL_TYPE_LAUNCH,
   POSITION_ARRAY_DISCRIMINATOR,
   TICK_ARRAY_DISCRIMINATOR,
   hasDiscriminator,
@@ -148,7 +149,10 @@ export type DlmmPool = {
     volatilityReference: number;
   };
   poolPartner: {
-    /** The config's pool creator authority; all zeroes where a pool has no partner. */
+    /**
+     * The config's pool creator authority; all zeroes where a pool has no
+     * partner. A launch pool is created without a config.
+     */
     partner: Address;
     pendingFeeX: bigint;
     pendingFeeY: bigint;
@@ -304,6 +308,25 @@ export function decodeDlmmPool(data: Uint8Array): DlmmPool {
     isBitmapExtensionInitialized: read.u8(576),
     activation: hasActivation ? decodeActivation(data, activationAt) : null,
   };
+}
+
+/** An address of all zeroes, which names nobody. */
+const NOBODY = "11111111111111111111111111111111" as Address;
+
+/**
+ * Whether a pool is a launch pool with no partner: the kind Bench's program
+ * creates for a token, by the three readings its own check of a new pool
+ * makes (`is_partnerless_launch_pool`). The type decides Meteora's part of
+ * each fee, a fifth in a launch pool; with no partner and no partner's
+ * share, none of that part goes to a partner. A partner of all zeroes is
+ * how the SDK's quote, too, knows that a pool has none.
+ */
+export function isDlmmPartnerlessLaunchPool(pool: DlmmPool): boolean {
+  return (
+    pool.poolType === POOL_TYPE_LAUNCH &&
+    pool.poolPartner.partner === NOBODY &&
+    pool.partnerFeeBps === 0
+  );
 }
 
 /** One range of a position: its liquidity and the fees counted for it. */
@@ -464,7 +487,7 @@ export function decodeDlmmTickArray(data: Uint8Array): DlmmTickArray {
   return { pool: read.key(8), tickIndex: read.i32(40), ticks };
 }
 
-/** A config through which only one address may create pools: Bench's is such a one. */
+/** A config through which only one address may create pools. Bench's pools are launch pools, created through none. */
 export type DlmmDynamicConfig = {
   index: bigint;
   /** The only address that may create a pool through this config. */

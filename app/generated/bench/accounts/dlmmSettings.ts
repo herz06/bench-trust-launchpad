@@ -15,8 +15,6 @@ import {
   fetchEncodedAccounts,
   fixDecoderSize,
   fixEncoderSize,
-  getAddressDecoder,
-  getAddressEncoder,
   getBytesDecoder,
   getBytesEncoder,
   getI32Decoder,
@@ -63,12 +61,6 @@ export function getDlmmSettingsDiscriminatorBytes(): ReadonlyUint8Array {
 
 export type DlmmSettings = {
   discriminator: ReadonlyUint8Array;
-  /**
-   * Bench's dedicated DLMM Pro dynamic config, whose pool creator authority
-   * is this program's PDA `["dlmm_pool_creator"]`. All zero until
-   * `set_dlmm_config`.
-   */
-  config: Address;
   /**
    * The starting market cap M0 (`Global.starting_market_cap`, lamports)
    * the template below was checked against. 0 until `set_dlmm_template`. A
@@ -124,12 +116,6 @@ export type DlmmSettings = {
 };
 
 export type DlmmSettingsArgs = {
-  /**
-   * Bench's dedicated DLMM Pro dynamic config, whose pool creator authority
-   * is this program's PDA `["dlmm_pool_creator"]`. All zero until
-   * `set_dlmm_config`.
-   */
-  config: Address | HasAddress;
   /**
    * The starting market cap M0 (`Global.starting_market_cap`, lamports)
    * the template below was checked against. 0 until `set_dlmm_template`. A
@@ -189,7 +175,6 @@ export function getDlmmSettingsEncoder(): FixedSizeEncoder<DlmmSettingsArgs> {
   return transformEncoder(
     getStructEncoder([
       ["discriminator", fixEncoderSize(getBytesEncoder(), 8)],
-      ["config", getAddressEncoder()],
       ["startingMarketCap", getU64Encoder()],
       ["tickSpacing", getU16Encoder()],
       ["floorTick", getI32Encoder()],
@@ -212,7 +197,6 @@ export function getDlmmSettingsEncoder(): FixedSizeEncoder<DlmmSettingsArgs> {
 export function getDlmmSettingsDecoder(): FixedSizeDecoder<DlmmSettings> {
   return getStructDecoder([
     ["discriminator", fixDecoderSize(getBytesDecoder(), 8)],
-    ["config", getAddressDecoder()],
     ["startingMarketCap", getU64Decoder()],
     ["tickSpacing", getU16Decoder()],
     ["floorTick", getI32Decoder()],
@@ -307,5 +291,5 @@ export async function fetchAllMaybeDlmmSettings(
 }
 
 export function getDlmmSettingsSize(): number {
-  return 175;
+  return 143;
 }

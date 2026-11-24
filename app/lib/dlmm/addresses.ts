@@ -1,9 +1,9 @@
 /**
  * Meteora DLMM Pro's program addresses, from the keys they are derived
- * from: a pool through a config, its two reserves, its oracle, its tick
- * arrays and its bitmap extension; a position and a limit order from the
- * mint of their NFT, and the token account that holds that NFT; and the two
- * addresses every pool shares.
+ * from: a pair's launch pool and a pool through a config, a pool's two
+ * reserves, its oracle, its tick arrays and its bitmap extension; a
+ * position and a limit order from the mint of their NFT, and the token
+ * account that holds that NFT; and the two addresses every pool shares.
  *
  * The seeds are the SDK's own (@meteora-ag/dlmm-pro-sdk 0.1.3,
  * helpers/pda.ts and helpers/token.ts: findNftAccount), which the app
@@ -24,7 +24,7 @@ import {
   TOKEN_2022_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
-import { DLMM_PRO_PROGRAM_ADDRESS } from "./program";
+import { DLMM_LAUNCH_POOL_SEED, DLMM_PRO_PROGRAM_ADDRESS } from "./program";
 import { tickArrayIndexOf, tickAtSqrtPrice, topUsableTick } from "./ticks";
 
 const text = (value: string): ReadonlyUint8Array =>
@@ -47,21 +47,51 @@ function compareBytes(a: ArrayLike<number>, b: ArrayLike<number>): number {
 }
 
 /**
+ * Two mints as a pool's seeds have them: the larger first, the mints
+ * compared as bytes (the SDK's sortMints). So a pool's address is the same
+ * whichever of the two is its token X; every Bench mint sorts before
+ * wrapped SOL (docs/token-order-requirement.md), which makes wrapped SOL the
+ * first.
+ */
+function largerFirst(
+  mintA: Address,
+  mintB: Address
+): [ReadonlyUint8Array, ReadonlyUint8Array] {
+  const a = key(mintA);
+  const b = key(mintB);
+  return compareBytes(a, b) > 0 ? [a, b] : [b, a];
+}
+
+/**
+ * The launch pool of two mints: `["l_pool", larger mint, smaller mint]`
+ * (the SDK's deriveLaunchPool). No config is part of it, so a pair has
+ * exactly one, whoever creates it; DLMM Pro lets only a payer create it who
+ * holds some of both tokens.
+ */
+export async function findDlmmLaunchPoolAddress(input: {
+  mintA: Address;
+  mintB: Address;
+}): Promise<Address> {
+  return dlmm(
+    text(DLMM_LAUNCH_POOL_SEED),
+    ...largerFirst(input.mintA, input.mintB)
+  );
+}
+
+/**
  * The pool of two mints created through a config:
- * `["pool", config, larger mint, smaller mint]`, the mints compared as
- * bytes. So the address is the same whichever of the two is the pool's
- * token X; every Bench mint sorts before wrapped SOL
- * (docs/token-order-requirement.md), which makes wrapped SOL the first.
+ * `["pool", config, larger mint, smaller mint]`.
  */
 export async function findDlmmPoolAddress(input: {
   config: Address;
   mintA: Address;
   mintB: Address;
 }): Promise<Address> {
-  const a = key(input.mintA);
-  const b = key(input.mintB);
-  const [larger, smaller] = compareBytes(a, b) > 0 ? [a, b] : [b, a];
-  return dlmm(text("pool"), key(input.config), larger, smaller);
+  return dlmm(
+    text("pool"),
+    key(input.config),
+    ...largerFirst(input.mintA, input.mintB)
+  );
 }
 
 /** A pool's own token account for one of its mints: `["reserve", mint, pool]`. */
@@ -165,7 +195,7 @@ export function findDlmmEventAuthorityAddress(): Promise<Address> {
 
 /** A Bench token's pool on DLMM Pro and the accounts that belong to it alone. */
 export type DlmmPoolAddresses = {
-  /** The pool of the token and wrapped SOL through Bench's config. */
+  /** The pool of the token and wrapped SOL. */
   pool: Address;
   /** The pool's token account for the token (token X) and for wrapped SOL (token Y). */
   reserveX: Address;
@@ -174,25 +204,52 @@ export type DlmmPoolAddresses = {
   bitmapExtension: Address;
 };
 
-/**
- * The addresses of a token's pool, from its mint and Bench's DLMM Pro
- * config. The tick arrays need the template's two ticks as well
- * (`findDlmmTickArrayAddress`), the position its NFT's mint.
- */
-export async function findDlmmPoolAddresses(input: {
-  mint: Address;
-  config: Address;
-}): Promise<DlmmPoolAddresses> {
-  const pool = await findDlmmPoolAddress({
-    config: input.config,
-    mintA: input.mint,
-    mintB: WSOL_MINT_ADDRESS,
-  });
+/** A pool of a token and wrapped SOL with what belongs to it, wherever the pool is. */
+async function withWhatBelongsToIt(
+  mint: Address,
+  pool: Address
+): Promise<DlmmPoolAddresses> {
   const [reserveX, reserveY, oracle, bitmapExtension] = await Promise.all([
-    findDlmmReserveAddress({ mint: input.mint, pool }),
+    findDlmmReserveAddress({ mint, pool }),
     findDlmmReserveAddress({ mint: WSOL_MINT_ADDRESS, pool }),
     findDlmmOracleAddress(pool),
     findDlmmBitmapExtensionAddress(pool),
   ]);
   return { pool, reserveX, reserveY, oracle, bitmapExtension };
+}
+
+/**
+ * The addresses of a token's launch pool, from its mint alone: the one
+ * launch pool the token and wrapped SOL have. The tick arrays need the
+ * template's two ticks as well (`findDlmmTickArrayAddress`), the position
+ * its NFT's mint.
+ */
+export async function findDlmmLaunchPoolAddresses(input: {
+  mint: Address;
+}): Promise<DlmmPoolAddresses> {
+  return withWhatBelongsToIt(
+    input.mint,
+    await findDlmmLaunchPoolAddress({
+      mintA: input.mint,
+      mintB: WSOL_MINT_ADDRESS,
+    })
+  );
+}
+
+/**
+ * The addresses of a token's pool through a config, from its mint and that
+ * config. The tick arrays and the position need more here too.
+ */
+export async function findDlmmPoolAddresses(input: {
+  mint: Address;
+  config: Address;
+}): Promise<DlmmPoolAddresses> {
+  return withWhatBelongsToIt(
+    input.mint,
+    await findDlmmPoolAddress({
+      config: input.config,
+      mintA: input.mint,
+      mintB: WSOL_MINT_ADDRESS,
+    })
+  );
 }

@@ -8,9 +8,10 @@
  * The surfnet is DLMM_E2E_RPC: a surfnet only (Surfpool's cheatcodes), never
  * devnet. On a fresh one the world loads Bench's program
  * (DLMM_E2E_PROGRAM_SO), Metaplex's, Meteora DAMM v2 with Bench's devnet
- * DAMM v2 config (opening launches needs one), and Meteora DLMM Pro with a
- * config of Bench's made the way Meteora makes one
- * (scripts/lib/surfnet.ts). Start it with mainnet's limit on nested calls:
+ * DAMM v2 config (opening launches needs one), and Meteora DLMM Pro
+ * (scripts/lib/surfnet.ts). DLMM Pro needs nothing else: a token's pool is
+ * the launch pool of the token and wrapped SOL, which DLMM Pro creates
+ * without a config. Start it with mainnet's limit on nested calls:
  *
  *   surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
  *     --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
@@ -20,9 +21,8 @@
  * The global settings are created if missing; if they exist, the world makes
  * its own key their admin (surfnet_setAccount), then sets its own
  * bench_payer and approval key. The settings end with launches open, a
- * starting market cap of 100 SOL, Bench's DLMM Pro config, the DLMM Pro
- * template at tick spacing 32 with an order of 0.001 SOL, and new launches
- * going to DLMM Pro.
+ * starting market cap of 100 SOL, the DLMM Pro template at tick spacing 32
+ * with an order of 0.001 SOL, and new launches going to DLMM Pro.
  */
 import "@/app/lib/server/test-env";
 import { randomInt, randomUUID } from "node:crypto";
@@ -59,6 +59,7 @@ import {
   getU64Encoder,
   lamports,
   pipe,
+  setTransactionMessageConfig,
   setTransactionMessageFeePayerSigner,
   setTransactionMessageLifetimeUsingBlockhash,
   signBytes,
@@ -84,7 +85,6 @@ import {
   getSetApprovalSignerInstruction,
   getSetBenchPayerInstruction,
   getSetDammConfigInstructionAsync,
-  getSetDlmmConfigInstructionAsync,
   getSetDlmmTemplateInstructionAsync,
   getSetLaunchAmmInstructionAsync,
   getSetTemplateInstructionAsync,
@@ -205,7 +205,6 @@ export async function createDlmmWorld(name: string) {
   let payer!: MessageSigner;
   let approvalKey!: MessageSigner;
   let admin!: KeyPairSigner;
-  let dlmmConfig!: Address;
   /** The surfnet's clock as last read (unix seconds): approvals and closes follow it. */
   let clock = 0n;
 
@@ -265,6 +264,82 @@ export async function createDlmmWorld(name: string) {
     await confirmed(signature);
     sent.push(signature);
     return signature;
+  }
+
+  /** `instructions` in a version 1 transaction of `signer`'s with fixed limits, signed: nothing measures it by simulation first. */
+  async function signedWithFixedLimits(
+    signer: KeyPairSigner,
+    instructions: readonly Instruction[]
+  ) {
+    const { value: lifetime } = await rpc
+      .getLatestBlockhash(atConfirmed)
+      .send();
+    return await signTransactionMessageWithSigners(
+      setTransactionMessageConfig(
+        {
+          computeUnitLimit: 400_000,
+          loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
+        },
+        pipe(
+          createTransactionMessage({ version: 1 }),
+          (m) => setTransactionMessageFeePayerSigner(signer, m),
+          (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
+          (m) => appendTransactionMessageInstructions([...instructions], m)
+        )
+      )
+    );
+  }
+
+  /**
+   * `instructions` in a version 1 transaction of `signer`'s with fixed
+   * limits, simulated and never sent: how the node says it would end
+   * (`err` is null where it would go through), with its log.
+   */
+  async function simulate(
+    signer: KeyPairSigner,
+    instructions: readonly Instruction[]
+  ): Promise<{ err: unknown; logs: readonly string[] | null }> {
+    const transaction = await signedWithFixedLimits(signer, instructions);
+    const { value } = await rpc
+      .simulateTransaction(getBase64EncodedWireTransaction(transaction), {
+        encoding: "base64",
+        commitment: "confirmed",
+        sigVerify: false,
+      })
+      .send();
+    return { err: value.err as unknown, logs: value.logs };
+  }
+
+  /**
+   * `instructions` in a version 1 transaction of `signer`'s with fixed
+   * limits, sent without the node's own simulation, so that one the chain
+   * refuses lands too: its signature, and how it ended (`err` is null where
+   * it went through).
+   */
+  async function sendUnchecked(
+    signer: KeyPairSigner,
+    instructions: readonly Instruction[]
+  ): Promise<{ signature: Signature; err: unknown }> {
+    const transaction = await signedWithFixedLimits(signer, instructions);
+    const signature = getSignatureFromTransaction(transaction);
+    await rpc
+      .sendTransaction(getBase64EncodedWireTransaction(transaction), {
+        encoding: "base64",
+        skipPreflight: true,
+      })
+      .send();
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const {
+        value: [status],
+      } = await rpc.getSignatureStatuses([signature]).send();
+      if (
+        status?.confirmationStatus === "confirmed" ||
+        status?.confirmationStatus === "finalized"
+      )
+        return { signature, err: status.err };
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new Error(`${signature} wasn't confirmed`);
   }
 
   const balance = async (address: Address): Promise<bigint> =>
@@ -712,7 +787,6 @@ export async function createDlmmWorld(name: string) {
       throw new Error(
         "SPL Memo isn't on this surfnet: DLMM Pro's instructions as Bench sends them name it"
       );
-    dlmmConfig = dlmm.config;
 
     // The global settings: created with the world's authority, or made its
     // own to administer (admin at bytes 8..40, after the discriminator).
@@ -810,12 +884,8 @@ export async function createDlmmWorld(name: string) {
     if (!settings.launchesOpen)
       await send(admin, await getOpenLaunchesInstructionAsync({ admin }));
 
-    // DLMM Pro: Bench's config, the template for today's starting market
-    // cap, and new launches going there.
-    await send(
-      admin,
-      await getSetDlmmConfigInstructionAsync({ admin, dlmmConfig })
-    );
+    // DLMM Pro: the template for today's starting market cap, and new
+    // launches going there. The switch asks for nothing else.
     await send(
       admin,
       await getSetDlmmTemplateInstructionAsync({
@@ -862,9 +932,6 @@ export async function createDlmmWorld(name: string) {
     get admin() {
       return admin;
     },
-    get dlmmConfig() {
-      return dlmmConfig;
-    },
     get clock() {
       return clock;
     },
@@ -878,6 +945,8 @@ export async function createDlmmWorld(name: string) {
     confirmed,
     airdrop,
     send,
+    simulate,
+    sendUnchecked,
     balance,
     account,
     tokenAccount,

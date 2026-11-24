@@ -15,8 +15,10 @@
  *   `reward_index`, and the instruction's argument is named `index`.
  * - With that put right, the renderer writes the u128 constant
  *   `MAX_SQRT_PRICE` through a floating-point number, which isn't code.
- * So only what the app needs is here and in accounts.ts and swap.ts: one
- * instruction, four accounts, one event.
+ * So only what the app needs is here and in accounts.ts and swap.ts: the
+ * one instruction it sends, four accounts and one event. Of the instruction
+ * that creates a token's pool, which Bench's program sends, there is its
+ * tag and the first seed of the pool's address.
  *
  * No server-only code: it runs in a browser.
  */
@@ -71,6 +73,28 @@ export const DYNAMIC_CONFIG_DISCRIMINATOR = tag(
 );
 /** The first 8 bytes of `swap`'s data. */
 export const SWAP_DISCRIMINATOR = tag(248, 198, 158, 145, 225, 117, 135, 200);
+/**
+ * The first 8 bytes of `initialize_launch_pool`'s data: the instruction
+ * that creates a pair's launch pool. Bench's program sends it for each
+ * token, inside its own `dlmm_create_pool`; the app doesn't send it.
+ */
+export const INITIALIZE_LAUNCH_POOL_DISCRIMINATOR = tag(
+  93,
+  7,
+  113,
+  208,
+  205,
+  146,
+  140,
+  86
+);
+/**
+ * The first seed of a launch pool's address, before the pair's two mints
+ * (addresses.ts: findDlmmLaunchPoolAddress). The SDK has it as
+ * `LAUNCH_POOL_PREFIX` and doesn't export it, so the vectors' script holds
+ * this text to the SDK's own `deriveLaunchPool` and writes it down.
+ */
+export const DLMM_LAUNCH_POOL_SEED = "l_pool";
 /** The 8 bytes that mark a swap's event, `EvtSwap`. */
 export const EVT_SWAP_DISCRIMINATOR = tag(27, 60, 21, 213, 138, 170, 187, 147);
 /**
@@ -106,7 +130,11 @@ export const TICKS_PER_ARRAY = 128;
 /** A pool's own bitmap covers tick arrays -512 to 511. */
 export const BITMAP_SIZE = 512;
 
-/** `pool_type`: how the pool was created. */
+/**
+ * `pool_type`: how the pool was created (the SDK's `PoolType`): through a
+ * static config, through a dynamic config, or as the pair's launch pool,
+ * which needs no config.
+ */
 export const POOL_TYPE_STATIC = 0;
 export const POOL_TYPE_DYNAMIC = 1;
 export const POOL_TYPE_LAUNCH = 2;

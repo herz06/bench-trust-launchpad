@@ -33,10 +33,11 @@ fn live(deposits: &[u64]) -> Launchpad {
     Launchpad::dlmm_live(deposits).0
 }
 
-/// The position's share of a buy's fee: 1.5% of it, less Meteora's tenth.
+/// The position's share of a buy's fee: 1.5% of it, less Meteora's fifth
+/// (a launch pool's protocol fee).
 fn lp_fee(lamports: u64) -> u64 {
     let fee = dlmm_presale_fee(lamports);
-    fee - fee / 10
+    fee - fee / 5
 }
 
 /// The one event of type `T` the program sent to itself.
@@ -72,7 +73,7 @@ fn a_claim_pays_the_owner_and_bench_half_each_and_touches_nothing_else() {
         claimed.meta.compute_units_consumed, claimed.trace
     );
 
-    // The presale paid 1.5%, of which nine tenths are the position's. DLMM
+    // The presale paid 1.5%, of which four fifths are the position's. DLMM
     // Pro paid exactly that out of the pool's SOL account.
     let fees = claimed.pool_paid;
     let expected = lp_fee(SOL);

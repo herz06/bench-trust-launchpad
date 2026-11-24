@@ -394,7 +394,7 @@ describe("the parts of a trade's fee", () => {
       referral: 0n,
       partner: 0n,
     });
-    // On a trade made on Bench: 2% of the fee to Bench's referral account.
+    // A trade that names a referral account: 2% of the fee to it.
     expect(of(1_500_000n, true)).toEqual({
       positions: 1_350_000n,
       meteora: 120_000n,
@@ -457,6 +457,24 @@ describe("the parts of a trade's fee", () => {
         launchPool: true,
       })
     ).toEqual({ positions: 800n, meteora: 160n, referral: 40n, partner: 0n });
+    // A Bench pool is a launch pool without a partner. On a trade made on
+    // Bench: 4% of the fee to Bench's referral account, 16% to Meteora and
+    // 80% to the program's position.
+    expect(
+      splitFee({
+        fee: 1_500_000n,
+        moved: true,
+        referral: true,
+        partnerFeeBps: 0,
+        hasPartner: false,
+        launchPool: true,
+      })
+    ).toEqual({
+      positions: 1_200_000n,
+      meteora: 240_000n,
+      referral: 60_000n,
+      partner: 0n,
+    });
   });
 
   test("the parts are the fee, whatever it is", () => {

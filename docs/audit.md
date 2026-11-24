@@ -1,6 +1,6 @@
 # Bench: what the outside audit covers
 
-For the auditors, and for Bench while the audit runs. The design docs are the source of truth (`docs/creator-withdrawal-model.md`, `docs/connections-and-approvals.md`, `docs/damm-v2.md`); this page points into them. `docs/docs-index.md`, step 10, says what each part of the work before the audit tested and found.
+For the auditors, and for Bench while the audit runs. The design docs are the source of truth (`docs/creator-withdrawal-model.md`, `docs/connections-and-approvals.md`, `docs/dlmm-pro.md`, and `docs/damm-v2.md` while DAMM v2 is in the program); this page points into them. `docs/docs-index.md`, step 10, says what each part of the work before the audit tested and found.
 
 ## Scope
 
@@ -18,6 +18,8 @@ For the auditors, and for Bench while the audit runs. The design docs are the so
 **The commit:** `aefb83a` (`main` after #52). Its verifiable build has SHA-256 `b616ecfab5d9b9bbff882ba75d72a192bdcce47b33b0f50c61482616314609cb` (906,200 bytes): CI run 43493811178 built it from #52's merge commit, whose files are `aefb83a`'s, and kept it as the run's artifact (`bench-verifiable-ed18e3c1…`, until 2027-02-11). A local `anchor build` gives the same file. Devnet runs exactly that file since 2026-11-13 (Devnet, below). From then on the program and the signing code change only for the audit's findings. No tag is set for now (decided 2026-11-13).
 
 **Changed 2026-11-20: the audit comes after the choice between two AMMs.** Meteora DLMM Pro is being built into the program beside DAMM v2 (`docs/dlmm-pro.md`; `docs/docs-index.md`, step 11), and which of the two mainnet launches on is decided once it is built. The audit hasn't started. It will cover the build that exists after that choice, with only the chosen AMM in it: the other one's code is deleted first. Until then the program changes again, and devnet runs builds that aren't audited from the day step 11 reaches it. The build named above stays the reference for the DAMM v2 code. Step 11 changes that code in two ways only, with every test's record unchanged: one check in each of its five pool instructions (which AMM a launch goes to, which AMM a token is on), and three pieces both AMMs share moved into functions of their own (the pull's payout, the passkey step, the template's fee check). This page is brought up to date when the audit's build is fixed: the scope, the instruction count, the invariants and the questions for the chosen AMM.
+
+**Changed 2026-11-24: the choice is made. Bench launches on Meteora DLMM Pro, in launch pools** (`docs/docs-index.md`, step 12; `docs/dlmm-pro.md`). The audit hasn't started. It will cover the build of step 12's second release, from which DAMM v2's code is deleted, and this page is rewritten for that build then: the scope, the instruction count, the roles, the invariants and the questions. Step 12's first release changes the DLMM Pro code in two places only: `dlmm_create_pool` creates the token's launch pool where it created a pool of a dedicated config (it shows DLMM Pro one base unit of the supply and one lamport of wrapped SOL and takes both back), and the config's setting, `set_dlmm_config`, is gone. The DAMM v2 code and every record of its tests are untouched by it.
 
 ## Roles and keys
 

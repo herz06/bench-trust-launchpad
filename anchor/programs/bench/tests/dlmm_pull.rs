@@ -145,9 +145,9 @@ fn a_pull_pays_the_owner_everything_lands_on_the_floor_and_puts_the_tokens_back(
     assert_eq!((claims.len(), removals.len(), swaps.len()), (1, 1, 1));
     let fees = claims[0].amount_y;
     assert_eq!(claims[0].amount_x, 0);
-    // 1.5% of everything bought so far, less Meteora's tenth.
+    // 1.5% of everything bought so far, less Meteora's fifth.
     let all_fees = dlmm_presale_fee(3 * SOL) + dlmm_presale_fee(20 * SOL);
-    let expected_fees = all_fees - all_fees / 10;
+    let expected_fees = all_fees - all_fees / 5;
     assert!(fees <= expected_fees && fees + 2 >= expected_fees, "claimed {fees}, expected {expected_fees}");
     // The removal paid exactly what the position held.
     assert_eq!(removals[0].amount_y, held);
@@ -979,8 +979,7 @@ fn live_with_order(order: u64, deposits: &[u64]) -> Launchpad {
     pad.open_launches_at_100_sol();
     let admin = pad.env.admin.insecure_clone();
     let a = admin.pubkey();
-    let config = load_dlmm(&mut pad.env);
-    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+    load_dlmm_program(&mut pad.env);
     ok(pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, order)], &[&admin]));
     ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
     for amount in deposits {

@@ -15,16 +15,11 @@ import {
   getProgramDerivedAddress,
   getU128Encoder,
   getU16Encoder,
-  getU64Encoder,
   type Address,
   type Instruction,
   type KeyPairSigner,
   type ReadonlyUint8Array,
 } from "@solana/kit";
-import {
-  BENCH_PROGRAM_ADDRESS,
-  findDlmmPoolCreatorPda,
-} from "../../app/generated/bench";
 import { sendAdminInstruction } from "./admin-transaction";
 
 /** Meteora DAMM v2 (the same address on mainnet and devnet). */
@@ -188,9 +183,8 @@ const readDlmmInterface = (): DlmmInterface =>
 /**
  * An operator's permissions are bits of its account's `permission`, one per
  * kind of call, numbered as the SDK numbers them (`OperatorPermission`):
- * creating a config is 0, setting a pool's status 2.
+ * setting a pool's status is 2.
  */
-export const DLMM_OPERATOR_CREATES_CONFIGS = 1n << 0n;
 export const DLMM_OPERATOR_SETS_POOL_STATUS = 1n << 2n;
 
 /** One of Meteora's operators, as a stand-in: its account and the key that signs for it. */
@@ -318,28 +312,18 @@ export async function setDlmmPoolStatus(
 /**
  * What a DLMM Pro launch needs besides Bench's program, on a surfnet that
  * doesn't fork a cluster: Meteora DLMM Pro (the fixture, mainnet's build)
- * at its program ID, and a config of Bench's whose only pool creator is
- * `benchProgram`'s `["dlmm_pool_creator"]`, made the way Meteora makes one
- * (as the program's own tests do: tests/common/dlmm.rs): a stand-in for
- * Meteora's operator account, written here, with permission to create
- * configs, then DLMM Pro's real `create_dynamic_config`, index 0,
- * permission 0, no partner fee. Both are taken from DLMM Pro's interface
- * file. A throwaway wallet pays for it. Skips what is there already.
+ * at its program ID, and nothing else. Bench's pools are launch pools,
+ * which DLMM Pro creates without a config, so none is made here. Skips the
+ * program if it is there already.
  *
- * Returns what it loaded, the config's address, and whether SPL Memo is on
- * the surfnet (`memo`): DLMM Pro's instructions as Bench sends them name it.
+ * Returns whether it loaded the program, and whether SPL Memo is on the
+ * surfnet (`memo`): DLMM Pro's instructions as Bench sends them name it.
  */
 export async function writeDlmmFixtures(
   rpcUrl: string,
-  upgradeAuthority: Address,
-  benchProgram: Address = BENCH_PROGRAM_ADDRESS
-): Promise<{
-  program: boolean;
-  config: Address;
-  configCreated: boolean;
-  memo: boolean;
-}> {
-  const loaded = { program: false, configCreated: false };
+  upgradeAuthority: Address
+): Promise<{ program: boolean; memo: boolean }> {
+  let program = false;
   if (!(await accountExists(rpcUrl, DLMM_PRO_PROGRAM))) {
     await writeProgram(
       rpcUrl,
@@ -347,56 +331,7 @@ export async function writeDlmmFixtures(
       readFileSync(DLMM_PRO_FIXTURE),
       upgradeAuthority
     );
-    loaded.program = true;
+    program = true;
   }
-
-  const index = 0n;
-  const [poolCreator] = await findDlmmPoolCreatorPda({
-    programAddress: benchProgram,
-  });
-  const key = (value: Address) => getAddressEncoder().encode(value);
-  const [config] = await getProgramDerivedAddress({
-    programAddress: DLMM_PRO_PROGRAM,
-    seeds: [seed("d_config"), key(poolCreator), getU64Encoder().encode(index)],
-  });
-  if (!(await accountExists(rpcUrl, config))) {
-    // Meteora's operator, as a stand-in, with permission to create configs.
-    const { operator, signer } = await writeDlmmStandInOperator(
-      rpcUrl,
-      DLMM_OPERATOR_CREATES_CONFIGS
-    );
-    // A wallet that pays the config's rent, written with some SOL.
-    const payer = await throwawayPayer(rpcUrl, 10_000_000_000n);
-    const [eventAuthority] = await getProgramDerivedAddress({
-      programAddress: DLMM_PRO_PROGRAM,
-      seeds: [seed("__event_authority")],
-    });
-    const instruction = dlmmInterfaceInstruction(
-      "create_dynamic_config",
-      {
-        config,
-        operator,
-        signer: signer.address,
-        payer: payer.address,
-        system_program: SYSTEM_PROGRAM,
-        pool_creator_authority: poolCreator,
-        event_authority: eventAuthority,
-        program: DLMM_PRO_PROGRAM,
-      },
-      { signer, payer },
-      // index, then DynamicConfigParameters { permission: 0, partner_fee_bps: 0 }.
-      [
-        ...getU64Encoder().encode(index),
-        ...getU128Encoder().encode(0n),
-        ...getU16Encoder().encode(0),
-      ]
-    );
-    await sendAdminInstruction(createSolanaRpc(rpcUrl), payer, instruction);
-    loaded.configCreated = true;
-  }
-  return {
-    ...loaded,
-    config,
-    memo: await accountExists(rpcUrl, MEMO_PROGRAM),
-  };
+  return { program, memo: await accountExists(rpcUrl, MEMO_PROGRAM) };
 }

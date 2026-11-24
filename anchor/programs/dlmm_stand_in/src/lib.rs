@@ -53,7 +53,7 @@ const CANCEL_LIMIT_ORDER: [u8; 8] = [132, 156, 132, 31, 67, 40, 232, 97];
 const CLOSE_LIMIT_ORDER: [u8; 8] = [76, 124, 128, 15, 213, 87, 37, 250];
 const ADD_LIQUIDITY_IMBALANCE: [u8; 8] = [12, 68, 222, 87, 138, 56, 203, 54];
 /// The two calls of a launch's first step.
-const INITIALIZE_POOL_WITH_DYNAMIC_CONFIG: [u8; 8] = [149, 82, 72, 197, 253, 252, 68, 15];
+const INITIALIZE_LAUNCH_POOL: [u8; 8] = [93, 7, 113, 208, 205, 146, 140, 86];
 const OPEN_POSITION: [u8; 8] = [135, 128, 47, 77, 15, 152, 240, 49];
 
 /// Where the pool keeps its liquidity, its starting price and its price
@@ -157,7 +157,7 @@ pub mod dlmm_stand_in {
                 .ok_or_else(|| ProgramError::InvalidInstructionData.into())
         };
         // A launch's first step: nothing is created here.
-        if tag == INITIALIZE_POOL_WITH_DYNAMIC_CONFIG || tag == OPEN_POSITION {
+        if tag == INITIALIZE_LAUNCH_POOL || tag == OPEN_POSITION {
             return Ok(());
         }
         // The pool is the first account of the other eight.

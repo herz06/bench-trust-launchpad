@@ -27,10 +27,9 @@
 //! accounts alone, and by `spike/scripts/23-dlmm-recorded.ts`, which holds
 //! the accounts, the trades and the calls against Meteora's SDK.
 //!
-//! The owners, the mints, the fee payer of the recorded calls and the
-//! operator that creates Bench's config are derived from fixed seeds, and the
-//! clock stands where the tests put it, so the file comes out the same on
-//! every run. The test checks that the committed file is current. Regenerate
+//! The owners, the mints and the fee payer of the recorded calls are derived
+//! from fixed seeds, and the clock stands where the tests put it, so the
+//! file comes out the same on every run. The test checks that the committed file is current. Regenerate
 //! it with `BENCH_WRITE_VECTORS=1 cargo test --test dlmm_vectors`.
 
 mod common;
@@ -46,7 +45,6 @@ use common::*;
 use litesvm::types::TransactionMetadata;
 use serde_json::{json, Map, Value};
 use solana_sdk::{
-    account::Account,
     instruction::{Instruction, InstructionError},
     message::{v1, VersionedMessage},
     pubkey::Pubkey,
@@ -85,52 +83,14 @@ fn open_sale(seed: &str, number: u32) -> Launchpad {
     Launchpad { env, approver, owner, mint: mint.pubkey() }
 }
 
-/// Bench's DLMM Pro config, created by DLMM Pro as `common::dlmm` does, but
-/// by an operator whose key follows from a seed.
-fn seeded_config(env: &mut Env) -> Pubkey {
-    let operator_key = seeded("operator");
-    let operator = pda(&[b"operator", operator_key.pubkey().as_ref()], &DLMM_PRO);
-    let mut data = dlmm_pro::accounts::Operator::DISCRIMINATOR.to_vec();
-    data.extend_from_slice(operator_key.pubkey().as_ref());
-    data.extend_from_slice(&1u128.to_le_bytes());
-    let lamports = env.rent_exempt(data.len());
-    env.svm
-        .set_account(operator, Account { lamports, data, owner: DLMM_PRO, executable: false, rent_epoch: u64::MAX })
-        .unwrap();
-    let config = dlmm_config();
-    let ix = Instruction {
-        program_id: DLMM_PRO,
-        accounts: dlmm_pro::client::accounts::CreateDynamicConfig {
-            config,
-            operator,
-            signer: operator_key.pubkey(),
-            payer: env.payer.pubkey(),
-            system_program: SYSTEM_PROGRAM_ID,
-            pool_creator_authority: dlmm_pool_creator(),
-            event_authority: dlmm_event_authority(),
-            program: DLMM_PRO,
-        }
-        .to_account_metas(None),
-        data: dlmm_pro::client::args::CreateDynamicConfig {
-            index: 0,
-            config_parameters: dlmm_pro::types::DynamicConfigParameters { permission: 0, partner_fee_bps: 0 },
-        }
-        .data(),
-    };
-    ok(env.send(&[ix], &[&operator_key]));
-    config
-}
-
 /// That token closed by its owner, in a world whose launches go to DLMM Pro
 /// under the planned template: one deposit per amount.
 fn closed(seed: &str, number: u32, deposits: &[u64]) -> Launchpad {
     let mut pad = open_sale(seed, number);
     pad.open_launches_at_100_sol();
     load_dlmm_program(&mut pad.env);
-    let config = seeded_config(&mut pad.env);
     let admin = pad.env.admin.insecure_clone();
     let a = admin.pubkey();
-    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
     ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
     ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
     for amount in deposits {
@@ -214,7 +174,6 @@ fn token(pad: &Launchpad, name: &str) -> Value {
         "mint": pad.mint.to_string(),
         "owner": pad.owner.pubkey().to_string(),
         "tokenState": token_state_pda(&pad.owner.pubkey()).to_string(),
-        "config": dlmm_config().to_string(),
         "pool": a.pool.to_string(),
         "oracle": a.oracle.to_string(),
         "reserveX": a.reserve_x.to_string(),

@@ -15,6 +15,7 @@ import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_EXCEEDED_SLIPPAGE,
   DLMM_INVALID_ACTIVATION_ACCESS,
+  DLMM_LAUNCH_POOL_SEED,
   DLMM_LIQUIDITY_IS_ZERO,
   DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
   DLMM_POOL_AUTHORITY_ADDRESS,
@@ -25,6 +26,7 @@ import {
   EVT_SWAP_DISCRIMINATOR,
   FEE_DENOMINATOR,
   HOST_FEE_BPS,
+  INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
   LIMIT_ORDER_PROTOCOL_FEE_BPS,
   MAX_BASIS_POINT,
   MAX_FEE_NUMERATOR,
@@ -37,6 +39,9 @@ import {
   MM_LAUNCH_POOL_PROTOCOL_FEE_BPS,
   MM_PROTOCOL_FEE_BPS,
   POOL_DISCRIMINATOR,
+  POOL_TYPE_DYNAMIC,
+  POOL_TYPE_LAUNCH,
+  POOL_TYPE_STATIC,
   POSITION_ARRAY_DISCRIMINATOR,
   SWAP_DISCRIMINATOR,
   TICKS_PER_ARRAY,
@@ -45,7 +50,7 @@ import {
   hasDiscriminator,
 } from "./program";
 import { INTERFACE_FILE, constantOf, discriminatorOf } from "./test-interface";
-import { VECTORS } from "./test-pools";
+import { VECTORS, fromHex } from "./test-pools";
 
 describe("what program.ts copies from DLMM Pro's interface file", () => {
   test("the vectors were written from this interface file, by SDK 0.1.3", () => {
@@ -103,9 +108,51 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
     expect([...SWAP_DISCRIMINATOR]).toEqual(
       discriminatorOf("instructions", "swap")
     );
+    expect([...INITIALIZE_LAUNCH_POOL_DISCRIMINATOR]).toEqual(
+      discriminatorOf("instructions", "initialize_launch_pool")
+    );
     expect([...EVT_SWAP_DISCRIMINATOR]).toEqual(
       discriminatorOf("events", "EvtSwap")
     );
+  });
+
+  test("the instruction that creates a launch pool, as the SDK's client built it", () => {
+    // The whole call for each planned pool (pool.initializeLaunchPool, both
+    // of the payer's proof accounts named): it begins with the tag, and it
+    // names the two addresses every pool shares, as the swap does.
+    const described = INTERFACE_FILE.instructions.find(
+      (instruction) => instruction.name === "initialize_launch_pool"
+    )!;
+    for (const created of VECTORS.launchPools) {
+      const data = fromHex(created.instructionData);
+      expect([...data.subarray(0, 8)]).toEqual([
+        ...INITIALIZE_LAUNCH_POOL_DISCRIMINATOR,
+      ]);
+      expect(hasDiscriminator(data, INITIALIZE_LAUNCH_POOL_DISCRIMINATOR)).toBe(
+        true
+      );
+      expect(hasDiscriminator(data, SWAP_DISCRIMINATOR)).toBe(false);
+      // Its accounts are the interface file's, in the file's order.
+      expect(
+        created.instructionAccounts.map((account) => account.name)
+      ).toEqual(described.accounts.map((account) => account.name));
+      const named = (name: string) =>
+        created.instructionAccounts.find((account) => account.name === name)!;
+      expect(named("pool_authority").address).toBe(
+        DLMM_POOL_AUTHORITY_ADDRESS as string
+      );
+      expect(named("event_authority").address).toBe(
+        DLMM_EVENT_AUTHORITY_ADDRESS as string
+      );
+      expect(named("program").address).toBe(DLMM_PRO_PROGRAM_ADDRESS as string);
+      // Nobody signs but the payer.
+      expect(
+        created.instructionAccounts
+          .filter((account) => account.signer)
+          .map((account) => account.name)
+      ).toEqual(["payer"]);
+    }
+    expect(VECTORS.launchPools).toHaveLength(2);
   });
 
   test("Anchor's event tag is sha256('anchor:event'), its first 8 bytes backwards", () => {
@@ -151,6 +198,20 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
     expect(TICKS_PER_ARRAY).toBe(constants.maxTicksPerArray);
     expect(BITMAP_SIZE).toBe(constants.bitmapSize);
     expect(MAX_TICK_SPACING).toBe(constants.maxTickSpacing);
+  });
+
+  test("the kinds of pool are the SDK's PoolType, and a launch pool's seed the one its deriveLaunchPool uses", () => {
+    const { constants } = VECTORS;
+    expect(POOL_TYPE_STATIC).toBe(constants.poolTypeStatic);
+    expect(POOL_TYPE_DYNAMIC).toBe(constants.poolTypeDynamic);
+    expect(POOL_TYPE_LAUNCH).toBe(constants.poolTypeLaunchPool);
+    expect(
+      new Set([POOL_TYPE_STATIC, POOL_TYPE_DYNAMIC, POOL_TYPE_LAUNCH]).size
+    ).toBe(3);
+    // The SDK doesn't export the seed's text: the script that wrote the
+    // vectors held this text to every launch pool the SDK derived, and
+    // addresses.test.ts derives each of them with it.
+    expect(DLMM_LAUNCH_POOL_SEED).toBe(constants.launchPoolSeed);
   });
 
   test("every error, with its code, its name and the program's words", () => {

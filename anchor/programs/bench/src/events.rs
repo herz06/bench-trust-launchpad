@@ -280,12 +280,6 @@ pub struct LaunchAmmSet {
     pub launch_amm: u8,
 }
 
-/// The admin set Bench's DLMM Pro config.
-#[event]
-pub struct DlmmConfigSet {
-    pub dlmm_config: Pubkey,
-}
-
 /// The admin set the DLMM Pro template.
 #[event]
 pub struct DlmmTemplateSet {

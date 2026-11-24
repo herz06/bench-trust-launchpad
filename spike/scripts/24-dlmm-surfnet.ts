@@ -72,7 +72,9 @@
  *   own bitmap (told to name it, the SDK builds the same instruction);
  * - a pool whose access rule a test marked as reached by hand (a surfnet
  *   cheat code, tests/dlmm-e2e/pull.e2e.test.ts), which no swap in its
- *   history came near.
+ *   history came near. The owner's claim of such a pool pays what waits and
+ *   calls nothing in DLMM Pro (docs/dlmm-pro.md, section 2, item 6): a claim
+ *   without calls is held to its pool carrying that mark.
  *
  * Run (from spike/, with the surfnet up):
  *   RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts
@@ -107,15 +109,17 @@ import {
   DlmmProIDL,
   MAX_BASIS_POINT,
   MAX_TICK_ID,
+  MM_LAUNCH_POOL_PROTOCOL_FEE_BPS,
   PoolError,
   PoolErrorCode,
+  PoolType,
   bondingCurveActivationParameters,
   decodePoolExtensionsFromData,
   decodePositionsFromData,
   decodeTicksFromData,
+  deriveLaunchPool,
   deriveLimitOrder,
   deriveOracle,
-  derivePool,
   derivePoolAuthority,
   derivePosition,
   deriveReserve,
@@ -479,8 +483,9 @@ const BENCH_ACCOUNTS = {
     "mint",
     "wsol_mint",
     "launch_payer",
-    "dlmm_pool_creator",
-    "dlmm_config",
+    "token_vault",
+    "launch_tokens",
+    "launch_wsol",
     "position_nft_mint",
     "position_nft_account",
     "position",
@@ -637,9 +642,10 @@ const BENCH_BY_DISCRIMINATOR = new Map(
 /**
  * Bench's layouts above, held to the client generated from the program's
  * interface (app/generated/bench): each instruction's first 8 bytes and its
- * accounts in order, and the first 8 bytes of a DLMM Pro record. Copied by
- * hand here, so a change in the program stops the script instead of
- * misreading the chain.
+ * accounts in order, the first 8 bytes and the size of a DLMM Pro record,
+ * and the size and the fields of the DLMM Pro settings. Copied by hand
+ * here, so a change in the program stops the script instead of misreading
+ * the chain.
  */
 function holdToTheGeneratedClient(): void {
   const generated = path.join(REPO, "app", "generated", "bench");
@@ -691,6 +697,25 @@ function holdToTheGeneratedClient(): void {
   )
     throw new Error(
       "Bench's DLMM Pro record isn't what app/generated/bench says"
+    );
+  const settings = fs.readFileSync(
+    path.join(generated, "accounts", "dlmmSettings.ts"),
+    "utf8"
+  );
+  const decoder = /export function getDlmmSettingsDecoder[\s\S]*?\n}\n/.exec(
+    settings
+  )?.[0];
+  const fields = [...(decoder ?? "").matchAll(/^\s*\["([A-Za-z0-9]+)",/gm)].map(
+    (match) => match[1]
+  );
+  if (
+    !new RegExp(
+      `getDlmmSettingsSize\\(\\): number \\{\\s*return ${SETTINGS_SIZE};`
+    ).test(settings) ||
+    stable(fields) !== stable(SETTINGS_FIELDS)
+  )
+    throw new Error(
+      "Bench's DLMM Pro settings aren't what app/generated/bench says: their size or their fields changed"
     );
 }
 
@@ -783,9 +808,8 @@ function decodePoolRecord(raw: Raw): PoolRecord {
   };
 }
 
-/** Bench's DLMM Pro settings, `["dlmm_settings"]` (state/dlmm_settings.rs, 175 bytes). */
+/** Bench's DLMM Pro settings, `["dlmm_settings"]` (state/dlmm_settings.rs, 143 bytes): the template, and no config. */
 interface Settings {
-  config: PublicKey;
   tickSpacing: number;
   floorTick: number;
   topTick: number;
@@ -796,22 +820,41 @@ interface Settings {
   orderSaleTokens: bigint;
 }
 
+const SETTINGS_SIZE = 143;
+/** Its fields in order, as app/generated/bench names them: the offsets below follow from them. */
+const SETTINGS_FIELDS = [
+  "discriminator",
+  "startingMarketCap",
+  "tickSpacing",
+  "floorTick",
+  "topTick",
+  "floorSqrtPrice",
+  "targetIncreaseBps",
+  "feeSqrtPriceStepBps",
+  "orderLamports",
+  "orderSaleTokens",
+  "floorArrayIndex",
+  "topArrayIndex",
+  "bump",
+  "reserved",
+];
+
 function decodeSettings(data: Buffer): Settings {
   if (
-    data.length !== 175 ||
+    data.length !== SETTINGS_SIZE ||
     !data.subarray(0, 8).equals(anchorDiscriminator("account", "DlmmSettings"))
   )
     throw new Error("Bench's DLMM Pro settings don't read as such");
+  // After the first 8 bytes and the starting market cap (a u64).
   return {
-    config: keyAt(data, 8),
-    tickSpacing: data.readUInt16LE(48),
-    floorTick: data.readInt32LE(50),
-    topTick: data.readInt32LE(54),
-    floorSqrtPrice: u128At(data, 58),
-    targetIncreaseBps: data.readBigUInt64LE(74),
-    feeSqrtPriceStepBps: data.readUInt32LE(82),
-    orderLamports: data.readBigUInt64LE(86),
-    orderSaleTokens: data.readBigUInt64LE(94),
+    tickSpacing: data.readUInt16LE(16),
+    floorTick: data.readInt32LE(18),
+    topTick: data.readInt32LE(22),
+    floorSqrtPrice: u128At(data, 26),
+    targetIncreaseBps: data.readBigUInt64LE(42),
+    feeSqrtPriceStepBps: data.readUInt32LE(50),
+    orderLamports: data.readBigUInt64LE(54),
+    orderSaleTokens: data.readBigUInt64LE(62),
   };
 }
 
@@ -1116,8 +1159,6 @@ interface History {
   end: Standing | null;
   /** Each event, and whether it linked up. */
   links: { where: string; holds: boolean; detail: string }[];
-  /** The token's config, as the pool's creation named it. */
-  config: PublicKey | null;
   /** The highest price any swap in it reached. */
   highest: BN | null;
   /** Transactions that touched the pool, and those that failed (which changed nothing). */
@@ -1139,7 +1180,6 @@ interface Token {
     top: Raw | null;
     position: Raw | null;
     extension: Raw | null;
-    config: Raw | null;
   };
   history: History;
 }
@@ -1169,7 +1209,6 @@ async function replay(
     before: new Map(),
     end: null,
     links: [],
-    config: null,
     highest: null,
     transactions: 0,
     failed: 0,
@@ -1196,10 +1235,6 @@ async function replay(
           `${listed.signature}#${step.index}`,
           state && { ...state }
         );
-        if (name === "dlmm_create_pool")
-          history.config = new PublicKey(
-            benchAccount(step, name, "dlmm_config")
-          );
         continue;
       }
       if (
@@ -1403,7 +1438,6 @@ async function loadChain(): Promise<Chain> {
       deriveTickArrayBitmapExtension(record.pool),
     ]);
     const history = await replay(record, state?.address ?? null, read.slot);
-    const config = history.config ? await accountOf(history.config) : null;
     tokens.push({
       label: `pool ${n + 1}`,
       record,
@@ -1415,7 +1449,6 @@ async function loadChain(): Promise<Chain> {
         top: read.found[2],
         position: read.found[3],
         extension: read.found[4],
-        config,
       },
       history,
     });
@@ -1594,8 +1627,6 @@ function expectedCalls(ctx: CallContext): {
   const T = token.template;
   const mint = token.record.mint;
   const tokenState = ctx.tokenState;
-  const config = token.history.config;
-  if (!config) throw new Error("the pool's creation isn't on the chain");
   const hasExtension = before?.extension === true;
   const RANGE = { tickLowerId: T.floorTick, tickUpperId: T.topTick };
   // Bench's own accounts.
@@ -1603,14 +1634,14 @@ function expectedCalls(ctx: CallContext): {
     tokenVault: benchAddress("token_vault", mint),
     payoutVault: benchAddress("payout_vault", mint),
     launchPayer: benchAddress("launch_payer", mint),
+    launchTokens: benchAddress("launch_tokens", mint),
     launchWsol: benchAddress("launch_wsol", mint),
     pullWsol: benchAddress("pull_wsol", mint),
-    poolCreator: benchAddress("dlmm_pool_creator"),
     positionNftMint: benchAddress("dlmm_position_nft_mint", mint),
     orderNftMint: benchAddress("dlmm_order_nft_mint", mint),
   };
-  // DLMM Pro's, by the SDK.
-  const pool = derivePool(config, mint, NATIVE_MINT);
+  // DLMM Pro's, by the SDK: the pair's launch pool and what hangs on it.
+  const pool = deriveLaunchPool(mint, NATIVE_MINT);
   const sdk = (address: PublicKey): Expected => ({ address, from: "the SDK" });
   const fixed = (address: PublicKey): Expected => ({
     address,
@@ -1853,11 +1884,10 @@ function expectedCalls(ctx: CallContext): {
         variant: "the pool and the position",
         calls: [
           {
-            name: "initialize_pool_with_dynamic_config",
+            name: "initialize_launch_pool",
             args: { parameters },
             accounts: {
               ...shared,
-              config: tokens(config),
               // A new pool has no bitmap extension, and Bench's tokens need no badge.
               tick_array_bitmap_extension: none,
               token_badge_x: none,
@@ -1865,20 +1895,26 @@ function expectedCalls(ctx: CallContext): {
               oracle: sdk(deriveOracle(pool)),
               creator: tokens(tokenState),
               payer: seeded(b.launchPayer),
-              pool_creator_authority: seeded(b.poolCreator),
+              // DLMM Pro's proof that the payer holds both tokens: two
+              // accounts of the payer's own, which the step fills with one
+              // base unit and one lamport and empties again.
+              user_token_x: seeded(b.launchTokens),
+              user_token_y: seeded(b.launchWsol),
             },
             tickArrays: [],
             inside: null,
+            // Both accounts are named: left out, the SDK takes the payer's
+            // associated token accounts and wraps a lamport around the call.
             build: async (world) =>
               only(
                 (
-                  await world.client.pool.initializePoolWithDynamicConfig({
-                    config,
-                    poolCreatorAuthority: b.poolCreator,
+                  await world.client.pool.initializeLaunchPool({
                     tokenXMint: mint,
                     tokenYMint: NATIVE_MINT,
                     creator: tokenState,
                     payer: b.launchPayer,
+                    userTokenX: b.launchTokens,
+                    userTokenY: b.launchWsol,
                     parameters,
                   })
                 ).tx.instructions
@@ -2239,7 +2275,7 @@ async function mintsOf(mint: PublicKey): Promise<(Raw | null)[]> {
 async function callsPart(chain: Chain): Promise<void> {
   const tokensGroup = group(
     "1",
-    "instructions: each names the token's own accounts (its record's mint and pool, its token state by its seeds, a config its pool derives from); a launch finds the whole supply in the vault"
+    "instructions: each names the token's own accounts (its record's mint and pool, its token state by its seeds; the first step's pool is the pair's launch pool); a launch finds the whole supply in the vault"
   );
   const linksGroup = group(
     "1",
@@ -2259,7 +2295,7 @@ async function callsPart(chain: Chain): Promise<void> {
   );
   const own = group(
     "1b",
-    "calls: every other account is Bench's own (its seeds) or the token's (mint, config, token state, payer)"
+    "calls: every other account is Bench's own (its seeds) or the token's (mint, token state, payer)"
   );
   const byteForByte = group(
     "1c",
@@ -2344,14 +2380,12 @@ async function callsPart(chain: Chain): Promise<void> {
           tokenState,
         ],
       ];
-      if (name === "dlmm_create_pool") {
-        const config = new PublicKey(benchAccount(step, name, "dlmm_config"));
+      if (name === "dlmm_create_pool")
         pairs.push([
-          "the pool from the config",
-          token.record.pool,
-          derivePool(config, mint, NATIVE_MINT),
+          "the pair's launch pool",
+          deriveLaunchPool(mint, NATIVE_MINT),
+          poolAddress,
         ]);
-      }
       const vaultBefore = tokensBefore(tx, benchAddress("token_vault", mint));
       if (name === "dlmm_launch")
         pairs.push(["the vault before the launch", SUPPLY, vaultBefore]);
@@ -2380,20 +2414,35 @@ async function callsPart(chain: Chain): Promise<void> {
         });
         continue;
       }
-      const { variant, calls: expected } = expectedCalls({
-        token,
-        name,
-        tokenState,
-        payer,
-        before,
-        vaultBefore,
-      });
-      bump(SEEN.variants, `${name}: ${variant}`);
-
       // (a) The calls, by the interface file's names.
       const calls = callsOf(steps, s).filter(
         (call) => call.program === DLMM_PRO_PROGRAM_ID.toBase58()
       );
+      // The owner's claim of a pool DLMM Pro has opened pays what waits in
+      // the token's SOL vault and calls nothing in DLMM Pro. The only opened
+      // pools on this chain are the ones a test marked as reached by hand,
+      // and the chain keeps no trace of when it did. So a claim that made no
+      // call is that claim exactly where its pool carries the mark now;
+      // anywhere else it is held to the usual two calls and fails.
+      const claimOfAnOpenedPool =
+        name === "dlmm_claim_fees" &&
+        calls.length === 0 &&
+        markedReachedByHand(token, tokenState);
+      const { variant, calls: expected } = claimOfAnOpenedPool
+        ? {
+            variant: "an opened pool: what waits, and nothing from DLMM Pro",
+            calls: [],
+          }
+        : expectedCalls({
+            token,
+            name,
+            tokenState,
+            payer,
+            before,
+            vaultBefore,
+          });
+      bump(SEEN.variants, `${name}: ${variant}`);
+
       SEEN.calls += calls.length;
       const known = calls.map((call) =>
         INSTRUCTIONS.get(call.data.subarray(0, 8).toString("hex"))
@@ -2554,7 +2603,7 @@ async function callsPart(chain: Chain): Promise<void> {
 function poolsPart(chain: Chain): void {
   const derived = group(
     "2",
-    "pools: every address in Bench's record of the pool is the one the SDK derives"
+    "pools: every address in Bench's record of the pool is the one the SDK derives (the pool is the pair's launch pool)"
   );
   const seeds = group(
     "2",
@@ -2566,15 +2615,11 @@ function poolsPart(chain: Chain): void {
   );
   const benchPool = group(
     "2",
-    "pools: the pool is the one Bench creates (mints, access rule, fee schedule, floor, the top the SDK allows)"
+    "pools: the pool is the one Bench creates (a launch pool without a partner; mints, access rule, fee schedule, floor, the top the SDK allows)"
   );
   const oneRange = group(
     "2",
     "pools: one range, the position's, from the floor's tick to the top's"
-  );
-  const configGroup = group(
-    "2",
-    "pools: the config the pool derives from is DLMM Pro's, with Bench's dlmm_pool_creator as its only pool creator"
   );
   const stands = group(
     "2",
@@ -2585,10 +2630,10 @@ function poolsPart(chain: Chain): void {
     const { record, template: T } = token;
     const at = `${token.label} (${short(record.pool)})`;
     const tokenState = token.state?.address ?? PublicKey.default;
-    const config = token.history.config;
 
-    // The record's addresses, by the SDK.
-    const pool = config ? derivePool(config, record.mint, NATIVE_MINT) : null;
+    // The record's addresses, by the SDK: the pair's launch pool and what
+    // hangs on it.
+    const pool = deriveLaunchPool(record.mint, NATIVE_MINT);
     const positionNftMint = benchAddressWithBump(
       "dlmm_position_nft_mint",
       record.mint
@@ -2612,7 +2657,7 @@ function poolsPart(chain: Chain): void {
       ],
       ["tickArrayLower", tickArray(T.floorTick), record.tickArrayLower],
       ["tickArrayUpper", tickArray(T.topTick), record.tickArrayUpper],
-    ] as [string, PublicKey | null, PublicKey][])
+    ] as [string, PublicKey, PublicKey][])
       same(derived, `${at}: ${what}`, [[what, sdk, recorded]]);
 
     const recordSeeds = benchAddressWithBump("dlmm_pool", record.mint);
@@ -2632,27 +2677,6 @@ function poolsPart(chain: Chain): void {
       ],
       ["the record's spare bytes", true, record.reservedIsZero],
     ]);
-
-    // The config: DLMM Pro's, for Bench's pool creator alone.
-    const configAccount = token.accounts.config;
-    if (!configAccount) check(configGroup, at, false, () => "no config");
-    else {
-      let read: Record<string, unknown> | null = null;
-      try {
-        read = CODER.accounts.decode("dynamicConfig", configAccount.data);
-      } catch (error) {
-        check(configGroup, at, false, () => `the SDK's decoder: ${error}`);
-      }
-      if (read)
-        same(configGroup, at, [
-          ["owner", DLMM_PRO_PROGRAM_ID, configAccount.owner],
-          [
-            "poolCreatorAuthority",
-            benchAddress("dlmm_pool_creator"),
-            read.poolCreatorAuthority,
-          ],
-        ]);
-    }
 
     let d: Decoded;
     try {
@@ -2746,7 +2770,16 @@ function poolsPart(chain: Chain): void {
       ["dynamic fee", 0, d.pool.feeConfig.dynamicFee.initialized],
       ["collectFeeMode (SOL only)", 1, d.pool.collectFeeMode],
       ["activationType (seconds)", 1, d.pool.activationType],
-      ["poolType (a dynamic config's)", 1, d.pool.poolType],
+      ["poolType (a launch pool's)", PoolType.LaunchPool, d.pool.poolType],
+      // A launch pool comes from no config, so it has no partner: no
+      // address, no share of Meteora's part, nothing set aside for one.
+      ["partner (none)", PublicKey.default, d.pool.poolPartner.partner],
+      ["partnerFeeBps", 0, d.pool.partnerFeeBps],
+      [
+        "the partner's fees (none)",
+        ["0", "0"],
+        [d.pool.poolPartner.pendingFeeX, d.pool.poolPartner.pendingFeeY],
+      ],
       [
         "token flags (classic SPL)",
         [0, 0],
@@ -2824,6 +2857,30 @@ function poolsPart(chain: Chain): void {
   }
 }
 
+/**
+ * Whether a token's pool carries the "reached" mark that only a test's
+ * cheat code can have written: its access rule is Bench's but for that
+ * byte, and no swap in its history took the price to the target.
+ */
+function markedReachedByHand(token: Token, tokenState: PublicKey): boolean {
+  const pool = token.accounts.pool;
+  if (!pool) return false;
+  const T = token.template;
+  const activation = decodePoolExtensionsFromData(pool.data).activation;
+  const access = accessFor(tokenState, T);
+  if (
+    activation === undefined ||
+    stable(activation) === stable(access) ||
+    !reachedByHand(activation, access)
+  )
+    return false;
+  const target = (T.floorSqrtPrice * targetOf(T)) / BigInt(MAX_BASIS_POINT);
+  const highest = token.history.highest
+    ? big(token.history.highest)
+    : T.floorSqrtPrice;
+  return highest < target;
+}
+
 /** Whether an access rule is Bench's but for the bonding curve's "reached" byte, set. */
 function reachedByHand(activation: unknown, access: unknown): boolean {
   const read = JSON.parse(stable(activation)) as {
@@ -2883,6 +2940,33 @@ function refusedWith(err: unknown, index: number): number | null {
 const amountIn = (account: RpcAccount | null | undefined): bigint =>
   account ? Buffer.from(account.data[0], "base64").readBigUInt64LE(64) : 0n;
 
+/**
+ * Meteora's part of a swap's fee in a launch pool, by the SDK's constant: a
+ * fifth of the fee, rounded down (MM_LAUNCH_POOL_PROTOCOL_FEE_BPS; a pool
+ * from a config gives a tenth), beside what the swap event's own parts say
+ * Meteora got. A referral's and a partner's parts come out of Meteora's.
+ * Null where that rule doesn't decide: an order was filled (its fee is
+ * shared by a rule of its own), or the positions got nothing (a swap too
+ * small to move anything: its whole fee is Meteora's).
+ */
+function launchPoolShare(
+  event: Record<string, unknown>
+): { aFifth: bigint; meteoras: bigint } | null {
+  const lamports = (value: unknown): bigint => BigInt(text(value));
+  const positions = lamports(event.mmFee);
+  const meteoras =
+    lamports(event.protocolFee) +
+    lamports(event.hostFee) +
+    lamports(event.partnerFee);
+  if (lamports(event.limitOrderFee) !== 0n || positions === 0n) return null;
+  return {
+    aFifth:
+      ((positions + meteoras) * BigInt(MM_LAUNCH_POOL_PROTOCOL_FEE_BPS)) /
+      BigInt(MAX_BASIS_POINT),
+    meteoras,
+  };
+}
+
 async function tradesPart(chain: Chain): Promise<void> {
   const takes = group(
     "2t",
@@ -2890,7 +2974,7 @@ async function tradesPart(chain: Chain): Promise<void> {
   );
   const fees = group(
     "2t",
-    "trades landed: the fee's parts are the swap event's (positions, Meteora, orders, referral, partner; in SOL)"
+    "trades landed: the fee's parts are the swap event's (positions, Meteora, orders, referral, partner; in SOL), and Meteora's is a launch pool's fifth"
   );
   const afterwards = group(
     "2t",
@@ -3266,14 +3350,23 @@ async function tradesPart(chain: Chain): Promise<void> {
           [quote.transferFeeIn, quote.transferFeeOut],
         ],
       ]);
-      same(fees, tradeAt, [
+      const feeParts: [string, unknown, unknown][] = [
         ["mmFee", quote.mmFee, e.mmFee],
         ["protocolFee", quote.protocolFee, e.protocolFee],
         ["limitOrderFee", quote.limitOrderFee, e.limitOrderFee],
         ["hostFee", quote.hostFee, e.hostFee],
         ["partnerFee", quote.partnerFee, e.partnerFee],
         ["feesOnTokenX", quote.feesOnTokenX, e.feesOnTokenX],
-      ]);
+      ];
+      // By the event's own numbers, whatever the SDK reads from the pool.
+      const share = launchPoolShare(e);
+      if (share)
+        feeParts.push([
+          "Meteora's part (a fifth of the fee)",
+          share.aFifth,
+          share.meteoras,
+        ]);
+      same(fees, tradeAt, feeParts);
       same(afterwards, tradeAt, [
         ["the event's price", quote.nextSqrtPrice, e.postSqrtPrice],
         ["the event's tick", quote.nextTickId, e.postTickId],

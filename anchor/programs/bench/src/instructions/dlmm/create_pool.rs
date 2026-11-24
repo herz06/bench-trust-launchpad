@@ -1,10 +1,18 @@
 //! The first step of a launch on Meteora DLMM Pro (`docs/dlmm-pro.md`,
 //! section 2, item 2; `docs/creator-withdrawal-model.md`, Presale and launch
-//! 3): the token's pool through Bench's dedicated config, empty and closed to
-//! everyone but the token state, with the program's empty position from the
-//! floor to the top. For anyone who pays the fee, with no parameter that
-//! changes the outcome: the program builds every parameter of the pool itself
-//! from Bench's DLMM Pro settings.
+//! 3): the token's launch pool, empty and closed to everyone but the token
+//! state, with the program's empty position from the floor to the top. For
+//! anyone who pays the fee, with no parameter that changes the outcome: the
+//! program builds every parameter of the pool itself from Bench's DLMM Pro
+//! settings.
+//!
+//! A launch pool needs no config of Meteora's (decided 2026-11-24). A token
+//! pair has one, at an address that follows from the two mints, and DLMM Pro
+//! creates it only for a payer who holds some of both tokens. Until this
+//! instruction the whole supply is in the program's vault, so nobody else can
+//! create a token's launch pool first. The program shows DLMM Pro one base
+//! unit of the token and one lamport of wrapped SOL in `launch_payer`'s name
+//! for the length of the call, and takes both back before it goes on.
 //!
 //! Nothing can happen in the pool until the second step (`dlmm_launch`) puts
 //! the supply in and makes the trusted sale's buy: only the token state may
@@ -13,8 +21,9 @@
 //!
 //! How DLMM Pro's calls are fed, as in DAMM v2's launch:
 //! - `launch_payer`, a program address without data, pays the rent of DLMM
-//!   Pro's accounts. The fee payer lends it `rent_budget` lamports and gets
-//!   back what's left.
+//!   Pro's accounts and is the payer DLMM Pro wants to see holding both
+//!   tokens. The fee payer lends it `rent_budget` lamports and gets back
+//!   what's left, with the rent of the two accounts that held the tokens.
 //! - The token state is the pool's `creator` and the position's owner.
 //! - The position NFT's mint is a program address, so the position's address
 //!   follows from the token's mint and the launch needs one signature.
@@ -26,12 +35,13 @@
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
-use anchor_spl::token::{Mint, Token};
+use anchor_spl::token::{self, CloseAccount, Mint, SyncNative, Token, TokenAccount, Transfer};
 use anchor_spl::token_2022::Token2022;
 
 use super::cpi::{Pool, Position};
 use super::layout::{
-    check_nft_account, check_oracle, check_position, check_tick_array, tick_price, BenchPool,
+    check_nft_account, check_oracle, check_position, check_tick_array, tick_price, token_amount,
+    BenchPool,
     ACTIVATION_BONDING_CURVE, ACTIVATION_OPEN, ACTIVATION_TIMESTAMP, BASE_FEE_MARKET_CAP_LINEAR,
     COLLECT_FEE_ONLY_Y, DLMM_EVENT_AUTHORITY, DLMM_POOL_AUTHORITY, EXTENSION_ACTIVATION_ACCESS,
 };
@@ -47,9 +57,10 @@ use crate::error::BenchError;
 use crate::events::DlmmPoolCreated;
 use crate::state::{DlmmPool, DlmmSettings, Global, SalePhase, TokenState};
 use crate::{
-    AMM_DLMM_PRO, ASSOCIATED_TOKEN_PROGRAM, DLMM_ORDER_NFT_MINT_SEED, DLMM_POOL_CREATOR_SEED,
+    AMM_DLMM_PRO, ASSOCIATED_TOKEN_PROGRAM, DLMM_LAUNCH_POOL_SEED, DLMM_ORDER_NFT_MINT_SEED,
     DLMM_POOL_SEED, DLMM_POSITION_NFT_MINT_SEED, DLMM_SETTINGS_SEED, GLOBAL_SEED,
-    LAUNCH_PAYER_SEED, TOKEN_STATE_SEED, WSOL_MINT,
+    LAUNCH_PAYER_SEED, LAUNCH_TOKENS_SEED, LAUNCH_WSOL_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED,
+    WSOL_MINT,
 };
 
 /// The parameters of a Bench pool on DLMM Pro, every one of them:
@@ -105,7 +116,6 @@ pub(super) fn pool_parameters(
 
 pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -> Result<()> {
     let payer_bump = [ctx.bumps.launch_payer];
-    let creator_bump = [ctx.bumps.dlmm_pool_creator];
     let nft_bump = [ctx.bumps.position_nft_mint];
     let record_bump = ctx.bumps.dlmm_pool;
     let now = Clock::get()?.unix_timestamp;
@@ -117,10 +127,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     require!(a.global.launch_amm == AMM_DLMM_PRO, BenchError::WrongLaunchAmm);
     require!(a.token_state.phase == SalePhase::Closed, BenchError::SaleNotClosed);
     require!(!a.token_state.close_lapsed(now), BenchError::CloseLapsed);
-    require!(
-        a.dlmm_settings.has_config() && a.dlmm_settings.has_template(),
-        BenchError::DlmmSettingsNotSet
-    );
+    require!(a.dlmm_settings.has_template(), BenchError::DlmmSettingsNotSet);
     require!(
         a.dlmm_settings.starting_market_cap == a.global.starting_market_cap,
         BenchError::DlmmTemplateStale
@@ -128,12 +135,16 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     require!(a.token_state.presale_total > 0, BenchError::EmptySale);
 
     let mint = a.token_state.mint;
+    let owner = a.token_state.owner;
+    let state_bump = [a.token_state.bump];
     let token_state_key = a.token_state.key();
     let pool_key = a.pool.key();
     let nft_mint_key = a.position_nft_mint.key();
+    let state_seeds: &[&[u8]] = &[TOKEN_STATE_SEED, owner.as_ref(), &state_bump];
     let payer_seeds: &[&[u8]] = &[LAUNCH_PAYER_SEED, mint.as_ref(), &payer_bump];
-    let creator_seeds: &[&[u8]] = &[DLMM_POOL_CREATOR_SEED, &creator_bump];
     let nft_seeds: &[&[u8]] = &[DLMM_POSITION_NFT_MINT_SEED, mint.as_ref(), &nft_bump];
+    // The whole supply, as the vault holds it before the proof's unit leaves.
+    let supply = a.token_vault.amount;
 
     let tick_spacing = a.dlmm_settings.tick_spacing;
     let floor_tick = a.dlmm_settings.floor_tick;
@@ -152,7 +163,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         a.dlmm_settings.fee_sqrt_price_step_bps,
     );
 
-    // 1. The fee payer lends DLMM Pro's rent; the rest comes back in step 5.
+    // 1. The fee payer lends DLMM Pro's rent; the rest comes back in step 7.
     system_program::transfer(
         CpiContext::new(
             a.system_program.key(),
@@ -169,8 +180,9 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     let mint_info = a.mint.to_account_info();
     let wsol_mint = a.wsol_mint.to_account_info();
     let launch_payer = a.launch_payer.to_account_info();
-    let pool_creator = a.dlmm_pool_creator.to_account_info();
-    let config = a.dlmm_config.to_account_info();
+    let token_vault = a.token_vault.to_account_info();
+    let launch_tokens = a.launch_tokens.to_account_info();
+    let launch_wsol = a.launch_wsol.to_account_info();
     let position_nft_mint = a.position_nft_mint.to_account_info();
     let nft_account = a.position_nft_account.to_account_info();
     let position_info = a.position.to_account_info();
@@ -205,20 +217,81 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         nft_account: &nft_account,
     };
 
-    // 2. The pool, through Bench's config: the token state its creator, the
-    //    program's PDA the config's pool creator authority.
-    pool.initialize_pool_with_config(
-        &config,
+    // 2. What DLMM Pro wants to see before it creates a launch pool: its
+    //    payer holding some of both tokens. One lamport of wrapped SOL and
+    //    one base unit of the token, in `launch_payer`'s name (an approval
+    //    doesn't count, and the vault isn't `launch_payer`'s).
+    system_program::transfer(
+        CpiContext::new_with_signer(
+            system.key(),
+            system_program::Transfer {
+                from: launch_payer.clone(),
+                to: launch_wsol.clone(),
+            },
+            &[payer_seeds],
+        ),
+        1,
+    )?;
+    token::sync_native(CpiContext::new(
+        token_program.key(),
+        SyncNative {
+            account: launch_wsol.clone(),
+        },
+    ))?;
+    token::transfer(
+        CpiContext::new_with_signer(
+            token_program.key(),
+            Transfer {
+                from: token_vault.clone(),
+                to: launch_tokens.clone(),
+                authority: token_state.clone(),
+            },
+            &[state_seeds],
+        ),
+        1,
+    )?;
+
+    // 3. The launch pool: the token state its creator, `launch_payer` its
+    //    payer. DLMM Pro takes nothing from the two accounts it is shown.
+    pool.initialize_launch_pool(
         &oracle,
         &token_state,
         &launch_payer,
-        &pool_creator,
+        &launch_tokens,
+        &launch_wsol,
         &system,
         parameters,
-        &[payer_seeds, creator_seeds],
+        &[payer_seeds],
     )?;
 
-    // 3. The position, owned by the token state, from the floor to the top.
+    // 4. The unit goes back to the vault, and both accounts close into
+    //    `launch_payer`: their rent and the lamport return with the rest in
+    //    step 7.
+    token::transfer(
+        CpiContext::new_with_signer(
+            token_program.key(),
+            Transfer {
+                from: launch_tokens.clone(),
+                to: token_vault.clone(),
+                authority: launch_payer.clone(),
+            },
+            &[payer_seeds],
+        ),
+        1,
+    )?;
+    for account in [&launch_tokens, &launch_wsol] {
+        token::close_account(CpiContext::new_with_signer(
+            token_program.key(),
+            CloseAccount {
+                account: account.clone(),
+                destination: launch_payer.clone(),
+                authority: launch_payer.clone(),
+            },
+            &[payer_seeds],
+        ))?;
+    }
+
+    // 5. The position, owned by the token state, from the floor to the top.
     //    Empty: the supply goes in with the trusted sale's buy.
     pool.open_position(
         &position_nft_mint,
@@ -236,10 +309,11 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         &[payer_seeds, nft_seeds],
     )?;
 
-    // 4. What DLMM Pro created, read back before it is recorded: the pool is
-    //    this token's, at the floor, empty, and closed to everyone but the
-    //    token state; the position, its NFT, the tick arrays and the oracle
-    //    are this pool's.
+    // 6. What DLMM Pro created, read back before it is recorded: the pool is
+    //    this token's, a launch pool with no partner, at the floor, empty,
+    //    and closed to everyone but the token state; the position, its NFT,
+    //    the tick arrays and the oracle are this pool's. And the vault holds
+    //    the whole supply again.
     let created = BenchPool::read(&pool_info)?;
     require!(
         created.token_x_mint == mint
@@ -247,6 +321,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
             && created.reserve_x == reserve_x.key()
             && created.reserve_y == reserve_y.key()
             && created.creator == token_state_key
+            && created.is_partnerless_launch_pool()
             && created.init_sqrt_price == floor_sqrt_price
             && created.sqrt_price == floor_sqrt_price
             && created.liquidity == 0
@@ -269,8 +344,9 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         tick_price(&lower, floor_tick)? == Some(floor_sqrt_price),
         BenchError::UnexpectedDlmmPool
     );
+    require!(token_amount(&token_vault)? == supply, BenchError::DlmmTookTooMuch);
 
-    // 5. Every lamport `launch_payer` still holds goes back to the fee payer.
+    // 7. Every lamport `launch_payer` still holds goes back to the fee payer.
     let rest = launch_payer.lamports();
     if rest > 0 {
         system_program::transfer(
@@ -286,7 +362,7 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
         )?;
     }
 
-    // 6. The token's DLMM Pro record: from here on these are its accounts.
+    // 8. The token's DLMM Pro record: from here on these are its accounts.
     let record = &mut a.dlmm_pool;
     record.mint = mint;
     record.pool = pool_key;
@@ -359,14 +435,40 @@ pub struct DlmmCreatePool<'info> {
         bump
     )]
     pub launch_payer: SystemAccount<'info>,
-    /// CHECK: the pool creator authority of Bench's DLMM Pro config. It only
-    /// signs. (Not named `pool_creator`, which is DAMM v2's in `launch`: a
-    /// generated client makes one address helper per account name.)
-    #[account(seeds = [DLMM_POOL_CREATOR_SEED], bump)]
-    pub dlmm_pool_creator: UncheckedAccount<'info>,
-    /// CHECK: Bench's DLMM Pro config (address checked); DLMM Pro reads it.
-    #[account(address = dlmm_settings.config @ BenchError::WrongDlmmConfig)]
-    pub dlmm_config: UncheckedAccount<'info>,
+    /// The whole supply. One base unit of it leaves for the length of DLMM
+    /// Pro's call and comes back; the supply itself goes in with `dlmm_launch`.
+    #[account(
+        mut,
+        seeds = [TOKEN_VAULT_SEED, token_state.mint.as_ref()],
+        bump = token_state.token_vault_bump
+    )]
+    pub token_vault: Box<Account<'info, TokenAccount>>,
+    /// One base unit of the token in `launch_payer`'s name, which DLMM Pro
+    /// wants to see before it creates a launch pool; closed again before the
+    /// instruction ends.
+    #[account(
+        init,
+        payer = payer,
+        seeds = [LAUNCH_TOKENS_SEED, token_state.mint.as_ref()],
+        bump,
+        token::mint = mint,
+        token::authority = launch_payer,
+        token::token_program = token_program
+    )]
+    pub launch_tokens: Box<Account<'info, TokenAccount>>,
+    /// One lamport of wrapped SOL in `launch_payer`'s name, for the same
+    /// reason; closed again before the instruction ends. (`dlmm_launch`
+    /// passes the presale through the same address.)
+    #[account(
+        init,
+        payer = payer,
+        seeds = [LAUNCH_WSOL_SEED, token_state.mint.as_ref()],
+        bump,
+        token::mint = wsol_mint,
+        token::authority = launch_payer,
+        token::token_program = token_program
+    )]
+    pub launch_wsol: Box<Account<'info, TokenAccount>>,
     /// CHECK: the position NFT's mint, a program address: created by DLMM
     /// Pro, signed for by seeds.
     #[account(
@@ -381,8 +483,16 @@ pub struct DlmmCreatePool<'info> {
     /// CHECK: created by DLMM Pro; read back by the instruction.
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
-    /// CHECK: created by DLMM Pro; read back by the instruction.
-    #[account(mut)]
+    /// CHECK: the pair's launch pool, at the address DLMM Pro gives it (its
+    /// seed, then the larger mint, then the smaller: a Bench mint sorts before
+    /// wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
+    /// back by the instruction.
+    #[account(
+        mut,
+        seeds = [DLMM_LAUNCH_POOL_SEED, WSOL_MINT.as_ref(), token_state.mint.as_ref()],
+        bump,
+        seeds::program = dlmm_pro::ID
+    )]
     pub pool: UncheckedAccount<'info>,
     /// CHECK: created by DLMM Pro; read back by the instruction.
     #[account(mut)]
@@ -424,8 +534,8 @@ mod tests {
     use serde_json::Value;
 
     /// The pool's parameters, as the instruction data of
-    /// `initialize_pool_with_dynamic_config`, are byte for byte what Meteora's
-    /// SDK builds for the same pool (`spike/scripts/22-dlmm-vectors.ts`).
+    /// `initialize_launch_pool`, are byte for byte what Meteora's SDK builds
+    /// for the same pool (`spike/scripts/22-dlmm-vectors.ts`).
     #[test]
     fn the_pool_s_parameters_are_the_sdk_s_bytes() {
         let v: Value =
@@ -441,7 +551,7 @@ mod tests {
                 pool["targetIncreaseBps"].as_str().unwrap().parse().unwrap(),
                 pool["feeSqrtPriceStepBps"].as_u64().unwrap() as u32,
             );
-            let data = dlmm_pro::client::args::InitializePoolWithDynamicConfig { parameters }.data();
+            let data = dlmm_pro::client::args::InitializeLaunchPool { parameters }.data();
             let hex: String = data.iter().map(|byte| format!("{byte:02x}")).collect();
             assert_eq!(hex, pool["instructionData"].as_str().unwrap());
         }

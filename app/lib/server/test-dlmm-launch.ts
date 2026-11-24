@@ -109,9 +109,10 @@ export const dlmmRecordAddress = async (mint: Address) =>
 export type DlmmSettingsFields = Omit<DlmmSettings, "discriminator">;
 
 /**
- * Bench's DLMM Pro settings as the recorded run had them: its config (every
- * recorded token's), and the template for 100 SOL at tick spacing 32 with a
- * pull's order of 0.001 SOL, as `set_dlmm_template` stores it.
+ * Bench's DLMM Pro settings as the recorded run had them: the template for
+ * 100 SOL at tick spacing 32 with a pull's order of 0.001 SOL, as
+ * `set_dlmm_template` stores it. The settings hold nothing else: a token's
+ * pool is its pair's launch pool, which needs no config of Meteora's.
  */
 export async function recordedDlmmSettings(
   change: Partial<DlmmSettingsFields> = {}
@@ -122,7 +123,6 @@ export async function recordedDlmmSettings(
   });
   const [, bump] = await findDlmmSettingsPda();
   return {
-    config: address(record.tokens[0].config),
     startingMarketCap: RECORDED_M0,
     tickSpacing: values.tickSpacing,
     floorTick: values.floorTick,

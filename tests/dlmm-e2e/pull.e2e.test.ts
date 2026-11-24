@@ -29,7 +29,12 @@
  *     bun test --conditions=react-server tests/dlmm-e2e/pull.e2e.test.ts
  */
 import { beforeAll, describe, expect, test } from "bun:test";
-import { getBase58Encoder, type Address, type Signature } from "@solana/kit";
+import {
+  getBase58Encoder,
+  type Address,
+  type KeyPairSigner,
+  type Signature,
+} from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
@@ -103,19 +108,6 @@ import {
 import { checkTrade } from "@/app/lib/trade/plan";
 import { DEFAULT_SLIPPAGE_BPS, minimumOut } from "@/app/lib/trade/quote";
 import { TradeSendError } from "@/app/lib/trade/send";
-import {
-  appendTransactionMessageInstructions,
-  createTransactionMessage,
-  getBase64EncodedWireTransaction,
-  getSignatureFromTransaction,
-  pipe,
-  setTransactionMessageConfig,
-  setTransactionMessageFeePayerSigner,
-  setTransactionMessageLifetimeUsingBlockhash,
-  signTransactionMessageWithSigners,
-  type Instruction,
-  type KeyPairSigner,
-} from "@solana/kit";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createChainHistory } from "@/app/lib/server/chain-history";
 import { settleSales } from "@/app/lib/server/launcher";
@@ -588,49 +580,6 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
     return state as typeof state & { pool: DlmmBenchPool };
   }
 
-  /** `instructions` in a version 1 transaction of `signer`'s with fixed limits, sent without the node's simulation: how it ended. */
-  async function sendUnchecked(
-    signer: KeyPairSigner,
-    instructions: readonly Instruction[]
-  ): Promise<{ signature: Signature; err: unknown }> {
-    const { value: lifetime } = await world.rpc
-      .getLatestBlockhash({ commitment: "confirmed" })
-      .send();
-    const transaction = await signTransactionMessageWithSigners(
-      setTransactionMessageConfig(
-        {
-          computeUnitLimit: 400_000,
-          loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
-        },
-        pipe(
-          createTransactionMessage({ version: 1 }),
-          (m) => setTransactionMessageFeePayerSigner(signer, m),
-          (m) => setTransactionMessageLifetimeUsingBlockhash(lifetime, m),
-          (m) => appendTransactionMessageInstructions([...instructions], m)
-        )
-      )
-    );
-    const signature = getSignatureFromTransaction(transaction);
-    await world.rpc
-      .sendTransaction(getBase64EncodedWireTransaction(transaction), {
-        encoding: "base64",
-        skipPreflight: true,
-      })
-      .send();
-    for (let attempt = 0; attempt < 120; attempt += 1) {
-      const {
-        value: [status],
-      } = await world.rpc.getSignatureStatuses([signature]).send();
-      if (
-        status?.confirmationStatus === "confirmed" ||
-        status?.confirmationStatus === "finalized"
-      )
-        return { signature, err: status.err };
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    throw new Error(`${signature} wasn't confirmed`);
-  }
-
   test(
     "after a pull, a holder with spare tokens sells exactly the largest sale back onto the floor; there the box refuses any sale, and one sent anyway is refused by DLMM Pro in the box's words",
     async () => {
@@ -688,7 +637,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         minimumOut: 1n,
         referralAccount: null,
       };
-      const refused = await sendUnchecked(
+      const refused = await world.sendUnchecked(
         early,
         await wrapTradeSwap(
           mint,
@@ -1057,7 +1006,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       minimumOut: 1n,
       referralAccount: null,
     };
-    const { err } = await sendUnchecked(
+    const { err } = await world.sendUnchecked(
       trader,
       await wrapTradeSwap(
         mint,

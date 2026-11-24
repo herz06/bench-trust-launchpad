@@ -1,6 +1,6 @@
 /**
  * Shared by the admin scripts for the launch settings (set-damm-config.ts,
- * set-template.ts, freeze-template.ts, open-launches.ts, set-dlmm-config.ts,
+ * set-template.ts, freeze-template.ts, open-launches.ts,
  * set-dlmm-template.ts, set-launch-amm.ts): load the admin's keypair, check
  * it is the global settings' admin, and send one instruction as a version 1
  * transaction.
@@ -137,23 +137,46 @@ export function launchSettings(global: Global) {
   };
 }
 
-/** Bench's DLMM Pro settings (`["dlmm_settings"]`) as they are now; null until the admin has set the config or a template. */
+/** Bench's DLMM Pro settings (`["dlmm_settings"]`) as they are now; null until the admin has set a DLMM Pro template. */
 export async function readDlmmSettings(rpc: Rpc): Promise<DlmmSettings | null> {
   const [address] = await findDlmmSettingsPda();
   const settings = await fetchMaybeDlmmSettings(rpc, address);
   return settings.exists ? settings.data : null;
 }
 
+/**
+ * Why new launches can't be switched to DLMM Pro on these settings, with
+ * what to run first; null where they can. It is the program's own condition
+ * (`set_launch_amm`: `LaunchAmmNotReady`): a DLMM Pro template, set for the
+ * starting market cap the global settings hold today. Nothing else is asked:
+ * a token's pool on DLMM Pro is its pair's launch pool, which needs no
+ * config of Meteora's.
+ */
+export function dlmmSwitchProblem(
+  settings: Pick<DlmmSettings, "startingMarketCap" | "floorSqrtPrice"> | null,
+  global: Pick<Global, "startingMarketCap">
+): string | null {
+  const readiness = dlmmSettingsReadiness(settings, global.startingMarketCap);
+  if (readiness === "ready") return null;
+  return {
+    "no-settings":
+      "there are no DLMM Pro settings yet: run scripts/set-dlmm-template.ts first",
+    "no-template":
+      "the DLMM Pro template isn't set: run scripts/set-dlmm-template.ts first",
+    stale:
+      "the DLMM Pro template was set for another starting market cap: run scripts/set-dlmm-template.ts again",
+  }[readiness];
+}
+
 /** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them today. */
 export function dlmmSettingsOutput(
   settings: DlmmSettings | null,
-  global: Global
+  global: Pick<Global, "startingMarketCap">
 ) {
   const readiness = dlmmSettingsReadiness(settings, global.startingMarketCap);
-  if (!settings) return { readiness, config: null };
+  if (!settings) return { readiness };
   return {
     readiness,
-    config: settings.config === ZERO_ADDRESS ? null : settings.config,
     templateFor: settings.startingMarketCap.toString(),
     tickSpacing: settings.tickSpacing,
     floorTick: settings.floorTick,
