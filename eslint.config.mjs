@@ -9,6 +9,10 @@ const eslintConfig = defineConfig([
   globalIgnores([
     // Default ignores of eslint-config-next:
     ".next/**",
+    // The public Docs page's build and what Cloudflare gets of it:
+    ".next-docs/**",
+    "deploy/docs-site/dist/**",
+    "**/.wrangler/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

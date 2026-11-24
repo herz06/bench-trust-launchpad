@@ -749,6 +749,20 @@ TRADE_E2E_RPC=http://127.0.0.1:8899 TRADE_E2E_PROGRAM_SO=anchor/target/deploy/be
 
 CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
 
+## The public Docs page (bench.markets/docs)
+
+The concept paper is public at https://bench.markets/docs as plain files, served by Cloudflare in front of the phase-1 app (`docs/docs-index.md`, step 9, "Changed 2026-11-24: the Docs page is public"). It is the same paper the app shows at `/docs`, without the app's header and footer.
+
+```bash
+npm run build:docs-site     # next build with DOCS_EXPORT=1, laid out in deploy/docs-site/dist
+npm run deploy:docs-site    # the build, then wrangler deploy (needs `npx wrangler@4.159.0 login` once)
+```
+
+- The build reads only the two `*.docs.tsx` files of `app/(docs-export)/` (`next.config.ts`), so nothing else of the app is in it; `scripts/build-docs-site.mjs` checks that.
+- To look at it before sending it: `npx wrangler@4.159.0 dev --config deploy/docs-site/wrangler.jsonc --port 8790`, then http://localhost:8790/docs.
+- `deploy/docs-site/wrangler.jsonc` names the two routes, `_headers` the headers sent with the files, and `worker.js` sends the clip in parts (its tests: `scripts/lib/docs-site-worker.test.ts`).
+- To take the page down: `npx wrangler@4.159.0 delete --config deploy/docs-site/wrangler.jsonc`; `/docs` is then the phase-1 app's again.
+
 ## Regenerating the Client
 
 If you modify a program, build it and regenerate its TypeScript client:
