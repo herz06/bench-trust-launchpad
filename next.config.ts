@@ -16,10 +16,8 @@ const FRAMING_HEADERS = [
   { key: "X-Frame-Options", value: "DENY" },
 ];
 
-const nextConfig: NextConfig = {
-  async headers() {
-    return [{ source: "/:path*", headers: FRAMING_HEADERS }];
-  },
+/** What every build shares; the app's own builds add the framing headers. */
+const sharedConfig: NextConfig = {
   serverExternalPackages: ["ws"],
   // Phase 1's database package (packages/db) ships TypeScript source.
   transpilePackages: ["@bench-network/db"],
@@ -38,6 +36,13 @@ const nextConfig: NextConfig = {
   },
 };
 
+const nextConfig: NextConfig = {
+  ...sharedConfig,
+  async headers() {
+    return [{ source: "/:path*", headers: FRAMING_HEADERS }];
+  },
+};
+
 /** Page and route files every build reads. */
 const PAGE_EXTENSIONS = ["tsx", "ts", "jsx", "js"];
 /**
@@ -49,7 +54,36 @@ const PAGE_EXTENSIONS = ["tsx", "ts", "jsx", "js"];
  */
 const DEV_PAGE_EXTENSIONS = ["dev.tsx", "dev.ts"];
 
+/**
+ * The public Docs page (bench.markets/docs, decided 2026-11-24): the concept
+ * paper as plain files, built by `npm run build:docs-site` (`DOCS_EXPORT=1`).
+ *
+ * That build reads only `*.docs.tsx` and `*.docs.ts` files, which is one
+ * layout and one page (app/(docs-export)/), so none of the app's pages,
+ * routes or server code is in it; the app's own builds never read those two
+ * files. It lives under `/docs`: Next prefixes its own files, and
+ * `publicPath` (app/lib/public-path.ts) the files of `public/`. A static
+ * export can't send headers, so whoever serves the files sends the framing
+ * headers above (deploy/docs-site/_headers).
+ */
+const DOCS_BASE_PATH = "/docs";
+const DOCS_PAGE_EXTENSIONS = ["docs.tsx", "docs.ts"];
+
+function docsExportConfig(): NextConfig {
+  return {
+    ...sharedConfig,
+    output: "export",
+    // Its own build folder, so that it never meets a running dev server's.
+    distDir: ".next-docs",
+    basePath: DOCS_BASE_PATH,
+    images: { unoptimized: true },
+    env: { NEXT_PUBLIC_BASE_PATH: DOCS_BASE_PATH },
+    pageExtensions: DOCS_PAGE_EXTENSIONS,
+  };
+}
+
 export default function config(phase: string): NextConfig {
+  if (process.env.DOCS_EXPORT === "1") return docsExportConfig();
   return {
     ...nextConfig,
     pageExtensions:

@@ -1,0 +1,21 @@
+# Sent with the public Docs page's files (bench.markets/docs). A static
+# export can't send headers itself, so the app's framing headers
+# (next.config.ts) are repeated here: no other site may show the page in a
+# frame. The clip's answers get theirs in worker.js.
+
+/docs
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/docs/*
+  X-Frame-Options: DENY
+  Content-Security-Policy: frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# Next names these files by their content, so a browser may keep them.
+/docs/_next/static/*
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
