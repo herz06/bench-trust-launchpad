@@ -9,6 +9,7 @@ import {
   type PreviewPage,
 } from "./docs/concept-paper";
 import { FeeModel } from "./docs/fee-model";
+import { MissingPiece } from "./docs/missing-piece";
 import {
   ConnectionsPreview,
   LeaderboardPreview,
@@ -140,7 +141,7 @@ function Block({ block }: { block: PaperBlock }) {
     case "video":
       return <Clip />;
     case "graphic":
-      return <GraphicSlot />;
+      return <MissingPiece />;
     case "fees":
       return <FeeModel />;
     case "preview":
@@ -176,15 +177,6 @@ function Clip() {
       >
         <source src="/media/ansem-clip.mp4" type="video/mp4" />
       </video>
-    </figure>
-  );
-}
-
-/** The paper's "GRAPHIC": its place until the user's graphic comes. */
-function GraphicSlot() {
-  return (
-    <figure className="docs-slot">
-      <span>The graphic comes here soon.</span>
     </figure>
   );
 }
