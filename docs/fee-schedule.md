@@ -4,7 +4,7 @@
 >
 > **Goal:** a fee on buys and sells that starts at **1.5%** and falls with market cap to **0.36%**. It's pump.fun's schedule scaled by 1.2, so every tier is above pump.fun's. Of every fee, 20% goes to Meteora and the rest is split half to the token owner, half to Bench (0.3% / 0.6% / 0.6% at 1.5%).
 >
-> **Implementation:** DAMM v2's native **Fee Market Cap Scheduler**. No custom fee code. For a token whose pool is on DLMM Pro (built beside DAMM v2 since 2026-11-20), DLMM Pro's own market-cap scheduler with the same values, and a split of 10 / 45 / 45: section 6.
+> **Implementation:** DAMM v2's native **Fee Market Cap Scheduler**. No custom fee code. For a token whose pool is on DLMM Pro (built beside DAMM v2 since 2026-11-20; the AMM Bench launches on since 2026-11-24), DLMM Pro's own market-cap scheduler with the same values and the same split, 20 / 40 / 40: section 6.
 
 ---
 
@@ -119,7 +119,7 @@ A token whose pool is on DLMM Pro (`dlmm-pro.md`) has the same schedule, from DL
 
 - **A pull's own sale** into its temporary order pays the fee too, and Meteora takes half of the fee on a limit order's fill (`dlmm-pro.md`, section 2, item 4).
 
-**Verified 2026-11-19 and 20 with test pools** at tick spacing 64 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`): the schedule's values are accepted and stored with the expiry 2^32 - 1; a buy at the start pays 1.5%; Meteora's cut is 10% through a config created by Meteora's own instruction (20% in a launch pool); the referral account received exactly a fifth of it. **[VERIFY]** with Bench's own program at tick spacing 32: the stored step, and the fee at each step's edge against the app's quote.
+**Verified 2026-11-19 and 20 with test pools** at tick spacing 64 (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`): the schedule's values are accepted and stored with the expiry 2^32 - 1; a buy at the start pays 1.5%; Meteora's cut is 10% through a config created by Meteora's own instruction (20% in a launch pool); the referral account received exactly a fifth of it. **Verified in LiteSVM 2026-11-24 with Bench's own program, in launch pools at tick spacing 32** (`tests/dlmm_launch.rs`, `dlmm_fees.rs`, `dlmm_pull.rs`): Meteora's part of a trade's fee is a fifth, and half of the fee on the fill of a pull's own order. **[VERIFY]** on devnet with Bench's own program at tick spacing 32: the stored step, and the fee at each step's edge against the app's quote.
 
 ---
 
