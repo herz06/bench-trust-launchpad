@@ -1053,28 +1053,22 @@ fn cases() -> Vec<Case> {
 
     // ---- DLMM Pro: its settings
     // A deployment whose launches are open on DAMM v2 at M0 = 100 SOL, with
-    // DLMM Pro loaded and Bench's config created there.
+    // DLMM Pro loaded.
     let dlmm_settings = || {
         let mut pad = Launchpad::before_launches(31);
         pad.open_launches_at_100_sol();
-        load_dlmm(&mut pad.env);
+        load_dlmm_program(&mut pad.env);
         pad.env
     };
-    {
-        let env = dlmm_settings();
-        let ix = set_dlmm_config_ix(&env.admin.pubkey(), &dlmm_config());
-        cases.push(admin_case("set_dlmm_config", env, ix));
-    }
     {
         let env = dlmm_settings();
         let ix = planned_dlmm_template_ix(&env.admin.pubkey());
         cases.push(admin_case("set_dlmm_template", env, ix));
     }
     {
-        // The config and the template are set: the switch can move.
+        // The template is set: the switch can move.
         let mut env = dlmm_settings();
         let admin = env.admin.insecure_clone();
-        ok(env.send(&[set_dlmm_config_ix(&admin.pubkey(), &dlmm_config())], &[&admin]));
         ok(env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
         let ix = set_launch_amm_ix(&admin.pubkey(), bench::AMM_DLMM_PRO);
         cases.push(admin_case("set_launch_amm", env, ix));
@@ -1105,14 +1099,14 @@ fn cases() -> Vec<Case> {
             before: vec![],
             ix,
             other: Some(theirs),
-            // Anyone may send the first step and pay for it. DLMM Pro creates
-            // the pool's accounts, at addresses it derives itself; Bench
-            // reads each of them back before it records them.
+            // Anyone may send the first step and pay for it. The pool is the
+            // pair's launch pool, at an address Bench derives too. DLMM Pro
+            // creates the pool's other accounts, at addresses it derives
+            // itself; Bench reads each of them back before it records them.
             rules: vec![
                 ("payer", Rule::Free),
                 ("position_nft_account", Rule::Callee),
                 ("position", Rule::Callee),
-                ("pool", Rule::Callee),
                 ("oracle", Rule::Callee),
                 ("reserve_x", Rule::Callee),
                 ("reserve_y", Rule::Callee),

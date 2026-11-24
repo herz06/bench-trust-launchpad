@@ -566,6 +566,12 @@ fn a_first_step_that_reads_back_what_the_real_dlmm_pro_creates_lands() {
 const POOL_TOKEN_Y_MINT: usize = 40;
 const POOL_RESERVE_X: usize = 72;
 const POOL_CREATOR: usize = 136;
+/// The pool's partner (the first field of `pool_partner`), a partner's share
+/// of Meteora's cut, and the pool's kind: static 0, of a dynamic config 1, a
+/// launch pool 2.
+const POOL_PARTNER: usize = 280;
+const POOL_PARTNER_FEE_BPS: usize = 568;
+const POOL_TYPE: usize = 570;
 const POOL_TICK_SPACING: usize = 564;
 const POOL_COLLECT_FEE_MODE: usize = 574;
 const POOL_HAS_BITMAP_EXTENSION: usize = 576;
@@ -581,6 +587,10 @@ fn a_first_step_refuses_a_pool_that_isn_t_what_bench_asked_for() {
         ("another token account", |pool| pool.data[POOL_RESERVE_X] ^= 1),
         ("another SOL account", |pool| pool.data[POOL_RESERVE_Y] ^= 1),
         ("another creator than the token state", |pool| pool.data[POOL_CREATOR] ^= 1),
+        ("a pool of a config, not a launch pool", |pool| pool.data[POOL_TYPE] = 1),
+        ("a pool of a static config", |pool| pool.data[POOL_TYPE] = 0),
+        ("a pool with a partner", |pool| pool.data[POOL_PARTNER] ^= 1),
+        ("a partner's share of Meteora's cut", |pool| pool.data[POOL_PARTNER_FEE_BPS] = 1),
         ("a starting price that isn't the floor", |pool| write_u128(pool, INIT_SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
         ("a price that isn't the floor", |pool| write_u128(pool, SQRT_PRICE_OFFSET, FLOOR_SQRT_PRICE + 1)),
         ("liquidity before the supply went in", |pool| write_u128(pool, LIQUIDITY_OFFSET, 1)),

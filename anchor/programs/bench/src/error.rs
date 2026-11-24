@@ -211,17 +211,21 @@ pub enum BenchError {
     // DLMM Pro's settings, pool and launch (step 11, part 2). New codes only at the end.
     #[msg("Not an AMM a launch can go to")]
     InvalidLaunchAmm,
-    #[msg("New launches can go to DLMM Pro only once its config and its template are set for the current starting market cap")]
+    #[msg("New launches can go to DLMM Pro only once its template is set for the current starting market cap")]
     LaunchAmmNotReady,
-    #[msg("Not a DLMM Pro dynamic config whose pool creator authority is this program's")]
+    // Retired 2026-11-24 with Bench's DLMM Pro config (its pools are launch
+    // pools): nothing returns it. Kept so that the codes after it keep their
+    // numbers until the errors are numbered anew.
+    #[msg("Retired: Bench has no DLMM Pro config")]
     InvalidDlmmConfig,
     #[msg("These values aren't the DLMM Pro template for the starting market cap in the settings")]
     InvalidDlmmTemplate,
-    #[msg("Bench's DLMM Pro config and template aren't both set")]
+    #[msg("Bench's DLMM Pro template isn't set")]
     DlmmSettingsNotSet,
     #[msg("The DLMM Pro template was set for another starting market cap: set it again")]
     DlmmTemplateStale,
-    #[msg("Not Bench's DLMM Pro config")]
+    // Retired 2026-11-24, as `InvalidDlmmConfig` above.
+    #[msg("Retired: Bench has no DLMM Pro config")]
     WrongDlmmConfig,
     #[msg("Not the DLMM Pro account this token's record or DLMM Pro itself names")]
     WrongDlmmAccount,

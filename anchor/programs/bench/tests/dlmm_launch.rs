@@ -37,13 +37,15 @@ mod first {
     pub const TOKEN_STATE: usize = 3;
     pub const MINT: usize = 5;
     pub const WSOL_MINT: usize = 6;
-    pub const POOL_CREATOR: usize = 8;
-    pub const DLMM_CONFIG: usize = 9;
-    pub const POSITION_NFT_MINT: usize = 10;
-    pub const POOL_AUTHORITY: usize = 19;
-    pub const DLMM_EVENT_AUTHORITY: usize = 20;
-    pub const DLMM_PROGRAM: usize = 21;
-    pub const ASSOCIATED_TOKEN_PROGRAM: usize = 24;
+    pub const TOKEN_VAULT: usize = 8;
+    pub const LAUNCH_TOKENS: usize = 9;
+    pub const LAUNCH_WSOL: usize = 10;
+    pub const POSITION_NFT_MINT: usize = 11;
+    pub const POOL: usize = 14;
+    pub const POOL_AUTHORITY: usize = 20;
+    pub const DLMM_EVENT_AUTHORITY: usize = 21;
+    pub const DLMM_PROGRAM: usize = 22;
+    pub const ASSOCIATED_TOKEN_PROGRAM: usize = 25;
 }
 
 /// Positions of the second step's accounts.
@@ -292,15 +294,17 @@ fn the_pool_carries_the_template_and_is_closed_to_everyone_but_the_program() {
     let planned = planned_pool();
     let (pool, access) = pad.dlmm_pool();
 
-    // This token's pool, through Bench's config, the token state its creator.
+    // This token's launch pool, at the address the two mints give it, the
+    // token state its creator.
+    assert_eq!(a.pool, launch_pool_pda(&pad.mint, &WSOL));
     assert_eq!((pool.token_x_mint, pool.token_y_mint), (pad.mint, WSOL));
     assert_eq!((pool.reserve_x, pool.reserve_y), (a.reserve_x, a.reserve_y));
     assert_eq!(pool.creator, token_state);
-    assert_eq!(pool.pool_type, 1, "a pool of a dynamic config");
+    assert_eq!(pool.pool_type, 2, "a launch pool");
     assert_eq!(pool.pool_status, 0);
-    // DLMM Pro names the config's pool creator, the program's own address,
-    // as the pool's partner. Bench's config gives a partner no share.
-    assert_eq!(pool.pool_partner.partner, dlmm_pool_creator());
+    // A launch pool has no partner: nobody gets a partner's share of
+    // Meteora's cut.
+    assert_eq!(pool.pool_partner.partner, Pubkey::default());
     assert_eq!(pool.partner_fee_bps, 0);
     assert_eq!((pool.pool_partner.pending_fee_x, pool.pool_partner.pending_fee_y), (0, 0));
 
@@ -410,7 +414,8 @@ fn the_launch_is_recorded_by_two_events_the_program_sends_to_itself() {
     assert_eq!(swap.pre_sqrt_price, FLOOR_SQRT_PRICE);
     let fee = dlmm_presale_fee(presale);
     assert_eq!(swap.mm_fee + swap.protocol_fee, fee);
-    assert_eq!(swap.protocol_fee, fee / 10);
+    // Meteora's cut in a launch pool: a fifth of the fee.
+    assert_eq!(swap.protocol_fee, fee / 5);
     assert_eq!((swap.host_fee, swap.partner_fee, swap.limit_order_fee), (0, 0, 0));
     assert!(swap.fees_on_input && !swap.fees_on_token_x);
 }
@@ -800,7 +805,6 @@ fn a_template_that_no_longer_matches_stops_the_first_step() {
     let a = DlmmAddresses::with_arrays(
         &pad.mint,
         &token_state_pda(&pad.owner.pubkey()),
-        &dlmm_config(),
         settings.floor_array_index,
         settings.top_array_index,
     );
@@ -817,8 +821,7 @@ fn the_first_step_needs_its_settings() {
     let (mut pad, _) = closed(&[SOL]);
     let payer = pad.env.payer.insecure_clone();
     // No instruction leads here: the switch only moves to DLMM Pro once the
-    // config and the template are set, and neither can be unset. So the test
-    // writes it.
+    // template is set, and it can't be unset. So the test writes it.
     pad.rewrite::<DlmmSettings>(dlmm_settings_pda(), |settings| settings.floor_sqrt_price = 0);
     fails_bench(try_dlmm_create_pool(&mut pad, &payer, DLMM_RENT_BUDGET), 0, BenchError::DlmmSettingsNotSet);
     assert!(pad.dlmm_record().is_none());
@@ -827,13 +830,9 @@ fn the_first_step_needs_its_settings() {
 // ------------------------------------------------------------------ only this token's accounts
 
 #[test]
-fn the_first_step_takes_only_bench_s_config_and_dlmm_pro_s_own_accounts() {
+fn the_first_step_takes_only_this_token_s_and_dlmm_pro_s_own_accounts() {
     let (mut pad, _) = closed(&[SOL]);
     let a = pad.dlmm_addresses();
-
-    // Another config of the same pool creator isn't the one in the settings.
-    let other_config = create_dynamic_config(&mut pad.env, &dlmm_pool_creator(), 1);
-    fails_bench(create_pool_with(&mut pad, first::DLMM_CONFIG, other_config), 0, BenchError::WrongDlmmConfig);
 
     // DLMM Pro's fixed accounts, the program itself and the associated token
     // program are checked by address.
@@ -850,8 +849,12 @@ fn the_first_step_takes_only_bench_s_config_and_dlmm_pro_s_own_accounts() {
     let other = Pubkey::new_unique();
     for (position, account) in [
         (first::DLMM_SETTINGS, "dlmm_settings"),
-        (first::POOL_CREATOR, "dlmm_pool_creator"),
+        (first::TOKEN_VAULT, "token_vault"),
+        (first::LAUNCH_TOKENS, "launch_tokens"),
+        (first::LAUNCH_WSOL, "launch_wsol"),
         (first::POSITION_NFT_MINT, "position_nft_mint"),
+        // The pool is the pair's launch pool, at DLMM Pro's own address for it.
+        (first::POOL, "pool"),
     ] {
         let result = create_pool_with(&mut pad, position, other);
         let err = fails_at(result, 0);

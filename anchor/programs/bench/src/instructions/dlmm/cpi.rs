@@ -107,19 +107,21 @@ impl<'a, 'info> Pool<'a, 'info> {
         }
     }
 
-    /// `initialize_pool_with_dynamic_config`: the pool through Bench's
-    /// config, whose pool creator authority must sign. `payer` pays the rent
-    /// of the pool, its oracle and its two reserves. A new pool has no bitmap
-    /// extension.
+    /// `initialize_launch_pool`: the pair's launch pool, whose address follows
+    /// from the two mints alone. `payer` pays the rent of the pool, its oracle
+    /// and its two reserves, and must own `user_token_x` and `user_token_y`,
+    /// each holding some of its token: DLMM Pro's proof that whoever creates a
+    /// launch pool holds both tokens (`InvalidTokenOwnerProof` otherwise).
+    /// Nothing is taken from either. A new pool has no bitmap extension.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    pub fn initialize_pool_with_config(
+    pub fn initialize_launch_pool(
         &self,
-        config: &AccountInfo<'info>,
         oracle: &AccountInfo<'info>,
         creator: &AccountInfo<'info>,
         payer: &AccountInfo<'info>,
-        pool_creator_authority: &AccountInfo<'info>,
+        user_token_x: &AccountInfo<'info>,
+        user_token_y: &AccountInfo<'info>,
         system_program: &AccountInfo<'info>,
         parameters: InitializePoolWithDynamicParameters,
         seeds: &[&[&[u8]]],
@@ -128,7 +130,6 @@ impl<'a, 'info> Pool<'a, 'info> {
             w(self.pool),
             r(self.mint_x),
             r(self.mint_y),
-            r(config),
             none(), // tick_array_bitmap_extension
             w(oracle),
             r(self.pool_authority),
@@ -138,14 +139,15 @@ impl<'a, 'info> Pool<'a, 'info> {
             none(), // token_badge_y
             r(creator),
             ws(payer),
-            rs(pool_creator_authority),
             r(self.token_program),
             r(self.token_program),
             r(system_program),
+            r(user_token_x),
+            r(user_token_y),
             r(self.event_authority),
             r(self.program),
         ];
-        let data = args::InitializePoolWithDynamicConfig { parameters }.data();
+        let data = args::InitializeLaunchPool { parameters }.data();
         call(
             metas,
             data,
@@ -153,16 +155,16 @@ impl<'a, 'info> Pool<'a, 'info> {
                 self.pool.clone(),
                 self.mint_x.clone(),
                 self.mint_y.clone(),
-                config.clone(),
                 oracle.clone(),
                 self.pool_authority.clone(),
                 self.reserve_x.clone(),
                 self.reserve_y.clone(),
                 creator.clone(),
                 payer.clone(),
-                pool_creator_authority.clone(),
                 self.token_program.clone(),
                 system_program.clone(),
+                user_token_x.clone(),
+                user_token_y.clone(),
                 self.event_authority.clone(),
                 self.program.clone(),
             ],

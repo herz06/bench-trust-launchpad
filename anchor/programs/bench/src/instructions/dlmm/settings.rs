@@ -1,6 +1,7 @@
 //! Bench's settings for Meteora DLMM Pro (`docs/dlmm-pro.md`, section 2,
-//! item 1): its dedicated config, the DLMM Pro template, and the switch that
-//! says which AMM new launches go to.
+//! item 1): the DLMM Pro template, and the switch that says which AMM new
+//! launches go to. Bench's pools there are launch pools, which need no config
+//! of Meteora's (decided 2026-11-24), so there is no config to set.
 //!
 //! The template's free values are the tick spacing, the floor tick, the fee
 //! step and the size of the pull's temporary order. The admin passes them,
@@ -9,27 +10,16 @@
 //! disagree with each other or with DLMM Pro's price grid.
 
 use anchor_lang::prelude::*;
-use anchor_lang::Discriminator;
-use core::mem::{offset_of, size_of};
 
 use super::math::{
     in_pool_bitmap, is_floor_tick, market_cap_at, order_capacity, sqrt_price_at_tick,
     target_increase_bps, tick_array_index, top_tick,
 };
-use crate::dlmm_pro::{self, accounts::DynamicConfig};
 use crate::error::BenchError;
-use crate::events::{DlmmConfigSet, DlmmTemplateSet, LaunchAmmSet};
+use crate::events::{DlmmTemplateSet, LaunchAmmSet};
 use crate::instructions::is_fee_step;
 use crate::state::{DlmmSettings, Global};
-use crate::{AMM_DAMM_V2, AMM_DLMM_PRO, DLMM_POOL_CREATOR_SEED, DLMM_SETTINGS_SEED, GLOBAL_SEED};
-
-/// Where a DLMM Pro dynamic config names its pool creator authority
-/// (discriminator included), and how long the account is, both from the
-/// interface file's `DynamicConfig`.
-const CONFIG_POOL_CREATOR: usize = 8 + offset_of!(DynamicConfig, pool_creator_authority);
-const CONFIG_LEN: usize = 8 + size_of::<DynamicConfig>();
-const _: () = assert!(CONFIG_POOL_CREATOR == 24);
-const _: () = assert!(CONFIG_LEN == 88);
+use crate::{AMM_DAMM_V2, AMM_DLMM_PRO, DLMM_SETTINGS_SEED, GLOBAL_SEED};
 
 /// The most a pull's temporary buy order may be: 0.01 SOL. A pull leaves a
 /// position that holds less than twice the order as it is (`docs/dlmm-pro.md`,
@@ -37,32 +27,6 @@ const _: () = assert!(CONFIG_LEN == 88);
 /// 2026-11-20 used 0.001 SOL.
 #[constant]
 pub const MAX_DLMM_ORDER_LAMPORTS: u64 = 10_000_000;
-
-/// Sets Bench's DLMM Pro config. The account must be DLMM Pro's, a dynamic
-/// config (its discriminator says so: static configs are another account
-/// type), and name this program's PDA `["dlmm_pool_creator"]` as its pool
-/// creator authority, else `InvalidDlmmConfig`. So a config no launch could
-/// use is refused here, not by the first launch. Creates the DLMM Pro
-/// settings if this is the first of the two instructions that write them.
-/// Emits `DlmmConfigSet`.
-pub fn handle_set_dlmm_config(ctx: Context<SetDlmmConfig>) -> Result<()> {
-    let dlmm_config = ctx.accounts.dlmm_config.key();
-    let (pool_creator, _) = Pubkey::find_program_address(&[DLMM_POOL_CREATOR_SEED], &crate::ID);
-    {
-        let data = ctx.accounts.dlmm_config.try_borrow_data()?;
-        require!(
-            data.len() >= CONFIG_LEN
-                && data.starts_with(DynamicConfig::DISCRIMINATOR)
-                && data[CONFIG_POOL_CREATOR..CONFIG_POOL_CREATOR + 32] == pool_creator.to_bytes(),
-            BenchError::InvalidDlmmConfig
-        );
-    }
-    let settings = &mut ctx.accounts.dlmm_settings;
-    settings.config = dlmm_config;
-    settings.bump = ctx.bumps.dlmm_settings;
-    emit!(DlmmConfigSet { dlmm_config });
-    Ok(())
-}
 
 /// Sets the DLMM Pro template for the starting market cap M0 in the global
 /// settings. Refused once the template is frozen (`TemplateIsFrozen`) and
@@ -149,9 +113,9 @@ pub fn handle_set_dlmm_template(
 }
 
 /// Sets which AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`,
-/// anything else is `InvalidLaunchAmm`. DLMM Pro only once its config and its
-/// template are set, the template for the starting market cap the global
-/// settings hold now (`LaunchAmmNotReady`). Tokens already live aren't
+/// anything else is `InvalidLaunchAmm`. DLMM Pro only once its template is
+/// set, for the starting market cap the global settings hold now
+/// (`LaunchAmmNotReady`). Tokens already live aren't
 /// touched: each launch record says which AMM its token is on. Emits
 /// `LaunchAmmSet`.
 pub fn handle_set_launch_amm(ctx: Context<SetLaunchAmm>, launch_amm: u8) -> Result<()> {
@@ -167,8 +131,7 @@ pub fn handle_set_launch_amm(ctx: Context<SetLaunchAmm>, launch_amm: u8) -> Resu
                 let data = account.try_borrow_data()?;
                 DlmmSettings::try_deserialize(&mut &data[..])
                     .map(|settings| {
-                        settings.has_config()
-                            && settings.has_template()
+                        settings.has_template()
                             && settings.starting_market_cap == starting_market_cap
                     })
                     .unwrap_or(false)
@@ -180,32 +143,6 @@ pub fn handle_set_launch_amm(ctx: Context<SetLaunchAmm>, launch_amm: u8) -> Resu
     ctx.accounts.global.launch_amm = launch_amm;
     emit!(LaunchAmmSet { launch_amm });
     Ok(())
-}
-
-#[derive(Accounts)]
-pub struct SetDlmmConfig<'info> {
-    /// The admin; pays the settings account's rent the first time.
-    #[account(mut)]
-    pub admin: Signer<'info>,
-    #[account(
-        seeds = [GLOBAL_SEED],
-        bump = global.bump,
-        has_one = admin @ BenchError::NotAdmin
-    )]
-    pub global: Account<'info, Global>,
-    #[account(
-        init_if_needed,
-        payer = admin,
-        space = DlmmSettings::SPACE,
-        seeds = [DLMM_SETTINGS_SEED],
-        bump
-    )]
-    pub dlmm_settings: Account<'info, DlmmSettings>,
-    /// CHECK: owned by DLMM Pro (checked here); its kind and its pool creator
-    /// authority are checked by the instruction.
-    #[account(owner = dlmm_pro::ID @ BenchError::InvalidDlmmConfig)]
-    pub dlmm_config: UncheckedAccount<'info>,
-    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]

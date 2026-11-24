@@ -5,7 +5,7 @@
 //! - `cpi.rs`: the calls into DLMM Pro, built from its interface file.
 //! - `layout.rs`: where Bench reads DLMM Pro's accounts and what it checks.
 //! - `math.rs`: DLMM Pro's price grid, and what the template takes from it.
-//! - `settings.rs`: Bench's DLMM Pro config, the DLMM Pro template, and the
+//! - `settings.rs`: the DLMM Pro template, and the
 //!   switch that says which AMM new launches go to.
 //! - `create_pool.rs` and `launch.rs`: the two steps of a launch.
 //! - `fees.rs`: the owner's fee claim and Bench's collection.

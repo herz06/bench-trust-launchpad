@@ -62,6 +62,10 @@ pub const BASE_FEE_MARKET_CAP_LINEAR: u8 = 3;
 pub const COLLECT_FEE_ONLY_Y: u8 = 1;
 /// Activation by timestamp (`ActivationType::Timestamp`).
 pub const ACTIVATION_TIMESTAMP: u8 = 1;
+/// A launch pool (`PoolType::LaunchPool`): keyed by its mint pair, with no
+/// config and no partner. DLMM Pro takes its protocol fee by this byte: a
+/// fifth of each fee in a launch pool.
+pub const POOL_TYPE_LAUNCH: u8 = 2;
 
 // A pool's header (discriminator included).
 const POOL_TOKEN_X_MINT: usize = 8 + offset_of!(Pool, token_x_mint);
@@ -69,10 +73,13 @@ const POOL_TOKEN_Y_MINT: usize = 8 + offset_of!(Pool, token_y_mint);
 const POOL_RESERVE_X: usize = 8 + offset_of!(Pool, reserve_x);
 const POOL_RESERVE_Y: usize = 8 + offset_of!(Pool, reserve_y);
 const POOL_CREATOR: usize = 8 + offset_of!(Pool, creator);
+const POOL_PARTNER: usize = 8 + offset_of!(Pool, pool_partner);
 const POOL_LIQUIDITY: usize = 8 + offset_of!(Pool, liquidity);
 const POOL_INIT_SQRT_PRICE: usize = 8 + offset_of!(Pool, init_sqrt_price);
 const POOL_SQRT_PRICE: usize = 8 + offset_of!(Pool, sqrt_price);
 const POOL_TICK_SPACING: usize = 8 + offset_of!(Pool, tick_spacing);
+const POOL_PARTNER_FEE_BPS: usize = 8 + offset_of!(Pool, partner_fee_bps);
+const POOL_TYPE: usize = 8 + offset_of!(Pool, pool_type);
 const POOL_COLLECT_FEE_MODE: usize = 8 + offset_of!(Pool, collect_fee_mode);
 const POOL_EXTENSIONS: usize = 8 + offset_of!(Pool, extensions);
 const POOL_HAS_BITMAP_EXTENSION: usize = 8 + offset_of!(Pool, is_bitmap_extension_initialized);
@@ -83,10 +90,13 @@ const _: () = assert!(POOL_TOKEN_Y_MINT == 40);
 const _: () = assert!(POOL_RESERVE_X == 72);
 const _: () = assert!(POOL_RESERVE_Y == 104);
 const _: () = assert!(POOL_CREATOR == 136);
+const _: () = assert!(POOL_PARTNER == 280);
 const _: () = assert!(POOL_LIQUIDITY == 328);
 const _: () = assert!(POOL_INIT_SQRT_PRICE == 344);
 const _: () = assert!(POOL_SQRT_PRICE == 360);
 const _: () = assert!(POOL_TICK_SPACING == 564);
+const _: () = assert!(POOL_PARTNER_FEE_BPS == 568);
+const _: () = assert!(POOL_TYPE == 570);
 const _: () = assert!(POOL_COLLECT_FEE_MODE == 574);
 const _: () = assert!(POOL_EXTENSIONS == 575);
 const _: () = assert!(POOL_HAS_BITMAP_EXTENSION == 576);
@@ -181,10 +191,16 @@ pub(super) struct BenchPool {
     pub reserve_x: Pubkey,
     pub reserve_y: Pubkey,
     pub creator: Pubkey,
+    /// The pool's partner (the first field of `pool_partner`): the pool
+    /// creator authority of the config a pool was made through, nobody's in
+    /// a launch pool.
+    pub partner: Pubkey,
     pub liquidity: u128,
     pub init_sqrt_price: u128,
     pub sqrt_price: u128,
     pub tick_spacing: u16,
+    pub partner_fee_bps: u16,
+    pub pool_type: u8,
     pub collect_fee_mode: u8,
     pub has_bitmap_extension: bool,
     pub whitelisted_swap: Pubkey,
@@ -212,16 +228,21 @@ impl BenchPool {
         );
         let mut spacing = [0u8; 2];
         spacing.copy_from_slice(&data[POOL_TICK_SPACING..POOL_TICK_SPACING + 2]);
+        let mut partner_fee = [0u8; 2];
+        partner_fee.copy_from_slice(&data[POOL_PARTNER_FEE_BPS..POOL_PARTNER_FEE_BPS + 2]);
         Ok(Self {
             token_x_mint: key_at(&data, POOL_TOKEN_X_MINT),
             token_y_mint: key_at(&data, POOL_TOKEN_Y_MINT),
             reserve_x: key_at(&data, POOL_RESERVE_X),
             reserve_y: key_at(&data, POOL_RESERVE_Y),
             creator: key_at(&data, POOL_CREATOR),
+            partner: key_at(&data, POOL_PARTNER),
             liquidity: u128_at(&data, POOL_LIQUIDITY),
             init_sqrt_price: u128_at(&data, POOL_INIT_SQRT_PRICE),
             sqrt_price: u128_at(&data, POOL_SQRT_PRICE),
             tick_spacing: u16::from_le_bytes(spacing),
+            partner_fee_bps: u16::from_le_bytes(partner_fee),
+            pool_type: data[POOL_TYPE],
             collect_fee_mode: data[POOL_COLLECT_FEE_MODE],
             has_bitmap_extension: data[POOL_HAS_BITMAP_EXTENSION] != 0,
             whitelisted_swap: key_at(&data, ACCESS_WHITELISTED_SWAP),
@@ -232,6 +253,17 @@ impl BenchPool {
             target_reached: data[ACCESS_TARGET_REACHED] != 0,
             target: u64_at(&data, ACCESS_TARGET),
         })
+    }
+
+    /// Whether this is a launch pool with no partner: the kind of pool Bench
+    /// creates, in which DLMM Pro takes a fifth of each fee and nobody gets a
+    /// partner's share of that. Checked when the pool is created, and only
+    /// then: a pull must not depend on bytes Meteora could come to use
+    /// otherwise.
+    pub fn is_partnerless_launch_pool(&self) -> bool {
+        self.pool_type == POOL_TYPE_LAUNCH
+            && self.partner == Pubkey::default()
+            && self.partner_fee_bps == 0
     }
 
     /// The access rule Bench gave the pool: `token_state` alone may add and

@@ -979,8 +979,7 @@ fn live_with_order(order: u64, deposits: &[u64]) -> Launchpad {
     pad.open_launches_at_100_sol();
     let admin = pad.env.admin.insecure_clone();
     let a = admin.pubkey();
-    let config = load_dlmm(&mut pad.env);
-    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+    load_dlmm_program(&mut pad.env);
     ok(pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, order)], &[&admin]));
     ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
     for amount in deposits {

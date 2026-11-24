@@ -1,15 +1,14 @@
 //! Bench's settings for Meteora DLMM Pro (`docs/dlmm-pro.md`, section 2,
-//! item 1): its dedicated config, the DLMM Pro template and the switch that
-//! says which AMM new launches go to.
+//! item 1): the DLMM Pro template and the switch that says which AMM new
+//! launches go to. There is no config to set: Bench's pools are launch pools.
 //!
-//! The config is a real one: DLMM Pro's own `create_dynamic_config` creates
-//! it in mainnet's build (`common/dlmm.rs`). The template's expected values
-//! are Meteora's SDK's (`fixtures/dlmm_math.vectors.json`).
+//! The template's expected values are Meteora's SDK's
+//! (`fixtures/dlmm_math.vectors.json`).
 
 mod common;
 
 use anchor_lang::Discriminator;
-use bench::{dlmm_pro, BenchError, DlmmConfigSet, DlmmTemplateSet, LaunchAmmSet};
+use bench::{BenchError, DlmmTemplateSet, LaunchAmmSet};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::*;
@@ -23,7 +22,7 @@ use solana_sdk::{
 /// Positions of `set_launch_amm`'s accounts.
 const SWITCH_DLMM_SETTINGS: usize = 2;
 /// The size of the DLMM Pro settings account.
-const SETTINGS_LEN: usize = 175;
+const SETTINGS_LEN: usize = 143;
 /// `MAX_DLMM_ORDER_LAMPORTS`: the most a pull's temporary order may be.
 const MAX_ORDER: u64 = 10_000_000;
 
@@ -36,13 +35,13 @@ fn text(value: &Value) -> &str {
 }
 
 /// A world whose launches are open on DAMM v2 at M0 = 100 SOL, with DLMM Pro
-/// loaded and Bench's config created, and nothing of DLMM Pro set yet.
-fn world() -> (Launchpad, Keypair, Pubkey) {
+/// loaded and nothing of DLMM Pro set yet.
+fn world() -> (Launchpad, Keypair) {
     let mut pad = Launchpad::before_launches(31);
     pad.open_launches_at_100_sol();
-    let config = load_dlmm(&mut pad.env);
+    load_dlmm_program(&mut pad.env);
     let admin = pad.env.admin.insecure_clone();
-    (pad, admin, config)
+    (pad, admin)
 }
 
 /// The step DAMM v2's template takes for `m0`: the largest with
@@ -110,92 +109,12 @@ fn the_tests_template_is_the_sdk_s() {
     assert_eq!(text(&order["halfCapacity"]), ORDER_SALE_TOKENS.to_string());
 }
 
-// ------------------------------------------------------------------ the config
-
-#[test]
-fn the_admin_sets_bench_s_config() {
-    let (mut pad, admin, config) = world();
-    assert!(pad.dlmm_settings().is_none());
-
-    // The config DLMM Pro created: this program's address its only pool
-    // creator, no permission bits, no partner share.
-    let stored: dlmm_pro::accounts::DynamicConfig = read_dlmm(&pad.env, &config);
-    assert_eq!(stored.pool_creator_authority, dlmm_pool_creator());
-    assert_eq!((stored.index, stored.permission, stored.partner_fee_bps), (0, 0, 0));
-
-    let before = pad.env.balance(&admin.pubkey());
-    let meta = ok(pad.env.send(&[set_dlmm_config_ix(&admin.pubkey(), &config)], &[&admin]));
-    logged(&meta.logs, &DlmmConfigSet { dlmm_config: config });
-    let settings = pad.dlmm_settings().expect("the settings account");
-    assert_eq!(settings.config, config);
-    assert!(settings.has_config() && !settings.has_template());
-    assert_eq!(settings.reserved, [0u8; 64]);
-    // The admin paid the settings account's rent, once.
-    let account = pad.env.svm.get_account(&dlmm_settings_pda()).unwrap();
-    assert_eq!(account.data.len(), SETTINGS_LEN);
-    assert_eq!(before - pad.env.balance(&admin.pubkey()), pad.env.rent_exempt(SETTINGS_LEN));
-
-    // Another config of Bench's replaces it and leaves the template alone.
-    ok(pad.env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
-    let template = pad.dlmm_settings().unwrap();
-    let second = create_dynamic_config(&mut pad.env, &dlmm_pool_creator(), 1);
-    let before = pad.env.balance(&admin.pubkey());
-    ok(pad.env.send(&[set_dlmm_config_ix(&admin.pubkey(), &second)], &[&admin]));
-    assert_eq!(pad.env.balance(&admin.pubkey()), before);
-    let settings = pad.dlmm_settings().unwrap();
-    assert_eq!(settings.config, second);
-    assert_eq!(settings.floor_sqrt_price, template.floor_sqrt_price);
-    assert_eq!(settings.floor_tick, template.floor_tick);
-    assert_eq!(settings.order_sale_tokens, template.order_sale_tokens);
-}
-
-#[test]
-fn only_a_dynamic_config_of_dlmm_pro_for_this_program_is_taken() {
-    let (mut pad, admin, config) = world();
-    let a = admin.pubkey();
-    let real = pad.env.svm.get_account(&config).unwrap();
-
-    // Not DLMM Pro's: DAMM v2's config, a wallet, and a copy of Bench's
-    // config under another program.
-    let copy_elsewhere = planted(&mut pad, CP_AMM, real.data.clone());
-    for other in [CONFIG, a, copy_elsewhere] {
-        fails_bench(pad.env.send(&[set_dlmm_config_ix(&a, &other)], &[&admin]), 0, BenchError::InvalidDlmmConfig);
-    }
-
-    // DLMM Pro's, but not a dynamic config: the same bytes under a pool's
-    // discriminator, and Bench's config cut short.
-    let mut as_pool = real.data.clone();
-    as_pool[..8].copy_from_slice(dlmm_pro::accounts::Pool::DISCRIMINATOR);
-    let not_a_config = planted(&mut pad, DLMM_PRO, as_pool);
-    let cut_short = planted(&mut pad, DLMM_PRO, real.data[..real.data.len() - 1].to_vec());
-    let empty = planted(&mut pad, DLMM_PRO, Vec::new());
-    for other in [not_a_config, cut_short, empty] {
-        fails_bench(pad.env.send(&[set_dlmm_config_ix(&a, &other)], &[&admin]), 0, BenchError::InvalidDlmmConfig);
-    }
-
-    // A dynamic config of DLMM Pro whose pool creator is someone else: no
-    // launch could create a pool through it.
-    let someone = Pubkey::new_unique();
-    let theirs = create_dynamic_config(&mut pad.env, &someone, 0);
-    fails_bench(pad.env.send(&[set_dlmm_config_ix(&a, &theirs)], &[&admin]), 0, BenchError::InvalidDlmmConfig);
-
-    // Only the admin sets it.
-    let stranger = Keypair::new();
-    pad.env.svm.airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL).unwrap();
-    fails_bench(
-        pad.env.send(&[set_dlmm_config_ix(&stranger.pubkey(), &config)], &[&stranger]),
-        0,
-        BenchError::NotAdmin,
-    );
-    assert!(pad.dlmm_settings().is_none());
-}
-
 // ------------------------------------------------------------------ the template
 
 #[test]
 fn the_admin_sets_the_template_and_the_program_works_out_the_rest() {
-    let (mut pad, admin, _) = world();
-    // The template comes before the config here: either creates the account.
+    let (mut pad, admin) = world();
+    // The template's first setting creates the settings account.
     let meta = ok(pad.env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
     logged(
         &meta.logs,
@@ -212,8 +131,7 @@ fn the_admin_sets_the_template_and_the_program_works_out_the_rest() {
         },
     );
     let settings = pad.dlmm_settings().unwrap();
-    assert!(settings.has_template() && !settings.has_config());
-    assert_eq!(settings.config, Pubkey::default());
+    assert!(settings.has_template());
     assert_eq!(settings.starting_market_cap, M0_100);
     assert_eq!(settings.tick_spacing, TICK_SPACING);
     assert_eq!((settings.floor_tick, settings.top_tick), (FLOOR_TICK, TOP_TICK));
@@ -234,7 +152,7 @@ fn the_admin_sets_the_template_and_the_program_works_out_the_rest() {
 
 #[test]
 fn a_template_that_doesn_t_follow_from_the_starting_market_cap_is_refused() {
-    let (mut pad, admin, _) = world();
+    let (mut pad, admin) = world();
     let a = admin.pubkey();
     let spacing = i32::from(TICK_SPACING);
     for (what, tick_spacing, floor_tick, step, order) in [
@@ -288,7 +206,7 @@ fn the_template_needs_a_starting_market_cap_and_ends_with_the_freeze() {
 
     // Once the template is frozen, the DLMM Pro template is too: as it
     // stands, or unset for good.
-    let (mut pad, admin, _) = world();
+    let (mut pad, admin) = world();
     let a = admin.pubkey();
     ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
     ok(pad.env.send(&[freeze_template_ix(&a)], &[&admin]));
@@ -299,9 +217,6 @@ fn the_template_needs_a_starting_market_cap_and_ends_with_the_freeze() {
         BenchError::TemplateIsFrozen,
     );
     assert_eq!(pad.dlmm_settings().unwrap().order_lamports, ORDER_LAMPORTS);
-    // The config isn't part of the template: it can still be set.
-    ok(pad.env.send(&[set_dlmm_config_ix(&a, &dlmm_config())], &[&admin]));
-    assert!(pad.dlmm_settings().unwrap().has_config());
 }
 
 #[test]
@@ -309,7 +224,7 @@ fn the_program_s_template_is_the_sdk_s_for_every_starting_market_cap() {
     let v = vectors();
     let templates = v["templates"].as_array().unwrap();
     assert!(templates.len() >= 20);
-    let (mut pad, admin, _) = world();
+    let (mut pad, admin) = world();
     let a = admin.pubkey();
     let mut taken = 0;
     for template in templates {
@@ -382,7 +297,7 @@ fn an_order_too_small_to_sell_into_is_refused() {
     const EXACT: u128 = 28_463_944_064_667_499_116;
     const FLOOR: i32 = 8_672;
     const STEP: u32 = 211;
-    let (mut pad, admin, _) = world();
+    let (mut pad, admin) = world();
     let a = admin.pubkey();
     ok(pad.env.send(&[set_template_ix(&a, M0, EXACT, damm_fee_step(M0))], &[&admin]));
     for order in [1, 2, 4] {
@@ -414,7 +329,7 @@ fn an_order_too_small_to_sell_into_is_refused() {
 
 #[test]
 fn the_switch_moves_to_dlmm_pro_only_once_it_can_launch_there() {
-    let (mut pad, admin, config) = world();
+    let (mut pad, admin) = world();
     let a = admin.pubkey();
     assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
     let not_ready = |pad: &mut Launchpad| {
@@ -426,12 +341,10 @@ fn the_switch_moves_to_dlmm_pro_only_once_it_can_launch_there() {
         assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
     };
 
-    // No DLMM Pro settings at all; then the config alone.
-    not_ready(&mut pad);
-    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+    // No DLMM Pro settings at all: no template to launch on.
     not_ready(&mut pad);
 
-    // With the template too, it moves.
+    // With the template, it moves: a launch pool needs no config.
     ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
     let meta = ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
     logged(&meta.logs, &LaunchAmmSet { launch_amm: bench::AMM_DLMM_PRO });
@@ -447,15 +360,6 @@ fn the_switch_moves_to_dlmm_pro_only_once_it_can_launch_there() {
     let meta = ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DAMM_V2)], &[&admin]));
     logged(&meta.logs, &LaunchAmmSet { launch_amm: bench::AMM_DAMM_V2 });
     assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
-
-    // The template alone, in another world.
-    let (mut pad, admin, _) = world();
-    ok(pad.env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
-    fails_bench(
-        pad.env.send(&[set_launch_amm_ix(&admin.pubkey(), bench::AMM_DLMM_PRO)], &[&admin]),
-        0,
-        BenchError::LaunchAmmNotReady,
-    );
 }
 
 #[test]
@@ -497,9 +401,8 @@ fn the_switch_knows_two_amms_and_one_admin() {
 
 #[test]
 fn the_switch_doesn_t_move_to_dlmm_pro_on_a_template_for_another_starting_market_cap() {
-    let (mut pad, admin, config) = world();
+    let (mut pad, admin) = world();
     let a = admin.pubkey();
-    ok(pad.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
     ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
     // The admin moves the starting market cap to 50 SOL: the DLMM Pro
     // template still stands for 100.

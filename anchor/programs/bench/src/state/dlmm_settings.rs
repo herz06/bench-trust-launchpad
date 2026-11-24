@@ -1,10 +1,11 @@
 use anchor_lang::prelude::*;
 
 /// Bench's settings for Meteora DLMM Pro (`["dlmm_settings"]`;
-/// `docs/dlmm-pro.md`, section 2, item 1): its dedicated config and the
-/// DLMM Pro template. An account of its own, because the global settings have
-/// no room for a second config address. Created by the first of
-/// `set_dlmm_config` and `set_dlmm_template`.
+/// `docs/dlmm-pro.md`, section 2, item 1): the DLMM Pro template. An account
+/// of its own, beside the global settings. Created by `set_dlmm_template`.
+/// (Until 2026-11-24 it began with the address of a dedicated config; Bench's
+/// pools are launch pools, which need none, and no such account was ever
+/// created on a public cluster.)
 ///
 /// The admin passes the template's four free values (the tick spacing, the
 /// floor tick, the fee step, the size of the pull's temporary order). The
@@ -13,10 +14,6 @@ use anchor_lang::prelude::*;
 /// disagree with each other or with DLMM Pro's price grid.
 #[account]
 pub struct DlmmSettings {
-    /// Bench's dedicated DLMM Pro dynamic config, whose pool creator authority
-    /// is this program's PDA `["dlmm_pool_creator"]`. All zero until
-    /// `set_dlmm_config`.
-    pub config: Pubkey,
     /// The starting market cap M0 (`Global.starting_market_cap`, lamports)
     /// the template below was checked against. 0 until `set_dlmm_template`. A
     /// launch refuses a template whose M0 is no longer the settings'.
@@ -56,13 +53,8 @@ pub struct DlmmSettings {
 }
 
 impl DlmmSettings {
-    /// 175 bytes.
-    pub const SPACE: usize = 8 + 32 + 8 + 2 + 4 + 4 + 16 + 8 + 4 + 8 + 8 + 4 + 4 + 1 + 64;
-
-    /// Whether the admin has set Bench's DLMM Pro config.
-    pub fn has_config(&self) -> bool {
-        self.config != Pubkey::default()
-    }
+    /// 143 bytes.
+    pub const SPACE: usize = 8 + 8 + 2 + 4 + 4 + 16 + 8 + 4 + 8 + 8 + 4 + 4 + 1 + 64;
 
     /// Whether the admin has set the DLMM Pro template.
     pub fn has_template(&self) -> bool {
@@ -70,4 +62,4 @@ impl DlmmSettings {
     }
 }
 
-const _: () = assert!(DlmmSettings::SPACE == 175);
+const _: () = assert!(DlmmSettings::SPACE == 143);

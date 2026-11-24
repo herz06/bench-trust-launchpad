@@ -1,9 +1,10 @@
 //! Shared harness for a token on Meteora DLMM Pro (`docs/dlmm-pro.md`):
-//! mainnet's DLMM Pro build (`tests/fixtures/README.md`) and Bench's config,
-//! created the way Meteora will create it, by DLMM Pro's own
-//! `create_dynamic_config`. The one thing faked is the account that lets
-//! someone call that instruction: an operator's, which only Meteora's admin
-//! can create.
+//! mainnet's DLMM Pro build (`tests/fixtures/README.md`), in which Bench's
+//! pools are launch pools and need no config of Meteora's. Where a test
+//! wants a pool of the other kind, it makes a config the way Meteora would,
+//! by DLMM Pro's own `create_dynamic_config`; the one thing faked there is
+//! the account that lets someone call that instruction: an operator's, which
+//! only Meteora's admin can create.
 //!
 //! Addresses, account layouts and instruction data follow Meteora's SDK
 //! (`@meteora-ag/dlmm-pro-sdk` 0.1.3: `src/helpers/pda.ts`, `layouts.ts`) and
@@ -83,20 +84,10 @@ pub fn dlmm_pro_bytes() -> &'static [u8] {
     })
 }
 
-/// The program's address that Bench's config names as its only pool creator.
-pub fn dlmm_pool_creator() -> Pubkey {
-    pda(&[b"dlmm_pool_creator"], &PROGRAM_ID)
-}
-
 /// DLMM Pro's dynamic config number `index` for `pool_creator`
 /// (`deriveDynamicConfig`).
 pub fn dynamic_config_pda(pool_creator: &Pubkey, index: u64) -> Pubkey {
     pda(&[b"d_config", pool_creator.as_ref(), &index.to_le_bytes()], &DLMM_PRO)
-}
-
-/// Bench's config in the tests: number 0 for the program's address.
-pub fn dlmm_config() -> Pubkey {
-    dynamic_config_pda(&dlmm_pool_creator(), 0)
 }
 
 pub fn dlmm_event_authority() -> Pubkey {
@@ -163,29 +154,6 @@ pub fn create_dynamic_config(env: &mut Env, pool_creator: &Pubkey, index: u64) -
     config
 }
 
-/// DLMM Pro and Bench's config: `dlmm_config()`.
-pub fn load_dlmm(env: &mut Env) -> Pubkey {
-    load_dlmm_program(env);
-    let config = create_dynamic_config(env, &dlmm_pool_creator(), 0);
-    assert_eq!(config, dlmm_config());
-    config
-}
-
-pub fn set_dlmm_config_ix(admin: &Pubkey, config: &Pubkey) -> Instruction {
-    Instruction {
-        program_id: PROGRAM_ID,
-        accounts: bench::accounts::SetDlmmConfig {
-            admin: *admin,
-            global: global_pda(),
-            dlmm_settings: dlmm_settings_pda(),
-            dlmm_config: *config,
-            system_program: SYSTEM_PROGRAM_ID,
-        }
-        .to_account_metas(None),
-        data: bench::instruction::SetDlmmConfig {}.data(),
-    }
-}
-
 pub fn set_dlmm_template_ix(
     admin: &Pubkey,
     tick_spacing: u16,
@@ -231,14 +199,16 @@ pub fn set_launch_amm_ix(admin: &Pubkey, launch_amm: u8) -> Instruction {
 }
 
 /// Every address a DLMM Pro launch touches for `mint`, whose token state is
-/// `token_state`, in a pool of `config` with the planned template.
+/// `token_state`, in the pair's launch pool with the planned template.
 pub struct DlmmAddresses {
     pub dlmm_pool: Pubkey,
     pub launch_record: Pubkey,
     pub payout_vault: Pubkey,
     pub launch_payer: Pubkey,
     pub launch_wsol: Pubkey,
-    pub pool_creator: Pubkey,
+    /// The token account that shows DLMM Pro one base unit of the token in
+    /// `launch_payer`'s name while the pool is created.
+    pub launch_tokens: Pubkey,
     pub position_nft_mint: Pubkey,
     pub position_nft_account: Pubkey,
     pub position: Pubkey,
@@ -257,23 +227,21 @@ pub struct DlmmAddresses {
 }
 
 impl DlmmAddresses {
-    pub fn of(mint: &Pubkey, token_state: &Pubkey, config: &Pubkey) -> Self {
-        Self::with_arrays(mint, token_state, config, FLOOR_ARRAY, TOP_ARRAY)
+    pub fn of(mint: &Pubkey, token_state: &Pubkey) -> Self {
+        Self::with_arrays(mint, token_state, FLOOR_ARRAY, TOP_ARRAY)
     }
 
-    pub fn with_arrays(mint: &Pubkey, token_state: &Pubkey, config: &Pubkey, lower: i32, upper: i32) -> Self {
+    pub fn with_arrays(mint: &Pubkey, token_state: &Pubkey, lower: i32, upper: i32) -> Self {
         let position_nft_mint = pda(&[b"dlmm_position_nft_mint", mint.as_ref()], &PROGRAM_ID);
         let order_nft_mint = pda(&[b"dlmm_order_nft_mint", mint.as_ref()], &PROGRAM_ID);
-        // DLMM Pro seeds a pool with the larger mint first (`sortMints`).
-        let (first, second) = if mint.to_bytes() > WSOL.to_bytes() { (*mint, WSOL) } else { (WSOL, *mint) };
-        let pool = pda(&[b"pool", config.as_ref(), first.as_ref(), second.as_ref()], &DLMM_PRO);
+        let pool = launch_pool_pda(mint, &WSOL);
         Self {
             dlmm_pool: dlmm_pool_pda(mint),
             launch_record: pda(&[b"launch", mint.as_ref()], &PROGRAM_ID),
             payout_vault: pda(&[b"payout_vault", mint.as_ref()], &PROGRAM_ID),
             launch_payer: pda(&[b"launch_payer", mint.as_ref()], &PROGRAM_ID),
             launch_wsol: pda(&[b"launch_wsol", mint.as_ref()], &PROGRAM_ID),
-            pool_creator: dlmm_pool_creator(),
+            launch_tokens: pda(&[b"launch_tokens", mint.as_ref()], &PROGRAM_ID),
             position_nft_mint,
             // The position's NFT sits in the owner's associated Token-2022 account.
             position_nft_account: pda(
@@ -313,6 +281,8 @@ impl DlmmAddresses {
         vec![
             ("dlmm pool record", self.dlmm_pool),
             ("launch payer", self.launch_payer),
+            ("launch tokens", self.launch_tokens),
+            ("launch wsol", self.launch_wsol),
             ("position nft mint", self.position_nft_mint),
             ("position nft account", self.position_nft_account),
             ("position", self.position),
@@ -334,6 +304,20 @@ impl DlmmAddresses {
             ("launch wsol", self.launch_wsol),
         ]
     }
+}
+
+/// The launch pool of a pair of mints (`deriveLaunchPool`): DLMM Pro's seed,
+/// then the larger mint, then the smaller (`sortMints`).
+pub fn launch_pool_pda(a: &Pubkey, b: &Pubkey) -> Pubkey {
+    let (first, second) = if a.to_bytes() > b.to_bytes() { (a, b) } else { (b, a) };
+    pda(&[b"l_pool", first.as_ref(), second.as_ref()], &DLMM_PRO)
+}
+
+/// A pool of the pair through the dynamic config `config` (`derivePool`): the
+/// kind of pool Bench doesn't make.
+pub fn config_pool_pda(config: &Pubkey, a: &Pubkey, b: &Pubkey) -> Pubkey {
+    let (first, second) = if a.to_bytes() > b.to_bytes() { (a, b) } else { (b, a) };
+    pda(&[b"pool", config.as_ref(), first.as_ref(), second.as_ref()], &DLMM_PRO)
 }
 
 /// DLMM Pro's tick array number `index` of `pool` (`deriveTickArray`).
@@ -537,8 +521,8 @@ pub fn dlmm_presale_fee(lamports: u64) -> u64 {
 impl Launchpad {
     /// A token (TT 31) whose owner can close, in a world whose new launches
     /// go to DLMM Pro: the admin has set everything `Launchpad::new` sets
-    /// (with M0 = 100 SOL), then Bench's DLMM Pro config, the planned
-    /// template and the switch.
+    /// (with M0 = 100 SOL), then the planned DLMM Pro template and the
+    /// switch.
     pub fn dlmm() -> Self {
         let mut pad = Self::before_launches(31);
         pad.open_launches_at_100_sol();
@@ -557,13 +541,11 @@ impl Launchpad {
         ok(self.env.send(&[open_launches_ix(&a)], &[&admin]));
     }
 
-    /// Loads DLMM Pro with Bench's config; the admin sets the config, the
-    /// planned template and the switch.
+    /// Loads DLMM Pro; the admin sets the planned template and the switch.
     pub fn switch_to_dlmm(&mut self) {
         let admin = self.env.admin.insecure_clone();
         let a = admin.pubkey();
-        let config = load_dlmm(&mut self.env);
-        ok(self.env.send(&[set_dlmm_config_ix(&a, &config)], &[&admin]));
+        load_dlmm_program(&mut self.env);
         ok(self.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
         ok(self.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
         assert_eq!(self.env.global().launch_amm, bench::AMM_DLMM_PRO);
@@ -588,7 +570,7 @@ impl Launchpad {
     }
 
     pub fn dlmm_addresses(&self) -> DlmmAddresses {
-        DlmmAddresses::of(&self.mint, &token_state_pda(&self.owner.pubkey()), &dlmm_config())
+        DlmmAddresses::of(&self.mint, &token_state_pda(&self.owner.pubkey()))
     }
 
     /// The launch's first step, with the planned template's tick arrays.
@@ -608,8 +590,9 @@ impl Launchpad {
                 mint: self.mint,
                 wsol_mint: WSOL,
                 launch_payer: a.launch_payer,
-                dlmm_pool_creator: a.pool_creator,
-                dlmm_config: dlmm_config(),
+                token_vault: token_vault_pda(&self.mint),
+                launch_tokens: a.launch_tokens,
+                launch_wsol: a.launch_wsol,
                 position_nft_mint: a.position_nft_mint,
                 position_nft_account: a.position_nft_account,
                 position: a.position,
