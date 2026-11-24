@@ -322,17 +322,7 @@ export async function setDlmmPoolStatus(
 export async function writeDlmmFixtures(
   rpcUrl: string,
   upgradeAuthority: Address
-): Promise<{
-  program: boolean;
-  memo: boolean;
-  /**
-   * @deprecated No config is made any more. Always the unset address (all
-   * zero, as an unset key reads in Bench's settings): nothing of DLMM Pro's
-   * lives there. Only tests/dlmm-e2e/helpers.ts still reads it, and it goes
-   * with that use.
-   */
-  config: Address;
-}> {
+): Promise<{ program: boolean; memo: boolean }> {
   let program = false;
   if (!(await accountExists(rpcUrl, DLMM_PRO_PROGRAM))) {
     await writeProgram(
@@ -343,9 +333,5 @@ export async function writeDlmmFixtures(
     );
     program = true;
   }
-  return {
-    program,
-    memo: await accountExists(rpcUrl, MEMO_PROGRAM),
-    config: address("11111111111111111111111111111111"),
-  };
+  return { program, memo: await accountExists(rpcUrl, MEMO_PROGRAM) };
 }

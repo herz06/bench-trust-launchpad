@@ -62,7 +62,7 @@ const WATCHED: readonly Watched[] = [
     name: "Meteora DLMM Pro",
     program: address("dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n"),
     fixture: "dlmm_pro.so",
-    next: "Dump it again into the fixture (anchor/programs/bench/tests/fixtures/README.md says how), check for a newer SDK and interface file, run the program's tests against it (the recorded vectors and the wrong-account outcomes will say what changed), and read what changed before a member's launch or pull depends on it.",
+    next: "Dump it again into the fixture (anchor/programs/bench/tests/fixtures/README.md says how), check for a newer SDK and interface file, run the program's tests against it (the recorded vectors and the wrong-account outcomes will say what changed), and read what changed before a member's launch or pull depends on it. Read the new interface file in particular for any way to create a launch pool, or any pool at a launch pool's address, without holding both tokens. Nobody but Bench's program can create a token's pool only because DLMM Pro asks whoever creates a launch pool to hold some of both tokens, and Bench's vault holds the whole supply until the launch: the rule is Meteora's (docs/creator-withdrawal-model.md, Known limits on DLMM Pro). The tests try the one instruction that creates a launch pool today (tests/dlmm-e2e, nobody else can create a token's pool). No test can see an instruction that doesn't exist yet.",
   },
   {
     name: "Token-2022",

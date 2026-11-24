@@ -299,7 +299,7 @@ jobs:
         run: npm run test:e2e
       # Also when the DAMM v2 suites failed, so that one run reports both.
       - if: steps.plan.outputs.e2e == 'true' && !cancelled()
-        name: Tokens on Meteora DLMM Pro end to end (v1 transactions; the launch in one transaction or two, its read-back and the payout, trades made the page's way, the market's numbers, fee claims and collections, a pull through the relay, the record of what the program did; mainnet's DLMM Pro build and Bench's config made as Meteora makes it)
+        name: Tokens on Meteora DLMM Pro end to end (v1 transactions; the launch in one transaction or two, its read-back and the payout, trades made the page's way, the market's numbers, fee claims and collections, a pull through the relay, the record of what the program did; nobody else can create a token's pool; mainnet's DLMM Pro build, in launch pools)
         env:
           DLMM_E2E_RPC: http://127.0.0.1:8897
           DLMM_E2E_PROGRAM_SO: anchor/target/deploy/bench.so

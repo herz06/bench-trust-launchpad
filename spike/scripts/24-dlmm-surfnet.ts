@@ -72,7 +72,9 @@
  *   own bitmap (told to name it, the SDK builds the same instruction);
  * - a pool whose access rule a test marked as reached by hand (a surfnet
  *   cheat code, tests/dlmm-e2e/pull.e2e.test.ts), which no swap in its
- *   history came near.
+ *   history came near. The owner's claim of such a pool pays what waits and
+ *   calls nothing in DLMM Pro (docs/dlmm-pro.md, section 2, item 6): a claim
+ *   without calls is held to its pool carrying that mark.
  *
  * Run (from spike/, with the surfnet up):
  *   RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts
@@ -2412,20 +2414,35 @@ async function callsPart(chain: Chain): Promise<void> {
         });
         continue;
       }
-      const { variant, calls: expected } = expectedCalls({
-        token,
-        name,
-        tokenState,
-        payer,
-        before,
-        vaultBefore,
-      });
-      bump(SEEN.variants, `${name}: ${variant}`);
-
       // (a) The calls, by the interface file's names.
       const calls = callsOf(steps, s).filter(
         (call) => call.program === DLMM_PRO_PROGRAM_ID.toBase58()
       );
+      // The owner's claim of a pool DLMM Pro has opened pays what waits in
+      // the token's SOL vault and calls nothing in DLMM Pro. The only opened
+      // pools on this chain are the ones a test marked as reached by hand,
+      // and the chain keeps no trace of when it did. So a claim that made no
+      // call is that claim exactly where its pool carries the mark now;
+      // anywhere else it is held to the usual two calls and fails.
+      const claimOfAnOpenedPool =
+        name === "dlmm_claim_fees" &&
+        calls.length === 0 &&
+        markedReachedByHand(token, tokenState);
+      const { variant, calls: expected } = claimOfAnOpenedPool
+        ? {
+            variant: "an opened pool: what waits, and nothing from DLMM Pro",
+            calls: [],
+          }
+        : expectedCalls({
+            token,
+            name,
+            tokenState,
+            payer,
+            before,
+            vaultBefore,
+          });
+      bump(SEEN.variants, `${name}: ${variant}`);
+
       SEEN.calls += calls.length;
       const known = calls.map((call) =>
         INSTRUCTIONS.get(call.data.subarray(0, 8).toString("hex"))
@@ -2838,6 +2855,30 @@ function poolsPart(chain: Chain): void {
         ],
       ]);
   }
+}
+
+/**
+ * Whether a token's pool carries the "reached" mark that only a test's
+ * cheat code can have written: its access rule is Bench's but for that
+ * byte, and no swap in its history took the price to the target.
+ */
+function markedReachedByHand(token: Token, tokenState: PublicKey): boolean {
+  const pool = token.accounts.pool;
+  if (!pool) return false;
+  const T = token.template;
+  const activation = decodePoolExtensionsFromData(pool.data).activation;
+  const access = accessFor(tokenState, T);
+  if (
+    activation === undefined ||
+    stable(activation) === stable(access) ||
+    !reachedByHand(activation, access)
+  )
+    return false;
+  const target = (T.floorSqrtPrice * targetOf(T)) / BigInt(MAX_BASIS_POINT);
+  const highest = token.history.highest
+    ? big(token.history.highest)
+    : T.floorSqrtPrice;
+  return highest < target;
 }
 
 /** Whether an access rule is Bench's but for the bonding curve's "reached" byte, set. */
