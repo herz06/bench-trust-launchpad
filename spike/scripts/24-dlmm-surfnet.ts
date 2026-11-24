@@ -78,6 +78,15 @@
  *
  * Run (from spike/, with the surfnet up):
  *   RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts
+ *
+ * A cluster's own state (docs/docs-index.md, step 12, On devnet): a surfnet
+ * that forks the cluster, with nothing run on it, answers with the cluster's
+ * accounts and its transactions, so the same checks then hold what Bench's
+ * program did on the cluster itself. OWN_STATE names such a run (for
+ * example `devnet-2026-11-24`); its counts go to a file of that name, beside
+ * the ones of the chains the tests left:
+ *   OWN_STATE=devnet-2026-11-24 DLMM_PRO_SO=<the cluster's DLMM Pro build> \
+ *     RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts
  */
 import fs from "fs";
 import path from "path";
@@ -166,14 +175,30 @@ const FIXTURE_FILE = OTHER_BUILD
       REPO,
       ...["anchor", "programs", "bench", "tests", "fixtures", "dlmm_pro.so"]
     );
+/**
+ * The name of a run over a cluster's own state: a surfnet that forks the
+ * cluster with nothing run on it. Lower-case letters, digits and hyphens,
+ * since it becomes part of the result file's name.
+ */
+const OWN_STATE = ownStateName(process.env.OWN_STATE);
+function ownStateName(name: string | undefined): string | undefined {
+  if (name === undefined || name === "") return undefined;
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name))
+    throw new Error(
+      "OWN_STATE must be a short name of lower-case letters, digits and hyphens, for example devnet-2026-11-24"
+    );
+  return name;
+}
 const resultFileFor = (programSha256: string) =>
   path.join(
     REPO,
     "spike",
     "results",
-    OTHER_BUILD
-      ? `24-dlmm-surfnet-${programSha256.slice(0, 8)}.json`
-      : "24-dlmm-surfnet.json"
+    OWN_STATE
+      ? `24-dlmm-surfnet-${OWN_STATE}.json`
+      : OTHER_BUILD
+        ? `24-dlmm-surfnet-${programSha256.slice(0, 8)}.json`
+        : "24-dlmm-surfnet.json"
   );
 
 // -------------------------------------------------------------- the chain
@@ -3519,8 +3544,9 @@ function printAndWrite(chain: Chain, programSha256: string): void {
   const result = {
     script: "24-dlmm-surfnet",
     sdk: `@meteora-ag/dlmm-pro-sdk ${SDK_VERSION}`,
-    chain:
-      "a local surfnet after the DLMM Pro end-to-end tests (tests/dlmm-e2e/)",
+    chain: OWN_STATE
+      ? `a local surfnet that forked a cluster, with nothing run on it: the cluster's own state (${OWN_STATE})`
+      : "a local surfnet after the DLMM Pro end-to-end tests (tests/dlmm-e2e/)",
     dlmmProgramSha256: programSha256,
     seen: {
       ...counts,
