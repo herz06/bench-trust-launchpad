@@ -5,14 +5,12 @@ name: Live mainnet programs
 # Launch reliability, item 9; dlmm-pro.md, section 2, item 6). Once a week,
 # scripts/ci/live-programs.ts compares the mainnet programs Bench's tests
 # depend on with the builds the tests run (a minute or two). Only when one of
-# them changed, or when started by hand with "tests", the end-to-end tests then
-# run against the live programs on copies of mainnet (about 23 minutes):
-# DAMM v2's and DLMM Pro's, each on a surfnet of its own. Decided 2026-11-21 to
-# save runner minutes; until then DAMM v2's tests ran every week. Bench's
-# DAMM v2 config there is the tests' own (devnet's, from the fixtures) until
-# Meteora creates the mainnet one. On DLMM Pro Bench's pools are launch pools,
-# which need no config: the tests there also try to create a token's pool as
-# a stranger would, which DLMM Pro must refuse.
+# them changed, or when started by hand with "tests", the end-to-end tests of
+# tokens on DLMM Pro then run against the live program on a copy of mainnet.
+# (Decided 2026-11-21, to save runner minutes: the tests don't run every
+# week.) Bench's pools on DLMM Pro are launch pools, which need no config: the
+# tests also try to create a token's pool as a stranger would, which DLMM Pro
+# must refuse.
 # Reads mainnet through its public endpoint; sends nothing to it.
 
 on:
@@ -120,9 +118,12 @@ jobs:
         with:
           bun-version: 1.3.14
       - run: npm ci
-      - name: Start a surfnet that forks mainnet (Surfpool; accounts fetched from mainnet as they are read)
+      # A copy of mainnet with mainnet's limit on nested calls, which a surfnet
+      # raises by default (ci.yml's program job does the same offline).
+      - name: Start a surfnet that forks mainnet (Surfpool; accounts fetched from mainnet as they are read; mainnet's nesting limit)
         run: |
-          NO_DNA=1 surfpool start --network mainnet --ci --daemon --no-deploy --airdrop-amount 0
+          NO_DNA=1 surfpool start --network mainnet --ci --daemon --no-deploy --airdrop-amount 0 \
+            --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
           for attempt in $(seq 1 60); do
             curl --silent --fail -X POST http://127.0.0.1:8899 -H 'content-type: application/json' \
               -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' && exit 0
@@ -130,45 +131,10 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      # A second copy of mainnet for DLMM Pro: where new launches go is one
-      # setting for the whole chain, and the DAMM v2 suites need it on DAMM v2.
-      # It runs with mainnet's limit on nested calls, which a surfnet raises by
-      # default (ci.yml's program job does the same offline).
-      - name: Start a second surfnet that forks mainnet, for DLMM Pro (mainnet's nesting limit)
-        run: |
-          mkdir -p "$RUNNER_TEMP/dlmm-surfnet" && cd "$RUNNER_TEMP/dlmm-surfnet"
-          NO_DNA=1 surfpool start --network mainnet --ci --daemon --no-deploy --airdrop-amount 0 \
-            --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
-          for attempt in $(seq 1 60); do
-            curl --silent --fail -X POST http://127.0.0.1:8897 -H 'content-type: application/json' \
-              -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' && exit 0
-            sleep 1
-          done
-          echo "Surfpool didn't answer on port 8897" >&2
-          exit 1
-      # The tests load Bench's program and its DAMM v2 config where the cluster
-      # lacks them, and leave DAMM v2, DLMM Pro and Token-2022 as the forks
-      # serve them: mainnet's own builds.
-      - name: DAMM v2 - the close, launch and payout; the pull and its fee claims; trades; a member's cost (end to end, live DAMM v2)
+      # The tests load Bench's program where the cluster lacks it, and leave
+      # DLMM Pro and Token-2022 as the fork serves them: mainnet's own builds.
+      - name: DLMM Pro - the close, the launch, a stranger's attempts to create a token's pool, trades, the market, claims, collections, pulls through the relay, a member's cost, a paused pool (end to end, live DLMM Pro)
         env:
-          CLOSE_LAUNCH_E2E_RPC: http://127.0.0.1:8899
-          CLOSE_LAUNCH_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-          PULL_E2E_RPC: http://127.0.0.1:8899
-          PULL_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-          TRADE_E2E_RPC: http://127.0.0.1:8899
-          TRADE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-          PORTFOLIO_E2E_RPC: http://127.0.0.1:8899
-          PORTFOLIO_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-        run: >-
-          bun test --conditions=react-server
-          ./tests/e2e/close-and-launch.e2e.test.ts
-          ./tests/e2e/pull.e2e.test.ts
-          ./tests/e2e/trade.e2e.test.ts
-          ./tests/e2e/portfolio-cost.e2e.test.ts
-      # Also when the DAMM v2 suites failed, so that one run reports both.
-      - if: ${{ !cancelled() }}
-        name: DLMM Pro - the launch, a stranger's attempts to create a token's pool, trades, the market, claims, collections, a pull through the relay, a paused pool (end to end, live DLMM Pro)
-        env:
-          DLMM_E2E_RPC: http://127.0.0.1:8897
+          DLMM_E2E_RPC: http://127.0.0.1:8899
           DLMM_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
         run: bun test --conditions=react-server ./tests/dlmm-e2e
