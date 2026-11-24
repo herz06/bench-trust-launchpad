@@ -82,6 +82,7 @@ use anchor_lang::prelude::*;
 pub mod approval;
 mod error;
 mod events;
+mod fee_schedule;
 mod instructions;
 pub mod math;
 pub mod passkey;
@@ -94,6 +95,7 @@ pub mod token_rules;
 pub use approval::ED25519_PROGRAM_ID;
 pub use error::BenchError;
 pub use events::*;
+pub use fee_schedule::*;
 pub use instructions::*;
 pub use passkey::{ClientData, PasskeyApproval, INSTRUCTIONS_SYSVAR_ID, SECP256R1_PROGRAM_ID};
 pub use state::{
@@ -231,6 +233,9 @@ const _: () = assert!(REOPEN_WAIT == 24 * 60 * 60);
 /// The launch may leave at most this many lamports of the presale unused.
 #[constant]
 pub const PRESALE_DUST_LAMPORTS: u64 = 10;
+/// The pool may leave at most this many base units of the supply in the vault
+/// (rounding in the AMM's liquidity math).
+pub const SUPPLY_DUST: u64 = 1_000;
 
 /// Domain of a registered key's approval of a pull (see `passkey::pull_challenge`).
 #[constant]

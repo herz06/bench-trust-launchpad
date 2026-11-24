@@ -11,10 +11,10 @@
 //! - `fees.rs`: the owner's fee claim and Bench's collection.
 //! - `withdraw_all.rs`: the pull.
 //!
-//! Shared with DAMM v2, in the files they were in: the passkey step of a
+//! Shared with DAMM v2, outside either AMM's files: the passkey step of a
 //! pull (`pull_keys::approve_pull`), the pull's payout (`sol.rs`), the split
-//! (`treasury::bench_share`), the fee-step check (`settings::is_fee_step`),
-//! payouts, the trusted sale and the close.
+//! (`treasury::bench_share`), the fee schedule and its step check
+//! (`fee_schedule.rs`), payouts, the trusted sale and the close.
 
 mod cpi;
 mod create_pool;

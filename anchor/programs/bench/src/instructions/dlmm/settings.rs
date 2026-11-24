@@ -17,7 +17,7 @@ use super::math::{
 };
 use crate::error::BenchError;
 use crate::events::{DlmmTemplateSet, LaunchAmmSet};
-use crate::instructions::is_fee_step;
+use crate::fee_schedule::is_fee_step;
 use crate::state::{DlmmSettings, Global};
 use crate::{AMM_DAMM_V2, AMM_DLMM_PRO, DLMM_SETTINGS_SEED, GLOBAL_SEED};
 

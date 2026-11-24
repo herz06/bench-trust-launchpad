@@ -122,7 +122,7 @@ export type AccountData = { owner: Address; data: Uint8Array };
 
 /** An address of all zeroes: how DLMM Pro writes "nobody". */
 const NOBODY = "11111111111111111111111111111111" as Address;
-/** What the program leaves in Bench's token vault at most once the supply is in the position (launch.rs: SUPPLY_DUST). */
+/** What the program leaves in Bench's token vault at most once the supply is in the position (lib.rs: SUPPLY_DUST). */
 export const SUPPLY_DUST = 1_000n;
 
 // ---------------------------------------------------------------- the template in Bench's settings

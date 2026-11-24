@@ -14,8 +14,9 @@
 //! (`tests/fixtures/dlmm_math.vectors.json`, written by
 //! `spike/scripts/22-dlmm-vectors.ts` with the SDK's functions).
 
+use crate::fee_schedule::{FEE_CLIFF_NUMERATOR, FEE_NUMBER_OF_PERIODS, FEE_REDUCTION_FACTOR, FEE_SCHEDULER_EXPIRATION};
 use crate::math::{mul_div_floor, U256};
-use crate::{FEE_CLIFF_NUMERATOR, FEE_NUMBER_OF_PERIODS, FEE_REDUCTION_FACTOR, FEE_SCHEDULER_EXPIRATION, TOTAL_SUPPLY};
+use crate::TOTAL_SUPPLY;
 
 /// The grid's ends (the SDK's `MIN_TICK_ID`, `MAX_TICK_ID`).
 pub const MIN_TICK: i32 = -443_636;
@@ -253,7 +254,7 @@ mod tests {
 
     use super::*;
     use crate::dlmm_pro;
-    use crate::instructions::is_fee_step;
+    use crate::fee_schedule::{is_fee_step, FEE_FLOOR_MARKET_CAP, FEE_MODE_MARKET_CAP_LINEAR};
     use serde_json::Value;
 
     fn vectors() -> Value {
@@ -281,7 +282,7 @@ mod tests {
         assert_eq!(number(&c["maxTickSpacing"]), i64::from(MAX_TICK_SPACING));
         assert_eq!(number(&c["maxBasisPoint"]) as u128, BPS);
         assert_eq!(big(&c["supply"]), u128::from(TOTAL_SUPPLY));
-        assert_eq!(big(&c["feeFloorMarketCap"]), u128::from(crate::FEE_FLOOR_MARKET_CAP));
+        assert_eq!(big(&c["feeFloorMarketCap"]), u128::from(FEE_FLOOR_MARKET_CAP));
         // The grid's two ends are DLMM Pro's lowest and highest price.
         assert_eq!(sqrt_price_at_tick(MIN_TICK), Some(big(&c["minSqrtPrice"])));
         assert_eq!(sqrt_price_at_tick(MAX_TICK), Some(big(&c["maxSqrtPrice"])));
@@ -520,7 +521,7 @@ mod tests {
         let cases = v["feeData"].as_array().unwrap();
         assert!(!cases.is_empty());
         for entry in cases {
-            assert_eq!(number(&entry["baseFeeMode"]), i64::from(crate::FEE_MODE_MARKET_CAP_LINEAR));
+            assert_eq!(number(&entry["baseFeeMode"]), i64::from(FEE_MODE_MARKET_CAP_LINEAR));
             assert_eq!(big(&entry["cliffFeeNumerator"]), u128::from(FEE_CLIFF_NUMERATOR));
             assert_eq!(big(&entry["reductionFactor"]), u128::from(FEE_REDUCTION_FACTOR));
             assert_eq!(number(&entry["schedulerExpirationDuration"]), i64::from(FEE_SCHEDULER_EXPIRATION));

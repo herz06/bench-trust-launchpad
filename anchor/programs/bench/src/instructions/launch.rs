@@ -40,11 +40,15 @@ use crate::cp_amm::{
 };
 use crate::error::BenchError;
 use crate::events::Launched;
+use crate::fee_schedule::{
+    FEE_CLIFF_NUMERATOR, FEE_MODE_MARKET_CAP_LINEAR, FEE_NUMBER_OF_PERIODS, FEE_REDUCTION_FACTOR,
+    FEE_SCHEDULER_EXPIRATION,
+};
 use crate::state::{Global, LaunchRecord, SalePhase, TokenState};
 use crate::{
     AMM_DAMM_V2, DAMM_POOL_CREATOR_SEED, GLOBAL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED,
     LAUNCH_WSOL_SEED, PAYOUT_VAULT_SEED, POSITION_NFT_MINT_SEED, PRESALE_DUST_LAMPORTS,
-    SALE_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, TOTAL_SUPPLY, WSOL_MINT,
+    SALE_VAULT_SEED, SUPPLY_DUST, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, TOTAL_SUPPLY, WSOL_MINT,
 };
 
 /// DAMM v2's global maximum sqrt price (Q64.64): the top of every Bench pool's range.
@@ -56,17 +60,6 @@ pub const DAMM_POOL_AUTHORITY: Pubkey = pubkey!("HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B
 pub const DAMM_EVENT_AUTHORITY: Pubkey = pubkey!("3rmHSu74h1ZcmAisVcWerTCiRDQbUrBKmcwptYGjHfet");
 /// The anchor is this fraction of the launch liquidity: 1e-4, locked for good.
 pub const ANCHOR_DIVISOR: u128 = 10_000;
-/// The pool may leave at most this many base units of the supply in the vault
-/// (rounding in DAMM v2's liquidity math).
-pub const SUPPLY_DUST: u64 = 1_000;
-
-/// The fee schedule (`docs/fee-schedule.md`): 1.5% at the start, 19 steps of
-/// 0.06% down to 0.36%, never expiring, by market cap (linear).
-pub const FEE_CLIFF_NUMERATOR: u64 = 15_000_000;
-pub const FEE_NUMBER_OF_PERIODS: u16 = 19;
-pub const FEE_REDUCTION_FACTOR: u64 = 600_000;
-pub const FEE_SCHEDULER_EXPIRATION: u32 = u32::MAX;
-pub const FEE_MODE_MARKET_CAP_LINEAR: u8 = 3;
 
 /// DAMM v2 activation type: timestamp.
 const DAMM_ACTIVATION_TIMESTAMP: u8 = 1;

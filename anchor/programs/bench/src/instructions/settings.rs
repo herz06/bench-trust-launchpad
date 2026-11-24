@@ -4,8 +4,9 @@
 //! switches: freezing the template and opening launches.
 //!
 //! M0 is the template's only free value. The admin passes the two numbers
-//! that follow from it, the program checks them, and it computes the launch
-//! liquidity itself, so the settings can't disagree with each other.
+//! that follow from it, the program checks them (`fee_schedule.rs`), and it
+//! computes the launch liquidity itself, so the settings can't disagree with
+//! each other.
 //!
 //! A handler can't carry its instruction's name: `#[program]` re-exports those
 //! at the crate root, and the clash is a warning that crashes the SBF compiler.
@@ -16,25 +17,11 @@ use anchor_lang::Discriminator;
 use crate::cp_amm;
 use crate::error::BenchError;
 use crate::events::{DammConfigSet, LaunchesOpened, TemplateFrozen, TemplateSet};
-use crate::math::{token_only_liquidity, U256};
+use crate::fee_schedule::{is_fee_step, is_starting_sqrt_price};
+use crate::math::token_only_liquidity;
 use crate::state::Global;
-use crate::{
-    DAMM_MAX_SQRT_PRICE, DAMM_POOL_CREATOR_SEED, FEE_NUMBER_OF_PERIODS, GLOBAL_SEED, TOTAL_SUPPLY,
-};
+use crate::{DAMM_MAX_SQRT_PRICE, DAMM_POOL_CREATOR_SEED, GLOBAL_SEED, TOTAL_SUPPLY};
 
-/// The market cap at which the fee reaches its floor (`docs/fee-schedule.md`):
-/// 98,240 SOL, in lamports. The fee step follows from it and M0. (The literal
-/// carries its type because the IDL build evaluates the expression on its own,
-/// where a bare number this large would be an `i32` out of range.)
-#[constant]
-pub const FEE_FLOOR_MARKET_CAP: u64 = 98_240_000_000_000_u64;
-const _: () = assert!(FEE_FLOOR_MARKET_CAP == 98_240 * 1_000_000_000);
-
-/// 100% in basis points.
-const BPS: u128 = 10_000;
-/// The step check's right-hand side: the floor's market cap times (100%)^2.
-/// About 9.8e21, far inside 128 bits.
-const FEE_STEP_LIMIT: u128 = FEE_FLOOR_MARKET_CAP as u128 * BPS * BPS;
 /// Where DAMM v2's config account names its pool creator authority: after the
 /// 8-byte discriminator and the 32-byte vault config key.
 const CONFIG_POOL_CREATOR_START: usize = 40;
@@ -51,60 +38,6 @@ const _: () = assert!(
 );
 const _: () =
     assert!(8 + core::mem::offset_of!(cp_amm::accounts::Config, config_type) == CONFIG_TYPE_OFFSET);
-/// Every valid starting price is below 2^74 (M0 is below 2^64 lamports and the
-/// supply above 2^44 base units). The bound keeps the check's products inside
-/// 256 bits.
-const SQRT_MIN_PRICE_BITS: u32 = 74;
-
-/// Whether `sqrt_min_price` is the starting price for a starting market cap
-/// of `m0` lamports, as DAMM v2 stores prices:
-/// `floor(sqrt(m0 * 2^128 / TOTAL_SUPPLY))`, lamports per base unit in Q64.64.
-///
-/// Checked without a square root or a division: with `s = sqrt_min_price`,
-/// `s^2 * supply <= m0 * 2^128 < (s + 1)^2 * supply`.
-fn is_starting_sqrt_price(m0: u64, sqrt_min_price: u128) -> bool {
-    if m0 == 0 || sqrt_min_price >> SQRT_MIN_PRICE_BITS != 0 {
-        return false;
-    }
-    let Some(next) = sqrt_min_price.checked_add(1) else {
-        return false;
-    };
-    let target = U256::new(u128::from(m0), 0);
-    let scaled = |s: u128| U256::mul_u128(s, s).checked_mul_u64(TOTAL_SUPPLY);
-    match (scaled(sqrt_min_price), scaled(next)) {
-        (Some(at), Some(above)) => at <= target && target < above,
-        _ => false,
-    }
-}
-
-/// Whether `step` is the fee scheduler's `sqrt_price_step_bps` for a starting
-/// market cap of `m0` lamports (`docs/fee-schedule.md`):
-/// `floor((sqrt(98,240 SOL / m0) - 1) * 10,000 / 19)`, so that the fee reaches
-/// its floor after 19 steps, at a market cap of 98,240 SOL.
-///
-/// Checked without a square root: `step` is the largest whole number with
-/// `(10,000 + 19 * step)^2 * m0 <= 98,240 SOL * 10,000^2`.
-///
-/// A step of 0 is refused: it would only fit an M0 within 0.4% of the floor's
-/// market cap, and a scheduler that never steps.
-///
-/// Shared with the DLMM Pro template (`docs/dlmm-pro.md`), whose scheduler
-/// takes the same step, there from its own starting market cap.
-pub(crate) fn is_fee_step(m0: u64, step: u32) -> bool {
-    if m0 == 0 || step == 0 {
-        return false;
-    }
-    let periods = u128::from(FEE_NUMBER_OF_PERIODS);
-    // 10,000 + 19 * step is below 2^37 for any 33-bit step, so its square is
-    // below 2^74: neither line can overflow.
-    let scaled = |step: u64| {
-        let ratio = BPS + periods * u128::from(step);
-        U256::mul_u128(ratio * ratio, u128::from(m0))
-    };
-    let limit = U256::from_u128(FEE_STEP_LIMIT);
-    let step = u64::from(step);
-    scaled(step) <= limit && limit < scaled(step + 1)
-}
 
 /// Liquidity of the token-only launch position: the full supply between
 /// `sqrt_min_price` and DAMM v2's maximum price (`math::token_only_liquidity`).
@@ -249,8 +182,6 @@ mod tests {
 
     use super::*;
 
-    const SOL: u64 = 1_000_000_000;
-
     /// (M0 in lamports, sqrt_min_price, fee step, launch liquidity).
     const TEMPLATES: &[(u64, u128, u32, u128)] = &[
         // 1 SOL
@@ -276,74 +207,17 @@ mod tests {
     ];
 
     #[test]
-    fn the_derived_numbers_match_python() {
-        for &(m0, sqrt, step, liquidity) in TEMPLATES {
-            assert!(is_starting_sqrt_price(m0, sqrt), "sqrt for {m0}");
-            assert!(is_fee_step(m0, step), "step for {m0}");
+    fn the_launch_liquidity_matches_python() {
+        for &(m0, sqrt, _, liquidity) in TEMPLATES {
             assert_eq!(template_liquidity(sqrt), Some(liquidity), "liquidity for {m0}");
         }
     }
 
+    /// The starting price of the largest M0 lamports can express (Python:
+    /// 17,289,002,471,137,101,386,520) still has a launch liquidity.
     #[test]
-    fn a_neighbour_of_a_derived_number_is_refused() {
-        for &(m0, sqrt, step, _) in TEMPLATES {
-            assert!(!is_starting_sqrt_price(m0, sqrt - 1), "sqrt - 1 for {m0}");
-            assert!(!is_starting_sqrt_price(m0, sqrt + 1), "sqrt + 1 for {m0}");
-            assert!(!is_fee_step(m0, step - 1), "step - 1 for {m0}");
-            assert!(!is_fee_step(m0, step + 1), "step + 1 for {m0}");
-        }
-    }
-
-    #[test]
-    fn another_market_cap_s_numbers_are_refused() {
-        let (_, sqrt_50, step_50, _) = TEMPLATES[3];
-        let (m0_1000, sqrt_1000, step_1000, _) = TEMPLATES[5];
-        assert!(!is_starting_sqrt_price(m0_1000, sqrt_50));
-        assert!(!is_fee_step(m0_1000, step_50));
-        assert!(!is_starting_sqrt_price(50 * SOL, sqrt_1000));
-        assert!(!is_fee_step(50 * SOL, step_1000));
-    }
-
-    #[test]
-    fn zero_and_absurd_values_are_refused() {
-        let (m0, sqrt, step, _) = TEMPLATES[3];
-        assert!(!is_starting_sqrt_price(0, sqrt));
-        assert!(!is_starting_sqrt_price(0, 0));
-        assert!(!is_fee_step(0, step));
-        assert!(!is_fee_step(0, 0));
-        assert!(!is_starting_sqrt_price(m0, 0));
-        assert!(!is_starting_sqrt_price(m0, 1 << 74));
-        assert!(!is_starting_sqrt_price(m0, u128::MAX));
-        assert!(!is_fee_step(m0, 0));
-        assert!(!is_fee_step(m0, u32::MAX));
-    }
-
-    /// The largest M0 lamports can express still has a starting price below
-    /// the bound (Python: 17,289,002,471,137,101,386,520, 74 bits).
-    #[test]
-    fn the_largest_market_cap_stays_inside_the_bound() {
-        let sqrt = 17_289_002_471_137_101_386_520;
-        assert!(is_starting_sqrt_price(u64::MAX, sqrt));
-        assert!(!is_starting_sqrt_price(u64::MAX, sqrt + 1));
-        assert!(!is_starting_sqrt_price(u64::MAX, sqrt - 1));
-        assert!(template_liquidity(sqrt).is_some());
-    }
-
-    /// Around the fee floor's market cap (Python): the step is 1 up to
-    /// 97,867.749250274 SOL and 0 from the next lamport on; above 98,240 SOL
-    /// no step fits at all. A market cap of 1 lamport would need a step past
-    /// 32 bits.
-    #[test]
-    fn the_fee_step_ends_where_it_would_be_zero() {
-        let last = 97_867_749_250_274;
-        assert!(is_fee_step(last, 1));
-        assert!(!is_fee_step(last + 1, 1));
-        assert!(!is_fee_step(last + 1, 0));
-        assert!(!is_fee_step(FEE_FLOOR_MARKET_CAP, 0));
-        assert!(!is_fee_step(FEE_FLOOR_MARKET_CAP + 1, 0));
-        assert!(!is_fee_step(FEE_FLOOR_MARKET_CAP + 1, 1));
-        assert!(!is_fee_step(1, u32::MAX));
-        assert!(is_fee_step(2, 3_688_718_519));
+    fn the_largest_market_cap_has_a_launch_liquidity() {
+        assert!(template_liquidity(17_289_002_471_137_101_386_520).is_some());
     }
 
     #[test]
@@ -353,17 +227,11 @@ mod tests {
         assert_eq!(template_liquidity(u128::MAX), None);
         assert_eq!(template_liquidity(0), Some(0));
     }
-
-    #[test]
-    fn the_limit_is_the_floor_s_market_cap_in_bps_squared() {
-        assert_eq!(FEE_STEP_LIMIT, 9_824_000_000_000_000_000_000);
-        assert_eq!(FEE_NUMBER_OF_PERIODS, 19);
-    }
 }
 
 #[cfg(test)]
 mod properties {
-    //! The template checks against the formula the app and the admin's
+    //! The launch liquidity against the formula the app and the admin's
     //! scripts use (`app/lib/launch-template.ts`, `launchTemplate`), in exact
     //! integers (step 10, part 2; the settings are in `crate::properties`).
 
@@ -391,54 +259,8 @@ mod properties {
         isqrt(&shifted.div_u128(u128::from(TOTAL_SUPPLY)).0)
     }
 
-    /// `launchTemplate`'s fee step: `(isqrt(98,240 SOL * 10^8 / M0) - 10,000) / 19`,
-    /// or none below one step.
-    fn ts_fee_step(m0: u64) -> Option<u128> {
-        let top = isqrt(&Big::from_u128(u128::from(FEE_FLOOR_MARKET_CAP) * 100_000_000 / u128::from(m0)));
-        let periods = u128::from(FEE_NUMBER_OF_PERIODS);
-        (top >= 10_000 + periods).then(|| (top - 10_000) / periods)
-    }
-
     proptest! {
         #![proptest_config(settings(1_000))]
-
-        #[test]
-        fn the_starting_price_check_takes_exactly_the_formula_s_price(
-            m0 in prop_oneof![1_000_000_000u64..=10_000_000_000_000, 1u64..=u64::MAX],
-        ) {
-            let price = ts_sqrt_min_price(m0);
-            prop_assert!(is_starting_sqrt_price(m0, price), "M0 {} refused its price {}", m0, price);
-            prop_assert!(!is_starting_sqrt_price(m0, price + 1));
-            prop_assert!(price == 0 || !is_starting_sqrt_price(m0, price - 1));
-        }
-
-        #[test]
-        fn the_fee_step_check_takes_exactly_the_formula_s_step(
-            // Around and above the floor's market cap too, where the formula
-            // gives no step: about 97,868 SOL up.
-            m0 in prop_oneof![
-                1_000_000_000u64..=10_000_000_000_000,
-                1u64..=FEE_FLOOR_MARKET_CAP,
-                FEE_FLOOR_MARKET_CAP - 1_000_000_000_000..=FEE_FLOOR_MARKET_CAP + 1_000_000_000_000,
-                FEE_FLOOR_MARKET_CAP..=u64::MAX,
-            ],
-        ) {
-            match ts_fee_step(m0) {
-                Some(step) if step >= 1 && step < u128::from(u32::MAX) => {
-                    let step = step as u32;
-                    prop_assert!(is_fee_step(m0, step), "M0 {} refused its step {}", m0, step);
-                    prop_assert!(!is_fee_step(m0, step + 1));
-                    prop_assert!(step == 1 || !is_fee_step(m0, step - 1));
-                }
-                // No step of the formula: the check takes none of the small ones either.
-                None => {
-                    for step in 0..64 {
-                        prop_assert!(!is_fee_step(m0, step));
-                    }
-                }
-                Some(_) => {}
-            }
-        }
 
         #[test]
         fn the_launch_liquidity_is_the_formula_s(m0 in 1_000_000_000u64..=10_000_000_000_000) {

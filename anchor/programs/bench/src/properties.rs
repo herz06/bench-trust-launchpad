@@ -10,9 +10,9 @@
 //! rather than Solana's, base64 from a bit buffer, and a JSON parser
 //! (`serde_json`) for what a browser's clientDataJSON says.
 //!
-//! The payout's share and the template checks are private to their files;
-//! their properties are at the end of `instructions/payout.rs` and
-//! `instructions/settings.rs`.
+//! The payout's share, the template checks and the launch liquidity have
+//! their properties beside them, at the end of `instructions/payout.rs`,
+//! `fee_schedule.rs` and `instructions/settings.rs`.
 
 use std::cmp::Ordering;
 

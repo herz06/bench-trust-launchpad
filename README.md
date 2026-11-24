@@ -176,7 +176,7 @@ The tests read the program from `anchor/target/deploy/bench.so` when they run, s
 
 Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it. `BENCH_SUBSTITUTION_ONLY=<instruction>` runs one instruction's cases alone against their part of the file, for trying a single change; the whole test is the one that counts.
 
-**Property tests of the pure code** (`anchor/programs/bench/src/properties.rs`, and the ends of `instructions/payout.rs` and `instructions/settings.rs`; proptest, dev only): the wide math, the launch liquidity, the template checks against `app/lib/launch-template.ts`'s formula, the fee split, the payout share, the precompiles' layout, the WebAuthn check and the challenges. In `cargo test` each runs from a fixed seed; for a longer run:
+**Property tests of the pure code** (`anchor/programs/bench/src/properties.rs`, and the ends of `fee_schedule.rs`, `instructions/payout.rs` and `instructions/settings.rs`; proptest, dev only): the wide math, the launch liquidity, the template checks against `app/lib/launch-template.ts`'s formula, the fee split, the payout share, the precompiles' layout, the WebAuthn check and the challenges. In `cargo test` each runs from a fixed seed; for a longer run:
 
 ```bash
 PROPTEST_CASES=100000 PROPTEST_RNG_SEED=random cargo test -p bench --lib
