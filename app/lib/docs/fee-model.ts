@@ -1,17 +1,19 @@
 /**
  * The fee model the Docs page draws (UI round 6, 2026-11-23; the user: a
  * static graphic, each step's percentage inside it, and who gets what). The
- * numbers are DLMM Pro's, as the concept paper describes them ("10% of the
- * fee goes to Meteora, the rest is divided 50/50"): docs/fee-schedule.md,
- * section 6.
+ * numbers are DLMM Pro's: docs/fee-schedule.md, section 6. Since 2026-11-24
+ * Bench uses no dedicated config there (the user: "change the fee to 20% for
+ * meteora, we dont use the custom config. 40% each for the token owner and
+ * bench"), so a pool is a launch pool, where Meteora takes 20%.
  *
  * - **The schedule:** 1.50% from the start, 19 steps of 0.06% down to 0.36%.
  *   Step k starts where the square root of the price has grown by k steps
  *   of `STEP_SQRT_PRICE_BPS`: at the start market cap × (1 + k × step)², so
  *   the steps are equal in the square root of the market cap. After a pull
  *   the price is back at the start, and so is the fee.
- * - **The split:** Meteora takes 10% of each fee; the position's 90% is the
- *   owner's and Bench's, half each.
+ * - **The split:** Meteora takes 20% of each fee, as on DAMM v2; the
+ *   position's 80% is the owner's and Bench's, half each: 40% of the fee to
+ *   each (through a config of Bench's it would have been 10% and 45% each).
  *
  * Display only: what a trade pays is the pool's (app/lib/dlmm/*).
  */
@@ -48,9 +50,9 @@ export function feeSteps(): FeeStep[] {
 
 /** Who gets what of each fee, in this order on the page. */
 export const FEE_SPLIT = [
-  { key: "meteora", who: "Meteora", share: 0.1 },
-  { key: "owner", who: "Token owner", share: 0.45 },
-  { key: "bench", who: "Bench", share: 0.45 },
+  { key: "meteora", who: "Meteora", share: 0.2 },
+  { key: "owner", who: "Token owner", share: 0.4 },
+  { key: "bench", who: "Bench", share: 0.4 },
 ] as const;
 
 /** A fee in basis points as a percentage: "1.50%", "0.36%". */

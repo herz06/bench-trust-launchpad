@@ -4,7 +4,9 @@
  * it ("keep the text as it is"), with two numbers brought in line with what
  * is built (the user, asked: "Fix the two numbers"): the starting market cap
  * 100.02 SOL (the paper said 100.2) and the least a sale needs to close
- * 0.001 SOL (it said 0.01). Where the paper had a placeholder ("ANSEM VIDEO",
+ * 0.001 SOL (it said 0.01). Meteora's part of each fee is 20% (the paper
+ * says 10%; the user, 2026-11-24: "change the fee to 20% for meteora, we
+ * dont use the custom config"). Where the paper had a placeholder ("ANSEM VIDEO",
  * "GRAPHIC", "FEE MODEL") the page shows the clip, the graphic and the fee
  * model; its table of contents is the page's left column (CONTENTS), as
  * written, and isn't repeated in the text. Under each part of How it works
@@ -130,7 +132,7 @@ export const PAPER: readonly PaperBlock[] = [
   { kind: "subsection", id: "fees", text: "Fees" },
   { kind: "p", text: "Bench has the following fee tiers, dependent on the market cap of the token:" },
   { kind: "fees" },
-  { kind: "p", text: "It starts at 1.5% on buys and sells and gradually gets lower. 10% of the fee goes to Meteora, the rest is divided 50/50 between the token owner and Bench. Other wallets are locked from providing liquidity in the original pool. This ensures that every dollar that goes into buying a person's token is always available for them to pull, which the model depends on. For the second reason, this way Bench/the owner are the sole LPs. This way, the revenue generated through trading goes to the owner, which lowers the temptation of pulling the liquidity, creating a strong incentive to keep the token alive." },
+  { kind: "p", text: "It starts at 1.5% on buys and sells and gradually gets lower. 20% of the fee goes to Meteora, the rest is divided 50/50 between the token owner and Bench. Other wallets are locked from providing liquidity in the original pool. This ensures that every dollar that goes into buying a person's token is always available for them to pull, which the model depends on. For the second reason, this way Bench/the owner are the sole LPs. This way, the revenue generated through trading goes to the owner, which lowers the temptation of pulling the liquidity, creating a strong incentive to keep the token alive." },
   { kind: "p", text: "On average, token owners should be able to make the same amount they would get from pulling the liquidity through trading fees every 30-60 days." },
   { kind: "subsection", id: "tt-sol", text: "TT/SOL" },
   { kind: "p", text: "Every trust token is paired with SOL. The reason why Bench chooses SOL over the US-dollar is because we expect it to significantly outperform the USD over the next 5-10 years. While the US dollar is without a doubt a much stronger and less volatile currency, we expect the Solana ecosystem to have a higher growth rate than the US economy, which the performance of the underlying currency ultimately depends on." },

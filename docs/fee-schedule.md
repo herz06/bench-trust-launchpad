@@ -105,15 +105,17 @@ Pass Bench as the referral account on trades made through Bench, so Bench also r
 
 ## 6. On DLMM Pro (decided 2026-11-20)
 
-A token whose pool is on DLMM Pro (`dlmm-pro.md`) has the same schedule, from DLMM Pro's own market-cap scheduler in its linear mode: 1.50% at the start, 19 steps of 0.06%, a step in `sqrt_price_step_bps`, the longest expiry, no dynamic fee, fees in SOL only (there the `OnlyY` mode). Three things differ:
+A token whose pool is on DLMM Pro (`dlmm-pro.md`) has the same schedule, from DLMM Pro's own market-cap scheduler in its linear mode: 1.50% at the start, 19 steps of 0.06%, a step in `sqrt_price_step_bps`, the longest expiry, no dynamic fee, fees in SOL only (there the `OnlyY` mode). Three things to know:
 
 - **The start.** The schedule counts from the pool's starting price, which on DLMM Pro is the grid price nearest `M0`: 100.017 SOL of market cap at tick spacing 32. The step follows section 1's formula from that start: **15,968**, which brings the 0.36% floor from 98,232 SOL of market cap (DAMM v2: 15,970 and 98,238 SOL). The tier boundaries are the table's to within 0.02%.
-- **Where the fee goes.** In a pool from Bench's config Meteora's protocol fee is 10% of the trading fee, not 20%, and a referral gets 20% of that: 2% of each fee. The position's 90% is split 50/50 as always (decided 2026-11-20):
+- **Where the fee goes: as on DAMM v2 (since 2026-11-24).** Bench uses no dedicated config (decided 2026-11-24, the user: "change the fee to 20% for meteora, we dont use the custom config. 40% each for the token owner and bench"), so its pools on DLMM Pro are launch pools, where Meteora's protocol fee is 20% of the trading fee and a referral gets 20% of that: 4% of each fee. The position's 80% is split 50/50 as always, so the split is section 4's:
 
-| Tier fee (traders pay) | Meteora (10%) | Owner (45%) | Bench (45%) |
+| Tier fee (traders pay) | Meteora (20%) | Owner (40%) | Bench (40%) |
 |---|---|---|---|
-| 1.50% (start) | 0.15% | 0.675% | 0.675% |
-| 0.36% (floor) | 0.036% | 0.162% | 0.162% |
+| 1.50% (start) | 0.30% | 0.60% | 0.60% |
+| 0.36% (floor) | 0.072% | 0.144% | 0.144% |
+
+  In a pool from a config of Bench's, Meteora's fee would have been 10% (the owner and Bench 45% each, the referral 2% of each fee), as decided on 2026-11-20 while a config was planned.
 
 - **A pull's own sale** into its temporary order pays the fee too, and Meteora takes half of the fee on a limit order's fill (`dlmm-pro.md`, section 2, item 4).
 
