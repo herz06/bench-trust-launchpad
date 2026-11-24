@@ -1,5 +1,5 @@
 {
-  "about": "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the bytes the SDK writes for Bench's pool: the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole instruction data of initialize_pool_with_dynamic_config (8 bytes of discriminator, then the parameters) for a pool closed to closedTo; highestTargetTheSdkTakes is the highest target the SDK's own check lets through. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
+  "about": "Vectors for the program's port of Meteora DLMM Pro's price grid and of what Bench's template takes from it (anchor/programs/bench/src/instructions/dlmm/math.rs). Every value is worked out by Meteora's SDK, or from its values with the formula named here. Numbers that don't fit a double are decimal strings; bytes are hex. tickPrices: the SDK's getSqrtPriceFromTickId, a Q64.64 sqrt price (lamports per base unit). tickArrayIndexes: the SDK's tickIndexFromId, the tick array a tick is in (128 usable ticks to an array). templates: Bench's template for a starting market cap and a tick spacing. exactSqrtPrice is floor(sqrt(startingMarketCap * 2^128 / supply)), the price DAMM v2's template starts at; exactTick the SDK's tickIdFromSqrtPrice of it; floorTick the usable tick nearest to exactTick, the lower one where two are as near; floorRule says the same without a logarithm (lowestExactSqrtPrice <= exactSqrtPrice < firstSqrtPriceAbove); topTick is floor(443636 / tickSpacing) * tickSpacing; snappedStartingMarketCap is floorSqrtPrice^2 * supply >> 128; targetIncreaseBps is topSqrtPrice * 10000 / floorSqrtPrice, rounded down; feeSqrtPriceStepBps is the largest step with (10000 + 19 * step)^2 * snappedStartingMarketCap <= 98240 SOL * 10^8, in lamports; launchLiquidity is the SDK's getLiquidityFromAmounts for the whole supply, tokens only, from the floor to the top at the floor's price. pools: for the two planned templates, the pool Bench creates, a launch pool, as the SDK's client creates one (pool.initializeLaunchPool): the 31 fee bytes (encodeMarketCapSchedulerBaseFeeData), the two activation slots' 15 bytes, and the whole of initialize_launch_pool for the pool of mint and wrapped SOL whose creator is closedTo, the one address its access rule lets add and remove liquidity: instructionData (8 bytes of discriminator, then the parameters) and instructionAccounts, its accounts in order under the interface file's names. An account the call leaves out is DLMM Pro's own address, read-only. Only payer signs; userTokenX and userTokenY are the payer's two token accounts that prove it holds some of both tokens, named to the SDK so that it builds this one instruction and nothing around it. launchPool is where the pool is (deriveLaunchPool); highestTargetTheSdkTakes is the highest target the SDK's own check lets through. launchPoolAddresses: deriveLaunchPool for a mint and wrapped SOL, for mints that sort before wrapped SOL as bytes, as every Bench mint does, and after it; each is the program address of constants.launchPoolSeed, the larger of the two mints and the smaller, under DLMM Pro, which the script checks. constants.poolTypeLaunchPool is the SDK's PoolType.LaunchPool, its name for the pool_type of a launch pool's account. feeData: the SDK's 31 fee bytes for other steps. orderCapacities: for a buy order of orderLamports at the floor, capacity is orderLamports * 2^128 / floorSqrtPrice^2, rounded down, and halfCapacity half of that, rounded down, which is what a pull sells into its own order; sdk says what the SDK's quote makes of such an order alone in a pool: the tokens that fill it, and where a sale of halfCapacity ends. positionLamports: the SOL (lamports) a removal of a whole position from the floor to the top pays when the pool stands at tick and sqrtPrice, by the SDK's getAmountsFromLiquidity with the liquidity negative, which rounds down; at the top's tick and beyond it pays the whole range, and refused names the SDK's error where the amount doesn't fit 64 bits. tokenOnlyLiquidity: the liquidity that tokens base units make from the floor to the top with the pool on its floor, tokens only, by the SDK's getLiquidityFromAmounts; refused names the SDK's error where they are too few to make any. Written by spike/scripts/22-dlmm-vectors.ts; regenerate by running it in spike/.",
   "sdk": "@meteora-ag/dlmm-pro-sdk 0.1.3",
   "interfaceFileSha256": "8c1371b059067e2a187da74c44c91ff3adac14b6b39762ba4b3231ffb2134ec2",
   "program": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
@@ -16,7 +16,9 @@
     "feeDenominator": "1000000000",
     "minFeeNumerator": "100000",
     "maxFeeNumerator": "990000000",
-    "feeFloorMarketCap": "98240000000000"
+    "feeFloorMarketCap": "98240000000000",
+    "launchPoolSeed": "l_pool",
+    "poolTypeLaunchPool": 2
   },
   "tickPrices": [
     {
@@ -6630,7 +6632,128 @@
       "openActivationData": "000000000000000000000000000000",
       "bondingCurveActivationMode": 1,
       "bondingCurveActivationData": "00000000000000852a298e71350200",
-      "instructionData": "955248c5fdfc440f03c0e1e40000000000c027090000000000603e0000ffffffff130000000000000020000129b3ba9220cfaa110000000000000000010002010000000000000000000000000000000000000000000000000000000000000000accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7000000000000000000000000000000000100000000000000852a298e71350200"
+      "instructionData": "5d0771d0cd928c5603c0e1e40000000000c027090000000000603e0000ffffffff130000000000000020000129b3ba9220cfaa110000000000000000010002010000000000000000000000000000000000000000000000000000000000000000accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7accbdc0d2d56420145ec9e62f43c0a9d974da65c45385238ad5957d80b10dda7000000000000000000000000000000000100000000000000852a298e71350200",
+      "mint": "9w2E9g3K6ehxYY2wgg163fbirTtyZcgyA2zbUSRB5Bx",
+      "payer": "GNMQL8wA6FXWTXDXnK3MMJZhXYJDvod9THeohqb84t4F",
+      "userTokenX": "95FySZAq4GXRJ6VPyxackh3Gfyj3Y8Tm8mVM2djfHkA",
+      "userTokenY": "6VPfus5GnoN26RTcFqWExw3kmRypnVCEiSgBXQXbEzmf",
+      "launchPool": "BzqVkixxVhvnLCRDkUwgwCxh3fHdjQqWYznDzBipuHbj",
+      "instructionAccounts": [
+        {
+          "name": "pool",
+          "address": "BzqVkixxVhvnLCRDkUwgwCxh3fHdjQqWYznDzBipuHbj",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "token_x_mint",
+          "address": "9w2E9g3K6ehxYY2wgg163fbirTtyZcgyA2zbUSRB5Bx",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "token_y_mint",
+          "address": "So11111111111111111111111111111111111111112",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "tick_array_bitmap_extension",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "oracle",
+          "address": "6fdKgtwbQk7qYor2B7DcZthd6b8GeFvuq6TAKS35e3BE",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "pool_authority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "reserve_x",
+          "address": "5X5w2vUnvDewLM8AXFFFwezhAcvu678TqxHDe6G38D1t",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "reserve_y",
+          "address": "5egZ68eKLNLjs9X58VobAV35BgJi7T6ExvHtW2wMuoh8",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "token_badge_x",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "token_badge_y",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "creator",
+          "address": "CdXRGh54A2NTe8RMQthSWxtod924xHq9y8ThdYViPogS",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "payer",
+          "address": "GNMQL8wA6FXWTXDXnK3MMJZhXYJDvod9THeohqb84t4F",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_x_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "token_y_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "user_token_x",
+          "address": "95FySZAq4GXRJ6VPyxackh3Gfyj3Y8Tm8mVM2djfHkA",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "user_token_y",
+          "address": "6VPfus5GnoN26RTcFqWExw3kmRypnVCEiSgBXQXbEzmf",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "event_authority",
+          "address": "6D8NF9HL6eTrheURXz9fLvrL1L7Uzfy5JAA2bCAUEN13",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "program",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        }
+      ]
     },
     {
       "tickSpacing": 64,
@@ -6648,7 +6771,154 @@
       "openActivationData": "000000000000000000000000000000",
       "bondingCurveActivationMode": 1,
       "bondingCurveActivationData": "00000000000000852a298e71350200",
-      "instructionData": "955248c5fdfc440f03c0e1e40000000000c0270900000000007b3e0000ffffffff1300000000000000400001a5f6c4892894a31100000000000000000100020100000000000000000000000000000000000000000000000000000000000000004b415bf8371526c0853677e9f934d29d6739e587cf7867be136ea27a8f8d713f4b415bf8371526c0853677e9f934d29d6739e587cf7867be136ea27a8f8d713f000000000000000000000000000000000100000000000000852a298e71350200"
+      "instructionData": "5d0771d0cd928c5603c0e1e40000000000c0270900000000007b3e0000ffffffff1300000000000000400001a5f6c4892894a31100000000000000000100020100000000000000000000000000000000000000000000000000000000000000004b415bf8371526c0853677e9f934d29d6739e587cf7867be136ea27a8f8d713f4b415bf8371526c0853677e9f934d29d6739e587cf7867be136ea27a8f8d713f000000000000000000000000000000000100000000000000852a298e71350200",
+      "mint": "LtRArNHBgzfeN83fM4L37zMscYpsUb1T9pAKkUdaKyL",
+      "payer": "8bt8rVRtkPJoT7PBDTUM5RDMTGkKQDFLLw3mHhQZyPoD",
+      "userTokenX": "8K9iL97HdEi83ugGqKW3DfrTJFEePvDo1T9w99U4vSVV",
+      "userTokenY": "FaDtw4qfDUYxe7foiVutqjJV77YypBgFuagDGbMc2vkY",
+      "launchPool": "DmqBZkU9naSX4udFuyATny4YHZD2uyKF2ZM1yatA26We",
+      "instructionAccounts": [
+        {
+          "name": "pool",
+          "address": "DmqBZkU9naSX4udFuyATny4YHZD2uyKF2ZM1yatA26We",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "token_x_mint",
+          "address": "LtRArNHBgzfeN83fM4L37zMscYpsUb1T9pAKkUdaKyL",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "token_y_mint",
+          "address": "So11111111111111111111111111111111111111112",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "tick_array_bitmap_extension",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "oracle",
+          "address": "B2Pc7DAx1Qnwnwa7A4xb47BhfPTZ1zqgcnowyxgQczd8",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "pool_authority",
+          "address": "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "reserve_x",
+          "address": "BNSaMArpJ7SjZavLCtUPq4AEy8dBCswYMhAEa6kjn8rP",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "reserve_y",
+          "address": "4TMW2UmDekqfmvBmAUGdUjD8o7E5KTK7vCSd2s3iuV3L",
+          "writable": true,
+          "signer": false
+        },
+        {
+          "name": "token_badge_x",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "token_badge_y",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "creator",
+          "address": "64mP7zh6nstw9dJYgaQMyKaUGqMLm8zJgFsdgAVPVh3k",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "payer",
+          "address": "8bt8rVRtkPJoT7PBDTUM5RDMTGkKQDFLLw3mHhQZyPoD",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "token_x_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "token_y_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "user_token_x",
+          "address": "8K9iL97HdEi83ugGqKW3DfrTJFEePvDo1T9w99U4vSVV",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "user_token_y",
+          "address": "FaDtw4qfDUYxe7foiVutqjJV77YypBgFuagDGbMc2vkY",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "event_authority",
+          "address": "6D8NF9HL6eTrheURXz9fLvrL1L7Uzfy5JAA2bCAUEN13",
+          "writable": false,
+          "signer": false
+        },
+        {
+          "name": "program",
+          "address": "dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n",
+          "writable": false,
+          "signer": false
+        }
+      ]
+    }
+  ],
+  "launchPoolAddresses": [
+    {
+      "note": "the mint sorts before wrapped SOL, as every Bench mint does: the seeds are constants.launchPoolSeed, wrapped SOL, the mint",
+      "mint": "QCQ1cHzUfjxQzhuzdnrk8HCR5Y1rsuJZGPNH6phLzqd",
+      "mintSortsBeforeWrappedSol": true,
+      "pool": "CtH1ktJ2ihkQPTMXf3ptL9j3r2cAvpfNoNkdKSz8FNYJ"
+    },
+    {
+      "note": "the mint sorts after wrapped SOL: the seeds are constants.launchPoolSeed, the mint, wrapped SOL",
+      "mint": "3oaNPTv7LeWYxycrEHgukkRGtryUZpUgvyD4JxWPqSRe",
+      "mintSortsBeforeWrappedSol": false,
+      "pool": "7vhPxNK1wRUqjY9Am5HLxLXY75HPMYMEY3NuoagNLvN"
+    },
+    {
+      "note": "the mint sorts before wrapped SOL, as every Bench mint does: the seeds are constants.launchPoolSeed, wrapped SOL, the mint",
+      "mint": "BRR6mEbhBbAiwieCC25CSJCp1sSRrefyCZD1p2sU5Y5",
+      "mintSortsBeforeWrappedSol": true,
+      "pool": "9H2xXruDCHpPtZPn7YvQXDK7jZHoV5sJ1F9FAHThPKai"
+    },
+    {
+      "note": "the mint sorts after wrapped SOL: the seeds are constants.launchPoolSeed, the mint, wrapped SOL",
+      "mint": "DnxjhunuvSCtqb7BRJsE4mkQmZAJFTnGwuoDKDzw76px",
+      "mintSortsBeforeWrappedSol": false,
+      "pool": "4EcdniBAfahVkaZP6NqL6zcm8Ex9gewMSUFdBX6hWY3h"
     }
   ],
   "feeData": [

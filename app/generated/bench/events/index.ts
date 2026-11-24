@@ -13,7 +13,6 @@ export * from "./benchPayerProposed";
 export * from "./benchPayerSet";
 export * from "./dammConfigSet";
 export * from "./deposited";
-export * from "./dlmmConfigSet";
 export * from "./dlmmPoolCreated";
 export * from "./dlmmTemplateSet";
 export * from "./feesClaimed";

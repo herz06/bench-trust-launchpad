@@ -34,7 +34,6 @@ export * from "./setAdmin";
 export * from "./setApprovalSigner";
 export * from "./setBenchPayer";
 export * from "./setDammConfig";
-export * from "./setDlmmConfig";
 export * from "./setDlmmTemplate";
 export * from "./setLaunchAmm";
 export * from "./setPasskeyOrigin";

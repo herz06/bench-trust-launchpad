@@ -213,17 +213,17 @@ export const BENCH_ERROR__WRONG_LAUNCH_AMM = 0x17d0; // 6096
 export const BENCH_ERROR__WRONG_AMM = 0x17d1; // 6097
 /** InvalidLaunchAmm: Not an AMM a launch can go to */
 export const BENCH_ERROR__INVALID_LAUNCH_AMM = 0x17d2; // 6098
-/** LaunchAmmNotReady: New launches can go to DLMM Pro only once its config and its template are set for the current starting market cap */
+/** LaunchAmmNotReady: New launches can go to DLMM Pro only once its template is set for the current starting market cap */
 export const BENCH_ERROR__LAUNCH_AMM_NOT_READY = 0x17d3; // 6099
-/** InvalidDlmmConfig: Not a DLMM Pro dynamic config whose pool creator authority is this program's */
+/** InvalidDlmmConfig: Retired: Bench has no DLMM Pro config */
 export const BENCH_ERROR__INVALID_DLMM_CONFIG = 0x17d4; // 6100
 /** InvalidDlmmTemplate: These values aren't the DLMM Pro template for the starting market cap in the settings */
 export const BENCH_ERROR__INVALID_DLMM_TEMPLATE = 0x17d5; // 6101
-/** DlmmSettingsNotSet: Bench's DLMM Pro config and template aren't both set */
+/** DlmmSettingsNotSet: Bench's DLMM Pro template isn't set */
 export const BENCH_ERROR__DLMM_SETTINGS_NOT_SET = 0x17d6; // 6102
 /** DlmmTemplateStale: The DLMM Pro template was set for another starting market cap: set it again */
 export const BENCH_ERROR__DLMM_TEMPLATE_STALE = 0x17d7; // 6103
-/** WrongDlmmConfig: Not Bench's DLMM Pro config */
+/** WrongDlmmConfig: Retired: Bench has no DLMM Pro config */
 export const BENCH_ERROR__WRONG_DLMM_CONFIG = 0x17d8; // 6104
 /** WrongDlmmAccount: Not the DLMM Pro account this token's record or DLMM Pro itself names */
 export const BENCH_ERROR__WRONG_DLMM_ACCOUNT = 0x17d9; // 6105
@@ -370,7 +370,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
     [BENCH_ERROR__DLMM_NOT_ON_FLOOR]: `The pull's sale didn't end on the pool's starting price`,
     [BENCH_ERROR__DLMM_POOL_MOVED]: `A fee claim moved the DLMM Pro pool's price or liquidity`,
-    [BENCH_ERROR__DLMM_SETTINGS_NOT_SET]: `Bench's DLMM Pro config and template aren't both set`,
+    [BENCH_ERROR__DLMM_SETTINGS_NOT_SET]: `Bench's DLMM Pro template isn't set`,
     [BENCH_ERROR__DLMM_TEMPLATE_STALE]: `The DLMM Pro template was set for another starting market cap: set it again`,
     [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
@@ -379,7 +379,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
     [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
-    [BENCH_ERROR__INVALID_DLMM_CONFIG]: `Not a DLMM Pro dynamic config whose pool creator authority is this program's`,
+    [BENCH_ERROR__INVALID_DLMM_CONFIG]: `Retired: Bench has no DLMM Pro config`,
     [BENCH_ERROR__INVALID_DLMM_TEMPLATE]: `These values aren't the DLMM Pro template for the starting market cap in the settings`,
     [BENCH_ERROR__INVALID_LAUNCH_AMM]: `Not an AMM a launch can go to`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
@@ -389,7 +389,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__INVALID_TREASURY]: `The treasury can't be the zero address or the account the fees collect in`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
-    [BENCH_ERROR__LAUNCH_AMM_NOT_READY]: `New launches can go to DLMM Pro only once its config and its template are set for the current starting market cap`,
+    [BENCH_ERROR__LAUNCH_AMM_NOT_READY]: `New launches can go to DLMM Pro only once its template is set for the current starting market cap`,
     [BENCH_ERROR__LAUNCHES_ALREADY_OPEN]: `Launches are already open`,
     [BENCH_ERROR__LAUNCHES_NOT_OPEN]: `Launches aren't open yet`,
     [BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET]: `The admin hasn't set the DAMM v2 config and the template yet`,
@@ -444,7 +444,7 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__WRONG_DAMM_CONFIG]: `Not Bench's DAMM v2 config`,
     [BENCH_ERROR__WRONG_DAMM_PROGRAM]: `Not the DAMM v2 program`,
     [BENCH_ERROR__WRONG_DLMM_ACCOUNT]: `Not the DLMM Pro account this token's record or DLMM Pro itself names`,
-    [BENCH_ERROR__WRONG_DLMM_CONFIG]: `Not Bench's DLMM Pro config`,
+    [BENCH_ERROR__WRONG_DLMM_CONFIG]: `Retired: Bench has no DLMM Pro config`,
     [BENCH_ERROR__WRONG_EVENT_AUTHORITY]: `Not DAMM v2's event authority`,
     [BENCH_ERROR__WRONG_LAUNCH_AMM]: `New launches don't go to this AMM: the settings name the other one`,
     [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,

@@ -1,12 +1,13 @@
 //! The launch on Meteora DLMM Pro, against the real program (mainnet's build,
-//! see `tests/fixtures/README.md`) and a config created by DLMM Pro's own
-//! instruction (`docs/dlmm-pro.md`, section 2, item 2;
+//! see `tests/fixtures/README.md`): each token's pool is the launch pool of
+//! the token and wrapped SOL, which needs no config of Meteora's
+//! (`docs/dlmm-pro.md`, section 2, item 2;
 //! `docs/creator-withdrawal-model.md`, Presale and launch 3).
 //!
 //! The harness (`common/dlmm.rs`) gets there the way Bench does: the admin
-//! sets what a DAMM v2 launch needs (with M0 = 100 SOL), then Bench's DLMM
-//! Pro config, the planned template (tick spacing 32) and the switch;
-//! connections deposit, and the owner closes the sale with `close_sale`.
+//! sets what a DAMM v2 launch needs (with M0 = 100 SOL), then the planned
+//! template (tick spacing 32) and the switch; connections deposit, and the
+//! owner closes the sale with `close_sale`.
 
 mod common;
 
@@ -30,6 +31,13 @@ const MAX_V1_BYTES: usize = 4096;
 const MAX_TRACE: usize = 64;
 /// A transaction's signature costs this much.
 const SIGNATURE_FEE: u64 = 5_000;
+/// The calls a launch makes when nothing was sent to its addresses
+/// beforehand, each step's own instruction included: the first step, the
+/// second, and both in one transaction. Pinned: four calls are all the room
+/// one transaction has left, and a new build of Bench's or of Meteora's that
+/// needs more must be noticed here, not on a launch.
+const FIRST_STEP_CALLS: usize = 42;
+const SECOND_STEP_CALLS: usize = 18;
 
 /// Positions of the first step's accounts, for the tests that swap one out.
 mod first {
@@ -213,6 +221,7 @@ fn both_steps_launch_in_one_transaction() {
         "both steps in one transaction: {} CU, {} of {MAX_TRACE} calls, the payer spent {} lamports",
         cost.compute_units, cost.trace, cost.payer_spent
     );
+    assert_eq!(cost.trace, FIRST_STEP_CALLS + SECOND_STEP_CALLS);
     assert!(cost.trace <= MAX_TRACE);
 }
 
@@ -227,11 +236,15 @@ fn the_two_steps_launch_in_two_transactions() {
 
     // The first step: the pool and the program's position exist, empty.
     let first = send_dlmm_create_pool(&mut pad, &payer);
+    assert_eq!(first.trace, FIRST_STEP_CALLS);
     assert_eq!(first.payer_spent, rent_of(&pad, &created_by_the_first_step(&a)) + SIGNATURE_FEE);
     assert_eq!(pad.state().phase, SalePhase::Closed);
     assert!(pad.record().is_none());
     assert!(!pad.exists(&a.payout_vault));
+    // The one base unit DLMM Pro was shown is back in the vault, and the two
+    // accounts that showed it and a lamport of wrapped SOL are gone.
     assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+    assert!(!pad.exists(&a.launch_tokens) && !pad.exists(&a.launch_wsol));
     assert_eq!(pad.env.balance(&sale_vault_pda(&pad.mint)), pad.env.rent_exempt(0) + presale);
     assert_eq!(pad.env.balance(&a.launch_payer), 0);
     let (pool, access) = pad.dlmm_pool();
@@ -403,7 +416,7 @@ fn the_launch_is_recorded_by_two_events_the_program_sends_to_itself() {
     assert_eq!(events(&cost.meta.logs), 0);
 
     // DLMM Pro's own account of the buy: the whole presale in, nothing left,
-    // 1.5% in fees of which Meteora keeps a tenth, no referral, no partner.
+    // 1.5% in fees of which Meteora keeps a fifth, no referral, no partner.
     let swaps = cpi_events::<dlmm_pro::events::EvtSwap>(&cost.meta);
     assert_eq!(swaps.len(), 1);
     let swap = &swaps[0];
@@ -451,7 +464,7 @@ fn closed_with_every_future_address_funded(presale: u64, lamports: u64) -> Launc
     // `launch_payer` is in both steps' lists.
     futures.sort();
     futures.dedup();
-    assert_eq!(futures.len(), 15);
+    assert_eq!(futures.len(), 16);
     for address in &futures {
         pad.env.send_lamports(address, lamports);
     }
@@ -488,52 +501,55 @@ fn assert_launched_despite_the_lamports(pad: &Launchpad, presale: u64, sent: u64
 fn lamports_sent_to_every_future_address_can_t_stop_the_launch() {
     let presale = 5 * SOL;
 
-    // More than each account's rent: DLMM Pro needs a call more for each
-    // account it creates, and both steps still fit one transaction.
-    let mut pad = closed_with_every_future_address_funded(presale, SOL / 5);
-    let payer = pad.env.payer.insecure_clone();
-    let cost = send_dlmm_launch(&mut pad, &payer);
-    assert_launched_despite_the_lamports(&pad, presale, SOL / 5);
-    // The fee payer got what was sent to the two accounts that only exist
-    // inside the launch, and paid no rent but for the two ticks the position
-    // adds to its tick arrays: DLMM Pro charges for an account's growth
-    // whatever the account already holds.
-    let ticks = 2 * (pad.env.rent_exempt(TICK_ARRAY_HEADER + TICK_LEN) - pad.env.rent_exempt(TICK_ARRAY_HEADER));
-    assert_eq!(cost.payer_gained, 2 * (SOL / 5) - SIGNATURE_FEE - ticks);
-    println!(
-        "every address funded above its rent: both steps {} CU, {} of {MAX_TRACE} calls",
-        cost.compute_units, cost.trace
-    );
-    assert!(cost.trace <= MAX_TRACE);
-
-    // Less than each account's rent (the least an address can be sent: the
-    // rent of an empty account): two calls more for each. Now both steps are
-    // more than the 64 calls a transaction may make ...
+    // A clean launch makes 60 of the 64 calls a transaction may make
+    // (`the_launch_stays_within_the_transaction_limits`). Lamports on the
+    // addresses DLMM Pro creates cost it a call more each when they are more
+    // than the account's rent, and two more when they are less (the least an
+    // address can be sent: the rent of an empty account). Either way both
+    // steps no longer fit one transaction ...
     let least = Launchpad::dlmm().env.rent_exempt(0);
-    let mut pad = closed_with_every_future_address_funded(presale, least);
-    let payer = pad.env.payer.insecure_clone();
-    let failed = try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
-    assert_eq!(
-        failed.err,
-        TransactionError::InstructionError(1, InstructionError::MaxInstructionTraceLengthExceeded),
-        "{}",
-        failed.meta.logs.join("\n")
-    );
-    assert_eq!(pad.state().phase, SalePhase::Closed);
-    assert!(pad.dlmm_record().is_none());
-    assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+    for (sent, label) in [(SOL / 5, "above"), (least, "below")] {
+        let mut pad = closed_with_every_future_address_funded(presale, sent);
+        let a = pad.dlmm_addresses();
+        let payer = pad.env.payer.insecure_clone();
+        let failed = try_dlmm_launch_in_one(&mut pad, &payer, DLMM_RENT_BUDGET).expect_err("more than 64 calls");
+        assert_eq!(
+            failed.err,
+            TransactionError::InstructionError(1, InstructionError::MaxInstructionTraceLengthExceeded),
+            "{}",
+            failed.meta.logs.join("\n")
+        );
+        assert_eq!(pad.state().phase, SalePhase::Closed);
+        assert!(pad.dlmm_record().is_none());
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
 
-    // ... and one after the other they land: the second step makes no more
-    // calls than without the lamports.
-    let first = send_dlmm_create_pool(&mut pad, &payer);
-    let second = send_dlmm_second_step(&mut pad, &payer);
-    assert_launched_despite_the_lamports(&pad, presale, least);
-    println!(
-        "every address funded below its rent: first step {} CU, {} calls; second step {} CU, {} calls",
-        first.compute_units, first.trace, second.compute_units, second.trace
-    );
-    assert!(first.trace <= MAX_TRACE && second.trace <= MAX_TRACE);
-    assert!(first.trace + second.trace > MAX_TRACE);
+        // ... and one after the other they land. The first step alone stays
+        // under the limit even then, and the second makes no more calls than
+        // without the lamports.
+        let first = send_dlmm_create_pool(&mut pad, &payer);
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+        assert!(!pad.exists(&a.launch_tokens) && !pad.exists(&a.launch_wsol));
+        let second = send_dlmm_second_step(&mut pad, &payer);
+        assert_launched_despite_the_lamports(&pad, presale, sent);
+        println!(
+            "every address funded {label} its rent: first step {} CU, {} calls; second step {} CU, {} calls",
+            first.compute_units, first.trace, second.compute_units, second.trace
+        );
+        assert!(first.trace <= MAX_TRACE && second.trace <= MAX_TRACE);
+        assert!(first.trace + second.trace > MAX_TRACE);
+        assert_eq!(second.trace, 18);
+
+        // The fee payer got what was sent to the three accounts that only
+        // exist inside the launch (`launch_payer` and the two the first step
+        // shows DLMM Pro), and paid no rent but for the two ticks the
+        // position adds to its tick arrays: DLMM Pro charges for an
+        // account's growth whatever the account already holds.
+        if sent > pad.env.rent_exempt(TICK_ARRAY_HEADER + 2 * TICK_LEN) {
+            let ticks =
+                2 * (pad.env.rent_exempt(TICK_ARRAY_HEADER + TICK_LEN) - pad.env.rent_exempt(TICK_ARRAY_HEADER));
+            assert_eq!(first.payer_gained, 3 * sent - SIGNATURE_FEE - ticks);
+        }
+    }
 }
 
 #[test]
@@ -553,25 +569,37 @@ fn anyone_can_send_both_steps_and_gets_the_lent_rent_back() {
 
 #[test]
 fn the_rent_budget_is_lent_not_spent() {
-    // A budget ten times as large costs the fee payer the same.
-    let mut spent = Vec::new();
+    // A budget ten times as large costs the fee payer the same: the rent of
+    // what the first step created and one signature. Each world is held to
+    // its own accounts, not to the other's: DLMM Pro names the position's
+    // NFT "Meteora Pool: " and the pool's address in base 58, which is 43 or
+    // 44 characters long, so the NFT's mint is a byte smaller for about one
+    // token in twenty.
     for budget in [DLMM_RENT_BUDGET, 10 * DLMM_RENT_BUDGET] {
         let (mut pad, _) = closed(&[SOL]);
+        let a = pad.dlmm_addresses();
         let payer = pad.env.payer.insecure_clone();
         let before = pad.env.balance(&payer.pubkey());
         ok(try_dlmm_create_pool(&mut pad, &payer, budget));
-        spent.push(before - pad.env.balance(&payer.pubkey()));
-        assert_eq!(pad.env.balance(&pad.dlmm_addresses().launch_payer), 0);
+        let spent = before - pad.env.balance(&payer.pubkey());
+        assert_eq!(spent, rent_of(&pad, &created_by_the_first_step(&a)) + SIGNATURE_FEE, "a budget of {budget}");
+        assert_eq!(pad.env.balance(&a.launch_payer), 0);
     }
-    assert_eq!(spent[0], spent[1]);
 
-    // One too small for DLMM Pro's accounts: nothing is created.
+    // One too small for DLMM Pro's accounts, and none at all: nothing is
+    // created, and the supply stays in the vault.
     let (mut pad, _) = closed(&[SOL]);
     let payer = pad.env.payer.insecure_clone();
     let a = pad.dlmm_addresses();
-    fails_at(try_dlmm_create_pool(&mut pad, &payer, 1_000_000), 0);
-    assert!(pad.dlmm_record().is_none());
-    assert!(!pad.exists(&a.pool));
+    for budget in [1_000_000, 1, 0] {
+        fails_at(try_dlmm_create_pool(&mut pad, &payer, budget), 0);
+        assert!(pad.dlmm_record().is_none());
+        for (name, address) in a.future_of_the_pool() {
+            assert!(!pad.exists(&address), "{name} exists after a budget of {budget}");
+        }
+        assert_eq!(pad.token_amount(&token_vault_pda(&pad.mint)), SUPPLY);
+        assert_eq!(pad.state().phase, SalePhase::Closed);
+    }
     // More than the fee payer has: the loan itself fails.
     let poor = Keypair::new();
     pad.env.svm.airdrop(&poor.pubkey(), SOL / 100).unwrap();
