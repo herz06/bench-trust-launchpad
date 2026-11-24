@@ -51,6 +51,8 @@ const DARK_PAIRS = `
   the two pulled rings | 1.4      | --pulled                                  | --pulled-more
   lines                | 1.25     | --ink10, --line                           | --bg
   lines                | 1.2      | --ink10, --line                           | --raised
+  scrollbars at rest   | 2        | --scroll-thumb                            | --bg, --raised
+  scrollbars in use    | 3        | --scroll-thumb-hover                      | --bg, --raised
 `;
 
 /** The 10 colors of the avatars' circles (bench-ui.tsx: `hues`). */

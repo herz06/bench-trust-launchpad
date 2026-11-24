@@ -52,6 +52,8 @@
   --muted:#7F9391;
   --faint:#AEBBB9;
   --line:#E4EAE9;
+  --scroll-thumb:rgba(0,43,47,.32);      /* a scrollbar's thumb: about 2:1 on the page (UI round 7, 2026-11-24) */
+  --scroll-thumb-hover:rgba(0,43,47,.5); /* the same under the pointer or dragged: 3:1 */
   --trackline:#AFC6C4;
   --tracktext:#668184;
   --on-ink:#fff;         /* text on an ink-colored fill: main buttons, tooltips, counts */
@@ -148,6 +150,8 @@
   --muted:#9BB0AE;
   --faint:#8BA09E;
   --line:rgba(228,239,238,.12);
+  --scroll-thumb:rgba(228,239,238,.26);
+  --scroll-thumb-hover:rgba(228,239,238,.42);
   --trackline:#3E5B5D;
   --tracktext:#93ABAD;
   --on-ink:#072023;
@@ -214,6 +218,17 @@ body{background:var(--bg);color:var(--fg);font-family:var(--font-body);font-size
 .num{font-variant-numeric:tabular-nums}
 .mono{font-family:var(--font-mono);font-size:12.5px}
 .wrap{max-width:1180px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+/* Scrollbars (UI round 7, 2026-11-24; the user: "the scroll bar should be more modern"). The page's own and every scrolling part's (the Docs page's contents, a table that scrolls sideways, a long dialog) are a slim rounded thumb in the theme's ink, with no arrows and no track: 6 px wide at rest, 8 px under the pointer or while dragged, in a 10 px gutter. Chromium and Safari draw them from the ::-webkit-scrollbar parts, and ignore those parts on an element that sets scrollbar-width or scrollbar-color, so the standard properties go only to a browser without the parts (Firefox: its thin scrollbar, in the same ink). Touch screens keep their own, which show only while scrolling. The tab rows and How it works still hide theirs (scrollbar-width:none). */
+@media (pointer:fine){
+  ::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+  ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+  ::-webkit-scrollbar-thumb{background:var(--scroll-thumb);background-clip:padding-box;border:2px solid transparent;border-radius:999px}
+  ::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:var(--scroll-thumb-hover);border-width:1px}
+  @supports not selector(::-webkit-scrollbar){
+    html{scrollbar-color:var(--scroll-thumb) transparent}
+    *{scrollbar-width:thin}
+  }
+}
 
 /* top bar */
 .top{position:sticky;top:env(safe-area-inset-top,0px);z-index:9;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
@@ -1004,7 +1019,7 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 
 /* The Docs page (UI round 6, 2026-11-23; docs-view.tsx): the user's concept paper. Its contents in a column on the left that stays in view under the header and marks the part being read; the text in the terms' measure; on a phone (up to 900 px) the contents fold into a "Contents" list under the title. Headings stop clear of the sticky header when a link jumps to them. */
 .docs{display:grid;grid-template-columns:220px minmax(0,720px);gap:56px;justify-content:center;align-items:start;padding-bottom:40px}
-.docs-toc{position:sticky;top:104px;max-height:calc(100dvh - 128px);overflow-y:auto;scrollbar-width:thin;font-size:13px}
+.docs-toc{position:sticky;top:104px;max-height:calc(100dvh - 128px);overflow-y:auto;font-size:13px}
 .docs-toc-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:1px}
 .docs-toc-list a{display:flex;gap:8px;padding:5px 10px;border-radius:8px;color:var(--ink60);text-decoration:none;line-height:1.35}
 .docs-toc-list a:hover{background:var(--soft);color:var(--ink)}
