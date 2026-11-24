@@ -12,7 +12,6 @@ import {
 import {
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
-  findDlmmPoolCreatorPda,
   findTokenStatePda,
   getDlmmCreatePoolInstructionAsync,
   getDlmmLaunchInstructionAsync,
@@ -31,6 +30,7 @@ import {
   decodeDlmmPool,
   decodeDlmmPositionArray,
   decodeDlmmTickArray,
+  isDlmmPartnerlessLaunchPool,
   type DlmmPool,
   type DlmmTick,
   type DlmmTickArray,
@@ -69,7 +69,6 @@ import {
   BASE_FEE_MARKET_CAP_LINEAR,
   COLLECT_FEE_ONLY_Y,
   DLMM_PRO_PROGRAM_ADDRESS,
-  POOL_TYPE_DYNAMIC,
 } from "../dlmm/program";
 import {
   isUsableTick,
@@ -182,9 +181,9 @@ async function ofMint(
 
 /**
  * `dlmm_create_pool` for `owner`'s token `mint`, paid by `payer` (any fee
- * payer: the step is permissionless). The pool goes through the config in
- * Bench's DLMM Pro settings, and its tick arrays are the template's: every
- * account follows from the mint and those settings. The program builds every
+ * payer: the step is permissionless). The pool is the launch pool of the
+ * token and wrapped SOL, and its tick arrays are the template's: every
+ * account follows from the mint and the settings. The program builds every
  * parameter of the pool itself; `rentBudget` is all it takes, lent for DLMM
  * Pro's new accounts and given back.
  */
@@ -193,10 +192,7 @@ export async function buildDlmmCreatePoolInstruction(
     payer: Address;
     owner: Address;
     mint: Address;
-    settings: Pick<
-      DlmmSettings,
-      "config" | "floorArrayIndex" | "topArrayIndex"
-    >;
+    settings: Pick<DlmmSettings, "floorArrayIndex" | "topArrayIndex">;
     rentBudget?: bigint;
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
@@ -205,7 +201,6 @@ export async function buildDlmmCreatePoolInstruction(
     {
       mint: input.mint,
       owner: input.owner,
-      config: input.settings.config,
       floorArrayIndex: input.settings.floorArrayIndex,
       topArrayIndex: input.settings.topArrayIndex,
     },
@@ -218,7 +213,9 @@ export async function buildDlmmCreatePoolInstruction(
       dlmmPool: a.dlmmPoolRecord,
       mint: input.mint,
       launchPayer: a.launchPayer,
-      dlmmConfig: input.settings.config,
+      tokenVault: a.tokenVault,
+      launchTokens: a.launchTokens,
+      launchWsol: a.launchWsol,
       positionNftMint: a.positionNftMint,
       positionNftAccount: a.positionNftAccount,
       position: a.position,
@@ -348,8 +345,9 @@ const NOBODY = "11111111111111111111111111111111" as Address;
  *   usable tick as its top, and DLMM Pro's own price for the floor;
  * - `pool`: the pool reads as a Bench pool, with both tick arrays and the
  *   position, in the app's own reader (dlmm/pool.ts), the one every page uses;
- * - `pool-creator`: the token state created it, through the config whose
- *   pool creator is the program's `["dlmm_pool_creator"]`;
+ * - `pool-creator`: the token state created it, as a launch pool with no
+ *   partner (so Meteora's part of each fee is a fifth, none of it a
+ *   partner's);
  * - `pool-closed`: closed to everyone but the token state, nobody named for
  *   swaps, swaps open from the start, the rest only at the template's target,
  *   not reached;
@@ -577,7 +575,6 @@ export async function verifyDlmmLaunch(
     expected.mint,
     programAddress
   );
-  const [poolCreator] = await findDlmmPoolCreatorPda({ programAddress });
 
   const state = await readTokenState(reader, expected.owner, programAddress);
   const record = await readLaunchRecord(reader, expected.mint, programAddress);
@@ -661,8 +658,7 @@ export async function verifyDlmmLaunch(
     "pool-creator":
       pool !== null &&
       pool.creator === tokenState &&
-      pool.poolPartner.partner === poolCreator &&
-      pool.poolType === POOL_TYPE_DYNAMIC,
+      isDlmmPartnerlessLaunchPool(pool),
     "pool-closed":
       pool !== null &&
       template !== null &&

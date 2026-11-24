@@ -716,7 +716,6 @@ async function dlmmFirstStepTransactions(
     {
       mint: token.mint,
       owner: token.owner,
-      config: settings.config,
       floorArrayIndex: settings.floorArrayIndex,
       topArrayIndex: settings.topArrayIndex,
     },
