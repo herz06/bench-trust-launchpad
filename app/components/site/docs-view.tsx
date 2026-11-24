@@ -136,6 +136,14 @@ function Block({ block }: { block: PaperBlock }) {
       return <h4>{block.text}</h4>;
     case "p":
       return <p>{block.text}</p>;
+    case "list":
+      return (
+        <ol className="docs-list">
+          {block.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ol>
+      );
     case "file":
       return <FileCard />;
     case "video":

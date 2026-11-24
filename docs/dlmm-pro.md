@@ -2,6 +2,8 @@
 
 > **Status: DECIDED 2026-11-20, being built (`docs-index.md`, step 11).** Bench's program gets Meteora DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n`) beside DAMM v2. Each token's pool is on one of the two, and a setting of the admin says where new launches go. Which of the two mainnet launches on is decided later (`decisions/amm-options.md`, section 9). The rules live in `creator-withdrawal-model.md`; this file maps them to DLMM Pro, as `damm-v2.md` does for DAMM v2. Items marked **[VERIFY]** aren't confirmed with Bench's own program yet.
 >
+> **Decided 2026-11-24: no dedicated config** (the user: "we dont use the custom config"). A token's pool on DLMM Pro will be a launch pool. Meteora takes 20% of each fee there, as on DAMM v2, so the owner and Bench get 40% each and Bench's referral share is 4% of each fee. The program as built (section 2) creates DLMM Pro pools only through a dedicated config, and new launches can be switched to DLMM Pro only once one is set, so they stay on DAMM v2 until the program can create launch pools: a change still to be planned, which also settles what keeps anyone else from creating a token's launch pool first (`creator-withdrawal-model.md`, Access guarantees, item 4). Where this file says Bench's config, it describes that build.
+>
 > **Where every fact about DLMM Pro comes from:** Meteora's SDK, `@meteora-ag/dlmm-pro-sdk` (0.1.3, pinned in `spike/`), its interface file (`anchor/idls/dlmm_pro.json` is that file, unchanged), and the tests of 2026-11-19 and 20 against mainnet's build (`spike/scripts/20-dlmm-pro-pull.ts`, `21-dlmm-pro-program.ts`; `spike/README.md`, Notes from 20 and 21). Never from memory. The SDK stays in `spike/`: the program and the app have their own code, held against the SDK's own functions and against mainnet's build.
 
 ---
@@ -10,7 +12,7 @@
 
 | Need | DLMM Pro feature |
 |---|---|
-| Only our program can create a token's Bench pool | A **dynamic config** whose pool creator authority is our program's PDA `["dlmm_pool_creator"]` (`initialize_pool_with_dynamic_config`). Meteora creates it on request, one for devnet and one for mainnet, and picks its index, so its address is a setting (`set_dlmm_config`). Until it exists, the tests make one the way Meteora does: a stand-in for their operator account, then their real `create_dynamic_config` |
+| Only our program can create a token's Bench pool | A **dynamic config** whose pool creator authority is our program's PDA `["dlmm_pool_creator"]` (`initialize_pool_with_dynamic_config`). Meteora creates it on request, one for devnet and one for mainnet, and picks its index, so its address is a setting (`set_dlmm_config`). Until it exists, the tests make one the way Meteora does: a stand-in for their operator account, then their real `create_dynamic_config`. **As built: Bench uses no dedicated config since 2026-11-24 (above), so this row changes with the launch-pool path** |
 | The launch curve | One range of the program's position, from the floor tick (the grid price nearest the template's starting price) to the highest tick the grid has. Inside it the pool is a constant-product curve, as DAMM v2's single range is, and the last tokens can't be bought. Compared on 2026-11-21 with three other ways of spreading the supply over several ranges (a deeper start, a thinner one, even steps), simulated exactly on DLMM Pro's arithmetic: kept as it is (decided that day) |
 | Token-only launch | `add_liquidity_imbalance` with tokens only, which takes no SOL while the price is exactly on the range's lower tick. The position is an NFT held by the token state |
 | Nobody else in the pool | The **ActivationAccess** extension: only the token state may add liquidity, withdraw or place limit orders; everyone can swap. The rule would end only if a swap took the price to a target, and the target sits at the top of the range: reaching it means buying the range empty (what that takes and what follows: section 2, item 6) |
@@ -25,7 +27,7 @@
 - A pull never leaves a restart waiting, and a second pull is always possible.
 - Nobody else can add liquidity or place orders in the token's pool. Pools elsewhere can still be created by holders: a config doesn't reserve the token pair, so once holders have tokens anyone can create another DLMM Pro pool for it, as anyone can create another DAMM v2 pool today.
 - It starts at 100.02 SOL of market cap, not exactly 100 (section 2, the template).
-- Meteora takes 10% of each fee, not 20%; the owner and Bench get 45% each; Bench's referral share is 2% of the fee.
+- The fee's split is DAMM v2's since 2026-11-24: Meteora 20% (a launch pool's cut; Bench uses no dedicated config), the owner and Bench 40% each, Bench's referral share 4% of the fee. Through a config of Bench's it would have been 10%, 45% each and 2%.
 - The launch is two instructions.
 - A pull can leave dust in the pool (section 2, the pull).
 
@@ -214,7 +216,7 @@ DLMM Pro does the pricing and liquidity math. This logic is ours, and unaudited 
 6. [x] Every path of the pull, with Bench's payer ending each with what it had. **Verified in LiteSVM 2026-11-20** (part 3; section 2, item 4): everything out and onto the floor; on the floor; dust left; no vault token to sell; too few to make any liquidity; and from a floor whose tick a holder's sale crossed.
 7. [x] Claims and collections split to the lamport, the pool's price and liquidity unmoved. **Verified in LiteSVM 2026-11-20** (part 3; section 2, item 3).
 8. [x] The smallest order the pull can use. **Verified in LiteSVM 2026-11-20** (part 3): 1 lamport works, as does every size up to 0.01 SOL (section 2, item 4). Decided the same day: 0.001 SOL.
-9. [ ] On devnet, through Meteora's config: launch, trades, claims, pulls, and Meteora's SDK reading the same numbers.
+9. [ ] On devnet, in launch pools (no dedicated config since 2026-11-24): launch, trades, claims, pulls, and Meteora's SDK reading the same numbers.
 10. [ ] On mainnet only: whether Birdeye draws a DLMM Pro pool's chart, and whether aggregators route through a closed pool.
 11. [x] Bench refuses a DLMM Pro that takes too much, pays too little, ends a pull off the floor, moves the pool in a claim, or does more to the lender of a pull's rent than take that rent. **Verified in LiteSVM 2026-11-20** (part 3) with a stand-in that breaks one rule at a time (section 2, item 5).
 12. [x] Nobody else can add liquidity, place an order or touch the program's position in a pool Bench's program created, and nobody can sell it below its floor. **Verified in LiteSVM 2026-11-20** (part 4; section 2, item 6).
@@ -224,10 +226,10 @@ DLMM Pro does the pricing and liquidity math. This logic is ours, and unaudited 
 
 ## 5. Open with Meteora
 
-- The dedicated config on devnet, for the pool creator authority `DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6` (the PDA `["dlmm_pool_creator"]` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`), asked for on 2026-11-21 together with the two questions below; a mainnet one once the mainnet program address is final. Part 10's devnet runs wait for it.
+- **Not needed any more (Bench uses no dedicated config, decided 2026-11-24; part 10's devnet runs wait for the program's launch-pool path instead):** the dedicated config on devnet, for the pool creator authority `DSkkQD2ZyLwz39Ek36CRHrjsnQxBR95BUN6q41ME3Kj6` (the PDA `["dlmm_pool_creator"]` of devnet program `5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`), asked for on 2026-11-21 together with the two questions below; a mainnet one once the mainnet program address is final. Part 10's devnet runs wait for it.
 - Whether a pool that stays closed for good is a use they intend and will keep supporting, and whether anything of theirs (an operator, a config, an upgrade) can reopen one or change its target.
 - When their operators would switch something off in a pool (`set_pool_status`), and whether a status could ever stop fee claims too. What today's two switches do is tested: trades stop with swaps, a pull stops with either, fees go on (section 2, item 9; 2026-11-21).
-- Whether Bench's pools can get a partner share of their cut (`partner_fee_bps` on the config). Collecting one would take one more instruction of Bench's.
+- **Moot without a config (2026-11-24):** a partner share of Meteora's cut (`partner_fee_bps`) belongs to a config; a launch pool has no partner.
 
 ---
 

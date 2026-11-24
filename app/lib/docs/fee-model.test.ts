@@ -42,11 +42,11 @@ describe("the Docs page's fee model: DLMM Pro's schedule and split (fee-schedule
       expect(roots[k] - roots[k - 1]).toBeCloseTo(roots[1] - roots[0], 9);
   });
 
-  test("who gets what: Meteora 10%, the owner and Bench 45% each, as shares of a trade at the start and at the floor", () => {
+  test("who gets what: Meteora 20% (a launch pool's cut), the owner and Bench 40% each, as shares of a trade at the start and at the floor", () => {
     expect(FEE_SPLIT.map((part) => [part.key, part.share])).toEqual([
-      ["meteora", 0.1],
-      ["owner", 0.45],
-      ["bench", 0.45],
+      ["meteora", 0.2],
+      ["owner", 0.4],
+      ["bench", 0.4],
     ]);
     expect(FEE_SPLIT.reduce((sum, part) => sum + part.share, 0)).toBeCloseTo(
       1,
@@ -54,8 +54,9 @@ describe("the Docs page's fee model: DLMM Pro's schedule and split (fee-schedule
     );
     const at = (bps: number) =>
       FEE_SPLIT.map((part) => shareOfTradeLabel(bps, part.share));
-    expect(at(150)).toEqual(["0.15%", "0.675%", "0.675%"]);
-    expect(at(36)).toEqual(["0.036%", "0.162%", "0.162%"]);
+    // fee-schedule.md, sections 4 and 6: 0.30 / 0.60 / 0.60 at 1.50%, 0.072 / 0.144 / 0.144 at 0.36%.
+    expect(at(150)).toEqual(["0.30%", "0.60%", "0.60%"]);
+    expect(at(36)).toEqual(["0.072%", "0.144%", "0.144%"]);
   });
 
   test("market caps read short", () => {
