@@ -223,7 +223,7 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 - How new the program is: its mainnet build is from 2026-11-06, with 63 pools on 2026-11-19, and devnet still ran a build from 2026-10-14.
 - The choice between the two AMMs for mainnet. (Made on 2026-11-24: DLMM Pro.)
 
-**Done with step 12's second release:** DAMM v2 is out of Bench's program and app, devnet's tokens launched on it are retired, and that build is the audit's (`docs-index.md`, step 12; how Bench's rules read on DAMM v2: `decisions/damm-v2-history.md`).
+**Done with step 12's second release** (merged 2026-11-25 as #89, on devnet the same day): DAMM v2 is out of Bench's program and app, devnet's tokens launched on it are retired, and that build is the audit's (`docs-index.md`, step 12; how Bench's rules read on DAMM v2: `decisions/damm-v2-history.md`).
 
 ---
 
