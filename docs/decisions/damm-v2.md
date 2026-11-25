@@ -1,3 +1,5 @@
+> **History, not a build instruction.** How Bench used Meteora DAMM v2, its first AMM, until step 12's second release took DAMM v2 out of the program and the app (`docs-index.md`, step 12). Kept as it was then; Bench launches on DLMM Pro (`dlmm-pro.md`), and how its rules read on DAMM v2 is in `decisions/damm-v2-history.md`.
+
 # Meteora DAMM v2: How Bench Uses It
 
 > **Since 2026-11-20 Meteora DLMM Pro is being built beside DAMM v2** (`dlmm-pro.md`): each token's pool is on one of the two, and this file holds for a token on DAMM v2. Which of them mainnet launches on is decided later.

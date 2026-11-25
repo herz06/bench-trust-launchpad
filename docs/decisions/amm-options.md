@@ -1,4 +1,4 @@
-> **Decision record, not a build instruction.** Kept to show why Meteora DAMM v2 was chosen first and why Bench moved to Meteora DLMM Pro on 2026-11-24 (section 9). Build from `dlmm-pro.md`, and from `damm-v2.md` while DAMM v2 is still in the program.
+> **Decision record, not a build instruction.** Kept to show why Meteora DAMM v2 was chosen first and why Bench moved to Meteora DLMM Pro on 2026-11-24 (section 9). Build from `dlmm-pro.md`. DAMM v2 is out of the program since step 12's second release; how Bench used it is in `decisions/damm-v2.md` and `decisions/damm-v2-history.md`.
 
 # AMM Options for the Bench Token Model
 
@@ -222,6 +222,8 @@ Meteora's newer AMM, DLMM Pro (program `dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqx
 - What Meteora's operators can switch off in a pool, and what that does to a pull.
 - How new the program is: its mainnet build is from 2026-11-06, with 63 pools on 2026-11-19, and devnet still ran a build from 2026-10-14.
 - The choice between the two AMMs for mainnet. (Made on 2026-11-24: DLMM Pro.)
+
+**Done with step 12's second release:** DAMM v2 is out of Bench's program and app, devnet's tokens launched on it are retired, and that build is the audit's (`docs-index.md`, step 12; how Bench's rules read on DAMM v2: `decisions/damm-v2-history.md`).
 
 ---
 

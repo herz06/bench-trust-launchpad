@@ -146,6 +146,8 @@ npm run anchor-test    # Run tests
 
 The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/tests.rs`, and use each program's ID from `declare_id!`. CI runs them in the "Program" job, together with the pull-key end-to-end test (see Pull keys below).
 
+Since step 12's second release the program's tests run on Meteora DLMM Pro alone (368 of the 371 tests `cargo test` runs; the other 3 are the test programs'). The files that tested DAMM v2's instructions went with them: `launch.rs`, `withdraw_all.rs`, `reseed.rs`, `claim_fees.rs`, `collect_fees.rs`, `damm_stand_in.rs`, `drop_simulation.rs`, `pull_vectors.rs` and `quote_vectors.rs`, after each of their cases that guards code DLMM Pro uses too got a DLMM Pro twin as strict (`docs/docs-index.md`, step 12).
+
 **When CI runs** (`.github/workflows/ci.yml`; since 2026-11-13, to save Actions minutes, which ran out that month):
 
 - The checks run on pull requests. A newer push to the same pull request cancels the run before it.
@@ -156,19 +158,18 @@ The tests are in `anchor/programs/bench/tests/` and `anchor/programs/vault/src/t
 
 **The program's dependencies and a verifiable build** (step 10, part 6): CI's `program-lints` job runs `cargo audit`, which fails on any advisory not reviewed in `anchor/.cargo/audit.toml`, and clippy on the programs' own code with warnings as errors. `.github/workflows/verifiable-build.yml` builds the program with solana-verify in a pinned Docker image (started by hand before a deploy, `gh workflow run verifiable-build.yml --ref <branch>`; until 2026-11-20 also on every pull request that changed `anchor/`), records the build's hash in the run's summary, keeps the file for the deploy, and runs the program's tests against it. Locally, `cargo audit` from `anchor/` with cargo-audit 0.23.0 installed.
 
-**Against the live mainnet programs, weekly** (`.github/workflows/live-programs.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-programs.ts` checks that mainnet's DAMM v2 and DLMM Pro are still the builds in `anchor/programs/bench/tests/fixtures/` (`cp_amm.so`, `dlmm_pro.so`) and that Token-2022 hasn't been deployed again since the slot it records. It exits 1 when one changed and 2 when the endpoint couldn't be read. Only when something changed, or when started by hand with "tests", the end-to-end tests run against the live programs on two Surfpools that fork mainnet: DAMM v2's (the close and launch, the pull, trades and a member's cost) and DLMM Pro's (`tests/dlmm-e2e/`). A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
+**Against the live mainnet programs, weekly** (`.github/workflows/live-programs.yml`, Mondays and whenever started by hand in GitHub's Actions tab): `bun scripts/ci/live-programs.ts` checks that mainnet's DLMM Pro is still the build in `anchor/programs/bench/tests/fixtures/` (`dlmm_pro.so`) and that Token-2022 hasn't been deployed again since the slot it records. It exits 1 when one changed and 2 when the endpoint couldn't be read. Only when something changed, or when started by hand with "tests", DLMM Pro's end-to-end tests (`tests/dlmm-e2e/`) run against the live programs on a Surfpool that forks mainnet. A failure is GitHub's usual failure mail. Locally, the same against the public endpoint:
 
 ```bash
 ~/.bun/bin/bun scripts/ci/live-programs.ts
-NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0   # then the DAMM v2 e2e files with their *_E2E_RPC set
-# DLMM Pro: a second one with --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj, then DLMM_E2E_RPC=http://127.0.0.1:8897
+NO_DNA=1 surfpool start --network mainnet --ci --no-deploy --airdrop-amount 0 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj   # then DLMM_E2E_RPC=http://127.0.0.1:8899
 ```
 
-`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`). `anchor/programs/damm_stand_in` is another: it stands in for DAMM v2 at DAMM v2's address and takes more than Bench offered it, one rule at a time, so the tests can show Bench refusing (`anchor/programs/bench/tests/damm_stand_in.rs`). `anchor/programs/dlmm_stand_in` does the same for DLMM Pro: it takes too much, pays too little, ends a pull's sale off the floor or moves the pool during a fee claim (`anchor/programs/bench/tests/dlmm_stand_in.rs`).
+`anchor/programs/cpi_probe` is a test-only program, built with the others and never deployed: it passes one instruction on through CPI, so the tests can show that the pull, the pull-key changes and deposits refuse to be called by another program (`anchor/programs/bench/tests/top_level.rs`). `anchor/programs/dlmm_stand_in` is another: it stands in for DLMM Pro at its address and takes too much, pays too little, ends a pull's sale off the floor or moves the pool during a fee claim, one rule at a time, so the tests can show Bench refusing (`anchor/programs/bench/tests/dlmm_stand_in.rs`).
 
 The tests read the program from `anchor/target/deploy/bench.so` when they run, so a rebuilt program needs no rebuilt tests. `BENCH_PROGRAM_SO=<path>` runs them against another build. `DLMM_PRO_SO=<path>` runs them against another build of DLMM Pro than the fixture, a dump of devnet's for one (the recorded vectors' test then fails on purpose: it names the fixture's hash).
 
-`anchor/programs/bench/tests/substitution.rs` sends each of the program's 37 instructions with one thing wrong at a time:
+`anchor/programs/bench/tests/substitution.rs` sends each of the program's 28 instructions with one thing wrong at a time:
 
 - each account swapped for another token's, a fresh wallet, a look-alike under another program, the System program, or another account of the same instruction;
 - each signer unsigned or replaced, each writable account read-only;
@@ -176,31 +177,27 @@ The tests read the program from `anchor/target/deploy/bench.so` when they run, s
 
 Who refused each try, and with which error, is recorded in `anchor/programs/bench/tests/fixtures/substitutions.txt`, which a run must match. After a deliberate change, `BENCH_WRITE_SUBSTITUTIONS=1 cargo test --test substitution` writes it anew; read its diff before committing it. `BENCH_SUBSTITUTION_ONLY=<instruction>` runs one instruction's cases alone against their part of the file, for trying a single change; the whole test is the one that counts.
 
-**Property tests of the pure code** (`anchor/programs/bench/src/properties.rs`, and the ends of `fee_schedule.rs`, `instructions/payout.rs` and `instructions/settings.rs`; proptest, dev only): the wide math, the launch liquidity, the template checks against `app/lib/launch-template.ts`'s formula, the fee split, the payout share, the precompiles' layout, the WebAuthn check and the challenges. In `cargo test` each runs from a fixed seed; for a longer run:
+**Property tests of the pure code** (`anchor/programs/bench/src/properties.rs`, and the ends of `fee_schedule.rs`, `instructions/payout.rs` and `instructions/dlmm/math.rs`; proptest, dev only): the wide math, the launch liquidity, the template checks against `app/lib/launch-template.ts`'s formula, the fee split, the payout share, the precompiles' layout, the WebAuthn check and the challenges. In `cargo test` each runs from a fixed seed; for a longer run:
 
 ```bash
 PROPTEST_CASES=100000 PROPTEST_RNG_SEED=random cargo test -p bench --lib
 ```
 
-**Random sequences of actions** (`anchor/programs/bench/tests/sequences.rs`): two tokens, their owners, depositors, traders, an outside liquidity provider and an attacker, and a seeded sequence of everything they can do, with the program's invariants checked after every step. `cargo test` runs 3 sequences of 60 steps; a failure names its seed, which replays it exactly. For a longer run:
+**Random sequences of actions** (`anchor/programs/bench/tests/sequences.rs`, on DLMM Pro alone since step 12's second release): two tokens in one world, the trusted sale (deposits, withdrawals, ticket closes, the close, a close that lapses), every way to send the launch's two steps, payouts, buys and sells, claims, collections, pulls, the treasury sweep, and an attacker who may land only `dlmm_create_pool`, `dlmm_launch`, `payout`, `close_ticket`, `dlmm_collect_fees` and `sweep_treasury`, as version 1 transactions. After every step the program's invariants are checked, and the owner's pull is tried on a copy of the world. `cargo test` runs 3 sequences of 80 steps; a failure names its seed, which replays it exactly. For a longer run (40 sequences of 200 steps take about 14 minutes; the first such run, on 2026-11-24, found a pull with nothing left to sell, which the test now knows, and the run after the fix kept every invariant):
 
 ```bash
 BENCH_SEQUENCES=500 BENCH_SEQUENCES_STEPS=200 BENCH_SEQUENCES_SEED=random cargo test -p bench --test sequences -- --nocapture
 ```
 
-`anchor/programs/bench/tests/dlmm_sequences.rs` does the same over both AMMs: two tokens while the admin's switch moves between DAMM v2 and DLMM Pro, every way to send a launch, and each AMM's instructions sent for a token of the other. After every step the owner of a live DLMM Pro token must be able to pull (tried on a copy of the world). `cargo test` runs 3 sequences of 80 steps:
+`BENCH_SEQUENCES_SEED` takes a number or `random`. Until the second release `anchor/programs/bench/tests/dlmm_sequences.rs` ran sequences over both AMMs, with settings of its own (`BENCH_DLMM_SEQUENCES`, `BENCH_DLMM_SEQUENCES_STEPS`, `BENCH_DLMM_SEQUENCES_SEED`); it was merged into `sequences.rs`.
 
-```bash
-BENCH_DLMM_SEQUENCES=60 BENCH_DLMM_SEQUENCES_STEPS=160 BENCH_DLMM_SEQUENCES_SEED=random cargo test -p bench --test dlmm_sequences -- --nocapture
-```
-
-Which of the program's lines the tests reach (step 10, part 1: 98.9%), from the `anchor/` folder in WSL:
+Which of the program's lines the tests reach (step 10, part 1: 98.9%; step 12's second release: 99.5%), from the `anchor/` folder in WSL:
 
 ```bash
 NO_DNA=1 SBF_TRACE_FILTER="program_id == 5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t" anchor coverage --output target/coverage/bench.lcov
 ```
 
-It rebuilds the program with its debug information, runs every test with LiteSVM writing register traces, and maps them to source lines. The traces take about 6.5 GB: delete `target/coverage/traces` afterwards, and run `anchor build` again before other tests.
+It rebuilds the program with its debug information, runs every test with LiteSVM writing register traces, and maps them to source lines. The traces took about 6.5 GB in step 10, and more than 17 GB since step 12's second release, `substitution.rs` writing most of them. With less room, run the test binaries a few at a time with `SBF_TRACE_DIR=target/coverage/traces` and the same `SBF_TRACE_FILTER`, map each batch with `anchor coverage --skip-build --skip-run --output <file>`, and delete the traces in between. Delete `target/coverage/traces` afterwards, and run `anchor build` again before other tests.
 
 ## Database
 
@@ -444,31 +441,26 @@ CI's "Program" job runs it after the pull-key and token-creation tests, on the s
 
 ## Close and launch
 
-Once Bench has opened launches, an owner closes their trusted sale with one signature. A permissionless `launch` then creates the token's Meteora DAMM v2 pool, locks the position's anchor and buys with the presale, all in one instruction, and the depositors' tokens are paid out in batches (`docs/creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `docs/damm-v2.md`).
+Once Bench has opened launches, an owner closes their trusted sale with one signature. The launch follows in two permissionless instructions: `dlmm_create_pool` creates the token's launch pool on Meteora DLMM Pro, closed to everyone but the program, and `dlmm_launch` puts the whole supply into the program's position and buys with the presale. The depositors' tokens are then paid out in batches (`docs/creator-withdrawal-model.md`, Presale and launch and Closing the trusted sale; `docs/dlmm-pro.md`, section 2, item 2).
 
 In the app, the close is two endpoints and a browser helper, like a deposit: `POST /api/close-sale/prepare` builds the owner's close on a recent blockhash, the browser signs it (`app/lib/close-sale/client.ts`), and `POST /api/close-sale/relay` checks it again, adds `bench_payer`'s signature and sends it until it lands or its blockhash runs out. If the blockhash runs out first, the browser prepares a fresh close and signs it by itself, three closes at most; after a lost answer it asks again with the same signed close. Nothing about a close is kept (until 2026-11-15 it ran on one of Bench's durable nonce accounts and waited in a table). The relay then launches the token and pays its depositors (`app/lib/server/launcher.ts`); the settle job below finishes whatever that left.
 
 1. **The launch settings.** The admin keypair sets them, one script each, from the repository root. Each prints the settings before and after:
 
    ```bash
-   bun scripts/set-damm-config.ts <rpc-url> <admin-keypair.json> <config address>   # Bench's dedicated DAMM v2 config
-   bun scripts/set-template.ts    <rpc-url> <admin-keypair.json> 100                # the starting market cap M0, in SOL
-   bun scripts/set-treasury.ts    <rpc-url> <admin-keypair.json> <treasury address> # where Bench's share of the fees is forwarded to
-   bun scripts/open-launches.ts   <rpc-url> <admin-keypair.json> --irreversible     # from now on owners can close
-   bun scripts/freeze-template.ts <rpc-url> <admin-keypair.json> --irreversible     # before the public mainnet launch
+   bun scripts/set-dlmm-template.ts <rpc-url> <admin-keypair.json> <M0 in SOL> <tick spacing> [order lamports]   # the template, e.g. 100 32
+   bun scripts/set-treasury.ts      <rpc-url> <admin-keypair.json> <treasury address>   # where Bench's share of the fees is forwarded to
+   bun scripts/open-launches.ts     <rpc-url> <admin-keypair.json> --irreversible       # from now on owners can close
+   bun scripts/freeze-template.ts   <rpc-url> <admin-keypair.json> --irreversible       # before the public mainnet launch
    ```
 
    - Opening launches and freezing the template can't be undone, on any cluster: both scripts refuse to run without `--irreversible`.
-   - Launches open only once the config, the template and the treasury are set. Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live.
-   - Devnet's config is `63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`. The program accepts only a dynamic DAMM v2 config whose pool creator authority is its own PDA.
+   - Launches open only once the template and the treasury are set. Setting the treasury creates the account Bench's half of the fees collects in, and that account must exist before a token can go live.
+   - `set-dlmm-template.ts` sets the whole template, the starting market cap included (Tokens on Meteora DLMM Pro, below), and sends that market cap's exact starting price. Before it sends anything it refuses what the program would refuse: a starting market cap above 97,867.749250274 SOL, or one without a fee step of its own. `set-damm-config.ts`, `set-template.ts` and `set-launch-amm.ts` went with DAMM v2 in step 12's second release.
 
-2. **A local surfnet** that doesn't fork a cluster has neither Meteora's program nor Bench's config. Load both from the test fixtures, then set the config as above:
+2. **A local surfnet** that doesn't fork a cluster has no DLMM Pro. Load mainnet's build from the test fixtures (Tokens on Meteora DLMM Pro, below), then set the template as above.
 
-   ```bash
-   bun scripts/surfnet-load-damm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
-   ```
-
-3. **The settle job** finishes what a close's own follow-up left unfinished: it launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also finishes the restarts that pulls left owed and forwards Bench's share of the fees (The pull, below), and since step 7 it collects Bench's half of the trading fees first (Claiming fees, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL` and `BENCH_PAYER_KEYPAIR_PATH`; the settings ask for `DATABASE_URL` too, but the job never connects to it) and prints counts only. Run it on Windows, where Node is:
+3. **The settle job** finishes what a close's own follow-up left unfinished: it launches every closed sale, pays out every live token that still has unpaid tickets, and closes empty tickets whose approval has expired. Since step 6 it also forwards Bench's share of the fees (The pull, below), and since step 7 it collects Bench's half of the trading fees first (Claiming fees, below). It reads the server's settings from the environment or `.env.local` (`SOLANA_RPC_URL` and `BENCH_PAYER_KEYPAIR_PATH`; the settings ask for `DATABASE_URL` too, but the job never connects to it) and prints counts only. Run it on Windows, where Node is:
 
    ```bash
    npm run settle-sales -- --dry-run            # lists what a run would do and simulates each launch; sends nothing
@@ -494,38 +486,23 @@ In the app, the close is two endpoints and a browser helper, like a deposit: `PO
    - The owner signs their close with their fake-Turnkey wallet, where a browser would sign with its Turnkey session, and the browser's own client (`closeTrustedSale`) hands its requests to the routes' handlers in the script's process. Everything else is the app's: prepare, the relay, the launcher; the client asks again, or prepares and signs a fresh close, by the browser's rules.
    - The owner's pull key is a software passkey derived from their X id, so a later run can approve with it again. Anyone could compute it: generated members only.
    - `--launch` can be run again: it picks up where an earlier run stopped, and on a finished launch (also one the settle job made) it only reads back.
-   - While new launches go to DLMM Pro, `--launch` takes the launcher's DLMM Pro launch (both steps in one transaction, one after the other, or the second alone; it says which) and reads it back against the DLMM Pro template in Bench's settings and the token's DLMM record (`scripts/lib/dlmm-devnet-launch.ts`), the events from the program's calls to itself, and Bench's payer's cost to the lamport. Nothing is sent, the close included, until the DLMM Pro settings are ready for today's starting market cap.
-   - A second opinion on what it reads back: `spike/scripts/15-check-launch.ts <mint>` checks a launched token with Meteora's own SDK. Run it in `spike/` with `RPC_URL` set to devnet's RPC: Bench's Helius RPC from `.env.local`, the public one, or a local chain. Its results file and its messages name a provider's RPC by its domain alone, never by its URL, so the key stays out of them (since 2026-11-19; `spike/lib/env.ts`: `rpcLabel`).
+   - `--launch` takes the launcher's launch (both steps in one transaction, one after the other, or the second alone; it says which) and reads it back against the template in Bench's settings and the token's DLMM record (`scripts/lib/dlmm-devnet-launch.ts`), the events from the program's calls to itself, and Bench's payer's cost to the lamport. Nothing is sent, the close included, until the template is set.
+   - A second opinion on what it reads back: Meteora's own SDK, through `spike/scripts/24-dlmm-surfnet.ts` on a surfnet that forks devnet with nothing run on it. In `spike/`: `OWN_STATE=<a name> DLMM_PRO_SO=<devnet's DLMM Pro build> RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts`. It holds every call Bench's program made into DLMM Pro, and each pool's history, against the SDK, and writes its counts, without any address, time or URL, to `spike/results/24-dlmm-surfnet-<name>.json` (`docs/docs-index.md`, step 12, On devnet). `spike/scripts/15-check-launch.ts` did this for launches on DAMM v2, and reads only devnet's retired tokens now.
 
 ### End-to-end test
 
-`tests/e2e/close-and-launch.e2e.test.ts` loads Meteora DAMM v2 and Bench's config from the fixtures into the surfnet, lets connections deposit into three owners' sales, and checks that a close is refused until the admin has set the config and the template and opened launches. Then it runs the backend's own code against the real programs:
+`tests/dlmm-e2e/close-and-launch.e2e.test.ts` runs the backend's own code against the real programs (Tokens on Meteora DLMM Pro, below, says how to run it). Among its cases, the ones `tests/e2e/close-and-launch.e2e.test.ts` ran on DAMM v2 until step 12's second release: a close refused before launches open; the close through prepare and the relay, launched and paid out by the launcher; a blockhash that runs out, after which the browser's own code (`closeTrustedSale`, through the routes' handlers) prepares and signs a fresh close, which lands; a sale closed another way while the relay sends its close, launched and paid out by the settle job; floored shares, the dust and nothing paid twice.
 
-- The first owner closes through prepare and the relay; the launcher launches, reads the launch back and pays the depositors. The test reads back the pool, the position, the tokens bought, the opening price and every depositor's share itself.
-- The second owner's first close never reaches the cluster and its blockhash is reported as run out (a stand-in for the RPC's looks at it; the real run-out is in the unit tests): the browser's own code (`closeTrustedSale`, through the routes' handlers) prepares and signs a fresh one, which lands, and the relay's own follow-up launches and pays out.
-- The third owner's sale is closed another way while the relay sends their close: it answers "closed" all the same, and the settle job launches the sale and pays it out.
-
-It skips unless `CLOSE_LAUNCH_E2E_RPC` names a surfnet:
-
-```bash
-CLOSE_LAUNCH_E2E_RPC=http://127.0.0.1:8899 CLOSE_LAUNCH_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
-```
-
-Opening launches can't be undone, so on a surfnet where an earlier run opened them the refusal before the switch is skipped. CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
+Opening launches can't be undone, so on a surfnet where an earlier run opened them the refusal before launches open is skipped.
 
 ## Tokens on Meteora DLMM Pro
 
-Bench launches on Meteora DLMM Pro, in launch pools (decided 2026-11-24; `docs/dlmm-pro.md`). DAMM v2 is still in the program and the app until the release that takes it out (`docs/docs-index.md`, step 12): a setting of the admin says where new launches go, DAMM v2 until it is set. Each launch record says which AMM its token is on, and the app reads it in one place (`app/lib/amm/venue.ts`). Devnet's tokens so far are all on DAMM v2.
+Bench launches on Meteora DLMM Pro, in launch pools, and only there (decided 2026-11-24; `docs/dlmm-pro.md`): step 12's second release took Meteora DAMM v2, Bench's first AMM, out of the program and the app (`docs/docs-index.md`, step 12). Each launch record says which AMM its token is on, and the app reads it in one place (`app/lib/amm/venue.ts`). A token launched on DAMM v2 (devnet has 25, mainnet none) is retired: Bench's lists, pages and jobs leave it out, and its owner's page says so in one sentence.
 
-1. **The settings,** one script each, from the repository root; each checks what it can before it sends, and prints the settings before and after:
+1. **The template** (`set-dlmm-template.ts`, under Close and launch): tick spacing 32 gives the start at 100.017 SOL for `M0` = 100 SOL. The script checks what it can before it sends, and prints the settings before and after.
 
-   ```bash
-   bun scripts/set-dlmm-template.ts <rpc-url> <admin-keypair.json> 32 [order lamports]     # tick spacing 32: the start at 100.017 SOL for M0 = 100 SOL
-   bun scripts/set-launch-amm.ts    <rpc-url> <admin-keypair.json> <damm|dlmm>             # where new launches go
-   ```
-
-   - The template is worked out from the starting market cap `M0` the settings hold; after a new `M0` it is set again. While launches go to DLMM Pro a new `M0` stops every launch until then: `set-template.ts` says so.
-   - The switch takes DLMM Pro only once the template is set for today's `M0`. There is no config to set: a token's pool is the launch pool of the token and wrapped SOL, which DLMM Pro creates only for someone who holds some of both, and before a launch only Bench's program does.
+   - The template holds the starting market cap `M0` itself since step 12's second release, so nothing else has to be kept in step with it.
+   - There is no config to set: a token's pool is the launch pool of the token and wrapped SOL, which DLMM Pro creates only for someone who holds some of both, and before a launch only Bench's program does.
 
 2. **A local surfnet** gets mainnet's DLMM Pro build from the fixtures:
 
@@ -533,30 +510,33 @@ Bench launches on Meteora DLMM Pro, in launch pools (decided 2026-11-24; `docs/d
    bun scripts/surfnet-load-dlmm.ts http://127.0.0.1:8899 "$(solana-keygen pubkey anchor/keys/bench-local-admin-keypair.json)"
    ```
 
-3. **The launcher and the settle job** launch on the AMM the settings name. On DLMM Pro a launch is two instructions: both in one transaction where they fit, one after the other where they don't (SOL sent beforehand to the pool's future addresses), and the second alone where anyone's first step landed. The settle job's dry run says how many launches take two transactions. While launches go to DLMM Pro, Bench's payer must hold 0.085 SOL before it takes a close. Two outcomes end a launch with an alarm instead of another try, and make the settle job's run fail: `pool-taken` (the token's one pool address holds a pool that isn't Bench's, which Meteora's rule rules out today) and `too-many-calls` (the pool's creation alone no longer fits a transaction, which it does with today's builds).
+3. **The launcher and the settle job** launch on DLMM Pro. A launch is two instructions: both in one transaction where they fit, one after the other where they don't (SOL sent beforehand to the pool's future addresses), and the second alone where anyone's first step landed. The settle job's dry run says how many launches take two transactions. Bench's payer must hold 0.085 SOL before it takes a close. Two outcomes end a launch with an alarm instead of another try, and make the settle job's run fail: `pool-taken` (the token's one pool address holds a pool that isn't Bench's, which Meteora's rule rules out today) and `too-many-calls` (the pool's creation alone no longer fits a transaction, which it does with today's builds).
 
 ### End-to-end tests
 
-`tests/dlmm-e2e/` runs on a surfnet of its own: where new launches go is one setting for the whole chain, and the DAMM v2 suites need it on DAMM v2. Start it with mainnet's limit on nested calls (a surfnet raises it by default):
+`tests/dlmm-e2e/` runs on the surfnet the other end-to-end tests use, started with mainnet's limit on nested calls (a surfnet raises it by default):
 
 ```bash
 surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
-  --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
-DLMM_E2E_RPC=http://127.0.0.1:8897 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e:dlmm
+  --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
+DLMM_E2E_RPC=http://127.0.0.1:8899 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e:dlmm
 ```
 
 From WSL, run the script's own command (`bun test --conditions=react-server ./tests/dlmm-e2e`) with the variables in front: WSL's `npm` may be Windows' and not pass them on, and then every test skips.
 
-- `close-and-launch.e2e.test.ts`: the switch; one transaction; every future address funded below its rent, so two; a stranger's first step and extra index account, finished by the settle job; a close that lapsed between the steps; the switch moved back to DAMM v2 between them; payouts; nobody else can create a token's pool (a stranger's attempts with an empty token account, the program's vault and another token, then the address in use); and the devnet script's own read-back, held to three of these launches.
-- `pull.e2e.test.ts`: a pull through the relay after a buy, exactly as "trusted with" showed; a second pull at once; lamports sent beforehand to the addresses whose rent Bench's payer lends; dust; a claim exactly as shown; after a pull, the largest sale exactly onto the floor; the settle job's collection and the token's history read back with each event's amounts; a pool DLMM Pro opened. With `DLMM_E2E_RECORD=app/lib/server/test-fixtures/program-actions/dlmm-e2e.json` it writes the collection, the claim and the pull as the node keeps them, which the event reader's unit tests run on.
-- `trade.e2e.test.ts`: buys and sales through the trade box's code, fills exactly as quoted across the floor's tick array's boundary; the race that settled which tick arrays a buy names; slippage; a trade made the page's way while someone else's buy lands.
-- `market.e2e.test.ts`: a sale's projection against what its launch then does, the snapshot against the pool, the trades list's mark, the holders.
+Five files, 59 tests. Since step 12's second release they also hold the cases of the DAMM v2 suites of `tests/e2e` that guard code DLMM Pro uses too:
 
-CI's "Program" job runs them as a step of their own on a second surfnet, also when the DAMM v2 suites failed. The same files run on a local copy of mainnet, against the live DLMM Pro build: start the surfnet with `--rpc-url` naming a mainnet RPC instead of `--offline` (nothing is sent to mainnet).
+- `close-and-launch.e2e.test.ts`: one transaction; every future address funded below its rent, so two; a stranger's first step and extra index account, finished by the settle job; a close that lapsed between the steps; payouts; nobody else can create a token's pool (a stranger's attempts with an empty token account, the program's vault and another token, then the address in use); the devnet script's own read-back, held to three of these launches; and the close's own cases (Close and launch, above).
+- `pull.e2e.test.ts`: a pull through the relay after a buy, exactly as "trusted with" showed; a second pull at once; lamports sent beforehand to the addresses whose rent Bench's payer lends; dust; a claim exactly as shown; after a pull, the largest sale exactly onto the floor; the settle job's collection and the token's history read back with each event's amounts; a pool DLMM Pro opened; the treasury, an approval sent twice, a stranger's position refused, the claim refusals, collections, the sweep, the pull watch, the index job, and one transaction that collects for two tokens. With `DLMM_E2E_RECORD=app/lib/server/test-fixtures/program-actions/dlmm-e2e.json` it writes the collection, the claim and the pull as the node keeps them, which the event reader's unit tests run on.
+- `trade.e2e.test.ts`: buys and sales through the trade box's code, fills exactly as quoted across the floor's tick array's boundary, each held to DLMM Pro's own swap event, the fee's parts, the pool and the wallet, to the lamport; the race that settled which tick arrays a buy names; slippage; a trade made the page's way while someone else's buy lands.
+- `market.e2e.test.ts`: a sale's projection against what its launch then does, the snapshot against the pool, the trades list's mark, the holders.
+- `portfolio-cost.e2e.test.ts`: what a member's tokens cost, to the lamport, read with the browser's own reader: after the payout, after a buy, after a part sold, after tokens sent in, and a second load that reads only what is newer.
+
+CI's "Program" job runs them as a step of their own, on the same surfnet as `tests/e2e/`. The same files run on a local copy of mainnet, against the live DLMM Pro build: start the surfnet with `--rpc-url` naming a mainnet RPC instead of `--offline` (nothing is sent to mainnet).
 
 ## The pull
 
-A token's owner can pull its liquidity: every SOL buyers put in goes to the owner's wallet, the price drops to the pool's minimum and the position restarts with the unsold tokens, all in one instruction (`withdraw_all`). It needs the owner's passkey, checked on-chain, and nothing may show that a pull is coming before it has landed (`docs/creator-withdrawal-model.md`, Pull and restart and Pull without warning).
+A token's owner can pull its liquidity: every SOL buyers put in goes to the owner's wallet, the price drops exactly onto the pool's floor and the unsold tokens go back into the position, all in one instruction (`dlmm_withdraw_all`). It needs the owner's passkey, checked on-chain, and nothing may show that a pull is coming before it has landed (`docs/creator-withdrawal-model.md`, Pull and restart and Pull without warning).
 
 In the app, the pull is built in the owner's browser and sent to Bench in one request:
 
@@ -572,9 +552,7 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
 
    The treasury has to be set before launches are opened (see Close and launch). Where launches were opened before that rule, as on devnet, pulls work without a treasury and only the forwarding waits.
 
-2. **The settle job** (`npm run settle-sales`, as in Close and launch) does two more things:
-   - **Restarts.** A pull whose price drop met someone else's liquidity leaves the restart owed, and the owner can't pull again until it is done. The job simulates `reseed` for each such token and sends it once holders have sold the price back to the pool's minimum; until then it counts the restart as waiting.
-   - **Fees.** It forwards Bench's share to the treasury (`sweep_treasury`) once 0.05 SOL has collected. Before that it collects Bench's half from the live tokens' positions (Claiming fees, below).
+2. **The settle job** (`npm run settle-sales`, as in Close and launch) forwards Bench's share to the treasury (`sweep_treasury`) once 0.05 SOL has collected. Before that it collects Bench's half from the live tokens' positions (Claiming fees, below). No restart is ever owed, so since step 12's second release it has none to finish.
 
 3. **The dev page.** `/dev/pull` pulls the signed-in member's own token with a real passkey, through the same code. It needs a live token and a registered pull key (`/dev/pull-keys`) for that member, and exists only in dev builds. Open it at the origin the program's settings name.
 
@@ -597,42 +575,30 @@ In the app, the pull is built in the owner's browser and sent to Bench in one re
    ```
 
    - The owner approves with the software passkey that `close-and-launch:devnet` registered for them, and signs with their fake-Turnkey wallet. Everything else is the app's: the loader and `pullLiquidity`, the route's handler, the relay with the server's settings.
-   - A DLMM Pro token goes through every step the same way (`scripts/lib/dlmm-devnet-pull.ts`): its events are read from the program's calls to itself, never from the log, which devnet cuts at 10 KB; `--gift` sends to the four addresses whose rent Bench's payer lends; `--outside` is a stranger's position, simulated only, which DLMM Pro must refuse (6040: the pool is closed); `--sell …:near-minimum` and `--expect-refusal` don't exist there (no restart is ever owed). `npm run trade:devnet` trades it through the same AMM switch.
-   - `--sell` and `--outside` make the case of someone else's liquidity in the pool; `--expect-refusal` shows that no pull is taken while a restart is owed. With devnet's template (100 SOL since 2026-11-19) that case needs about 122 SOL, twice the 61 it took at 50 SOL. It can be rehearsed on a surfnet that forks devnet (the same commands with `SOLANA_RPC_URL` and `PUBLIC_SOLANA_RPC_URL` set to it); on devnet it ran once with a token launched under a 0.5 SOL template (TT 15).
-   - A second opinion on what it reads back: `spike/scripts/17-check-pull.ts <mint>` checks a pulled token with Meteora's own SDK. Run it in `spike/` with `RPC_URL` set to devnet's RPC: Bench's Helius RPC from `.env.local`, the public one, or a local chain. Its results file and its messages name a provider's RPC by its domain alone, never by its URL, so the key stays out of them (since 2026-11-19; `spike/lib/env.ts`: `rpcLabel`).
+   - Every token goes through these steps on DLMM Pro (`scripts/lib/dlmm-devnet-pull.ts`): its events are read from the program's calls to itself, never from the log, which devnet cuts at 10 KB; `--gift` sends to the four addresses whose rent Bench's payer lends; `--outside` is a stranger's position, simulated only, which DLMM Pro must refuse (6040: the pool is closed). The DAMM v2 cases went with step 12's second release (someone else's liquidity in the pool, a restart owed). Its other steps: `--sell`, `--send`, `--collect`, `--claim`, `--expect-collect-refusal` (a collection that would bring Bench nothing: Bench sends none, and the program refuses one built anyway, in a simulation) and `--expect-claim-refusal` (a claim Bench must refuse before the owner signs anything).
+   - A run can be rehearsed on a surfnet that forks devnet: the same commands with `SOLANA_RPC_URL` and `PUBLIC_SOLANA_RPC_URL` set to it.
+   - A second opinion with Meteora's own SDK: script 24 on a surfnet that forks devnet (Close and launch, above) holds each pull's calls into DLMM Pro, and the pool after it, against the SDK too. `spike/scripts/17-check-pull.ts` did this for pulls on DAMM v2, and reads only devnet's retired tokens now.
 
 ### End-to-end test
 
-`tests/e2e/pull.e2e.test.ts` launches three owners' tokens on a surfnet against the real Meteora DAMM v2 program, then pulls the way an owner's browser does: the page's loader, a software passkey's approval, the member's fake-Turnkey wallet, and the relay's handler with the app's own wiring for a cluster without Jito.
-
-- The first owner pulls after a holder bought: the SOL arrives in their wallet, the price is exactly the pool's minimum and the position is restarted. The same signed pull sent again is refused, and a second pull after another buy lands.
-- The second owner's pool also holds an outsider's position: the price drop stops above the minimum, the restart stays owed and Bench refuses another pull. The settle job forwards the fees to the treasury, leaves the restart alone until holders have sold the price down, then finishes it. The owner's next pull pays out what the restart's own sell made.
-- The fees without a pull (Claiming fees, below). While the second owner's restart is owed, Bench collects its half of what the position's anchor earned and the owner claims theirs through prepare and the relay. The third owner never pulls: Bench refuses the claims that can't pay before anything is signed, a claim pays the owner exactly what their page showed, and the settle job collects Bench's half, forwards it to the treasury and leaves the owner's half waiting for their next claim.
-
-It skips unless `PULL_E2E_RPC` names a surfnet:
-
-```bash
-PULL_E2E_RPC=http://127.0.0.1:8899 PULL_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
-```
-
-The buys, the sells and the outsider's position are plain DAMM v2 instructions, put together in `scripts/lib/damm-trades.ts`; the swap itself is the one a member's trade is built from (`app/lib/trade/instructions.ts`, see Trading below). CI's "Program" job runs the test with the other end-to-end tests, on the same surfnet.
+`tests/dlmm-e2e/pull.e2e.test.ts` pulls the way an owner's browser does: the page's loader, a software passkey's approval, the member's fake-Turnkey wallet, and the relay's handler with the app's own wiring for a cluster without Jito (Tokens on Meteora DLMM Pro, above, has its cases and how to run it). Until step 12's second release `tests/e2e/pull.e2e.test.ts` did the same on DAMM v2, with an outsider's position and a restart left owed.
 
 ## Claiming fees
 
-Every trade pays the pool's fee, and what isn't Meteora's collects in the token's position: half of it is the owner's, half is Bench's. Each takes their half without a pull and without the other (`docs/creator-withdrawal-model.md`, Requirement 5 and Fees). DAMM v2 pays out all of a position's fees at once, so whoever comes first takes the other's half out too, to where it waits for them:
+Every trade pays the pool's fee, and what isn't Meteora's collects in the token's position: half of it is the owner's, half is Bench's. Each takes their half without a pull and without the other (`docs/creator-withdrawal-model.md`, Requirement 5 and Fees). DLMM Pro pays out all of a position's fees at once, so whoever comes first takes the other's half out too, to where it waits for them:
 
-- **The owner's claim** (`claim_fees`) needs their wallet's signature and no passkey. It pays the owner their half and everything else of theirs that waits in the token's SOL vault, and Bench's half goes to the program's fee account.
-- **Bench's collection** (`collect_fees`) needs no signature but the fee payer's, so anyone can send it. Bench's half goes to the program's fee account, and the owner's half waits in the token's SOL vault for their next claim or pull.
+- **The owner's claim** (`dlmm_claim_fees`) needs their wallet's signature and no passkey. It pays the owner their half and everything else of theirs that waits in the token's SOL vault, and Bench's half goes to the program's fee account.
+- **Bench's collection** (`dlmm_collect_fees`) needs no signature but the fee payer's, so anyone can send it. Bench's half goes to the program's fee account, and the owner's half waits in the token's SOL vault for their next claim or pull.
 
 In the app, a claim is two endpoints and a browser helper, like a deposit:
 
-- `app/lib/claim-fees/chain.ts` (`loadClaimable`) is what an owner's page reads from the browser's RPC: the fees the position holds (`claimable.ts`, the formula of Meteora's SDK), what waits in the SOL vault, what a claim would pay, and the reason if Bench would refuse one.
+- `app/lib/claim-fees/chain.ts` (`loadClaimable`) is what an owner's page reads from the browser's RPC: the fees the position holds (`app/lib/dlmm/claimable.ts`, the formula of Meteora's DLMM Pro SDK), what waits in the SOL vault, what a claim would pay, and the reason if Bench would refuse one.
 - `app/lib/claim-fees/client.ts` (`claimFees`) asks `POST /api/claim-fees/prepare` for the claim and what it would pay, has the wallet sign it in the browser's Turnkey session, and posts it to `POST /api/claim-fees/relay`.
 - The relay (`app/lib/server/claim-fees-relay.ts`) builds the claim again for the signed-in member's own wallet and token, takes only a message that is the same byte for byte, simulates it, and only then adds `bench_payer`'s signature and sends it. It logs refusal codes only and stores nothing.
 - Bench refuses a claim before the owner signs where the program would refuse it (nothing to pay, or a payout that would leave the wallet below its rent minimum) and where it would pay the owner less than 0.00001 SOL, the fee Bench pays for a claim. The last is Bench's rule only: the program takes any claim that pays the owner something, from any fee payer.
 - One claim per member is relayed at a time, and ten in ten minutes. A claim that was sent and not seen to land is answered as "not confirmed": it may still land, so the page should load what is left to claim before the owner claims again.
 
-1. **The settle job** (`npm run settle-sales`, as in Close and launch) collects for Bench. Before it forwards the fees, it reads every live token's position and sends `collect_fees` where Bench's half has reached 0.01 SOL. A dry run lists how many tokens that is and counts their fees towards what a run would forward. A token whose fees can't be read is counted and passed over; the forwarding doesn't depend on the collections.
+1. **The settle job** (`npm run settle-sales`, as in Close and launch) collects for Bench. Before it forwards the fees, it reads every live token's position and sends `dlmm_collect_fees` where Bench's half has reached 0.01 SOL. A dry run lists how many tokens that is and counts their fees towards what a run would forward. A token whose fees can't be read is counted and passed over; the forwarding doesn't depend on the collections.
 
 2. **The dev page.** `/dev/pull` also shows the signed-in member what a claim would pay ("Your fees") and claims it, through the same code. Dev builds only.
 
@@ -650,15 +616,15 @@ In the app, a claim is two endpoints and a browser helper, like a deposit:
    ```
 
    - The owner signs with their fake-Turnkey wallet. Everything else is the app's: the page's reader and `claimFees`, the routes' handlers, the relay with the server's settings, and the settle job's own collection.
-   - A second opinion on the numbers: `spike/scripts/18-check-claim.ts <mint>` reads a position's unclaimed fees with Meteora's own SDK and compares them with the app's. Run it in `spike/` with `RPC_URL` set to devnet's RPC: Bench's Helius RPC from `.env.local`, the public one, or a local chain. Its results file and its messages name a provider's RPC by its domain alone, never by its URL, so the key stays out of them (since 2026-11-19; `spike/lib/env.ts`: `rpcLabel`).
+   - A second opinion on the numbers: script 24 on a surfnet that forks devnet (Close and launch, above) holds each claim's and collection's calls into DLMM Pro against the SDK, and `app/lib/dlmm/claimable.test.ts` holds the app's formula for a position's unclaimed fees to the SDK's (`spike/scripts/22-dlmm-vectors.ts` writes what it is held to). `spike/scripts/18-check-claim.ts` did this on DAMM v2, and reads only devnet's retired tokens now.
 
-The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above).
+The end-to-end test is the pull's (`tests/dlmm-e2e/pull.e2e.test.ts`, above).
 
 ## Market data
 
 Bench keeps no candles and stores no trades (`docs/docs-index.md`, steps 8 and 9; `docs/decisions/charts-and-market-data.md`). A live token's numbers are read from the chain, its chart is Birdeye's, its trades are read from the chain when a page asks for them (Trading, below), and what Bench's own program did on it is read into the database.
 
-- **The numbers** (`app/lib/market/numbers.ts`, `app/lib/server/market-chain.ts`): price, market cap and "trusted with" for every live token, from its pool, Bench's position in it and the token's vault, read in one request so all are from the same moment. "Trusted with" is what the owner's pull would take out of the pool for them right now: the SOL of Bench's unlocked liquidity, plus what the pull's price drop takes from the anchor and any outsiders' liquidity, after the fee (since 2026-11-19; `docs/creator-withdrawal-model.md`, Fees).
+- **The numbers** (`app/lib/market/numbers.ts`, `app/lib/server/market-chain.ts`): price, market cap and "trusted with" for every live token, from its pool, Bench's position in it and the token's vault, read in one request so all are from the same moment. "Trusted with" is what the owner's pull would take out of the pool for them right now: the SOL of the program's position, less what the pull's own small sale costs (since 2026-11-19; `docs/creator-withdrawal-model.md`, Fees).
 - **Dollars first** (`app/lib/server/sol-usd.ts`): every figure is given in dollars and in SOL. The SOL/USD rate comes from Birdeye's API (`BIRDEYE_API_KEY`), asked once a minute at most and only while someone is looking (every 15 seconds until 2026-11-14). On mainnet a live token's 24h change, 24h volume and 7-day line come from Birdeye too (`app/lib/server/market-trends.ts`): every hour, and every 4 hours for the line, through one gate per server that keeps all of Bench's Birdeye requests a second apart. Without a key, or once Birdeye hasn't answered for 10 minutes, the dollar figures are null and the SOL figures stand alone.
 - **A trade's dollars** (`app/lib/server/sol-usd-hours.ts`, `app/lib/market/hour-rates.ts`): the token page's trades are shown in dollars at SOL's price in each trade's hour, the SOL in brackets. The server reads SOL's hourly price from Birdeye's history (`type=1H`, through the same gate; no answer waits for it) and keeps a year of it in memory; the page asks `GET /api/market/sol-usd/hours?at=<hour>,…` for the hours of the trades it shows. A trade whose hour has no price shows SOL alone, except in the last two hours, where today's rate stands in. This runs on every cluster, devnet included: SOL's price is the same everywhere.
 - **The routes** `GET /api/market/tokens` and `GET /api/market/tokens/<number>` are public and read-only: they say what the chain shows anyone, and one figure that isn't the chain's, how many people each token's owner is connected with (`connections`; null where Bench can't tell). Both are answered from one snapshot that the server re-reads every 5 seconds at most (the list of every token, with the phase of its sale, every 60), and a sale's figures from one read of every sale's state, every 5 seconds at most; a sale's participants are read again only when its figures change, one sale a second at most. So RPC use doesn't grow with visitors. A token's own route also lists its newest 50 pulls, and before the launch it answers the token's trusted sale instead (`sale`, with `token: null`). No answer names a token's owner, by wallet or otherwise.
@@ -668,7 +634,7 @@ Bench keeps no candles and stores no trades (`docs/docs-index.md`, steps 8 and 9
   - Which member owns a live token is worked out in memory and never stored (`app/lib/server/token-directory.ts`): the token's state names its owner's wallet, the wallet's keyed hash finds the member, and the member's own token number must be the token's. Where it isn't, nobody is named for that number and no count is shown; the market routes say so per token (`ownerConfirmed`), and a page puts a person to a number only where they do. Connections are counted up to the last 10-minute mark of the database's clock, so a count doesn't move the moment a connection is made, on whichever server it is read.
   - `app/lib/server/route-sources.test.ts` reads the route files: nothing under `/api/market/` may load the session's code or read a request's cookies, and every route under `/api/me/` must answer `private, no-store`.
 - **The chart** (`app/components/token-chart.tsx`, `app/lib/market/birdeye-chart.ts`) is Birdeye's embedded widget, pinned to the token's own pool, in a sandboxed frame that is sent no referrer. Birdeye follows mainnet only: on localnet and devnet the component shows a note in the chart's place.
-- **What Bench's program did** (`app/lib/server/token-events.ts`, `program-actions.ts`, `program-logs.ts`): each live token's pulls, finished restarts, fee claims and collections, read from the chain's finalized history into `token_events`.
+- **What Bench's program did** (`app/lib/server/token-events.ts`, `program-actions.ts`, `program-logs.ts`): each live token's pulls, fee claims and collections, read from the chain's finalized history into `token_events` (restarts, which DAMM v2's `reseed` finished, until step 12's second release).
   - Every instruction of Bench's on a live token names the token's launch record and trades don't, so that record's own list of transactions is all that is read: the oldest first, one slot at a time, each slot whole. A slot with more than 16 of them is read as its block, in one request, so nobody can stall the job's reading of a token by filling a slot. If the node doesn't serve that block, the job fetches the slot one by one where it kept all of it.
   - What happened is taken from the instructions that ran, which the node keeps whole and nobody can forge. The amounts are the program's own event's, from the logs.
   - Logs are cut off after 10,000 bytes, and whoever sends a transaction can fill them. So amounts are taken only from logs that are whole and show exactly one event per instruction. Otherwise the row is stored without amounts and waits for a person. A collection is the exception, because anyone can send one: its amounts are then read from the transfers it made.
@@ -695,8 +661,7 @@ Bench keeps no candles and stores no trades (`docs/docs-index.md`, steps 8 and 9
      - the launch record counts a pull that isn't stored an hour after it landed;
      - its transactions have waited for more than an hour because a run reads only so many;
      - the node has listed a transaction for an hour without serving it;
-     - the node's list of the token's transactions wasn't whole;
-     - the stored restarts don't match the launch record.
+     - the node's list of the token's transactions wasn't whole.
    - `--read-limit <n>` with `--run` raises how many requests a run makes for one token's transactions and blocks (1,000 by default), for a token that stays behind.
    - `--check-limit <n>` with `--run` raises how many transactions one pull's check reads (1,000 by default) and, 50 for each, how many entries of the pool's list it looks at, for a pull that stays unchecked as `too-many-transactions`.
    - `--noted` with `--report` also lists the pulls before which SOL left their pool without it amounting to a finding. A run only counts them.
@@ -704,16 +669,16 @@ Bench keeps no candles and stores no trades (`docs/docs-index.md`, steps 8 and 9
 
 2. **The dev page.** `/dev/market` lists the live tokens with their numbers, a token's pulls, fees and checks, and embeds Birdeye's widget for any mainnet token you name. Dev builds only.
 
-3. **A second opinion on the numbers:** `spike/scripts/19-check-market.ts <mint> … [--expect <saved answer>]` works out the price, the market cap and "trusted with" with Meteora's own SDK, and compares them with a saved answer of `GET /api/market/tokens`. Run it in `spike/` with `RPC_URL` set to devnet's RPC: Bench's Helius RPC from `.env.local`, the public one, or a local chain. Its results file and its messages name a provider's RPC by its domain alone, never by its URL, so the key stays out of them (since 2026-11-19; `spike/lib/env.ts`: `rpcLabel`).
+3. **A second opinion on the numbers:** on DLMM Pro the price, the market cap and "trusted with" come from `app/lib/dlmm`, whose tests hold them to Meteora's own SDK (`numbers.test.ts`, `recorded.test.ts`; `spike/scripts/22-dlmm-vectors.ts` and `23-dlmm-recorded.ts` hold what they are held to against the SDK). `spike/scripts/19-check-market.ts` compared them with a saved answer of `GET /api/market/tokens` on DAMM v2, and reads only devnet's retired tokens now.
 
-The end-to-end test is the pull's (`tests/e2e/pull.e2e.test.ts`, above): it reads back what its pulls, restart, claims and collections left on the chain, watches every pull, and places a holder's sell just before one to see it found.
+The end-to-end test is the pull's (`tests/dlmm-e2e/pull.e2e.test.ts`, above): it reads back what its pulls, claims and collections left on the chain, with each event's amounts, and runs the pull watch and the index job.
 
 ## Trading
 
 A member buys and sells a live token from their own wallet. Their browser reads the pool, quotes the trade, builds it and signs it, and their wallet pays the network fee: no Bench server is in a trade's path (`docs/creator-withdrawal-model.md`, Fees and Who pays transaction fees and rent). Where trades go through Jito (none of today's clusters: `app/lib/server/trade-paths.ts`), a large trade also carries a small tip and goes from the browser straight to Jito first, then after about 3 seconds the normal way too, as the same signed transaction; nothing of it is shown (Fees: Large trades go privately through Jito).
 
-- `app/lib/trade/quote.ts` works out from the pool account what a trade fills for (what the trader receives, the fee, the price afterwards), the most that can be sold (`maxSellTokens`) and the least a trade may bring, the member's slippage below its quote (`minimumOut`; 2.5% by default, set in the trade box and kept in the browser by `slippage-setting.ts`).
-- `app/lib/trade/instructions.ts` builds the trade (`getTradeInstructions`): one `swap2` of Meteora's DAMM v2, the whole amount for at least that minimum or nothing, between the member's token account and their wrapped-SOL account, which the trade creates and closes again. A sale of everything closes the token account too. `tradeCosts` says what a trade needs in the wallet besides what it trades with.
+- `app/lib/dlmm/quote.ts`, through `app/lib/amm/trade.ts`, works out from the pool account what a trade fills for (what the trader receives, the fee, the price afterwards), the most that can be sold and the least a trade may bring, the member's slippage below its quote (`minimumOut` in `app/lib/trade/quote.ts`; 2.5% by default, set in the trade box and kept in the browser by `slippage-setting.ts`).
+- `app/lib/amm/trade-instructions.ts` builds the trade (`getTradeInstructionsFor`): one `swap` of Meteora's DLMM Pro, the whole amount for at least that minimum or nothing, between the member's token account and their wrapped-SOL account, which the trade creates and closes again (`wrapTradeSwap` in `app/lib/trade/instructions.ts`). A sale of everything closes the token account too. `tradeCosts` says what a trade needs in the wallet besides what it trades with.
 - `app/lib/trade/referral.ts` finds the treasury's wrapped-SOL account, which receives the referral share. A trade names it only if it exists; `bun scripts/create-referral-account.ts <rpc-url> <payer-keypair.json>` creates it, once per cluster.
 - `app/lib/trade/chain.ts` reads what a trade is worked out from, in one request through the browser's RPC: the pool, the program's records of the token, the member's wallet and accounts, and the referral account. It takes Bench's word for nothing that the chain can say: a number's mint is traded only if the account Bench's program keeps for that number names it, the pool only if the launch record the program wrote for the mint names it, and the token is the member's own if the program's token state of their wallet is this token's. The program is the one the page was built with: `app/lib/trade/config.ts` refuses a config that names another.
 - `app/lib/trade/plan.ts` and `refusal.ts` turn what a member typed into the trade it stands for, and say why a trade can't be sent before anything is built: the token's own owner, nothing to sell, more than the pool can pay for, not enough SOL for the amount, the fee and the rent.
@@ -722,7 +687,7 @@ A member buys and sells a live token from their own wallet. Their browser reads 
 
 A token's trades are read from the chain when its page asks, and kept in the server's memory; nothing is stored:
 
-- `app/lib/server/pool-trades.ts` takes them from the swap events of Meteora's DAMM v2 in the pool's finalized transactions, 25 a page, and leaves out Bench's own swaps (a launch's buy, a pull's price drop, a restart). What a read may ask of the node is bounded per request and per token, and everything the route asks of the node, the traders' token states included, waits in the server's line for its RPC as one reader.
+- `app/lib/server/pool-trades.ts` takes them from the swap events of Meteora's DLMM Pro in the pool's finalized transactions, 25 a page, and leaves out Bench's own swaps (a launch's buy, a pull's own sale). What a read may ask of the node is bounded per request and per token, and everything the route asks of the node, the traders' token states included, waits in the server's line for its RPC as one reader.
 - `GET /api/market/tokens/<number>/participants` is public: who has deposited into a token's trusted sale while it runs, the largest deposit first, 100 at the most. A participant is the number of the Bench token their wallet owns, otherwise the wallet; never a name (`app/lib/server/sale-book.ts`, `market-participants-handlers.ts`).
 - `GET /api/market/tokens/<number>/trades` (`?before=<cursor>` for the page before) is public. A trader is the number of the Bench token their wallet owns, where the chain and Bench's database agree on it (`app/lib/server/trader-numbers.ts`: one read at a time, shared by everyone who asks meanwhile), otherwise the wallet; never a name.
 
@@ -730,24 +695,7 @@ On devnet, `npm run trade:devnet` trades as generated members through the same c
 
 ### End-to-end test
 
-`tests/e2e/trade.e2e.test.ts` launches two tokens on a surfnet and trades them against the real Meteora DAMM v2 program. Each trade is quoted from the pool account read just before, built with `getTradeInstructions`, signed by the trader alone and sent as a version 1 transaction whose two limits a simulation measured:
-
-- Buys and sells from 0.001 SOL to 100 SOL fill exactly as quoted, a first buy and a buy across a fee step among them. Afterwards the wallet holds what it held, less what it paid or plus what it received, less the 5,000-lamport fee and, the first time, the token account's rent; no wrapped-SOL account is left. A sale of everything returns the token account's rent.
-- A trade whose price moved against it by just under the member's slippage since the quote fills. Just over, the program refuses it (`ExceededSlippage`), and only the fee is spent.
-- A wallet that holds exactly what `tradeCosts` says can trade, and with one lamport less it can't. What `tradeCosts` leaves out is the wallet's own rent minimum: a fee that would cut into it stops the trade in the simulation. Wrapped SOL the member already held is unwrapped by the trade.
-- The referral account receives a fifth of Meteora's fifth of each fee and changes nothing for the trader. A trade that names one which doesn't exist fails (`AccountNotInitialized`).
-- After a pull nothing can be sold (`PriceRangeViolation`, and `maxSellTokens` is 0). After the next buy the pool takes exactly what `maxSellTokens` says.
-- The token's own owner can trade it like anyone: that they don't is the page's rule, not the program's.
-- A sale that brings nothing has no quote and isn't built. Sent without a minimum, the program takes the tokens and pays nothing: that is why every trade carries one.
-- One trade goes through the page's own code from the chain check to the confirmation (`makeTrade`), with someone else's buy landing while the wallet signs. It fills as the pool quoted when it ran. Its limits are what the simulation used plus headroom: with the exact figures the node doesn't take it, since the same swap uses more compute units once the pool has moved.
-
-It skips unless `TRADE_E2E_RPC` names a surfnet:
-
-```bash
-TRADE_E2E_RPC=http://127.0.0.1:8899 TRADE_E2E_PROGRAM_SO=anchor/target/deploy/bench.so npm run test:e2e
-```
-
-CI's "Program" job runs it with the other end-to-end tests, on the same surfnet.
+`tests/dlmm-e2e/trade.e2e.test.ts` trades through the trade box's code against the real Meteora DLMM Pro build, and holds each fill to DLMM Pro's own swap event, the fee's parts, the pool and the wallet, to the lamport (Tokens on Meteora DLMM Pro, above, has its cases and how to run it). Until step 12's second release `tests/e2e/trade.e2e.test.ts` did the same on DAMM v2.
 
 ## The public Docs page (bench.markets/docs)
 
