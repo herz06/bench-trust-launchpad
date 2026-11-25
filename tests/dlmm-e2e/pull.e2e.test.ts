@@ -378,6 +378,8 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       loadedAt: at,
       nowMs: at,
       trustedLamports: await trustedWith(ownerId, mint),
+      // Read just now, after any pull: never an answer from before one.
+      marketPulls: null,
       prepared: true,
     });
   }

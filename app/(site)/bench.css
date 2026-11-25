@@ -864,6 +864,7 @@ body{font-family:"Inter Display",var(--font-inter),"Inter",ui-sans-serif,system-
 .st-row b{font-weight:500}
 .st-row small{color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st-acts{display:flex;gap:10px;flex-wrap:wrap}
+.st-row-acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;flex-shrink:0}
 .st .callout .st-acts{margin-top:12px}
 .st-link{background:none;border:0;padding:0;color:inherit;font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 .st-link:disabled{opacity:.5;cursor:default}

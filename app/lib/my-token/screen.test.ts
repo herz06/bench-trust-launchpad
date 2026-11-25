@@ -168,6 +168,7 @@ describe("the owner's token as the page shows it", () => {
         loadedAt: NOW * 1000,
         nowMs: NOW * 1000,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       })
     ).toBeNull();
@@ -454,6 +455,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: false,
       })
     ).toEqual({ kind: "loading" });
@@ -476,6 +478,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       });
     expect(box(at - 4_999)).toEqual({ kind: "offer" });
@@ -491,6 +494,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 0n,
+        marketPulls: null,
         prepared: true,
       })
     ).toEqual({ kind: "nothing" });
@@ -501,9 +505,33 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: null,
+        marketPulls: null,
         prepared: true,
       })
     ).toEqual({ kind: "offer" });
+  });
+
+  test("right after the owner's own pull, a market answer from before it counts what the pull took: nothing to pull", () => {
+    // The chain counts 2 pulls; the market's answer was read after 1.
+    const afterPull = { ...ready, pulls: 2 } as PullReadiness;
+    const box = (marketPulls: number | null, trustedLamports: bigint | null) =>
+      pullBoxOf({
+        view: live,
+        readiness: afterPull,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports,
+        marketPulls,
+        prepared: true,
+      });
+    expect(box(1, 5_000_000_000n)).toEqual({ kind: "nothing" });
+    // Once the market has read the chain since, its figure counts again.
+    expect(box(2, 0n)).toEqual({ kind: "nothing" });
+    expect(box(2, 3_000_000n)).toEqual({ kind: "offer" });
+    // A market ahead of this page's chain read counts too.
+    expect(box(3, 3_000_000n)).toEqual({ kind: "offer" });
+    // No market answer at all never stops a pull.
+    expect(box(null, null)).toEqual({ kind: "offer" });
   });
 
   test("offered with what was loaded less than 45 seconds ago; older, it is loaded again first", () => {
@@ -514,6 +542,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       })
     ).toEqual({ kind: "offer" });
@@ -524,6 +553,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at + PULL_INPUT_MAX_AGE_MS,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       })
     ).toEqual({ kind: "offer" });
@@ -534,6 +564,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at + PULL_INPUT_MAX_AGE_MS + 1,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       })
     ).toEqual({ kind: "loading" });
@@ -547,6 +578,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       });
     // Without Jito: the minimum and three signatures at 5,000 lamports.
@@ -588,6 +620,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 0n,
+        marketPulls: null,
         prepared: true,
       })
     ).toEqual({ kind: "nothing" });
@@ -598,6 +631,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: false,
       })
     ).toMatchObject({ kind: "wallet_short" });
@@ -614,6 +648,7 @@ describe("the pull's control", () => {
               loadedAt: at,
               nowMs,
               trustedLamports,
+              marketPulls: null,
               prepared,
             })
           ).toEqual({ kind: "paused" });
@@ -627,6 +662,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports,
+        marketPulls: null,
         prepared: true,
       });
     expect(box(0n)).toEqual({ kind: "nothing" });
@@ -651,6 +687,7 @@ describe("the pull's control", () => {
         loadedAt: at,
         nowMs: at,
         trustedLamports: 1n,
+        marketPulls: null,
         prepared: true,
       });
     // A token on DLMM Pro without a passkey: its pool's accounts come along,

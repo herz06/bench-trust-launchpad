@@ -322,6 +322,13 @@ export function pullBoxOf(input: {
   nowMs: number;
   /** The SOL behind the token (the market's "trusted with"), in lamports; null while not known. */
   trustedLamports: bigint | null;
+  /**
+   * How many pulls the market's answer counts (its token's `pulls`); null
+   * without one. Fewer than the chain shows (`readiness.pulls`) means the
+   * answer was read before the owner's latest pull, whose "trusted with" that
+   * pull took.
+   */
+  marketPulls: number | null;
   /** Whether the code a pull needs (the passkey's, the wallet's and its settings) is loaded. */
   prepared: boolean;
 }): PullBox | null {
@@ -335,7 +342,12 @@ export function pullBoxOf(input: {
     case "no-pull-keys":
       return { kind: "no_passkey" };
     case "ready": {
-      if (input.trustedLamports === 0n) return { kind: "nothing" };
+      // A market answer from before the owner's latest pull counts what that
+      // pull took: nothing is behind the token until someone buys again.
+      // Unknown ("trusted with" null, no answer) never stops a pull.
+      const stale =
+        input.marketPulls !== null && input.marketPulls < input.readiness.pulls;
+      if (stale || input.trustedLamports === 0n) return { kind: "nothing" };
       const pull = input.readiness.input;
       const needs = walletNeedsFor(pull);
       if (pull.walletLamports < needs)
