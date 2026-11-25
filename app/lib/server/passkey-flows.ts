@@ -262,7 +262,9 @@ export function maskEmail(email: string): string {
   const domain = email.slice(at + 1);
   const dot = domain.lastIndexOf(".");
   const ending = dot > 0 && dot < domain.length - 1 ? domain.slice(dot) : "";
-  return `${email[0]}•••@${domain[0]}•••${ending}`;
+  // Whole characters, not halves of one (an address may start with an emoji).
+  const first = (text: string) => Array.from(text)[0];
+  return `${first(email)}•••@${first(domain)}•••${ending}`;
 }
 
 function replacementOf(row: StoredPasskey | null): PendingReplacement | null {
@@ -395,7 +397,12 @@ function notify(
   });
 }
 
-/** Tells the member that a waiting replacement was stopped, if one was. */
+/**
+ * Tells the member that a waiting replacement was stopped, if one was. A
+ * stop, and every change a passkey approves, ends the member's request
+ * whether its mail went out yet or not (`pendingRow`): so one stopped in
+ * the moment between its mail and its announcement never starts to wait.
+ */
 export function notifyStopped(
   deps: PasskeyFlowDependencies,
   email: string | null,
@@ -784,6 +791,8 @@ export async function requestRecoveryCode(
       const pending = await lockedPendingSignIn(tx, token, now);
       type Asked = {
         id: string;
+        /** The code's "sent" count, taken back if its mail doesn't go out. */
+        eventId: string;
         email: string;
         code: string;
         handle: string;
@@ -828,11 +837,14 @@ export async function requestRecoveryCode(
         expiresAt: new Date(now.getTime() + EMAIL_CODE_TTL_MS),
         sentAt: now,
       });
-      await tx
+      // Counted here, under the member's lock; taken back if its mail doesn't go out.
+      const [sent] = await tx
         .insert(recoveryCodeEvents)
-        .values({ userId: pending.userId, kind: "sent", at: now });
+        .values({ userId: pending.userId, kind: "sent", at: now })
+        .returning({ id: recoveryCodeEvents.id });
       return ok<Asked>({
         id: pending.id,
+        eventId: sent.id,
         email: member.email,
         code,
         handle: member.xHandle,
@@ -843,7 +855,11 @@ export async function requestRecoveryCode(
   if (
     !(await deps.send(recoveryCodeMail({ to: asked.email, code: asked.code })))
   ) {
+    // Nothing changed: no code waits, and none was counted against the day's three.
     await withoutCode(deps.database, asked.id);
+    await deps.database
+      .delete(recoveryCodeEvents)
+      .where(eq(recoveryCodeEvents.id, asked.eventId));
     throw refuse.mailUnavailable();
   }
   return {
@@ -912,16 +928,19 @@ export async function confirmRecoveryCode(
       await tx
         .insert(recoveryCodeEvents)
         .values({ userId: pending.userId, kind: "wrong", at: now });
+      // The tenth wrong code in a week pauses the requests, and the member is
+      // told until when: the moment asking works again, the later of the
+      // week's pause and the day's (recoveryPause), as asking would answer.
+      const pausedUntil =
+        wrong.total + 1 >= RECOVERY_WRONG_CODES_PER_WEEK && member.email
+          ? ((await recoveryPause(tx, pending.userId, now)) ??
+            new Date((wrong.oldest ?? now).getTime() + WEEK))
+          : null;
       return {
         outcome: fail(refuse.codeWrong()),
-        // The tenth wrong code in a week pauses the requests until the
-        // oldest of the ten is a week old, and the member is told.
         paused:
-          wrong.total + 1 >= RECOVERY_WRONG_CODES_PER_WEEK && member.email
-            ? {
-                to: member.email,
-                until: new Date((wrong.oldest ?? now).getTime() + WEEK),
-              }
+          pausedUntil && member.email
+            ? { to: member.email, until: pausedUntil }
             : null,
       };
     }
@@ -1110,7 +1129,9 @@ export async function stopFromPage(
       )
         return fail(refuse.wrongPasskey());
       await markUsed(tx, row!.id, now);
-      const { waiting } = effective(rows, now);
+      // The member's request, announced or not: one stopped while its mail
+      // is still on its way never starts to wait.
+      const waiting = pendingRow(rows);
       if (!waiting) return ok<Stopped>({ stopped: null, email: null });
       await endPasskey(tx, waiting.id, "cancelled", now);
       return ok<Stopped>({
@@ -1255,7 +1276,7 @@ export async function addPasskey(
       if (!verified) return fail(refuse.passkeyRefused());
       const rows = await lockedPasskeys(tx, userId, now);
       if (firstPasskeyAllowed(rows)) return fail(refuse.noPasskey());
-      const { waiting } = effective(rows, now);
+      const waiting = pendingRow(rows);
       if (!input.approval) return fail(refuse.wrongPasskey());
       const by = await approver(
         deps,
@@ -1331,7 +1352,8 @@ export async function removePasskey(
       )
         return fail(refuse.challengeExpired());
       const rows = await lockedPasskeys(tx, userId, now);
-      const { usable, waiting } = effective(rows, now);
+      const { usable } = effective(rows, now);
+      const waiting = pendingRow(rows);
       const target = usable.find((row) => row.id === input.passkeyId);
       if (!target) return fail(refuse.notFound());
       if (!canRemove(rows, now)) return fail(refuse.lastPasskey());
@@ -1390,7 +1412,7 @@ export async function stopFromSettings(
       );
       if (!by) return fail(refuse.wrongPasskey());
       await markUsed(tx, by.id, now);
-      const { waiting } = effective(rows, now);
+      const waiting = pendingRow(rows);
       if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
       return ok<Stopped>({
         rows: await lockedPasskeys(tx, userId, now),
@@ -1441,7 +1463,7 @@ export async function checkEmailApproval(
   );
   if (!by) throw refuse.wrongPasskey();
   await markUsed(tx, by.id, now);
-  const { waiting } = effective(rows, now);
+  const waiting = pendingRow(rows);
   if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
   return {
     stopped: waiting,

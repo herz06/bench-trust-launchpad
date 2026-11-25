@@ -152,6 +152,10 @@ describe("an address as a step shows it", () => {
     expect(maskEmail("erik@gmail.com")).toBe(maskEmail("erik@googlemail.com"));
   });
 
+  test("whole characters, even where the address starts with an emoji", () => {
+    expect(maskEmail("😀x@😀mail.com")).toBe("😀•••@😀•••.com");
+  });
+
   test("odd addresses answer something sensible", () => {
     // No @, or nothing before or after it: nothing to show.
     for (const address of ["", "erik", "@gmail.com", "erik@"])
@@ -1075,6 +1079,29 @@ run(
         );
       });
 
+      test("a code whose mail doesn't go out isn't counted against the day's three", async () => {
+        const member = await memberWithPasskey("lena");
+        await confirmEmail(member.userId, "lena@example.com");
+        mailWorks = false;
+        for (let i = 0; i < 3; i++) {
+          const step = await passkeyStep("lena");
+          expect(await refusal(requestRecoveryCode(deps(), step.token))).toBe(
+            "mail_unavailable"
+          );
+        }
+        mailWorks = true;
+        for (let i = 0; i < 3; i++) {
+          const step = await passkeyStep("lena");
+          expect((await requestRecoveryCode(deps(), step.token)).step).toBe(
+            "recovery_code"
+          );
+        }
+        const fourth = await passkeyStep("lena");
+        expect(await refusal(requestRecoveryCode(deps(), fourth.token))).toBe(
+          "code_limit"
+        );
+      });
+
       test("five wrong codes end a code: even the right one is refused after them; a new code works", async () => {
         const member = await memberWithPasskey("lena");
         await confirmEmail(member.userId, "lena@example.com");
@@ -1168,6 +1195,42 @@ run(
         setClock(new Date(until));
         expect((await requestRecoveryCode(deps(), last.token)).step).toBe(
           "recovery_code"
+        );
+      });
+
+      test("the paused mail names when a code can be asked for again: the day's pause, where that ends later", async () => {
+        const member = await memberWithPasskey("lena");
+        await confirmEmail(member.userId, "lena@example.com");
+        const start = clock.getTime();
+        await enterWrongCodes("lena", 9);
+        // Almost a week later, the day's three codes, then a tenth wrong one.
+        const askedAt = start + WEEK - 60 * 60_000;
+        setClock(new Date(askedAt));
+        const steps = [];
+        for (let i = 0; i < 3; i++) {
+          const step = await passkeyStep("lena");
+          await requestRecoveryCode(deps(), step.token);
+          steps.push(step);
+        }
+        await settled();
+        mails = [];
+        expect(
+          await refusal(confirmRecoveryCode(deps(), steps[2].token, WRONG_CODE))
+        ).toBe("code_wrong");
+        await settled();
+        const until = askedAt + DAY;
+        const paused = mails.filter((mail) => mail.subject === SUBJECT.paused);
+        expect(paused).toHaveLength(1);
+        expect(paused[0].text).toContain(mailTime(new Date(until)));
+        // Asking says the same moment, once the week's pause is over.
+        setClock(new Date(start + WEEK + 5 * 60_000));
+        const next = await passkeyStep("lena");
+        const onAsking = await refusalOf(
+          requestRecoveryCode(deps(), next.token)
+        );
+        expect(onAsking.code).toBe("code_limit");
+        expect(onAsking.retryAfterSeconds).toBe(
+          (until - clock.getTime()) / 1000
         );
       });
 
@@ -1398,6 +1461,50 @@ run(
     // ---- the stop page (signed out) ---------------------------------------------------------------
 
     describe("the stop page", () => {
+      test("a stop in the moment between the warning mail and the announcement ends the request: it never waits", async () => {
+        const member = await memberWithPasskey("lena");
+        await confirmEmail(member.userId, "lena@example.com");
+        const step = await passkeyStep("lena");
+        await requestRecoveryCode(deps(), step.token);
+        const confirmed = await confirmRecoveryCode(deps(), step.token, CODE);
+        if (confirmed.step !== "recovery_passkey")
+          throw new Error("recovery_passkey expected");
+        let stopped: unknown = "not yet";
+        // The member stops it while the warning mail is on its way.
+        const racing: PasskeyFlowDependencies = {
+          ...deps(),
+          async send(mail: Mail) {
+            if (mail.subject === SUBJECT.requested)
+              stopped = (
+                await stopFromPage(deps(), {
+                  assertion: await assertionFor(
+                    member.credential,
+                    (await stopPageOptions(deps())).options
+                  ),
+                })
+              ).stopped;
+            return deps().send(mail);
+          },
+        };
+        expect(
+          await refusal(
+            finishRecovery(racing, step.token, {
+              attestation: await attestationFor(
+                await createSoftwareCredential(ORIGIN),
+                confirmed.options
+              ),
+            })
+          )
+        ).toBe("step_expired");
+        expect(stopped).not.toBeNull();
+        expect(stopped).not.toBe("not yet");
+        expect(
+          (await stored(member.userId)).map((row) => row.state).sort()
+        ).toEqual(["active", "cancelled"]);
+        await settled();
+        expect(subjects()).toContain(SUBJECT.stopped);
+      });
+
       test("any active passkey stops it, the waiting one doesn't, another member's stops nothing of hers", async () => {
         const { credential, fresh, userId } = await requested();
         const other = await memberWithPasskey("mallory");
