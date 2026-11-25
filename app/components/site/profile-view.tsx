@@ -682,11 +682,11 @@ function MyTokenSection({
                       ? "Bench hasn't opened launches yet."
                       : close.kind === "empty"
                         ? "Nothing is committed yet: a sale closes once something is in it."
-                        : "Closing needs a passkey to be set up first: it is what a pull asks for later."}
+                        : "Closing needs your passkey set up for pulls first: a pull asks for it later."}
             </p>
             {close.kind === "no_passkey" ? (
-              <Link className="btn primary" href="/settings">
-                Set up a passkey
+              <Link className="btn primary" href="/settings#pulls">
+                Use your passkey for pulls
               </Link>
             ) : (
               <button
@@ -744,8 +744,8 @@ function MyTokenSection({
               })}
             </p>
             {pull.kind === "no_passkey" ? (
-              <Link className="btn danger" href="/settings">
-                Set up a passkey
+              <Link className="btn danger" href="/settings#pulls">
+                Use your passkey for pulls
               </Link>
             ) : (
               <button

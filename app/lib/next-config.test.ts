@@ -35,6 +35,7 @@ const PATHS = [
   "/api/dev/turnkey",
   "/dev/fake-x",
   "/auth/turnkey/callback",
+  "/passkey/stop",
   "/_next/static/chunks/main.js",
   "/favicon.ico",
   "/nowhere/at/all/",

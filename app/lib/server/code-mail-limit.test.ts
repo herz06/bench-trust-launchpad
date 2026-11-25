@@ -125,7 +125,7 @@ describe("this server's count", () => {
     }
   });
 
-  test("each caller passes its own word: the sign-up's runtime the sign-up's, the settings' runtime the settings'", () => {
+  test("each caller passes its own word: the sign-up's runtime the sign-up's, the settings' runtime the settings', the passkeys' the sign-in's", () => {
     const callsIn = (file: string) =>
       [
         ...readFileSync(path.join(import.meta.dir, file), "utf8")
@@ -135,6 +135,32 @@ describe("this server's count", () => {
     expect(callsIn("onboarding-runtime.ts")).toEqual(['mail.to, "onboarding"']);
     expect(callsIn("account-settings-runtime.ts")).toEqual([
       'mail.to, "settings"',
+    ]);
+    expect(callsIn("passkey-runtime.ts")).toEqual(['address, "sign-in"']);
+  });
+
+  test("a lost passkey's codes have their own count per address: a used-up sign-up count doesn't hold them back, nor the other way round", () => {
+    // The sign-up's and the settings' five go first: a lost passkey's code still goes out.
+    const signUpFirst = "Sign.Up.First@code-mail-limit.example";
+    for (let sent = 0; sent < 5; sent++)
+      expect(allowCodeMail(signUpFirst, "onboarding")).toBe(true);
+    expect(allowCodeMail(signUpFirst, "settings")).toBe(false);
+    for (let sent = 0; sent < 5; sent++)
+      expect(allowCodeMail(signUpFirst, "sign-in")).toBe(true);
+    expect(allowCodeMail(signUpFirst, "sign-in")).toBe(false);
+    // A lost passkey's five go first: the sign-up's still go out.
+    const lostFirst = "Lost.Passkey.First@code-mail-limit.example";
+    for (let sent = 0; sent < 5; sent++)
+      expect(allowCodeMail(lostFirst, "sign-in")).toBe(true);
+    expect(allowCodeMail(lostFirst, "sign-in")).toBe(false);
+    for (let sent = 0; sent < 5; sent++)
+      expect(allowCodeMail(lostFirst, "onboarding")).toBe(true);
+    expect(allowCodeMail(lostFirst, "onboarding")).toBe(false);
+    expect(errors).toEqual([
+      "[settings] code mail held back: address_limit",
+      "[sign-in] code mail held back: address_limit",
+      "[sign-in] code mail held back: address_limit",
+      "[onboarding] code mail held back: address_limit",
     ]);
   });
 });

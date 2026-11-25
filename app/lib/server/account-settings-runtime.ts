@@ -15,11 +15,13 @@ import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
 import { emailChangedMail } from "./mailer";
+import { checkEmailApproval, notifyStopped } from "./passkey-flows";
+import { passkeyFlowDependencies } from "./passkey-runtime";
 import { hasAcceptedTerms, newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
-import { getSessionUser } from "./session";
+import { currentSessionId, getSessionUser } from "./session";
 
 /**
  * The settings routes' dependencies for this server: the member from their
@@ -102,10 +104,13 @@ export function accountSettingsDependencies(
       id: string;
       onboardedAt: Date | null;
     } | null>;
+    /** The id of the session the request came with; the cookie's by default. */
+    sessionId?: () => Promise<string | null>;
   } = {}
 ): SettingsHandlerDependencies {
   const database = on.database ?? db;
   const sessionUser = on.sessionUser ?? getSessionUser;
+  const sessionId = on.sessionId ?? currentSessionId;
   return {
     sameOrigin: isSameOrigin,
     member: async () => {
@@ -122,8 +127,13 @@ export function accountSettingsDependencies(
     settings: (memberId) => accountSettings(memberId, now(), database),
     changeDisplayName: (memberId, name) =>
       changeDisplayName(memberId, name, { now }, database),
-    startEmailChange: (memberId, email) =>
-      startEmailChange(
+    startEmailChange: async (memberId, email, approval) => {
+      const passkeys = { ...(await passkeyFlowDependencies()), database };
+      // A replacement the approval stopped: told of once the change is written.
+      const approved: {
+        outcome: Awaited<ReturnType<typeof checkEmailApproval>> | null;
+      } = { outcome: null };
+      await startEmailChange(
         memberId,
         email,
         {
@@ -133,11 +143,30 @@ export function accountSettingsDependencies(
           send: async (mail) =>
             allowCodeMail(mail.to, "settings") &&
             (await serverMailer()).send(mail),
+          // The member's passkey approves exactly this address.
+          approve: async (tx, address) => {
+            approved.outcome = await checkEmailApproval(
+              passkeys,
+              tx,
+              memberId,
+              approval,
+              address
+            );
+          },
         },
         database
-      ),
+      );
+      const told = approved.outcome;
+      if (told) notifyStopped(passkeys, told.email, told.stopped);
+    },
     confirmEmailChange: (memberId, code) =>
-      confirmEmailChange(memberId, code, { now }, database),
+      confirmEmailChange(
+        memberId,
+        code,
+        // The member's other sessions end with the change (decided 2026-11-25).
+        { now, keepSessionId: sessionId },
+        database
+      ),
     cancelEmailChange: (memberId) =>
       cancelEmailChange(memberId, { now }, database),
     mailEmailChanged: async (to) =>

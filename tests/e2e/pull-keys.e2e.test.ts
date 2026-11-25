@@ -8,7 +8,9 @@
  * removed key's approval. And the same five changes once more as the
  * Settings page makes them: through its client (app/lib/pull-keys/client.ts)
  * with a software device in the browser's place, and through the relay's
- * route handler.
+ * route handler. Last, a member's sign-in passkeys becoming their pull keys
+ * as they are (the client's `existing`), on a device that can't create a
+ * passkey: set up, added, a replacement with one and its stop.
  *
  * Runs against the chain in PULL_KEYS_E2E_RPC and skips without it:
  * - a fresh surfnet: set PULL_KEYS_E2E_PROGRAM_SO to the built program, which
@@ -719,6 +721,241 @@ suite("pull keys end to end (version 1, through the relay)", () => {
       expect(told).toEqual(["e2e-member-2"]);
       // Every change landed in the relay's time: nothing was left to follow.
       expect(followed).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "a sign-in passkey becomes the pull key as it is, on a device that can't create one: set up, added, a replacement and its stop",
+    async () => {
+      // A member of their own, with no pull key yet.
+      const keys = await generateKeyPair();
+      const wallet = await getAddressFromPublicKey(keys.publicKey);
+      const session: TurnkeySigningClient = {
+        getSession: async () => ({
+          organizationId: "e2e-sub-organization-3",
+          expiry: Math.floor(Date.now() / 1000) + 3600,
+        }),
+        fetchWallets: async () => [
+          {
+            accounts: [
+              { address: wallet, addressFormat: "ADDRESS_FORMAT_SOLANA" },
+            ],
+          },
+        ],
+        signTransaction: async ({ unsignedTransaction }) => {
+          const transaction = getTransactionDecoder().decode(
+            hexToBytes(unsignedTransaction)
+          );
+          return bytesToHex(
+            new Uint8Array(
+              getTransactionEncoder().encode({
+                ...transaction,
+                signatures: {
+                  ...transaction.signatures,
+                  [wallet]: await signBytes(
+                    keys.privateKey,
+                    transaction.messageBytes
+                  ),
+                },
+              })
+            )
+          );
+        },
+      };
+
+      // The member's sign-in passkeys, made when they signed in: the device
+      // holds them, and makes no new one here. A prompt that names
+      // credentials signs with the first of them it holds; one that names
+      // none signs with the first passkey the device has.
+      type Held = { id: Uint8Array<ArrayBuffer>; passkey: SoftwarePasskey };
+      const signInPasskey = async (): Promise<Held> => ({
+        id: crypto.getRandomValues(new Uint8Array(16)),
+        passkey: await createSoftwarePasskey(origin),
+      });
+      const signIn: Held[] = [await signInPasskey(), await signInPasskey()];
+      /** What each prompt offered: the credential ids it named, or null for the device's own list. */
+      const offered: Array<string[] | null> = [];
+      const device: PasskeyDevice = {
+        async create() {
+          throw new Error("The device was asked to create a passkey");
+        },
+        async approve({ challenge, allowCredentialIds }) {
+          const allowed =
+            allowCredentialIds?.map((id) => base64url(id)) ?? null;
+          offered.push(allowed);
+          const by = allowed
+            ? signIn.find((entry) => allowed.includes(base64url(entry.id)))
+            : signIn[0];
+          if (!by) throw new Error("The device holds no such passkey");
+          return {
+            ...(await by.passkey.assert(challenge)),
+            credentialId: by.id,
+          };
+        },
+      };
+      const existing = (held: Held) => ({
+        credentialId: held.id,
+        publicKey: held.passkey.publicKey,
+      });
+      /** The members Bench's route would mail that a replacement started. */
+      const told: string[] = [];
+      const deps: PasskeyClientDeps = {
+        device,
+        // Nothing is made in this browser, so nothing is noted as made here.
+        memory: {
+          known: () => [],
+          remember: () => {
+            throw new Error("A sign-in passkey was noted as made here");
+          },
+        },
+        signTransaction: async (wire, expectedAddress) =>
+          getBase64Decoder().decode(
+            await signTurnkeySolanaTransaction(session, {
+              expectedAddress,
+              transaction: getBase64Encoder().encode(wire),
+            })
+          ),
+        // Bench's route, in this process, as for the Settings page above.
+        fetch: (path, init) => {
+          expect(path).toBe("/api/pull-keys/relay");
+          return handleRelayRequest(
+            new Request(`${origin}${path}`, {
+              method: "POST",
+              headers: { "content-type": "application/json", origin },
+              body: String(init.body),
+            }),
+            {
+              sameOrigin: () => true,
+              sessionUser: async () => ({
+                id: "e2e-member-3",
+                xUserId: "x3",
+                onboardedAt: new Date(),
+              }),
+              acceptedTerms: async () => true,
+              isNetworkMember: async () => true,
+              devMembers: async () => null,
+              replacementStarted: (memberId) => void told.push(memberId),
+              replacementUnconfirmed: () => {},
+              relay: async () => ({
+                memberWallet: async () => wallet,
+                benchPayer: payer,
+                rpc: createRelayRpc(RPC!),
+                allow: () => true,
+              }),
+            }
+          );
+        },
+      };
+      const config = {
+        rpcUrl: RPC!,
+        programId: BENCH_PROGRAM_ADDRESS,
+        benchPayer: payer.address,
+        rpId: new URL(origin).hostname,
+        origin,
+      };
+      const reader = createPullChainReader(RPC!);
+      const input = async () => ({
+        config,
+        wallet,
+        state: await readPullKeysState(reader, BENCH_PROGRAM_ADDRESS, wallet),
+        userName: "e2e (Bench)",
+      });
+      const keysNow = async () => {
+        const now = (await input()).state;
+        return now
+          ? {
+              keys: now.keys.map(hex),
+              counter: now.counter,
+              recovery:
+                now.recoveryStartedAt === 0n ? null : hex(now.recoveryKey),
+            }
+          : null;
+      };
+      const landed = async ({ signature }: { signature: string }) => {
+        const transaction = await rpc
+          .getTransaction(signature as Signature, {
+            commitment: "confirmed",
+            encoding: "base64",
+            maxSupportedTransactionVersion: 1,
+          })
+          .send();
+        expect(transaction?.version).toBe(1);
+        expect(transaction?.meta?.err).toBeNull();
+      };
+      const [first, second] = signIn;
+
+      // The first pull key is the first sign-in passkey: its proof is asked
+      // of it alone, and the program takes it.
+      expect(await keysNow()).toBeNull();
+      await landed(
+        await setUpPasskey(
+          { ...(await input()), existing: existing(first) },
+          deps
+        )
+      );
+      expect(await keysNow()).toEqual({
+        keys: [hex(first.passkey.publicKey)],
+        counter: 0n,
+        recovery: null,
+      });
+      expect(offered).toEqual([[base64url(first.id)]]);
+
+      // The second is added: the device's own list for the pull key's
+      // approval (this browser notes no pull key), then its proof alone.
+      await landed(
+        await addPasskey(
+          { ...(await input()), existing: existing(second) },
+          deps
+        )
+      );
+      expect(await keysNow()).toEqual({
+        keys: [hex(first.passkey.publicKey), hex(second.passkey.publicKey)],
+        counter: 1n,
+        recovery: null,
+      });
+      expect(offered.slice(1)).toEqual([null, [base64url(second.id)]]);
+
+      // A sign-in passkey that is a pull key already: refused here, unsent.
+      await expect(
+        addPasskey({ ...(await input()), existing: existing(first) }, deps)
+      ).rejects.toMatchObject({ code: "already_registered" });
+      expect((await keysNow())?.counter).toBe(1n);
+
+      // A sign-in replacement took effect: the member's only sign-in
+      // passkey now is a new one, and no pull key. The pull keys'
+      // replacement is started with it, with the wallet alone.
+      const third = await signInPasskey();
+      signIn.push(third);
+      offered.length = 0;
+      await landed(
+        await startReplacement(
+          { ...(await input()), existing: existing(third) },
+          deps
+        )
+      );
+      expect(offered).toEqual([[base64url(third.id)]]);
+      expect(await keysNow()).toEqual({
+        keys: [hex(first.passkey.publicKey), hex(second.passkey.publicKey)],
+        counter: 2n,
+        recovery: hex(third.passkey.publicKey),
+      });
+      expect(told).toEqual(["e2e-member-3"]);
+
+      // Any pull key still held stops it, without the wallet.
+      await landed(
+        await cancelReplacement(await input(), {
+          ...deps,
+          signTransaction: async () => {
+            throw new Error("The wallet was asked to sign a cancellation");
+          },
+        })
+      );
+      expect(await keysNow()).toEqual({
+        keys: [hex(first.passkey.publicKey), hex(second.passkey.publicKey)],
+        counter: 3n,
+        recovery: null,
+      });
     },
     TIMEOUT_MS
   );

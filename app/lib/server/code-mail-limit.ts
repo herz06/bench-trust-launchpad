@@ -63,20 +63,27 @@ export function createCodeMailLimit(
   };
 }
 
-/** This server's count. */
+/** This server's count for the sign-up and a change of address. */
 const count = createCodeMailLimit();
+/**
+ * A lost passkey's codes have their own: anyone could otherwise use up an
+ * address's hour by starting a sign-up with it, and keep its member from
+ * the code that replaces their passkey. Those codes are also limited per
+ * member in the database (passkey-flows.ts).
+ */
+const signInCount = createCodeMailLimit();
 
 /**
  * Whether one more mail with a code may go to `address` now. Asking
  * counts. A mail that is held back is logged as a fixed line under the
  * caller's own word (`[onboarding]` for the sign-up, `[settings]` for a
- * change of address), naming the count and nothing else.
+ * change of address, `[sign-in]` for a lost passkey's code), naming the count and nothing else.
  */
 export function allowCodeMail(
   address: string,
-  caller: "onboarding" | "settings"
+  caller: "onboarding" | "settings" | "sign-in"
 ): boolean {
-  const verdict = count(address);
+  const verdict = (caller === "sign-in" ? signInCount : count)(address);
   if (verdict === "ok") return true;
   console.error(`[${caller}] code mail held back: ${verdict}`);
   return false;

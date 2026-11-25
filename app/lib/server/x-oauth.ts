@@ -56,6 +56,18 @@ function readClaims(token: string): Record<string, unknown> {
   return claims as Record<string, unknown>;
 }
 
+/** When X's identity token runs out, by its own `exp`; null if it doesn't say. */
+export function identityTokenExpiry(token: string): Date | null {
+  try {
+    const exp = readClaims(token).exp;
+    return typeof exp === "number" && Number.isFinite(exp)
+      ? new Date(exp * 1000)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Exchanges the X authorization code through Turnkey and reads the X profile. */
 export async function completeXLogin(
   turnkey: TurnkeyServer,

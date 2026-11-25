@@ -3,8 +3,11 @@ export {
   connectionRequestStatus,
   connectionRequests,
   connections,
+  passkeys,
+  pendingSignIns,
   pullCheckOutflows,
   pullChecks,
+  recoveryCodeEvents,
   sessions,
   termsAcceptances,
   tokenEventCursors,
@@ -13,4 +16,5 @@ export {
   tokenHolders,
   users,
   walletClaims,
+  webauthnChallenges,
 } from "./schema";

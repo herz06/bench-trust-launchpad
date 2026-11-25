@@ -8,9 +8,10 @@ import { PasskeysPanel } from "./passkeys-panel";
 
 /**
  * The Settings page (docs/README__Bench.md, Settings), reached from the
- * account menu. It holds three things: the passkeys that pulling liquidity
- * asks for, the email address, and the display name. The Bench handle is
- * not here: it stays what was chosen at sign-up.
+ * account menu. It holds three things: the passkeys (the ones a sign-in
+ * asks for, and for a member of the network which of them approve a pull),
+ * the email address, and the display name. The Bench handle is not here:
+ * it stays what was chosen at sign-up.
  */
 export function SettingsView() {
   const { me } = useSession();

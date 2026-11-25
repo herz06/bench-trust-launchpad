@@ -74,8 +74,16 @@ async function walletForSignIn(
 export async function signInWithX(
   identity: XIdentity,
   client: WalletClient,
-  database: Database = db
+  database: Database = db,
+  options: {
+    /**
+     * Whether to write the sign-in's time now. The passkey's step writes it
+     * once the session is opened (x-sign-in.ts), so X alone doesn't.
+     */
+    recordLogin?: boolean;
+  } = {}
 ): Promise<SignInResult> {
+  const recordLogin = options.recordLogin ?? true;
   const wallet = await walletForSignIn(database, client, identity);
 
   return database.transaction(async (tx) => {
@@ -96,7 +104,7 @@ export async function signInWithX(
           xHandle: identity.handle,
           xName: identity.name,
           xAvatarUrl: identity.avatarUrl,
-          lastLoginAt: new Date(),
+          ...(recordLogin ? { lastLoginAt: new Date() } : undefined),
           updatedAt: new Date(),
         })
         .where(eq(users.id, existing.id));

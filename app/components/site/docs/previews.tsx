@@ -355,7 +355,7 @@ export function SignUpPreview() {
   return (
     <Frame
       label="Preview of the header: signing in and depositing"
-      caption="Preview: sign in, then press Deposit"
+      caption="Preview: sign in with X and your passkey, then press Deposit"
       view="v-connect dp-signup"
     >
       <div className="dp-top">
@@ -481,8 +481,8 @@ export function SignUpPreview() {
               An invite-only network backed by trust
             </div>
             <div className="colo-lead">
-              Sign in with X to see your connections and invite people. People
-              find you by your X handle.
+              Sign in with X and your passkey to see your connections and
+              invite people. People find you by your X handle.
             </div>
             <div className="si-hero">
               <button
@@ -1959,7 +1959,7 @@ export function ProfilePreview() {
                     Launch your token: everything committed,{" "}
                     {dollars(COMMITTED)} now, buys tokens at the opening.
                     Nothing can be deposited or taken back after this. One
-                    signature, no passkey.
+                    signature; your passkey isn&apos;t asked for again.
                   </div>
                   <button
                     type="button"
@@ -1990,7 +1990,7 @@ export function ProfilePreview() {
                 <b>Pull liquidity</b>
                 <div className="dp-p">
                   {live
-                    ? `Take all ${usd(COMMITTED)}. Holders keep their tokens, and your profile becomes public. Your passkey approves it.`
+                    ? `Take all ${usd(COMMITTED)}. Holders keep their tokens, and your profile becomes public. Your passkey approves it again.`
                     : "There is no SOL behind your token right now, so there is nothing to pull."}
                 </div>
                 <button

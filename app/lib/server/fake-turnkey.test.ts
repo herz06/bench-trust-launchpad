@@ -18,7 +18,7 @@ import {
 } from "@solana/kit";
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { TEST_APP_ORIGIN } from "./test-env";
-import { serverEnv } from "./env";
+import { FAKE_SESSION_PROFILE_ID, serverEnv } from "./env";
 import {
   FAKE_X_CLIENT_ID,
   fakeTurnkeyServer,
@@ -103,6 +103,51 @@ function stamped(
 
 beforeEach(() => resetFakeTurnkey());
 
+describe("a signing-only session (Bench's session profile)", () => {
+  test("reads and signs, nothing else; deleting its own key ends it", async () => {
+    const lena = await signIn("lena");
+    const body = { organizationId: lena.organizationId };
+    expect(
+      (await stamped("public/v1/query/list_wallets", lena.key, body)).status
+    ).toBe(200);
+    for (const path of [
+      "public/v1/submit/stamp_login",
+      "public/v1/submit/create_api_keys",
+      "public/v1/submit/create_authenticators",
+      "public/v1/submit/export_wallet",
+    ]) {
+      const refused = await stamped(path, lena.key, body);
+      expect(refused.status).toBeGreaterThanOrEqual(400);
+      expect(await refused.text()).toContain("doesn't allow");
+    }
+    const listed = (await (
+      await stamped("public/v1/query/get_api_keys", lena.key, body)
+    ).json()) as {
+      apiKeys: {
+        apiKeyId: string;
+        expirationSeconds: string;
+        credential: { publicKey: string };
+      }[];
+    };
+    const own = listed.apiKeys.find(
+      (key) => key.credential.publicKey === lena.key.publicKey
+    );
+    expect(Number(own?.expirationSeconds)).toBeGreaterThan(0);
+    const deleted = await stamped(
+      "public/v1/submit/delete_api_keys",
+      lena.key,
+      {
+        ...body,
+        parameters: { userId: "any", apiKeyIds: [own!.apiKeyId] },
+      }
+    );
+    expect(deleted.status).toBe(200);
+    expect(
+      (await stamped("public/v1/query/list_wallets", lena.key, body)).status
+    ).not.toBe(200);
+  });
+});
+
 describe("the fake X login", () => {
   test("the code names the handle; the server reads the profile through the encrypted bearer token", async () => {
     const identity = await xLogin("lena", testSessionKey());
@@ -185,7 +230,9 @@ describe("oauthLogin: Turnkey's nonce rule and session tokens", () => {
     expect(JSON.parse(atob(payload))).toMatchObject({
       public_key: named.publicKey,
       organization_id: organizationId,
-      session_type: "SESSION_TYPE_READ_WRITE",
+      // Signing only: the session is made under Bench's profile (session-profile.ts).
+      session_type: "bench-signing",
+      session_profile_id: FAKE_SESSION_PROFILE_ID,
     });
     // A token changed by anyone else no longer verifies.
     const [header, , signature] = sessionJwt.split(".");

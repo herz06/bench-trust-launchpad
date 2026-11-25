@@ -15,7 +15,7 @@ import {
 } from "./encoding";
 
 /** COSE algorithm id of ES256 (ECDSA with P-256 and SHA-256), the only one the precompile checks. */
-const ES256 = -7;
+export const ES256 = -7;
 const TIMEOUT_MS = 120_000;
 
 export type NewPasskey = {
@@ -29,7 +29,8 @@ export type PasskeyAssertion = AssertionParts & {
   credentialId: Uint8Array<ArrayBuffer>;
 };
 
-function webauthn(): CredentialsContainer {
+/** The browser's WebAuthn, or an error a member can act on. Shared with passkeys/browser.ts. */
+export function webauthn(): CredentialsContainer {
   if (
     typeof window === "undefined" ||
     !window.PublicKeyCredential ||
@@ -40,8 +41,8 @@ function webauthn(): CredentialsContainer {
   return navigator.credentials;
 }
 
-/** The browser's errors in words a member can act on. */
-function explain(error: unknown): Error {
+/** The browser's errors in words a member can act on. Shared with passkeys/browser.ts. */
+export function explain(error: unknown): Error {
   if (error instanceof DOMException) {
     if (error.name === "NotAllowedError")
       return new Error("The passkey prompt was cancelled or timed out");

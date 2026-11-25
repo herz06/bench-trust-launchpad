@@ -97,9 +97,9 @@ const PROGRAM_REFUSALS: Readonly<Record<string, string>> = {
   WrongPasskeyChallenge:
     "Your passkeys changed since this page last read them, so the approval no longer fits.",
   ApprovalExpired: "The passkey's approval ran out before it could be used.",
-  UnknownPasskey: "That passkey isn't one of this wallet's.",
-  PullKeyNotRegistered: "That passkey isn't one of this wallet's.",
-  PullKeyAlreadyRegistered: "That passkey is set up already.",
+  UnknownPasskey: "That passkey doesn't approve pulls for this wallet.",
+  PullKeyNotRegistered: "That passkey doesn't approve pulls for this wallet.",
+  PullKeyAlreadyRegistered: "That passkey approves pulls already.",
   TooManyPullKeys: "A wallet has at most 4 passkeys.",
   LastPullKey: "The only passkey can't be removed.",
   NoRecoveryPending: "No replacement is waiting.",
@@ -169,6 +169,7 @@ export type PasskeyFailure =
 /** This page's own refusals (client.ts), made before a device or Bench is asked. */
 const OWN: ReadonlySet<string> = new Set([
   "already_set_up",
+  "already_registered",
   "not_set_up",
   "too_many",
   "last_passkey",
@@ -178,7 +179,7 @@ const OWN: ReadonlySet<string> = new Set([
 
 /** What the device's answer was where it signed with a passkey this wallet doesn't have. */
 const UNKNOWN_PASSKEY =
-  "That passkey isn't one of this wallet's: pick one of your passkeys. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.";
+  "That passkey doesn't approve pulls for this wallet: pick one that does, as listed under Passkeys for pulls. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.";
 
 /** What a failure was, from the error and the stage it came in. */
 export function passkeyFailureOf(error: unknown): PasskeyFailure {
@@ -233,9 +234,11 @@ const NOTHING = "Nothing was changed.";
 function ownText(code: string): string {
   switch (code) {
     case "already_set_up":
-      return "A passkey is set up already.";
+      return "A passkey is set up for pulls already.";
+    case "already_registered":
+      return "That passkey approves pulls already.";
     case "not_set_up":
-      return "No passkey is set up yet.";
+      return "No passkey is set up for pulls yet.";
     case "too_many":
       return "A wallet has at most 4 passkeys.";
     case "last_passkey":
@@ -243,7 +246,7 @@ function ownText(code: string): string {
     case "no_replacement":
       return "No replacement is waiting.";
     default:
-      return "That passkey isn't one of this wallet's.";
+      return "That passkey doesn't approve pulls for this wallet.";
   }
 }
 

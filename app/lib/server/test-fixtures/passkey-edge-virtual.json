@@ -1,0 +1,20 @@
+{
+  "about": "A new passkey and a sign-in, made by a real browser (Edge's test authenticator) on http://localhost:3003 with the challenges below: public data only.",
+  "browser": "Edge 158, its DevTools test authenticator (ctap2, internal), 2026-11-25",
+  "origin": "http://localhost:3003",
+  "rpId": "localhost",
+  "createChallenge": "YmVuY2gtZml4dHVyZS1jcmVhdGUtY2hhbGxlbmdlLTE",
+  "assertChallenge": "YmVuY2gtZml4dHVyZS1hc3NlcnQtY2hhbGxlbmdlLTAx",
+  "attestation": {
+    "credentialId": "vwEVEdUcFS9ZOSIukE5gLE0fDc7dfccvY8kMTCQkHPk",
+    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoiWW1WdVkyZ3RabWw0ZEhWeVpTMWpjbVZoZEdVdFkyaGhiR3hsYm1kbExURSIsIm9yaWdpbiI6Imh0dHA6Ly9sb2NhbGhvc3Q6MzAwMyIsImNyb3NzT3JpZ2luIjpmYWxzZX0",
+    "attestationObject": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikSZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2NFAAAAAQECAwQFBgcIAQIDBAUGBwgAIL8BFRHVHBUvWTkiLpBOYCxNHw3O3X3HL2PJDEwkJBz5pQECAyYgASFYIGbrxrWZJAH9wmTcS74Wmr9S9_r52fmRK5SdX2W_eD5eIlggYpugL4hNK42mGDSpLxqIE-gmfLDFKy_Ah13VADZ5H2c",
+    "transports": ["internal"]
+  },
+  "assertion": {
+    "credentialId": "vwEVEdUcFS9ZOSIukE5gLE0fDc7dfccvY8kMTCQkHPk",
+    "clientDataJSON": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiWW1WdVkyZ3RabWw0ZEhWeVpTMWhjM05sY25RdFkyaGhiR3hsYm1kbExUQXgiLCJvcmlnaW4iOiJodHRwOi8vbG9jYWxob3N0OjMwMDMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "authenticatorData": "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAg",
+    "signature": "MEUCIAEk--6zrbJqJXeFB4lta4BIBxnToNnNFwKnT8F5xt-fAiEAtHEaDKqqtzus0RwU9mi5k7aW_DSnPzVY93BjuN2roVE"
+  }
+}

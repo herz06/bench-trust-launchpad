@@ -21,7 +21,7 @@
  */
 
 /** The version a member accepts: what `terms_acceptances.version` holds. */
-export const TERMS_VERSION = "draft-2026-11-11";
+export const TERMS_VERSION = "draft-2026-11-25";
 
 /** True until Bench's real terms replace this text. */
 export const TERMS_ARE_A_DRAFT = true;
@@ -49,6 +49,6 @@ export const TERMS: readonly { heading: string; text: string }[] = [
   },
   {
     heading: "You sign for your wallet, Bench doesn't",
-    text: "Every transaction of yours carries your own signature: Bench's server never signs for a member. Signing in with X signs everything you do on Bench except pulling liquidity, which also asks for your passkey. Bench can't block a pull, and can't keep you from taking your SOL back out of a trusted sale while it is open.",
+    text: "Every transaction of yours carries your own signature: Bench's server never signs for a member. Signing in needs your X account and your passkey; your session then signs what you do on Bench, and a pull asks for your passkey again. Bench can't block a pull, and can't keep you from taking your SOL back out of a trusted sale while it is open.",
   },
 ];

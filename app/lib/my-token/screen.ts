@@ -296,7 +296,7 @@ export function pullBoxText(
     case "paused":
       return PULL_PAUSED_TEXT;
     case "no_passkey":
-      return "A pull is approved with your passkey: set one up first.";
+      return "A pull is approved with your passkey: set it up for pulls first.";
     case "nothing":
       return "There is no SOL behind your token right now, so there is nothing to pull.";
     case "wallet_short":

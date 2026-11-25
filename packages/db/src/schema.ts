@@ -397,3 +397,178 @@ export const tokenHolders = pgTable(
     }),
   ],
 );
+
+/**
+ * Phase 2: a member's sign-in passkeys (docs/connections-and-approvals.md, Wallet authority). Every
+ * new sign-in needs one of them after X, checked by Bench's server before the signing session is
+ * opened. One passkey can also be the member's pull key on-chain.
+ *
+ * The public key is stored encrypted (passkey-crypto.ts): the on-chain `pull_keys` account is
+ * seeded by the wallet and holds the same keys, so a plain key next to a member would link the
+ * member to their wallet (Storage rule 6). Rows are found by the credential id, which never goes
+ * on-chain. Rows are never deleted, so "never had a passkey" stays true or false for good: a
+ * passkey ends by its state. A trigger (migration 0014) keeps what a row is from changing.
+ */
+export const passkeys = pgTable(
+  "passkeys",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "restrict" }),
+    /** WebAuthn's credential id, base64url. */
+    credentialId: text("credential_id").notNull().unique(),
+    /** The compressed P-256 public key, sealed to this row (passkey-crypto.ts). */
+    keyCiphertext: text("key_ciphertext").notNull(),
+    /** What the browser said the passkey can be reached over (usb, internal, hybrid, ...). */
+    transports: text().array().notNull().default(sql`'{}'::text[]`),
+    /**
+     * active: signs in. pending: a replacement after every passkey was lost; it works from
+     * `activates_at` and then replaces the active ones. replaced, removed, cancelled: ended.
+     */
+    state: text().notNull(),
+    /** When a replacement takes effect; set for every row that was one. */
+    activatesAt: timestamp("activates_at", { withTimezone: true }),
+    /**
+     * When the mail that warns of a replacement went out. A replacement takes effect, and is
+     * shown as waiting, only once it did: one whose mail never went out counts for nothing.
+     */
+    announcedAt: timestamp("announced_at", { withTimezone: true }),
+    createdAt: createdAt(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+    /** When the passkey stopped counting; null while active or pending. */
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (table) => [
+    check(
+      "passkeys_state",
+      sql`${table.state} in ('active', 'pending', 'replaced', 'removed', 'cancelled')`,
+    ),
+    check(
+      "passkeys_credential_id",
+      sql`length(${table.credentialId}) between 2 and 1364 and ${table.credentialId} ~ '^[A-Za-z0-9_-]+$'`,
+    ),
+    check("passkeys_pending_date", sql`${table.state} <> 'pending' or ${table.activatesAt} is not null`),
+    check(
+      "passkeys_ended",
+      sql`(${table.state} in ('active', 'pending')) = (${table.endedAt} is null)`,
+    ),
+    // A replacement waits 7 days from the moment it was asked for, never less.
+    check(
+      "passkeys_replacement_delay",
+      sql`${table.activatesAt} is null or ${table.activatesAt} >= ${table.createdAt} + interval '7 days'`,
+    ),
+    // Only a replacement is announced.
+    check("passkeys_announced", sql`${table.announcedAt} is null or ${table.activatesAt} is not null`),
+    // One replacement waits at a time: starting again cancels the one before.
+    uniqueIndex("passkeys_one_pending").on(table.userId).where(sql`${table.state} = 'pending'`),
+    index("passkeys_user_id_index").on(table.userId),
+  ],
+);
+
+/**
+ * Phase 2: the step between X and the passkey at sign-in, for at most 10 minutes. Found only by
+ * the hash of a random token in an HttpOnly cookie, never by member. It holds X's identity token
+ * (sealed) until the passkey is checked, because only that opens the signing session. A
+ * lost-passkey request drops the token for good: X and a code never open a session. Never the
+ * member's sub-organization or wallet: those are read again when the session is opened.
+ */
+export const pendingSignIns = pgTable(
+  "pending_sign_ins",
+  {
+    /** SHA-256 of the cookie's token, hex. */
+    id: text().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    /** The browser's Turnkey session key, which X's token names in its nonce. */
+    sessionPublicKey: text("session_public_key").notNull(),
+    /** X's identity token, sealed to this row; null once the step became a lost-passkey request. */
+    oidcTokenCiphertext: text("oidc_token_ciphertext"),
+    /** passkey: sign in with one. create: a first passkey. recovery: a lost-passkey request. */
+    step: text().notNull(),
+    /** The WebAuthn challenge of the step's next ceremony, base64url. */
+    challenge: text().notNull(),
+    /** Wrong passkeys on this step. */
+    attempts: integer().default(0).notNull(),
+    /** SHA-256 of the lost-passkey code; the code itself is never stored. */
+    codeHash: text("code_hash"),
+    codeExpiresAt: timestamp("code_expires_at", { withTimezone: true }),
+    codeSentAt: timestamp("code_sent_at", { withTimezone: true }),
+    codeAttempts: integer("code_attempts").default(0).notNull(),
+    codeConfirmedAt: timestamp("code_confirmed_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    check("pending_sign_ins_step", sql`${table.step} in ('passkey', 'create', 'recovery')`),
+    check(
+      "pending_sign_ins_token",
+      sql`(${table.step} = 'recovery') = (${table.oidcTokenCiphertext} is null)`,
+    ),
+    check("pending_sign_ins_session_key", sql`${table.sessionPublicKey} ~ '^0[23][0-9a-f]{64}$'`),
+    check("pending_sign_ins_challenge", sql`${table.challenge} ~ '^[A-Za-z0-9_-]{43}$'`),
+    index("pending_sign_ins_user_id_index").on(table.userId),
+  ],
+);
+
+/**
+ * Phase 2: one-time WebAuthn challenges outside sign-in: adding, removing and stopping in
+ * Settings, an email change, and the signed-out stop page. Each is taken once, within 5 minutes.
+ */
+export const webauthnChallenges = pgTable(
+  "webauthn_challenges",
+  {
+    /** base64url, 32 random bytes. */
+    challenge: text().primaryKey(),
+    /** Whose ceremony it is; null on the signed-out stop page, where the passkey says whose. */
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
+    purpose: text().notNull(),
+    /** remove: the passkey to remove. */
+    passkeyId: uuid("passkey_id"),
+    /** email: SHA-256 of the new address, so the approval holds for that address only. */
+    target: text(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    createdAt: createdAt(),
+  },
+  (table) => [
+    check(
+      "webauthn_challenges_purpose",
+      sql`${table.purpose} in ('add', 'remove', 'stop', 'email', 'stop_page')`,
+    ),
+    check(
+      "webauthn_challenges_member",
+      sql`(${table.purpose} = 'stop_page') = (${table.userId} is null)`,
+    ),
+    // A removal's challenge names its passkey, an email change's its address, and nothing else does.
+    check(
+      "webauthn_challenges_passkey",
+      sql`(${table.purpose} = 'remove') = (${table.passkeyId} is not null)`,
+    ),
+    check(
+      "webauthn_challenges_target",
+      sql`(${table.purpose} = 'email') = (${table.target} is not null)`,
+    ),
+    index("webauthn_challenges_user_id_index").on(table.userId),
+  ],
+);
+
+/**
+ * Phase 2: lost-passkey codes sent, and wrong codes entered, per member: limits that hold across
+ * sign-ins and server restarts (3 codes a day, 10 wrong codes a week).
+ */
+export const recoveryCodeEvents = pgTable(
+  "recovery_code_events",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    kind: text().notNull(),
+    at: timestamp({ withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    check("recovery_code_events_kind", sql`${table.kind} in ('sent', 'wrong')`),
+    index("recovery_code_events_user_at_index").on(table.userId, table.at),
+  ],
+);

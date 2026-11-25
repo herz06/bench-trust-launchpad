@@ -88,6 +88,7 @@ describe("how a failed change ended", () => {
   test("this page's own refusals, made before a device or Bench is asked", () => {
     for (const code of [
       "already_set_up",
+      "already_registered",
       "not_set_up",
       "too_many",
       "last_passkey",
@@ -159,7 +160,7 @@ describe("how a failed change ended", () => {
     ).toEqual({
       kind: "device",
       sentence:
-        "That passkey isn't one of this wallet's: pick one of your passkeys. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
+        "That passkey doesn't approve pulls for this wallet: pick one that does, as listed under Passkeys for pulls. A passkey saved in a browser's password manager is offered only in that browser and wherever that manager syncs, so yours may be in another browser.",
     });
   });
 
@@ -248,6 +249,10 @@ describe("what the member is told", () => {
     );
     expect(passkeyErrorMessage(failed(null, own("too_many")))).toBe(
       "A wallet has at most 4 passkeys. Nothing was changed."
+    );
+    // A sign-in passkey that is a pull key already.
+    expect(passkeyErrorMessage(failed(null, own("already_registered")))).toBe(
+      "That passkey approves pulls already. Nothing was changed."
     );
     expect(
       passkeyErrorMessage(failed("confirming", answered("not_in_network", 403)))

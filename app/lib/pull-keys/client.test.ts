@@ -631,6 +631,153 @@ describe("a replacement, for someone who lost every passkey", () => {
   });
 });
 
+describe("a passkey the member already has (one of their sign-in passkeys)", () => {
+  /** What the page passes: the sign-in passkey's credential id and key. */
+  const existingOf = (held: Held) => ({
+    credentialId: held.credentialId,
+    publicKey: held.passkey.publicKey,
+  });
+  /** A device asked to create a passkey fails the test: nothing may be made. */
+  function refusingToCreate(w: ReturnType<typeof world>) {
+    w.d.impl.create = async () => {
+      throw new Error("The device was asked to create a passkey");
+    };
+    return w;
+  }
+
+  test("is set up as it is: nothing created, it proves itself in a prompt that offers it alone, and the wallet signs", async () => {
+    const signIn = await hold();
+    const w = refusingToCreate(world([signIn], []));
+    await setUpPasskey(
+      { ...input(null), existing: existingOf(signIn) },
+      w.deps
+    );
+    expect(w.d.state.created).toEqual([]);
+    const [proof] = w.d.state.approved;
+    expect(w.d.state.approved).toHaveLength(1);
+    expect(proof.by).toBe(signIn);
+    expect(proof.allowed).toEqual([base64url(signIn.credentialId)]);
+    expect(proof.challenge).toEqual(proofChallenge(signIn.passkey.publicKey));
+    const expected = await buildRegisterPullKeyTransaction(CONTEXT, {
+      key: signIn.passkey.publicKey,
+      proof: approvalOf(proof, proof.challenge),
+    });
+    expect(w.signed).toEqual([{ wire: expected, wallet: WALLET }]);
+    expect(w.r.calls).toEqual([
+      {
+        path: "/api/pull-keys/relay",
+        body: { transaction: `signed:${expected}` },
+      },
+    ]);
+    expect(w.stages).toEqual(["preparing", "signing", "confirming"]);
+    // Nothing was made in this browser, so its note stays as it was.
+    expect(w.m.entries).toEqual([]);
+  });
+
+  test("is added with a registered passkey's approval, which names it, and its own proof", async () => {
+    const signIn = await hold();
+    const w = refusingToCreate(world([first, signIn], [first]));
+    await addPasskey(
+      { ...input(state([first])), existing: existingOf(signIn) },
+      w.deps
+    );
+    const [approval, proof] = w.d.state.approved;
+    expect(w.d.state.approved).toHaveLength(2);
+    expect(approval.by).toBe(first);
+    expect(approval.allowed).toEqual([base64url(first.credentialId)]);
+    expect(approval.challenge).toEqual(
+      changeChallenge(KeyChangeAction.Add, signIn.passkey.publicKey)
+    );
+    expect(proof.by).toBe(signIn);
+    expect(proof.allowed).toEqual([base64url(signIn.credentialId)]);
+    expect(proof.challenge).toEqual(proofChallenge(signIn.passkey.publicKey));
+    const expected = await buildAddPullKeyTransaction(CONTEXT, {
+      newKey: signIn.passkey.publicKey,
+      approval: approvalOf(approval, approval.challenge),
+      proof: approvalOf(proof, proof.challenge),
+    });
+    expect(w.r.calls).toEqual([
+      {
+        path: "/api/pull-keys/relay",
+        body: { transaction: `signed:${expected}` },
+      },
+    ]);
+    expect(w.m.entries).toHaveLength(1);
+  });
+
+  test("replaces the keys with the wallet alone: its own proof, and no old passkey is asked", async () => {
+    const signIn = await hold();
+    // The device holds none of the registered passkeys any more.
+    const w = refusingToCreate(world([signIn], []));
+    await startReplacement(
+      { ...input(state([first, second])), existing: existingOf(signIn) },
+      w.deps
+    );
+    const [proof] = w.d.state.approved;
+    expect(w.d.state.approved).toHaveLength(1);
+    expect(proof.by).toBe(signIn);
+    expect(proof.allowed).toEqual([base64url(signIn.credentialId)]);
+    const expected = await buildStartPullKeyRecoveryTransaction(CONTEXT, {
+      newKey: signIn.passkey.publicKey,
+      proof: approvalOf(proof, proofChallenge(signIn.passkey.publicKey)),
+    });
+    expect(w.signed).toEqual([{ wire: expected, wallet: WALLET }]);
+    expect(w.r.calls[0].body).toEqual({ transaction: `signed:${expected}` });
+    expect(w.m.entries).toEqual([]);
+  });
+
+  test("one that is a wallet's key already is neither added nor a replacement: the device isn't asked", async () => {
+    const w = refusingToCreate(world([first, second]));
+    for (const change of [addPasskey, startReplacement])
+      await expect(
+        change(
+          { ...input(state([first, second])), existing: existingOf(second) },
+          w.deps
+        )
+      ).rejects.toMatchObject({ code: "already_registered" });
+    // Not a fifth either, whichever passkey it would be.
+    const four = [first, second, await hold(), await hold()];
+    const signIn = await hold();
+    await expect(
+      addPasskey(
+        { ...input(state(four)), existing: existingOf(signIn) },
+        w.deps
+      )
+    ).rejects.toMatchObject({ code: "too_many" });
+    expect(w.d.state.approved).toEqual([]);
+    expect(w.r.calls).toEqual([]);
+    expect(w.stages).toEqual([]);
+  });
+
+  test("once a replacement's 7 days have passed, an old key is no longer the wallet's: it can be added again", async () => {
+    const replacement = await hold();
+    const matured = state([first, second], {
+      recoveryKey: replacement.passkey.publicKey,
+      recoveryStartedAt: BigInt(Math.floor(NOW / 1000) - RECOVERY_DELAY),
+    });
+    const w = refusingToCreate(world([replacement, first], [replacement]));
+    await addPasskey(
+      { ...input(matured), existing: existingOf(first) },
+      w.deps
+    );
+    const [approval, proof] = w.d.state.approved;
+    expect(approval.by).toBe(replacement);
+    expect(proof.by).toBe(first);
+    expect(w.r.calls).toHaveLength(1);
+  });
+
+  test("a device without that passkey: the prompt ends, and nothing is signed or sent", async () => {
+    const signIn = await hold();
+    const w = refusingToCreate(world([], []));
+    await expect(
+      setUpPasskey({ ...input(null), existing: existingOf(signIn) }, w.deps)
+    ).rejects.toThrow("The passkey prompt was cancelled or timed out");
+    expect(w.signed).toEqual([]);
+    expect(w.r.calls).toEqual([]);
+    expect(w.stages).toEqual(["preparing"]);
+  });
+});
+
 describe("what Bench answers", () => {
   test("its refusal arrives with its code, its status and its logs", async () => {
     const w = world([first], [first], {

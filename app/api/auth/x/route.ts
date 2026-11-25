@@ -1,19 +1,13 @@
-import { handleXSignIn } from "@/app/lib/server/auth-handlers";
-import { serverEnv } from "@/app/lib/server/env";
-import { isSameOrigin } from "@/app/lib/server/same-origin";
-import { createSession } from "@/app/lib/server/session";
-import { turnkeyServer } from "@/app/lib/server/turnkey-server";
-import { signInWithXAndTurnkey } from "@/app/lib/server/x-sign-in";
+import { handleSignInX } from "@/app/lib/server/passkey-handlers";
+import { passkeyRouteDependencies } from "@/app/lib/server/passkey-runtime";
 
 export const dynamic = "force-dynamic";
 
-/** Completes "Sign in with X" (auth-handlers.ts, x-sign-in.ts). */
+/**
+ * Completes "Sign in with X" up to the passkey: the member is found or
+ * signed up, and the answer is the passkey's step, with its cookie. No
+ * session opens here: only a checked passkey opens one (passkey-handlers.ts).
+ */
 export async function POST(request: Request) {
-  return handleXSignIn(request, {
-    sameOrigin: isSameOrigin,
-    configured: serverEnv.SIGN_IN_CONFIGURED,
-    signIn: async (input) =>
-      signInWithXAndTurnkey(await turnkeyServer(), input),
-    createSession,
-  });
+  return handleSignInX(request, passkeyRouteDependencies());
 }

@@ -128,6 +128,7 @@ run("the preflight against real databases", () => {
       "0011_onboarding_and_publishing",
       "0012_token_holders",
       "0013_drop_pending_closes",
+      "0014_passkeys",
     ]);
     expect(report.counts).toEqual({ members: 0, membersWithoutWallet: 0, connections: 0, pendingInvites: 0 });
   });

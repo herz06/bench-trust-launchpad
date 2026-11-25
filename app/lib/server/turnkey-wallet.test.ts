@@ -7,9 +7,11 @@ import { describe, expect, test } from "bun:test";
 import "./test-env";
 import { serverEnv } from "./env";
 import {
+  assertOnlyBenchCredentials,
   checkTurnkeyWallet,
   checkWalletWithTurnkey,
   ensureTurnkeyWallet,
+  TurnkeyDriftError,
   WalletMismatchError,
   type WalletCheckClient,
   type WalletClient,
@@ -47,6 +49,17 @@ function fakeClient(state: {
       record("createWalletAccounts", args);
       return { addresses: ["New1Address"] };
     },
+    // The member's one user, with the X login and nothing else (assertOnlyBenchCredentials).
+    getUsers: async () => ({
+      users: [
+        {
+          authenticators: [],
+          oauthProviders: [{ providerName: "X", subject: "x:1" }],
+          apiKeys: [],
+          mfaPolicies: [],
+        },
+      ],
+    }),
   } as unknown as WalletClient;
   return { client, calls };
 }
@@ -253,7 +266,23 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
     expect(calls[2].input.walletId).toBeUndefined();
   });
 
-  test("other OAuth logins and other chains' accounts don't count", async () => {
+  test("other chains' accounts don't count", async () => {
+    const { client } = checkClient({
+      accounts: [
+        solanaAccount(),
+        solanaAccount({
+          walletAccountId: "account-2",
+          addressFormat: "ADDRESS_FORMAT_ETHEREUM",
+          address: "0x1234",
+        }),
+      ],
+    });
+    await check(client);
+  });
+
+  test("another OAuth login is a way in Bench didn't make: refused (changed 2026-11-25)", async () => {
+    // A second login (Google, say) could open a session without Bench's
+    // passkey check, so it is drift now, not something that doesn't count.
     const { client } = checkClient({
       users: [
         {
@@ -266,16 +295,8 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
           ],
         },
       ],
-      accounts: [
-        solanaAccount(),
-        solanaAccount({
-          walletAccountId: "account-2",
-          addressFormat: "ADDRESS_FORMAT_ETHEREUM",
-          address: "0x1234",
-        }),
-      ],
     });
-    await check(client);
+    await expect(check(client)).rejects.toBeInstanceOf(TurnkeyDriftError);
   });
 
   test("follows Turnkey's pages for sub-organizations and accounts", async () => {
@@ -420,6 +441,44 @@ describe("checkWalletWithTurnkey: Turnkey's record, without a sign-in", () => {
         WalletMismatchError
       );
       expect(calls).toEqual([]);
+    }
+  });
+});
+
+describe("nothing in the member's Turnkey organization but what Bench puts there", () => {
+  const user = {
+    authenticators: [],
+    oauthProviders: [{ providerName: "X", subject: "x:1" }],
+    apiKeys: [{ expirationSeconds: "2592000" }],
+    mfaPolicies: [],
+  };
+
+  test("one user, one X login, no authenticator or MFA policy, only expiring keys: fine", () => {
+    assertOnlyBenchCredentials([user]);
+    assertOnlyBenchCredentials([{ ...user, apiKeys: [] }]);
+  });
+
+  test("anything more is a way in Bench didn't make, refused as a wallet mismatch", () => {
+    for (const users of [
+      [],
+      [user, user],
+      [{ ...user, authenticators: [{}] }],
+      [
+        {
+          ...user,
+          oauthProviders: [...user.oauthProviders, { providerName: "Google" }],
+        },
+      ],
+      [{ ...user, mfaPolicies: [{}] }],
+      [{ ...user, apiKeys: [{ expirationSeconds: null }] }],
+      [{ ...user, apiKeys: [{}] }],
+    ]) {
+      expect(() => assertOnlyBenchCredentials(users)).toThrow(
+        TurnkeyDriftError
+      );
+      expect(() => assertOnlyBenchCredentials(users)).toThrow(
+        WalletMismatchError
+      );
     }
   });
 });

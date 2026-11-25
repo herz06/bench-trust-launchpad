@@ -43,7 +43,32 @@ import { signInWithX } from "./signup";
 import type { TurnkeyServer } from "./turnkey-server";
 import { WalletMismatchError } from "./turnkey-wallet";
 import { openWallet, sealWallet } from "./wallet-crypto";
-import { signInWithXAndTurnkey } from "./x-sign-in";
+import { beginXSignIn, openSignInSession } from "./x-sign-in";
+
+/**
+ * X, then the session, in one go: what the passkey's step does around a
+ * checked passkey (passkey-flows.test.ts tests the step itself). Here: the
+ * member, the wallet and the session the two halves give.
+ */
+async function signInWithXAndTurnkey(
+  turnkey: TurnkeyServer,
+  input: { code: string; codeVerifier: string; publicKey: string },
+  options: { database: Database; now?: number }
+) {
+  const start = await beginXSignIn(turnkey, input, {
+    database: options.database,
+  });
+  const session = await openSignInSession(
+    turnkey,
+    {
+      userId: start.userId,
+      oidcToken: start.oidcToken,
+      publicKey: input.publicKey,
+    },
+    options
+  );
+  return { userId: start.userId, ...session };
+}
 import { pkcePair, testSessionKey } from "./test-turnkey";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;

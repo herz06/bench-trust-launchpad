@@ -28,6 +28,7 @@ import {
   waitingCodeOf,
 } from "@/app/lib/onboarding/setup";
 import { TERMS_VERSION } from "@/app/lib/onboarding/terms";
+import { SIGN_IN_PAGE_PATH, STOP_PAGE } from "@/app/lib/passkeys/page-paths";
 import { useSession } from "@/app/lib/session/session";
 import type { MePayload } from "@/app/lib/session/types";
 import { Modal } from "./bench-ui";
@@ -160,7 +161,8 @@ const codeOf = (cause: unknown) =>
 /**
  * The step after the terms (docs/README__Bench.md, Signing Up): a Bench
  * handle, a name and an email address, which is confirmed with a six-digit
- * code sent to it. No passkey is asked for. It can't be closed: whoever
+ * code sent to it. The passkey was made at sign-in, before this. It can't
+ * be closed: whoever
  * doesn't finish signs out, and finds it again at the next sign-in, with
  * what was saved so far.
  *
@@ -332,8 +334,8 @@ function AccountSetupGate({ me }: { me: MePayload }) {
     <Modal open onClose={() => {}} blocking title="Set up your account">
       {step === "profile" || !waiting ? (
         <p>
-          Signed in with X. Choose your Bench handle and add an email address:
-          we send a code to confirm it.
+          Signed in with X and your passkey. Choose your Bench handle and add an
+          email address: we send a code to confirm it.
         </p>
       ) : (
         <p>
@@ -385,7 +387,10 @@ function AccountSetupGate({ me }: { me: MePayload }) {
                   onChange={(event) => setEmail(event.target.value)}
                 />
               </span>
-              <small>Used for notices, never shown to others.</small>
+              <small>
+                Used for notices and to replace a lost passkey, never shown to
+                others.
+              </small>
             </label>
             {waiting && (
               <small>
@@ -481,8 +486,16 @@ export function SignUpGates() {
   if (!me) return null;
   // The terms' own page, which the welcome links to, and the privacy
   // policy and the docs, which the footer links to, can be read before the
-  // terms are accepted.
-  if (pathname === "/terms" || pathname === "/privacy" || pathname === "/docs")
+  // terms are accepted. So can the sign-in's own steps and the stop page
+  // for a new passkey: new terms must never keep a member from finishing a
+  // sign-in, or from stopping a passkey someone else asked for.
+  if (
+    pathname === "/terms" ||
+    pathname === "/privacy" ||
+    pathname === "/docs" ||
+    pathname === SIGN_IN_PAGE_PATH ||
+    pathname === STOP_PAGE
+  )
     return null;
   // A key per member: nothing typed for one stays for another.
   if (!me.terms) return <TermsGate key={me.tokenNumber} />;

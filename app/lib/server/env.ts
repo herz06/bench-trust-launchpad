@@ -17,6 +17,8 @@ const optionalString = z
 export const FAKE_TURNKEY_ORGANIZATION_ID = "fake-bench-organization";
 export const FAKE_X_CREDENTIAL_ID = "fake-x-credential";
 export const FAKE_X_CLIENT_ID = "fake-x-client";
+/** The fake organization's session profile: sessions that may only sign (fake-turnkey.dev.ts). */
+export const FAKE_SESSION_PROFILE_ID = "fake-bench-signing-profile";
 
 export const CLUSTERS = ["localnet", "devnet"] as const;
 export type Cluster = (typeof CLUSTERS)[number];
@@ -121,6 +123,13 @@ const runtimeEnvSchema = z
     TURNKEY_ORGANIZATION_ID: optionalString,
     TURNKEY_API_PUBLIC_KEY: optionalString,
     TURNKEY_API_PRIVATE_KEY: optionalString,
+    /**
+     * The session profile every member's signing session is made under: it
+     * may only sign transactions, and delete its own key at sign-out
+     * (scripts/turnkey-session-profile.ts makes it; docs/connections-and-approvals.md,
+     * Wallet authority).
+     */
+    TURNKEY_SESSION_PROFILE_ID: optionalString,
     /** The X app's OAuth 2.0 credential in Turnkey, and the X app's client ID. */
     TURNKEY_X_OAUTH2_CREDENTIAL_ID: optionalString,
     TURNKEY_X_CLIENT_ID: optionalString,
@@ -250,6 +259,7 @@ const runtimeEnvSchema = z
         TURNKEY_API_PRIVATE_KEY: env.TURNKEY_API_PRIVATE_KEY,
         TURNKEY_X_OAUTH2_CREDENTIAL_ID: env.TURNKEY_X_OAUTH2_CREDENTIAL_ID,
         TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID,
+        TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID,
         BIRDEYE_API_KEY: env.BIRDEYE_API_KEY,
         RESEND_API_KEY: env.RESEND_API_KEY,
         MAIL_FROM: env.MAIL_FROM,
@@ -265,6 +275,28 @@ const runtimeEnvSchema = z
         }
       }
     }
+    // Every passkey answer names the origin and the RP ID it was made for, and
+    // the server checks both (webauthn-verify.ts): they must be Bench's own.
+    {
+      const appOrigin = new URL(env.APP_URL ?? "http://localhost:3002").origin;
+      const passkeyOrigin = (
+        env.PASSKEY_ORIGIN ?? "http://localhost:3002"
+      ).replace(/\/+$/, "");
+      if (passkeyOrigin !== appOrigin)
+        context.addIssue({
+          code: "custom",
+          path: ["PASSKEY_ORIGIN"],
+          message: "must be Bench's own origin, APP_URL's",
+        });
+      const rpId = env.PASSKEY_RP_ID ?? "localhost";
+      const host = new URL(appOrigin).hostname;
+      if (host !== rpId && !host.endsWith(`.${rpId}`))
+        context.addIssue({
+          code: "custom",
+          path: ["PASSKEY_RP_ID"],
+          message: "must be APP_URL's host or a domain it ends in",
+        });
+    }
     const publicRpcUrl = PUBLIC_RPC_URLS[env.SOLANA_CLUSTER];
     const appUrl = (env.APP_URL ?? "http://localhost:3002").replace(/\/+$/, "");
     const fake = Boolean(env.TURNKEY_FAKE && devMocks);
@@ -276,6 +308,7 @@ const runtimeEnvSchema = z
           TURNKEY_API_PRIVATE_KEY: "",
           TURNKEY_X_OAUTH2_CREDENTIAL_ID: FAKE_X_CREDENTIAL_ID,
           TURNKEY_X_CLIENT_ID: FAKE_X_CLIENT_ID,
+          TURNKEY_SESSION_PROFILE_ID: FAKE_SESSION_PROFILE_ID,
         }
       : {
           TURNKEY_ORGANIZATION_ID: env.TURNKEY_ORGANIZATION_ID ?? "",
@@ -284,6 +317,7 @@ const runtimeEnvSchema = z
           TURNKEY_X_OAUTH2_CREDENTIAL_ID:
             env.TURNKEY_X_OAUTH2_CREDENTIAL_ID ?? "",
           TURNKEY_X_CLIENT_ID: env.TURNKEY_X_CLIENT_ID ?? "",
+          TURNKEY_SESSION_PROFILE_ID: env.TURNKEY_SESSION_PROFILE_ID ?? "",
         };
     return {
       ...turnkey,

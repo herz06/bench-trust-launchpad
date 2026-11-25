@@ -15,6 +15,8 @@ For the auditors, and for Bench while the audit runs. The design docs are the so
 
 **Out of scope:** DLMM Pro, Metaplex and SPL Token themselves; the app's pages, market data and jobs, except where they call the code above; Turnkey; the hosting.
 
+**Not decided: the passkey check at sign-in.** Since 2026-11-25 (`docs-index.md`, step 13) Bench's server checks a member's passkey before Turnkey opens their signing session (`app/lib/server/webauthn-verify.ts`, `passkey-flows.ts`, `pending-sign-in.ts`, `x-sign-in.ts`, and the routes under `app/api/auth/`, `app/api/passkeys/` and `app/api/passkey-stop/`), and every session is limited to signing. So that code now guards members' wallets, as the relays guard Bench's payer: a mistake in it would let a taken X account sign for the wallet. It isn't signing code and isn't in the scope above. **[DECIDE]** whether the audit covers it.
+
 **The commit:** the merge of step 12's second release into `main`, named here with CI's verifiable build of it once that has run. The branch's build is `bench.so`, 1,041,288 bytes, SHA-256 `e0039adb52f1abe7dfb6c09ba4df06aa2d7a15d2d9c0f85fc873529f000c8fc8`, built twice locally with the same result; CI's verifiable build of the merge must give the same file. From then on the program and the signing code change only for the audit's findings. No tag is set for now (decided 2026-11-13).
 
 **The audit's build is step 12's second release** (`docs/docs-index.md`, step 12). The audit was moved to after the choice between Meteora DAMM v2 and DLMM Pro on 2026-11-20, so that it covers only the chosen AMM. The choice was made on 2026-11-24: Bench launches on DLMM Pro, in launch pools, and the second release deleted DAMM v2's code from the program and the app. The audit hasn't started. The build named here until then, `aefb83a` (DAMM v2 alone, 2026-11-13), and what was planned for it are in `docs/docs-index.md`, step 10.
@@ -53,7 +55,7 @@ For the auditors, and for Bench while the audit runs. The design docs are the so
 The accepted ones are said where they apply. The main places:
 
 - `creator-withdrawal-model.md`: Known limit (accepted); Known limits found before the audit; Known limits on DLMM Pro; Pull and restart, item 4's notes (a rent increase, lamports sent to program addresses); Pull without warning, item 1 (the site address).
-- `connections-and-approvals.md`: Can the approval be worked around? (the threat table: a taken X account, Bench's own site); Wallet authority, item 4 (a member who lost their X account; one hostile passkey).
+- `connections-and-approvals.md`: Can the approval be worked around? (the threat table: a taken X account, with or without the member's email, a copied session, Bench's own site); Wallet authority, item 1 (the passkey at sign-in's known limits), item 4 (a member who lost their X account; one hostile passkey).
 - `docs-index.md`, step 10, parts 1 and 2: what Anchor ignores (a byte after an instruction's arguments), the checks that can never be the first to refuse, what the "anything else" client-data format lets through, and that the program never reads the RP ID hash.
 
 ## Questions for the auditors

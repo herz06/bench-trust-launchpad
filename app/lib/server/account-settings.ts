@@ -1,6 +1,6 @@
 import "server-only";
-import { users } from "@bench-network/db";
-import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { sessions, users } from "@bench-network/db";
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import {
   DISPLAY_NAME_RULE,
   displayNameOf,
@@ -11,6 +11,7 @@ import {
 import type { AccountSettings, SettingsErrorCode } from "../settings/types";
 import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
+import { PasskeyFlowError } from "./passkey-flows";
 import {
   codeOf,
   EMAIL_CODE_MAX_ATTEMPTS,
@@ -105,6 +106,18 @@ export class SettingsError extends Error {
 const refusal = {
   /** The session names a member the database doesn't have. */
   signedOut: () => new SettingsError("signed_out", 401, "Sign in first"),
+  passkeyNeeded: () =>
+    new SettingsError(
+      "passkey_needed",
+      403,
+      "Approve the new address with one of your passkeys, then try again. Without a passkey yet, sign out and sign in with X again first: it is made then."
+    ),
+  wrongPasskey: () =>
+    new SettingsError(
+      "wrong_passkey",
+      401,
+      "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
+    ),
   notSetUp: () =>
     new SettingsError("not_set_up", 403, "Finish signing up first"),
   invalidName: () => new SettingsError("invalid_name", 400, DISPLAY_NAME_RULE),
@@ -253,7 +266,10 @@ async function lockedMember(tx: Transaction, memberId: string) {
     })
     .from(users)
     .where(eq(users.id, memberId))
-    .for("update")
+    // Not FOR UPDATE: that would also hold up the key checks of rows that
+    // name the member (a passkey added meanwhile), and two changes could
+    // then wait on each other. Two steps of one member still go one by one.
+    .for("no key update")
     .limit(1);
   return member;
 }
@@ -319,6 +335,13 @@ export async function startEmailChange(
     now(): Date;
     newCode(): string;
     send(mail: Mail): Promise<boolean>;
+    /**
+     * The member's passkey approves exactly this address, in the change's
+     * own transaction (passkey-flows.ts: checkEmailApproval): the email is
+     * the way back after a lost passkey, so a Bench session alone mustn't
+     * redirect it. Throws a PasskeyFlowError when it doesn't.
+     */
+    approve(tx: Transaction, address: string): Promise<void>;
   },
   database: Database = db
 ): Promise<void> {
@@ -350,6 +373,8 @@ export async function startEmailChange(
       // The times of the last code, which a cancelled change keeps: only
       // while that code could still have been entered does it hold the
       // next one up. One without the time it was sent holds nobody up.
+      // Before the approval: a refusal after it would hand its challenge
+      // back, for the same answer to be used again.
       if (
         member.emailCodeExpiresAt !== null &&
         member.emailCodeExpiresAt.getTime() > now.getTime()
@@ -359,6 +384,16 @@ export async function startEmailChange(
           EMAIL_CODE_RESEND_MS -
           now.getTime();
         if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
+      }
+
+      try {
+        await deps.approve(tx, address);
+      } catch (error) {
+        if (error instanceof PasskeyFlowError)
+          throw error.code === "wrong_passkey"
+            ? refusal.wrongPasskey()
+            : refusal.passkeyNeeded();
+        throw error;
       }
 
       await tx
@@ -435,11 +470,16 @@ type Confirmation =
  * (`wrong_code`, counted), and, after the right code only, an address that
  * is another member's (`email_taken`: the change is ended, the member keeps
  * the address they had, and another can be entered at once).
+ *
+ * With `keepSessionId`, a confirmed change also ends the member's other
+ * Bench sessions in the same transaction, keeping the one it came with
+ * (decided 2026-11-25): the address is the way back to a lost passkey, so
+ * whoever else was signed in is signed out once it changes.
  */
 export async function confirmEmailChange(
   memberId: string,
   code: string,
-  deps: { now(): Date },
+  deps: { now(): Date; keepSessionId?: () => Promise<string | null> },
   database: Database = db
 ): Promise<{ previousEmail: string | null }> {
   const digits = emailCodeOf(code);
@@ -447,6 +487,7 @@ export async function confirmEmailChange(
   if (!isMemberId(memberId)) throw refusal.signedOut();
   const now = deps.now();
   const typedHash = emailCodeHash(digits);
+  const keep = deps.keepSessionId ? await deps.keepSessionId() : undefined;
 
   const outcome = await inDatabase(() =>
     database.transaction(async (tx): Promise<Confirmation> => {
@@ -483,9 +524,16 @@ export async function confirmEmailChange(
         );
         // No row: there is no such member who has finished signing up, and
         // no address was replaced.
-        return confirmed.length === 1
-          ? { ended: "confirmed", previousEmail: member.email }
-          : { ended: "notSetUp" };
+        if (confirmed.length !== 1) return { ended: "notSetUp" };
+        if (keep !== undefined)
+          await tx
+            .delete(sessions)
+            .where(
+              keep
+                ? and(eq(sessions.userId, memberId), ne(sessions.id, keep))
+                : eq(sessions.userId, memberId)
+            );
+        return { ended: "confirmed", previousEmail: member.email };
       } catch (error) {
         if (!refusedOver(error, UNIQUE, "users_email_lower_unique"))
           throw error;

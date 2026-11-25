@@ -13,8 +13,8 @@ export function SignedOutHero() {
         <Mark className="colo-mark" />
         <h1>An invite-only network backed by trust</h1>
         <p className="colo-lead">
-          Sign in with X to see your connections and invite people. People find
-          you by your X handle.
+          Sign in with X and your passkey to see your connections and invite
+          people. People find you by your X handle.
         </p>
         <div className="si-hero">
           <button

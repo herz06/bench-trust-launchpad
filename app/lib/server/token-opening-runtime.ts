@@ -85,7 +85,7 @@ function throttledTurnkey(): Promise<WalletCheckClient> {
  * from the member's x_user_id column: everything it answers is still derived
  * from the X id alone, so a wrong wallet in Bench's database is caught.
  */
-async function checkWithTurnkey(member: {
+export async function checkWithTurnkey(member: {
   xUserId: string;
   wallet: WalletDetails;
 }): Promise<void> {

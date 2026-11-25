@@ -56,7 +56,11 @@ export type SettingsErrorCode =
   | "code_expired"
   | "too_many_attempts"
   | "wrong_code"
-  | "email_taken";
+  | "email_taken"
+  /** An email change needs a usable passkey's approval, for this address (it ran out, or none was sent). */
+  | "passkey_needed"
+  /** The approval wasn't by one of the member's usable passkeys. */
+  | "wrong_passkey";
 
 export type SettingsErrorPayload = {
   error: {

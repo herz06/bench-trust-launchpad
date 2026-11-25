@@ -970,6 +970,7 @@ describe("the routes and the database's side say the same of the same refusal", 
           ...clock,
           newCode: () => "482913",
           send: async () => true,
+          approve: async () => {},
         })
       )
     );

@@ -26,11 +26,7 @@ import {
   handleStartEmailChange,
   type SettingsHandlerDependencies,
 } from "./account-settings-handlers";
-import {
-  handleLogout,
-  handleXSignIn,
-  type SignInDependencies,
-} from "./auth-handlers";
+import { handleLogout } from "./auth-handlers";
 import type { MessageSigner } from "./bench-payer";
 import {
   handleClaimFeesPrepare,
@@ -59,6 +55,33 @@ import {
   handlePublishProfile,
   type ProfileHandlerDependencies,
 } from "./profile-handlers";
+import {
+  handleAddPasskey,
+  handlePasskeyOptions,
+  handleRecoveryCode,
+  handleRecoveryConfirm,
+  handleRecoveryPasskey,
+  handleRemovePasskey,
+  handleSignInCreate,
+  handleSignInPasskey,
+  handleSignInX,
+  handleStop,
+  handleStopFromSettings,
+  handleStopOptions,
+  type PasskeyRouteDependencies,
+} from "./passkey-handlers";
+import {
+  addPasskeyRequestSchema,
+  assertionSchema,
+  passkeyOptionsRequestSchema,
+  recoveryConfirmRequestSchema,
+  recoveryPasskeyRequestSchema,
+  removePasskeyRequestSchema,
+  signInCreateRequestSchema,
+  signInPasskeyRequestSchema,
+  stopFromSettingsRequestSchema,
+  stopRequestSchema,
+} from "../passkeys/wire";
 import { handlePullRelay, type PullHandlerDependencies } from "./pull-handler";
 import {
   handleRelayRequest as handlePullKeyRelay,
@@ -481,77 +504,7 @@ const tally = new Map<string, number>();
 
 // ---------------------------------------------------------------- the sign-in routes
 
-describe("POST /api/auth/x and /api/auth/logout", () => {
-  test(
-    "auth/x: junk is a 400 and never reaches the X/Turnkey sign-in",
-    async () => {
-      const touches = untouched();
-      const deps: SignInDependencies = {
-        sameOrigin: () => true,
-        configured: true,
-        signIn: async () => {
-          touches.signed += 1;
-          return {
-            userId: ME,
-            sessionJwt: "jwt",
-            expiresAt: new Date(2_000_000_000_000),
-          };
-        },
-        createSession: async () => {
-          touches.sent += 1;
-        },
-      };
-      await fc.assert(
-        fc.asyncProperty(
-          bodies({
-            code: fc.string({ minLength: 1, maxLength: 60 }),
-            codeVerifier: fc.oneof(
-              fc
-                .array(
-                  fc.constantFrom(
-                    ..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-                  ),
-                  { minLength: 43, maxLength: 128 }
-                )
-                .map((characters) => characters.join("")),
-              fc.string({ maxLength: 140 })
-            ),
-            publicKey: fc.oneof(
-              fc
-                .tuple(
-                  fc.constantFrom("02", "03"),
-                  fc.array(fc.constantFrom(..."0123456789abcdef"), {
-                    minLength: 64,
-                    maxLength: 64,
-                  })
-                )
-                .map(([prefix, hex]) => prefix + hex.join("")),
-              fc.string({ maxLength: 70 })
-            ),
-          }),
-          (sent) =>
-            holds({
-              sent,
-              call: (request) => handleXSignIn(request, deps),
-              path: "/api/auth/x",
-              touches,
-              // The sign-in's schema: these three, extra keys ignored.
-              documented: (body) =>
-                isObject(body) &&
-                isText(body.code, 1, 2048) &&
-                typeof body.codeVerifier === "string" &&
-                /^[A-Za-z0-9\-._~]{43,128}$/.test(body.codeVerifier) &&
-                typeof body.publicKey === "string" &&
-                /^0[23][0-9a-f]{64}$/.test(body.publicKey),
-              allowedTouches: () => ({ signed: 1, sent: 1 }),
-            })
-        ),
-        propertyOptions(250)
-      );
-    },
-    TIMEOUT_MS
-  );
-
+describe("POST /api/auth/logout", () => {
   test(
     "auth/logout reads no body: any same-origin POST signs out, as documented",
     async () => {
@@ -899,8 +852,15 @@ describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", ()
             call: (request) => handleStartEmailChange(request, deps(touches)),
             path: "/api/settings/email",
             touches,
+            // { email } or { email, approval }: a passkey's approval, or null
+            // (passkeys/wire.ts); the fake approves any well-formed one.
             documented: (body) =>
-              hasExactly(body, ["email"]) &&
+              (hasExactly(body, ["email"]) ||
+                (hasExactly(body, ["email", "approval"]) &&
+                  ((body as { approval: unknown }).approval === null ||
+                    assertionSchema.safeParse(
+                      (body as { approval: unknown }).approval
+                    ).success))) &&
               typeof (body as { email: unknown }).email === "string" &&
               emailOf((body as { email: string }).email) !== null,
             allowedTouches: () => ({ sent: 1 }),
@@ -1493,4 +1453,281 @@ describe("POST /api/trusted-sale/prepare and /relay", () => {
     },
     TIMEOUT_MS
   );
+});
+
+// ---------------------------------------------------------------- sign-in passkeys
+
+describe("POST the passkey routes (sign-in steps, the stop page, Settings)", () => {
+  /** Every flow a route can reach, counted as `signed`: a body that isn't documented reaches none. */
+  const touches = untouched();
+  const reached =
+    <T>(value: T) =>
+    async () => {
+      touches.signed += 1;
+      return value;
+    };
+  const options = {
+    challenge: "A".repeat(43),
+    rpId: "localhost",
+    allowCredentials: [],
+    timeoutMs: 1,
+  };
+  const list = {
+    passkeys: [],
+    replacement: null,
+    canAdd: true,
+    canRemove: false,
+  };
+  const signedIn = {
+    userId: "6f0c6a4e-1f7e-4c55-9a39-7c2a0c3f1b11",
+    sessionJwt: "jwt",
+    expiresAt: new Date(0).toISOString(),
+    replacement: null,
+  };
+  const deps: PasskeyRouteDependencies = {
+    sameOrigin: () => true,
+    configured: true,
+    allow: () => true,
+    clientOf: () => "203.0.113.7",
+    stepToken: async () => "step-token",
+    setStepToken: async () => {},
+    clearStepToken: async () => {},
+    member: async () => ({ id: signedIn.userId }),
+    currentSessionId: async () => null,
+    createSession: async () => {},
+    beginXSignIn: reached({
+      userId: signedIn.userId,
+      oidcToken: "token",
+      xHandle: "lena",
+      tokenExpiresAt: null,
+    }),
+    startStep: async () => ({
+      token: "t",
+      expiresAt: new Date(0),
+      step: {
+        step: "create" as const,
+        handle: "lena",
+        options: {
+          ...options,
+          rpName: "Bench",
+          user: { id: "AAAA", name: "@lena", displayName: "@lena" },
+          excludeCredentials: [],
+        },
+        expiresAt: new Date(0).toISOString(),
+      },
+    }),
+    currentStep: reached({
+      step: "recovery_code" as const,
+      handle: "lena",
+      sentTo: "l••@example.com",
+      resendAt: new Date(0).toISOString(),
+      expiresAt: new Date(0).toISOString(),
+    }),
+    signIn: reached(signedIn),
+    signInFirst: reached(signedIn),
+    requestCode: reached({
+      step: "recovery_code" as const,
+      handle: "lena",
+      sentTo: "l••@example.com",
+      resendAt: new Date(0).toISOString(),
+      expiresAt: new Date(0).toISOString(),
+    }),
+    confirmCode: reached({
+      step: "recovery_code" as const,
+      handle: "lena",
+      sentTo: "l••@example.com",
+      resendAt: new Date(0).toISOString(),
+      expiresAt: new Date(0).toISOString(),
+    }),
+    finishRecovery: reached({
+      step: "recovery_requested" as const,
+      activatesAt: new Date(0).toISOString(),
+    }),
+    stopOptions: reached({ options }),
+    stopFromPage: reached({ stopped: null }),
+    list: reached(list),
+    options: reached({ purpose: "stop" as const, options }),
+    add: reached(list),
+    remove: reached(list),
+    stop: reached(list),
+  };
+
+  const base64url = (min: number, max: number) =>
+    fc
+      .array(
+        fc.constantFrom(
+          ..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        ),
+        { minLength: min, maxLength: max }
+      )
+      .map((characters) => characters.join(""));
+  const assertion = fc.oneof(
+    fc.record({
+      credentialId: base64url(1, 40),
+      authenticatorData: base64url(1, 60),
+      clientDataJSON: base64url(1, 60),
+      signature: base64url(1, 100),
+    }),
+    anyJson
+  );
+  const attestation = fc.oneof(
+    fc.record({
+      credentialId: base64url(1, 40),
+      clientDataJSON: base64url(1, 60),
+      attestationObject: base64url(1, 80),
+      transports: fc.array(
+        fc.constantFrom("internal", "usb", "hybrid", "ble", "nfc", "x"),
+        { maxLength: 8 }
+      ),
+    }),
+    anyJson
+  );
+  const publicKey = fc.oneof(
+    fc
+      .tuple(
+        fc.constantFrom("02", "03"),
+        fc.array(fc.constantFrom(..."0123456789abcdef"), {
+          minLength: 64,
+          maxLength: 64,
+        })
+      )
+      .map(([prefix, hex]) => prefix + hex.join("")),
+    fc.string({ maxLength: 70 })
+  );
+  const valid =
+    (schema: { safeParse(value: unknown): { success: boolean } }) =>
+    (body: unknown) =>
+      schema.safeParse(body).success;
+  const empty = (body: unknown) =>
+    isObject(body) && Object.keys(body).length === 0;
+
+  const routes: Array<{
+    path: string;
+    handler: (
+      request: Request,
+      deps: PasskeyRouteDependencies
+    ) => Promise<Response>;
+    fields: Record<string, fc.Arbitrary<unknown>>;
+    documented: (body: unknown) => boolean;
+  }> = [
+    {
+      path: "/api/auth/x",
+      handler: handleSignInX,
+      fields: {
+        code: fc.string({ minLength: 1, maxLength: 40 }),
+        codeVerifier: fc.string({ minLength: 40, maxLength: 130 }),
+        publicKey,
+      },
+      documented: (body) =>
+        isObject(body) &&
+        isText(body.code, 1, 2048) &&
+        typeof body.codeVerifier === "string" &&
+        /^[A-Za-z0-9\-._~]{43,128}$/.test(body.codeVerifier) &&
+        typeof body.publicKey === "string" &&
+        /^0[23][0-9a-f]{64}$/.test(body.publicKey),
+    },
+    {
+      path: "/api/auth/passkey",
+      handler: handleSignInPasskey,
+      fields: { assertion, publicKey },
+      documented: valid(signInPasskeyRequestSchema),
+    },
+    {
+      path: "/api/auth/passkey/create",
+      handler: handleSignInCreate,
+      fields: { attestation, publicKey },
+      documented: valid(signInCreateRequestSchema),
+    },
+    {
+      path: "/api/auth/recovery/code",
+      handler: handleRecoveryCode,
+      fields: {},
+      documented: empty,
+    },
+    {
+      path: "/api/auth/recovery/confirm",
+      handler: handleRecoveryConfirm,
+      fields: {
+        code: fc.oneof(
+          fc
+            .integer({ min: 0, max: 999_999 })
+            .map((n) => String(n).padStart(6, "0")),
+          fc.string({ maxLength: 8 })
+        ),
+      },
+      documented: valid(recoveryConfirmRequestSchema),
+    },
+    {
+      path: "/api/auth/recovery/passkey",
+      handler: handleRecoveryPasskey,
+      fields: { attestation },
+      documented: valid(recoveryPasskeyRequestSchema),
+    },
+    {
+      path: "/api/passkey-stop/options",
+      handler: handleStopOptions,
+      fields: {},
+      documented: empty,
+    },
+    {
+      path: "/api/passkey-stop",
+      handler: handleStop,
+      fields: { assertion },
+      documented: valid(stopRequestSchema),
+    },
+    {
+      path: "/api/passkeys/options",
+      handler: handlePasskeyOptions,
+      fields: {
+        purpose: fc.constantFrom("add", "remove", "stop", "email", "other"),
+        passkeyId: fc.oneof(fc.uuid(), fc.string({ maxLength: 10 })),
+        email: fc.oneof(fc.emailAddress(), fc.string({ maxLength: 300 })),
+      },
+      documented: valid(passkeyOptionsRequestSchema),
+    },
+    {
+      path: "/api/passkeys/add",
+      handler: handleAddPasskey,
+      fields: { attestation, approval: fc.oneof(assertion, fc.constant(null)) },
+      documented: valid(addPasskeyRequestSchema),
+    },
+    {
+      path: "/api/passkeys/remove",
+      handler: handleRemovePasskey,
+      fields: {
+        passkeyId: fc.oneof(fc.uuid(), fc.string({ maxLength: 10 })),
+        approval: assertion,
+      },
+      documented: valid(removePasskeyRequestSchema),
+    },
+    {
+      path: "/api/passkeys/stop",
+      handler: handleStopFromSettings,
+      fields: { approval: assertion },
+      documented: valid(stopFromSettingsRequestSchema),
+    },
+  ];
+
+  for (const route of routes) {
+    test(
+      `${route.path}: never 5xx; a body that isn't the route's is a 4xx and reaches no flow`,
+      async () => {
+        await fc.assert(
+          fc.asyncProperty(bodies(route.fields), (sent) =>
+            holds({
+              sent,
+              call: (request) => route.handler(request, deps),
+              path: route.path,
+              touches,
+              documented: route.documented,
+              // The documented body reaches its flow once.
+              allowedTouches: () => ({ signed: 1 }),
+            })
+          ),
+          propertyOptions(150)
+        );
+      },
+      TIMEOUT_MS
+    );
+  }
 });
