@@ -2,16 +2,16 @@
 //! after every step (step 10, part 2). The plan's fallback for Anchor's
 //! fuzzer: Crucible 0.2 can't load Bench's SBPF v3 build (spike, 2026-11-13).
 //!
-//! A world: Bench's program, DAMM v2 and Metaplex in LiteSVM, and two tokens,
-//! each with its owner (with a registered passkey), depositors, traders and an
-//! outside liquidity provider; and an attacker. A sequence of actions, all of
-//! it drawn from one seed, runs against that world: deposits, withdrawals,
-//! ticket closes, the close and the launch, payouts, buys and sells, outside
-//! liquidity, fee claims and collections, pulls, holders selling toward the
-//! minimum and the restart, the treasury sweep, time passing (a closed sale
-//! lapses after 7 days), and the attacker's instructions: ten of Bench's, with
-//! every signer the attacker's own and up to two other accounts swapped for any
-//! account of the world.
+//! A world: Bench's program, Meteora's DLMM Pro (mainnet's build) and
+//! Metaplex in LiteSVM, and two tokens, each with its owner (with a
+//! registered passkey), depositors and traders; and an attacker. A sequence
+//! of actions, all of it drawn from one seed, runs against that world:
+//! deposits, withdrawals, ticket closes, the close, every way to send the
+//! launch (its first step, its second, both in one transaction), payouts,
+//! buys and sells, fee claims and collections, pulls, the treasury sweep,
+//! time passing (a closed sale lapses after 7 days), and the attacker's
+//! instructions: eleven of Bench's, with every signer the attacker's own and
+//! up to two other accounts swapped for any account of the world.
 //!
 //! After every step:
 //! - each mint's 21,000,000 tokens are all in token accounts, and its supply
@@ -19,21 +19,39 @@
 //! - before the launch, every token is in the program's vault; while the sale
 //!   isn't live, the sale vault holds its rent plus what is deposited, the
 //!   tickets add up to that, and the depositors are counted right;
+//! - a token is live exactly once it has a launch record, which names DLMM
+//!   Pro and owes no restart; its pool is created, and it goes live, only out
+//!   of a closed sale whose close hasn't lapsed, whoever sends the launch;
 //! - payouts never exceed what the launch bought, and the payout vault plus
-//!   what was paid out is all of it.
+//!   what was paid out is all of it;
+//! - a token's pool, from the launch's first step on, is closed to everyone
+//!   but the token state and never below its floor. Until the second step it
+//!   is empty, on its floor, and nobody can buy from it (tried on a copy of
+//!   the world);
+//! - **the owner of a live token can pull** (tried on a copy of the world).
 //!
 //! After each action, by its kind:
 //! - deposits and withdrawals land exactly while the sale is open (a lapsed
-//!   close counts), a closed sale launches, and the owner of a live token can
-//!   always pull, except while a restart is owed;
-//! - each depositor's payout is exactly their share, rounded down;
-//! - a pull either reaches the pool's minimum and restarts, or sold exactly
-//!   half the vault and owes the restart; a restart lands within its reach and
-//!   ends at the minimum;
+//!   close counts), and a ticket closes exactly once it is empty and its
+//!   approval has run out;
+//! - the owner's close lands exactly while the sale is open, holds a deposit
+//!   and didn't reopen within the last day;
+//! - each way to send a closed sale's launch lands exactly when its step is
+//!   due, and none lands once the close has lapsed;
+//! - each depositor's payout lands and is exactly their share, rounded down;
+//! - a pull lands: with everything out of the position and the price on the
+//!   floor, or, where the position holds less than twice the pull's order,
+//!   leaving it where it was. The record counts it;
+//! - a claim or a collection lands, or is refused for having nothing to pay
+//!   (a claim also where the owner's wallet can't take it); it takes the
+//!   position's fees out of the pool and moves neither the pool's price nor
+//!   its liquidity;
 //! - in a claim, a collection and a pull, what the pool and the token's SOL
-//!   vault gave up reaches the owner and `bench_fees`, and Bench gets exactly
-//!   half the fees, rounded down; `bench_fees` grows in nothing else, and a
-//!   sweep leaves it its rent, the rest reaching the treasury;
+//!   vault gave up reaches the owner and `bench_fees`, Bench gets exactly
+//!   half the fees, rounded down, and Bench's payer is out only the
+//!   transaction's fee; `bench_fees` grows in nothing else, and a sweep
+//!   lands exactly when there is something for the treasury, leaving
+//!   `bench_fees` its rent, the rest reaching the treasury;
 //! - around every transaction, the SOL of the whole world falls by exactly its
 //!   fee (by nothing for one refused before it runs);
 //! - the attacker lands only instructions anyone may send, and never ends a
@@ -44,15 +62,17 @@
 //! everyone not yet paid can be.
 //!
 //! `BENCH_SEQUENCES=<n>` sequences (default 3), `BENCH_SEQUENCES_STEPS=<n>`
-//! steps each (default 60), from `BENCH_SEQUENCES_SEED=<u64>` (default fixed)
+//! steps each (default 80), from `BENCH_SEQUENCES_SEED=<u64>` (default fixed)
 //! or `random`. A failure names its seed and the steps so far: run it again
-//! with that seed to replay it exactly. (Keys are random; no amount or
-//! outcome depends on an address.)
+//! with that seed to replay it exactly. (Keys are random; no outcome depends
+//! on an address.)
 
 mod common;
 
 use anchor_lang::{AccountDeserialize, Discriminator};
-use bench::{BenchError, SalePhase, Ticket, TOTAL_SUPPLY};
+use bench::math::U256;
+use bench::{dlmm_pro, BenchError, FeesClaimed, FeesCollected, Pulled, SalePhase, Ticket, AMM_DLMM_PRO, DROP_DIVISOR, TOTAL_SUPPLY};
+use common::dlmm::*;
 use common::launchpad::*;
 use common::payouts::*;
 use common::pulls::*;
@@ -65,6 +85,8 @@ use solana_sdk::{
     transaction::{Transaction, TransactionError},
 };
 use std::collections::BTreeMap;
+
+const SOL: u64 = LAMPORTS_PER_SOL;
 
 // ------------------------------------------------------------------ randomness
 
@@ -110,14 +132,10 @@ struct Side {
     mint: Pubkey,
     depositors: Vec<Keypair>,
     traders: Vec<Trader>,
-    /// The outside liquidity provider, once they have a position.
-    outsider: Option<Trader>,
     /// Each depositor's token account for this token, once it exists.
     destinations: BTreeMap<Pubkey, Pubkey>,
     /// Tokens paid out so far, as the destinations received them.
     paid: u64,
-    /// Whether anyone but the owner has liquidity in the pool.
-    outside_liquidity: bool,
 }
 
 struct World {
@@ -133,6 +151,8 @@ struct World {
 }
 
 impl World {
+    /// Launches open and going to DLMM Pro, two tokens whose trusted sales
+    /// take deposits, and an attacker with SOL of their own.
     fn new(seed: u64) -> Self {
         let mut pad = Launchpad::new();
         let first = Side::new(None, pad.owner.pubkey(), pad.mint);
@@ -141,7 +161,7 @@ impl World {
         let second = Side::new(Some(other), owner, mint);
         let treasury = pad.env.global().treasury;
         let attacker = Keypair::new();
-        pad.env.svm.airdrop(&attacker.pubkey(), 100 * LAMPORTS_PER_SOL).unwrap();
+        pad.env.svm.airdrop(&attacker.pubkey(), 100 * SOL).unwrap();
         let attacker_tokens = [first.mint, second.mint]
             .iter()
             .map(|mint| token_account_of(&mut pad, mint, &attacker.pubkey()))
@@ -165,6 +185,14 @@ impl World {
             None => f(pad),
             Some(other) => pad.as_token(other, f),
         }
+    }
+
+    /// The same on a copy of the world, which is thrown away.
+    fn on_a_copy<R>(&mut self, t: usize, f: impl FnOnce(&mut Launchpad) -> R) -> R {
+        let world = self.pad.env.svm.clone();
+        let result = self.on(t, f);
+        self.pad.env.svm = world;
+        result
     }
 
     fn phase(&mut self, t: usize) -> SalePhase {
@@ -231,10 +259,8 @@ impl Side {
             mint,
             depositors: Vec::new(),
             traders: Vec::new(),
-            outsider: None,
             destinations: BTreeMap::new(),
             paid: 0,
-            outside_liquidity: false,
         }
     }
 }
@@ -273,6 +299,28 @@ fn tickets(world: &World, mint: &Pubkey) -> Vec<Ticket> {
         .collect()
 }
 
+fn clone_trader(trader: &Trader) -> Trader {
+    Trader { wallet: trader.wallet.insecure_clone(), tokens: trader.tokens, wsol: trader.wsol }
+}
+
+fn outcome(result: &TxResult) -> String {
+    match result {
+        Ok(_) => "landed".into(),
+        Err(failed) => format!("refused ({:?})", failed.err),
+    }
+}
+
+/// The program error a refusal names, if it names one.
+fn custom(result: &TxResult) -> Option<u32> {
+    match result {
+        Err(failed) => match failed.err {
+            TransactionError::InstructionError(_, InstructionError::Custom(code)) => Some(code),
+            _ => None,
+        },
+        Ok(_) => None,
+    }
+}
+
 // ------------------------------------------------------------------ the actions
 
 /// One step: a token, and an action its phase allows, or now and then one it
@@ -281,12 +329,7 @@ fn step(world: &mut World) -> String {
     let t = world.rng.index(world.sides.len());
     let phase = world.phase(t);
     let roll = world.rng.below(100);
-    let restart_owed = phase == SalePhase::Live && world.on(t, |pad| pad.record().is_some_and(|record| record.restart_pending));
     match phase {
-        // While a restart is owed, holders sell heavily, which brings the
-        // price back towards the minimum, and `reseed` is tried more often.
-        _ if restart_owed && roll < 25 => sell_toward_minimum(world, t),
-        _ if restart_owed && roll < 40 => reseed(world, t),
         _ if roll < 6 => advance(world),
         _ if roll < 14 => attack(world, t),
         SalePhase::Open => match roll {
@@ -304,11 +347,9 @@ fn step(world: &mut World) -> String {
             14..=27 => payout_batch(world, t),
             28..=49 => buy(world, t),
             50..=63 => sell(world, t),
-            64..=67 => outside_liquidity(world, t),
-            68..=75 => claim(world, t),
-            76..=81 => collect(world, t),
-            82..=89 => pull(world, t),
-            90..=94 => reseed(world, t),
+            64..=74 => claim(world, t),
+            75..=81 => collect(world, t),
+            82..=93 => pull(world, t),
             _ => sweep(world),
         },
     }
@@ -331,17 +372,17 @@ fn deposit(world: &mut World, t: usize) -> String {
     let new = world.sides[t].depositors.is_empty() || world.sides[t].depositors.len() < 6 && world.rng.chance(40);
     if new {
         let wallet = Keypair::new();
-        world.pad.env.svm.airdrop(&wallet.pubkey(), 2_000 * LAMPORTS_PER_SOL).unwrap();
+        world.pad.env.svm.airdrop(&wallet.pubkey(), 2_000 * SOL).unwrap();
         world.sides[t].depositors.push(wallet);
     }
     let d = if new { world.sides[t].depositors.len() - 1 } else { world.rng.index(world.sides[t].depositors.len()) };
-    let amount = world.rng.amount(MIN_DEPOSIT / 2, 300 * LAMPORTS_PER_SOL);
+    let amount = world.rng.amount(MIN_DEPOSIT / 2, 300 * SOL);
     let wallet = world.sides[t].depositors[d].insecure_clone();
     // Allowed exactly while the sale is open (a lapsed close counts), from the
     // minimum, with an approval that expires after the ticket's last one.
     let phase = world.effective_phase(t);
     let fresh = world.on(t, |pad| pad.ticket(&wallet.pubkey())).is_none_or(|ticket| ticket.last_approval_expires_at < world.pad.env.now() + 600)
-        && world.pad.env.balance(&wallet.pubkey()) >= amount + LAMPORTS_PER_SOL / 100;
+        && world.pad.env.balance(&wallet.pubkey()) >= amount + SOL / 100;
     let result = world.sent(|w| w.on(t, |pad| pad.deposit_from(&wallet, amount)));
     match (phase, &result) {
         (Some(SalePhase::Open), Err(failed)) if amount >= MIN_DEPOSIT && fresh => {
@@ -373,34 +414,89 @@ fn withdraw(world: &mut World, t: usize) -> String {
     format!("token {t}: depositor {d} withdraws: {}", outcome(&result))
 }
 
+/// A depositor of token `t` whose ticket someone tries to close: mostly one
+/// whose ticket holds nothing, where there is one, for no other ticket closes.
+fn ticket_holder(world: &mut World, t: usize) -> usize {
+    let count = world.sides[t].depositors.len();
+    let empty: Vec<usize> = (0..count)
+        .filter(|d| {
+            let depositor = world.sides[t].depositors[*d].pubkey();
+            world.on(t, |pad| pad.ticket(&depositor)).is_some_and(|ticket| ticket.amount == 0)
+        })
+        .collect();
+    if !empty.is_empty() && world.rng.chance(75) {
+        empty[world.rng.index(empty.len())]
+    } else {
+        world.rng.index(count)
+    }
+}
+
+/// Anyone closes a ticket, once it holds nothing and its last approval has
+/// run out; its rent goes back to Bench's payer.
 fn close_ticket(world: &mut World, t: usize) -> String {
     if world.sides[t].depositors.is_empty() {
         return advance(world);
     }
-    let d = world.rng.index(world.sides[t].depositors.len());
+    let d = ticket_holder(world, t);
     let (mint, depositor) = (world.sides[t].mint, world.sides[t].depositors[d].pubkey());
+    let now = world.pad.env.now();
+    let due = world.on(t, |pad| pad.ticket(&depositor)).is_some_and(|ticket| ticket.amount == 0 && now > ticket.last_approval_expires_at);
     let payer = world.pad.env.payer.pubkey();
     let ix = close_ticket_ix(&payer, &ticket_pda(&mint, &depositor));
     let result = world.sent(|w| w.pad.env.send(&[ix], &[]));
+    if result.is_ok() != due {
+        world.fail(format!("token {t}: the close of a ticket, empty and its approval run out: {due}: {}", outcome(&result)));
+    }
     format!("token {t}: depositor {d}'s ticket closed: {}", outcome(&result))
 }
 
+/// The owner closes their sale: allowed once someone has deposited, and not
+/// within a day of a lapse that reopened it.
 fn close(world: &mut World, t: usize) -> String {
     world.on(t, |pad| pad.register_pull_key());
+    let now = world.pad.env.now();
+    let state = world.on(t, |pad| pad.state());
+    let due = state.presale_total > 0 && (state.reopened_at == 0 || now >= state.reopened_at + bench::REOPEN_WAIT);
     let result = world.sent(|w| w.on(t, |pad| pad.try_close()));
+    if result.is_ok() != due {
+        world.fail(format!(
+            "token {t}: the owner's close with {} deposited, reopened at {} and now {now}: {}",
+            state.presale_total,
+            state.reopened_at,
+            outcome(&result)
+        ));
+    }
     format!("token {t}: the owner closes the sale: {}", outcome(&result))
 }
 
+/// A closed sale's launch, sent one of the three ways there are: the first
+/// step, the second, or both in one transaction. Each lands exactly when its
+/// step is due, and none once the close has lapsed.
 fn launch(world: &mut World, t: usize) -> String {
     let phase = world.effective_phase(t);
     let payer = world.pad.env.payer.insecure_clone();
-    let result = world.sent(|w| w.on(t, |pad| try_launch(pad, &payer, RENT_BUDGET)));
-    if phase == Some(SalePhase::Closed) {
-        if let Err(failed) = &result {
-            world.fail(format!("token {t}: a closed sale's launch was refused: {:?}", failed.err));
+    let created = world.on(t, |pad| pad.dlmm_record().is_some());
+    let (what, due, result) = match world.rng.below(3) {
+        0 => (
+            "the launch's first step",
+            !created,
+            world.sent(|w| w.on(t, |pad| try_dlmm_create_pool(pad, &payer, DLMM_RENT_BUDGET))),
+        ),
+        1 => ("the launch's second step", created, world.sent(|w| w.on(t, |pad| try_dlmm_launch(pad, &payer)))),
+        _ => (
+            "the launch, both steps in one",
+            !created,
+            world.sent(|w| w.on(t, |pad| try_dlmm_launch_in_one(pad, &payer, DLMM_RENT_BUDGET))),
+        ),
+    };
+    match phase {
+        Some(SalePhase::Closed) if result.is_ok() != due => {
+            world.fail(format!("token {t}: {what} of a closed sale, its pool created before: {created}: {}", outcome(&result)))
         }
+        Some(SalePhase::Open) if result.is_ok() => world.fail(format!("token {t}: {what} landed after the close had lapsed")),
+        _ => {}
     }
-    format!("token {t}: launch: {}", outcome(&result))
+    format!("token {t}: {what}: {}", outcome(&result))
 }
 
 fn payout_batch(world: &mut World, t: usize) -> String {
@@ -433,10 +529,13 @@ fn payout_batch(world: &mut World, t: usize) -> String {
     let before: Vec<u64> = pairs.iter().map(|(_, to)| world.pad.token_amount(to)).collect();
     let payer = world.pad.env.payer.insecure_clone();
     let result = world.sent(|w| w.on(t, |pad| payout(pad, &payer, &pairs)));
+    if let Err(failed) = &result {
+        world.fail(format!("token {t}: a payout of {count} depositors who are owed one was refused: {:?}", failed.err));
+    }
     let after: Vec<u64> = pairs.iter().map(|(_, to)| world.pad.token_amount(to)).collect();
     for i in 0..pairs.len() {
         let got = after[i] - before[i];
-        if result.is_ok() && got != owed[i] {
+        if got != owed[i] {
             world.fail(format!("token {t}: a depositor was paid {got} tokens, their share is {}", owed[i]));
         }
         world.sides[t].paid += got;
@@ -448,7 +547,6 @@ fn payout_batch(world: &mut World, t: usize) -> String {
 fn trader(world: &mut World, t: usize) -> usize {
     if world.sides[t].traders.len() < 4 && (world.sides[t].traders.is_empty() || world.rng.chance(30)) {
         let trader = world.on(t, |pad| pad.trader());
-        world.pad.env.svm.airdrop(&trader.wallet.pubkey(), 100 * LAMPORTS_PER_SOL).unwrap();
         world.sides[t].traders.push(trader);
     }
     world.rng.index(world.sides[t].traders.len())
@@ -456,13 +554,16 @@ fn trader(world: &mut World, t: usize) -> usize {
 
 fn buy(world: &mut World, t: usize) -> String {
     let i = trader(world, t);
-    let lamports = world.rng.amount(10_000, 500 * LAMPORTS_PER_SOL);
+    let lamports = world.rng.amount(10_000, 500 * SOL);
     let trader = clone_trader(&world.sides[t].traders[i]);
+    // The wrapped SOL to spend appears from nowhere, before the world's SOL
+    // is counted.
     world.on(t, |pad| pad.fund_wsol(&trader, lamports));
     let result = world.sent(|w| {
         w.on(t, |pad| {
-            let ix = pad.swap_ix(&trader, trader.wsol, trader.tokens, lamports);
-            send_with_budget(&mut pad.env, &trader.wallet, ix)
+            let arrays = pad.dlmm_swap_arrays(false);
+            let ix = pad.dlmm_swap_ix(&trader, trader.wsol, trader.tokens, lamports, 0, &arrays);
+            send_v1(pad, &trader.wallet, &[ix])
         })
     });
     format!("token {t}: trader {i} buys for {lamports}: {}", outcome(&result))
@@ -480,247 +581,218 @@ fn sell(world: &mut World, t: usize) -> String {
         1 => held / 2,
         _ => world.rng.amount(1, held.max(1)),
     };
-    let result = world.sent(|w| w.on(t, |pad| pad.try_sell(&trader, tokens)));
+    let result = world.sent(|w| w.on(t, |pad| pad.try_dlmm_sell(&trader, tokens)));
     format!("token {t}: trader {i} sells {tokens}: {}", outcome(&result))
 }
 
-/// While a restart is owed, the trader holding the most tokens sells what
-/// brings the price close to the pool's minimum: short of it by a random gap,
-/// sometimes within `reseed`'s finishing sell (0.1% of the vault), sometimes
-/// not. (Selling past the minimum is refused; this is how holders' selling
-/// brings it within reach, as `tests/reseed.rs` does.)
-fn sell_toward_minimum(world: &mut World, t: usize) -> String {
-    let held: Vec<u64> = world.sides[t].traders.iter().map(|trader| world.pad.token_amount(&trader.tokens)).collect();
-    let Some((i, &most)) = held.iter().enumerate().max_by_key(|(_, held)| **held) else {
-        return buy(world, t);
-    };
-    let (needed, vault) = world.on(t, |pad| (pad.tokens_to_minimum(), pad.token_amount(&token_vault_pda(&pad.mint))));
-    let gap = vault / world.rng.amount(500, 50_000);
-    let tokens = needed.saturating_sub(gap).min(most);
-    let trader = clone_trader(&world.sides[t].traders[i]);
-    let result = world.sent(|w| w.on(t, |pad| pad.try_sell(&trader, tokens)));
-    format!("token {t}: trader {i} sells {tokens} toward the minimum: {}", outcome(&result))
-}
-
-fn outside_liquidity(world: &mut World, t: usize) -> String {
-    if world.sides[t].outsider.is_some() {
-        return buy(world, t);
-    }
-    // The outsider buys tokens, then puts them with SOL of their own into a
-    // position of their own, a little less than they are worth.
-    let outsider = world.on(t, |pad| pad.trader());
-    world.pad.env.svm.airdrop(&outsider.wallet.pubkey(), 100 * LAMPORTS_PER_SOL).unwrap();
-    let lamports = world.rng.amount(LAMPORTS_PER_SOL / 10, 50 * LAMPORTS_PER_SOL);
-    world.on(t, |pad| pad.fund_wsol(&outsider, lamports));
-    let bought = world.sent(|w| {
-        w.on(t, |pad| {
-            let ix = pad.swap_ix(&outsider, outsider.wsol, outsider.tokens, lamports);
-            send_with_budget(&mut pad.env, &outsider.wallet, ix)
-        })
-    });
-    if bought.is_err() {
-        return format!("token {t}: the outsider's buy: {}", outcome(&bought));
-    }
-    let tokens = world.pad.token_amount(&outsider.tokens);
-    let pool = world.on(t, |pad| pad.pool());
-    let Some(liquidity) = bench::math::token_only_liquidity(tokens, pool.sqrt_price, pool.sqrt_max_price) else {
-        return format!("token {t}: the outsider's tokens back no liquidity");
-    };
-    world.on(t, |pad| pad.fund_wsol(&outsider, 1_000 * LAMPORTS_PER_SOL));
-    let added = world.sent(|w| w.on(t, |pad| pad.try_add_outside_liquidity(&outsider, liquidity / 100 * 99).0));
-    if added.is_ok() {
-        world.sides[t].outside_liquidity = true;
-    }
-    world.sides[t].outsider = Some(outsider);
-    format!("token {t}: outside liquidity: {}", outcome(&added))
-}
-
-fn claim(world: &mut World, t: usize) -> String {
-    let result = fee_split(world, t, true, |w| w.on(t, |pad| pad.try_claim()));
-    format!("token {t}: the owner claims: {}", outcome(&result))
-}
-
-fn collect(world: &mut World, t: usize) -> String {
-    let result = fee_split(world, t, false, |w| w.on(t, |pad| pad.try_collect()));
-    format!("token {t}: Bench collects: {}", outcome(&result))
-}
-
-/// What a claim, a collection or a pull moves, from the accounts: the
-/// pool's SOL vault, the token's SOL vault, `bench_fees` and the owner.
+/// What a claim, a collection or a pull moves, from the accounts: the pool's
+/// SOL, the token's SOL vault, `bench_fees`, the owner's wallet and Bench's
+/// payer; and where the pool stands.
 struct Moved {
     pool: u64,
     sale_vault: u64,
     bench: u64,
     owner: u64,
+    payer: u64,
+    price: u128,
+    liquidity: u128,
 }
 
-fn moved(world: &World, t: usize) -> Moved {
-    let mint = world.sides[t].mint;
-    Moved {
-        pool: world.pad.token_amount(&Addresses::of(&mint).damm_token_b_vault),
-        sale_vault: world.pad.env.balance(&sale_vault_pda(&mint)),
-        bench: world.pad.env.balance(&bench_fees_pda()),
-        owner: world.pad.env.balance(&world.sides[t].owner),
+fn moved(world: &mut World, t: usize) -> Moved {
+    let payer = world.pad.env.payer.pubkey();
+    world.on(t, |pad| {
+        let a = pad.dlmm_addresses();
+        let (pool, _) = pad.dlmm_pool();
+        Moved {
+            pool: pad.token_amount(&a.reserve_y),
+            sale_vault: pad.env.balance(&sale_vault_pda(&pad.mint)),
+            bench: pad.env.balance(&bench_fees_pda()),
+            owner: pad.env.balance(&pad.owner.pubkey()),
+            payer: pad.env.balance(&payer),
+            price: pool.sqrt_price,
+            liquidity: pool.liquidity,
+        }
+    })
+}
+
+/// Everything the pool and the token's SOL vault gave up reached the owner
+/// and `bench_fees`: nothing else is paid. Of the `fees` the program says it
+/// claimed, `bench_fees` got the half it says, which is half rounded down.
+/// And Bench's payer, who lent rent, is out only the transaction's `fee`.
+fn settled(world: &World, t: usize, before: &Moved, after: &Moved, (fees, bench_fees): (u64, u64), fee: u64, what: &str) {
+    let gave = i128::from(before.pool) - i128::from(after.pool) + i128::from(before.sale_vault) - i128::from(after.sale_vault);
+    let got = i128::from(after.owner) - i128::from(before.owner) + i128::from(after.bench) - i128::from(before.bench);
+    if gave != got {
+        world.fail(format!("token {t}, {what}: the pool and the SOL vault gave up {gave}, and the owner and bench_fees received {got}"));
+    }
+    if bench_fees != fees / 2 || after.bench.checked_sub(before.bench) != Some(bench_fees) {
+        world.fail(format!(
+            "token {t}, {what}: of {fees} in fees bench_fees gained {}, and the program says {bench_fees}",
+            i128::from(after.bench) - i128::from(before.bench)
+        ));
+    }
+    if before.payer.checked_sub(after.payer) != Some(fee) {
+        world.fail(format!(
+            "token {t}, {what}: Bench's payer is out {}, the fee is {fee}",
+            i128::from(before.payer) - i128::from(after.payer)
+        ));
     }
 }
 
-/// Everything the pool's SOL vault paid out, and whatever the token's SOL
-/// vault gave up, reached the owner and `bench_fees`: nothing else is paid.
-fn conserved(world: &World, t: usize, before: &Moved, after: &Moved, what: &str) {
-    let paid_in = i128::from(before.pool) - i128::from(after.pool) + i128::from(before.sale_vault) - i128::from(after.sale_vault);
-    let received = i128::from(after.owner) - i128::from(before.owner) + i128::from(after.bench) - i128::from(before.bench);
-    if paid_in != received {
-        world.fail(format!("token {t}, {what}: the vaults gave up {paid_in}, and the owner and bench_fees received {received}"));
-    }
-}
-
-/// A claim or a collection, holding Bench to its half: the pool's SOL vault
-/// pays out exactly the position's fees, and `bench_fees` gains half of
-/// them rounded down (nothing only where it couldn't take that). A claim
-/// pays the owner the rest and what waited for them; a collection leaves
-/// the owner's half in the token's SOL vault.
-fn fee_split(world: &mut World, t: usize, is_claim: bool, send: impl FnOnce(&mut World) -> TxResult) -> TxResult {
+/// The owner's claim: Bench's half to `bench_fees`, and to the owner their
+/// half with everything of theirs that waited in the token's SOL vault.
+fn claim(world: &mut World, t: usize) -> String {
     let before = moved(world, t);
-    let result = world.sent(send);
-    let after = moved(world, t);
-    if result.is_ok() {
-        let fees = before.pool - after.pool;
-        let bench = after.bench - before.bench;
-        let can_take = before.bench >= world.pad.env.rent_exempt(0);
-        if bench != fees / 2 && (can_take || bench != 0) {
-            world.fail(format!("token {t}: the pool paid {fees} in fees, and bench_fees gained {bench}"));
+    let result = world.sent(|w| w.on(t, |pad| pad.try_dlmm_claim()));
+    match &result {
+        Ok(meta) => {
+            let event = cpi_events::<FeesClaimed>(meta).remove(0);
+            let after = moved(world, t);
+            settled(world, t, &before, &after, (event.fees_claimed, event.bench_fees), meta.fee, "a claim");
+            // The pool paid out the position's fees and nothing else, and
+            // stands where it stood.
+            if before.pool.checked_sub(after.pool) != Some(event.fees_claimed) {
+                world.fail(format!("token {t}: a claim of {} in fees took another amount out of the pool", event.fees_claimed));
+            }
+            if (after.price, after.liquidity) != (before.price, before.liquidity) {
+                world.fail(format!("token {t}: a claim moved the pool"));
+            }
+            // Everything above the SOL vault's rent was the owner's, and is paid.
+            let rent = world.pad.env.rent_exempt(0);
+            if after.sale_vault != rent || after.owner.checked_sub(before.owner) != Some(event.paid) {
+                world.fail(format!(
+                    "token {t}: after a claim that says it paid {} the SOL vault holds {} (its rent is {rent})",
+                    event.paid, after.sale_vault
+                ));
+            }
         }
-        conserved(world, t, &before, &after, if is_claim { "a claim" } else { "a collection" });
-        let rent = world.pad.env.rent_exempt(0);
-        if is_claim && after.owner >= rent && after.sale_vault != rent {
-            world.fail(format!("token {t}: after a claim the SOL vault holds {} above its rent", after.sale_vault - rent));
-        }
-        if !is_claim && after.owner != before.owner {
-            world.fail(format!("token {t}: a collection paid the owner"));
+        Err(failed) => {
+            let allowed = [bench_code(BenchError::NothingToClaim), bench_code(BenchError::OwnerBelowRent)];
+            if !custom(&result).is_some_and(|code| allowed.contains(&code)) {
+                world.fail(format!("token {t}: a claim was refused: {:?}", failed.err));
+            }
         }
     }
-    result
+    format!("token {t}: the owner claims: {}", outcome(&result))
 }
 
-/// The position's fees right now: what a collection (or else a claim) would
-/// take from the pool, tried on a copy of the world. `None` where neither
-/// would land.
-fn fees_now(world: &mut World, t: usize) -> Option<u64> {
-    let vault = Addresses::of(&world.sides[t].mint).damm_token_b_vault;
-    let saved = world.pad.env.svm.clone();
-    let before = world.pad.token_amount(&vault);
-    let mut fees = world.on(t, |pad| pad.try_collect()).ok().map(|_| before - world.pad.token_amount(&vault));
-    if fees.is_none() {
-        world.pad.env.svm = saved.clone();
-        fees = world.on(t, |pad| pad.try_claim()).ok().map(|_| before - world.pad.token_amount(&vault));
+/// Bench's collection, without the owner: Bench's half to `bench_fees`, the
+/// owner's half left in the token's SOL vault.
+fn collect(world: &mut World, t: usize) -> String {
+    let before = moved(world, t);
+    let result = world.sent(|w| w.on(t, |pad| pad.try_dlmm_collect()));
+    match &result {
+        Ok(meta) => {
+            let event = cpi_events::<FeesCollected>(meta).remove(0);
+            let after = moved(world, t);
+            settled(world, t, &before, &after, (event.fees_claimed, event.bench_fees), meta.fee, "a collection");
+            if before.pool.checked_sub(after.pool) != Some(event.fees_claimed) {
+                world.fail(format!("token {t}: a collection of {} in fees took another amount out of the pool", event.fees_claimed));
+            }
+            if (after.price, after.liquidity) != (before.price, before.liquidity) {
+                world.fail(format!("token {t}: a collection moved the pool"));
+            }
+            if after.owner != before.owner || after.sale_vault.checked_sub(before.sale_vault) != Some(event.kept) {
+                world.fail(format!("token {t}: a collection paid the owner, or didn't leave their {} in the SOL vault", event.kept));
+            }
+        }
+        Err(failed) => {
+            if custom(&result) != Some(bench_code(BenchError::NothingToCollect)) {
+                world.fail(format!("token {t}: a collection was refused: {:?}", failed.err));
+            }
+        }
     }
-    world.pad.env.svm = saved;
-    fees
+    format!("token {t}: Bench collects: {}", outcome(&result))
 }
 
+/// The owner's pull. It lands, whatever the pool's state: with everything
+/// out of the position and the price on the floor; with everything out and
+/// nothing left to sell, where holders own all but a base unit of the
+/// supply, the pool empty and its price where the last buy left it; or
+/// leaving a position that holds less than twice the pull's order where it
+/// was.
 fn pull(world: &mut World, t: usize) -> String {
-    let record = world.on(t, |pad| pad.record());
-    let restart_owed = record.as_ref().is_some_and(|record| record.restart_pending);
-    let has_keys = world.pad.env.pull_keys(&world.sides[t].owner).is_some();
-    let fees = if record.is_some() { fees_now(world, t) } else { None };
     let before = moved(world, t);
-    let result = world.sent(|w| w.on(t, |pad| pad.try_pull()));
-    let after = moved(world, t);
-    let mut said = format!("token {t}: the owner pulls: {}", outcome(&result));
-    match &result {
-        // No pull while a restart is owed (the docs, Pull, item 4)...
-        Ok(_) if restart_owed => world.fail(format!("token {t}: a pull landed while a restart was owed")),
-        Err(failed) if restart_owed => {
-            if failed.err != TransactionError::InstructionError(1, InstructionError::Custom(bench_code(BenchError::RestartPending))) {
-                world.fail(format!("token {t}: a pull while a restart was owed was refused otherwise: {:?}", failed.err));
-            }
-        }
-        // ...and otherwise a live token's owner, with a passkey, can always pull.
-        Err(failed) if record.is_some() && has_keys => {
-            world.fail(format!("token {t}: the owner's pull was refused: {:?}", failed.err));
-        }
-        Ok(meta) => {
-            // Where the SOL went: everything the vaults gave up reached the
-            // owner and bench_fees, and Bench's part is half the fees.
-            conserved(world, t, &before, &after, "a pull");
-            if let Some(fees) = fees {
-                let bench = after.bench - before.bench;
-                if bench != fees / 2 && before.bench >= world.pad.env.rent_exempt(0) {
-                    world.fail(format!("token {t}: the pull claimed {fees} in fees, and bench_fees gained {bench}"));
-                }
-            }
-            // The documented rule (`creator-withdrawal-model.md`, Pull, items 3
-            // and 4): the drop sells at most half the vault's tokens. Where that
-            // reaches the pool's minimum, the position restarts at once; where it
-            // doesn't, it sold exactly that half, and the restart is owed.
-            let event: bench::Pulled = event_of(&meta.logs);
-            let (pool, record) = world.on(t, |pad| (pad.pool(), pad.record().unwrap()));
-            let left = world.pad.token_amount(&token_vault_pda(&world.sides[t].mint));
-            let at_minimum = pool.sqrt_price == pool.sqrt_min_price;
-            let capped = event.tokens_sold == (left + event.tokens_sold) / 2;
-            let fine = if at_minimum { !record.restart_pending && event.restart_liquidity > 0 } else { record.restart_pending && capped };
-            if !fine {
-                world.fail(format!(
-                    "token {t}, after a pull: price {} (minimum {}), restart pending {}, sold {} with {left} left, restart liquidity {}",
-                    pool.sqrt_price, pool.sqrt_min_price, record.restart_pending, event.tokens_sold, event.restart_liquidity
-                ));
-            }
-            said.push_str(match (at_minimum, world.sides[t].outside_liquidity) {
-                (true, _) => ", at the minimum and restarted",
-                (false, true) => ", stopped by outside liquidity: the restart is owed",
-                // Without outside liquidity the half can still fall short: once
-                // holders have bought nearly the whole vault, it holds less than
-                // twice what the drop needs to move the anchor to the minimum.
-                (false, false) => ", stopped with no outside liquidity, the vault nearly sold out: the restart is owed",
-            });
-        }
-        Err(_) => {}
-    }
-    said
-}
-
-fn reseed(world: &mut World, t: usize) -> String {
-    let owed = world.on(t, |pad| pad.record()).is_some_and(|record| record.restart_pending);
-    let (reach, vault) = if owed {
-        world.on(t, |pad| (pad.tokens_to_minimum(), pad.token_amount(&token_vault_pda(&pad.mint))))
-    } else {
-        (0, 0)
+    let (held, order, pulls) = world.on(t, |pad| {
+        // The SOL the position holds: what DLMM Pro pays for taking it out,
+        // `liquidity * (price - floor) / 2^64`, rounded down (the SDK's
+        // `getAmountsFromLiquidity`).
+        let liquidity = pad.dlmm_position().unlocked_liquidity;
+        let product = U256::mul_u128(liquidity, before.price - FLOOR_SQRT_PRICE);
+        let held = u64::try_from((product.hi << 64) | (product.lo >> 64)).unwrap();
+        (held, pad.dlmm_record().unwrap().order_lamports, pad.record().unwrap().pulls)
+    });
+    let result = world.sent(|w| w.on(t, |pad| pad.try_dlmm_pull()));
+    let meta = match &result {
+        Ok(meta) => meta,
+        Err(failed) => world.fail(format!("token {t}: the owner's pull was refused: {:?}\n{}", failed.err, failed.meta.logs.join("\n"))),
     };
-    let result = world.sent(|w| w.on(t, |pad| pad.try_reseed()));
-    match &result {
-        Ok(meta) => {
-            // The restart: at the pool's minimum, owed no more, after a
-            // finishing sell of at most 0.1% of the vault.
-            let event: bench::Reseeded = event_of(&meta.logs);
-            let (pool, record) = world.on(t, |pad| (pad.pool(), pad.record().unwrap()));
-            if !owed || record.restart_pending || pool.sqrt_price != pool.sqrt_min_price || event.tokens_sold > vault / 1000 {
-                world.fail(format!(
-                    "token {t}, after a reseed: owed before {owed}, pending {}, price {} (minimum {}), sold {} of {vault}",
-                    record.restart_pending, pool.sqrt_price, pool.sqrt_min_price, event.tokens_sold
-                ));
-            }
-        }
-        // Within the finishing sell's reach, the restart is anyone's to run.
-        Err(failed) if owed && reach > 0 && reach < vault / 1000 => {
-            world.fail(format!("token {t}: a reseed {reach} tokens from the minimum, within reach, was refused: {:?}", failed.err));
-        }
-        Err(_) => {}
+    let event = cpi_events::<Pulled>(meta).remove(0);
+    let after = moved(world, t);
+    settled(world, t, &before, &after, (event.fees_claimed, event.bench_fees), meta.fee, "a pull");
+    // The fees are what DLMM Pro itself says it paid the position.
+    let claimed: u64 = cpi_events::<dlmm_pro::events::EvtClaimFee>(meta).iter().map(|claim| claim.amount_y).sum();
+    if claimed != event.fees_claimed {
+        world.fail(format!("token {t}: DLMM Pro paid {claimed} in fees, and the pull says {}", event.fees_claimed));
     }
-    format!("token {t}: reseed: {}", outcome(&result))
+    // What is the owner's reached their wallet, or waits in the SOL vault
+    // where the wallet couldn't take it.
+    let rent = world.pad.env.rent_exempt(0);
+    if after.owner.checked_sub(before.owner) != Some(event.paid) || after.sale_vault.checked_sub(rent) != Some(event.kept) {
+        world.fail(format!(
+            "token {t}: a pull that says it paid {} and kept {} left the SOL vault with {} (its rent is {rent})",
+            event.paid, event.kept, after.sale_vault
+        ));
+    }
+    // Everything out and the price on the floor; everything out with under
+    // two base units in the vault to sell, no order and no sale, the pool
+    // empty and its price where the last buy left it (`DROP_DIVISOR`: the
+    // sale is at most half the vault); or a small position left where it was.
+    let taken = held >= 2 * order;
+    let emptied = taken && event.tokens_sold == 0;
+    let vault = world.on(t, |pad| pad.token_amount(&token_vault_pda(&pad.mint)));
+    let expected = if taken && !emptied { FLOOR_SQRT_PRICE } else { before.price };
+    if after.price != expected || emptied && (vault >= DROP_DIVISOR || after.liquidity != 0) {
+        world.fail(format!(
+            "token {t}: a pull of a position that held {held} lamports left the price at {}, {vault} base units in the vault and liquidity {}",
+            after.price, after.liquidity
+        ));
+    }
+    let record = world.on(t, |pad| pad.record().unwrap());
+    if record.restart_pending || event.restart_pending || record.pulls != pulls + 1 || event.pulls != record.pulls {
+        world.fail(format!("token {t}: a pull left the record at {} pulls, restart owed: {}", record.pulls, record.restart_pending));
+    }
+    let how = match (taken, held) {
+        (true, _) if emptied => "everything out, nothing left to sell, and the pool empty",
+        (true, _) => "everything out and the price on the floor",
+        (false, 0) => "nothing in the position to take",
+        (false, _) => "the position holds less than twice the order and stays",
+    };
+    format!("token {t}: the owner pulls: landed, {how}")
 }
 
+/// Anyone sends what `bench_fees` holds above its rent to the treasury: it
+/// lands exactly when there is something to send that leaves the treasury, a
+/// wallet without data, at or above its own rent minimum.
 fn sweep(world: &mut World) -> String {
     let treasury = world.treasury;
+    let rent = world.pad.env.rent_exempt(0);
+    let above = world.pad.env.balance(&bench_fees_pda()).saturating_sub(rent);
+    let due = above > 0 && world.pad.env.balance(&treasury) + above >= rent;
     let result = world.sent(|w| w.pad.env.send(&[sweep_treasury_ix(&treasury)], &[]));
+    if result.is_ok() != due {
+        world.fail(format!("a sweep with {above} above bench_fees' rent: {}", outcome(&result)));
+    }
     // A sweep leaves bench_fees its rent and nothing more.
-    if result.is_ok() && world.pad.env.balance(&bench_fees_pda()) != world.pad.env.rent_exempt(0) {
+    if result.is_ok() && world.pad.env.balance(&bench_fees_pda()) != rent {
         world.fail(format!("a sweep left bench_fees {}", world.pad.env.balance(&bench_fees_pda())));
     }
     format!("sweep: {}", outcome(&result))
 }
 
 /// Bench's instructions anyone may send: the only ones the attacker may land.
-const PERMISSIONLESS: [&str; 6] = ["launch", "payout", "close_ticket", "reseed", "collect_fees", "sweep_treasury"];
+const PERMISSIONLESS: [&str; 6] =
+    ["dlmm_create_pool", "dlmm_launch", "payout", "close_ticket", "dlmm_collect_fees", "sweep_treasury"];
 
 /// Any of Bench's instructions for token `t`, with every signer the attacker
 /// and up to two other accounts swapped for any account of the world. It may
@@ -729,32 +801,39 @@ fn attack(world: &mut World, t: usize) -> String {
     let attacker = world.attacker.pubkey();
     let attacker_tokens = world.attacker_tokens[t];
     let depositors: Vec<Pubkey> = world.sides[t].depositors.iter().map(|wallet| wallet.pubkey()).collect();
+    // The ticket to close, its rent to the attacker: a depositor's, or the
+    // attacker's own where nobody has deposited.
+    let ticket_of = if depositors.is_empty() { attacker } else { depositors[ticket_holder(world, t)] };
     let candidates = world.on(t, |pad| {
         let mint = pad.mint;
         let owner = pad.owner.pubkey();
-        let mut ixs: Vec<(&str, Instruction)> = vec![
-            ("deposit", deposit_ix(&attacker, &attacker, &owner, &mint, MIN_DEPOSIT)),
-            ("withdraw", withdraw_ix(&attacker, &attacker, &owner, &mint)),
-            ("close_ticket", close_ticket_ix(&attacker, &ticket_pda(&mint, &attacker))),
-            ("close_sale", close_sale_ix(&owner)),
-            ("launch", pad.launch_ix(&attacker, RENT_BUDGET)),
-            ("reseed", pad.reseed_ix(&attacker)),
-            ("claim_fees", pad.claim_fees_ix(&attacker)),
-            ("collect_fees", pad.collect_fees_ix(&attacker)),
-            ("sweep_treasury", sweep_treasury_ix(&attacker)),
+        let mut candidates: Vec<(&str, Vec<Instruction>)> = vec![
+            ("deposit", vec![deposit_ix(&attacker, &attacker, &owner, &mint, MIN_DEPOSIT)]),
+            ("withdraw", vec![withdraw_ix(&attacker, &attacker, &owner, &mint)]),
+            ("close_ticket", vec![close_ticket_ix(&attacker, &ticket_pda(&mint, &ticket_of))]),
+            ("close_sale", vec![close_sale_ix(&owner)]),
+            ("dlmm_create_pool", vec![pad.dlmm_create_pool_ix(&attacker, DLMM_RENT_BUDGET)]),
+            ("dlmm_launch", vec![pad.dlmm_launch_ix(&attacker)]),
+            ("dlmm_claim_fees", vec![pad.dlmm_claim_fees_ix(&attacker)]),
+            ("dlmm_collect_fees", vec![pad.dlmm_collect_fees_ix(&attacker)]),
+            ("sweep_treasury", vec![sweep_treasury_ix(&attacker)]),
         ];
         if pad.record().is_some() {
             // A depositor's payout, to the attacker's own token account.
             let pairs: Vec<(Pubkey, Pubkey)> = depositors.iter().take(3).map(|depositor| (ticket_pda(&mint, depositor), attacker_tokens)).collect();
-            ixs.push(("payout", payout_ix(pad, &pairs)));
+            candidates.push(("payout", vec![payout_ix(pad, &pairs)]));
             if pad.env.pull_keys(&owner).is_some() {
-                let (_, approval) = pad.pull_approval(&Opts::default());
-                ixs.push(("withdraw_all", pad.withdraw_all_ix(&attacker, approval)));
+                // The pull behind the owner's own passkey approval of it,
+                // which the attacker has got hold of.
+                let (check, approval) = pad.pull_approval(&Opts::default());
+                candidates.push(("dlmm_withdraw_all", vec![check, pad.dlmm_withdraw_all_ix(&attacker, approval)]));
             }
         }
-        ixs
+        candidates
     });
-    let (name, mut ix) = candidates[world.rng.index(candidates.len())].clone();
+    let (name, mut ixs) = candidates[world.rng.index(candidates.len())].clone();
+    // Bench's instruction is the last one of each candidate.
+    let ix = ixs.last_mut().unwrap();
     for meta in ix.accounts.iter_mut().filter(|meta| meta.is_signer) {
         meta.pubkey = attacker;
     }
@@ -767,12 +846,7 @@ fn attack(world: &mut World, t: usize) -> String {
     }
     let attacker_key = world.attacker.insecure_clone();
     let before = world.pad.env.balance(&attacker);
-    let result = world.sent(|w| {
-        let tx = Transaction::new_signed_with_payer(&[ix], Some(&attacker), &[&attacker_key], w.pad.env.svm.latest_blockhash());
-        let result = w.pad.env.svm.send_transaction(tx);
-        w.pad.env.svm.expire_blockhash();
-        result
-    });
+    let result = world.sent(|w| send_v1(&mut w.pad, &attacker_key, &ixs));
     let after = world.pad.env.balance(&attacker);
     if after > before {
         world.fail(format!("the attacker's {name} left it {} lamports richer", after - before));
@@ -792,46 +866,53 @@ fn world_accounts(world: &World) -> Vec<Pubkey> {
         world.treasury,
         global_pda(),
         bench_fees_pda(),
+        dlmm_settings_pda(),
+        bench_event_authority(),
         SYSTEM_PROGRAM_ID,
         TOKEN_PROGRAM_ID,
+        TOKEN_2022,
+        ATA_PROGRAM,
         PROGRAM_ID,
         WSOL,
-        CP_AMM,
+        DLMM_PRO,
+        DLMM_POOL_AUTHORITY,
+        dlmm_event_authority(),
+        MEMO,
     ];
     accounts.extend(&world.attacker_tokens);
     for side in &world.sides {
-        let a = Addresses::of(&side.mint);
-        accounts.extend([side.owner, side.mint, a.pool, a.payout_vault, a.launch_record, token_vault_pda(&side.mint)]);
-        accounts.extend([sale_vault_pda(&side.mint), token_state_pda(&side.owner), pull_keys_pda(&side.owner)]);
-        accounts.extend([a.damm_token_a_vault, a.damm_token_b_vault, a.pool_authority, a.event_authority, pull_wsol_pda(&side.mint)]);
+        let token_state = token_state_pda(&side.owner);
+        let a = DlmmAddresses::of(&side.mint, &token_state);
+        accounts.extend([side.owner, side.mint, token_state, pull_keys_pda(&side.owner)]);
+        accounts.extend([token_vault_pda(&side.mint), sale_vault_pda(&side.mint), pull_wsol_pda(&side.mint)]);
+        accounts.extend([a.dlmm_pool, a.launch_record, a.payout_vault, a.launch_payer, a.launch_wsol, a.launch_tokens]);
+        accounts.extend([a.position_nft_mint, a.position_nft_account, a.position, a.pool, a.oracle]);
+        accounts.extend([a.reserve_x, a.reserve_y, a.tick_array_lower, a.tick_array_upper, a.bitmap_extension]);
+        accounts.extend([a.order_nft_mint, a.order_nft_account, a.limit_order]);
         for wallet in &side.depositors {
             accounts.push(wallet.pubkey());
             accounts.push(ticket_pda(&side.mint, &wallet.pubkey()));
         }
         accounts.extend(side.destinations.values());
         accounts.extend(side.traders.iter().flat_map(|trader| [trader.wallet.pubkey(), trader.tokens, trader.wsol]));
-        accounts.extend(side.outsider.iter().flat_map(|trader| [trader.wallet.pubkey(), trader.tokens, trader.wsol]));
     }
     accounts
 }
 
-fn clone_trader(trader: &Trader) -> Trader {
-    Trader { wallet: trader.wallet.insecure_clone(), tokens: trader.tokens, wsol: trader.wsol }
-}
-
-fn outcome(result: &TxResult) -> String {
-    match result {
-        Ok(_) => "landed".into(),
-        Err(failed) => format!("refused ({:?})", failed.err),
-    }
-}
-
 // ------------------------------------------------------------------ the invariants
 
-fn check(world: &mut World, bench_fees_before: u64, treasury_before: u64, action: &str) {
+/// Where each token's launch stands: its sale's phase as the program treats
+/// it (`World::effective_phase`), and whether its pool has been created.
+fn launches(world: &mut World) -> Vec<(Option<SalePhase>, bool)> {
+    (0..world.sides.len()).map(|t| (world.effective_phase(t), world.on(t, |pad| pad.dlmm_record().is_some()))).collect()
+}
+
+/// The invariants, after a step. `launches_before` is where the launches
+/// stood before it, the two balances what `bench_fees` and the treasury held.
+fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench_fees_before: u64, treasury_before: u64, action: &str) {
     for t in 0..world.sides.len() {
         let (mint, owner) = (world.sides[t].mint, world.sides[t].owner);
-        let state = world.on(t, |pad| pad.state());
+        let (state, record, dlmm_record) = world.on(t, |pad| (pad.state(), pad.record(), pad.dlmm_record()));
         let accounts = token_accounts(world, &mint);
 
         // Every token accounted for, and none made.
@@ -848,6 +929,23 @@ fn check(world: &mut World, bench_fees_before: u64, treasury_before: u64, action
         // The attacker never holds a token.
         if accounts.iter().any(|(_, holder, amount)| *holder == world.attacker.pubkey() && *amount > 0) {
             world.fail(format!("token {t}: the attacker holds tokens"));
+        }
+
+        // Live exactly once it has a launch record, which names DLMM Pro and
+        // owes no restart.
+        match (state.phase, &record) {
+            (SalePhase::Live, Some(record)) if record.amm == AMM_DLMM_PRO && !record.restart_pending && dlmm_record.is_some() => {}
+            (SalePhase::Live, _) => world.fail(format!("token {t}: live without a launch record on DLMM Pro that owes no restart")),
+            (_, Some(_)) => world.fail(format!("token {t}: a launch record before it is live")),
+            (_, None) => {}
+        }
+        // Its pool is created, and it goes live, only out of a closed sale
+        // whose close hasn't lapsed: whoever sends the launch, nobody
+        // launches a sale its owner left open.
+        let (phase_before, pool_before) = launches_before[t];
+        let moved_on = dlmm_record.is_some() && !pool_before || state.phase == SalePhase::Live && phase_before != Some(SalePhase::Live);
+        if moved_on && !matches!(phase_before, Some(SalePhase::Closed) | None) {
+            world.fail(format!("token {t}: its launch moved on although its sale was {phase_before:?}"));
         }
 
         if state.phase != SalePhase::Live {
@@ -870,31 +968,68 @@ fn check(world: &mut World, bench_fees_before: u64, treasury_before: u64, action
             }
         } else {
             // Payouts never exceed what the launch bought.
-            let record = world.on(t, |pad| pad.record().unwrap());
-            let a = Addresses::of(&mint);
-            let in_vault = if world.pad.exists(&a.payout_vault) { world.pad.token_amount(&a.payout_vault) } else { 0 };
+            let bought = record.as_ref().unwrap().tokens_bought;
+            let payout_vault = payout_vault_pda(&mint);
+            let in_vault = if world.pad.exists(&payout_vault) { world.pad.token_amount(&payout_vault) } else { 0 };
             let paid = world.sides[t].paid;
-            if paid > record.tokens_bought || paid + in_vault > record.tokens_bought {
-                world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {} bought", record.tokens_bought));
+            if paid > bought || paid + in_vault > bought {
+                world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {bought} bought"));
             }
-            if world.pad.exists(&a.payout_vault) && paid + in_vault != record.tokens_bought {
-                world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {} bought", record.tokens_bought));
+            if world.pad.exists(&payout_vault) && paid + in_vault != bought {
+                world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {bought} bought"));
+            }
+        }
+
+        // Its pool, from the launch's first step on: closed to everyone but
+        // the token state, and never below its floor.
+        if dlmm_record.is_none() {
+            continue;
+        }
+        let token_state = token_state_pda(&owner);
+        let (pool, access) = world.on(t, |pad| pad.dlmm_pool());
+        let closed = access.whitelisted_add_liquidity == token_state
+            && access.whitelisted_remove_liquidity == token_state
+            && access.whitelisted_swap == Pubkey::default();
+        if !closed || pool.sqrt_price < FLOOR_SQRT_PRICE || pool.init_sqrt_price != FLOOR_SQRT_PRICE {
+            world.fail(format!("token {t}: its pool is open to others or below its floor"));
+        }
+        if state.phase == SalePhase::Live {
+            // The owner can pull, now.
+            let result = world.on_a_copy(t, |pad| pad.try_dlmm_pull());
+            if let Err(failed) = &result {
+                world.fail(format!("token {t}: the owner can't pull: {:?}\n{}", failed.err, failed.meta.logs.join("\n")));
+            }
+        } else {
+            // Between the launch's two steps: empty, on its floor, and nobody
+            // can buy.
+            if pool.liquidity != 0 || pool.sqrt_price != FLOOR_SQRT_PRICE {
+                world.fail(format!("token {t}: its pool isn't empty on its floor before the launch's second step"));
+            }
+            let bought = world.on_a_copy(t, |pad| {
+                let trader = pad.trader();
+                pad.try_dlmm_buy(&trader, SOL)
+            });
+            if bought.is_ok() {
+                world.fail(format!("token {t}: someone bought from its pool before the launch's second step"));
             }
         }
     }
 
-    // Bench's fees: in only through a claim, a collection or a pull; out only
-    // to the treasury, all of it.
+    // Bench's fees: in only through a claim, a collection (anyone's, so the
+    // attacker's too) or a pull; out only to the treasury, all of it.
     let bench_fees = world.pad.env.balance(&bench_fees_pda());
     let treasury = world.pad.env.balance(&world.treasury);
-    let fee_action = action.contains("claims") || action.contains("collects") || action.contains("pulls");
-    if bench_fees > bench_fees_before && !fee_action && !action.contains("attacker") {
+    let fee_action = ["claims", "collects", "pulls", "the attacker sends dlmm_collect_fees"].iter().any(|kind| action.contains(kind));
+    if bench_fees > bench_fees_before && !fee_action {
         world.fail(format!("bench_fees grew by {} in: {action}", bench_fees - bench_fees_before));
     }
     if bench_fees < bench_fees_before {
         let out = bench_fees_before - bench_fees;
         if treasury != treasury_before + out {
-            world.fail(format!("{out} left bench_fees, and the treasury gained {}", treasury - treasury_before));
+            world.fail(format!(
+                "{out} left bench_fees, and the treasury gained {}",
+                i128::from(treasury) - i128::from(treasury_before)
+            ));
         }
     }
 }
@@ -966,7 +1101,7 @@ fn everyone_can_be_paid(world: &mut World, t: usize) {
             world.fail(format!("token {t}: the depositors left couldn't all be paid: {:?}", failed.err));
         }
     }
-    let closed = !world.pad.exists(&Addresses::of(&mint).payout_vault);
+    let closed = !world.pad.exists(&payout_vault_pda(&mint));
     world.pad.env.svm = saved;
     if !closed {
         world.fail(format!("token {t}: everyone was paid, and the payout vault is still open"));
@@ -989,7 +1124,7 @@ fn first_seed() -> u64 {
 
 #[test]
 fn random_sequences_keep_every_invariant() {
-    let (sequences, steps, first) = (env_u64("BENCH_SEQUENCES", 3), env_u64("BENCH_SEQUENCES_STEPS", 60), first_seed());
+    let (sequences, steps, first) = (env_u64("BENCH_SEQUENCES", 3), env_u64("BENCH_SEQUENCES_STEPS", 80), first_seed());
     let mut landed = BTreeMap::<String, u64>::new();
     for n in 0..sequences {
         let seed = first.wrapping_add(n);
@@ -997,11 +1132,12 @@ fn random_sequences_keep_every_invariant() {
         println!("seed {seed}: begins");
         let mut world = World::new(seed);
         for _ in 0..steps {
+            let launches_before = launches(&mut world);
             let bench_fees_before = world.pad.env.balance(&bench_fees_pda());
             let treasury_before = world.pad.env.balance(&world.treasury);
             let action = step(&mut world);
             world.log.push(action.clone());
-            check(&mut world, bench_fees_before, treasury_before, &action);
+            check(&mut world, &launches_before, bench_fees_before, treasury_before, &action);
             if world.rng.chance(20) {
                 let t = world.rng.index(world.sides.len());
                 every_depositor_can_withdraw(&mut world, t);
@@ -1018,8 +1154,14 @@ fn random_sequences_keep_every_invariant() {
             if action.ends_with("landed") || action.contains("landed,") {
                 *landed.entry(kind).or_default() += 1;
             }
-            if action.contains("nearly sold out") {
-                *landed.entry("pulls stopped short with no outside liquidity".into()).or_default() += 1;
+            for (how, what) in [
+                ("and stays", "pulls that left a position below twice the order"),
+                ("nothing in the position", "pulls that found nothing in the position"),
+                ("nothing left to sell", "pulls that found nothing left to sell"),
+            ] {
+                if action.contains(how) {
+                    *landed.entry(what.into()).or_default() += 1;
+                }
             }
         }
         for t in 0..world.sides.len() {

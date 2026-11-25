@@ -1,8 +1,7 @@
 /**
  * The template of a Bench token launched on Meteora DLMM Pro: what follows
- * from the starting market cap M0 and the pool's tick spacing. The DAMM v2
- * template is ../launch-template.ts; this is the same idea on DLMM Pro's
- * price grid.
+ * from the starting market cap M0 and the pool's tick spacing, on DLMM
+ * Pro's price grid.
  *
  * A DLMM Pro range begins on a tick the pool can use, so a token can't
  * start at exactly M0: it starts on the usable tick nearest to M0's price,
@@ -30,6 +29,7 @@ import {
   TOTAL_SUPPLY,
   isqrt,
   presaleFee,
+  startingSqrtPrice,
 } from "../launch-template";
 import { MAX_BASIS_POINT, MAX_TICK_SPACING } from "./program";
 import {
@@ -95,8 +95,8 @@ export function benchFeeStep(floorSqrtPrice: bigint): number | null {
 /**
  * The template for a starting market cap of `startingMarketCap` lamports
  * in a pool of `tickSpacing`:
- * - the exact price is `floor(sqrt(M0 * 2^128 / supply))`, DAMM v2's
- *   starting price, and `exactTick` the tick it is in;
+ * - the exact price is `floor(sqrt(M0 * 2^128 / supply))`, the price at
+ *   M0 (`startingSqrtPrice`), and `exactTick` the tick it is in;
  * - `floorTick` is the multiple of the tick spacing nearest to `exactTick`,
  *   the lower one where two are as near;
  * - `topTick` is the highest multiple of the tick spacing on the grid;
@@ -117,7 +117,7 @@ export function dlmmLaunchTemplate(
     throw new Error(
       `The tick spacing is a whole number from 1 to ${MAX_TICK_SPACING}`
     );
-  const exactSqrtPrice = isqrt((startingMarketCap << 128n) / TOTAL_SUPPLY);
+  const exactSqrtPrice = startingSqrtPrice(startingMarketCap);
   const exactTick = tickAtSqrtPrice(exactSqrtPrice);
   const below = Math.floor(exactTick / tickSpacing) * tickSpacing;
   const above = below + tickSpacing;

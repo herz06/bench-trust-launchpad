@@ -580,7 +580,7 @@ fn deposits_need_the_approval_signer_set_and_follow_its_rotation() {
     assert_eq!(global.bench_payer, env.payer.pubkey(), "the other settings are untouched");
     assert!(!global.has_pending_bench_payer());
     assert!(!global.has_pending_admin());
-    assert_eq!(global.launch_amm, 0);
+    assert_eq!((global.retired, global.retired_switch), ([0u8; 76], 0));
     assert_eq!(global.reserved, [0u8; 16]);
     ok(env.send(&[approval, deposit.clone()], &[&alice]));
 
@@ -698,6 +698,21 @@ fn the_ticket_must_be_the_depositor_s_own_at_its_address() {
     let address = ticket_pda(&sale.mint, &alice.pubkey());
     let mut account = sale.env.svm.get_account(&address).unwrap();
     account.data[8..40].copy_from_slice(Keypair::new().pubkey().as_ref());
+    sale.env.svm.set_account(address, account).unwrap();
+    sale.env.advance(1);
+    fails_bench(sale.deposit(&alice, MIN_DEPOSIT, TEN_MINUTES), 1, BenchError::WrongTicket);
+}
+
+#[test]
+fn the_ticket_must_name_this_sale_s_token() {
+    // The same for a ticket at Alice's address that names another token
+    // (its mint follows the depositor in the account).
+    let mut sale = Sale::new();
+    let alice = sale.wallet();
+    ok(sale.deposit(&alice, MIN_DEPOSIT, TEN_MINUTES));
+    let address = ticket_pda(&sale.mint, &alice.pubkey());
+    let mut account = sale.env.svm.get_account(&address).unwrap();
+    account.data[40..72].copy_from_slice(Keypair::new().pubkey().as_ref());
     sale.env.svm.set_account(address, account).unwrap();
     sale.env.advance(1);
     fails_bench(sale.deposit(&alice, MIN_DEPOSIT, TEN_MINUTES), 1, BenchError::WrongTicket);

@@ -84,7 +84,7 @@ export type MarketToken = {
   /** The token's number: the n in "TT n". */
   number: number;
   mint: string;
-  /** The token's pool, as its launch record names it: on Meteora DAMM v2 or Meteora DLMM Pro. */
+  /** The token's pool, as its launch record names it: on Meteora DLMM Pro. */
   pool: string;
   price: MarketPrice;
   /** The price times the fixed supply of 21,000,000 tokens. */
@@ -124,7 +124,7 @@ export type MarketToken = {
   pulls: number;
   /** Unix time, in seconds, of the last pull; null before the first. */
   lastPullAt: number | null;
-  /** The last pull's restart is still owed, so the owner can't pull again yet. */
+  /** The launch record's restart flag: no pull on DLMM Pro sets it, so it is false. */
   restartPending: boolean;
   /**
    * Nobody can sell right now: the price is the pool's minimum, or so close
@@ -191,7 +191,7 @@ export type MarketPull = {
   paid: MarketPastAmount | null;
   /** What it left for the owner in the token's SOL vault, where their wallet couldn't take it. */
   kept: MarketPastAmount | null;
-  /** Its restart was left to `reseed`. */
+  /** Its event's restart flag (no pull on DLMM Pro sets it); null where the event wasn't read. */
   restartPending: boolean | null;
 };
 
@@ -228,7 +228,7 @@ export type MarketSale = {
   depositors: number;
   /** Unix time, in seconds, of the owner's close; null while the sale is open. */
   closedAt: number | null;
-  /** The template's starting market cap; null while the program's settings have no template: nothing can launch then, and nothing is projected. */
+  /** The template's starting market cap; null while nothing can launch (Bench's DLMM Pro settings hold no template), and nothing is projected. */
   startingMarketCap: MarketAmount | null;
   /** What the launch would give with what is committed now; null without a template. */
   projected: {

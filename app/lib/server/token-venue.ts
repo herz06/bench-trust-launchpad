@@ -15,22 +15,22 @@ import type { AccountReader } from "./token-chain";
 
 /**
  * A live token as the server's readers of pulls, claims and collections
- * need it: its launch record, its venue (the AMM the record names), and on
- * DLMM Pro the token's DLMM Pro record with the pool's accounts it names,
- * which every DLMM Pro instruction of Bench's takes.
+ * need it: its launch record, its venue, and the token's DLMM Pro record
+ * with the pool's accounts it names, which every DLMM Pro instruction of
+ * Bench's takes.
  */
 export type LiveTokenVenue = {
   record: LaunchRecord;
   venue: TokenVenue;
-  /** On DLMM Pro: the token's record and its pool's accounts. Null on DAMM v2. */
-  dlmm: { record: DlmmPoolRecord; accounts: DlmmPoolAccounts } | null;
+  /** The token's DLMM Pro record and its pool's accounts. */
+  dlmm: { record: DlmmPoolRecord; accounts: DlmmPoolAccounts };
 };
 
 /**
  * `mint`'s venue, read at "confirmed": null while the token isn't live (no
- * launch record). Throws for a launch record that names an AMM this app has
- * no code for (app/lib/amm/venue.ts: UnknownAmmError), and for a token on
- * DLMM Pro whose DLMM Pro record is missing or names another pool or
+ * launch record). Throws `RetiredTokenError` for a launch record that
+ * doesn't name DLMM Pro (app/lib/amm/venue.ts): a retired token. And throws
+ * for a token whose DLMM Pro record is missing or names another pool or
  * position than its launch record: the program wrote both, so that is no
  * token Bench reads. Its errors name no address.
  */
@@ -42,7 +42,6 @@ export async function readTokenVenue(
   const record = await readLaunchRecord(reader, mint, programAddress);
   if (!record) return null;
   const venue = venueOf(record);
-  if (venue.amm === "damm") return { record, venue, dlmm: null };
   const dlmm = await readDlmmPoolRecord(reader, mint, programAddress);
   if (!dlmm || dlmm.pool !== record.pool || dlmm.position !== record.position)
     throw new Error(

@@ -136,7 +136,8 @@ describe("how a failed action ended", () => {
       ["close", close("rate_limited", 429), "rate_limited"],
       ["claim", claim("nothing_to_claim"), "nothing_to_claim"],
       ["claim", claim("claim_pending"), "claim_pending"],
-      ["pull", pull("restart_pending"), "restart_pending"],
+      ["claim", claim("retired", 410), "retired"],
+      ["pull", pull("retired", 410), "retired"],
       ["pull", pull("not_sent", 503), "not_sent"],
       ["pull", pull("payer_changed", 422), "payer_changed"],
     ] as const)
@@ -252,9 +253,9 @@ describe("what the owner is told", () => {
       )
     ).toBe("No fees to claim right now. Nothing was claimed.");
     expect(
-      myTokenErrorMessage(failed("pull", "confirming", pull("restart_pending")))
+      myTokenErrorMessage(failed("pull", "confirming", pull("retired", 410)))
     ).toBe(
-      "Your last pull's restart is still owed: no pull until it has run. Nothing was pulled."
+      "This test token was retired when Bench moved to DLMM Pro. It can't be traded, claimed or pulled here any more. Nothing was pulled."
     );
     expect(
       myTokenErrorMessage(
@@ -369,7 +370,8 @@ describe("whether the pop-up offers to try again", () => {
   test("not after a refusal that stands; yes after one that changes on a new try", () => {
     expect(may("close", "preparing", close("no_pull_key"))).toBe(false);
     expect(may("claim", "confirming", claim("nothing_to_claim"))).toBe(false);
-    expect(may("pull", "confirming", pull("restart_pending"))).toBe(false);
+    expect(may("pull", "confirming", pull("retired", 410))).toBe(false);
+    expect(may("claim", "confirming", claim("retired", 410))).toBe(false);
     expect(may("close", "preparing", close("wrong_transaction", 0))).toBe(
       false
     );

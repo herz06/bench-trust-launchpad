@@ -5,6 +5,7 @@ import {
   DLMM_WITHDRAW_ALL_DISCRIMINATOR,
 } from "../../generated/bench";
 import { decodeDlmmSwapEvent } from "../dlmm/accounts";
+import { launchStepAccount } from "../dlmm/launch-steps";
 import {
   DLMM_PRO_PROGRAM_ADDRESS,
   EVENT_TAG,
@@ -18,12 +19,12 @@ import type { WatchInstruction, WatchTransaction } from "./transactions";
  * The trades in one landed transaction of a token's pool on Meteora DLMM
  * Pro: for the server's list of a token's trades and for a member's own
  * browser, which works out what their tokens cost. pool-swaps.ts hands a
- * pool to this reader and to DAMM v2's (./swaps.ts, where what a trade is
- * is written out at length). Pure, and no server-only code.
+ * pool to this reader (./swaps.ts has the shape of a trade). Pure, and no
+ * server-only code.
  *
  * **What a trade is.** Every swap event (`EvtSwap`) DLMM Pro emitted for
  * the token's pool in a transaction that landed, except Bench's own swaps.
- * - DLMM Pro emits its events by calling itself, as DAMM v2 does: an
+ * - DLMM Pro emits its events by calling itself: an
  *   instruction to DLMM Pro whose data is Anchor's tag for such a call, the
  *   event's discriminator and the event (app/lib/dlmm/accounts.ts:
  *   decodeDlmmSwapEvent, which reads exactly that and nothing else). The
@@ -49,13 +50,13 @@ import type { WatchInstruction, WatchTransaction } from "./transactions";
  * **Bench's own swaps are no trades:** the launch's buy with the trusted
  * sale's SOL (`dlmm_launch`) and a pull's sale into its own order
  * (`dlmm_withdraw_all`). DLMM Pro made them while Bench's program called
- * it, and it is told as on DAMM v2: the swap comes after such an
+ * it, and that is how they are told apart: the swap comes after such an
  * instruction of Bench's with no other of Bench's in between, and its
  * `user` is the account that instruction signs its swap with (the launch's
  * `launch_payer`, the pull's token state; Bench's program checks both by
  * their seeds, and only it can sign for them).
- * - Unlike on DAMM v2, Bench's program calls itself where it runs on DLMM
- *   Pro: it writes its events that way (`Launched`, `Pulled`, ...), as a
+ * - Bench's program calls itself too, where it runs on DLMM Pro: it
+ *   writes its events that way (`Launched`, `Pulled`, ...), as a
  *   pull's log would be cut off. Such a call is no instruction of Bench's
  *   that could swap, so it doesn't count as the last one: an instruction
  *   of Bench's whose data begins with Anchor's event tag is passed over.
@@ -68,17 +69,24 @@ import type { WatchInstruction, WatchTransaction } from "./transactions";
  */
 
 /**
- * Bench's instructions on DLMM Pro that swap, with the place of the
- * account each signs its swap with (the generated client's order;
- * dlmm-swaps.test.ts holds the two together): `dlmm_launch`'s
- * `launch_payer`, and `dlmm_withdraw_all`'s token state.
+ * Bench's instructions on DLMM Pro that swap, with the account each signs
+ * its swap with (the generated client's order; dlmm-swaps.test.ts holds the
+ * two together): `dlmm_launch`'s `launch_payer`, at 9 today and one place
+ * further in a launch of the previous build's (app/lib/dlmm/
+ * launch-steps.ts), and `dlmm_withdraw_all`'s token state.
  */
 const BENCH_SWAPS: readonly {
   discriminator: ReadonlyUint8Array;
-  payerAt: number;
+  payerOf: (accounts: readonly Address[]) => Address | null;
 }[] = [
-  { discriminator: DLMM_LAUNCH_DISCRIMINATOR, payerAt: 10 },
-  { discriminator: DLMM_WITHDRAW_ALL_DISCRIMINATOR, payerAt: 4 },
+  {
+    discriminator: DLMM_LAUNCH_DISCRIMINATOR,
+    payerOf: (accounts) => launchStepAccount(accounts, 9),
+  },
+  {
+    discriminator: DLMM_WITHDRAW_ALL_DISCRIMINATOR,
+    payerOf: (accounts) => accounts[4] ?? null,
+  },
 ];
 
 /** The place of the pool and of the trader among `swap`'s accounts (anchor/idls/dlmm_pro.json). */
@@ -90,7 +98,7 @@ function signsItsSwapWith(bench: WatchInstruction, user: Address): boolean {
   const kind = BENCH_SWAPS.find(({ discriminator }) =>
     hasDiscriminator(bench.data, discriminator)
   );
-  return kind !== undefined && bench.accounts[kind.payerAt] === user;
+  return kind !== undefined && kind.payerOf(bench.accounts) === user;
 }
 
 /**

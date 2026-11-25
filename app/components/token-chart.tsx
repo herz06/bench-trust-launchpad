@@ -41,7 +41,7 @@ export function TokenChart({
   className = "h-[420px] w-full",
 }: {
   source: ChartSource;
-  /** The token's mint and its DAMM v2 pool, as the market routes give them. */
+  /** The token's mint and its pool, as the market routes give them. */
   mint: string;
   pool: string;
   /** Default: the site's own, as its light/dark switch has it. */

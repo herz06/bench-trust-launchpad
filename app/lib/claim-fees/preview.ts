@@ -6,16 +6,17 @@
  *
  * Both instructions take all of the position's unclaimed fees out at once and
  * split them the same way:
- * - `claim_fees` (the owner): Bench's half goes to `["bench_fees"]`; the owner
- *   is paid the rest and everything that already waits for them in the
- *   token's SOL vault.
- * - `collect_fees` (anyone, for Bench): Bench's half goes to `["bench_fees"]`;
- *   the rest stays in the token's SOL vault, where it waits for the owner.
+ * - `dlmm_claim_fees` (the owner): Bench's half goes to `["bench_fees"]`;
+ *   the owner is paid the rest and everything that already waits for them
+ *   in the token's SOL vault.
+ * - `dlmm_collect_fees` (anyone, for Bench): Bench's half goes to
+ *   `["bench_fees"]`; the rest stays in the token's SOL vault, where it
+ *   waits for the owner.
  *
- * How much a position hasn't claimed is its AMM's to work out, from the
- * pool and the position as that AMM keeps them (DAMM v2: claimable.ts,
- * `unclaimedFees`). The split from there on is Bench's program's, the same
- * whichever AMM the fees came from, so it takes the amount and no pool.
+ * How much a position hasn't claimed is DLMM Pro's to work out, from the
+ * pool and the position as it keeps them (app/lib/dlmm/fee-read.ts). The
+ * split from there on is Bench's program's, so it takes the amount and no
+ * pool.
  *
  * Pure arithmetic: the owner's page shows these numbers, and Bench's backend
  * checks the same ones before it pays for a transaction. `claimRefusal` is
@@ -52,7 +53,7 @@ export type FeePreviewInput = {
   rentMinimum: bigint;
 };
 
-/** What `claim_fees` and `collect_fees` would move right now. */
+/** What `dlmm_claim_fees` and `dlmm_collect_fees` would move right now. */
 export function previewFees(input: FeePreviewInput): FeePreview {
   const { fees } = input;
   const bench = benchShare(fees, input.benchFeesLamports, input.rentMinimum);

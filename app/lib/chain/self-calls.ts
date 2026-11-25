@@ -12,8 +12,7 @@ import type { WatchInstruction } from "./transactions";
 /**
  * The events Bench's program writes as a call of the program to itself: those
  * of its DLMM Pro instructions (`emit_cpi!`; docs/dlmm-pro.md), read from the
- * instructions that ran in a landed transaction. Its DAMM v2 instructions
- * write theirs into the logs instead (program-data.ts).
+ * instructions that ran in a landed transaction.
  *
  * Unlike the logs, the instructions are never cut off, and nobody else can
  * write one there:

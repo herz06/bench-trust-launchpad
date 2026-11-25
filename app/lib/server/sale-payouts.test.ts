@@ -14,15 +14,13 @@ import {
 } from "@solana-program/token";
 import {
   BENCH_PROGRAM_ADDRESS,
+  DLMM_LAUNCH_DISCRIMINATOR,
   findTokenVaultPda,
   getLaunchRecordEncoder,
-  LAUNCH_DISCRIMINATOR,
   PAYOUT_DISCRIMINATOR,
 } from "../../generated/bench";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  TOKEN_2022_PROGRAM_ADDRESS,
-} from "../launch-addresses";
+import { DLMM_PRO_PROGRAM_ADDRESS, SWAP_DISCRIMINATOR } from "../dlmm/program";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "../launch-addresses";
 import type { PacedSender } from "./chain-history";
 import { findLaunchRecordAddress } from "./launch-chain";
 import {
@@ -201,12 +199,12 @@ const LAUNCH: PayoutTransaction = {
         PAYOUT_VAULT,
         POOL,
       ],
-      data: Uint8Array.from(LAUNCH_DISCRIMINATOR),
+      data: Uint8Array.from(DLMM_LAUNCH_DISCRIMINATOR),
     },
     {
-      programAddress: DAMM_V2_PROGRAM_ADDRESS,
+      programAddress: DLMM_PRO_PROGRAM_ADDRESS,
       accounts: [POOL_AUTHORITY, POOL, PAYOUT_VAULT, POOL_TOKEN_VAULT],
-      data: Uint8Array.of(65, 75, 63, 76, 235, 91, 91, 136),
+      data: Uint8Array.from(SWAP_DISCRIMINATOR),
     },
     transfer(POOL_TOKEN_VAULT, PAYOUT_VAULT, 40_000_000_000n, POOL_AUTHORITY),
   ],

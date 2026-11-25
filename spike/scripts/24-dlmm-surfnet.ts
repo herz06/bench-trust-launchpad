@@ -78,6 +78,15 @@
  *
  * Run (from spike/, with the surfnet up):
  *   RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts
+ *
+ * A cluster's own state (docs/docs-index.md, step 12, On devnet): a surfnet
+ * that forks the cluster, with nothing run on it, answers with the cluster's
+ * accounts and its transactions, so the same checks then hold what Bench's
+ * program did on the cluster itself. OWN_STATE names such a run (for
+ * example `devnet-2026-11-24`); its counts go to a file of that name, beside
+ * the ones of the chains the tests left:
+ *   OWN_STATE=devnet-2026-11-24 DLMM_PRO_SO=<the cluster's DLMM Pro build> \
+ *     RPC_URL=http://127.0.0.1:8897 npx ts-node scripts/24-dlmm-surfnet.ts
  */
 import fs from "fs";
 import path from "path";
@@ -166,14 +175,30 @@ const FIXTURE_FILE = OTHER_BUILD
       REPO,
       ...["anchor", "programs", "bench", "tests", "fixtures", "dlmm_pro.so"]
     );
+/**
+ * The name of a run over a cluster's own state: a surfnet that forks the
+ * cluster with nothing run on it. Lower-case letters, digits and hyphens,
+ * since it becomes part of the result file's name.
+ */
+const OWN_STATE = ownStateName(process.env.OWN_STATE);
+function ownStateName(name: string | undefined): string | undefined {
+  if (name === undefined || name === "") return undefined;
+  if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(name))
+    throw new Error(
+      "OWN_STATE must be a short name of lower-case letters, digits and hyphens, for example devnet-2026-11-24"
+    );
+  return name;
+}
 const resultFileFor = (programSha256: string) =>
   path.join(
     REPO,
     "spike",
     "results",
-    OTHER_BUILD
-      ? `24-dlmm-surfnet-${programSha256.slice(0, 8)}.json`
-      : "24-dlmm-surfnet.json"
+    OWN_STATE
+      ? `24-dlmm-surfnet-${OWN_STATE}.json`
+      : OTHER_BUILD
+        ? `24-dlmm-surfnet-${programSha256.slice(0, 8)}.json`
+        : "24-dlmm-surfnet.json"
   );
 
 // -------------------------------------------------------------- the chain
@@ -476,7 +501,6 @@ const anchorDiscriminator = (namespace: string, name: string): Buffer =>
 const BENCH_ACCOUNTS = {
   dlmm_create_pool: [
     "payer",
-    "global",
     "dlmm_settings",
     "token_state",
     "dlmm_pool",
@@ -507,7 +531,6 @@ const BENCH_ACCOUNTS = {
   ],
   dlmm_launch: [
     "payer",
-    "global",
     "token_state",
     "dlmm_pool",
     "launch_record",
@@ -632,6 +655,33 @@ const BENCH_ACCOUNTS = {
 } as const;
 type BenchDlmm = keyof typeof BENCH_ACCOUNTS;
 const BENCH_DLMM = Object.keys(BENCH_ACCOUNTS) as BenchDlmm[];
+/**
+ * The two launch steps as step 12's first release took them (devnet from
+ * 2026-11-24, 21:03 UTC, until the second release's upgrade): the global
+ * settings second, every account after them one place later. Devnet's
+ * history keeps the launches made then (TT 35 and TT 36 among them), and a
+ * surfnet that forks devnet answers with them; the app reads both layouts
+ * too (app/lib/dlmm/launch-steps.ts).
+ */
+const RELEASE_A_ACCOUNTS: Partial<Record<BenchDlmm, readonly string[]>> = {
+  dlmm_create_pool: [
+    BENCH_ACCOUNTS.dlmm_create_pool[0],
+    "global",
+    ...BENCH_ACCOUNTS.dlmm_create_pool.slice(1),
+  ],
+  dlmm_launch: [
+    BENCH_ACCOUNTS.dlmm_launch[0],
+    "global",
+    ...BENCH_ACCOUNTS.dlmm_launch.slice(1),
+  ],
+};
+/** The accounts a step of Bench's names, in the order of the build that ran it. */
+function layoutOf(step: Step, name: BenchDlmm): readonly string[] {
+  const old = RELEASE_A_ACCOUNTS[name];
+  return old && step.accounts.length === old.length
+    ? old
+    : BENCH_ACCOUNTS[name];
+}
 const BENCH_BY_DISCRIMINATOR = new Map(
   BENCH_DLMM.map((name) => [
     anchorDiscriminator("global", name).toString("hex"),
@@ -721,7 +771,7 @@ function holdToTheGeneratedClient(): void {
 
 /** Where an instruction of Bench's names one of its accounts. */
 function benchAccount(step: Step, name: BenchDlmm, account: string): string {
-  const slot = (BENCH_ACCOUNTS[name] as readonly string[]).indexOf(account);
+  const slot = layoutOf(step, name).indexOf(account);
   if (slot < 0) throw new Error(`${name} has no account ${account}`);
   return step.accounts[slot];
 }
@@ -2260,6 +2310,8 @@ const SEEN = {
   variants: new Map<string, number>(),
   comparedApart: new Map<string, number>(),
   builtFromChain: 0,
+  /** Launch steps read in the first release's layout (devnet's history). */
+  releaseALaunchSteps: 0,
 };
 const bump = (map: Map<string, number>, key: string) =>
   map.set(key, (map.get(key) ?? 0) + 1);
@@ -2333,7 +2385,9 @@ async function callsPart(chain: Chain): Promise<void> {
       if (!name) continue;
       SEEN.instructions[name]++;
       const at = `Bench's transaction ${t + 1} (${short(listed.signature)}), ${name} at #${step.index}`;
-      const accountCount = BENCH_ACCOUNTS[name].length;
+      const layout = layoutOf(step, name);
+      if (layout !== BENCH_ACCOUNTS[name]) SEEN.releaseALaunchSteps++;
+      const accountCount = layout.length;
       if (step.accounts.length !== accountCount) {
         check(
           tokensGroup,
@@ -3402,6 +3456,7 @@ function printAndWrite(chain: Chain, programSha256: string): void {
     transactions: SEEN.transactions,
     failedTransactions: SEEN.failedTransactions,
     instructions: SEEN.instructions,
+    releaseALaunchSteps: SEEN.releaseALaunchSteps,
     calls: SEEN.calls,
     pools: chain.tokens.length,
     poolTransactions: chain.tokens.reduce(
@@ -3519,8 +3574,9 @@ function printAndWrite(chain: Chain, programSha256: string): void {
   const result = {
     script: "24-dlmm-surfnet",
     sdk: `@meteora-ag/dlmm-pro-sdk ${SDK_VERSION}`,
-    chain:
-      "a local surfnet after the DLMM Pro end-to-end tests (tests/dlmm-e2e/)",
+    chain: OWN_STATE
+      ? `a local surfnet that forked a cluster, with nothing run on it: the cluster's own state (${OWN_STATE})`
+      : "a local surfnet after the DLMM Pro end-to-end tests (tests/dlmm-e2e/)",
     dlmmProgramSha256: programSha256,
     seen: {
       ...counts,

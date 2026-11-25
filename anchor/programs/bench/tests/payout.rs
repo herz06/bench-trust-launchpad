@@ -10,6 +10,7 @@ mod common;
 
 use anchor_lang::error::ErrorCode;
 use bench::{BenchError, PaidOut, PayoutCompleted, SalePhase};
+use common::dlmm::send_dlmm_launch;
 use common::launchpad::*;
 use common::payouts::*;
 use common::pulls::TOKEN_ACCOUNT_LEN;
@@ -45,7 +46,7 @@ struct Snapshot {
 }
 
 fn snapshot(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Snapshot {
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     Snapshot {
         payout_vault: pad.exists(&a.payout_vault).then(|| pad.token_amount(&a.payout_vault)),
         token_vault: pad.token_amount(&token_vault_pda(&pad.mint)),
@@ -73,7 +74,7 @@ fn snapshot(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Snapshot {
 fn each_depositor_gets_their_floored_share_and_their_ticket_closes() {
     let deposits = [300_000_000, 700_000_000, 1_234_567_891, MIN_DEPOSIT];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let total: u64 = deposits.iter().sum();
     let record = pad.record().unwrap();
     let bought = record.tokens_bought;
@@ -145,7 +146,7 @@ fn each_depositor_gets_their_floored_share_and_their_ticket_closes() {
 #[test]
 fn a_single_depositor_gets_everything_the_swap_bought() {
     let (mut pad, wallets) = Launchpad::live(&[LAMPORTS_PER_SOL]);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
     let sender = stranger(&mut pad);
@@ -164,7 +165,7 @@ fn many_depositors_are_paid_in_several_batches_in_any_order() {
     // 23 uneven deposits, so nearly every share rounds.
     let deposits: Vec<u64> = (0..23u64).map(|i| MIN_DEPOSIT + i * 37_000_003 + (i * i) % 11).collect();
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
@@ -241,7 +242,7 @@ fn a_resent_batch_pays_nobody_twice() {
 fn a_batch_skips_a_paid_ticket_and_pays_the_rest() {
     let deposits = [LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 3];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
@@ -305,7 +306,7 @@ fn a_ticket_named_twice_is_paid_once() {
 fn a_payout_after_completion_fails_and_moves_nothing() {
     let deposits = [LAMPORTS_PER_SOL, LAMPORTS_PER_SOL / 7];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
     let sender = stranger(&mut pad);
     ok(payout(&mut pad, &sender, &pairs));
@@ -374,7 +375,7 @@ fn the_destination_must_be_the_depositor_s_own_token_account_of_this_token() {
     let thief = Keypair::new().pubkey();
     let thiefs = token_account(&mut pad, &thief);
     refuse(&mut pad, thiefs);
-    let payout_vault = pad.addresses().payout_vault;
+    let payout_vault = pad.dlmm_addresses().payout_vault;
     refuse(&mut pad, payout_vault);
 
     // The depositor's token account of another token.
@@ -413,7 +414,7 @@ fn the_ticket_must_be_a_ticket_of_this_token_s_sale() {
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
     let sender = stranger(&mut pad);
     let before = snapshot(&pad, &pairs);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
 
     // A ticket of another token's trusted sale, of the same depositor.
     let other_owner = Keypair::new();
@@ -562,8 +563,8 @@ fn a_ticket_emptied_before_the_close_is_skipped_and_still_closes() {
     assert_eq!(pad.state().depositors, 1);
     pad.close();
     let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
-    let a = pad.addresses();
+    send_dlmm_launch(&mut pad, &payer);
+    let a = pad.dlmm_addresses();
     let bought = pad.record().unwrap().tokens_bought;
     // The empty ticket isn't counted.
     assert_eq!(pad.record().unwrap().unpaid_tickets, 1);
@@ -614,7 +615,7 @@ fn before_the_launch_there_is_nothing_to_pay() {
 
     // Launched: now it pays.
     let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
+    send_dlmm_launch(&mut pad, &payer);
     ok(payout(&mut pad, &sender, &pairs));
     assert_eq!(pad.token_amount(&destination), pad.record().unwrap().tokens_bought);
 }
@@ -891,7 +892,7 @@ fn what_a_payout_costs_and_how_many_depositors_fit() {
         let m = measure(&mut pad, &payer, &[ix]);
         print("existing accounts, completing   ", n, &m);
         assert_eq!(pad.record().unwrap().unpaid_tickets, 0);
-        assert!(!pad.exists(&pad.addresses().payout_vault));
+        assert!(!pad.exists(&pad.dlmm_addresses().payout_vault));
     }
     println!("limits: {MAX_ACCOUNTS} accounts and {MAX_V1_BYTES} bytes per version 1 transaction; {LOG_LIMIT} bytes of logs are kept");
 }
@@ -924,7 +925,7 @@ fn a_transaction_names_at_most_64_accounts() {
 fn bench_s_payer_s_own_key_can_t_block_a_payout() {
     let deposits = [300_000_000, 700_000_000];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);
@@ -952,7 +953,7 @@ fn the_admin_can_t_name_a_payer_that_would_block_payouts() {
     // none can confirm, so none takes over.
     let deposits = [300_000_000, 700_000_000];
     let (mut pad, wallets) = Launchpad::live(&deposits);
-    let a = pad.addresses();
+    let a = pad.dlmm_addresses();
     let total: u64 = deposits.iter().sum();
     let bought = pad.record().unwrap().tokens_bought;
     let (accounts, pairs) = pairs_for(&mut pad, &wallets);

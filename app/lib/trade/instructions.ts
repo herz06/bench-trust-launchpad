@@ -1,13 +1,14 @@
 /**
- * The instructions of one trade on a Bench token's pool, as the member's own
- * browser builds them (docs/creator-withdrawal-model.md, Fees and Who pays
- * transaction fees and rent): the member's wallet pays the network fee, signs
- * alone and trades between its own accounts. No Bench server is in a trade's
- * path, and no Bench program either: a trade is one `swap2` of Meteora's
- * DAMM v2 between the member's two token accounts, with what wrapped SOL
- * needs around it. What is around the swap (`wrapTradeSwap`) and the checks
- * of its amounts (`assertTradeAmounts`) are the same for a token on DLMM
- * Pro, whose swap app/lib/amm/trade-instructions.ts puts in the middle.
+ * What is around one trade on a Bench token's pool, as the member's own
+ * browser builds it (docs/creator-withdrawal-model.md, Fees and Who pays
+ * transaction fees and rent): the member's wallet pays the network fee,
+ * signs alone and trades between its own accounts. No Bench server is in a
+ * trade's path, and no Bench program either: a trade is one swap of
+ * Meteora's DLMM Pro between the member's two token accounts
+ * (app/lib/dlmm/swap.ts, put in the middle by
+ * app/lib/amm/trade-instructions.ts), with what wrapped SOL needs around it
+ * (`wrapTradeSwap`) and the checks of its amounts first
+ * (`assertTradeAmounts`).
  *
  * - A buy: the member's token account and their wrapped-SOL account are
  *   created if they are missing, the SOL to spend is wrapped, the swap runs,
@@ -22,14 +23,7 @@
  *
  * Every trade is "exact in": the whole amount for at least `minimumOut`, or
  * nothing at all. The minimum comes from the quote the member saw (quote.ts,
- * `minimumOut`). The program fills a trade that brings nothing, so a trade
- * without a minimum isn't built here.
- *
- * The swap is built by hand from DAMM v2's IDL (anchor/idls/cp_amm.json): no
- * Meteora SDK, which needs web3.js v1. The scripts and the end-to-end tests
- * build their trades from the same parts (scripts/lib/damm-trades.ts).
- * tests/e2e/trade.e2e.test.ts holds trades built here against the real
- * program: they fill exactly as quote.ts quotes them.
+ * `minimumOut`). A trade without a minimum isn't built here.
  *
  * No server-only code and no Node API: it runs in a browser.
  */
@@ -42,17 +36,13 @@ import {
 import {
   AccountRole,
   address,
-  getAddressEncoder,
-  getProgramDerivedAddress,
   getStructEncoder,
   getU32Encoder,
   getU64Encoder,
-  getU8Encoder,
   type AccountMeta,
   type AccountSignerMeta,
   type Address,
   type Instruction,
-  type ReadonlyUint8Array,
   type TransactionSigner,
 } from "@solana/kit";
 import {
@@ -60,26 +50,12 @@ import {
   TRADE_MAX_TIP_LAMPORTS,
   TRADE_MIN_TIP_LAMPORTS,
 } from "../jito/tip";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
+import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import type { TradeProtection } from "./protection";
 
 const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
 /** The System Program's instruction 2: Transfer { lamports }. */
 const TRANSFER_INSTRUCTION = 2;
-/** Anchor's discriminator of DAMM v2's `swap2` (anchor/idls/cp_amm.json). */
-const SWAP2_DISCRIMINATOR = [65, 75, 63, 76, 235, 91, 91, 136];
-
-/**
- * `swap2`'s modes: the whole amount or nothing, or as much of it as the
- * pool's price range takes. A trade made on Bench is always the first.
- */
-export const SWAP_EXACT_IN = 0;
-export const SWAP_PARTIAL_FILL = 1;
-
 /** The most a token account holds, so the most a trade can pay or ask for. */
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -92,12 +68,6 @@ export const TRADE_FEE_LAMPORTS = 5_000n;
 /** A Bench token and its pool (from the token's launch record). */
 export type PoolRef = { mint: Address; pool: Address };
 
-const text = (value: string): ReadonlyUint8Array =>
-  new TextEncoder().encode(value);
-const readonly = (account: Address): AccountMeta => ({
-  address: account,
-  role: AccountRole.READONLY,
-});
 const writable = (account: Address): AccountMeta => ({
   address: account,
   role: AccountRole.WRITABLE,
@@ -106,36 +76,6 @@ const signing = (
   signer: TransactionSigner,
   role: AccountRole.READONLY_SIGNER | AccountRole.WRITABLE_SIGNER
 ): AccountSignerMeta => ({ address: signer.address, role, signer });
-
-async function damm(...seeds: ReadonlyUint8Array[]): Promise<Address> {
-  const [found] = await getProgramDerivedAddress({
-    programAddress: DAMM_V2_PROGRAM_ADDRESS,
-    seeds,
-  });
-  return found;
-}
-
-/**
- * The pool's own accounts a trade names: its two vaults, and DAMM v2's pool
- * authority and event authority, which are the same for every pool.
- */
-export async function findPoolAccounts(ref: PoolRef): Promise<{
-  tokenAVault: Address;
-  tokenBVault: Address;
-  poolAuthority: Address;
-  eventAuthority: Address;
-}> {
-  const encoder = getAddressEncoder();
-  const pool = encoder.encode(ref.pool);
-  const [tokenAVault, tokenBVault, poolAuthority, eventAuthority] =
-    await Promise.all([
-      damm(text("token_vault"), encoder.encode(ref.mint), pool),
-      damm(text("token_vault"), encoder.encode(WSOL_MINT_ADDRESS), pool),
-      damm(text("pool_authority")),
-      damm(text("__event_authority")),
-    ]);
-  return { tokenAVault, tokenBVault, poolAuthority, eventAuthority };
-}
 
 /** The member's two token accounts: their associated ones for the token and for wrapped SOL. */
 export async function findTraderAccounts(
@@ -184,100 +124,6 @@ export function getTransferInstruction(input: {
       })
     ),
   };
-}
-
-/** `SwapParameters2`: for the two modes here, the amount in, the least it may bring, the mode. */
-const swapData = getStructEncoder([
-  ["amount0", getU64Encoder()],
-  ["amount1", getU64Encoder()],
-  ["swapMode", getU8Encoder()],
-]);
-
-/** What one `swap2` is built from, besides the pool and the accounts. */
-export type SwapInput = {
-  /** Whose swap it is: they sign it, and it runs between their two token accounts. */
-  trader: TransactionSigner;
-  side: "buy" | "sell";
-  /** Lamports for a buy, the token's base units for a sale. */
-  amountIn: bigint;
-  /**
-   * The least the trader may receive, after the fee: the program refuses
-   * the swap below it. With 0 it fills whatever the swap brings, nothing
-   * included.
-   */
-  minimumOut: bigint;
-  /**
-   * The wrapped-SOL account that receives the referral share of the fee
-   * (referral.ts), or null to name none. It has to exist: a swap that names
-   * an account which isn't there fails.
-   */
-  referralAccount: Address | null;
-  /** Exact in unless a script or a test asks for a partial fill. */
-  mode?: typeof SWAP_EXACT_IN | typeof SWAP_PARTIAL_FILL;
-};
-
-/** `swap2` with its accounts in the IDL's order (anchor/idls/cp_amm.json). */
-function swap2(
-  ref: PoolRef,
-  pool: Awaited<ReturnType<typeof findPoolAccounts>>,
-  accounts: { tokens: Address; wsol: Address },
-  input: SwapInput
-): Instruction {
-  const [from, to] =
-    input.side === "buy"
-      ? [accounts.wsol, accounts.tokens]
-      : [accounts.tokens, accounts.wsol];
-  return {
-    programAddress: DAMM_V2_PROGRAM_ADDRESS,
-    accounts: [
-      readonly(pool.poolAuthority),
-      writable(ref.pool),
-      // What the trader pays from, and what they are paid into.
-      writable(from),
-      writable(to),
-      writable(pool.tokenAVault),
-      writable(pool.tokenBVault),
-      readonly(ref.mint),
-      readonly(WSOL_MINT_ADDRESS),
-      signing(input.trader, AccountRole.READONLY_SIGNER),
-      // The token's program and wrapped SOL's.
-      readonly(TOKEN_PROGRAM_ADDRESS),
-      readonly(TOKEN_PROGRAM_ADDRESS),
-      // The referral account. Anchor wants an optional account that is left
-      // out replaced by the program itself.
-      input.referralAccount === null
-        ? readonly(DAMM_V2_PROGRAM_ADDRESS)
-        : writable(input.referralAccount),
-      readonly(pool.eventAuthority),
-      readonly(DAMM_V2_PROGRAM_ADDRESS),
-    ],
-    data: new Uint8Array([
-      ...SWAP2_DISCRIMINATOR,
-      ...swapData.encode({
-        amount0: input.amountIn,
-        amount1: input.minimumOut,
-        swapMode: input.mode ?? SWAP_EXACT_IN,
-      }),
-    ]),
-  };
-}
-
-/**
- * One `swap2` on the pool between the trader's two token accounts, and
- * nothing around it: the accounts must exist, and a buy's SOL must be
- * wrapped already. For the scripts and tests, which also trade without a
- * minimum and with a partial fill (scripts/lib/damm-trades.ts). A member's
- * trade is `getTradeInstructions`.
- */
-export async function getSwap2Instruction(
-  ref: PoolRef,
-  input: SwapInput
-): Promise<Instruction> {
-  const [pool, accounts] = await Promise.all([
-    findPoolAccounts(ref),
-    findTraderAccounts(input.trader.address, ref.mint),
-  ]);
-  return swap2(ref, pool, accounts, input);
 }
 
 export type TradeInput = {
@@ -341,9 +187,9 @@ function tipOf(
 
 /**
  * Refuses a trade's amount or minimum that isn't between 1 and the largest
- * u64, with a RangeError: before anything of the trade is built, on either
- * AMM. A minimum of 0 would let the program take the member's SOL or
- * tokens and give nothing back.
+ * u64, with a RangeError, before anything of the trade is built. A minimum
+ * of 0 would let the program take the member's SOL or tokens and give
+ * nothing back.
  */
 export function assertTradeAmounts(
   input: Pick<TradeInput, "amountIn" | "minimumOut">
@@ -358,10 +204,9 @@ export function assertTradeAmounts(
 /**
  * The instructions of one trade around its `swap`, in order: what the
  * member's wrapped SOL and token accounts need before and after it, and a
- * private trade's tip. The swap is the AMM's own (DAMM v2's `swap2` here,
- * DLMM Pro's `swap` in app/lib/amm/trade-instructions.ts) between the
- * member's associated token accounts for `mint` and for wrapped SOL; what
- * is around it is the same on either.
+ * private trade's tip. The swap is DLMM Pro's
+ * (app/lib/amm/trade-instructions.ts) between the member's associated token
+ * accounts for `mint` and for wrapped SOL.
  *
  * A buy of `amountIn` lamports:
  * 1. the member's token account, created if it is missing;
@@ -438,37 +283,6 @@ export async function wrapTradeSwap(
     ...(input.sellsAll ? [close(accounts.tokens)] : []),
     ...tip,
   ];
-}
-
-/**
- * The instructions of one trade on DAMM v2, in order: DAMM v2's `swap2`,
- * exact in, with what wrapped SOL and a private trade's tip need around it
- * (`wrapTradeSwap`, which lists them).
- *
- * Throws a RangeError for an amount or a minimum that isn't between 1 and
- * the largest u64 (`assertTradeAmounts`). And throws for a tip outside a
- * trade's limits (TRADE_MIN_TIP_LAMPORTS to TRADE_MAX_TIP_LAMPORTS) or to
- * an account that isn't one of Jito's (jito/tip.ts).
- */
-export async function getTradeInstructions(
-  ref: PoolRef,
-  input: TradeInput
-): Promise<Instruction[]> {
-  assertTradeAmounts(input);
-  const { trader, side, amountIn, minimumOut } = input;
-  const [pool, accounts] = await Promise.all([
-    findPoolAccounts(ref),
-    findTraderAccounts(trader.address, ref.mint),
-  ]);
-  const swap = swap2(ref, pool, accounts, {
-    trader,
-    side,
-    amountIn,
-    minimumOut,
-    referralAccount: input.referralAccount,
-    mode: SWAP_EXACT_IN,
-  });
-  return wrapTradeSwap(ref.mint, input, swap);
 }
 
 /**

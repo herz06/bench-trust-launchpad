@@ -18,6 +18,18 @@ import {
   type Blockhash,
   type Instruction,
 } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
+import { buildClaimFeesTransactionFor } from "../amm/fees";
+import {
+  dlmmPoolAccountsOf,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
+import {
+  buildDlmmClaimFeesInstruction,
+  DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
+  DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../dlmm/claim";
+import { CLAIM_ACCOUNTS } from "../dlmm/test-instructions";
 import {
   checkPreparedClaim,
   claimFees,
@@ -25,12 +37,6 @@ import {
   type ClaimFeesStage,
   type FetchLike,
 } from "./client";
-import {
-  buildClaimFeesInstruction,
-  buildClaimFeesTransaction,
-  CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-  CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-} from "./transactions";
 
 type Call = { path: string; init: RequestInit; body: unknown };
 
@@ -75,10 +81,28 @@ const refusal = (status: number, code: string, logs?: string[]) => ({
 const addressOf = (byte: number): Address =>
   getAddressDecoder().decode(new Uint8Array(32).fill(byte));
 
+/** A recorded token's pool on DLMM Pro: its accounts as its DLMM Pro record names them. */
+const poolAccountsOf = (name: string): Promise<DlmmPoolAccounts> => {
+  const token = vectors.tokens.find((recorded) => recorded.name === name)!;
+  return dlmmPoolAccountsOf({
+    pool: address(token.pool),
+    oracle: address(token.oracle),
+    reserveX: address(token.reserveX),
+    reserveY: address(token.reserveY),
+    position: address(token.position),
+    positionNftAccount: address(token.positionNftAccount),
+    tickArrayLower: address(token.floorTickArray),
+    tickArrayUpper: address(token.topTickArray),
+  });
+};
+
 const WALLET = addressOf(1);
 const BENCH_PAYER = addressOf(2);
 const MINT = addressOf(3);
-const POOL = addressOf(4);
+const ACCOUNTS = await poolAccountsOf("life");
+const POOL = ACCOUNTS.pool;
+/** Another token's pool, with all its own accounts. */
+const OTHER_ACCOUNTS = await poolAccountsOf("thin");
 const OTHER = addressOf(5);
 const SYSTEM = address("11111111111111111111111111111111");
 const LIFETIME = {
@@ -86,7 +110,8 @@ const LIFETIME = {
   lastValidBlockHeight: 100n,
 };
 
-const ASKED = { wallet: WALLET, mint: MINT, pool: POOL };
+/** What the member's page read from the chain: their wallet, their token, its pool and the pool's accounts. */
+const ASKED = { wallet: WALLET, mint: MINT, pool: POOL, dlmm: ACCOUNTS };
 
 /** The claim Bench's prepare builds for the member, with empty signatures. */
 async function preparedClaim(
@@ -94,23 +119,35 @@ async function preparedClaim(
     owner?: Address;
     benchPayer?: Address;
     mint?: Address;
-    pool?: Address;
+    /** The pool's accounts the claim names; default: the token's own. */
+    accounts?: DlmmPoolAccounts;
     programAddress?: Address;
   } = {}
 ): Promise<string> {
+  const mint = of.mint ?? MINT;
+  const accounts = of.accounts ?? ACCOUNTS;
   return getBase64EncodedWireTransaction(
-    await buildClaimFeesTransaction(
+    await buildClaimFeesTransactionFor(
       {
         benchPayer: of.benchPayer ?? BENCH_PAYER,
         owner: of.owner ?? WALLET,
-        mint: of.mint ?? MINT,
-        pool: of.pool ?? POOL,
+        venue: { amm: "dlmm", mint, pool: accounts.pool },
+        dlmm: accounts,
         lifetime: LIFETIME,
       },
       of.programAddress
     )
   );
 }
+
+/** `dlmm_claim_fees` of the member's own token, paid by Bench's payer. */
+const ownClaim = () =>
+  buildDlmmClaimFeesInstruction({
+    payer: BENCH_PAYER,
+    owner: WALLET,
+    mint: MINT,
+    accounts: ACCOUNTS,
+  });
 
 /** A claim put together by hand, so a test can change one part of it. */
 async function claimMadeOf(
@@ -120,14 +157,7 @@ async function claimMadeOf(
     config?: Parameters<typeof setTransactionMessageConfig>[0];
   } = {}
 ): Promise<string> {
-  const claim =
-    parts.claim ??
-    (await buildClaimFeesInstruction({
-      payer: BENCH_PAYER,
-      owner: WALLET,
-      mint: MINT,
-      pool: POOL,
-    }));
+  const claim = parts.claim ?? (await ownClaim());
   const message = pipe(
     createTransactionMessage({ version: 1 }),
     (m) =>
@@ -139,9 +169,9 @@ async function claimMadeOf(
     (m) =>
       setTransactionMessageConfig(
         parts.config ?? {
-          computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT,
+          computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
           loadedAccountsDataSizeLimit:
-            CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+            DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
         },
         m
       )
@@ -223,7 +253,7 @@ describe("what the member's browser signs", () => {
       "differs"
     );
     await refusedAs(
-      await preparedClaim({ pool: OTHER }),
+      await preparedClaim({ accounts: OTHER_ACCOUNTS }),
       "wrong_transaction",
       "differs"
     );
@@ -243,12 +273,7 @@ describe("what the member's browser signs", () => {
       "wrong_transaction",
       "differs"
     );
-    const own = await buildClaimFeesInstruction({
-      payer: BENCH_PAYER,
-      owner: WALLET,
-      mint: MINT,
-      pool: POOL,
-    });
+    const own = await ownClaim();
     const flipped = Uint8Array.from(own.data!);
     flipped[0] ^= 1;
     await refusedAs(
@@ -256,14 +281,31 @@ describe("what the member's browser signs", () => {
       "wrong_transaction",
       "differs"
     );
-    // A position other than the token's own (claim_fees' 13th account).
+    // A position other than the token's own (dlmm_claim_fees' 15th account).
+    const positionAt = CLAIM_ACCOUNTS.findIndex(
+      ([name]) => name === "position"
+    );
+    expect(positionAt).toBe(14);
+    expect(own.accounts![positionAt].address).toBe(ACCOUNTS.position);
     await refusedAs(
       await claimMadeOf({
         claim: {
           ...own,
           accounts: own.accounts!.map((meta, i) =>
-            i === 12 ? { ...meta, address: OTHER } : meta
+            i === positionAt ? { ...meta, address: OTHER } : meta
           ),
+        },
+      }),
+      "wrong_transaction",
+      "differs"
+    );
+    // The pool's accounts the browser read, not others: its two tick arrays swapped.
+    await refusedAs(
+      await preparedClaim({
+        accounts: {
+          ...ACCOUNTS,
+          tickArrayLower: ACCOUNTS.tickArrayUpper,
+          tickArrayUpper: ACCOUNTS.tickArrayLower,
         },
       }),
       "wrong_transaction",
@@ -274,13 +316,13 @@ describe("what the member's browser signs", () => {
   test("a budget other than the claim's is refused", async () => {
     for (const config of [
       {
-        computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-        loadedAccountsDataSizeLimit: CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
+        loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
         priorityFeeLamports: 1n,
       },
       {
-        computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT + 1,
-        loadedAccountsDataSizeLimit: CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT + 1,
+        loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
       },
     ])
       await refusedAs(
@@ -299,12 +341,7 @@ describe("what the member's browser signs", () => {
   });
 
   test("a claim that isn't version 1 is refused", async () => {
-    const claim = await buildClaimFeesInstruction({
-      payer: BENCH_PAYER,
-      owner: WALLET,
-      mint: MINT,
-      pool: POOL,
-    });
+    const claim = await ownClaim();
     const legacy = pipe(
       createTransactionMessage({ version: 0 }),
       (m) =>

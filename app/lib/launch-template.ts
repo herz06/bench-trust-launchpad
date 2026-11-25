@@ -1,34 +1,28 @@
 /**
- * The template every Bench token launches with
- * (docs/creator-withdrawal-model.md, Template; docs/fee-schedule.md): what
- * follows from the starting market cap M0. The program checks the same
- * numbers when the admin sets the template (`set_template`), so M0 is the
- * only free value. Integer math only, mirroring the program.
+ * What every Bench token's launch shares (docs/creator-withdrawal-model.md,
+ * Template; docs/fee-schedule.md): the supply, the fee's schedule, the
+ * starting price a starting market cap M0 gives, and the fee on the
+ * presale's buy. DLMM Pro's own template is app/lib/dlmm/launch-template.ts.
+ * Integer math only, mirroring the program (fee_schedule.rs).
  */
 
 /** Every token's fixed supply in base units: 21,000,000 tokens with 6 decimals. */
 export const TOTAL_SUPPLY = 21_000_000_000_000n;
-/** DAMM v2's global maximum sqrt price (Q64.64): the top of every pool's range. */
-export const DAMM_MAX_SQRT_PRICE = 79_226_673_521_066_979_257_578_248_091n;
-/** The anchor: this fraction of the launch liquidity is locked for good (1e-4). */
-export const ANCHOR_DIVISOR = 10_000n;
 /** The fee reaches its floor at this market cap, in lamports (98,240 SOL). */
 export const FEE_FLOOR_MARKET_CAP = 98_240n * 1_000_000_000n;
 /** The fee falls in this many steps. */
 export const FEE_NUMBER_OF_PERIODS = 19n;
 
-export type LaunchTemplate = {
-  /** M0, in lamports. */
-  startingMarketCap: bigint;
-  /** floor(sqrt(M0 / supply) * 2^64): the starting price as DAMM v2 stores it. */
-  sqrtMinPrice: bigint;
-  /** The fee scheduler's `sqrt_price_step_bps`. */
-  feeSqrtPriceStepBps: number;
-  /** Liquidity of the token-only position holding the full supply. */
-  launchLiquidity: bigint;
-  /** The slice of it locked for good. */
-  anchorLiquidity: bigint;
-};
+/**
+ * The largest starting market cap that leaves the fee's schedule room to
+ * fall, in lamports: a step of 1 or more is its own while
+ * `(10,000 + 19)^2 * M0 <= 98,240 SOL * 10,000^2`, which holds up to
+ * 97,867.749250274 SOL (the program's `has_fee_step`). The program takes no
+ * template above it.
+ */
+export const MAX_STARTING_MARKET_CAP =
+  (FEE_FLOOR_MARKET_CAP * 100_000_000n) /
+  (10_000n + FEE_NUMBER_OF_PERIODS) ** 2n;
 
 /** Integer square root (floor), Newton's method from above. */
 export function isqrt(n: bigint): bigint {
@@ -44,39 +38,19 @@ export function isqrt(n: bigint): bigint {
 }
 
 /**
- * The template for a starting market cap of `startingMarketCap` lamports:
- * - `sqrtMinPrice = floor(sqrt(M0 * 2^128 / supply))`;
- * - the fee step is the largest with `(10,000 + 19 * step)^2 * M0 <= 98,240 SOL * 10^8`
- *   (`(sqrt(98,240 / M0) - 1) * 10,000 / 19`, rounded down);
- * - `launchLiquidity = floor(supply * sqrtMin * sqrtMax / (sqrtMax - sqrtMin))`.
+ * The starting price for a starting market cap of `startingMarketCap`
+ * lamports: `floor(sqrt(M0 * 2^128 / supply))`, the square root of
+ * lamports per base unit in Q64.64, as DLMM Pro writes a price. At it the
+ * whole supply is worth M0. `set_dlmm_template` takes exactly this
+ * (the program's `is_starting_sqrt_price`).
  */
-export function launchTemplate(startingMarketCap: bigint): LaunchTemplate {
+export function startingSqrtPrice(startingMarketCap: bigint): bigint {
   if (startingMarketCap <= 0n || startingMarketCap >= 1n << 64n)
     throw new Error("The starting market cap must be a positive u64");
-  const sqrtMinPrice = isqrt((startingMarketCap << 128n) / TOTAL_SUPPLY);
-  if (sqrtMinPrice <= 0n || sqrtMinPrice >= DAMM_MAX_SQRT_PRICE)
-    throw new Error("The starting price is outside DAMM v2's range");
-  // (10,000 + 19 * step)^2 <= floor(98,240 SOL * 10^8 / M0)
-  const top = isqrt((FEE_FLOOR_MARKET_CAP * 100_000_000n) / startingMarketCap);
-  if (top < 10_000n + FEE_NUMBER_OF_PERIODS)
-    throw new Error("The starting market cap is at or above the fee's floor");
-  const step = (top - 10_000n) / FEE_NUMBER_OF_PERIODS;
-  if (step > 0xffff_ffffn) throw new Error("The fee step doesn't fit a u32");
-  const launchLiquidity =
-    (TOTAL_SUPPLY * sqrtMinPrice * DAMM_MAX_SQRT_PRICE) /
-    (DAMM_MAX_SQRT_PRICE - sqrtMinPrice);
-  if (launchLiquidity >= 1n << 128n)
-    throw new Error("The launch liquidity doesn't fit a u128");
-  return {
-    startingMarketCap,
-    sqrtMinPrice,
-    feeSqrtPriceStepBps: Number(step),
-    launchLiquidity,
-    anchorLiquidity: launchLiquidity / ANCHOR_DIVISOR,
-  };
+  return isqrt((startingMarketCap << 128n) / TOTAL_SUPPLY);
 }
 
-/** The pool's fee at the starting price: 1.5%, as DAMM v2 writes it (parts in 10^9). */
+/** The pool's fee at the starting price: 1.5%, written in parts in 10^9. */
 export const FEE_CLIFF_NUMERATOR = 15_000_000n;
 const FEE_DENOMINATOR = 1_000_000_000n;
 
@@ -90,41 +64,6 @@ export function presaleFee(presaleLamports: bigint): bigint {
     (presaleLamports * FEE_CLIFF_NUMERATOR + FEE_DENOMINATOR - 1n) /
     FEE_DENOMINATOR
   );
-}
-
-/**
- * The tokens (base units) a trusted sale of `presaleLamports` buys at launch:
- * with `S` the presale after the pool's fee,
- * `supply * S / (M0 + S * (1 - sqrtMin / sqrtMax))`.
- *
- * The curve in docs/creator-withdrawal-model.md (Template),
- * `supply * S / (M0 + S)`, is for a range without a top. The pool's range ends
- * at DAMM v2's maximum price, which gives slightly more: at most 1.1 parts in
- * 10^11 for M0 = 50 SOL. DAMM v2's own rounding can move the result by a base
- * unit.
- */
-export function presaleTokens(
-  template: LaunchTemplate,
-  presaleLamports: bigint
-): bigint {
-  const net = presaleLamports - presaleFee(presaleLamports);
-  return (
-    (TOTAL_SUPPLY * net * DAMM_MAX_SQRT_PRICE) /
-    (template.startingMarketCap * DAMM_MAX_SQRT_PRICE +
-      net * (DAMM_MAX_SQRT_PRICE - template.sqrtMinPrice))
-  );
-}
-
-/**
- * The pool's sqrt price right after the presale buy, the opening price:
- * `sqrtMin + S * 2^128 / liquidity`, with `S` the presale after the fee.
- */
-export function openingSqrtPrice(
-  template: LaunchTemplate,
-  presaleLamports: bigint
-): bigint {
-  const net = presaleLamports - presaleFee(presaleLamports);
-  return template.sqrtMinPrice + (net << 128n) / template.launchLiquidity;
 }
 
 /** Lamports for an amount in SOL written as a decimal ("50", "0.5"), exactly. */

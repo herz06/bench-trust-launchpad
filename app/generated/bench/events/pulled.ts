@@ -62,17 +62,19 @@ export type PulledEvent = {
   feesClaimed: bigint;
   benchFees: bigint;
   /**
-   * Vault tokens the price drop sold. On DLMM Pro: into the pull's own
-   * order, which gives back what it bought when the pull cancels it.
+   * Vault tokens the pull sold into its own order at the floor, which
+   * gives back what it bought when the pull cancels it.
    */
   tokensSold: bigint;
   /**
-   * Liquidity of the restart. On DAMM v2 0 while the restart is owed to
-   * `reseed`. On DLMM Pro the pool's liquidity once the vault's tokens are
-   * back in it, and 0 where the pull put nothing back.
+   * The pool's liquidity once the vault's tokens are back in it, and 0
+   * where the pull put nothing back.
    */
   restartLiquidity: bigint;
-  /** Whether the restart is owed to `reseed`. Never on DLMM Pro. */
+  /**
+   * Always false: a pull leaves nothing owed. Kept for the event's bytes,
+   * as `Launched.anchor_liquidity` is.
+   */
   restartPending: boolean;
 };
 
@@ -93,17 +95,19 @@ export type PulledEventArgs = {
   feesClaimed: number | bigint;
   benchFees: number | bigint;
   /**
-   * Vault tokens the price drop sold. On DLMM Pro: into the pull's own
-   * order, which gives back what it bought when the pull cancels it.
+   * Vault tokens the pull sold into its own order at the floor, which
+   * gives back what it bought when the pull cancels it.
    */
   tokensSold: number | bigint;
   /**
-   * Liquidity of the restart. On DAMM v2 0 while the restart is owed to
-   * `reseed`. On DLMM Pro the pool's liquidity once the vault's tokens are
-   * back in it, and 0 where the pull put nothing back.
+   * The pool's liquidity once the vault's tokens are back in it, and 0
+   * where the pull put nothing back.
    */
   restartLiquidity: number | bigint;
-  /** Whether the restart is owed to `reseed`. Never on DLMM Pro. */
+  /**
+   * Always false: a pull leaves nothing owed. Kept for the event's bytes,
+   * as `Launched.anchor_liquidity` is.
+   */
   restartPending: boolean;
 };
 

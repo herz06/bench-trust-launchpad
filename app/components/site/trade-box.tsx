@@ -212,8 +212,6 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
 
   function send(order: TradeOrder) {
     if (!setup || !ref || !wallet || !state) return;
-    // The AMM the token is on, as its launch record says (the trade state).
-    const { amm } = state.venue;
     const bought = order.side === "buy";
     popup
       .run({
@@ -252,8 +250,8 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
             }
           );
         },
-        // In the words of the AMM the token is on: each numbers its own errors.
-        explain: (error) => tradeErrorMessageOn(error, amm),
+        // In the words of DLMM Pro, which numbers its own errors.
+        explain: (error) => tradeErrorMessageOn(error),
         mayRetry: tradeMayBeRetried,
       })
       .then(

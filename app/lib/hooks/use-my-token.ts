@@ -62,16 +62,18 @@ export function useMyToken(wallet: string | null) {
 
 /**
  * What a fee claim would pay the owner now, read in their own browser
- * (app/lib/claim-fees/chain.ts), while the token is live. `token.dlmm`: a
- * token on DLMM Pro's pool accounts, as the owner's own read found them.
+ * (app/lib/claim-fees/chain.ts), while the token is live. `token.dlmm`: its
+ * pool's accounts, as the owner's own read found them.
  */
 export function useClaimable(
   config: { rpcUrl: string; programId: string } | null,
   owner: string | null,
-  token: { mint: string; pool: string; dlmm?: DlmmPoolAccounts } | null
+  token: { mint: string; pool: string; dlmm: DlmmPoolAccounts } | null
 ) {
   const dlmm = token?.dlmm ?? null;
   const { data, error, mutate } = useSWR(
+    // The pool's DLMM Pro accounts follow from the token's record, which
+    // never changes: the token names them for the key.
     config && owner && token
       ? ([
           "claimable",
@@ -80,9 +82,6 @@ export function useClaimable(
           owner,
           token.mint,
           token.pool,
-          // A token's AMM never changes; its DLMM Pro accounts follow from
-          // its record, which never changes either.
-          dlmm ? "dlmm" : "damm",
         ] as const)
       : null,
     ([, rpcUrl, programId, ownerWallet, mint, pool]) =>
@@ -90,7 +89,7 @@ export function useClaimable(
         owner: address(ownerWallet),
         mint: address(mint),
         pool: address(pool),
-        dlmm,
+        dlmm: dlmm!,
       }),
     {
       refreshInterval: MY_TOKEN_POLL_MS,

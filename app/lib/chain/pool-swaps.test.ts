@@ -1,62 +1,27 @@
 import { describe, expect, test } from "bun:test";
-import type { Address, Signature } from "@solana/kit";
+import type { Signature } from "@solana/kit";
 import {
   ACCOUNT,
-  benchSwapRan,
   createAccountRan,
+  dlmmSwapOf,
   OTHER_POOL,
   otherRan,
   POOL,
   STRANGER,
-  swapRan,
   WALLET,
 } from "../portfolio/test-history";
-import tt12 from "../server/test-fixtures/pool-trades/tt12.json";
-import tt15 from "../server/test-fixtures/pool-trades/tt15.json";
+import { placedTradesOf as dlmmPlacedTradesOf } from "./dlmm-swaps";
 import { placedTradesOf, tradesOf } from "./pool-swaps";
-import {
-  placedTradesOf as dammPlacedTradesOf,
-  tradesOf as dammTradesOf,
-} from "./swaps";
-import {
-  toWatchTransaction,
-  type RpcTransaction,
-  type WatchInstruction,
-  type WatchTransaction,
-} from "./transactions";
+import { benchDlmmRan } from "./test-dlmm-swaps";
+import { type WatchInstruction, type WatchTransaction } from "./transactions";
 
 /**
- * pool-swaps.ts: a pool's trades in a transaction, read by the reader of the
- * AMM the pool is on. Every pool is DAMM v2's, so on every transaction it
- * has to tell exactly what DAMM v2's reader tells (swaps.ts): the same
- * trades, placed and numbered the same. What a trade is, is held by
- * pool-trades.test.ts and swaps.test.ts. No network.
+ * pool-swaps.ts: a pool's trades in a transaction, read by DLMM Pro's
+ * reader. On made-up transactions of a pool on DLMM Pro it has to tell
+ * exactly what that reader tells (dlmm-swaps.ts): the same trades, placed
+ * and numbered the same. What a trade is, is held by dlmm-swaps.test.ts.
+ * No network.
  */
-
-/** A fixture file: a pool and its transactions, as the node gave them. */
-type Recorded = {
-  pool: string;
-  transactions: Record<
-    string,
-    {
-      slot: number;
-      blockTime: number | null;
-      meta: unknown;
-      transaction: unknown;
-    }
-  >;
-};
-
-/** Every recorded transaction of a pool, as transactions.ts gives it. */
-const recorded = (file: Recorded) =>
-  Object.entries(file.transactions).map(([signature, found]) =>
-    toWatchTransaction(signature as Signature, {
-      slot: BigInt(found.slot),
-      blockTime: found.blockTime === null ? null : BigInt(found.blockTime),
-      meta: found.meta as RpcTransaction["meta"],
-      transaction: found.transaction as RpcTransaction["transaction"],
-    })
-  );
 
 const landed = (
   instructions: readonly WatchInstruction[] | null
@@ -73,40 +38,27 @@ const landed = (
 });
 
 describe("a pool's trades, read by its AMM's reader", () => {
-  test("every recorded transaction of TT 12's and TT 15's pools: what DAMM v2's reader tells, placed and numbered the same", () => {
-    let trades = 0;
-    for (const file of [tt12, tt15]) {
-      const pool = file.pool as Address;
-      const transactions = recorded(file);
-      expect(transactions.length).toBeGreaterThan(2);
-      for (const transaction of transactions) {
-        const placed = placedTradesOf(transaction, pool);
-        expect(placed).toEqual(dammPlacedTradesOf(transaction, pool));
-        expect(tradesOf(transaction, pool)).toEqual(
-          dammTradesOf(transaction, pool)
-        );
-        trades += placed?.length ?? 0;
-      }
-    }
-    // Launches, pulls and claims are among them, and members' trades too.
-    expect(trades).toBeGreaterThan(3);
-  });
-
   test("several swaps in one transaction, Bench's own among them: only the members', each at its event", () => {
-    const own = benchSwapRan("withdraw_all", WALLET, {
-      side: "sell",
-      account: ACCOUNT,
-      lamports: 1n,
-      tokens: 1n,
-    });
-    const sale = swapRan({
+    // A pull's sale into its order: the swap that follows dlmm_withdraw_all,
+    // signed with the account the pull signs its swap with.
+    const own = [
+      benchDlmmRan("dlmm_withdraw_all", WALLET),
+      ...dlmmSwapOf({
+        side: "sell",
+        trader: WALLET,
+        account: ACCOUNT,
+        lamports: 1n,
+        tokens: 1n,
+      }),
+    ];
+    const sale = dlmmSwapOf({
       side: "sell",
       trader: STRANGER,
       account: ACCOUNT,
       lamports: 3n,
       tokens: 5n,
     });
-    const buy = swapRan({
+    const buy = dlmmSwapOf({
       side: "buy",
       trader: STRANGER,
       account: ACCOUNT,
@@ -124,7 +76,10 @@ describe("a pool's trades, read by its AMM's reader", () => {
       [0, "sell"],
       [1, "buy"],
     ]);
-    expect(placed).toEqual(dammPlacedTradesOf(transaction, POOL)!);
+    // Each at its event: the account's creation and the pull (its call and
+    // the four of its swap) come first, and a swap's event is its fourth.
+    expect(placed.map(({ at }) => at)).toEqual([9, 13]);
+    expect(placed).toEqual(dlmmPlacedTradesOf(transaction, POOL)!);
     expect(tradesOf(transaction, POOL)).toEqual(
       placed.map(({ trade }) => trade)
     );
@@ -143,7 +98,7 @@ describe("a pool's trades, read by its AMM's reader", () => {
   });
 
   test("a transaction that failed holds none; one without instructions can't be told", () => {
-    const sale = swapRan({
+    const sale = dlmmSwapOf({
       side: "sell",
       trader: STRANGER,
       account: ACCOUNT,

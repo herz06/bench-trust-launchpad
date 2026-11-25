@@ -187,11 +187,11 @@ describe("the simulation the relay asks Bench's RPC for", () => {
     // A node that answers no accounts says nothing of them either.
     const none = await simulatedBy({ ...base, accounts: null }, ORDER);
     expect(none.answer.watchedAfter).toBeNull();
-    // DAMM v2's pull watches nothing: bench_payer alone, and no such key.
-    const damm = await simulatedBy(base);
-    expect(damm.asked[0].params[1]).toMatchObject({
+    // Nothing to watch: bench_payer alone, and no such key.
+    const alone = await simulatedBy(base);
+    expect(alone.asked[0].params[1]).toMatchObject({
       accounts: { addresses: [payerAddress] },
     });
-    expect("watchedAfter" in damm.answer).toBe(false);
+    expect("watchedAfter" in alone.answer).toBe(false);
   });
 });

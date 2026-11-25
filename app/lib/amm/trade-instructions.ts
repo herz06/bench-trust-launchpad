@@ -1,13 +1,9 @@
 /**
- * The instructions of one trade on a Bench token's pool, built by the code
- * of the AMM the token is on. A member's browser builds its trades here
- * (app/lib/trade/client.ts); what a trade is made of, and what it refuses
- * to build, is each AMM's own to say.
- *
- * - DAMM v2: app/lib/trade/instructions.ts, getTradeInstructions.
- * - DLMM Pro: DLMM Pro's `swap` (app/lib/dlmm/swap.ts), with the same
- *   steps around it as DAMM v2's (app/lib/trade/instructions.ts:
- *   wrapTradeSwap) and the same checks of the amounts first.
+ * The instructions of one trade on a Bench token's pool. A member's browser
+ * builds its trades here (app/lib/trade/client.ts): DLMM Pro's `swap`
+ * (app/lib/dlmm/swap.ts), with the steps a trade needs around it
+ * (app/lib/trade/instructions.ts: wrapTradeSwap) and the checks of the
+ * amounts first.
  *
  * No server-only code and no Node API: it runs in a browser.
  */
@@ -16,12 +12,11 @@ import { swapTickArraysOf, type DlmmBenchPool } from "../dlmm/pool";
 import { getDlmmSwapInstruction } from "../dlmm/swap";
 import {
   assertTradeAmounts,
-  getTradeInstructions,
   wrapTradeSwap,
   type TradeInput,
 } from "../trade/instructions";
-import { isDlmmPool, type TradePool } from "./trade";
-import type { DlmmVenue, TokenVenue } from "./venue";
+import type { TradePool } from "./trade";
+import type { TokenVenue } from "./venue";
 
 /**
  * The tick arrays a trade on a Bench pool names, as their indexes, in the
@@ -50,22 +45,27 @@ function tickArraysOf(pool: DlmmBenchPool, side: "buy" | "sell"): number[] {
 }
 
 /**
- * One trade on a token's DLMM Pro pool: DLMM Pro's `swap`, exact in, for at
- * least `minimumOut` (1 or more, as on DAMM v2), between the member's
- * associated token accounts, wrapped as a DAMM v2 trade is.
+ * The instructions of one trade of `input` on the token at `venue`, in
+ * order: DLMM Pro's `swap`, exact in, for at least `minimumOut` (1 or
+ * more), between the member's associated token accounts, with what wrapped
+ * SOL and a private trade's tip need around it.
+ *
+ * `pool` is the pool as it was read for this trade (app/lib/trade/chain.ts).
+ * DLMM Pro's swap names accounts that follow from where the pool's range
+ * lies and where its price stands, and its own reserves.
+ *
+ * Rejects for an amount or a minimum that isn't between 1 and the largest
+ * u64, and for a tip outside a trade's limits (app/lib/trade/instructions.ts:
+ * assertTradeAmounts, wrapTradeSwap). And for another pool than the venue's.
  */
-async function getDlmmTradeInstructions(
-  venue: DlmmVenue,
+export async function getTradeInstructionsFor(
+  venue: TokenVenue,
   pool: TradePool,
   input: TradeInput
 ): Promise<Instruction[]> {
   // The pool as the trade state read it must be the one the token's launch
   // record names, read as a Bench pool on DLMM Pro.
-  if (
-    !isDlmmPool(pool) ||
-    pool.address !== venue.pool ||
-    pool.mint !== venue.mint
-  )
+  if (pool.address !== venue.pool || pool.mint !== venue.mint)
     throw new Error("The pool isn't the token's own pool on DLMM Pro");
   assertTradeAmounts(input);
   const swap = await getDlmmSwapInstruction(pool, {
@@ -77,36 +77,4 @@ async function getDlmmTradeInstructions(
     tickArrayIndexes: tickArraysOf(pool, input.side),
   });
   return wrapTradeSwap(venue.mint, input, swap);
-}
-
-/**
- * The instructions of one trade of `input` on the token at `venue`, in
- * order: the swap on the venue's AMM, with what wrapped SOL and a private
- * trade's tip need around it.
- *
- * `pool` is the pool as it was read for this trade (app/lib/trade/chain.ts),
- * and must be of the venue's AMM. DLMM Pro's swap names accounts that
- * follow from where the pool's range lies and where its price stands, and
- * its own reserves. DAMM v2's names the same accounts wherever the price
- * stands, and takes no notice of it.
- *
- * Rejects as the AMM's own builder does: for an amount or a minimum that
- * isn't between 1 and the largest u64, and for a tip outside a trade's
- * limits (app/lib/trade/instructions.ts: assertTradeAmounts,
- * wrapTradeSwap). And for a pool of another AMM than the venue's, or on
- * DLMM Pro another pool than the venue's.
- */
-export async function getTradeInstructionsFor(
-  venue: TokenVenue,
-  pool: TradePool,
-  input: TradeInput
-): Promise<Instruction[]> {
-  switch (venue.amm) {
-    case "damm":
-      if (isDlmmPool(pool))
-        throw new Error("The pool isn't the token's own pool on DAMM v2");
-      return getTradeInstructions(venue, input);
-    case "dlmm":
-      return getDlmmTradeInstructions(venue, pool, input);
-  }
 }

@@ -1,13 +1,9 @@
 import "server-only";
 import type { Address } from "@solana/kit";
 import { SalePhase } from "../../generated/bench";
-import { decodeDammPool } from "../damm-pool";
 import { decodeDlmmPool } from "../dlmm/accounts";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
+import { WSOL_MINT_ADDRESS } from "../launch-addresses";
 import {
   createChainHistory,
   withReadCache,
@@ -16,6 +12,7 @@ import {
 import { serverEnv } from "./env";
 import type { IndexDependencies } from "./index-tokens";
 import {
+  listRetiredMints,
   listSalesInPhase,
   readLaunchRecord,
   readLaunchSettings,
@@ -59,14 +56,6 @@ type PoolVaults = { tokenVault: Address; solVault: Address };
 /** What reads the two vaults out of a pool account's data; it throws for data that isn't a pool's. */
 type PoolVaultsReader = (data: Uint8Array) => PoolVaults;
 
-/** A DAMM v2 pool's two vaults. */
-const dammPoolVaults: PoolVaultsReader = (data) => {
-  // Token A is always Bench's token, token B wrapped SOL
-  // (docs/token-order-requirement.md).
-  const { tokenAVault, tokenBVault } = decodeDammPool(data);
-  return { tokenVault: tokenAVault, solVault: tokenBVault };
-};
-
 /**
  * A DLMM Pro pool's two accounts: its reserve of the token (X) and its
  * reserve of wrapped SOL (Y). Bench's program creates the pool that way and
@@ -81,22 +70,17 @@ const dlmmPoolVaults: PoolVaultsReader = (data) => {
 };
 
 /**
- * Each AMM's reader, by the program that owns the pool's account: a pool
- * account is its AMM's own, so its owner says which AMM's layout its data
- * has.
+ * The reader, by the program that owns the pool's account: only DLMM Pro's
+ * own account has its layout.
  */
 const POOL_VAULTS_BY_OWNER: ReadonlyMap<Address, PoolVaultsReader> = new Map<
   Address,
   PoolVaultsReader
->([
-  [DAMM_V2_PROGRAM_ADDRESS, dammPoolVaults],
-  [DLMM_PRO_PROGRAM_ADDRESS, dlmmPoolVaults],
-]);
+>([[DLMM_PRO_PROGRAM_ADDRESS, dlmmPoolVaults]]);
 
 /**
- * A pool's token vault and wrapped-SOL vault at "finalized", on whichever
- * AMM the pool's account belongs to; null if it can't be read, or isn't a
- * pool of an AMM Bench's tokens are on.
+ * A pool's token vault and wrapped-SOL vault at "finalized"; null if it
+ * can't be read, or isn't a DLMM Pro pool.
  */
 export async function readFinalizedVaults(
   history: Pick<ChainHistory, "account">,
@@ -144,6 +128,7 @@ export function createIndexDependencies(
   };
   return {
     listLiveTokens: () => listSalesInPhase(rpcUrl, SalePhase.Live),
+    retiredMints: () => listRetiredMints(rpcUrl),
     async launchRecord(mint) {
       const launch = await readFinalizedLaunch(history, mint);
       if (launch) return launch;

@@ -10,9 +10,10 @@
 //! rather than Solana's, base64 from a bit buffer, and a JSON parser
 //! (`serde_json`) for what a browser's clientDataJSON says.
 //!
-//! The payout's share and the template checks are private to their files;
-//! their properties are at the end of `instructions/payout.rs` and
-//! `instructions/settings.rs`.
+//! The payout's share, the template checks and the liquidity a token amount
+//! makes have their properties beside them, at the end of
+//! `instructions/payout.rs`, `fee_schedule.rs` and
+//! `instructions/dlmm/math.rs`.
 
 use std::cmp::Ordering;
 
@@ -21,7 +22,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, RngSeed};
 use sha2::{Digest, Sha256};
 
-use crate::math::{mul_div_floor, token_only_liquidity, U256};
+use crate::math::{mul_div_floor, U256};
 use crate::passkey::{base64url_32, key_change_challenge, pull_challenge, pull_key_challenge, verify_webauthn, ClientData};
 use crate::precompile::{own_signature, OwnSignature, THIS_INSTRUCTION};
 use crate::{bench_share, PASSKEY_LEN};
@@ -81,7 +82,7 @@ impl Big {
         Big(out.into_iter().map(|limb| limb as u32).collect()).trimmed()
     }
 
-    fn bits(&self) -> usize {
+    pub(crate) fn bits(&self) -> usize {
         self.0.last().map_or(0, |top| self.0.len() * 32 - top.leading_zeros() as usize)
     }
 
@@ -135,7 +136,7 @@ impl PartialOrd for Big {
 }
 
 /// u128s from every part of the range: small, around 2^64, and near the top.
-fn wide() -> impl Strategy<Value = u128> {
+pub(crate) fn wide() -> impl Strategy<Value = u128> {
     prop_oneof![
         any::<u128>(),
         0u128..1_000,
@@ -179,43 +180,6 @@ proptest! {
     fn the_order_of_u256_is_the_order_of_their_values(a in wide(), b in wide(), c in wide(), d in wide()) {
         let (x, y) = (Big::from_u128(a).mul(&Big::from_u128(b)), Big::from_u128(c).mul(&Big::from_u128(d)));
         prop_assert_eq!(U256::mul_u128(a, b).cmp(&U256::mul_u128(c, d)), x.cmp(&y));
-    }
-
-    /// The launch's position never claims more tokens than it is given: DAMM
-    /// v2 asks `L * (sqrt_max - sqrt_min) / (sqrt_min * sqrt_max)` tokens for
-    /// liquidity L, rounded up, and the liquidity is the largest whole L that
-    /// asks no more than `amount`.
-    #[test]
-    fn token_only_liquidity_never_backs_more_tokens_than_it_has(
-        amount in prop_oneof![0u64..=crate::TOTAL_SUPPLY, any::<u64>()],
-        // DAMM v2's prices lie between about 2^32 and 2^96; wider ones too.
-        sqrt_min in prop_oneof![(1u128 << 32)..(1u128 << 96), 1u128..(1u128 << 70), 1u128..=u128::MAX / 2],
-        width in prop_oneof![1u128..(1u128 << 96), 1u128..1_000_000, 1u128..=u128::MAX / 2],
-    ) {
-        let sqrt_max = sqrt_min + width;
-        let have = Big::from_u128(u128::from(amount)).mul(&Big::from_u128(sqrt_min)).mul(&Big::from_u128(sqrt_max));
-        let width_big = Big::from_u128(width);
-        match token_only_liquidity(amount, sqrt_min, sqrt_max) {
-            Some(liquidity) => {
-                prop_assert!(Big::from_u128(liquidity).mul(&width_big) <= have, "the liquidity asks for more than the amount");
-                if let Some(next) = liquidity.checked_add(1) {
-                    prop_assert!(Big::from_u128(next).mul(&width_big) > have, "a larger liquidity would fit as well");
-                }
-            }
-            None => {
-                // Only where the product of amount and sqrt_min leaves 128
-                // bits, or the result does.
-                let fits_first = u128::from(amount).checked_mul(sqrt_min).is_some();
-                let (quotient, _) = have.div_u128(width);
-                prop_assert!(!fits_first || quotient.bits() > 128, "refused a liquidity that fits");
-            }
-        }
-    }
-
-    #[test]
-    fn an_empty_or_upside_down_range_has_no_liquidity(amount in any::<u64>(), a in wide(), b in wide()) {
-        let (high, low) = if a >= b { (a, b) } else { (b, a) };
-        prop_assert_eq!(token_only_liquidity(amount, high, low), None);
     }
 
     // ------------------------------------------------------------------ the fee split
@@ -638,5 +602,25 @@ fn the_anything_else_format_takes_members_after_the_origin_but_not_a_framed_page
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["origin"].as_str(), Some(parsed_origin), "{json}");
         assert_eq!(value["crossOrigin"].as_bool(), cross_origin);
+    }
+}
+
+/// The "anything else" format cut off after `","origin":"`: with nothing
+/// after it, part of the origin, or the whole origin without its closing
+/// quote. Each is refused as `WrongClientData` before a byte past its end is
+/// read. No property writes such a client data; the pass that removed each
+/// check once (step 12, the second release) found the length check untested.
+#[test]
+fn a_client_data_cut_off_at_or_inside_the_origin_is_refused_without_a_panic() {
+    let challenge = [5u8; 32];
+    let origin = "https://bench.markets";
+    let encoded = base64url(&challenge);
+    let whole = format!(r#"","origin":"{origin}""#);
+    for cut in 0..whole.len() {
+        let suffix = &whole[..cut];
+        let json = format!(r#"{{"type":"webauthn.get","challenge":"{encoded}{suffix}"#);
+        let message = webauthn_message(0x05, &[], json.as_bytes());
+        let checked = verify_webauthn(&message, &challenge, &ClientData::Raw(suffix.as_bytes().to_vec()), origin.as_bytes());
+        assert_eq!(checked, Err(crate::BenchError::WrongClientData.into()), "{suffix}");
     }
 }

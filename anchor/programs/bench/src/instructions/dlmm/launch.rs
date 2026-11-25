@@ -9,7 +9,7 @@
 //! still be as that step left it: closed to everyone but the token state, at
 //! the floor, empty.
 //!
-//! The SOL moves as in DAMM v2's launch: the presale is wrapped in
+//! How the SOL moves: the presale is wrapped in
 //! `launch_wsol`, which exists only inside the instruction; the buy takes
 //! exactly `presale_total`, never the sale vault's rent or lamports someone
 //! sent to it; everything is measured as a difference.
@@ -26,9 +26,9 @@ use super::layout::{
 use crate::dlmm_pro;
 use crate::error::BenchError;
 use crate::events::Launched;
-use crate::state::{DlmmPool, Global, LaunchRecord, SalePhase, TokenState};
+use crate::state::{DlmmPool, LaunchRecord, SalePhase, TokenState};
 use crate::{
-    AMM_DLMM_PRO, DLMM_POOL_SEED, GLOBAL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED, LAUNCH_WSOL_SEED,
+    AMM_DLMM_PRO, DLMM_POOL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED, LAUNCH_WSOL_SEED,
     PAYOUT_VAULT_SEED, PRESALE_DUST_LAMPORTS, SALE_VAULT_SEED, SUPPLY_DUST, TOKEN_STATE_SEED,
     TOKEN_VAULT_SEED, WSOL_MINT,
 };
@@ -40,9 +40,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let a = &mut *ctx.accounts;
 
-    // New launches go to DLMM Pro, and the sale is closed with deposits in it
-    // and its close hasn't lapsed.
-    require!(a.global.launch_amm == AMM_DLMM_PRO, BenchError::WrongLaunchAmm);
+    // The sale is closed with deposits in it, and its close hasn't lapsed.
     require!(a.token_state.phase == SalePhase::Closed, BenchError::SaleNotClosed);
     require!(!a.token_state.close_lapsed(now), BenchError::CloseLapsed);
     let presale_total = a.token_state.presale_total;
@@ -231,8 +229,8 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         )?;
     }
 
-    // 6. Live, exactly once: the launch record is DAMM v2's too, so a token
-    //    launches on one AMM only.
+    // 6. Live, exactly once: the launch record is created here, so this
+    //    step can't run twice for a token.
     let position_key = position_info.key();
     let record = &mut a.launch_record;
     record.mint = mint;
@@ -258,7 +256,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         presale_total,
         tokens_bought,
         liquidity,
-        // Nothing is locked on DLMM Pro.
+        // Nothing of the position is locked.
         anchor_liquidity: 0,
     });
     Ok(())
@@ -271,8 +269,6 @@ pub struct DlmmLaunch<'info> {
     /// Anyone; Bench's payer in practice.
     #[account(mut)]
     pub payer: Signer<'info>,
-    #[account(seeds = [GLOBAL_SEED], bump = global.bump)]
-    pub global: Box<Account<'info, Global>>,
     #[account(
         mut,
         seeds = [TOKEN_STATE_SEED, token_state.owner.as_ref()],
@@ -286,7 +282,7 @@ pub struct DlmmLaunch<'info> {
         bump = dlmm_pool.bump
     )]
     pub dlmm_pool: Box<Account<'info, DlmmPool>>,
-    /// Created here, so a token launches once, on one AMM.
+    /// Created here, so a token launches once.
     #[account(
         init,
         payer = payer,
@@ -366,9 +362,10 @@ pub struct DlmmLaunch<'info> {
     /// CHECK: the tick array of the top (the record's).
     #[account(mut, address = dlmm_pool.tick_array_upper @ BenchError::WrongDlmmAccount)]
     pub tick_array_upper: UncheckedAccount<'info>,
-    /// CHECK: the pool's tick array bitmap extension, which may not exist:
-    /// passed on only if the pool says it has one, and checked then
+    /// The pool's tick array bitmap extension, which may not exist: passed
+    /// on only if the pool says it has one, and checked then
     /// (`layout::bitmap_extension_of`).
+    /// CHECK: held to the pool's own when it is passed on.
     #[account(mut)]
     pub bitmap_extension: UncheckedAccount<'info>,
     /// CHECK: DLMM Pro's pool authority (address checked).

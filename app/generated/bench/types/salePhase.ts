@@ -17,7 +17,7 @@ import {
 
 /**
  * Where a token's trusted sale stands: `Open` from token creation on, `Closed`
- * by the owner's `close_sale`, `Live` once `launch` has run.
+ * by the owner's `close_sale`, `Live` once `dlmm_launch` has run.
  */
 export enum SalePhase {
   Open,

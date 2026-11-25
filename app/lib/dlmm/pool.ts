@@ -114,7 +114,7 @@ export type DlmmRangeEnd = {
 
 /** A Bench token's pool on DLMM Pro, checked. Only `benchPoolOf` makes one. */
 export type DlmmBenchPool = {
-  /** Which AMM the pool is on: what tells this from a DAMM v2 pool. */
+  /** The AMM the pool is on. */
   readonly amm: "dlmm";
   readonly address: Address;
   /** The launched token, the pool's token X. Token Y is wrapped SOL. */
@@ -128,8 +128,8 @@ export type DlmmBenchPool = {
   /** Where the range ends: the highest tick the pool can use. */
   readonly top: DlmmRangeEnd;
   /**
-   * The range's liquidity: the program's position. Scaled by 2^64 less
-   * than DAMM v2's, so an amount of SOL is `liquidity * sqrtPrice / 2^64`.
+   * The range's liquidity: the program's position. An amount of SOL is
+   * `liquidity * sqrtPrice / 2^64`.
    */
   readonly liquidity: bigint;
   /** What the pool counts as active at its price: `liquidity` inside the range, 0 outside. */

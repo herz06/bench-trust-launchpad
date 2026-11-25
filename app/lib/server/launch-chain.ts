@@ -13,6 +13,7 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   DLMM_POOL_DISCRIMINATOR,
@@ -27,7 +28,6 @@ import {
   getCloseSaleInstructionAsync,
   getGlobalDecoder,
   getGlobalSize,
-  getLaunchInstructionAsync,
   getLaunchRecordDecoder,
   getLaunchRecordSize,
   getPayoutInstruction,
@@ -49,7 +49,6 @@ import {
   type TokenState,
 } from "../../generated/bench";
 import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
-import { findLaunchAddresses } from "../launch-addresses";
 import type { PacedSender } from "./chain-history";
 import type { AccountReader } from "./token-chain";
 
@@ -58,46 +57,10 @@ import type { AccountReader } from "./token-chain";
  * (docs/creator-withdrawal-model.md, Closing the trusted sale; Presale and
  * launch 3–4), and what Bench's backend reads to decide which one is due.
  * Nothing here signs or sends: `close_sale` is signed by the owner in their
- * browser and relayed; `launch` and `payout` are permissionless and sent by
- * Bench (bench-sender.ts), or by anyone if Bench is down.
+ * browser and relayed; `dlmm_create_pool`, `dlmm_launch` and `payout` are
+ * permissionless and sent by Bench (bench-sender.ts), or by anyone if Bench
+ * is down.
  */
-
-/**
- * The launch's budget, stated in its version 1 message config (on v1 an unset
- * limit means zero). Measured in LiteSVM on 2026-11-09 against mainnet's
- * DAMM v2 build: 188k–201k compute units, 213k with every future address
- * pre-funded (each costs two more calls), 218k against devnet's build.
- */
-export const LAUNCH_COMPUTE_UNIT_LIMIT = 400_000;
-/**
- * The launch loads DAMM v2 (2.2 MB of program data on mainnet), Token-2022,
- * Bench's program and the SPL Token program.
- */
-export const LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
-/**
- * What the payer lends for DAMM v2's new accounts (about 0.0165 SOL of rent);
- * the launch returns whatever isn't used.
- */
-export const LAUNCH_RENT_BUDGET_LAMPORTS = 50_000_000n;
-
-/**
- * What a launch costs its payer once the unused budget is back: the rent of
- * DAMM v2's accounts, the launch record and the payout vault. About 0.0196
- * SOL on devnet (scripts/close-and-launch-devnet.ts), of which the payout
- * vault's rent comes back when the payouts complete. Rounded up.
- */
-export const LAUNCH_COST_LAMPORTS = 20_000_000n;
-
-/**
- * What bench_payer must hold before a launch is sent: what the launch costs,
- * and the 0.05 SOL it lends for DAMM v2's rent (`rent_budget`), which the
- * same instruction gives back unused. The launch really needs 0.0546 SOL at
- * its peak (the budget and three accounts of its own), so this also covers
- * the fees and leaves the payer's own account rent-exempt. An owner may only
- * close their sale while bench_payer holds this much (close-sale-relay.ts).
- */
-export const LAUNCH_MIN_PAYER_LAMPORTS =
-  LAUNCH_RENT_BUDGET_LAMPORTS + LAUNCH_COST_LAMPORTS;
 
 /** A sale's phase as the program treats it at `now`: a lapsed close counts as open. */
 export function effectivePhase(
@@ -116,56 +79,6 @@ export async function buildCloseSaleInstruction(
 ): Promise<Instruction> {
   return await getCloseSaleInstructionAsync(
     { owner: createNoopSigner(owner) },
-    { programAddress }
-  );
-}
-
-/**
- * `launch` for `owner`'s token `mint`, paid by `payer` (any fee payer: the
- * launch is permissionless). Every account follows from the mint and Bench's
- * DAMM v2 config.
- */
-export async function buildLaunchInstruction(
-  input: {
-    payer: Address;
-    owner: Address;
-    mint: Address;
-    dammConfig: Address;
-    rentBudget?: bigint;
-  },
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<Instruction> {
-  const [tokenState] = await findTokenStatePda(
-    { owner: input.owner },
-    { programAddress }
-  );
-  const a = await findLaunchAddresses(
-    { mint: input.mint, dammConfig: input.dammConfig },
-    { programAddress }
-  );
-  return await getLaunchInstructionAsync(
-    {
-      payer: createNoopSigner(input.payer),
-      tokenState,
-      launchRecord: a.launchRecord,
-      mint: input.mint,
-      tokenVault: a.tokenVault,
-      saleVault: a.saleVault,
-      payoutVault: a.payoutVault,
-      launchPayer: a.launchPayer,
-      launchWsol: a.launchWsol,
-      poolCreator: a.poolCreator,
-      positionNftMint: a.positionNftMint,
-      positionNftAccount: a.positionNftAccount,
-      dammConfig: input.dammConfig,
-      poolAuthority: a.poolAuthority,
-      pool: a.pool,
-      position: a.position,
-      dammTokenAVault: a.dammTokenAVault,
-      dammTokenBVault: a.dammTokenBVault,
-      dammEventAuthority: a.dammEventAuthority,
-      rentBudget: input.rentBudget ?? LAUNCH_RENT_BUDGET_LAMPORTS,
-    },
     { programAddress }
   );
 }
@@ -343,15 +256,15 @@ export async function readLaunchRecord(
   return data ? getLaunchRecordDecoder().decode(data) : null;
 }
 
-/** The program's global settings, as far as the launch and the payout read them. */
+/**
+ * The program's global settings, as far as the close, the launch and the
+ * payout read them. The template, with the starting market cap, is in
+ * Bench's DLMM Pro settings (`readDlmmSettings`).
+ */
 export type LaunchSettings = {
   /** Bench's payer as the settings name it: the tickets' rent goes back to it. */
   benchPayer: Address;
   launchesOpen: boolean;
-  /** Bench's DAMM v2 config; null while the admin hasn't set one. */
-  dammConfig: Address | null;
-  /** The template's M0 in lamports; 0 while the template isn't set. */
-  startingMarketCap: bigint;
 };
 
 /** The launch settings, read at "confirmed"; null if the global settings don't exist. */
@@ -359,27 +272,6 @@ export async function readLaunchSettings(
   reader: Pick<AccountReader, "getAccount">,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<LaunchSettings | null> {
-  return (
-    (await readLaunchConfiguration(reader, programAddress))?.settings ?? null
-  );
-}
-
-/**
- * The launch settings with the switch that says where new launches go,
- * from one read of the global settings: `launchAmm` is `AMM_DAMM_V2` (0) or
- * `AMM_DLMM_PRO` (1), as `set_launch_amm` last set it (0 until then). Null
- * if the global settings don't exist.
- */
-export type LaunchConfiguration = {
-  settings: LaunchSettings;
-  launchAmm: number;
-};
-
-/** The launch configuration, read at "confirmed"; null if the global settings don't exist. */
-export async function readLaunchConfiguration(
-  reader: Pick<AccountReader, "getAccount">,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<LaunchConfiguration | null> {
   const [address] = await findGlobalPda({ programAddress });
   const data = await readProgramAccount(
     reader,
@@ -391,22 +283,16 @@ export async function readLaunchConfiguration(
   if (!data) return null;
   const global = getGlobalDecoder().decode(data);
   return {
-    settings: {
-      benchPayer: global.benchPayer,
-      launchesOpen: global.launchesOpen,
-      dammConfig:
-        global.dammConfig === UNSET_ADDRESS ? null : global.dammConfig,
-      startingMarketCap: global.startingMarketCap,
-    },
-    launchAmm: global.launchAmm,
+    benchPayer: global.benchPayer,
+    launchesOpen: global.launchesOpen,
   };
 }
 
 /**
- * Bench's DLMM Pro settings (`["dlmm_settings"]`: the DLMM Pro template),
- * read at "confirmed"; null until the admin has set one. Whether they are
- * complete and match today's starting market cap is
- * app/lib/dlmm/bench-settings.ts's to say.
+ * Bench's DLMM Pro settings (`["dlmm_settings"]`: the template, with the
+ * starting market cap), read at "confirmed"; null until the admin has set
+ * one. Whether they hold a template is app/lib/dlmm/bench-settings.ts's to
+ * say.
  */
 export async function readDlmmSettings(
   reader: Pick<AccountReader, "getAccount">,
@@ -596,6 +482,46 @@ export type SaleSummary = {
 };
 
 /**
+ * The mints of the retired tokens: those whose launch record doesn't name
+ * DLMM Pro (app/lib/amm/venue.ts: RetiredTokenError). Read once per RPC URL
+ * and program, from one scan of the launch records, and kept for the
+ * process: every launch now is DLMM Pro's, so the set can't grow. A scan
+ * that fails isn't kept; the next call reads again.
+ */
+const retiredMints = new Map<string, Promise<ReadonlySet<Address>>>();
+
+export function listRetiredMints(
+  rpcUrl: string,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<ReadonlySet<Address>> {
+  const key = `${programAddress} ${rpcUrl}`;
+  const kept = retiredMints.get(key);
+  if (kept) return kept;
+  const read = readAccountsOfKind(
+    rpcUrl,
+    programAddress,
+    getLaunchRecordSize(),
+    LAUNCH_RECORD_DISCRIMINATOR
+  ).then((records) => {
+    const decoder = getLaunchRecordDecoder();
+    return new Set(
+      records
+        .map(({ data }) => decoder.decode(data))
+        .filter((record) => record.amm !== AMM_DLMM_PRO)
+        .map((record) => record.mint)
+    );
+  });
+  retiredMints.set(key, read);
+  read.catch(() => retiredMints.delete(key));
+  return read;
+}
+
+/** Forgets the scans so far, as a new process would: for tests. */
+export function forgetRetiredMints(): void {
+  retiredMints.clear();
+}
+
+/**
  * Every token with its trusted sale, in whatever phase its token state
  * stores now (a lapsed close is still stored as closed: see
  * `effectivePhase`). In the order of their closes, the oldest first, and in
@@ -606,6 +532,11 @@ export type SaleSummary = {
  * its size and discriminator and read again, directly, and the phase is taken
  * from that (see `readAccountsOfKind`). A token state in a phase this client
  * doesn't know is left out: what such a sale allows isn't known here.
+ *
+ * A live token that is retired (`listRetiredMints`) is left out too: this
+ * is the one place that hides them, so the market's lists, the token pages,
+ * the leaderboard, the portfolio, the settle job and the index jobs never
+ * see them. Open and closed sales are never left out.
  */
 export async function listSales(
   rpcUrl: string,
@@ -618,32 +549,35 @@ export async function listSales(
     TOKEN_STATE_DISCRIMINATOR
   );
   const decoder = getTokenStateDecoder();
-  return (
-    states
-      // The byte first: a phase this client doesn't know is another phase, not an error.
-      .filter(({ data }) => data[TOKEN_STATE_PHASE_OFFSET] in SalePhase)
-      .map(({ data }) => {
-        const state = decoder.decode(data);
-        return {
-          owner: state.owner,
-          mint: state.mint,
-          number: state.number,
-          phase: state.phase,
-          closedAt: state.closedAt,
-          presaleTotal: state.presaleTotal,
-          depositors: state.depositors,
-        };
-      })
-      .sort((a, b) =>
-        a.closedAt !== b.closedAt
-          ? a.closedAt < b.closedAt
-            ? -1
-            : 1
-          : a.mint < b.mint
-            ? -1
-            : 1
-      )
-  );
+  const sales = states
+    // The byte first: a phase this client doesn't know is another phase, not an error.
+    .filter(({ data }) => data[TOKEN_STATE_PHASE_OFFSET] in SalePhase)
+    .map(({ data }) => {
+      const state = decoder.decode(data);
+      return {
+        owner: state.owner,
+        mint: state.mint,
+        number: state.number,
+        phase: state.phase,
+        closedAt: state.closedAt,
+        presaleTotal: state.presaleTotal,
+        depositors: state.depositors,
+      };
+    });
+  const retired = sales.some(({ phase }) => phase === SalePhase.Live)
+    ? await listRetiredMints(rpcUrl, programAddress)
+    : new Set<Address>();
+  return sales
+    .filter(({ phase, mint }) => phase !== SalePhase.Live || !retired.has(mint))
+    .sort((a, b) =>
+      a.closedAt !== b.closedAt
+        ? a.closedAt < b.closedAt
+          ? -1
+          : 1
+        : a.mint < b.mint
+          ? -1
+          : 1
+    );
 }
 
 /**
@@ -687,33 +621,6 @@ export async function listUnpaidLaunches(
       mint: record.mint,
       unpaidTickets: record.unpaidTickets,
     }))
-    .sort((a, b) => (a.mint < b.mint ? -1 : 1));
-}
-
-/** A live token whose last pull left its restart to `reseed`. */
-export type PendingRestart = { mint: Address; pool: Address };
-
-/**
- * The live tokens whose launch record says a restart is pending, in mint
- * order (docs/creator-withdrawal-model.md, Pull and restart 4). Every launch
- * record is found by its size and discriminator and read again, directly; the
- * flag is taken from that (see `readAccountsOfKind`).
- */
-export async function listPendingRestarts(
-  rpcUrl: string,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<PendingRestart[]> {
-  const records = await readAccountsOfKind(
-    rpcUrl,
-    programAddress,
-    getLaunchRecordSize(),
-    LAUNCH_RECORD_DISCRIMINATOR
-  );
-  const decoder = getLaunchRecordDecoder();
-  return records
-    .map(({ data }) => decoder.decode(data))
-    .filter((record) => record.restartPending)
-    .map((record) => ({ mint: record.mint, pool: record.pool }))
     .sort((a, b) => (a.mint < b.mint ? -1 : 1));
 }
 

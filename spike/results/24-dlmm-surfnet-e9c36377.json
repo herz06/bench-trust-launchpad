@@ -4,155 +4,156 @@
   "chain": "a local surfnet after the DLMM Pro end-to-end tests (tests/dlmm-e2e/)",
   "dlmmProgramSha256": "e9c36377e00eb2317df16c81180e7b922ae0c82bc76b8be5880934c0f98dd9d9",
   "seen": {
-    "transactions": 551,
+    "transactions": 683,
     "failedTransactions": 0,
     "instructions": {
-      "dlmm_create_pool": 23,
-      "dlmm_launch": 22,
-      "dlmm_withdraw_all": 11,
-      "dlmm_claim_fees": 7,
-      "dlmm_collect_fees": 7
+      "dlmm_create_pool": 40,
+      "dlmm_launch": 40,
+      "dlmm_withdraw_all": 26,
+      "dlmm_claim_fees": 14,
+      "dlmm_collect_fees": 19
     },
-    "calls": 186,
-    "pools": 23,
-    "poolTransactions": 111,
+    "releaseALaunchSteps": 4,
+    "calls": 402,
+    "pools": 40,
+    "poolTransactions": 242,
     "trades": {
-      "simulated": 138,
-      "landed": 111,
-      "refused": 27
+      "simulated": 240,
+      "landed": 196,
+      "refused": 44
     },
     "instructionsByWhereThePoolStood": {
       "dlmm_claim_fees: an opened pool: what waits, and nothing from DLMM Pro": 1,
-      "dlmm_claim_fees: the fees": 6,
-      "dlmm_collect_fees: the fees": 7,
-      "dlmm_create_pool: the pool and the position": 23,
-      "dlmm_launch: the supply and the trusted sale's buy": 22,
-      "dlmm_withdraw_all: everything out, the sale into an order at the floor, the tokens back": 8,
-      "dlmm_withdraw_all: less than twice the order in the position: the fees only, the rest stays": 1,
-      "dlmm_withdraw_all: on the floor: the fees only": 2
+      "dlmm_claim_fees: the fees": 13,
+      "dlmm_collect_fees: the fees": 19,
+      "dlmm_create_pool: the pool and the position": 40,
+      "dlmm_launch: the supply and the trusted sale's buy": 40,
+      "dlmm_withdraw_all: everything out, the sale into an order at the floor, the tokens back": 21,
+      "dlmm_withdraw_all: less than twice the order in the position: the fees only, the rest stays": 2,
+      "dlmm_withdraw_all: on the floor: the fees only": 3
     },
-    "callsBuiltFromTheChainAlone": 148,
+    "callsBuiltFromTheChainAlone": 320,
     "callsGivenTheirOwnAmountOrTickArrays": {
-      "dlmm_launch, swap: its tick arrays follow from the pool once the supply is in (its amount is the whole presale, as the token's state keeps it)": 22,
-      "dlmm_withdraw_all, add_liquidity_imbalance: its amount is what the vault holds once the order is cancelled": 8,
-      "dlmm_withdraw_all, swap: its tick arrays follow from the pool once the order stands in it (its amount is the lesser of the template's sale and half the vault after the removal, from the vault's balance before the transaction)": 8
+      "dlmm_launch, swap: its tick arrays follow from the pool once the supply is in (its amount is the whole presale, as the token's state keeps it)": 40,
+      "dlmm_withdraw_all, add_liquidity_imbalance: its amount is what the vault holds once the order is cancelled": 21,
+      "dlmm_withdraw_all, swap: its tick arrays follow from the pool once the order stands in it (its amount is the lesser of the template's sale and half the vault after the removal, from the vault's balance before the transaction)": 21
     }
   },
-  "passed": 4451,
+  "passed": 9206,
   "failed": 0,
   "groups": [
     {
       "part": "1",
       "checks": "instructions: each names the token's own accounts (its record's mint and pool, its token state by its seeds; the first step's pool is the pair's launch pool); a launch finds the whole supply in the vault",
-      "passed": 70,
+      "passed": 139,
       "failed": 0
     },
     {
       "part": "1",
       "checks": "history: each pool's history links up (it starts on its floor; every swap begins where the last one ended; every claim, deposit and removal at the pool's price; positions and orders the token state's)",
-      "passed": 206,
+      "passed": 460,
       "failed": 0
     },
     {
       "part": "1a",
       "checks": "calls: each of Bench's instructions makes the calls it should, in order, for where the pool stood before it (the SDK's interface names them)",
-      "passed": 70,
+      "passed": 139,
       "failed": 0
     },
     {
       "part": "1a",
       "checks": "calls: each call's arguments, decoded with the SDK's interface",
-      "passed": 186,
+      "passed": 402,
       "failed": 0
     },
     {
       "part": "1b",
       "checks": "calls: every account the SDK derives or the interface file fixes is in its place",
-      "passed": 2227,
+      "passed": 4780,
       "failed": 0
     },
     {
       "part": "1b",
       "checks": "calls: every other account is Bench's own (its seeds) or the token's (mint, token state, payer)",
-      "passed": 664,
+      "passed": 1413,
       "failed": 0
     },
     {
       "part": "1c",
       "checks": "calls: the SDK's own instruction, built from the chain alone, is the call byte for byte",
-      "passed": 148,
+      "passed": 320,
       "failed": 0
     },
     {
       "part": "1c",
       "checks": "calls decided inside an instruction: the SDK's instruction, given the call's own tick arrays (and the amount only the run decides), is the call byte for byte",
-      "passed": 38,
+      "passed": 82,
       "failed": 0
     },
     {
       "part": "2",
       "checks": "pools: every address in Bench's record of the pool is the one the SDK derives (the pool is the pair's launch pool)",
-      "passed": 184,
+      "passed": 320,
       "failed": 0
     },
     {
       "part": "2",
       "checks": "pools: Bench's own addresses are the ones its seeds give (the record, the token state, the position's NFT and the order's, with the record's bumps)",
-      "passed": 23,
+      "passed": 40,
       "failed": 0
     },
     {
       "part": "2",
       "checks": "pools: each account decodes with the SDK's decoders, as the token's own",
-      "passed": 92,
+      "passed": 160,
       "failed": 0
     },
     {
       "part": "2",
       "checks": "pools: the pool is the one Bench creates (a launch pool without a partner; mints, access rule, fee schedule, floor, the top the SDK allows)",
-      "passed": 23,
+      "passed": 40,
       "failed": 0
     },
     {
       "part": "2",
       "checks": "pools: one range, the position's, from the floor's tick to the top's",
-      "passed": 23,
+      "passed": 40,
       "failed": 0
     },
     {
       "part": "2",
       "checks": "pools: the pool stands where its history says (price, tick, the position's liquidity, the bitmap extension)",
-      "passed": 23,
+      "passed": 40,
       "failed": 0
     },
     {
       "part": "2t",
       "checks": "trades landed: the SDK's quote takes the whole amount, and the trader's accounts moved by it and by what the quote pays",
-      "passed": 111,
+      "passed": 196,
       "failed": 0
     },
     {
       "part": "2t",
       "checks": "trades landed: the fee's parts are the swap event's (positions, Meteora, orders, referral, partner; in SOL), and Meteora's is a launch pool's fifth",
-      "passed": 111,
+      "passed": 196,
       "failed": 0
     },
     {
       "part": "2t",
       "checks": "trades landed: the pool afterwards is the SDK's (price, tick, active liquidity), in the event and in the pool the simulation returns",
-      "passed": 111,
+      "passed": 196,
       "failed": 0
     },
     {
       "part": "2t",
       "checks": "trades landed: the swap event, read by the SDK's interface, is this swap's (its pool, side and amount, from the price and tick before, nothing left over)",
-      "passed": 111,
+      "passed": 196,
       "failed": 0
     },
     {
       "part": "2t",
       "checks": "trades refused: the SDK says why, and the simulation is refused for it (an amount left over for 6020, its own error otherwise)",
-      "passed": 27,
+      "passed": 44,
       "failed": 0
     },
     {

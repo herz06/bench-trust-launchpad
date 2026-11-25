@@ -1,6 +1,6 @@
 import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { DAMM_MAX_SQRT_PRICE } from "../launch-template";
+import { MAX_SQRT_PRICE } from "../dlmm/program";
 import { birdeyeChartUrl } from "../market/birdeye-chart";
 import {
   fetchMarketToken,
@@ -31,14 +31,12 @@ import {
 } from "./market-handlers";
 import type { SaleFiguresRead, SaleTemplate } from "./sale-book";
 import {
-  M0,
-  saleMint,
-  saleOwner,
-  SOL,
-  sqrtPriceWith,
-  writeLiveToken,
-  type MarketTestToken,
-} from "./test-market";
+  RECORDED_M0,
+  RECORDED_PULLS,
+  writeDlmmLiveToken,
+  type DlmmTestToken,
+} from "./test-dlmm-market";
+import { addressOf, saleMint, saleOwner, SOL } from "./test-market";
 import { createFakeChain } from "./test-token-chain";
 import type { StoredTokenEvent } from "./token-events-types";
 
@@ -46,9 +44,17 @@ const RATE: SolUsdRate = { usd: 163.42, asOf: 1_762_810_830, stale: false };
 /** When the server read the snapshot from the chain. */
 const READ_AT = 1_762_810_835;
 
-/** TT 12 launched and never bought; TT 7 holds 10 SOL and was pulled once before. */
-let fresh: MarketTestToken;
-let trusted: MarketTestToken;
+/**
+ * Two tokens on DLMM Pro, each in a pool as the real program left it
+ * (test-dlmm-market.ts; anchor/programs/bench/tests/fixtures/dlmm.vectors.json):
+ * TT 12 on its floor, the token's starting price, where a pull leaves a
+ * pool (pulls[1]); TT 7 after a buy of 100 SOL (pulls[6], before that
+ * pull), pulled once before.
+ */
+const ON_THE_FLOOR = RECORDED_PULLS[1];
+const AFTER_100_SOL = RECORDED_PULLS[6];
+let fresh: DlmmTestToken;
+let trusted: DlmmTestToken;
 let snapshot: ReadSnapshot | null;
 let solUsd: SolUsdRate | null;
 let chart: ChartSource;
@@ -70,7 +76,7 @@ let asked: { snapshot: number; solUsd: number };
 let listed: Map<string, SaleToken>;
 /** Each of those sales' figures, by the same; a missing one can't be read. */
 let figures: Map<string, SaleFiguresRead>;
-/** The launch template as the program's settings have it; null while they can't be read. */
+/** The launch template as Bench's DLMM Pro settings have it; null while they can't be read. */
 let template: SaleTemplate | null;
 /** The sales whose owner is confirmed, by number as text. */
 let confirmedSales: Set<string>;
@@ -180,12 +186,21 @@ const trustedPulls = () => [
 
 beforeEach(async () => {
   const chain = createFakeChain();
-  fresh = await writeLiveToken(chain, { number: 12 });
-  trusted = await writeLiveToken(chain, {
+  // Each under the mint and pool a test token of its number has, so that
+  // no other test's token of the record shares them.
+  fresh = await writeDlmmLiveToken(chain, {
+    number: 12,
+    state: ON_THE_FLOOR,
+    vaultTokens: BigInt(ON_THE_FLOOR.vaultTokens),
+    as: { mint: addressOf(1, 12), pool: addressOf(2, 12) },
+  });
+  trusted = await writeDlmmLiveToken(chain, {
     number: 7,
-    sol: 10n * SOL,
+    state: AFTER_100_SOL,
+    vaultTokens: BigInt(AFTER_100_SOL.vaultTokens),
     pulls: 1,
     lastPullAt: 1_762_800_000n,
+    as: { mint: addressOf(1, 7), pool: addressOf(2, 7) },
   });
   // The snapshot as the chain's reader makes it.
   snapshot = {
@@ -216,7 +231,9 @@ beforeEach(async () => {
   // No token's sale runs, unless a test opens one.
   listed = new Map();
   figures = new Map();
-  template = { startingMarketCap: M0 };
+  // New launches go to DLMM Pro, in pools of tick spacing 32: the template
+  // the record's launches were made under.
+  template = { startingMarketCap: RECORDED_M0, dlmmTickSpacing: 32 };
   confirmedSales = new Set();
   saleAsked = [];
   // Birdeye has no figures for either token, unless a test gives some.
@@ -249,23 +266,25 @@ const trustedAnswer = () => ({
   number: 7,
   mint: trusted.mint,
   pool: trusted.pool,
-  // 50 SOL * 1.2^2 = 72 SOL for 21,000,000 tokens.
-  price: { usd: "0.000560297", sol: "0.000003428571428" },
+  // The recorded pool's sqrt price, 2,539,147,242,285,326,632 in Q64.64,
+  // squared: 0.0000189468 SOL a token, 397.88 SOL for 21,000,000 tokens.
+  price: { usd: "0.00309629", sol: "0.000018946819890" },
   marketCap: {
-    usd: "11766.2",
-    sol: "71.999999999",
-    lamports: "71999999999",
+    usd: "65022.1",
+    sol: "397.883217703",
+    lamports: "397883217703",
   },
-  // What a pull would take: the position's 10 SOL, less the 1.5% fee its
-  // price drop pays on the anchor's 0.001 SOL.
+  // What a pull would take: what the real program's pull from that pool
+  // took, the position's SOL less Meteora's part of the fee on its order.
   trustedWith: {
-    usd: "1634.20",
-    sol: "9.999985000",
-    lamports: "9999985000",
+    usd: "16096.9",
+    sol: "98.499996249",
+    lamports: "98499996249",
   },
   launchedAt: 1_800_000_600,
   ownerConfirmed: true,
-  presaleTokens: "796036174716",
+  // What the record's 1 SOL sale bought (launches[3]).
+  presaleTokens: "204796933639",
   connections: 12,
   pulls: 1,
   lastPullAt: 1_762_800_000,
@@ -274,18 +293,23 @@ const trustedAnswer = () => ({
   trend: null,
 });
 
-/** TT 12 at the starting price. */
+/** TT 12 at the starting price: its floor. */
 const freshAnswer = () => ({
   number: 12,
   mint: fresh.mint,
   pool: fresh.pool,
-  price: { usd: "0.000389095", sol: "0.000002380952380" },
-  // The template's 50 SOL, to the lamport the square root rounds off.
-  marketCap: { usd: "8171.00", sol: "49.999999999", lamports: "49999999999" },
+  price: { usd: "0.000778327", sol: "0.000004762737562" },
+  // The floor DLMM Pro's price grid puts nearest the template's 100 SOL:
+  // 100.017488818 SOL (docs/dlmm-pro.md, section 2, item 1).
+  marketCap: {
+    usd: "16344.9",
+    sol: "100.017488818",
+    lamports: "100017488818",
+  },
   trustedWith: { usd: "0.00000", sol: "0.000000000", lamports: "0" },
   launchedAt: 1_800_000_600,
   ownerConfirmed: true,
-  presaleTokens: "796036174716",
+  presaleTokens: "204796933639",
   connections: 3,
   pulls: 0,
   lastPullAt: null,
@@ -430,14 +454,15 @@ describe("GET /api/market/tokens", () => {
   });
 
   test("every big number travels as a decimal string, written out in full", async () => {
-    // A token at DAMM v2's maximum price: no pool gets there, but nothing
-    // may turn into an exponent or lose a digit on the way.
+    // A token at DLMM Pro's highest price (MAX_SQRT_PRICE): no pool gets
+    // there, but nothing may turn into an exponent or lose a digit on the
+    // way.
     const max = snapshot!.tokens[0];
     snapshot = {
       tokens: [
         {
           ...max,
-          sqrtPrice: DAMM_MAX_SQRT_PRICE,
+          sqrtPrice: MAX_SQRT_PRICE,
           marketCapLamports: 387_367_064_988_454_965_950_057_776_930_949_999n,
           trustedWithLamports: (1n << 64n) - 1n,
         },
@@ -450,7 +475,7 @@ describe("GET /api/market/tokens", () => {
     const [token] = (JSON.parse(text) as MarketTokensPayload).tokens;
     expect(token.price).toEqual({
       usd: "3014450000000000000",
-      sol: "18446050713735950.759526560806235",
+      sol: "18446050711097703.529776342892403",
     });
     expect(token.marketCap).toEqual({
       usd: "63303500000000000000000000000",
@@ -638,9 +663,11 @@ describe("GET /api/market/tokens", () => {
 
   test("when a token launched, by the program's clock", async () => {
     const chain = createFakeChain();
-    const early = await writeLiveToken(chain, {
+    const early = await writeDlmmLiveToken(chain, {
       number: 3,
+      state: AFTER_100_SOL,
       launchedAt: 1_762_700_000n,
+      as: { mint: addressOf(1, 3), pool: addressOf(2, 3) },
     });
     snapshot = {
       ...(await readMarketSnapshot({
@@ -907,9 +934,18 @@ describe("GET /api/market/tokens/<number>", () => {
     expect(errors).toEqual(["[market] token failed"]);
   });
 
-  test("the price follows the curve: 50 SOL in the position, four times the starting market cap", async () => {
+  test("the figures are the pool's own: a pool the real program's pull took 53.131052542 SOL from", async () => {
+    // pulls[0], as the pool stood before that pull: its price, the market
+    // cap at it, and what the pull took, the position's SOL less Meteora's
+    // part of the fee on the pull's own order.
+    const pull = RECORDED_PULLS[0];
     const chain = createFakeChain();
-    const token = await writeLiveToken(chain, { number: 3, sol: 50n * SOL });
+    const token = await writeDlmmLiveToken(chain, {
+      number: 3,
+      state: pull,
+      vaultTokens: BigInt(pull.vaultTokens),
+      as: { mint: addressOf(1, 3), pool: addressOf(2, 3) },
+    });
     snapshot = {
       ...(await readMarketSnapshot({
         reader: chain.reader,
@@ -917,25 +953,32 @@ describe("GET /api/market/tokens/<number>", () => {
       })),
       readAt: READ_AT,
     };
-    expect(snapshot.tokens[0].sqrtPrice).toBe(sqrtPriceWith(50n * SOL));
+    expect(snapshot.tokens[0].sqrtPrice).toBe(BigInt(pull.before.sqrtPrice));
     const body = (await (
       await handleMarketToken("3", deps())
     ).json()) as MarketLiveTokenPayload;
-    expect(body.token.marketCap).toEqual({
-      usd: "32684.0",
-      sol: "199.999999999",
-      lamports: "199999999999",
+    expect(body.token).toMatchObject({
+      number: 3,
+      mint: token.mint,
+      pool: token.pool,
+      restartPending: false,
+      atMinimum: false,
     });
-    // The position's 50 SOL, less the 1.5% fee the pull's price drop pays
-    // on the anchor's 0.005 SOL.
+    // Its sqrt price, 1,949,328,253,054,228,887 in Q64.64, squared, for
+    // 21,000,000 tokens.
+    expect(body.token.marketCap).toEqual({
+      usd: "38322.6",
+      sol: "234.503756757",
+      lamports: "234503756757",
+    });
     expect(body.token.trustedWith).toEqual({
-      usd: "8170.99",
-      sol: "49.999925000",
-      lamports: "49999925000",
+      usd: "8682.68",
+      sol: "53.131052542",
+      lamports: "53131052542",
     });
     expect(body.token.price).toEqual({
-      usd: "0.00155638",
-      sol: "0.000009523809523",
+      usd: "0.00182489",
+      sol: "0.000011166845559",
     });
   });
 });
@@ -1177,12 +1220,14 @@ describe("a token's pulls, in its own route", () => {
 
   test("each stored pull with its time and what it paid, oldest first; other events aren't pulls", async () => {
     stored.set(trusted.mint, [
-      storedPull(trusted.mint, 1, {
-        paidLamports: 2_972_994n,
-        restartPending: true,
-      }),
-      // A restart, a claim and a transaction that couldn't be read: not pulls.
-      { ...storedPull(trusted.mint, 0), kind: "reseeded", pullNumber: null },
+      // A pull on DLMM Pro never leaves a restart owed.
+      storedPull(trusted.mint, 1, { paidLamports: 2_972_994n }),
+      // A collection, a claim and a transaction that couldn't be read: not pulls.
+      {
+        ...storedPull(trusted.mint, 0),
+        kind: "fees_collected",
+        pullNumber: null,
+      },
       {
         ...storedPull(trusted.mint, 0),
         kind: "fees_claimed",
@@ -1202,7 +1247,7 @@ describe("a token's pulls, in its own route", () => {
         signature: "pull-1",
         paid: { sol: "0.002972994", lamports: "2972994" },
         kept: { sol: "0.000000000", lamports: "0" },
-        restartPending: true,
+        restartPending: false,
       },
       {
         number: 2,
@@ -1411,7 +1456,7 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     figures.set(String(number), {
       phase: SalePhase.Open,
       closedAt: 0n,
-      presaleTotal: 2n * SOL,
+      presaleTotal: SOL,
       depositors: 3,
       readAt: FIGURES_AT,
       stale: false,
@@ -1425,30 +1470,33 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     projected: NonNullable<MarketSale["projected"]>;
   };
 
-  /** TT 31's open sale with 2 SOL in it, as the route answers it at 163.42 dollars a SOL. */
+  /** TT 31's open sale with 1 SOL in it, as the route answers it at 163.42 dollars a SOL. */
   const openAnswer = (): WithTemplate => ({
     number: 31,
     mint: saleMint(31),
     phase: "open",
     launched: false,
-    committed: { usd: "326.840", sol: "2.000000000", lamports: "2000000000" },
+    committed: { usd: "163.420", sol: "1.000000000", lamports: "1000000000" },
     depositors: 3,
     closedAt: null,
     ownerConfirmed: false,
+    // Not the settings' 100 SOL: the floor DLMM Pro's price grid puts
+    // nearest it.
     startingMarketCap: {
-      usd: "8171.00",
-      sol: "50.000000000",
-      lamports: "50000000000",
+      usd: "16344.9",
+      sol: "100.017488818",
+      lamports: "100017488818",
     },
     projected: {
-      // (50 + 1.97)^2 / 50 SOL: the 2 SOL after the pool's 1.5% fee.
+      // Where the real program's 1 SOL launch left the pool (launches[3]):
+      // its sqrt price, 1,285,595,008,042,976,653, squared.
       marketCap: {
-        usd: "8827.56",
-        sol: "54.017617999",
-        lamports: "54017617999",
+        usd: "16668.4",
+        sol: "101.997189372",
+        lamports: "101997189372",
       },
-      // What DAMM v2 gave a 2 SOL sale in the program's tests: 3.79% of the supply.
-      tokens: "796036174716",
+      // What that launch bought: 0.98% of the supply.
+      tokens: "204796933639",
     },
   });
 
@@ -1520,37 +1568,43 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       lamports: "0",
     });
     expect(sale.depositors).toBe(0);
-    // The template's 50 SOL itself, not a lamport less.
+    // The floor's market cap itself: the start the page shows.
     expect(sale.projected).toEqual({
       marketCap: sale.startingMarketCap!,
       tokens: "0",
     });
-    expect(sale.startingMarketCap?.lamports).toBe("50000000000");
+    expect(sale.startingMarketCap?.lamports).toBe("100017488818");
   });
 
   test("the projection follows what is committed and the template that is set", async () => {
-    // The 0.001 SOL minimum, as the real DAMM v2 opened such a sale.
+    // The 0.001 SOL minimum, as the real program opened such a sale
+    // (launches[0]: its pool's sqrt price after the buy, squared, and the
+    // tokens it bought).
     sell({ presaleTotal: 1_000_000n, depositors: 1 });
     expect((await saleOf()).projected).toEqual({
       marketCap: {
-        usd: "8171.32",
-        sol: "50.001970019",
-        lamports: "50001970019",
+        usd: "16345.2",
+        sol: "100.019458828",
+        lamports: "100019458828",
       },
-      tokens: "413691850",
+      tokens: "206811793",
     });
-    // TT 15's template on devnet: 0.5 SOL, and a sale of 0.02 SOL.
-    template = { startingMarketCap: SOL / 2n };
-    sell({ presaleTotal: SOL / 50n });
-    const small = await saleOf();
-    expect(small.startingMarketCap?.lamports).toBe("500000000");
-    expect(small.projected).toEqual({
+    // Another template: the same 100 SOL in pools of tick spacing 64,
+    // whose grid puts the floor at 99.697960348 SOL. A sale of 1 SOL there
+    // is the buy of 1 SOL Meteora's SDK quotes from such a floor
+    // (sdk-parity.vectors.json, state "fresh" at tick spacing 64: the price
+    // after it, squared, and what it hands out).
+    template = { startingMarketCap: RECORDED_M0, dlmmTickSpacing: 64 };
+    sell({ presaleTotal: SOL });
+    const other = await saleOf();
+    expect(other.startingMarketCap?.lamports).toBe("99697960348");
+    expect(other.projected).toEqual({
       marketCap: {
-        usd: "88.2756",
-        sol: "0.540176179",
-        lamports: "540176179",
+        usd: "16616.2",
+        sol: "101.677691992",
+        lamports: "101677691992",
       },
-      tokens: "796036174716",
+      tokens: "205446879276",
     });
   });
 
@@ -1682,7 +1736,7 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
     ];
     for (const breakIt of unreadable) {
       sell();
-      template = { startingMarketCap: M0 };
+      template = { startingMarketCap: RECORDED_M0, dlmmTickSpacing: 32 };
       breakIt();
       const response = await handleMarketToken("31", deps());
       expect(response.status).toBe(503);
@@ -1699,7 +1753,7 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
       undefined,
       50_000_000_000,
       "template",
-      [M0],
+      [RECORDED_M0],
       {},
       { startingMarketCap: undefined },
       { startingMarketCap: 50_000_000_000 },
@@ -1905,8 +1959,15 @@ describe("GET /api/market/tokens/<number>, for a token whose trusted sale runs",
           Promise.reject(new Error(`fetch failed: ${SECRET_RPC_URL}`)),
       },
       // A starting market cap no template can have: no projection is made up.
-      { template: async () => ({ startingMarketCap: 98_240n * SOL }) },
-      { template: async () => ({ startingMarketCap: 0n }) },
+      {
+        template: async () => ({
+          startingMarketCap: 98_240n * SOL,
+          dlmmTickSpacing: 32,
+        }),
+      },
+      {
+        template: async () => ({ startingMarketCap: 0n, dlmmTickSpacing: 32 }),
+      },
     ];
     for (const overrides of failing) {
       errors.length = 0;

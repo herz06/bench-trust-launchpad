@@ -110,14 +110,10 @@ describe("Bench's events in recorded logs", () => {
     });
   });
 
-  test("a restart: what the finishing sell brought", () => {
-    const { events, readable } = readBenchEvents(recorded.restart.logMessages);
-    expect(readable).toBe(true);
-    expect(events).toHaveLength(1);
-    expect(events[0]).toMatchObject({
-      kind: "reseeded",
-      mint: TT15,
-      lamports: 16_472n,
+  test("a restart from before DLMM Pro: its event is none of the three stored, and is passed over", () => {
+    expect(readBenchEvents(recorded.restart.logMessages)).toEqual({
+      events: [],
+      readable: true,
     });
   });
 
@@ -132,9 +128,13 @@ describe("Bench's events in recorded logs", () => {
 });
 
 describe("only the token asked for", () => {
+  // The recorded collection, and one of another token's in the same
+  // transaction.
   const both = [
     ...recorded.collection.logMessages,
-    ...recorded.restart.logMessages,
+    `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
+    collectedLine(TT15, 2_000n),
+    `Program ${BENCH_PROGRAM_ADDRESS} success`,
   ];
 
   test("a transaction with instructions for two tokens gives both events", () => {
@@ -142,14 +142,14 @@ describe("only the token asked for", () => {
     expect(readable).toBe(true);
     expect(events.map((event) => [event.kind, event.mint])).toEqual([
       ["fees_collected", TT10],
-      ["reseeded", TT15],
+      ["fees_collected", TT15],
     ]);
   });
 
   test("with a mint, only that token's", () => {
     expect(
-      readBenchEvents(both, { mint: TT15 }).events.map((event) => event.kind)
-    ).toEqual(["reseeded"]);
+      readBenchEvents(both, { mint: TT15 }).events.map((event) => event.mint)
+    ).toEqual([TT15]);
     expect(
       readBenchEvents(both, { mint: TT10 }).events.map((event) => event.kind)
     ).toEqual(["fees_collected"]);

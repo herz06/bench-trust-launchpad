@@ -121,7 +121,7 @@ describe("a buy the pool can't fill", () => {
     );
   });
 
-  test("a pool without a line (DAMM v2's: none, or not said) refuses no buy for its size", () => {
+  test("a pool without a line (none, or not said) refuses no buy for its size", () => {
     for (const maxBuy of [null, undefined])
       for (const amountIn of [SOL, 10n ** 15n]) {
         const attempt = buy({

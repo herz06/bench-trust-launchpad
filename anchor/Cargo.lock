@@ -669,7 +669,6 @@ dependencies = [
  "anchor-spl",
  "bytemuck",
  "cpi_probe",
- "damm_stand_in",
  "dlmm_stand_in",
  "litesvm",
  "p256",
@@ -1159,13 +1158,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "damm_stand_in"
-version = "0.1.0"
-dependencies = [
- "anchor-lang",
 ]
 
 [[package]]

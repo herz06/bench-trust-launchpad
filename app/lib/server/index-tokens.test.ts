@@ -12,15 +12,15 @@ import {
   type LiveLaunch,
   type PullVerdictName,
 } from "./index-tokens";
+import { address, landed, type Ran } from "./test-bench-actions";
 import {
-  address,
-  landed,
-  ranClaim,
-  ranCollect,
-  ranPull,
-  ranReseed,
-  type Ran,
-} from "./test-bench-actions";
+  asRan,
+  dlmmNames,
+  ranDlmmClaim,
+  ranDlmmCollect,
+  ranDlmmPull,
+  type DlmmRunOptions,
+} from "./test-dlmm-actions";
 import type { TokenEventsRpc } from "./token-events";
 import { createMemoryTokenEventStore } from "./token-events-store";
 import type {
@@ -77,7 +77,6 @@ function token(
       pool: address(seed + 100),
       pulls,
       lastPullAt: pulls > 0 ? START : null,
-      restartPending: false,
       // The record's first transaction created it.
       launchedAt: timeOf(history[0]?.slot ?? 0n),
       ...launch,
@@ -119,6 +118,8 @@ type Scenario = {
   )[];
   now?: bigint;
   maxTransactions?: number;
+  /** The retired tokens' mints, as the chain's one scan of the launch records gives them; none if absent. "unreadable": the scan fails. */
+  retired?: readonly Address[] | "unreadable";
 };
 
 function dependencies(scenario: Scenario) {
@@ -209,6 +210,10 @@ function dependencies(scenario: Scenario) {
   };
   const deps: IndexDependencies = {
     listLiveTokens: async () => scenario.tokens.map(({ mint }) => ({ mint })),
+    async retiredMints() {
+      if (scenario.retired === "unreadable") throw failing();
+      return new Set(scenario.retired ?? []);
+    },
     async launchRecord(mint) {
       const entry = scenario.tokens.find((one) => one.mint === mint)!;
       if (entry.broken) throw failing();
@@ -270,19 +275,33 @@ function dependencies(scenario: Scenario) {
   return { deps, calls };
 }
 
-const pulled = (mint: Address, pulls: number, paid = 2_000_000_000n) =>
-  ranPull({ mint, pulls, paid });
+/**
+ * Bench's DLMM Pro instructions for `mint` as they ran
+ * (test-dlmm-actions.ts), each with everything it called and its event in
+ * the program's call to itself.
+ */
+const NAMES = await dlmmNames();
+const dlmmPulled = (
+  mint: Address,
+  pulls: number,
+  paid = 2_000_000_000n,
+  options: DlmmRunOptions = {}
+) => asRan(ranDlmmPull(NAMES, { mint, pulls, paid, ...options }).call);
+const dlmmClaimed = ({ mint }: { mint: Address }) =>
+  asRan(ranDlmmClaim(NAMES, { mint }).call);
+const dlmmCollected = ({ mint }: { mint: Address }) =>
+  asRan(ranDlmmCollect(NAMES, { mint }).call);
 
 const TT_A = () =>
   token(1, 2, [
     { name: "launch-a", slot: 10n },
-    { name: "pull-a1", slot: 20n, ran: [pulled(address(1), 1)] },
-    { name: "claim-a", slot: 30n, ran: [ranClaim({ mint: address(1) })] },
-    { name: "pull-a2", slot: 40n, ran: [pulled(address(1), 2)] },
+    { name: "pull-a1", slot: 20n, ran: [dlmmPulled(address(1), 1)] },
+    { name: "claim-a", slot: 30n, ran: [dlmmClaimed({ mint: address(1) })] },
+    { name: "pull-a2", slot: 40n, ran: [dlmmPulled(address(1), 2)] },
   ]);
 const TT_B = () =>
   token(2, 1, [
-    { name: "pull-b1", slot: 25n, ran: [pulled(address(2), 1, 77n)] },
+    { name: "pull-b1", slot: 25n, ran: [dlmmPulled(address(2), 1, 77n)] },
   ]);
 
 /** Nothing printed names a transaction or a validator, or holds anything of an error. */
@@ -334,7 +353,7 @@ describe("a run", () => {
       tokenVault: address(250),
       solVault: address(102),
       paidLamports: 77n,
-      keptLamports: 7n,
+      keptLamports: 0n,
     });
     expect(await store.uncheckedPulls()).toEqual([]);
     expect(await store.checks()).toHaveLength(3);
@@ -370,7 +389,7 @@ describe("a run", () => {
     // Its launch record is read, and then the node fails to list its
     // transactions.
     const unlisted = token(4, 1, [
-      { name: "pull-d1", slot: 35n, ran: [pulled(address(4), 1)] },
+      { name: "pull-d1", slot: 35n, ran: [dlmmPulled(address(4), 1)] },
     ]);
     const tokens = [broken, TT_B(), noRecord, unlisted];
     const { deps } = dependencies({ tokens });
@@ -509,7 +528,7 @@ describe("what the launch record counts and the database doesn't hold", () => {
           name: `naming-${at}`,
           slot: BigInt(10 + at),
         })),
-        { name: "pull-behind", slot: 30n, ran: [pulled(address(5), 1)] },
+        { name: "pull-behind", slot: 30n, ran: [dlmmPulled(address(5), 1)] },
       ],
       { lastPullAt: timeOf(30n) }
     );
@@ -550,12 +569,16 @@ describe("what the launch record counts and the database doesn't hold", () => {
           name: `naming-${at}`,
           slot: 20n,
         })),
-        { name: "the-pull", slot: 30n, ran: [pulled(address(8), 1)] },
-        { name: "claim-h", slot: 40n, ran: [ranClaim({ mint: address(8) })] },
+        { name: "the-pull", slot: 30n, ran: [dlmmPulled(address(8), 1)] },
+        {
+          name: "claim-h",
+          slot: 40n,
+          ran: [dlmmClaimed({ mint: address(8) })],
+        },
         {
           name: "collect-h",
           slot: 50n,
-          ran: [ranCollect({ mint: address(8) })],
+          ran: [dlmmCollected({ mint: address(8) })],
         },
       ],
       { lastPullAt: timeOf(30n) }
@@ -600,7 +623,7 @@ describe("what the launch record counts and the database doesn't hold", () => {
       2,
       [
         { name: "launch-i", slot: 10n },
-        { name: "pull-i2", slot: 9_000n, ran: [pulled(address(9), 2)] },
+        { name: "pull-i2", slot: 9_000n, ran: [dlmmPulled(address(9), 2)] },
       ],
       { lastPullAt: timeOf(9_000n) }
     );
@@ -618,7 +641,7 @@ describe("what the launch record counts and the database doesn't hold", () => {
     entry.history.push({
       name: "pull-i3",
       slot: 14_000n,
-      ran: [pulled(address(9), 3)],
+      ran: [dlmmPulled(address(9), 3)],
     });
     entry.launch.pulls = 3;
     entry.launch.lastPullAt = timeOf(14_000n);
@@ -677,66 +700,6 @@ describe("what the launch record counts and the database doesn't hold", () => {
       "tokens whose list of transactions the node didn't give whole, or whose block didn't hold what the list named (reading stopped there): 1"
     );
     expect(printed[at + 1]).toBe(`  ${entry.mint}`);
-  });
-
-  test("stored restarts that don't match the launch record", async () => {
-    const entry = token(
-      6,
-      1,
-      [
-        {
-          name: "pull-pending",
-          slot: 20n,
-          ran: [ranPull({ mint: address(6), pulls: 1, restartPending: true })],
-        },
-      ],
-      // The record says no restart is owed, and no `reseed` is listed.
-      { restartPending: false }
-    );
-    const { deps } = dependencies({ tokens: [entry] });
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
-    const at = printed.indexOf(
-      "tokens whose stored restarts don't match the launch record: 1"
-    );
-    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
-
-    // With the restart listed, they match.
-    entry.history.push({
-      name: "reseed",
-      slot: 25n,
-      ran: [ranReseed({ mint: address(6) })],
-    });
-    printed.length = 0;
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
-  });
-
-  test("a restart that became final while the token was read is no mismatch", async () => {
-    const entry = token(
-      6,
-      1,
-      [
-        {
-          name: "pull-pending",
-          slot: 20n,
-          ran: [ranPull({ mint: address(6), pulls: 1, restartPending: true })],
-        },
-        { name: "reseed", slot: 25n, ran: [ranReseed({ mint: address(6) })] },
-      ],
-      { restartPending: true }
-    );
-    const { deps } = dependencies({ tokens: [entry] });
-    const record = deps.launchRecord;
-    let asked = 0;
-    deps.launchRecord = async (mint) => {
-      const launch = await record(mint);
-      asked += 1;
-      // From the second time on the record has the restart too.
-      return asked > 1 && launch && launch !== "not-final"
-        ? { ...launch, restartPending: false }
-        : launch;
-    };
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
-    expect(asked).toBe(2);
   });
 });
 
@@ -1118,7 +1081,7 @@ describe("findings", () => {
     const scenario: Scenario = {
       tokens: [
         token(2, 1, [
-          { name: "pull-m", slot: noon, ran: [pulled(address(2), 1, 77n)] },
+          { name: "pull-m", slot: noon, ran: [dlmmPulled(address(2), 1, 77n)] },
         ]),
       ],
       verdicts: { "pull-m": "front-run" },
@@ -1166,7 +1129,7 @@ describe("findings", () => {
     const scenario: Scenario = {
       tokens: [
         token(2, 1, [
-          { name: "pull-m", slot: noon, ran: [pulled(address(2), 1, 77n)] },
+          { name: "pull-m", slot: noon, ran: [dlmmPulled(address(2), 1, 77n)] },
         ]),
       ],
       verdicts: { "pull-m": "front-run" },
@@ -1202,14 +1165,14 @@ describe("findings", () => {
         {
           name: "before-midnight",
           slot: slotAt("2027-03-02T23:59:59Z"),
-          ran: [pulled(address(2), 1)],
+          ran: [dlmmPulled(address(2), 1)],
         },
       ]),
       token(3, 1, [
         {
           name: "at-midnight",
           slot: slotAt("2027-03-03T00:00:00Z"),
-          ran: [pulled(address(3), 1)],
+          ran: [dlmmPulled(address(3), 1)],
         },
       ]),
     ];
@@ -1260,27 +1223,24 @@ describe("findings", () => {
 });
 
 describe("transactions that weren't read whole", () => {
-  /** A pull whose logs were cut off before its event, after a collection for another token. */
-  const cutPull = (): Token => {
-    const ran = [
-      ranCollect({ mint: address(2) }),
-      pulled(address(7), 1, 5_000_000_000n),
-    ];
-    return token(7, 1, [
+  /**
+   * A pull whose call to itself is missing, after a collection for another
+   * token: that it ran is known, what it paid isn't.
+   */
+  const pullWithoutItsEvent = (): Token =>
+    token(7, 1, [
       {
-        name: "cut-pull",
+        name: "odd-pull",
         slot: 20n,
-        ran,
-        logs: [
-          ...landed(ran).logMessages.slice(0, ran[0].logs.length + 1),
-          "Log truncated",
+        ran: [
+          dlmmCollected({ mint: address(2) }),
+          dlmmPulled(address(7), 1, 5_000_000_000n, { selfCall: null }),
         ],
       },
     ]);
-  };
 
-  test("a pull whose logs were cut off is stored, checked and counted, and waits for a person", async () => {
-    const tokens = [cutPull()];
+  test("a pull without its own call's event is stored, checked and counted, and waits for a person", async () => {
+    const tokens = [pullWithoutItsEvent()];
     const { deps, calls } = dependencies({ tokens });
     expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
     expect(printed).toContain("transactions read: 1, events stored: 1");
@@ -1289,7 +1249,7 @@ describe("transactions that weren't read whole", () => {
     // It is checked as a pull that paid nothing: every share is larger.
     expect(calls.checkPull).toHaveLength(1);
     expect(calls.checkPull[0]).toMatchObject({
-      signature: "cut-pull",
+      signature: "odd-pull",
       paidLamports: 0n,
       keptLamports: 0n,
     });
@@ -1299,7 +1259,7 @@ describe("transactions that weren't read whole", () => {
   });
 
   test("it keeps waiting in every run and in the report, until it is listed as reviewed", async () => {
-    const scenario: Scenario = { tokens: [cutPull()] };
+    const scenario: Scenario = { tokens: [pullWithoutItsEvent()] };
     const { deps, calls } = dependencies(scenario);
     await indexTokens(deps, { mode: "run" });
     // The next run reads nothing new: what waits is in the database.
@@ -1313,14 +1273,17 @@ describe("transactions that weren't read whole", () => {
     expect(printed).toEqual([
       "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 1 transaction not read whole",
       "",
-      "not read whole: transaction cut-pull",
+      "not read whole: transaction odd-pull",
       "  slot 20",
       `  token ${address(7)}: a pull stored without its amounts`,
+      // A DLMM Pro instruction without its call to itself makes the
+      // transaction unreadable too: a row of its own says so.
+      `  token ${address(7)}: what Bench's program did in it can't be told`,
       "  its logs were cut off, or don't say what its instructions did; once looked at, add to REVIEWED_TRANSACTIONS in app/lib/server/validator-blocklist.ts:",
-      '    { signature: "cut-pull", settles: ["not read whole"], reason: "<what was found>", since: "<today>" },',
+      '    { signature: "odd-pull", settles: ["not read whole"], reason: "<what was found>", since: "<today>" },',
     ]);
 
-    const settled = dependencies({ ...scenario, reviewed: ["cut-pull"] });
+    const settled = dependencies({ ...scenario, reviewed: ["odd-pull"] });
     for (const mode of ["run", "dry-run", "report"] as const)
       expect(await indexTokens(settled.deps, { mode })).toEqual({ ok: true });
   });
@@ -1366,8 +1329,8 @@ describe("transactions that weren't read whole", () => {
 
   test("a finding on a pull without its amounts says so", async () => {
     const scenario: Scenario = {
-      tokens: [cutPull()],
-      verdicts: { "cut-pull": "leak suspected" },
+      tokens: [pullWithoutItsEvent()],
+      verdicts: { "odd-pull": "leak suspected" },
     };
     const { deps } = dependencies(scenario);
     await indexTokens(deps, { mode: "run" });
@@ -1384,7 +1347,7 @@ describe("transactions that weren't read whole", () => {
     printed.length = 0;
     const amountsOnly = dependencies({
       ...scenario,
-      reviewed: [{ signature: "cut-pull", settles: ["not read whole"] }],
+      reviewed: [{ signature: "odd-pull", settles: ["not read whole"] }],
     });
     expect(await indexTokens(amountsOnly.deps, { mode: "report" })).toEqual({
       ok: false,
@@ -1396,7 +1359,7 @@ describe("transactions that weren't read whole", () => {
     printed.length = 0;
     const findingOnly = dependencies({
       ...scenario,
-      reviewed: [{ signature: "cut-pull", settles: ["leak suspected"] }],
+      reviewed: [{ signature: "odd-pull", settles: ["leak suspected"] }],
     });
     expect(await indexTokens(findingOnly.deps, { mode: "report" })).toEqual({
       ok: false,
@@ -1411,7 +1374,7 @@ describe("transactions that weren't read whole", () => {
           ...scenario,
           reviewed: [
             {
-              signature: "cut-pull",
+              signature: "odd-pull",
               settles: ["leak suspected", "not read whole"],
             },
           ],
@@ -1690,5 +1653,100 @@ describe("the command line", () => {
       ["--dry-run", "--check-limit", "5000"],
     ])
       expect(() => parseIndexTokensArguments(args)).toThrow(IndexUsageError);
+  });
+});
+
+describe("a retired token: what the database holds of it waits for nothing", () => {
+  const RETIRED = address(3);
+  /** A retired token's rows, stored before DLMM Pro: a transaction that wasn't read whole, and a pull without a check, landed two hours ago. */
+  async function storeRetiredRows() {
+    const none = {
+      pullNumber: null,
+      paidLamports: null,
+      keptLamports: null,
+      feesLamports: null,
+      benchFeesLamports: null,
+      tokensSold: null,
+      reseedLamports: null,
+      restartPending: null,
+    };
+    const landed = START + 1_000n - 7_200n;
+    await store.record(
+      { mint: RETIRED, signature: "old-odd" as Signature, slot: 30n },
+      [
+        {
+          ...none,
+          signature: "old-odd" as Signature,
+          slot: 30n,
+          blockTime: landed,
+          mint: RETIRED,
+          ordinal: 0,
+          kind: "unreadable",
+        },
+      ]
+    );
+    await store.record(
+      { mint: RETIRED, signature: "old-pull" as Signature, slot: 31n },
+      [
+        {
+          ...none,
+          signature: "old-pull" as Signature,
+          slot: 31n,
+          blockTime: landed,
+          mint: RETIRED,
+          ordinal: 0,
+          kind: "pulled",
+          pullNumber: 1,
+          paidLamports: 5_000_000_000n,
+          keptLamports: 0n,
+          feesLamports: 0n,
+          benchFeesLamports: 0n,
+          tokensSold: 0n,
+          restartPending: false,
+        },
+      ]
+    );
+  }
+
+  test("its rows are left out of a run, a dry run and the report: its pull isn't checked, and nothing waits", async () => {
+    await storeRetiredRows();
+    const { deps, calls } = dependencies({ tokens: [], retired: [RETIRED] });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(calls.checkPull).toHaveLength(0);
+    expect(printed).toContain("pulls checked: 0");
+    expect(printed).toContain("transactions that weren't read whole: 0");
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: true });
+    expect(printed).toContain(
+      "stored pulls a run would check: 0 (and every pull it stores)"
+    );
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
+    expect(printed).toEqual([
+      "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole",
+    ]);
+    // A live token's rows, the same ones, would wait.
+    printed.length = 0;
+    const live = dependencies({ tokens: [], retired: [] });
+    expect(await indexTokens(live.deps, { mode: "report" })).toEqual({
+      ok: false,
+    });
+    expect(printed[0]).toBe(
+      "[index-tokens] report: 0 findings waiting for a decision, 1 pull unchecked for more than an hour, 1 transaction not read whole"
+    );
+  });
+
+  test("which tokens are retired can't be read: a run and a dry run fail, the report says so and shows every row", async () => {
+    await storeRetiredRows();
+    const { deps, calls } = dependencies({ tokens: [], retired: "unreadable" });
+    await expect(indexTokens(deps, { mode: "run" })).rejects.toThrow();
+    await expect(indexTokens(deps, { mode: "dry-run" })).rejects.toThrow();
+    expect(calls.checkPull).toHaveLength(0);
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: false });
+    expect(printed.slice(0, 2)).toEqual([
+      "[index-tokens] which tokens are retired can't be read now: their rows are shown too",
+      "[index-tokens] report: 0 findings waiting for a decision, 1 pull unchecked for more than an hour, 1 transaction not read whole",
+    ]);
+    expect(printed.join("\n")).not.toContain("api-key");
   });
 });

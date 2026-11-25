@@ -416,7 +416,7 @@ describe("what isn't a Bench pool", () => {
     for (const step of [
       TEMPLATE.feeSqrtPriceStepBps - 1,
       TEMPLATE.feeSqrtPriceStepBps + 1,
-      // DAMM v2's step for the same 100 SOL, which starts 0.02% lower.
+      // Another template's step for the same 100 SOL, 0.02% lower.
       15_970,
     ])
       expect(fee((bytes) => bytes.set(le(step, 4), data + 16))).toBe(

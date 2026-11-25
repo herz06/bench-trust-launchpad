@@ -355,6 +355,8 @@ Script 23 holds a record made in LiteSVM against the SDK. This one reads a chain
 
 3,849 checks on the chain as one run of the tests left it on 2026-11-24, in launch pools (188 transactions of Bench's program, 21 pools; on 2026-11-21, after several runs through a config, it was 10,534 checks over 531 transactions and 58 pools). Two differences are known, and it prints them in full: script 23's bitmap extension, and the pool whose access rule a test marked as reached by hand, which no swap in its history came near. A pool can also stand on the floor's price with its tick one below the floor's (a sale back to exactly the floor's price leaves it there); everything here handles it.
 
+**Devnet's own state, 2026-11-24** (`OWN_STATE=devnet-2026-11-24`, `results/24-dlmm-surfnet-devnet-2026-11-24.json`): a surfnet that forks a cluster, with nothing run on it, answers with the cluster's accounts and transactions, so the same checks hold what Bench's program did on the cluster itself. After the first two DLMM Pro launches through Bench's program on devnet (`docs/docs-index.md`, step 12): 370 transactions of Bench's program, 2 pools, 2 first steps and 2 launches, a collection, a claim and 4 pulls (2 full ones, 1 on the floor, 1 with less than twice the order in the position), 12 trades simulated (9 landed, 3 refused for the SDK's reason): 673 checks, none failed, no known difference among them.
+
 It sends nothing and reads no key: it refuses any address but `http://127.0.0.1:<port>`, and its trades are simulations. Its result holds counts only, the same on every run over the same chain; the chain changes with every test run, so there is no `--check`.
 
 ```

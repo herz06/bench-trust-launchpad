@@ -1,8 +1,7 @@
 /**
  * The trading fees a position on Meteora DLMM Pro can claim, worked out
  * from the pool, the position and the two ticks of its range, so a page
- * shows the figure before a claim is sent. The DAMM v2 side is
- * ../claim-fees/claimable.ts.
+ * shows the figure before a claim is sent.
  *
  * DLMM Pro counts fees per unit of liquidity in counters that only grow
  * (and wrap around at 2^128): one for the whole pool, and in every tick

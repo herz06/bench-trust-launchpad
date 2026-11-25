@@ -7,8 +7,8 @@ import {
   shareOfTradeLabel,
 } from "./fee-model";
 
-/** docs/fee-schedule.md, section 1: where each step starts on DAMM v2, in SOL (M0 = 100 SOL). */
-const DAMM_TABLE = [
+/** docs/fee-schedule.md, section 1: where each step starts, in SOL (M0 = 100 SOL). */
+const DOC_TABLE = [
   100, 674, 1_759, 3_354, 5_458, 8_073, 11_198, 14_833, 18_978, 23_633, 28_798,
   34_473, 40_659, 47_354, 54_560, 62_275, 70_501, 79_237, 88_482, 98_238,
 ];
@@ -26,12 +26,12 @@ describe("the Docs page's fee model: DLMM Pro's schedule and split (fee-schedule
     expect(feeLabel(steps[19].feeBps)).toBe("0.36%");
   });
 
-  test("each step starts where the doc says: the start at 100.017 SOL, the floor from 98,232 SOL, every edge the DAMM v2 table's to within 0.02% or a rounding", () => {
+  test("each step starts where the doc says: the start at 100.017 SOL, the floor from 98,232 SOL, every edge the doc's table's to within 0.02% or a rounding", () => {
     expect(steps[0].fromMarketCapSol).toBeCloseTo(100.017, 6);
     expect(Math.round(steps[19].fromMarketCapSol)).toBe(98_231);
     expect(Math.ceil(steps[19].fromMarketCapSol)).toBe(98_232);
     steps.forEach((step, k) => {
-      const table = DAMM_TABLE[k];
+      const table = DOC_TABLE[k];
       expect(
         Math.abs(step.fromMarketCapSol - table)
       ).toBeLessThanOrEqual(Math.max(1, table * 0.0002));

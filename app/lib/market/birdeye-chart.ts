@@ -37,7 +37,7 @@ export function chartThemeForSite(
 export type BirdeyeChartInput = {
   /** The token's mint. */
   mint: string;
-  /** The token's DAMM v2 pool: the chart shows this pair only. */
+  /** The token's pool: the chart shows this pair only. */
   pool: string;
   /** Default: dark. */
   theme?: BirdeyeChartTheme;

@@ -59,7 +59,7 @@ import {
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../app/generated/bench";
-import { decodeDammPool } from "../app/lib/damm-pool";
+import { decodeDlmmPool } from "../app/lib/dlmm/accounts";
 import { serverEnv } from "../app/lib/server/env";
 import {
   createLeaderboard,
@@ -213,7 +213,7 @@ async function ownSum(): Promise<{
         .send()
     ).value;
     if (!poolAccount) refuse(`no pool for TT ${state.number}`);
-    const { sqrtPrice } = decodeDammPool(bytes(poolAccount.data));
+    const { sqrtPrice } = decodeDlmmPool(bytes(poolAccount.data));
     // lamports per base unit = (sqrtPrice / 2^64)^2. A whole token is 10^6
     // base units and a SOL 10^9 lamports: SOL per token, in 10^-15 SOL,
     // is sqrtPrice^2 · 10^12 / 2^128, rounded down; a holding of `amount`

@@ -1,15 +1,19 @@
 use anchor_lang::prelude::*;
 
-/// A launched token's pool and position, one per mint (`["launch", mint]`),
-/// created by `launch`. Later steps (the pull, fee claims) pin the pool and
-/// the position against it.
+/// A launched token's record, one per mint (`["launch", mint]`), created by
+/// `dlmm_launch`. `payout` reads what the launch bought and counts the unpaid
+/// tickets down; the pull and the fee claims read which AMM the token is on
+/// (`amm`), and the pull counts itself here. The pool and the position they
+/// take are the ones the token's DLMM Pro record names (`DlmmPool`), which
+/// `dlmm_launch` copied into `pool` and `position` below.
 #[account]
 pub struct LaunchRecord {
     /// The token's mint.
     pub mint: Pubkey,
-    /// The token's DAMM v2 pool, created through Bench's config.
+    /// The token's pool on Meteora DLMM Pro: the launch pool of the token
+    /// and wrapped SOL.
     pub pool: Pubkey,
-    /// The program-owned position (its NFT belongs to the token state).
+    /// The program's position (its NFT belongs to the token state).
     pub position: Pubkey,
     /// Unix time of the launch.
     pub launched_at: i64,
@@ -21,19 +25,24 @@ pub struct LaunchRecord {
     pub bump: u8,
     /// Bump of the payout vault `["payout_vault", mint]`.
     pub payout_vault_bump: u8,
-    /// Bump of the position NFT mint `["position_nft_mint", mint]`.
+    /// Bump of the mint of the position's NFT,
+    /// `["dlmm_position_nft_mint", mint]`.
     pub position_nft_mint_bump: u8,
-    /// A pull's price drop didn't reach the pool's minimum price, so its
-    /// restart is still owed: `reseed` does it, and until then `withdraw_all`
-    /// is refused. A record from before this field existed reads as false.
+    /// False in every record this program creates, and never read: a pull
+    /// leaves no restart owed. The byte is from the time the program also
+    /// launched on Meteora DAMM v2, where a pull could leave one, and a
+    /// retired token's record may hold 1 here. It stays so that the fields
+    /// after it keep their place.
     pub restart_pending: bool,
     /// Pulls so far.
     pub pulls: u32,
     /// Unix time of the last pull; 0 before the first.
     pub last_pull_at: i64,
-    /// The AMM the token's pool is on: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
-    /// (`docs/dlmm-pro.md`). Taken from the reserved room, so a record from
-    /// before reads as DAMM v2.
+    /// The AMM the token's pool is on: `AMM_DLMM_PRO` in every record this
+    /// program creates. A token that launched on Meteora DAMM v2, while the
+    /// program also launched there, holds 0 here. Such a token is retired
+    /// (devnet has some; mainnet none): every instruction that touches a
+    /// pool refuses its record (`WrongAmm`).
     pub amm: u8,
     /// Room for later steps. All zero for now.
     pub reserved: [u8; 50],

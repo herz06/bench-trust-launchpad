@@ -20,7 +20,8 @@
  *   signed: an address nothing lives at, sent a lamport less than the
  *   minimum; token accounts and a token's mint; programs of each loader on
  *   the surfnet, and a program's data; and any other account a program
- *   owns: one of DAMM v2's the size of a pool, and the Rent sysvar.
+ *   owns: one of DLMM Pro's the size of a pool's header, and the Rent
+ *   sysvar.
  * - Sent past the page's checks (sendTrade with the same transfer), the chain
  *   refuses what the rent rules refuse, at the same edges, in the simulation:
  *   a new wallet a lamport short of its minimum, a wallet left with a lamport
@@ -67,9 +68,9 @@ import {
   type KeyPairSigner,
   type Signature,
 } from "@solana/kit";
-import { DAMM_POOL_SIZE } from "@/app/lib/damm-pool";
+import { DLMM_POOL_HEADER_SIZE } from "@/app/lib/dlmm/accounts";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "@/app/lib/dlmm/program";
 import {
-  DAMM_V2_PROGRAM_ADDRESS,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
@@ -163,14 +164,15 @@ suite(
       (await generateKeyPairSigner()).address;
 
     /**
-     * A new account of DAMM v2's the size of a pool, written with the
-     * cheatcode: an account a program owns, where no pool has to exist.
+     * A new account of DLMM Pro's the size of a pool's header, written
+     * with the cheatcode: an account a program owns, where no pool has to
+     * exist.
      */
     async function poolSized(): Promise<Address> {
       const address = await fresh();
       await writeAccount(RPC!, address, {
-        owner: DAMM_V2_PROGRAM_ADDRESS,
-        data: new Uint8Array(DAMM_POOL_SIZE),
+        owner: DLMM_PRO_PROGRAM_ADDRESS,
+        data: new Uint8Array(DLMM_POOL_HEADER_SIZE),
       });
       return address;
     }
@@ -542,8 +544,8 @@ suite(
         for (const loader of [UPGRADEABLE_LOADER, ...OTHER_LOADERS])
           expect(owners.has(loader)).toBe(true);
 
-        // Any other account a program owns: one of DAMM v2's the size of a
-        // pool, and the Rent sysvar.
+        // Any other account a program owns: one of DLMM Pro's the size of
+        // a pool's header, and the Rent sysvar.
         const others = [await poolSized(), RENT_SYSVAR];
         for (const destination of others) {
           const found = await account(destination);
@@ -557,7 +559,7 @@ suite(
         }
         expect(await balance(member.address)).toBe(before);
         console.log(
-          `[e2e] refused before anything was signed: "${withdrawalErrorMessage(short)}" / "${short.refusal.code}", "token_account" for ${tokenAccount}, "program" for ${programs.length} accounts of programs, "not_a_wallet" for an account of DAMM v2's and the Rent sysvar`
+          `[e2e] refused before anything was signed: "${withdrawalErrorMessage(short)}" / "${short.refusal.code}", "token_account" for ${tokenAccount}, "program" for ${programs.length} accounts of programs, "not_a_wallet" for an account of DLMM Pro's and the Rent sysvar`
         );
       },
       TIMEOUT_MS
@@ -643,7 +645,7 @@ suite(
         expect(system.asked).toEqual([]);
         expect(await balance(member.address)).toBe(SOL);
         console.log(
-          `[e2e] past the page's checks: a new wallet short of ${walletMinimum} lamports → ${JSON.stringify(newWallet.err)}; a wallet left short → ${JSON.stringify(leftShort.err)}; a wallet short of the minimum and the fee → ${JSON.stringify(feeShort.err)} with ${feeShort.logs.length} log lines; a mint, programs and an account of DAMM v2's pass the simulation; the System Program can't be built`
+          `[e2e] past the page's checks: a new wallet short of ${walletMinimum} lamports → ${JSON.stringify(newWallet.err)}; a wallet left short → ${JSON.stringify(leftShort.err)}; a wallet short of the minimum and the fee → ${JSON.stringify(feeShort.err)} with ${feeShort.logs.length} log lines; a mint, programs and an account of DLMM Pro's pass the simulation; the System Program can't be built`
         );
       },
       TIMEOUT_MS

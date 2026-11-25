@@ -10,9 +10,7 @@ import {
   getFeesClaimedEventDecoder,
   getFeesCollectedEventDecoder,
   getPulledEventDecoder,
-  getReseededEventDecoder,
   PULLED_EVENT_DISCRIMINATOR,
-  RESEEDED_EVENT_DISCRIMINATOR,
 } from "../../generated/bench";
 import { readProgramData, type ProgramData } from "../chain/program-data";
 import type { ParsedBenchEvent, ParsedLogs } from "./token-events-types";
@@ -23,11 +21,11 @@ import type { ParsedBenchEvent, ParsedLogs } from "./token-events-types";
  *
  * The program emits an event as one log line, `Program data: <base64>`: an
  * 8-byte discriminator, then the fields. A line like that says nothing of
- * who wrote it. Any program can write one, and `claim_fees`, `collect_fees`
- * and `reseed` can run under another program, which could print a
- * look-alike of its own next to the real one. So a line counts only while
- * Bench's program is the one running: the logs are walked with the stack of
- * programs the runtime's own lines open and close.
+ * who wrote it. Any program can write one, and Bench's instructions can run
+ * under another program, which could print a look-alike of its own next to
+ * the real one. So a line counts only while Bench's program is the one
+ * running: the logs are walked with the stack of programs the runtime's own
+ * lines open and close.
  *
  * - `Program <address> invoke [<depth>]` opens a frame, `Program <address>
  *   success` closes it. A program can't write either: whatever it logs comes
@@ -43,13 +41,14 @@ import type { ParsedBenchEvent, ParsedLogs } from "./token-events-types";
  *
  * `readProgramData` walks the frames and gives the program's own lines as
  * bytes (app/lib/chain/program-data.ts, which a member's browser reads a
- * trusted sale's payouts with too); `readBenchEvents` decodes the four
+ * trusted sale's payouts with too); `readBenchEvents` decodes the three
  * events the reader stores from them and passes Bench's other events over.
- *
- * The program's DLMM Pro instructions write the same events as a call of
- * the program to itself instead, which the node lists among the
- * instructions and never cuts off (app/lib/chain/self-calls.ts):
- * `decodeBenchEvent` reads one of those.
+ * The program's pulls, fee claims and collections write none of them
+ * there: they write theirs as a call of the program to itself, which the
+ * node lists among the instructions and never cuts off
+ * (app/lib/chain/self-calls.ts), and `decodeBenchEvent` reads one of those.
+ * So one of the three in the logs says that something else ran
+ * (program-actions.ts).
  * Nothing here logs.
  */
 
@@ -85,15 +84,7 @@ const KINDS: readonly {
       restartPending: event.restartPending,
     })),
   },
-  {
-    discriminator: RESEEDED_EVENT_DISCRIMINATOR,
-    ...kind(getReseededEventDecoder(), (event) => ({
-      kind: "reseeded",
-      mint: event.mint,
-      tokensSold: event.tokensSold,
-      lamports: event.lamports,
-    })),
-  },
+
   {
     discriminator: FEES_CLAIMED_EVENT_DISCRIMINATOR,
     ...kind(getFeesClaimedEventDecoder(), (event) => ({
@@ -120,18 +111,19 @@ const KINDS: readonly {
 // sale's payouts with it: app/lib/chain/program-data.ts.
 export { readProgramData, type ProgramData };
 
-/** The one of the four kinds whose discriminator `bytes` start with. */
+/** The one of the three kinds whose discriminator `bytes` start with. */
 const kindOf = (bytes: Uint8Array) =>
   KINDS.find(({ discriminator }) =>
     discriminator.every((byte, at) => bytes[at] === byte)
   );
 
 /**
- * One of the four events from its bytes, its discriminator first: as a DLMM
- * Pro instruction of Bench's writes it into its call to itself
+ * One of the three events from its bytes, its discriminator first: as an
+ * instruction of Bench's writes it into its call to itself
  * (app/lib/chain/self-calls.ts; program-actions.ts reads them there). null
- * for anything else, Bench's other events included, and for one of the four
- * in another shape than this client knows: nothing of it can be trusted.
+ * for anything else, Bench's other events included, and for one of the
+ * three in another shape than this client knows: nothing of it can be
+ * trusted.
  */
 export function decodeBenchEvent(bytes: Uint8Array): ParsedBenchEvent | null {
   const found = kindOf(bytes);

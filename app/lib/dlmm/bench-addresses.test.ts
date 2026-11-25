@@ -2,21 +2,23 @@
  * Bench's own DLMM Pro addresses (bench-addresses.ts), held to the ones the
  * real program used for the 13 tokens of its recorded run
  * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json), to the accounts
- * it named in its recorded call for a token's launch pool, and to the DAMM
- * v2 launch's derivations of the accounts both launches share. No network:
+ * it named in its recorded call for a token's launch pool. No network:
  *   bun test --conditions=react-server app/lib/dlmm/bench-addresses.test.ts
  */
 import { describe, expect, test } from "bun:test";
 import { address, type Address } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
-import { findLaunchAddresses } from "../launch-addresses";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findSaleVaultPda,
+  findTokenVaultPda,
+} from "../../generated/bench";
 import {
   dlmmPoolAccountsOf,
   findBenchEventAuthorityAddress,
   findDlmmLaunchAddresses,
   findDlmmOrderAddresses,
   findDlmmOrderNftMintAddress,
-  findDlmmPoolRecordAddress,
   findDlmmPositionNftMintAddress,
 } from "./bench-addresses";
 import {
@@ -35,8 +37,6 @@ const PROGRAM = address(vectors.benchProgram);
 const { floorTick, topTick, tickSpacing } = vectors.template;
 const FLOOR_ARRAY = tickArrayIndexOf(floorTick, tickSpacing);
 const TOP_ARRAY = tickArrayIndexOf(topTick, tickSpacing);
-/** Bench's devnet DAMM v2 config, for the DAMM v2 launch's own derivations. */
-const DAMM_CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
 
 const launchOf = (token: RecordedToken) =>
   findDlmmLaunchAddresses(
@@ -168,39 +168,34 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
     expect(accounts.tickArrayUpper).toBe(address(token.topTickArray));
   });
 
-  test("the accounts both launches share are the DAMM v2 launch's own", async () => {
-    // Any DAMM v2 config: none of these depend on it.
-    const token = vectors.tokens[3];
-    const mint = address(token.mint);
-    const [dlmm, damm] = await Promise.all([
-      launchOf(token),
-      findLaunchAddresses(
-        { mint, dammConfig: DAMM_CONFIG },
-        { programAddress: PROGRAM }
-      ),
-    ]);
-    expect({
-      launchRecord: dlmm.launchRecord,
-      tokenVault: dlmm.tokenVault,
-      saleVault: dlmm.saleVault,
-      payoutVault: dlmm.payoutVault,
-      launchPayer: dlmm.launchPayer,
-      launchWsol: dlmm.launchWsol,
-    }).toEqual({
-      launchRecord: damm.launchRecord,
-      tokenVault: damm.tokenVault,
-      saleVault: damm.saleVault,
-      payoutVault: damm.payoutVault,
-      launchPayer: damm.launchPayer,
-      launchWsol: damm.launchWsol,
-    });
-    // DLMM Pro's position NFT has a seed of its own, not DAMM v2's, and so
-    // has the account that shows DLMM Pro a base unit of the token.
-    expect(dlmm.positionNftMint).not.toBe(damm.positionNftMint);
-    expect(Object.values(damm)).not.toContain(dlmm.launchTokens);
-    expect(dlmm.dlmmPoolRecord).toBe(
-      await findDlmmPoolRecordAddress(mint, PROGRAM)
+  test("Bench's own accounts of a launch are its program's, seeded by the mint", async () => {
+    // A mint, and its addresses as derived independently (web3.js v1) for
+    // the devnet program ID.
+    const mint = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
+    const found = await findDlmmLaunchAddresses(
+      {
+        mint,
+        owner: address(vectors.tokens[0].owner),
+        floorArrayIndex: FLOOR_ARRAY,
+        topArrayIndex: TOP_ARRAY,
+      },
+      BENCH_PROGRAM_ADDRESS
     );
+    expect(found.launchRecord).toBe(
+      address("AXPd3qn2DegELmqkPdxYG39y9jdqXLzQt4mLiHMyZrzR")
+    );
+    expect(found.payoutVault).toBe(
+      address("3VSpPQdfwvN7327XVGqaS7BweLSMGrgYzvA4MBDEiKgP")
+    );
+    expect(found.launchPayer).toBe(
+      address("35LxExJA4czEoewZfyq7pSuoP8m7rLjzvgFkWDJvd4kf")
+    );
+    expect(found.launchWsol).toBe(
+      address("2iN99soW5woN5qH1p11v2ZfwAkJKqiqCNXvS637nJ52j")
+    );
+    // The same addresses the generated client derives.
+    expect(found.tokenVault).toBe((await findTokenVaultPda({ mint }))[0]);
+    expect(found.saleVault).toBe((await findSaleVaultPda({ mint }))[0]);
   });
 
   test("the address the program signs its events with: Anchor's ['__event_authority'] under the program", async () => {

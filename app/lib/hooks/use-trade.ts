@@ -78,8 +78,8 @@ async function loadSetup(): Promise<TradeSetup> {
 /**
  * `token` as addresses; null if it names none. The mint and the pool are a
  * route's word here: nothing is quoted from them until the chain's launch
- * record of the mint names the pool, and which AMM the pool is on is that
- * record's to say (app/lib/trade/chain.ts: the state's `venue`).
+ * record of the mint names the pool (app/lib/trade/chain.ts: the state's
+ * `venue`).
  */
 function refOf(token: { mint: string; pool: string }): PoolRef | null {
   try {

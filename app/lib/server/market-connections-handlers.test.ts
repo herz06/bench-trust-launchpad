@@ -31,7 +31,8 @@ import {
   CONNECTION_LISTS_KEPT,
   createConnectionLists,
 } from "./market-runtime";
-import { addressOf, SOL, sqrtPriceWith } from "./test-market";
+import { RECORDED_PULLS } from "./test-dlmm-market";
+import { addressOf, SOL } from "./test-market";
 import {
   CONNECTION_COUNTS_REFRESH_MS,
   CONNECTION_COUNTS_RETRY_MS,
@@ -630,7 +631,8 @@ describe("the route over the server's token directory, beside the market's own r
     number,
     mint: addressOf(1, number),
     pool: addressOf(2, number),
-    sqrtPrice: sqrtPriceWith(10n * SOL),
+    // A pool's price after a buy of 100 SOL, as the record kept it.
+    sqrtPrice: BigInt(RECORDED_PULLS[6].before.sqrtPrice),
     feesTaken: 0n,
     marketCapLamports: 60n * SOL,
     trustedWithLamports: 10n * SOL,

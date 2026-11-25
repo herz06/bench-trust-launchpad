@@ -45,7 +45,7 @@ import {
   SalePhase,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
-import { venueOf, type TokenVenue } from "../amm/venue";
+import { RetiredTokenError, venueOf } from "../amm/venue";
 import { decodeDlmmPool, type DlmmPool } from "../dlmm/accounts";
 import {
   dlmmPoolAccountsOf,
@@ -143,22 +143,24 @@ export async function readChainTime(
  *   `sale` is its trusted sale as the token's state has it (the owner's
  *   page shows it); null where the state says live but its launch record
  *   can't be read yet.
- * - "restart-pending": an earlier pull's restart is still owed (`reseed`);
- *   the program refuses another pull until then. DAMM v2 only.
+ * - "retired": its launch record is a retired token's, from the time Bench
+ *   also launched on another AMM (app/lib/amm/venue.ts: RetiredTokenError).
+ *   Nothing can be traded, claimed or pulled here any more. `pulls` is how
+ *   often its owner pulled while it could be.
  * - "pool-opened": DLMM Pro opened the token's pool to everyone (holders
  *   bought every token in it); the program refuses every pull of it, for
- *   good. DLMM Pro only.
+ *   good.
  * - "pool-paused": Meteora's operators switched something off in the
  *   token's pool (its swaps, its adding of liquidity, or both); DLMM Pro
  *   refuses a pull, which needs all of them, until it is switched on again,
- *   with or without a passkey. Fee claims go on. DLMM Pro only.
+ *   with or without a passkey. Fee claims go on.
  * - "no-pull-keys": no passkey is registered for the wallet.
  */
 export type PullReadiness =
   | { status: "ready"; input: PullInput; pulls: number }
   | { status: "no-token" }
   | { status: "not-live"; mint: Address; sale: OwnSale | null }
-  | { status: "restart-pending"; mint: Address; pool: Address; pulls: number }
+  | { status: "retired"; mint: Address; pulls: number }
   | {
       status: "pool-opened";
       mint: Address;
@@ -179,8 +181,8 @@ export type PullReadiness =
       mint: Address;
       pool: Address;
       pulls: number;
-      /** Only for a token on DLMM Pro: its pool's accounts, which its fee claims name too (`PullInput.dlmm`). */
-      dlmm?: DlmmPoolAccounts;
+      /** The pool's accounts, which the token's fee claims name too (`PullInput.dlmm`). */
+      dlmm: DlmmPoolAccounts;
     };
 
 /** The owner's trusted sale as their token's state has it, before the launch. */
@@ -284,8 +286,7 @@ export async function loadPullInput(
       },
     };
 
-  // The pool is the one in the launch record: its address depends on the
-  // DAMM v2 config the token was launched through.
+  // The pool is the one in the launch record.
   const [recordAddress] = await getProgramDerivedAddress({
     programAddress: programId,
     seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
@@ -301,41 +302,36 @@ export async function loadPullInput(
   const record = getLaunchRecordDecoder().decode(recordData);
   if (record.mint !== mint) return { status: "not-live", mint, sale: null };
   const pool = record.pool;
-  // The AMM the record names (app/lib/amm/venue.ts). One this app has no
-  // code for is no pull it can build.
-  let venue: TokenVenue;
+  // A retired token's record (app/lib/amm/venue.ts): nothing is built for it.
   try {
-    venue = venueOf(record);
-  } catch {
-    return { status: "not-live", mint, sale: null };
+    venueOf(record);
+  } catch (error) {
+    if (error instanceof RetiredTokenError)
+      return { status: "retired", mint, pulls: record.pulls };
+    throw error;
   }
-  // On DLMM Pro the pull names the pool's accounts as the token's DLMM Pro
-  // record has them, and no restart is ever owed there. A record that
-  // isn't the one the launch record names is no pull either.
-  let dlmm: DlmmPoolAccounts | undefined;
-  if (venue.amm === "dlmm") {
-    const dlmmData = await programAccount(
-      reader,
-      await findDlmmPoolRecordAddress(mint, programId),
-      programId,
-      getDlmmPoolSize(),
-      DLMM_POOL_DISCRIMINATOR
-    );
-    const dlmmRecord = dlmmData ? getDlmmPoolDecoder().decode(dlmmData) : null;
-    if (
-      !dlmmRecord ||
-      dlmmRecord.mint !== mint ||
-      dlmmRecord.pool !== pool ||
-      dlmmRecord.position !== record.position
-    )
-      return { status: "not-live", mint, sale: null };
-    dlmm = await dlmmPoolAccountsOf(dlmmRecord);
-  } else if (record.restartPending)
-    return { status: "restart-pending", mint, pool, pulls: record.pulls };
+  // The pull names the pool's accounts as the token's DLMM Pro record has
+  // them. A record that isn't the one the launch record names is no pull.
+  const dlmmData = await programAccount(
+    reader,
+    await findDlmmPoolRecordAddress(mint, programId),
+    programId,
+    getDlmmPoolSize(),
+    DLMM_POOL_DISCRIMINATOR
+  );
+  const dlmmRecord = dlmmData ? getDlmmPoolDecoder().decode(dlmmData) : null;
+  if (
+    !dlmmRecord ||
+    dlmmRecord.mint !== mint ||
+    dlmmRecord.pool !== pool ||
+    dlmmRecord.position !== record.position
+  )
+    return { status: "not-live", mint, sale: null };
+  const dlmm = await dlmmPoolAccountsOf(dlmmRecord);
 
   // The chain's clock with the blockhash: an approval made from this read
   // counts its expiry from it. The owner's wallet, which pays the pull's fee
-  // and tip, and what it must keep. On DLMM Pro the pool too.
+  // and tip, and what it must keep. The pool too.
   const [pullKeys, lifetime, chainTime, wallet, walletMinimum, dlmmPool] =
     await Promise.all([
       readPullKeysState(reader, programId, owner),
@@ -343,25 +339,19 @@ export async function loadPullInput(
       readChainTime(reader),
       reader.account(owner),
       reader.walletMinimum(),
-      dlmm ? reader.account(pool) : null,
+      reader.account(pool),
     ]);
   // A pool DLMM Pro opened can't be pulled, for good (app/lib/dlmm/pool.ts:
   // dlmmPoolOpened); one Meteora's operators paused, not until it is
   // switched on again (dlmmPoolPaused). Either is said whatever the
-  // passkey, as a restart owed is.
-  const header = dlmm && dlmmPool ? dlmmPoolHeader(dlmmPool) : null;
-  if (dlmm && header && dlmmPoolOpened(header))
+  // passkey.
+  const header = dlmmPool ? dlmmPoolHeader(dlmmPool) : null;
+  if (header && dlmmPoolOpened(header))
     return { status: "pool-opened", mint, pool, pulls: record.pulls, dlmm };
-  if (dlmm && header && dlmmPoolPaused(header))
+  if (header && dlmmPoolPaused(header))
     return { status: "pool-paused", mint, pool, pulls: record.pulls, dlmm };
   if (!pullKeys)
-    return {
-      status: "no-pull-keys",
-      mint,
-      pool,
-      pulls: record.pulls,
-      ...(dlmm ? { dlmm } : {}),
-    };
+    return { status: "no-pull-keys", mint, pool, pulls: record.pulls, dlmm };
   return {
     status: "ready",
     input: {
@@ -374,7 +364,7 @@ export async function loadPullInput(
       chainTime,
       walletLamports: wallet?.lamports ?? 0n,
       walletMinimum,
-      ...(dlmm ? { dlmm } : {}),
+      dlmm,
     },
     pulls: record.pulls,
   };

@@ -1,9 +1,12 @@
 /**
  * What a page loads so a pull is ready: the owner's live token, its pool from
- * the launch record, the registered pull keys with their counter, a
- * blockhash, the chain's clock and what the owner's wallet holds against its
- * minimum; and what it says when the owner can't pull. Against accounts
- * encoded as the program writes them, in a fake reader:
+ * the launch record and the pool's accounts from the token's DLMM Pro
+ * record, the registered pull keys with their counter, a blockhash, the
+ * chain's clock and what the owner's wallet holds against its minimum; and
+ * what it says when the owner can't pull. Against accounts encoded as the
+ * program writes them, the pool as the real program's recorded run left it
+ * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json), in a fake
+ * reader:
  *   bun test app/lib/pull
  */
 import { describe, expect, test } from "bun:test";
@@ -15,16 +18,25 @@ import {
   type Address,
   type Blockhash,
 } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   findPullKeysPda,
   findTokenStatePda,
+  getDlmmPoolEncoder,
   getLaunchRecordEncoder,
   getPullKeysEncoder,
   getTokenStateEncoder,
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
+import {
+  dlmmPoolAccountsOf,
+  findDlmmPoolRecordAddress,
+} from "../dlmm/bench-addresses";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { poolOfTokenState } from "../dlmm/test-pools";
 import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
 import {
   createPullChainReader,
@@ -38,10 +50,24 @@ import type { PullPageConfig } from "./client";
 const ORIGIN = "http://localhost:3002";
 const owner = address("7Yz5mVEGoR9YEnmQTMPZPqQ6Xc7pLRLqqSJbKqz9T6nV");
 const stranger = address("hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t");
-/** TT 10 on devnet and its pool through Bench's devnet config. */
-const mint: Address = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
-const pool: Address = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
-const position = address("So11111111111111111111111111111111111111112");
+/** A token the real program launched on DLMM Pro, as the record has it. */
+const RECORDED = vectors.tokens.find((token) => token.name === "life")!;
+/** The pool as it stood at the record's first claim. */
+const RECORDED_POOL = vectors.claims[0].pool;
+const mint: Address = address(RECORDED.mint);
+/** The pool's accounts as the token's DLMM Pro record names them. */
+const ACCOUNTS = await dlmmPoolAccountsOf({
+  pool: address(RECORDED.pool),
+  oracle: address(RECORDED.oracle),
+  reserveX: address(RECORDED.reserveX),
+  reserveY: address(RECORDED.reserveY),
+  position: address(RECORDED.position),
+  positionNftAccount: address(RECORDED.positionNftAccount),
+  tickArrayLower: address(RECORDED.floorTickArray),
+  tickArrayUpper: address(RECORDED.topTickArray),
+});
+const pool: Address = ACCOUNTS.pool;
+const position = ACCOUNTS.position;
 const BLOCKHASH = "4vJ9JU1bJJE96FWSJKvHsmmFADCg4gpZQff4P3bkLKi" as Blockhash;
 const NO_KEY = new Uint8Array(33);
 const CLOCK = address("SysvarC1ock11111111111111111111111111111111");
@@ -131,7 +157,8 @@ function chain() {
         )
       );
     },
-    async record(fields: { restartPending?: boolean; pulls?: number } = {}) {
+    /** A retired token's launch record: it names the AMM Bench left (0), as devnet's retired tokens' do. */
+    async retiredRecord(fields: { pulls?: number } = {}) {
       const [at] = await getProgramDerivedAddress({
         programAddress: BENCH_PROGRAM_ADDRESS,
         seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
@@ -149,13 +176,83 @@ function chain() {
             bump: 255,
             payoutVaultBump: 255,
             positionNftMintBump: 255,
-            restartPending: fields.restartPending ?? false,
+            restartPending: false,
             pulls: fields.pulls ?? 0,
             lastPullAt: 0n,
             amm: 0,
             reserved: new Uint8Array(50),
           })
         )
+      );
+      return at;
+    },
+    /**
+     * The token's launch record on DLMM Pro, its DLMM Pro record naming the
+     * pool's accounts (as `dlmm_create_pool` writes it), and its pool, owned
+     * by DLMM Pro, as the recorded run left it.
+     */
+    async dlmmRecord(fields: { pulls?: number } = {}) {
+      const [at] = await getProgramDerivedAddress({
+        programAddress: BENCH_PROGRAM_ADDRESS,
+        seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
+      });
+      write(
+        at,
+        Uint8Array.from(
+          getLaunchRecordEncoder().encode({
+            mint,
+            pool,
+            position,
+            launchedAt: 1_794_100_600n,
+            tokensBought: 1_000_000n,
+            unpaidTickets: 0,
+            bump: 255,
+            payoutVaultBump: 255,
+            positionNftMintBump: 255,
+            // `dlmm_launch` writes false, and nothing sets it on DLMM Pro.
+            restartPending: false,
+            pulls: fields.pulls ?? 0,
+            lastPullAt: 0n,
+            amm: AMM_DLMM_PRO,
+            reserved: new Uint8Array(50),
+          })
+        )
+      );
+      write(
+        await findDlmmPoolRecordAddress(mint),
+        Uint8Array.from(
+          getDlmmPoolEncoder().encode({
+            mint,
+            pool,
+            oracle: ACCOUNTS.oracle,
+            reserveX: ACCOUNTS.reserveX,
+            reserveY: ACCOUNTS.reserveY,
+            position,
+            positionNftAccount: ACCOUNTS.positionNftAccount,
+            tickArrayLower: ACCOUNTS.tickArrayLower,
+            tickArrayUpper: ACCOUNTS.tickArrayUpper,
+            floorSqrtPrice: BigInt(vectors.template.floorSqrtPrice),
+            floorTick: vectors.template.floorTick,
+            topTick: vectors.template.topTick,
+            tickSpacing: vectors.template.tickSpacing,
+            orderLamports: BigInt(vectors.template.orderLamports),
+            orderSaleTokens: BigInt(vectors.template.orderSaleTokens),
+            createdAt: 1_794_100_500n,
+            bump: 255,
+            positionNftMintBump: 255,
+            orderNftMintBump: 255,
+            reserved: new Uint8Array(64),
+          })
+        )
+      );
+      const [tokenState] = await findTokenStatePda({ owner });
+      write(
+        pool,
+        poolOfTokenState(
+          new Uint8Array(Buffer.from(RECORDED_POOL, "base64")),
+          tokenState
+        ),
+        DLMM_PRO_PROGRAM_ADDRESS
       );
       return at;
     },
@@ -195,7 +292,7 @@ describe("loadPullInput", () => {
   test("a live token with pull keys is ready: the pool from the launch record, the keys in use, their counter, a blockhash, the chain's clock and the owner's wallet", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
-    await c.record({ pulls: 2 });
+    await c.dlmmRecord({ pulls: 2 });
     await c.keys({ counter: 9n });
     c.wallet(2_000_000n);
 
@@ -218,6 +315,8 @@ describe("loadPullInput", () => {
         chainTime: CHAIN_TIME,
         walletLamports: 2_000_000n,
         walletMinimum: WALLET_MINIMUM,
+        // The pool's accounts, from the token's DLMM Pro record.
+        dlmm: ACCOUNTS,
       },
     });
     expect(c.blockhashes()).toBe(1);
@@ -226,7 +325,7 @@ describe("loadPullInput", () => {
   test("an owner's wallet with nothing in it, which the chain doesn't keep, holds 0", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
-    await c.record();
+    await c.dlmmRecord();
     await c.keys();
     const loaded = await loadPullInput(c.reader, config, owner);
     expect(loaded.status === "ready" && loaded.input.walletLamports).toBe(0n);
@@ -235,7 +334,7 @@ describe("loadPullInput", () => {
   test("no pull is made ready without the chain's clock: a read that can't give it fails", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
-    await c.record();
+    await c.dlmmRecord();
     await c.keys();
     c.accounts.delete(CLOCK);
     expect(loadPullInput(c.reader, config, owner)).rejects.toThrow(
@@ -246,7 +345,7 @@ describe("loadPullInput", () => {
   test("a pending recovery comes along, so the page knows which key can approve", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
-    await c.record();
+    await c.dlmmRecord();
     await c.keys({
       keys: [first.publicKey],
       recoveryKey: second.publicKey,
@@ -309,6 +408,20 @@ describe("loadPullInput", () => {
     }
   });
 
+  test("a retired token: its own status with its pulls, and nothing more is asked (no keys, blockhash or wallet)", async () => {
+    const c = chain();
+    await c.token(SalePhase.Live);
+    await c.retiredRecord({ pulls: 3 });
+    await c.keys();
+    c.wallet(2_000_000n);
+    expect(await loadPullInput(c.reader, config, owner)).toEqual({
+      status: "retired",
+      mint,
+      pulls: 3,
+    });
+    expect(c.blockhashes()).toBe(0);
+  });
+
   test("a live token whose launch record can't be read isn't treated as live", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
@@ -320,29 +433,17 @@ describe("loadPullInput", () => {
     });
   });
 
-  test("while a restart is owed no pull is offered", async () => {
-    const c = chain();
-    await c.token(SalePhase.Live);
-    await c.record({ restartPending: true, pulls: 1 });
-    await c.keys();
-    expect(await loadPullInput(c.reader, config, owner)).toEqual({
-      status: "restart-pending",
-      mint,
-      pool,
-      pulls: 1,
-    });
-    expect(c.blockhashes()).toBe(0);
-  });
-
   test("without a registered key there is nothing to approve with", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
-    await c.record({ pulls: 2 });
+    await c.dlmmRecord({ pulls: 2 });
     expect(await loadPullInput(c.reader, config, owner)).toEqual({
       status: "no-pull-keys",
       mint,
       pool,
       pulls: 2,
+      // The claim still names the pool's accounts.
+      dlmm: ACCOUNTS,
     });
 
     // An account with no key in use counts the same.

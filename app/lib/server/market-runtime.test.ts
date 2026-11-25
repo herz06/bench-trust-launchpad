@@ -2,7 +2,9 @@ import { SECRET_RPC_URL } from "./test-env";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  afterAll,
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -22,7 +24,7 @@ import type {
 } from "../market/types";
 import { CLUSTERS } from "./env";
 import type { HoldersRead } from "./holders-book";
-import type { SaleSummary } from "./launch-chain";
+import { forgetRetiredMints, type SaleSummary } from "./launch-chain";
 import {
   handleMarketToken,
   type MarketTokenDependencies,
@@ -72,21 +74,29 @@ import {
 } from "./sale-book";
 import {
   addressOf,
-  M0,
-  marketPoolData,
   saleMint,
   saleOwner,
   SOL,
-  sqrtPriceWith,
-  trustedWithFor,
-  writeLiveToken,
   writeSale,
-  writeSettings,
   writeTicket,
   writeTokenState,
-  type MarketTestToken,
 } from "./test-market";
-import { landed, ranPull, type Ran } from "./test-bench-actions";
+import {
+  RECORDED_M0,
+  RECORDED_PULLS,
+  writeDlmmLiveToken,
+  writeDlmmWorldSettings,
+  type DlmmTestToken,
+  type DlmmTestTokenFields,
+  type RecordedState,
+} from "./test-dlmm-market";
+import type { Call } from "../chain/test-runtime";
+import {
+  dlmmNames,
+  landedCalls,
+  ranDlmmPull,
+  type DlmmNames,
+} from "./test-dlmm-actions";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import { createChainHistory } from "./chain-history";
 import type { ChainAccount } from "./token-chain";
@@ -99,6 +109,11 @@ import type { StoredTokenEvent, WatchTransaction } from "./token-events-types";
 /** What the runtime wrote to the error log. */
 let errors: string[];
 let spies: ReturnType<typeof spyOn>[];
+
+// The scan for retired tokens is kept for the process (launch-chain.ts:
+// listRetiredMints): this file starts and ends as a new process would.
+beforeAll(() => forgetRetiredMints());
+afterAll(() => forgetRetiredMints());
 
 beforeEach(() => {
   errors = [];
@@ -135,7 +150,7 @@ describe("where each cluster's charts come from", () => {
 });
 
 /** A live token as the listing names it. */
-const sale = (token: MarketTestToken): SaleSummary => ({
+const sale = (token: DlmmTestToken): SaleSummary => ({
   owner: addressOf(5, token.number),
   mint: token.mint,
   number: token.number,
@@ -145,12 +160,65 @@ const sale = (token: MarketTestToken): SaleSummary => ({
   depositors: 1,
 });
 
-/** Sets the price of `token`'s pool as `sol` lamports in the position make it. */
-function trade(chain: FakeChain, token: MarketTestToken, sol: bigint) {
-  chain.set({
-    ...chain.accounts.get(token.pool)!,
-    data: marketPoolData({ mint: token.mint, sqrtPrice: sqrtPriceWith(sol) }),
+/**
+ * Moments of the record's pools (test-dlmm-market.ts), each with what the
+ * real program's pull from there took, which is "trusted with" there: on
+ * the floor, where a pull leaves a pool and nothing is taken (pulls[1]);
+ * right after a launch with a trusted sale of 1 SOL (pulls[5]); after a buy
+ * of 100 SOL (pulls[6]); after a buy of 10,000 SOL (pulls[7]).
+ */
+const ON_THE_FLOOR = RECORDED_PULLS[1];
+const LAUNCHED = RECORDED_PULLS[5];
+const AFTER_100_SOL = RECORDED_PULLS[6];
+const AFTER_10_000_SOL = RECORDED_PULLS[7];
+/** What the real pull took out of the pool at `state`: "trusted with" there. */
+const tookAt = (state: (typeof RECORDED_PULLS)[number]) =>
+  BigInt(state.liquidityLamports);
+
+let tokensWritten = 0;
+/**
+ * TT `number` on DLMM Pro, its pool as the record kept it at `state`
+ * (default: right after its launch), under a mint and a pool no other token
+ * of the run has, unless `mint` names one. The snapshot keeps each DLMM Pro
+ * token's record for good by its mint (market-chain.ts: keptDlmmRecords),
+ * so a token written here is read from the start, as a token that launched
+ * just now is: its launch record, its DLMM Pro record, then its pool, the
+ * pool's two tick arrays and its vault.
+ */
+async function writeToken(
+  chain: FakeChain,
+  fields: Omit<DlmmTestTokenFields, "state" | "as"> & {
+    state?: (typeof RECORDED_PULLS)[number];
+    mint?: Address;
+  }
+): Promise<DlmmTestToken> {
+  const id = ++tokensWritten;
+  const state = fields.state ?? LAUNCHED;
+  return writeDlmmLiveToken(chain, {
+    vaultTokens: BigInt(state.vaultTokens),
+    ...fields,
+    state,
+    as: {
+      mint: fields.mint ?? addressOf(0x71, id),
+      pool: addressOf(0x72, id),
+    },
   });
+}
+
+/** A trade on `token`'s pool: its pool and tick arrays as the record kept them at `state`. */
+async function trade(
+  chain: FakeChain,
+  token: DlmmTestToken,
+  state: RecordedState
+) {
+  const moved = createFakeChain();
+  await writeDlmmLiveToken(moved, {
+    number: token.number,
+    state,
+    as: { mint: token.mint, pool: token.pool },
+  });
+  for (const at of [token.pool, token.tickArrayLower, token.tickArrayUpper])
+    chain.set(moved.accounts.get(at)!);
 }
 
 /**
@@ -162,7 +230,7 @@ function world() {
   const state = {
     time: 1_762_810_830_000,
     /** The live tokens, as the listing answers them. */
-    live: [] as MarketTestToken[],
+    live: [] as DlmmTestToken[],
     /** The tokens whose sale isn't over, as the listing answers them. */
     selling: [] as SaleSummary[],
     lists: 0,
@@ -203,8 +271,8 @@ describe("the server's snapshot", () => {
     const w = world();
     const start = w.state.time;
     w.state.live = [
-      await writeLiveToken(w.chain, { number: 7, sol: 10n * SOL }),
-      await writeLiveToken(w.chain, { number: 12 }),
+      await writeToken(w.chain, { number: 7, state: AFTER_100_SOL }),
+      await writeToken(w.chain, { number: 12, state: ON_THE_FLOOR }),
     ];
     // Nothing is read until somebody asks.
     expect(w.state.lists).toBe(0);
@@ -213,27 +281,29 @@ describe("the server's snapshot", () => {
     const first = await w.snapshot();
     expect(first?.tokens.map((token) => token.number)).toEqual([7, 12]);
     expect(w.state.lists).toBe(1);
-    // The launch records, then the pools with their positions.
-    expect(w.chain.requests).toHaveLength(2);
+    // The launch records, the tokens' DLMM Pro records (read once and kept
+    // for good), then each token's pool, its tick arrays and its vault.
+    expect(w.chain.requests).toHaveLength(3);
 
     // A thousand visitors within the 5 seconds: the same snapshot, no read.
     w.state.time = start + 4_999;
     for (let i = 0; i < 1_000; i++) expect(await w.snapshot()).toBe(first);
     expect(w.state.lists).toBe(1);
-    expect(w.chain.requests).toHaveLength(2);
+    expect(w.chain.requests).toHaveLength(3);
 
-    // Every 5 seconds the numbers again; the list not before the minute is over.
+    // Every 5 seconds the numbers again, without the DLMM Pro records kept
+    // from the first; the list not before the minute is over.
     for (let seconds = 5; seconds < 60; seconds += 5) {
       w.state.time = start + seconds * 1_000;
       expect(await w.snapshot()).not.toBe(first);
       expect(await w.snapshot()).toBe(await w.snapshot());
-      expect(w.chain.requests).toHaveLength(2 + (seconds / 5) * 2);
+      expect(w.chain.requests).toHaveLength(3 + (seconds / 5) * 2);
       expect(w.state.lists).toBe(1);
     }
     w.state.time = start + 60_000;
     await w.snapshot();
     expect(w.state.lists).toBe(2);
-    expect(w.chain.requests).toHaveLength(2 + 12 * 2);
+    expect(w.chain.requests).toHaveLength(3 + 12 * 2);
     // And from then on a minute again.
     w.state.time = start + 119_999;
     await w.snapshot();
@@ -246,25 +316,23 @@ describe("the server's snapshot", () => {
   test("a trade shows with the next numbers; a token that launched, once the list is read again", async () => {
     const w = world();
     const start = w.state.time;
-    const first = await writeLiveToken(w.chain, { number: 7, sol: SOL });
+    const first = await writeToken(w.chain, { number: 7, state: LAUNCHED });
     w.state.live = [first];
     expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(
-      trustedWithFor({ sol: SOL })
+      tookAt(LAUNCHED)
     );
 
     // A buy, and another token's launch, two seconds later.
     w.state.time = start + 2_000;
-    trade(w.chain, first, 3n * SOL);
-    w.state.live.push(await writeLiveToken(w.chain, { number: 12 }));
+    await trade(w.chain, first, AFTER_100_SOL);
+    w.state.live.push(await writeToken(w.chain, { number: 12 }));
     expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(
-      trustedWithFor({ sol: SOL })
+      tookAt(LAUNCHED)
     );
 
     w.state.time = start + 5_000;
     const next = await w.snapshot();
-    expect(next?.tokens[0].trustedWithLamports).toBe(
-      trustedWithFor({ sol: 3n * SOL })
-    );
+    expect(next?.tokens[0].trustedWithLamports).toBe(tookAt(AFTER_100_SOL));
     expect(next?.tokens.map((token) => token.number)).toEqual([7]);
 
     w.state.time = start + 55_000;
@@ -276,7 +344,7 @@ describe("the server's snapshot", () => {
 
   test("one read in flight at a time: those who ask meanwhile wait for it and share it", async () => {
     const chain = createFakeChain();
-    const token = await writeLiveToken(chain, { number: 7, sol: SOL });
+    const token = await writeToken(chain, { number: 7 });
     let lists = 0;
     let requests = 0;
     let release!: () => void;
@@ -311,13 +379,14 @@ describe("the server's snapshot", () => {
     expect(snapshots[0]?.tokens.map(({ number }) => number)).toEqual([7]);
     for (const one of snapshots) expect(one).toBe(snapshots[0]);
     expect(lists).toBe(1);
-    expect(requests).toBe(2);
+    // The launch record, the DLMM Pro record, the pool's accounts.
+    expect(requests).toBe(3);
   });
 
   test("if the chain can't be read, the last snapshot is served while it is younger than 60 seconds; then there is none", async () => {
     const w = world();
     const start = w.state.time;
-    w.state.live = [await writeLiveToken(w.chain, { number: 7, sol: SOL })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     const good = await w.snapshot();
     expect(good?.tokens).toHaveLength(1);
 
@@ -349,7 +418,7 @@ describe("the server's snapshot", () => {
   test("with no list at all there is no snapshot, and the list is tried again 5 seconds later", async () => {
     const w = world();
     const start = w.state.time;
-    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     w.state.listFails = true;
     expect(await w.snapshot()).toBeNull();
     expect(w.state.lists).toBe(1);
@@ -375,27 +444,25 @@ describe("the server's snapshot", () => {
   test("a list that can't be read again doesn't stop the numbers: the tokens listed last are read on", async () => {
     const w = world();
     const start = w.state.time;
-    const token = await writeLiveToken(w.chain, { number: 7, sol: SOL });
+    const token = await writeToken(w.chain, { number: 7 });
     w.state.live = [token];
     await w.snapshot();
 
     w.state.listFails = true;
-    w.state.live.push(await writeLiveToken(w.chain, { number: 12 }));
+    w.state.live.push(await writeToken(w.chain, { number: 12 }));
     w.state.time = start + 60_000;
-    trade(w.chain, token, 2n * SOL);
+    await trade(w.chain, token, AFTER_100_SOL);
     const next = await w.snapshot();
     expect(next?.tokens.map(({ number }) => number)).toEqual([7]);
-    expect(next?.tokens[0].trustedWithLamports).toBe(
-      trustedWithFor({ sol: 2n * SOL })
-    );
+    expect(next?.tokens[0].trustedWithLamports).toBe(tookAt(AFTER_100_SOL));
     expect(w.state.lists).toBe(2);
     expect(errors).toEqual(["[market] live-tokens: unreadable"]);
 
     // With a list in hand it is tried again a minute later, not with every snapshot.
     w.state.time = start + 115_000;
-    trade(w.chain, token, 4n * SOL);
+    await trade(w.chain, token, AFTER_10_000_SOL);
     expect((await w.snapshot())?.tokens[0].trustedWithLamports).toBe(
-      trustedWithFor({ sol: 4n * SOL })
+      tookAt(AFTER_10_000_SOL)
     );
     expect(w.state.lists).toBe(2);
     w.state.time = start + 120_000;
@@ -414,8 +481,8 @@ describe("the server's snapshot", () => {
   test("tokens a snapshot leaves out are noted when their count changes, not with every read", async () => {
     const w = world();
     const start = w.state.time;
-    const good = await writeLiveToken(w.chain, { number: 7 });
-    const broken = await writeLiveToken(w.chain, { number: 12 });
+    const good = await writeToken(w.chain, { number: 7 });
+    const broken = await writeToken(w.chain, { number: 12 });
     w.state.live = [good, broken];
     const pool = w.chain.accounts.get(broken.pool)!;
     w.chain.accounts.delete(broken.pool);
@@ -433,8 +500,9 @@ describe("the server's snapshot", () => {
     w.state.time = start + 30_000;
     expect((await w.snapshot())?.leftOut).toBe(0);
     expect(errors).toHaveLength(1);
-    w.chain.accounts.delete(good.position);
-    w.chain.accounts.delete(broken.position);
+    // A tick array of each pool gone: such a pool is no reading of it.
+    w.chain.accounts.delete(good.tickArrayLower);
+    w.chain.accounts.delete(broken.tickArrayLower);
     w.state.time = start + 35_000;
     expect(await w.snapshot()).toEqual({
       tokens: [],
@@ -548,6 +616,8 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
   // story told in order, on a clock the test moves.
   const START = Date.parse("2026-11-10T21:40:30Z");
   const at = (ms: number) => setSystemTime(new Date(START + ms));
+  /** TT 31's mint, its sale's and then its live token's: one no other token of the run has. */
+  const MINT_31 = addressOf(0x73, 31);
   const methods = (calls: RpcCall[]) => calls.map((call) => call.method);
   const tokenRoute = async (number: string) => {
     const { GET } = await import("@/app/api/market/tokens/[number]/route");
@@ -579,23 +649,28 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
     const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(node.impl);
     try {
       at(0);
-      // TT 7 holds 10 SOL, TT 12 was never bought, TT 31's sale is still
-      // open with 2 SOL in it, under the docs' template of 50 SOL.
-      const trusted = await writeLiveToken(chain, {
+      // TT 7 after a buy of 100 SOL, TT 12 on its floor, never bought, TT
+      // 31's sale still open with 2 SOL in it. New launches go to DLMM Pro,
+      // under the template of 100 SOL in pools of tick spacing 32.
+      const trusted = await writeToken(chain, {
         number: 7,
-        sol: 10n * SOL,
+        state: AFTER_100_SOL,
         pulls: 1,
         lastPullAt: 1_762_800_000n,
       });
-      const fresh = await writeLiveToken(chain, { number: 12 });
-      writeTokenState(chain, { number: 7 });
-      writeTokenState(chain, { number: 12 });
+      const fresh = await writeToken(chain, {
+        number: 12,
+        state: ON_THE_FLOOR,
+      });
+      writeTokenState(chain, { number: 7, mint: trusted.mint });
+      writeTokenState(chain, { number: 12, mint: fresh.mint });
       const selling = await writeSale(chain, {
         number: 31,
+        mint: MINT_31,
         presaleTotal: 2n * SOL,
         depositors: 1,
       });
-      await writeSettings(chain);
+      await writeDlmmWorldSettings(chain);
 
       // A path that names no number is refused before anything is read.
       let response = await tokenRoute("abc");
@@ -608,8 +683,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       });
       expect(node.calls).toHaveLength(0);
 
-      // The list: found through the node's index, read again directly, then
-      // the launch records, then the pools with their positions.
+      // The list: found through the node's index, read again directly; every
+      // launch record found and read the same way, once for the process, to
+      // leave out the retired tokens; then the live tokens' launch records,
+      // the tokens' DLMM Pro records, then each token's pool, its two tick
+      // arrays and its vault.
       response = await tokensRoute();
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe(
@@ -626,21 +704,21 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           number: 7,
           mint: trusted.mint,
           pool: trusted.pool,
-          price: { usd: null, sol: "0.000003428571428" },
+          // The recorded pool's sqrt price, squared.
+          price: { usd: null, sol: "0.000018946819890" },
           marketCap: {
             usd: null,
-            sol: "71.999999999",
-            lamports: "71999999999",
+            sol: "397.883217703",
+            lamports: "397883217703",
           },
-          // The position's 10 SOL, less the 1.5% fee the pull's price drop
-          // pays on the anchor's 0.001 SOL.
+          // What the real program's pull from that pool took.
           trustedWith: {
             usd: null,
-            sol: "9.999985000",
-            lamports: "9999985000",
+            sol: "98.499996249",
+            lamports: "98499996249",
           },
           launchedAt: 1_800_000_600,
-          presaleTokens: "796036174716",
+          presaleTokens: "204796933639",
           // The test's settings name a database nobody answers at: who owns
           // the tokens can't be looked up, so no owner is confirmed and
           // there is no count.
@@ -657,16 +735,17 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           number: 12,
           mint: fresh.mint,
           pool: fresh.pool,
-          price: { usd: null, sol: "0.000002380952380" },
+          // The floor DLMM Pro's grid puts nearest 100 SOL.
+          price: { usd: null, sol: "0.000004762737562" },
           marketCap: {
             usd: null,
-            sol: "49.999999999",
-            lamports: "49999999999",
+            sol: "100.017488818",
+            lamports: "100017488818",
           },
           trustedWith: { usd: null, sol: "0.000000000", lamports: "0" },
           launchedAt: 1_800_000_600,
           ownerConfirmed: false,
-          presaleTokens: "796036174716",
+          presaleTokens: "204796933639",
           connections: null,
           pulls: 0,
           lastPullAt: null,
@@ -680,6 +759,9 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       errors.length = 0;
       expect(methods(node.calls)).toEqual([
         "getProgramAccounts",
+        "getMultipleAccounts",
+        "getProgramAccounts",
+        "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -708,7 +790,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         // come all the same, without the list of pulls.
         pullHistory: null,
       });
-      expect(methods(node.calls).slice(4)).toEqual(["getProgramAccounts"]);
+      expect(methods(node.calls).slice(7)).toEqual(["getProgramAccounts"]);
       expect(errors).toEqual(["[market] pulls: unreadable"]);
       errors.length = 0;
       // A token whose sale is still open isn't live, and has no numbers:
@@ -724,18 +806,21 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         // The database nobody answers at: whose wallet the owner's is
         // can't be told, so the owner isn't confirmed.
         ownerConfirmed: false,
+        // The floor's market cap, and where a 2 SOL launch would leave the
+        // pool, with what it would buy: DLMM Pro's curve from that floor
+        // (the same arithmetic gives the record's nine launches exactly).
         startingMarketCap: {
           usd: null,
-          sol: "50.000000000",
-          lamports: "50000000000",
+          sol: "100.017488818",
+          lamports: "100017488818",
         },
         projected: {
           marketCap: {
             usd: null,
-            sol: "54.017617999",
-            lamports: "54017617999",
+            sol: "103.996291032",
+            lamports: "103996291032",
           },
-          tokens: "796036174716",
+          tokens: "405637990298",
         },
       };
       response = await tokenRoute("31");
@@ -758,10 +843,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // Nothing of the owner's wallet, or of the node, is in the answer.
       expect(selling31).not.toContain(selling.owner);
       expect(selling31).not.toContain("api-key");
-      // Three requests for it: every listed sale's token state in one, the
-      // program's settings, and the owner's token state for whoever tells
-      // whose wallet that is. No holders: it has none yet.
-      expect(methods(node.calls).slice(5).sort()).toEqual([
+      // Three requests for it: every listed sale's token state in one,
+      // Bench's DLMM Pro settings, which hold the template, and the owner's
+      // token state for whoever tells whose wallet that is. No holders: it
+      // has none yet.
+      expect(methods(node.calls).slice(8).sort()).toEqual([
         "getAccountInfo",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -771,28 +857,28 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // Asked again within its five seconds, by however many: nothing is read.
       for (let i = 0; i < 20; i++)
         expect((await tokenRoute("31")).status).toBe(200);
-      expect(node.calls).toHaveLength(8);
+      expect(node.calls).toHaveLength(11);
       // A number without a token is the list's to refuse: nothing is read.
       response = await tokenRoute("32");
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({
         error: { code: "not_found", message: "No token has this number" },
       });
-      expect(node.calls).toHaveLength(8);
+      expect(node.calls).toHaveLength(11);
 
       // Five seconds on, after a buy of TT 12: the numbers are read again
       // (two requests), the list isn't; and TT 12's holders are read.
-      trade(chain, fresh, SOL);
+      await trade(chain, fresh, LAUNCHED);
       at(5_000);
       const bought = (await (
         await tokenRoute("12")
       ).json()) as MarketLiveTokenPayload;
       expect(bought.token.trustedWith.lamports).toBe(
-        trustedWithFor({ sol: SOL }).toString()
+        tookAt(LAUNCHED).toString()
       );
       expect(bought.token.atMinimum).toBe(false);
       expect(bought.holders).toBe(0);
-      expect(methods(node.calls).slice(8)).toEqual([
+      expect(methods(node.calls).slice(11)).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getProgramAccounts",
@@ -801,9 +887,10 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // TT 31 is closed and launches. Until the minute's next list it isn't
       // among the live tokens: its own state says that it launched, and its
       // route still answers its sale, closed.
-      const launched = await writeLiveToken(chain, { number: 31, sol: SOL });
+      const launched = await writeToken(chain, { number: 31, mint: MINT_31 });
       await writeSale(chain, {
         number: 31,
+        mint: MINT_31,
         phase: SalePhase.Live,
         presaleTotal: 2n * SOL,
         depositors: 1,
@@ -830,7 +917,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // The live tokens' numbers, which are five seconds old (two
       // requests), then the sales' token states again and its owner's
       // token state. The settings aren't a minute old.
-      expect(methods(node.calls).slice(11).sort()).toEqual([
+      expect(methods(node.calls).slice(14).sort()).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -842,11 +929,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       const live31 = (await response.json()) as MarketLiveTokenPayload;
       expect(live31.token.mint).toBe(launched.mint);
       expect(live31.sale).toBeNull();
-      // The list of every token twice, and the holders of TT 7, TT 12 and
-      // TT 31 once each.
+      // The list of every token twice, the launch records once for the
+      // process, and the holders of TT 7, TT 12 and TT 31 once each.
       expect(
         methods(node.calls).filter((method) => method === "getProgramAccounts")
-      ).toHaveLength(5);
+      ).toHaveLength(6);
       // Nothing failed but the database's reads: the list of pulls once for
       // TT 12 and once for TT 31, whose wallet TT 31's owner's is, and the
       // lookup of the tokens' owners, which is tried again after a minute.
@@ -964,8 +1051,9 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         presaleTotal: SOL,
         depositors: 1,
       });
-      // Another template than the chain above had: 1,000 SOL.
-      await writeSettings(chain, { startingMarketCap: 1_000n * SOL });
+      // Another template than the chain above had: 1,000 SOL, in pools of
+      // tick spacing 32.
+      await writeDlmmWorldSettings(chain, { startingMarketCap: 1_000n * SOL });
       const deposits: [Address, bigint][] = [
         [addressOf(7, 1), 1_000_000n],
         [addressOf(7, 2), 5n * SOL],
@@ -1023,9 +1111,9 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // been answered, though all of them were asked for before it.
       expect(asked[1]).toBe("another reading");
       // Beside the line, one read of every sale's token state. In it, one
-      // read of the settings, one search for the sale's tickets and one
-      // read of what it found, and the owner's token state once: for a
-      // hundred requests.
+      // read of Bench's DLMM Pro settings, which hold the template, one
+      // search for the sale's tickets and one read of what it found, and the
+      // owner's token state once: for a hundred requests.
       expect(figuresReads).toBe(1);
       expect(count("getAccountInfo")).toBe(1);
       expect(count("getProgramAccounts")).toBe(1);
@@ -1059,21 +1147,23 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           depositors: 3,
           closedAt: null,
           ownerConfirmed: false,
-          // The settings' template as they are now, read for this answer.
+          // The settings' template as they are now, read for this answer:
+          // the floor DLMM Pro's grid puts nearest 1,000 SOL.
           startingMarketCap: {
             usd: null,
-            sol: "1000.000000000",
-            lamports: "1000000000000",
+            sol: "1001.475675319",
+            lamports: "1001475675319",
           },
-          // (1,000 + 7.880985)^2 / 1,000 SOL, and 7.880985 / 1,007.880985
-          // of the supply: the 8.001 SOL after the pool's 1.5% fee.
+          // DLMM Pro's curve from that floor for the 8.001 SOL after the
+          // pool's 1.5% fee: the price the buy would leave, and what it
+          // would buy.
           projected: {
             marketCap: {
               usd: null,
-              sol: "1015.824079923",
-              lamports: "1015824079923",
+              sol: "1017.299663723",
+              lamports: "1017299663723",
             },
-            tokens: "164206575442",
+            tokens: "163966506098",
           },
         },
         holders: null,
@@ -1274,7 +1364,7 @@ describe("a hung node", () => {
 
   test("a read that doesn't come back in time counts as failed: no snapshot, then the next read's", async () => {
     const chain = createFakeChain();
-    const token = await writeLiveToken(chain, { number: 4 });
+    const token = await writeToken(chain, { number: 4 });
     const state = { time: 1_762_810_830_000, hangs: true };
     const { snapshot } = createMarketSnapshots({
       reader: {
@@ -1343,7 +1433,7 @@ describe("a snapshot says when it was read", () => {
   test("the time its read began, in unix seconds; a stale one keeps its own", async () => {
     const w = world();
     const start = w.state.time;
-    w.state.live = [await writeLiveToken(w.chain, { number: 4 })];
+    w.state.live = [await writeToken(w.chain, { number: 4 })];
     expect((await w.snapshot())?.readAt).toBe(start / 1000);
     // The chain can't be read: the last snapshot is served, with its own time.
     w.state.listFails = true;
@@ -1419,13 +1509,21 @@ describe("a token's pulls on this server", () => {
   describe("a reading, on what anyone can put on a token's list", () => {
     const RECORD = addressOf(9, 3);
     const START = 1_700_000_000n;
-    type Landed = { slot: bigint; ran?: Ran[] };
+    /** An entry of the list: its slot, and what ran in it as Bench's instructions' calls. */
+    type Landed = { slot: bigint; ran?: Call[] };
+    /** Bench's accounts and the recorded pool's, for DLMM Pro's pull as it ran (test-dlmm-actions.ts). */
+    let names: DlmmNames;
+    beforeAll(async () => {
+      names = await dlmmNames();
+    });
+    /** The owner's pull, `dlmm_withdraw_all`, with its event in its call to itself. */
+    const pullOf = () => ranDlmmPull(names, { mint: MINT_A, pulls: 1 }).call;
 
     /** A launch record's list, oldest first, behind the reader's RPC; an entry is named by its place. */
     function chain(history: Landed[]) {
       const calls = { signatures: 0, transaction: 0, blocks: 0 };
       const served = (at: number): WatchTransaction => {
-        const whole = landed(history[at].ran ?? []);
+        const whole = landedCalls(history[at].ran ?? []);
         return {
           signature: `t#${at}` as never,
           slot: history[at].slot,
@@ -1476,7 +1574,7 @@ describe("a token's pulls on this server", () => {
         })),
         {
           slot: BigInt(101 + count),
-          ran: [ranPull({ mint: MINT_A, pulls: 1 })],
+          ran: [pullOf()],
         },
       ];
     }
@@ -1600,7 +1698,7 @@ describe("a token's pulls on this server", () => {
           history.push({ slot: BigInt(100 + slot) });
       history.push({
         slot: 1_000n,
-        ran: [ranPull({ mint: MINT_A, pulls: 1 })],
+        ran: [pullOf()],
       });
       expect(history.length - 1).toBeLessThan(READ_BEHIND_MAX_LISTED);
       const { rpc, calls } = chain(history);
@@ -1643,7 +1741,7 @@ describe("a token's pulls on this server", () => {
     test("this server's reading hands the route's limits to the reader: the node is asked for no block", async () => {
       const READING_RPC_URL = "http://offline.invalid/read-behind";
       const accounts = createFakeChain();
-      const token = await writeLiveToken(accounts, {
+      const token = await writeToken(accounts, {
         number: 7,
         pulls: 1,
         lastPullAt: 1_800_000_700n,
@@ -1908,8 +2006,8 @@ describe("the live tokens with their owners, for the server alone", () => {
     const w = world();
     const start = w.state.time;
     w.state.live = [
-      await writeLiveToken(w.chain, { number: 7, sol: 10n * SOL }),
-      await writeLiveToken(w.chain, { number: 12 }),
+      await writeToken(w.chain, { number: 7, state: AFTER_100_SOL }),
+      await writeToken(w.chain, { number: 12, state: ON_THE_FLOOR }),
     ];
     const listed = await w.liveTokens();
     expect(
@@ -1934,7 +2032,7 @@ describe("the live tokens with their owners, for the server alone", () => {
       expect(text).not.toContain(addressOf(5, token.number));
 
     // The list is read again after a minute, whoever asks first.
-    w.state.live.push(await writeLiveToken(w.chain, { number: 31 }));
+    w.state.live.push(await writeToken(w.chain, { number: 31 }));
     w.state.time = start + LIVE_TOKENS_REFRESH_MS - 1;
     expect(await w.liveTokens()).toHaveLength(2);
     w.state.time = start + LIVE_TOKENS_REFRESH_MS;
@@ -1952,7 +2050,7 @@ describe("the live tokens with their owners, for the server alone", () => {
     errors.length = 0;
 
     w.state.listFails = false;
-    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     w.state.time += MARKET_REFRESH_MS;
     expect(await w.liveTokens()).toHaveLength(1);
     w.state.listFails = true;
@@ -1979,7 +2077,7 @@ const selling = (
 describe("every token's owner with its number, for the leaderboard", () => {
   test("from the same list the snapshot reads: the live tokens and those whose sale isn't over", async () => {
     const w = world();
-    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
     expect(await w.owners()).toEqual(
       new Map([
@@ -2017,7 +2115,7 @@ describe("every token's owner with its number, for the leaderboard", () => {
 describe("the tokens whose sale isn't over, for the server alone", () => {
   test("by its number: the token's number, its mint and its owner's wallet, from the same read the snapshot uses", async () => {
     const w = world();
-    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
     for (const number of [31, 32]) {
       const listed = await w.sale(String(number));
@@ -2040,7 +2138,8 @@ describe("the tokens whose sale isn't over, for the server alone", () => {
     // The live tokens are the ones the list has as live, and no other.
     expect((await w.liveTokens())?.map(({ number }) => number)).toEqual([7]);
     expect(await w.numbers()).toEqual([7]);
-    expect(w.chain.requests).toHaveLength(2);
+    // The launch record, the DLMM Pro record and the pool's accounts.
+    expect(w.chain.requests).toHaveLength(3);
     expect(errors).toEqual([]);
   });
 
@@ -2081,7 +2180,7 @@ describe("the tokens whose sale isn't over, for the server alone", () => {
     expect((await w.sale("31"))?.mint).toBe(saleMint(31));
     // TT 32 is opened and TT 31 launches, a few seconds later.
     w.state.selling = [selling(32)];
-    w.state.live = [await writeLiveToken(w.chain, { number: 31 })];
+    w.state.live = [await writeToken(w.chain, { number: 31 })];
     w.state.time = start + LIVE_TOKENS_REFRESH_MS - 1;
     expect(await w.sale("32")).toBeNull();
     expect((await w.sale("31"))?.mint).toBe(saleMint(31));
@@ -2131,7 +2230,7 @@ describe("the tokens whose sale isn't over, for the server alone", () => {
     expect((await w.sale("32"))?.number).toBe(32);
     // A live token's number, claimed by a token whose sale isn't over.
     const both = world();
-    both.state.live = [await writeLiveToken(both.chain, { number: 7 })];
+    both.state.live = [await writeToken(both.chain, { number: 7 })];
     both.state.selling = [
       { ...selling(7), mint: saleMint(78), owner: saleOwner(78) },
     ];
@@ -2144,7 +2243,7 @@ describe("the sales' figures, for the server alone", () => {
   test("every listed sale's in one read, with the snapshot's reader, at most every 5 seconds, however many ask for however many sales", async () => {
     const w = world();
     const start = w.state.time;
-    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     w.state.selling = [selling(31), selling(32, SalePhase.Closed)];
     const open = await writeSale(w.chain, {
       number: 31,
@@ -2215,7 +2314,7 @@ describe("the sales' figures, for the server alone", () => {
 
   test("a number the list has no sale for sets off nothing: no token, a live token, another spelling", async () => {
     const w = world();
-    w.state.live = [await writeLiveToken(w.chain, { number: 7 })];
+    w.state.live = [await writeToken(w.chain, { number: 7 })];
     w.state.selling = [selling(31)];
     await writeSale(w.chain, { number: 31 });
     for (const number of ["99", "7", "031", "", "4294967327", "__proto__"])
@@ -2373,7 +2472,10 @@ describe("what one visitor can set off, asking for every sale in turn", () => {
         asked.searches.push({ mint, at: state.time });
         return [];
       },
-      startingMarketCap: async () => M0,
+      launchTemplate: async () => ({
+        startingMarketCap: RECORDED_M0,
+        dlmmTickSpacing: 32,
+      }),
     };
     const sale = createSaleDependencies({
       sale: snapshots.sale,
@@ -2560,7 +2662,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a sale is the token's own state's, found by the wallet the list names; a handler is given the number and the mint", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     const written = await s.open(31);
     expect(await s.sale.listedSale("31")).toEqual({
       number: 31,
@@ -2577,11 +2679,11 @@ describe("a token's trusted sale, for its routes", () => {
       // The chain's 2 SOL, not what the list had when it was read.
       committed: { sol: "2.000000000" },
       depositors: 1,
-      projected: { tokens: "796036174716" },
+      projected: { tokens: "405637990298" },
     });
     // The token's state, with every listed sale's in one request, beside
-    // the line; in it, the settings, and the owner's token state for
-    // whoever tells whose wallet that is.
+    // the line; in it, Bench's DLMM Pro settings, which hold the template,
+    // and the owner's token state for whoever tells whose wallet that is.
     expect(s.chain.requests).toEqual([[written.state]]);
     expect(s.methods().sort()).toEqual([
       "getAccountInfo",
@@ -2602,7 +2704,7 @@ describe("a token's trusted sale, for its routes", () => {
       startingMarketCap: null,
       projected: null,
     });
-    await writeSettings(s.chain, { startingMarketCap: 0n });
+    await writeDlmmWorldSettings(s.chain, { startingMarketCap: 0n });
     s.state.time += 60_000;
     expect(await s.saleOf(31)).toMatchObject({
       committed: { sol: "2.000000000" },
@@ -2610,18 +2712,22 @@ describe("a token's trusted sale, for its routes", () => {
       projected: null,
     });
     expect(await s.sale.template()).toEqual({ startingMarketCap: null });
-    // The admin sets one: TT 15's on devnet, 0.5 SOL.
-    await writeSettings(s.chain, { startingMarketCap: SOL / 2n });
+    // The admin sets one: TT 15's on devnet, 0.5 SOL, in pools of tick
+    // spacing 32.
+    await writeDlmmWorldSettings(s.chain, { startingMarketCap: SOL / 2n });
     s.state.time += 60_000;
     expect(await s.sale.template()).toEqual({
       startingMarketCap: 500_000_000n,
+      dlmmTickSpacing: 32,
     });
     expect(await s.saleOf(31)).toMatchObject({
-      startingMarketCap: { sol: "0.500000000" },
-      // (0.5 + 1.97)^2 / 0.5 SOL, and 1.97 / 2.47 of the supply.
+      // The floor DLMM Pro's grid puts nearest 0.5 SOL.
+      startingMarketCap: { sol: "0.499778639" },
+      // DLMM Pro's curve from that floor for the 1.97 SOL that reach the
+      // pool: the price the buy would leave, and what it would buy.
       projected: {
-        marketCap: { lamports: "12201799999" },
-        tokens: "16748987854266",
+        marketCap: { lamports: "12205016467" },
+        tokens: "16750489024155",
       },
     });
     // Settings that were never there aren't a failed read: nothing to log.
@@ -2630,7 +2736,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("the owner is confirmed where the wallet the chain names is the wallet of the member whose token number that is", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     await s.open(31);
     s.state.members.set(saleOwner(31), { tokenNumber: 31 });
     expect(await s.saleOf(31)).toMatchObject({ ownerConfirmed: true });
@@ -2654,7 +2760,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a wallet that is no member's confirms nobody; it is looked up again a minute later", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     await s.open(31);
     expect(await s.saleOf(31)).toMatchObject({
       ownerConfirmed: false,
@@ -2675,7 +2781,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a member with another token number confirms nobody", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     await s.open(31);
     await s.open(32);
     // The wallet TT 31's state names belongs to the member whose number is 32.
@@ -2692,7 +2798,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a wallet confirmed to own another token than the list names confirms nobody", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     // The list names TT 31 as this wallet's. The chain has TT 99 at the
     // wallet's own address, and Bench's database agrees that it is theirs.
     await writeSale(s.chain, { number: 99, owner: saleOwner(31) });
@@ -2708,7 +2814,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a database that can't be read confirms nobody, and the chain's figures are answered all the same", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     await s.open(31);
     s.state.members.set(saleOwner(31), { tokenNumber: 31 });
     s.state.membersFail = true;
@@ -2718,8 +2824,8 @@ describe("a token's trusted sale, for its routes", () => {
       phase: "open",
       committed: { sol: "2.000000000", lamports: "2000000000" },
       depositors: 1,
-      startingMarketCap: { lamports: "50000000000" },
-      projected: { tokens: "796036174716" },
+      startingMarketCap: { lamports: "100017488818" },
+      projected: { tokens: "405637990298" },
     });
     // One line, a code: never the error's text.
     expect(errors).toEqual(["[market] traders: unreadable"]);
@@ -2739,7 +2845,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a node that can't be asked whose token the wallet owns confirms nobody either", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     await s.open(31);
     // The figures are read; the database fails, so nothing is kept of the owner.
     s.state.membersFail = true;
@@ -2762,11 +2868,11 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("nothing is read, of the node or of the database, for a number the list has no sale for", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     const open = await s.open(31);
     // TT 7 is live: its sale is over.
-    await writeLiveToken(s.chain, { number: 7 });
-    s.state.listed.push(selling(7, SalePhase.Live));
+    const live = await writeToken(s.chain, { number: 7 });
+    s.state.listed.push({ ...selling(7, SalePhase.Live), mint: live.mint });
     for (const number of ["99", "031", "7", "", "4294967327"]) {
       expect(await s.sale.listedSale(number)).toBeNull();
       expect(await s.sale.saleFigures(number)).toBeNull();
@@ -2885,7 +2991,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("a flood of requests for a sale and for who is in it makes one read of each", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     const sale = await s.open(31);
     for (const n of [1, 2, 3])
       await writeTicket(s.chain, {
@@ -2903,7 +3009,7 @@ describe("a token's trusted sale, for its routes", () => {
       s.methods().filter((one) => one === method).length;
     // The sales' token states once, beside the line.
     expect(s.chain.requests).toEqual([[sale.state]]);
-    // The settings once.
+    // Bench's DLMM Pro settings, which hold the template, once.
     expect(count("getAccountInfo")).toBe(1);
     // The search for the sale's tickets once.
     expect(count("getProgramAccounts")).toBe(1);
@@ -2918,7 +3024,7 @@ describe("a token's trusted sale, for its routes", () => {
 
   test("launched since the list was read: the route still answers the sale, closed, and its participants are refused without their tickets being read", async () => {
     const s = sales();
-    await writeSettings(s.chain);
+    await writeDlmmWorldSettings(s.chain);
     const sale = await s.open(31);
     await writeTicket(s.chain, {
       mint: sale.mint,
@@ -3066,7 +3172,8 @@ describe("a token's holders, for its route", () => {
     number: 7,
     mint: addressOf(1, 7),
     pool: addressOf(2, 7),
-    sqrtPrice: sqrtPriceWith(10n * SOL),
+    // A pool's price after a buy of 100 SOL, as the record kept it.
+    sqrtPrice: BigInt(AFTER_100_SOL.before.sqrtPrice),
     pulls: 1,
     unpaidTickets: 0,
   };
@@ -3169,7 +3276,8 @@ describe("a token's trades, for its route", () => {
     number: 7,
     mint: addressOf(1, 7),
     pool: addressOf(2, 7),
-    sqrtPrice: sqrtPriceWith(10n * SOL),
+    // A pool's price after a buy of 100 SOL, as the record kept it.
+    sqrtPrice: BigInt(AFTER_100_SOL.before.sqrtPrice),
     feesTaken: 5n << 100n,
     pulls: 1,
   };

@@ -7,8 +7,7 @@
  *
  * The surfnet is DLMM_E2E_RPC: a surfnet only (Surfpool's cheatcodes), never
  * devnet. On a fresh one the world loads Bench's program
- * (DLMM_E2E_PROGRAM_SO), Metaplex's, Meteora DAMM v2 with Bench's devnet
- * DAMM v2 config (opening launches needs one), and Meteora DLMM Pro
+ * (DLMM_E2E_PROGRAM_SO), Metaplex's and Meteora DLMM Pro
  * (scripts/lib/surfnet.ts). DLMM Pro needs nothing else: a token's pool is
  * the launch pool of the token and wrapped SOL, which DLMM Pro creates
  * without a config. Start it with mainnet's limit on nested calls:
@@ -22,7 +21,11 @@
  * its own key their admin (surfnet_setAccount), then sets its own
  * bench_payer and approval key. The settings end with launches open, a
  * starting market cap of 100 SOL, the DLMM Pro template at tick spacing 32
- * with an order of 0.001 SOL, and new launches going to DLMM Pro.
+ * with an order of 0.001 SOL, and new launches going to DLMM Pro. A file
+ * that shows what a close meets before launches are open asks `prepare`
+ * to leave them closed where it finds them so, and opens them itself
+ * (`openLaunches`): opening can't be undone, so only the world that is a
+ * chain's first finds them closed.
  */
 import "@/app/lib/server/test-env";
 import { randomInt, randomUUID } from "node:crypto";
@@ -73,10 +76,11 @@ import {
   type Transaction,
 } from "@solana/kit";
 import {
-  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
+  fetchMaybeDlmmSettings,
   fetchMaybeTokenState,
+  findDlmmSettingsPda,
   findGlobalPda,
   findTokenStatePda,
   getAcceptBenchPayerInstruction,
@@ -84,17 +88,18 @@ import {
   getOpenLaunchesInstructionAsync,
   getSetApprovalSignerInstruction,
   getSetBenchPayerInstruction,
-  getSetDammConfigInstructionAsync,
   getSetDlmmTemplateInstructionAsync,
-  getSetLaunchAmmInstructionAsync,
-  getSetTemplateInstructionAsync,
   getSetTreasuryInstructionAsync,
 } from "@/app/generated/bench";
+import {
+  toWatchTransaction,
+  type RpcTransaction,
+  type WatchTransaction,
+} from "@/app/lib/chain/transactions";
 import { dlmmTemplateArguments } from "@/app/lib/dlmm/bench-settings";
 import { benchPoolOf } from "@/app/lib/dlmm/pool";
 import { getDlmmSwapInstruction } from "@/app/lib/dlmm/swap";
 import { WSOL_MINT_ADDRESS } from "@/app/lib/launch-addresses";
-import { launchTemplate } from "@/app/lib/launch-template";
 import { approvalExpiry, pullKeyChallenge } from "@/app/lib/pull-keys/encoding";
 import { createSoftwarePasskey } from "@/app/lib/pull-keys/software-passkey.dev";
 import { buildRegisterPullKeyTransaction } from "@/app/lib/pull-keys/transactions";
@@ -143,9 +148,7 @@ import {
 } from "@/app/lib/server/trusted-sale-relay";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
 import {
-  BENCH_DEVNET_DAMM_CONFIG,
   writeAccount,
-  writeDammFixtures,
   writeDlmmFixtures,
   writeProgram,
 } from "../../scripts/lib/surfnet";
@@ -201,12 +204,16 @@ export async function createDlmmWorld(name: string) {
   const pairs = new Set<string>();
   const pairKey = (a: string, b: string) => [a, b].sort().join(":");
   const mints = new Map<string, Address>();
+  /** Every owner whose sale this world set up (`ownerWithSale`). */
+  const owners: string[] = [];
 
   let payer!: MessageSigner;
   let approvalKey!: MessageSigner;
   let admin!: KeyPairSigner;
   /** The surfnet's clock as last read (unix seconds): approvals and closes follow it. */
   let clock = 0n;
+  /** Whether launches were open already when this world prepared: an earlier world on this surfnet opened them. */
+  let launchesWereOpen = false;
 
   async function confirmed(signature: Signature) {
     for (let attempt = 0; attempt < 120; attempt += 1) {
@@ -344,6 +351,41 @@ export async function createDlmmWorld(name: string) {
 
   const balance = async (address: Address): Promise<bigint> =>
     BigInt((await rpc.getBalance(address, atConfirmed).send()).value);
+
+  /**
+   * A landed transaction as the surfnet keeps it at "confirmed", version 1
+   * included, failed or not; null if the surfnet has none by that signature.
+   */
+  async function transaction(signature: Signature) {
+    const found = await rpc
+      .getTransaction(signature, {
+        commitment: "confirmed",
+        encoding: "json",
+        maxSupportedTransactionVersion: 1,
+      } as never)
+      .send();
+    return found?.meta ? found : null;
+  }
+
+  /**
+   * A landed transaction as Bench's readers take one
+   * (app/lib/chain/transactions.ts): every instruction that ran in it, the
+   * ones other programs called included, with its log.
+   */
+  async function watch(signature: Signature): Promise<WatchTransaction> {
+    const found = await transaction(signature);
+    if (!found) throw new Error("the transaction isn't served");
+    return toWatchTransaction(signature, found as unknown as RpcTransaction);
+  }
+
+  /** The wallet at `address` holding exactly `lamportsHeld`, written with the surfnet's cheat code: any amount, to the lamport. */
+  async function holding(address: Address, lamportsHeld: bigint) {
+    await writeAccount(rpcUrl, address, {
+      owner: UNSET,
+      data: new Uint8Array(0),
+      lamports: lamportsHeld,
+    });
+  }
 
   /** An account's owner, lamports and data; null if nothing lives there. */
   async function account(address: Address) {
@@ -655,6 +697,7 @@ export async function createDlmmWorld(name: string) {
     const passkey = await registerPullKey(owner);
     for (const [index, amount] of deposits.entries())
       await deposit(depositors[index], owner, amount);
+    owners.push(owner);
     return { owner, depositors, passkey };
   }
 
@@ -768,11 +811,21 @@ export async function createDlmmWorld(name: string) {
     return someone;
   }
 
+  /** A wallet outside Bench holding exactly `lamportsHeld`: more than an airdrop gives, or an amount to the lamport. */
+  async function wallet(lamportsHeld: bigint) {
+    const someone = await generateKeyPairSigner();
+    await holding(someone.address, lamportsHeld);
+    return someone;
+  }
+
   /**
    * The surfnet ready for DLMM Pro launches (see the top of this file).
-   * Run once per file, in its `beforeAll`.
+   * Run once per file, in its `beforeAll`. With `openLaunches: false`
+   * launches stay closed where this world finds them closed
+   * (`launchesWereOpen` says which), and everything else is set: the file
+   * then opens them itself (`openLaunches`).
    */
-  async function prepare() {
+  async function prepare(options: { openLaunches?: boolean } = {}) {
     const authority = await generateKeyPairSigner();
     await airdrop(authority.address, 50n);
     const loadedBench = await ensureProgram(
@@ -781,7 +834,6 @@ export async function createDlmmWorld(name: string) {
       authority
     );
     await ensureProgram(TOKEN_METADATA_PROGRAM_ADDRESS, METAPLEX_SO, authority);
-    await writeDammFixtures(rpcUrl, authority.address);
     const dlmm = await writeDlmmFixtures(rpcUrl, authority.address);
     if (!dlmm.memo)
       throw new Error(
@@ -847,32 +899,23 @@ export async function createDlmmWorld(name: string) {
       })
     );
 
-    // The launch settings: DAMM v2's config (opening launches asks for
-    // one), the template, a treasury, launches open.
+    // The launch settings: the template for today's starting market cap
+    // (opening launches asks for it, and it holds the starting market cap
+    // itself), a treasury, launches open.
     let settings = (await fetchGlobal(rpc, global, atConfirmed)).data;
-    if (settings.dammConfig !== BENCH_DEVNET_DAMM_CONFIG)
+    if (!settings.templateFrozen)
       await send(
         admin,
-        await getSetDammConfigInstructionAsync({
+        await getSetDlmmTemplateInstructionAsync({
           admin,
-          dammConfig: BENCH_DEVNET_DAMM_CONFIG,
+          startingMarketCap: DLMM_TEMPLATE.startingMarketCap,
+          startingSqrtPrice: DLMM_TEMPLATE.startingSqrtPrice,
+          tickSpacing: DLMM_TEMPLATE.tickSpacing,
+          floorTick: DLMM_TEMPLATE.floorTick,
+          feeSqrtPriceStepBps: DLMM_TEMPLATE.feeSqrtPriceStepBps,
+          orderLamports: DLMM_TEMPLATE.orderLamports,
         })
       );
-    if (
-      !settings.templateFrozen &&
-      settings.startingMarketCap !== STARTING_MARKET_CAP
-    ) {
-      const template = launchTemplate(STARTING_MARKET_CAP);
-      await send(
-        admin,
-        await getSetTemplateInstructionAsync({
-          admin,
-          startingMarketCap: template.startingMarketCap,
-          sqrtMinPrice: template.sqrtMinPrice,
-          feeSqrtPriceStepBps: template.feeSqrtPriceStepBps,
-        })
-      );
-    }
     if (settings.treasury === UNSET)
       await send(
         admin,
@@ -881,37 +924,31 @@ export async function createDlmmWorld(name: string) {
           treasury: (await generateKeyPairSigner()).address,
         })
       );
-    if (!settings.launchesOpen)
-      await send(admin, await getOpenLaunchesInstructionAsync({ admin }));
-
-    // DLMM Pro: the template for today's starting market cap, and new
-    // launches going there. The switch asks for nothing else.
-    await send(
-      admin,
-      await getSetDlmmTemplateInstructionAsync({
-        admin,
-        tickSpacing: DLMM_TEMPLATE.tickSpacing,
-        floorTick: DLMM_TEMPLATE.floorTick,
-        feeSqrtPriceStepBps: DLMM_TEMPLATE.feeSqrtPriceStepBps,
-        orderLamports: DLMM_TEMPLATE.orderLamports,
-      })
-    );
-    await switchTo(AMM_DLMM_PRO);
+    launchesWereOpen = settings.launchesOpen;
+    if (!launchesWereOpen && (options.openLaunches ?? true))
+      await openLaunches();
     settings = (await fetchGlobal(rpc, global, atConfirmed)).data;
+    const template = await fetchMaybeDlmmSettings(
+      rpc,
+      (await findDlmmSettingsPda())[0],
+      atConfirmed
+    );
     if (
-      !settings.launchesOpen ||
-      settings.startingMarketCap !== STARTING_MARKET_CAP
+      settings.launchesOpen !==
+        (launchesWereOpen || (options.openLaunches ?? true)) ||
+      !template.exists ||
+      template.data.startingMarketCap !== STARTING_MARKET_CAP
     )
       throw new Error("the surfnet's launch settings aren't the world's");
     clock = await chainNow();
   }
 
-  /** Where new launches go (`AMM_DAMM_V2` or `AMM_DLMM_PRO`), set by the admin. */
-  async function switchTo(launchAmm: number) {
-    await send(
-      admin,
-      await getSetLaunchAmmInstructionAsync({ admin, launchAmm })
-    );
+  /**
+   * Opens launches, for good: the admin's switch, which the program takes
+   * only once the template and a treasury are set (`prepare` sets both).
+   */
+  async function openLaunches() {
+    await send(admin, await getOpenLaunchesInstructionAsync({ admin }));
   }
 
   return {
@@ -935,19 +972,26 @@ export async function createDlmmWorld(name: string) {
     get clock() {
       return clock;
     },
+    get launchesWereOpen() {
+      return launchesWereOpen;
+    },
     async tick() {
       clock = await chainNow();
       return clock;
     },
     mints,
+    owners,
     prepare,
-    switchTo,
+    openLaunches,
     confirmed,
     airdrop,
     send,
     simulate,
     sendUnchecked,
     balance,
+    transaction,
+    watch,
+    holding,
     account,
     tokenAccount,
     associatedAccount,
@@ -976,6 +1020,7 @@ export async function createDlmmWorld(name: string) {
     transfer,
     buy,
     trader,
+    wallet,
     reader: () => createAccountReader(rpcUrl),
   };
 }

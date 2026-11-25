@@ -26,6 +26,7 @@ import {
   type Instruction,
   type InstructionWithAccounts,
   type InstructionWithData,
+  type ReadonlyAccount,
   type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
@@ -38,7 +39,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/kit/program-client-core";
-import { findGlobalPda } from "../pdas";
+import { findDlmmSettingsPda, findGlobalPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
 
 export const FREEZE_TEMPLATE_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array(
@@ -55,6 +56,7 @@ export type FreezeTemplateInstruction<
   TProgram extends string = typeof BENCH_PROGRAM_ADDRESS,
   TAccountAdmin extends string | AccountMeta<string> = string,
   TAccountGlobal extends string | AccountMeta<string> = string,
+  TAccountDlmmSettings extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -67,6 +69,9 @@ export type FreezeTemplateInstruction<
       TAccountGlobal extends string
         ? WritableAccount<TAccountGlobal>
         : TAccountGlobal,
+      TAccountDlmmSettings extends string
+        ? ReadonlyAccount<TAccountDlmmSettings>
+        : TAccountDlmmSettings,
       ...TRemainingAccounts,
     ]
   >;
@@ -103,17 +108,29 @@ export function getFreezeTemplateInstructionDataCodec(): FixedSizeCodec<
 export type FreezeTemplateAsyncInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   global?: TAccountGlobal;
+  /**
+   * The template both switches are about. It exists once
+   * `set_dlmm_template` has run.
+   */
+  dlmmSettings?: TAccountDlmmSettings;
 };
 
 export async function getFreezeTemplateInstructionAsync<
   TAccountAdmin extends InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
-  input: FreezeTemplateAsyncInput<TAccountAdmin, TAccountGlobal>,
+  input: FreezeTemplateAsyncInput<
+    TAccountAdmin,
+    TAccountGlobal,
+    TAccountDlmmSettings
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   }
@@ -127,6 +144,10 @@ export async function getFreezeTemplateInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountGlobal,
       InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDlmmSettings,
+      InstructionAccountInputAddress<TAccountDlmmSettings>
     >
   >
 > {
@@ -144,6 +165,11 @@ export async function getFreezeTemplateInstructionAsync<
   const originalAccounts = {
     admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
     global: { value: input.global ?? null, isSigner: false, isWritable: true },
+    dlmmSettings: {
+      value: input.dlmmSettings ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -154,11 +180,15 @@ export async function getFreezeTemplateInstructionAsync<
   if (!accounts.global.value) {
     accounts.global.value = await findGlobalPda({ programAddress });
   }
+  if (!accounts.dlmmSettings.value) {
+    accounts.dlmmSettings.value = await findDlmmSettingsPda({ programAddress });
+  }
 
   return Object.freeze({
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("global", accounts.global),
+      getAccountMeta("dlmmSettings", accounts.dlmmSettings),
     ],
     data: getFreezeTemplateInstructionDataEncoder().encode({}),
     programAddress,
@@ -171,6 +201,10 @@ export async function getFreezeTemplateInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountGlobal,
       InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDlmmSettings,
+      InstructionAccountInputAddress<TAccountDlmmSettings>
     >
   >);
 }
@@ -178,17 +212,29 @@ export async function getFreezeTemplateInstructionAsync<
 export type FreezeTemplateInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   global: TAccountGlobal;
+  /**
+   * The template both switches are about. It exists once
+   * `set_dlmm_template` has run.
+   */
+  dlmmSettings: TAccountDlmmSettings;
 };
 
 export function getFreezeTemplateInstruction<
   TAccountAdmin extends InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
-  input: FreezeTemplateInput<TAccountAdmin, TAccountGlobal>,
+  input: FreezeTemplateInput<
+    TAccountAdmin,
+    TAccountGlobal,
+    TAccountDlmmSettings
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   }
@@ -201,6 +247,10 @@ export function getFreezeTemplateInstruction<
   ResolvedInstructionAccountMeta<
     TAccountGlobal,
     InstructionAccountInputAddress<TAccountGlobal>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDlmmSettings,
+    InstructionAccountInputAddress<TAccountDlmmSettings>
   >
 > {
   // Program address.
@@ -217,6 +267,11 @@ export function getFreezeTemplateInstruction<
   const originalAccounts = {
     admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
     global: { value: input.global ?? null, isSigner: false, isWritable: true },
+    dlmmSettings: {
+      value: input.dlmmSettings ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -227,6 +282,7 @@ export function getFreezeTemplateInstruction<
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("global", accounts.global),
+      getAccountMeta("dlmmSettings", accounts.dlmmSettings),
     ],
     data: getFreezeTemplateInstructionDataEncoder().encode({}),
     programAddress,
@@ -239,6 +295,10 @@ export function getFreezeTemplateInstruction<
     ResolvedInstructionAccountMeta<
       TAccountGlobal,
       InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDlmmSettings,
+      InstructionAccountInputAddress<TAccountDlmmSettings>
     >
   >);
 }
@@ -251,6 +311,11 @@ export type ParsedFreezeTemplateInstruction<
   accounts: {
     admin: TAccountMetas[0];
     global: TAccountMetas[1];
+    /**
+     * The template both switches are about. It exists once
+     * `set_dlmm_template` has run.
+     */
+    dlmmSettings: TAccountMetas[2];
   };
   data: FreezeTemplateInstructionData;
 };
@@ -263,12 +328,12 @@ export function parseFreezeTemplateInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedFreezeTemplateInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 2) {
+  if (instruction.accounts.length < 3) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 2,
+        expectedAccountMetas: 3,
       }
     );
   }
@@ -280,7 +345,11 @@ export function parseFreezeTemplateInstruction<
   };
   return {
     programAddress: instruction.programAddress,
-    accounts: { admin: getNextAccount(), global: getNextAccount() },
+    accounts: {
+      admin: getNextAccount(),
+      global: getNextAccount(),
+      dlmmSettings: getNextAccount(),
+    },
     data: getFreezeTemplateInstructionDataDecoder().decode(instruction.data),
   };
 }

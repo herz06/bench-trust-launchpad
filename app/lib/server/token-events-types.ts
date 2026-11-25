@@ -42,15 +42,8 @@ export type ParsedBenchEvent =
       benchFees: bigint;
       /** Vault tokens the price drop sold. */
       tokensSold: bigint;
-      /** Whether the restart is owed to `reseed`. */
+      /** The event's restart flag: no pull on DLMM Pro sets it. */
       restartPending: boolean;
-    }
-  | {
-      kind: "reseeded";
-      mint: Address;
-      /** Vault tokens the finishing sell sold, and the lamports it brought. */
-      tokensSold: bigint;
-      lamports: bigint;
     }
   | {
       kind: "fees_claimed";
@@ -85,19 +78,14 @@ export type ParsedLogs = {
 
 /**
  * One instruction of Bench's that ran for a token in a landed transaction:
- * a pull, a restart `reseed` finished, a fee claim or a collection
- * (program-actions.ts).
+ * a pull, a fee claim or a collection (program-actions.ts).
  */
 export type BenchAction = {
   kind: ParsedBenchEvent["kind"];
   /**
-   * The event the program emitted for it. null where the transaction's logs
-   * don't give it: they were cut off, or they don't say what the
-   * instructions say. That it ran is known all the same. A collection is
-   * the exception: where the logs don't give its event, this holds the
-   * amounts of the transfers the instruction itself made, which are the
-   * event's. A DLMM Pro instruction's comes from the program's call to
-   * itself, whatever the logs say; null where that call isn't there.
+   * The event the program emitted for it, from the program's call to
+   * itself, whatever the logs say; null where that call isn't there. That
+   * it ran is known all the same.
    */
   event: ParsedBenchEvent | null;
 };
@@ -109,9 +97,9 @@ export type BenchActions = {
   /**
    * True if it can't be told: the node gave no instructions and the logs
    * can't vouch for themselves (they show Bench's program calling itself,
-   * for one), the logs show an event of the token that no instruction
-   * accounts for, or a DLMM Pro instruction came without its call's event.
-   * A person has to look at the transaction.
+   * for one), the logs show an event of the token (no instruction of the
+   * three writes one there), or an instruction came without its call's
+   * event. A person has to look at the transaction.
    */
   unreadable: boolean;
 };
@@ -120,17 +108,20 @@ export type BenchActions = {
 
 /**
  * A stored row's kind: what Bench's program did, or `unreadable` for a
- * transaction of which that can't be told (see `BenchActions`).
+ * transaction of which that can't be told (see `BenchActions`). The
+ * database keeps one more kind, `reseeded`: a restart a retired token's
+ * pull left, stored before DLMM Pro. It stays readable; nothing stores it
+ * any more.
  */
-export type TokenEventKind = ParsedBenchEvent["kind"] | "unreadable";
+export type TokenEventKind =
+  ParsedBenchEvent["kind"] | "reseeded" | "unreadable";
 
 /**
  * One row of `token_events`. Amounts are lamports, tokens are base units.
  *
- * A row of one of the four kinds stands for an instruction that ran. Its
- * amounts are the program's own event's; all of them are null where the
- * logs didn't give that event, except a collection's, which are then what
- * its own transfers moved (`BenchAction`).
+ * A row of any other kind than `unreadable` stands for an instruction that
+ * ran. Its amounts are the program's own event's; all of them are null
+ * where that event wasn't read (`BenchAction`).
  */
 export type StoredTokenEvent = {
   /** The token's mint. One transaction can hold rows of several tokens. */
@@ -156,7 +147,7 @@ export type StoredTokenEvent = {
   tokensSold: bigint | null;
   /** `reseeded`: lamports the finishing sell brought. */
   reseedLamports: bigint | null;
-  /** `pulled`: whether the restart was left to `reseed`. */
+  /** `pulled`: the event's restart flag (no pull on DLMM Pro sets it). */
   restartPending: boolean | null;
 };
 
@@ -180,10 +171,7 @@ export type PullToCheck = {
   /** Unix seconds. */
   blockTime: bigint;
   mint: Address;
-  /**
-   * The pool's token vault and its wrapped-SOL vault: token A's and token
-   * B's on DAMM v2, the reserves of X and Y on DLMM Pro.
-   */
+  /** The pool's token vault and its wrapped-SOL vault: DLMM Pro's reserves of X and Y. */
   tokenVault: Address;
   solVault: Address;
   /** What the pull paid the owner and what it left for them in the token's SOL vault. */
@@ -251,8 +239,8 @@ export type PullOutflow = {
   leader: Address | null;
   /**
    * Lamports that left the pool's SOL vault, less what Bench's own events in
-   * the same transaction account for (a fee claim, a collection, a restart).
-   * Always more than 0.
+   * the same transaction account for (a fee claim, a collection). Always
+   * more than 0.
    */
   solOutLamports: bigint;
   /**

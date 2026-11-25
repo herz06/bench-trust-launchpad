@@ -415,7 +415,7 @@ describe("the read-back", () => {
     const readBack = () =>
       verifyToken(chain.reader, { wallet: token.owner, number: token.number });
 
-    // As `launch` leaves it: the state live, the vault empty.
+    // As a launch leaves it: the state live, the vault empty.
     setPhase(SalePhase.Live);
     setVault(0n);
     expect(await readBack()).toEqual({ ok: true, mint: token.mint });

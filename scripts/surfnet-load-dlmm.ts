@@ -3,12 +3,9 @@
  * doesn't fork a cluster: Meteora DLMM Pro (the test fixture, mainnet's
  * build) at its program ID (scripts/lib/surfnet.ts: writeDlmmFixtures).
  * Bench's pools are launch pools, which DLMM Pro creates without a config,
- * so there is none to make. Then the admin can set the DLMM Pro template
- * (scripts/set-dlmm-template.ts) and send new launches there
- * (scripts/set-launch-amm.ts).
- *
- * Opening launches still needs Bench's DAMM v2 config too
- * (scripts/surfnet-load-damm.ts). Start the surfnet with mainnet's limit on
+ * so there is none to make. Then the admin can set the template
+ * (scripts/set-dlmm-template.ts) and open launches
+ * (scripts/open-launches.ts). Start the surfnet with mainnet's limit on
  * nested calls (`--disable-feature
  * 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj`). The cheatcodes it uses
  * don't exist on devnet or mainnet.

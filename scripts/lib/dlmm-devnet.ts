@@ -3,7 +3,7 @@
  * (scripts/close-and-launch-devnet.ts, pull-devnet.ts, trade-devnet.ts):
  * the named checks their read-backs are made of, the events Bench's
  * program wrote for its DLMM Pro instructions, and what a refused trade's
- * slippage looks like on each AMM.
+ * slippage looks like.
  *
  * The read-backs themselves are dlmm-devnet-launch.ts (the launch) and
  * dlmm-devnet-pull.ts (trades, claims, collections, the pull, a stranger's
@@ -52,14 +52,13 @@ import {
   type LaunchedEvent,
   type PulledEvent,
 } from "../../app/generated/bench";
-import type { AmmKind } from "../../app/lib/amm/venue";
 import { selfCallEventAt } from "../../app/lib/chain/self-calls";
+import { launchStepAccount } from "../../app/lib/dlmm/launch-steps";
 import type {
   WatchInstruction,
   WatchTransaction,
 } from "../../app/lib/chain/transactions";
 import { DLMM_EXCEEDED_SLIPPAGE } from "../../app/lib/dlmm/program";
-import { DAMM_EXCEEDED_SLIPPAGE } from "../../app/lib/trade/errors";
 
 // ---------------------------------------------------------------- named checks
 
@@ -118,26 +117,31 @@ export type DlmmInstructionKind = keyof DlmmEventOf;
 /**
  * Each instruction: its discriminator, the place of the token's mint among
  * its accounts (the generated client's order: app/generated/bench/
- * instructions/dlmm*.ts; program-actions.ts has the last three too), and the
- * event it writes.
+ * instructions/dlmm*.ts; program-actions.ts has the last three too), whether
+ * it is a launch step, which a token launched before the upgrade has from
+ * the previous build with the mint one place further (app/lib/dlmm/
+ * launch-steps.ts), and the event it writes.
  */
 const INSTRUCTIONS: {
   [K in DlmmInstructionKind]: {
     discriminator: ReadonlyUint8Array;
     mintAt: number;
+    launchStep?: true;
     event: ReadonlyUint8Array;
     decoder: FixedSizeDecoder<DlmmEventOf[K]>;
   };
 } = {
   "create-pool": {
     discriminator: DLMM_CREATE_POOL_DISCRIMINATOR,
-    mintAt: 5,
+    mintAt: 4,
+    launchStep: true,
     event: DLMM_POOL_CREATED_EVENT_DISCRIMINATOR,
     decoder: getDlmmPoolCreatedEventDecoder(),
   },
   launch: {
     discriminator: DLMM_LAUNCH_DISCRIMINATOR,
-    mintAt: 5,
+    mintAt: 4,
+    launchStep: true,
     event: LAUNCHED_EVENT_DISCRIMINATOR,
     decoder: getLaunchedEventDecoder(),
   },
@@ -219,8 +223,12 @@ export function dlmmRunsOf(
   instructions.forEach((instruction, at) => {
     if (instruction.programAddress !== programAddress) return;
     const kind = dlmmInstructionKindOf(instruction.data);
-    if (!kind || instruction.accounts[INSTRUCTIONS[kind].mintAt] !== mint)
-      return;
+    if (!kind) return;
+    const { mintAt, launchStep } = INSTRUCTIONS[kind];
+    const named = launchStep
+      ? launchStepAccount(instruction.accounts, mintAt)
+      : instruction.accounts[mintAt];
+    if (named !== mint) return;
     const bytes = selfCallEventAt(instructions, at, programAddress);
     const event = bytes ? decodeEvent(kind, bytes) : null;
     runs.push({
@@ -267,21 +275,12 @@ export function dlmmEventInTransaction<K extends DlmmInstructionKind>(
 
 /**
  * The program error a trade meets when the pool would give one base unit
- * less than its minimum, on each AMM: each numbers its own errors
- * (app/lib/trade/errors.ts), so trade-devnet.ts expects the one of the
- * token's AMM.
+ * less than its minimum: DLMM Pro's own ExceededSlippage, which
+ * trade-devnet.ts expects (app/lib/trade/errors.ts).
  */
-export function slippageErrorOn(amm: AmmKind): { code: number; name: string } {
-  switch (amm) {
-    case "damm":
-      return {
-        code: DAMM_EXCEEDED_SLIPPAGE,
-        name: "DAMM v2's ExceededSlippage",
-      };
-    case "dlmm":
-      return {
-        code: DLMM_EXCEEDED_SLIPPAGE,
-        name: "DLMM Pro's ExceededSlippage",
-      };
-  }
+export function slippageErrorOn(): { code: number; name: string } {
+  return {
+    code: DLMM_EXCEEDED_SLIPPAGE,
+    name: "DLMM Pro's ExceededSlippage",
+  };
 }

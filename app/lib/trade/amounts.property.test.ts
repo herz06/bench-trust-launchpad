@@ -3,11 +3,15 @@
  * (amounts.ts): a typed amount in lamports, the text the Max button fills
  * in, and the fewest tokens that bring what a member wants to receive. The
  * oracle for the parsing is the digits themselves, as bigints; the one for
- * the sale is the quote. No network:
+ * the sale is DLMM Pro's own quote, on the pools of the SDK's vectors and
+ * those pools moved to every size and price (app/lib/dlmm/test-pools.ts).
+ * No network:
  *   bun test --conditions=react-server app/lib/trade/amounts.property.test.ts
  */
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
+import { maxSellTokens, quoteSell } from "../dlmm/quote";
+import { poolArb } from "../dlmm/test-pools";
 import { propertyOptions } from "../property-testing";
 import {
   formatFee,
@@ -16,8 +20,6 @@ import {
   tokensForProceeds,
   typedLamports,
 } from "./amounts";
-import { maxSellTokens, quoteSell } from "./quote";
-import { poolArb } from "./test-pools";
 
 const U64_MAX = (1n << 64n) - 1n;
 const SOL = 1_000_000_000n;

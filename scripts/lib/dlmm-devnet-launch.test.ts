@@ -23,7 +23,6 @@ import {
 } from "@solana/kit";
 import vectors from "../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   DLMM_CREATE_POOL_DISCRIMINATOR,
   DLMM_LAUNCH_DISCRIMINATOR,
@@ -316,7 +315,7 @@ describe("the template in Bench's DLMM settings", () => {
       orderLamports: ARGS.orderLamports.toString(),
       orderSaleTokens: ARGS.orderSaleTokens.toString(),
     }).toEqual(vectors.template);
-    const checks = dlmmSettingsChecks(settingsOf(), M0);
+    const checks = dlmmSettingsChecks(settingsOf());
     expect(failedNames(checks)).toEqual([]);
     expect(checks).toHaveLength(4);
     expect(checks[1].detail).toBe(
@@ -326,16 +325,19 @@ describe("the template in Bench's DLMM settings", () => {
 
   test("each fails on its own wrong setting", () => {
     const settings = settingsOf();
-    const failed = (change: Partial<DlmmSettings>, m0 = M0) =>
-      failedNames(dlmmSettingsChecks({ ...settings, ...change }, m0));
-    expect(failed({}, 2n * M0)).toEqual([
-      "Bench's DLMM Pro settings are ready for today's starting market cap",
+    const failed = (change: Partial<DlmmSettings>) =>
+      failedNames(dlmmSettingsChecks({ ...settings, ...change }));
+    // A starting market cap the rest of the template wasn't made from.
+    expect(failed({ startingMarketCap: 2n * M0 })).toEqual([
+      "the DLMM template in the settings is the one M0 gives: floor tick, top tick, the floor's price",
+      "its fee step and its target follow from the floor's market cap",
+      "its tick arrays, the pull's order and the pull's sale are the ones M0 gives",
     ]);
     expect(failed({ startingMarketCap: 0n, floorSqrtPrice: 0n })).toEqual([
-      "Bench's DLMM Pro settings are ready for today's starting market cap",
+      "Bench's DLMM Pro settings hold a template",
     ]);
-    expect(failedNames(dlmmSettingsChecks(null, M0))).toEqual([
-      "Bench's DLMM Pro settings are ready for today's starting market cap",
+    expect(failedNames(dlmmSettingsChecks(null))).toEqual([
+      "Bench's DLMM Pro settings hold a template",
     ]);
     expect(
       failed({
@@ -360,8 +362,8 @@ describe("the template in Bench's DLMM settings", () => {
   });
 
   test("settings that aren't ready say why, and what the admin does about it", () => {
-    const detail = (settings: DlmmSettings | null, m0 = M0) =>
-      dlmmSettingsChecks(settings, m0)[0].detail;
+    const detail = (settings: DlmmSettings | null) =>
+      dlmmSettingsChecks(settings)[0].detail;
     expect(detail(settingsOf())).toBe("ready");
     expect(detail(null)).toBe(
       "there are no DLMM Pro settings yet: the admin sets the template first (scripts/set-dlmm-template.ts)"
@@ -370,9 +372,6 @@ describe("the template in Bench's DLMM settings", () => {
       detail({ ...settingsOf(), startingMarketCap: 0n, floorSqrtPrice: 0n })
     ).toBe(
       "no DLMM Pro template is set: the admin sets it first (scripts/set-dlmm-template.ts)"
-    );
-    expect(detail(settingsOf(), 2n * M0)).toBe(
-      "the DLMM Pro template was set for another starting market cap than today's: the admin sets it again (scripts/set-dlmm-template.ts)"
     );
   });
 });
@@ -438,9 +437,10 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
     ).toEqual([LIVE]);
   });
 
-  test("a launch record of DAMM v2, of another pool, or with a restart owed", async () => {
+  test("a retired token's launch record, one of another pool, or one with a restart owed", async () => {
     for (const change of [
-      { amm: AMM_DAMM_V2 },
+      // A retired token's record names the AMM Bench left (app/lib/amm/venue.ts).
+      { amm: 0 },
       { pool: OTHER },
       { restartPending: true },
     ])
@@ -855,13 +855,23 @@ const called = (index: number, count: number) => ({
   })),
 });
 const MINT = address(vectors.tokens[0].mint);
-/** A launch step of Bench's for `mint`: the mint is its sixth account. */
-const step = (discriminator: Uint8Array, mint: Address = MINT) =>
-  ran(
-    BENCH_PROGRAM_ADDRESS,
-    [OTHER, OTHER, OTHER, OTHER, OTHER, mint],
-    [...discriminator]
+/**
+ * A launch step of Bench's for `mint`, as today's build sends it: 28
+ * accounts, the mint the fifth; `previous` for the previous build's, 29
+ * with the global settings at 1, the mint the sixth.
+ */
+const step = (
+  discriminator: Uint8Array,
+  mint: Address = MINT,
+  previous = false
+) => {
+  const accounts = Array.from(
+    { length: previous ? 29 : 28 },
+    (): Address => OTHER
   );
+  accounts[previous ? 5 : 4] = mint;
+  return ran(BENCH_PROGRAM_ADDRESS, accounts, [...discriminator]);
+};
 
 describe("the calls each step made", () => {
   const create = step(Uint8Array.from(DLMM_CREATE_POOL_DISCRIMINATOR));
@@ -932,6 +942,18 @@ describe("the calls each step made", () => {
     expect(dlmmStepOf(own, MINT, "create-pool", OTHER)).toBeNull();
     expect(dlmmStepOf([own[1]], MINT, "create-pool")).toBeNull();
     expect(dlmmStepOf([own[0], own[0]], MINT, "create-pool")).toBeNull();
+    // A token launched before the upgrade: the previous build's steps, the
+    // mint one place further, are its steps the same.
+    const before = ownInstructionsOf(
+      [
+        step(Uint8Array.from(DLMM_CREATE_POOL_DISCRIMINATOR), MINT, true),
+        inside(1),
+        step(Uint8Array.from(DLMM_LAUNCH_DISCRIMINATOR), MINT, true),
+      ],
+      [called(0, 1)]
+    )!;
+    expect(dlmmStepOf(before, MINT, "create-pool")).toBe(before[0]);
+    expect(dlmmStepOf(before, MINT, "launch")).toBe(before[1]);
   });
 });
 

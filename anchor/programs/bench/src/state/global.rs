@@ -28,24 +28,18 @@ pub struct Global {
     /// `open_launches`, and never off again. Owners can close their trusted
     /// sale only while it's on. A Global from before this field reads as off.
     pub launches_open: bool,
-    /// Once set (`freeze_template`), the template below can't change again.
+    /// Once set (`freeze_template`), the template (`DlmmSettings`) can't
+    /// change again.
     pub template_frozen: bool,
-    /// Bench's dedicated DAMM v2 config, whose pool creator authority is this
-    /// program's PDA `["damm_pool_creator"]`. All zero (unset) until the admin
-    /// sets it with `set_damm_config`.
-    pub damm_config: Pubkey,
-    /// The template's starting market cap M0, in lamports. 0 while unset.
-    pub starting_market_cap: u64,
-    /// The starting price as DAMM v2 stores it: floor(sqrt(M0 / supply) * 2^64),
-    /// in lamports per base unit. Checked against M0 when it's set.
-    pub sqrt_min_price: u128,
-    /// Liquidity of the token-only launch position holding the full supply
-    /// between `sqrt_min_price` and DAMM v2's maximum price. Computed by the
-    /// program when the template is set.
-    pub launch_liquidity: u128,
-    /// The fee scheduler's `sqrt_price_step_bps`, derived from M0
-    /// (`docs/fee-schedule.md`). Checked against M0 when it's set.
-    pub fee_sqrt_price_step_bps: u32,
+    /// Retired. These 76 bytes held the settings of Meteora DAMM v2, the AMM
+    /// this program launched tokens on before DLMM Pro became its only one:
+    /// DAMM v2's config, and a template of its own. The program never reads
+    /// them, and it writes back what it read, so an account from that time
+    /// keeps its bytes. All zero in an account created since. They are not
+    /// room for new settings: `reserved` below is. 76 bytes are what those
+    /// fields took (an address, a u64, two u128 and a u32), so every field
+    /// after them is where it was.
+    pub retired: [u8; 76],
     /// Where `sweep_treasury` sends Bench's share of the fees; a multisig on
     /// mainnet. All zero (unset) until the admin sets it with `set_treasury`;
     /// a Global from before this field existed reads as unset.
@@ -61,10 +55,9 @@ pub struct Global {
     /// the reserved room (step 10), so a Global from before reads as none
     /// waiting.
     pub pending_admin: Pubkey,
-    /// The AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
-    /// (`docs/dlmm-pro.md`). Taken from the reserved room, so a Global from
-    /// before reads as DAMM v2.
-    pub launch_amm: u8,
+    /// Retired, as `retired` above: the byte that said which of two AMMs new
+    /// launches went to. Never read.
+    pub retired_switch: u8,
     /// Room for later steps' settings, so they can be added without resizing
     /// the account. All zero for now.
     pub reserved: [u8; 16],
@@ -73,17 +66,7 @@ pub struct Global {
 impl Global {
     /// 362 bytes.
     pub const SPACE: usize =
-        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 32 + 8 + 16 + 16 + 4 + 32 + 1 + 32 + 32 + 1 + 16;
-
-    /// Whether the admin has set Bench's DAMM v2 config.
-    pub fn has_damm_config(&self) -> bool {
-        self.damm_config != Pubkey::default()
-    }
-
-    /// Whether the admin has set the template (M0 and what derives from it).
-    pub fn has_template(&self) -> bool {
-        self.starting_market_cap != 0 && self.sqrt_min_price != 0 && self.launch_liquidity != 0
-    }
+        8 + 32 + 1 + MAX_ORIGIN_LEN + 1 + 32 + 32 + 1 + 1 + 76 + 32 + 1 + 32 + 32 + 1 + 16;
 
     /// Whether the admin has set the treasury.
     pub fn has_treasury(&self) -> bool {

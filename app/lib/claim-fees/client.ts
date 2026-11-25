@@ -6,7 +6,7 @@
  * signing session, app/lib/turnkey), and Bench's relay checks it again, adds
  * bench_payer's signature, sends and confirms it.
  *
- *   claimFees({ wallet, mint, pool }) → { status: "claimed", signature, payout: { owner, bench } }
+ *   claimFees({ wallet, mint, pool, dlmm }) → { status: "claimed", signature, payout: { owner, bench } }
  *
  * `payout` is what prepare answered, in lamports: what the claim pays into
  * the member's wallet, and Bench's half of the fees it takes out of the
@@ -79,11 +79,10 @@ export type AskedClaim = {
   /** The token's pool, read from its launch record. */
   pool: Address;
   /**
-   * Only for a token on DLMM Pro: its pool's accounts as its DLMM Pro
-   * record names them, read by this browser from the chain. Absent for a
-   * token on DAMM v2.
+   * The pool's accounts as the token's DLMM Pro record names them, read by
+   * this browser from the chain: the claim it builds to hold Bench's to.
    */
-  dlmm?: DlmmPoolAccounts;
+  dlmm: DlmmPoolAccounts;
 };
 
 /** Bench refused or failed a request: the server's code and message. */
@@ -225,11 +224,9 @@ export async function checkPreparedClaim(
       {
         benchPayer: compiled.staticAccounts[0],
         owner: asked.wallet,
-        // The token's AMM, as this browser read it from the chain.
-        venue: asked.dlmm
-          ? { amm: "dlmm", mint: asked.mint, pool: asked.pool }
-          : { amm: "damm", mint: asked.mint, pool: asked.pool },
-        dlmm: asked.dlmm ?? null,
+        // The token's pool, as this browser read it from the chain.
+        venue: { amm: "dlmm", mint: asked.mint, pool: asked.pool },
+        dlmm: asked.dlmm,
         // The last valid block height isn't part of the message.
         lifetime: {
           blockhash: compiled.lifetimeToken as string as Blockhash,

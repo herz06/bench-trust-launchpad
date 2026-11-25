@@ -1,15 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import type { Address, Signature } from "@solana/kit";
+import {
+  createNoopSigner,
+  type Address,
+  type Instruction,
+  type Signature,
+} from "@solana/kit";
 import { TOKEN_PROGRAM_ADDRESS } from "@solana-program/token";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { payoutVaultsOf } from "../chain/payouts";
 import {
-  toChainTransaction,
-  type ChainTransaction,
-  type RpcTransaction,
-} from "../chain/transactions";
-import tt12 from "../server/test-fixtures/pool-trades/tt12.json";
-import tt15 from "../server/test-fixtures/pool-trades/tt15.json";
+  benchDlmmRan,
+  dlmmEventRan,
+  dlmmSwapRan,
+  EVENT_TAG,
+} from "../chain/test-dlmm-swaps";
+import { type WatchInstruction } from "../chain/transactions";
+import { getDlmmSwapInstruction } from "../dlmm/swap";
+import {
+  RECORDED_TRADES,
+  recordedBenchPool,
+  recordedToken,
+} from "../trade/test-dlmm-pools";
 import {
   applyEffect,
   costOf,
@@ -25,9 +36,8 @@ import {
   ACCOUNT,
   addressOf,
   BENCH_PAYER,
-  benchSwapRan,
   createAccountRan,
-  DAMM,
+  dlmmSwapOf,
   MINT,
   OTHER_MINT,
   OTHER_POOL,
@@ -36,6 +46,7 @@ import {
   payoutRan,
   PAYOUT_VAULT,
   POOL,
+  RESERVE,
   SECOND_ACCOUNT,
   STRANGER,
   STRANGERS_ACCOUNT,
@@ -48,124 +59,130 @@ import {
 
 /**
  * cost.ts: what the tokens a wallet holds cost it, replayed from its
- * history. On transactions recorded from devnet (TT 12's member and TT 15's
- * outsider, each a buy and a part sold) and on a made-up chain whose
- * transactions carry the real bytes: DAMM v2's swaps by its IDL, Bench's
- * payout and its `PaidOut` event, the Token program's transfers.
+ * history. On a made-up chain whose transactions carry the real bytes:
+ * DLMM Pro's swaps by its interface file, Bench's payout and its `PaidOut`
+ * event, the Token program's transfers.
  */
 
 // ---------------------------------------------------------------- recorded transactions
 
-type Recorded = {
-  mint: string;
-  pool: string;
-  transactions: Record<
-    string,
-    {
-      slot: number;
-      blockTime: number | null;
-      meta: unknown;
-      transaction: unknown;
-    }
-  >;
-};
-
-/** The one recorded transaction whose signature begins with `start`, in the browser's form. */
-function recorded(file: Recorded, start: string): ChainTransaction {
-  const found = Object.entries(file.transactions).filter(([signature]) =>
-    signature.startsWith(start)
-  );
-  if (found.length !== 1) throw new Error(`Not one transaction: ${start}`);
-  const [[signature, transaction]] = found;
-  return toChainTransaction(signature as Signature, {
-    slot: BigInt(transaction.slot),
-    blockTime:
-      transaction.blockTime === null ? null : BigInt(transaction.blockTime),
-    meta: transaction.meta as RpcTransaction["meta"],
-    transaction: transaction.transaction as RpcTransaction["transaction"],
+describe("on the record's trades on DLMM Pro", () => {
+  /** An instruction with its accounts as addresses, as the node lists it. */
+  const listedOf = (instruction: Instruction): WatchInstruction => ({
+    programAddress: instruction.programAddress,
+    accounts: (instruction.accounts ?? []).map(({ address }) => address),
+    data: Uint8Array.from(instruction.data ?? []),
   });
-}
 
-/** A recorded token's subject for `wallet` and its accounts, on devnet's program. */
-async function recordedSubject(
-  file: Recorded,
-  wallet: string,
-  accounts: string[]
-): Promise<CostSubject> {
-  const mint = file.mint as Address;
-  return {
-    wallet: wallet as Address,
-    mint,
-    pool: file.pool as Address,
-    programId: BENCH_PROGRAM_ADDRESS,
-    payoutVault: (await payoutVaultsOf(mint)).payoutVault,
-    accounts: accounts as Address[],
-  };
-}
-
-describe("on recorded transactions", () => {
-  test("TT 12's member bought 203,792,284,108 for 0.5 SOL and sold 42,000,000,000: the rest cost their share of the 0.5 SOL, rounded down", async () => {
-    // docs/docs-index.md, step 8, the staged case.
-    const subject = await recordedSubject(
-      tt12,
-      "4SbpTqyNyZoM47Z9P8Ci7nqALEqvEybWhAvPPZE2rNFk",
-      ["NpsqaQoEvbKGTZBLfhhZmXEwPbB1ddDTzwENumJsSkr"]
-    );
-    const buy = recorded(tt12, "58HioFL3");
-    const sale = recorded(tt12, "2tkLBMoC");
-    expect(effectOf(buy, subject)!.steps).toEqual([
-      { kind: "buy", tokens: 203_792_284_108n, lamports: 500_000_000n },
+  /** A recorded event's bytes (from its discriminator on) as the instruction DLMM Pro reports it with: Anchor's tag in front. */
+  const eventOf = (hex: string): Uint8Array =>
+    Uint8Array.from([
+      ...EVENT_TAG,
+      ...(hex.match(/../g) ?? []).map((pair) => parseInt(pair, 16)),
     ]);
-    expect(effectOf(sale, subject)!.steps).toEqual([
-      { kind: "sale", tokens: 42_000_000_000n },
-    ]);
-    // 500,000,000 × 161,792,284,108 / 203,792,284,108 = 396,953,900.43…
-    expect(replayCost([buy, sale], subject, 161_792_284_108n)).toEqual({
-      invested: 396_953_900n,
-      received: false,
-    });
-    // After the buy alone, all of the 0.5 SOL.
-    expect(replayCost([buy], subject, 203_792_284_108n)).toEqual({
-      invested: 500_000_000n,
-      received: false,
-    });
-  });
 
-  test("TT 15's outsider bought for 0.5 SOL and sold 4,086,467,893,103 of 10,118,909,588,656", async () => {
-    const subject = await recordedSubject(
-      tt15,
-      "6TuFWn5ctc8ktyniCurkn54KvbLTHQAJ7WxYvGuKSw9D",
-      ["BWSbRbXEZNevaQzjHrD4rwsCG1izJzvuDWq7JHmsU4Q5"]
-    );
-    const history = [recorded(tt15, "3WJcFeun"), recorded(tt15, "3P3qPpCS")];
-    // The account's address as the recorded transactions name it.
-    const account = history[0].accountKeys.find((key) =>
-      key.startsWith("BWSbRbXE")
-    )!;
-    const withAccount = { ...subject, accounts: [account] };
-    expect(replayCost(history, withAccount, 6_032_441_695_553n)).toEqual({
-      invested: 298_077_655n,
-      received: false,
-    });
-  });
-
-  test("a recorded pull, read for the token's state that signed its price drop: the drop is Bench's own swap, no sale", async () => {
-    // 3N39Hwnp, TT 15's first pull: the token's state (the payer of the
-    // pull's swap) got its vault's tokens back from the pool, less what the
-    // price drop sold. All of it is "in": nothing of it was the state's
-    // own trade.
-    const pull = recorded(tt15, "3N39Hwnp");
-    const vault = pull.accountKeys.find((key) => key.startsWith("3VXXeZES"))!;
-    const state = pull.postTokenBalances!.find(
-      ({ accountIndex }) => pull.accountKeys[accountIndex] === vault
-    )!.owner!;
-    const subject = {
-      ...(await recordedSubject(tt15, state, [])),
-      accounts: [vault],
+  test("the record's trader bought for 1, 1,000 and 10,000,000 lamports and sold half of what they held: the rest cost their share, rounded down", async () => {
+    // The first four trades the program's own test made on `life`'s pool
+    // against mainnet's DLMM Pro build
+    // (anchor/programs/bench/tests/fixtures/dlmm.vectors.json), one
+    // trader's. Each lands as the swap the page builds, the two transfers,
+    // and the event DLMM Pro emitted, its recorded bytes.
+    const life = recordedToken("life");
+    const subject: CostSubject = {
+      wallet: WALLET,
+      mint: life.mint,
+      pool: life.pool,
+      programId: BENCH_PROGRAM_ADDRESS,
+      payoutVault: (await payoutVaultsOf(life.mint)).payoutVault,
+      accounts: [ACCOUNT],
     };
-    expect(effectOf(pull, subject)!.steps).toEqual([
-      { kind: "in", tokens: 3_511_706_860_215n },
+    const chain = new TestChain();
+    const reserve = chain.reserve(life.mint);
+    const trades = [
+      "one lamport, right after the launch",
+      "1,000 lamports",
+      "0.01 SOL",
+      "half of what the trader holds",
+    ].map((note) =>
+      RECORDED_TRADES.find(
+        (trade) => trade.token === "life" && trade.note === note
+      )!
+    );
+    const signatures: Signature[] = [];
+    for (const [at, trade] of trades.entries()) {
+      const side = trade.side === "buy" ? "buy" : "sell";
+      const lamports = BigInt(
+        side === "buy" ? trade.amountIn : trade.amountOut!
+      );
+      const tokens = BigInt(side === "buy" ? trade.amountOut! : trade.amountIn);
+      const swap = await getDlmmSwapInstruction(recordedBenchPool(trade), {
+        trader: createNoopSigner(WALLET),
+        side,
+        amountIn: BigInt(trade.amountIn),
+        minimumOut: 1n,
+        referralAccount: null,
+      });
+      const [, paid, got] = dlmmSwapRan({
+        side,
+        lamports,
+        tokens,
+        trader: WALLET,
+        account: ACCOUNT,
+        pool: life.pool,
+        mint: life.mint,
+        reserveX: reserve,
+      });
+      signatures.push(
+        chain.land({
+          payer: WALLET,
+          instructions: [
+            {
+              ran: listedOf(swap),
+              called: [paid, got, dlmmEventRan(eventOf(trade.event!.bytes))],
+            },
+          ],
+          moves: [
+            ...(at === 0
+              ? [
+                  {
+                    kind: "create" as const,
+                    account: ACCOUNT,
+                    owner: WALLET,
+                    mint: life.mint,
+                  },
+                ]
+              : []),
+            side === "buy"
+              ? { kind: "move", from: reserve, to: ACCOUNT, amount: tokens }
+              : { kind: "move", from: ACCOUNT, to: reserve, amount: tokens },
+          ],
+        })
+      );
+    }
+    const history = chain.history(ACCOUNT);
+    const effectAt = (at: number) =>
+      effectOf(
+        history.find(({ signature }) => signature === signatures[at])!,
+        subject
+      );
+    expect(effectAt(2)!.steps).toEqual([
+      { kind: "buy", tokens: 2_027_799_262n, lamports: 10_000_000n },
     ]);
+    expect(effectAt(3)!.steps).toEqual([
+      { kind: "sale", tokens: 1_014_001_030n },
+    ]);
+    // The first buy brought nothing while nothing was held: it adds nothing.
+    // 10,001,000 × 1,014,001,031 / 2,028,002,061 = 5,000,500.002…
+    expect(chain.balance(ACCOUNT)).toBe(1_014_001_031n);
+    expect(replayCost(history, subject, 1_014_001_031n)).toEqual({
+      invested: 5_000_500n,
+      received: false,
+    });
+    // After the three buys, all they cost.
+    expect(replayCost(history.slice(0, 3), subject, 2_028_002_061n)).toEqual({
+      invested: 10_001_000n,
+      received: false,
+    });
   });
 });
 
@@ -314,18 +331,6 @@ describe("a buy, a sale", () => {
     });
   });
 
-  test("DAMM v2's older `swap` is a buy too", () => {
-    const chain = new TestChain();
-    chain.buy({
-      trader: WALLET,
-      account: ACCOUNT,
-      lamports: 5n,
-      tokens: 9n,
-      instruction: "swap",
-    });
-    expect(costNow(chain)).toEqual({ invested: 5n, received: false });
-  });
-
   test("several swaps in one transaction: each in the order it ran", () => {
     // Held: 100 for 100. A sale of 50, then a buy of 50 for 1,000: the
     // sale leaves at 1 a token. The other way round it would leave at the
@@ -353,8 +358,8 @@ describe("a buy, a sale", () => {
         payer: WALLET,
         instructions: order === "sale first" ? swaps : swaps.reverse(),
         moves: [
-          { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 50n },
-          { kind: "move", from: DAMM.tokenVault, to: ACCOUNT, amount: 50n },
+          { kind: "move", from: ACCOUNT, to: RESERVE, amount: 50n },
+          { kind: "move", from: RESERVE, to: ACCOUNT, amount: 50n },
         ],
       });
       return costNow(chain);
@@ -523,7 +528,7 @@ describe("a trusted sale's payout", () => {
       logs,
       moves: [
         { kind: "move", from: PAYOUT_VAULT, to: ACCOUNT, amount: 100n },
-        { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 50n },
+        { kind: "move", from: ACCOUNT, to: RESERVE, amount: 50n },
       ],
     });
     expect(costNow(chain)).toEqual({ invested: 825n, received: false });
@@ -736,7 +741,7 @@ describe("tokens that came or went otherwise", () => {
         ...own(transferRan(ACCOUNT, STRANGERS_ACCOUNT, 40n, WALLET)),
       ],
       moves: [
-        { kind: "move", from: DAMM.tokenVault, to: ACCOUNT, amount: 100n },
+        { kind: "move", from: RESERVE, to: ACCOUNT, amount: 100n },
         { kind: "move", from: ACCOUNT, to: STRANGERS_ACCOUNT, amount: 40n },
       ],
     });
@@ -764,7 +769,7 @@ describe("tokens that came or went otherwise", () => {
       ],
       moves: [
         { kind: "move", from: STRANGERS_ACCOUNT, to: ACCOUNT, amount: 100n },
-        { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 60n },
+        { kind: "move", from: ACCOUNT, to: RESERVE, amount: 60n },
       ],
     });
     expect(effect(chain, signature)).toBeNull();
@@ -789,7 +794,7 @@ describe("tokens that came or went otherwise", () => {
         ...own(transferRan(STRANGERS_ACCOUNT, ACCOUNT, 30n, STRANGER)),
       ],
       moves: [
-        { kind: "move", from: DAMM.tokenVault, to: ACCOUNT, amount: 50n },
+        { kind: "move", from: RESERVE, to: ACCOUNT, amount: 50n },
         { kind: "move", from: STRANGERS_ACCOUNT, to: ACCOUNT, amount: 30n },
       ],
     });
@@ -817,7 +822,7 @@ describe("tokens that came or went otherwise", () => {
       ],
       moves: [
         { kind: "move", from: ACCOUNT, to: STRANGERS_ACCOUNT, amount: 30n },
-        { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 20n },
+        { kind: "move", from: ACCOUNT, to: RESERVE, amount: 20n },
       ],
     });
     expect(effect(leaving, sold)!.steps).toEqual([
@@ -931,10 +936,10 @@ describe("the wallet's own accounts", () => {
         }),
       ],
       moves: [
-        { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 10n },
+        { kind: "move", from: ACCOUNT, to: RESERVE, amount: 10n },
         {
           kind: "move",
-          from: DAMM.tokenVault,
+          from: RESERVE,
           to: SECOND_ACCOUNT,
           amount: 10n,
         },
@@ -1017,26 +1022,23 @@ describe("the wallet's own accounts", () => {
 });
 
 describe("Bench's own swaps", () => {
-  test("the launch's buy signed by the wallet's address is no buy: the tokens came in, at no cost", () => {
+  test("dlmm_launch's buy signed by the wallet's address is no buy: the tokens came in, at no cost", () => {
     // Nothing on the chain looks like this: only Bench's program signs for
-    // a launch's payer. The rule is held all the same: tradesOf decides.
+    // a launch's payer. The rule is held all the same: the trades reader
+    // decides, and it tells the swap that follows dlmm_launch as Bench's.
     const chain = new TestChain();
-    const swap = {
-      side: "buy" as const,
+    const moves = [
+      { kind: "create" as const, account: ACCOUNT, owner: WALLET },
+      { kind: "move" as const, from: RESERVE, to: ACCOUNT, amount: 50n },
+    ];
+    const bench = benchDlmmRan("dlmm_launch", WALLET);
+    const called = dlmmSwapOf({
+      side: "buy",
+      trader: WALLET,
       account: ACCOUNT,
       lamports: 900n,
       tokens: 50n,
-    };
-    const moves = [
-      { kind: "create" as const, account: ACCOUNT, owner: WALLET },
-      {
-        kind: "move" as const,
-        from: DAMM.tokenVault,
-        to: ACCOUNT,
-        amount: 50n,
-      },
-    ];
-    const [bench, ...called] = benchSwapRan("launch", WALLET, swap);
+    });
     chain.land({
       payer: WALLET,
       instructions: [{ ran: bench, called }],
@@ -1055,39 +1057,36 @@ describe("Bench's own swaps", () => {
     expect(costNow(other)).toEqual({ invested: 900n, received: false });
   });
 
-  test("a pull's price drop and a restart's sale signed with the wallet's address are no sales, and leave at the average cost all the same", () => {
-    for (const kind of ["withdraw_all", "reseed"] as const) {
-      const chain = new TestChain();
-      buy(chain, 1_000n, 100n);
-      const [bench, ...called] = benchSwapRan(kind, WALLET, {
-        side: "sell",
-        account: ACCOUNT,
-        lamports: 3n,
-        tokens: 50n,
-      });
-      const signature = chain.land({
-        payer: BENCH_PAYER,
-        instructions: [{ ran: bench, called }],
-        moves: [
-          { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 50n },
-        ],
-      });
-      expect(effect(chain, signature)!.steps).toEqual([
-        { kind: "out", tokens: 50n },
-      ]);
-      expect(costNow(chain)).toEqual({ invested: 500n, received: false });
-    }
+  test("dlmm_withdraw_all's sale signed with the wallet's address is no sale, and leaves at the average cost all the same", () => {
+    // A pull on DLMM Pro sells into its own order; nothing restarts after
+    // it, so a pull is DLMM Pro's one instruction of Bench's that sells.
+    const chain = new TestChain();
+    buy(chain, 1_000n, 100n);
+    const signature = chain.land({
+      payer: BENCH_PAYER,
+      instructions: [
+        {
+          ran: benchDlmmRan("dlmm_withdraw_all", WALLET),
+          called: dlmmSwapOf({
+            side: "sell",
+            trader: WALLET,
+            account: ACCOUNT,
+            lamports: 3n,
+            tokens: 50n,
+          }),
+        },
+      ],
+      moves: [{ kind: "move", from: ACCOUNT, to: RESERVE, amount: 50n }],
+    });
+    expect(effect(chain, signature)!.steps).toEqual([
+      { kind: "out", tokens: 50n },
+    ]);
+    expect(costNow(chain)).toEqual({ invested: 500n, received: false });
   });
 
-  test("Bench's own swaps in transactions that name the wallet's account and move nothing of it: nothing", () => {
+  test("Bench's own swaps on DLMM Pro in transactions that name the wallet's account and move nothing of it: nothing", () => {
     const chain = new TestChain();
     buy(chain, 10n, 10n);
-    const [bench, ...called] = benchSwapRan("withdraw_all", addressOf(6, 1), {
-      side: "sell",
-      account: addressOf(6, 9),
-      lamports: 3n,
-      tokens: 50n,
-    });
     chain.tokens.set(addressOf(6, 9), {
       mint: MINT,
       owner: addressOf(6, 1),
@@ -1095,14 +1094,20 @@ describe("Bench's own swaps", () => {
     });
     const signature = chain.land({
       payer: BENCH_PAYER,
-      instructions: [{ ran: bench, called }],
-      moves: [
+      instructions: [
         {
-          kind: "move",
-          from: addressOf(6, 9),
-          to: DAMM.tokenVault,
-          amount: 50n,
+          ran: benchDlmmRan("dlmm_withdraw_all", addressOf(6, 1)),
+          called: dlmmSwapOf({
+            side: "sell",
+            trader: addressOf(6, 1),
+            account: addressOf(6, 9),
+            lamports: 3n,
+            tokens: 50n,
+          }),
         },
+      ],
+      moves: [
+        { kind: "move", from: addressOf(6, 9), to: RESERVE, amount: 50n },
       ],
       names: [ACCOUNT],
     });

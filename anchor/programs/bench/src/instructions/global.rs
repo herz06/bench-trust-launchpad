@@ -1,8 +1,8 @@
 //! The global settings (`["global"]`), one account per program: created once
 //! by the program's upgrade authority, then changed only by the admin. Here:
 //! the admin itself, Bench's site (the origin every passkey approval must come
-//! from), Bench's payer and the approval signer. The launch settings are in
-//! `settings.rs`.
+//! from), Bench's payer and the approval signer. The launch settings are the
+//! template (`dlmm/settings.rs`) and two switches (`settings.rs`).
 //!
 //! Each `handle_<instruction>` is that instruction's body; its rules are on
 //! its entry point in `lib.rs`.
@@ -16,7 +16,7 @@ use crate::events::{
     AdminProposed, AdminSet, ApprovalSignerSet, BenchPayerProposed, BenchPayerSet, PasskeyOriginSet,
 };
 use crate::state::Global;
-use crate::{AMM_DAMM_V2, GLOBAL_SEED};
+use crate::GLOBAL_SEED;
 
 pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: Vec<u8>) -> Result<()> {
     let global = &mut ctx.accounts.global;
@@ -27,16 +27,12 @@ pub fn handle_initialize_global(ctx: Context<InitializeGlobal>, passkey_origin: 
     global.approval_signer = Pubkey::default();
     global.launches_open = false;
     global.template_frozen = false;
-    global.damm_config = Pubkey::default();
-    global.starting_market_cap = 0;
-    global.sqrt_min_price = 0;
-    global.launch_liquidity = 0;
-    global.fee_sqrt_price_step_bps = 0;
+    global.retired = [0u8; 76];
     global.treasury = Pubkey::default();
     global.bench_fees_bump = 0;
     global.pending_bench_payer = Pubkey::default();
     global.pending_admin = Pubkey::default();
-    global.launch_amm = AMM_DAMM_V2;
+    global.retired_switch = 0;
     global.reserved = [0u8; 16];
     emit!(PasskeyOriginSet { origin: passkey_origin });
     Ok(())

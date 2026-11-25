@@ -62,9 +62,9 @@ export function getDlmmSettingsDiscriminatorBytes(): ReadonlyUint8Array {
 export type DlmmSettings = {
   discriminator: ReadonlyUint8Array;
   /**
-   * The starting market cap M0 (`Global.starting_market_cap`, lamports)
-   * the template below was checked against. 0 until `set_dlmm_template`. A
-   * launch refuses a template whose M0 is no longer the settings'.
+   * The starting market cap M0, in lamports: what the whole supply is
+   * worth at the price the template was checked against. Above 0 in every
+   * template the program accepts.
    */
   startingMarketCap: bigint;
   /** DLMM Pro's tick spacing: ranges begin and end on its multiples. */
@@ -90,8 +90,8 @@ export type DlmmSettings = {
    */
   targetIncreaseBps: bigint;
   /**
-   * The fee scheduler's step (`docs/fee-schedule.md`, section 6), by the
-   * rule DAMM v2's step follows, from the floor's own market cap.
+   * The fee scheduler's step (`docs/fee-schedule.md`, section 6), from
+   * the floor's own market cap (`fee_schedule::is_fee_step`).
    */
   feeSqrtPriceStepBps: number;
   /**
@@ -117,9 +117,9 @@ export type DlmmSettings = {
 
 export type DlmmSettingsArgs = {
   /**
-   * The starting market cap M0 (`Global.starting_market_cap`, lamports)
-   * the template below was checked against. 0 until `set_dlmm_template`. A
-   * launch refuses a template whose M0 is no longer the settings'.
+   * The starting market cap M0, in lamports: what the whole supply is
+   * worth at the price the template was checked against. Above 0 in every
+   * template the program accepts.
    */
   startingMarketCap: number | bigint;
   /** DLMM Pro's tick spacing: ranges begin and end on its multiples. */
@@ -145,8 +145,8 @@ export type DlmmSettingsArgs = {
    */
   targetIncreaseBps: number | bigint;
   /**
-   * The fee scheduler's step (`docs/fee-schedule.md`, section 6), by the
-   * rule DAMM v2's step follows, from the floor's own market cap.
+   * The fee scheduler's step (`docs/fee-schedule.md`, section 6), from
+   * the floor's own market cap (`fee_schedule::is_fee_step`).
    */
   feeSqrtPriceStepBps: number;
   /**

@@ -17,14 +17,6 @@ import {
   type PullWatchOptions,
 } from "./pull-watch";
 import {
-  landed,
-  ranClaim,
-  ranCollect,
-  ranPull,
-  ranReseed,
-} from "./test-bench-actions";
-import {
-  asCall,
   dlmmNames,
   landedCalls,
   ranDlmmClaim,
@@ -60,7 +52,7 @@ const BENCH_PAYER = address(6);
 const OWNER = address(7);
 const TRADER = address(8);
 const TRADER_TOKENS = address(9);
-const DAMM_V2 = address(10);
+const POOL_PROGRAM = address(10);
 const SYSTEM_PROGRAM = address(11);
 /** A validator's identity. */
 const validator = (n: number) => address(100 + n);
@@ -93,12 +85,6 @@ const collected = (feesClaimed: bigint, mint = MINT): ParsedBenchEvent => ({
   feesClaimed,
   benchFees: feesClaimed / 2n,
   kept: feesClaimed - feesClaimed / 2n,
-});
-const reseeded = (lamports: bigint, mint = MINT): ParsedBenchEvent => ({
-  kind: "reseeded",
-  mint,
-  tokensSold: lamports * TOKENS_PER_LAMPORT,
-  lamports,
 });
 const pulled = (paid: bigint, mint = MINT): ParsedBenchEvent => ({
   kind: "pulled",
@@ -204,7 +190,7 @@ function world(
     // The vaults sit at other indexes in a pull (see `pull`).
     const accountKeys = shape.keys ?? [
       feePayer,
-      DAMM_V2,
+      POOL_PROGRAM,
       POOL,
       TOKEN_VAULT,
       SOL_VAULT,
@@ -382,7 +368,7 @@ function world(
       add(slot, { sol: -lamports, tokens: lamports * TOKENS_PER_LAMPORT }),
     /** A transaction that has nothing to do with the pool. */
     unrelated: (slot: bigint) =>
-      add(slot, {}, { keys: [TRADER, DAMM_V2, TRADER_TOKENS] }),
+      add(slot, {}, { keys: [TRADER, POOL_PROGRAM, TRADER_TOKENS] }),
     /**
      * A plain transfer that lists the pool's SOL vault as one more account.
      * It names no token program, so the node records no token amounts for
@@ -409,7 +395,7 @@ function world(
     ): PullToCheck {
       if (!vaults) throw new Error("launch first");
       const paid = how.paid ?? vaults.sol;
-      const rest = [POOL, SOL_VAULT, TOKEN_VAULT, DAMM_V2];
+      const rest = [POOL, SOL_VAULT, TOKEN_VAULT, POOL_PROGRAM];
       const shapes = {
         bench: { keys: [OWNER, BENCH_PAYER, ...rest], signers: 2 },
         "bench-before": { keys: [BENCH_PAYER, OWNER, ...rest], signers: 2 },
@@ -762,35 +748,6 @@ describe("checkPull: what left the pool", () => {
 });
 
 describe("checkPull: what Bench's own events account for", () => {
-  test("a claim, a collection and a restart take exactly what their events say: no outflow", async () => {
-    const { w } = launched();
-    const claim = w.add(9_900n, {
-      sol: -60_011n,
-      events: [claimed(60_011n)],
-      feePayer: BENCH_PAYER,
-    });
-    const collection = w.add(9_910n, {
-      sol: -120_010n,
-      events: [collected(120_010n)],
-    });
-    const restart = w.add(9_920n, {
-      sol: -16_472n,
-      tokens: 4_200_000n,
-      events: [reseeded(16_472n)],
-    });
-    const pull = w.pull(PULL_SLOT);
-    expect(await checkPull(w.deps, pull)).toEqual({
-      checked: checkOf(pull, []),
-    });
-    // The events were asked for with each transaction and the pull's token.
-    expect(w.calls.benchEvents).toEqual(
-      [claim, collection, restart].map((transaction) => ({
-        transaction,
-        mint: MINT,
-      }))
-    );
-  });
-
   test("a sell in the same transaction as a collection: only the excess counts", async () => {
     const { w } = launched();
     const both = w.add(9_900n, {
@@ -804,15 +761,36 @@ describe("checkPull: what Bench's own events account for", () => {
     ]);
   });
 
-  test("several events in one transaction add up", async () => {
+  test("a claim and a collection take exactly what their events say: no outflow", async () => {
     const { w } = launched();
-    const all = w.add(9_900n, {
-      sol: -(60_011n + 120_010n + 16_472n + 1n),
-      events: [claimed(60_011n), collected(120_010n), reseeded(16_472n)],
+    const claim = w.add(9_900n, {
+      sol: -60_011n,
+      events: [claimed(60_011n)],
+      feePayer: BENCH_PAYER,
+    });
+    const collection = w.add(9_910n, {
+      sol: -120_010n,
+      events: [collected(120_010n)],
+    });
+    const pull = w.pull(PULL_SLOT);
+    expect(await checkPull(w.deps, pull)).toEqual({
+      checked: checkOf(pull, []),
+    });
+    // The events were asked for with each transaction and the pull's token.
+    expect(w.calls.benchEvents).toEqual(
+      [claim, collection].map((transaction) => ({ transaction, mint: MINT }))
+    );
+  });
+
+  test("a claim and a collection in one transaction add up", async () => {
+    const { w } = launched();
+    const both = w.add(9_900n, {
+      sol: -(60_011n + 120_010n + 1n),
+      events: [claimed(60_011n), collected(120_010n)],
     });
     const pull = w.pull(PULL_SLOT);
     expect((await checked(w, pull)).outflows).toEqual([
-      outflowOf(w, all, 1n, 0n),
+      outflowOf(w, both, 1n, 0n),
     ]);
   });
 
@@ -856,7 +834,7 @@ describe("checkPull: what Bench's own events account for", () => {
 
   test("a transaction the node gives without logs is asked of Bench's reader all the same: what it reads is excused, what it can't read accounts for nothing", async () => {
     const { w } = launched();
-    // As a DAMM v2 collection reads without its logs.
+    // A collection whose event the reader can't read without its logs.
     const unread = w.add(9_900n, {
       sol: -120_010n,
       events: [collected(120_010n)],
@@ -3614,60 +3592,14 @@ describe("checkPull with Bench's own reader (program-actions.ts): transactions t
     ]);
   });
 
-  test("DAMM v2 without logs: a collection whose transfers add up, a claim, a restart and an earlier pull excuse nothing, each an outflow in full; with their logs, all are Bench's own", async () => {
-    for (const logs of ["none", "whole"] as const) {
-      const { w } = launched();
-      const collection = w.add(9_900n, { sol: -120_010n });
-      ranIn(collection, landed([ranCollect({ mint: MINT })]), logs);
-      const claim = w.add(9_910n, { sol: -120_010n });
-      ranIn(claim, landed([ranClaim({ mint: MINT })]), logs);
-      const restart = w.add(9_920n, { sol: -16_472n, tokens: 65_888n });
-      ranIn(
-        restart,
-        landed([ranReseed({ mint: MINT, lamports: 16_472n })]),
-        logs
-      );
-      const earlier = w.add(9_940n, { sol: -SOL });
-      ranIn(earlier, landed([ranPull({ mint: MINT, pulls: 1 })]), logs);
-      const pull = w.pull(PULL_SLOT);
-      expect(
-        (await checked({ ...w, deps: withReader(w) }, pull)).outflows
-      ).toEqual(
-        logs === "whole"
-          ? []
-          : [
-              outflowOf(w, collection, 120_010n, 0n),
-              outflowOf(w, claim, 120_010n, 0n),
-              outflowOf(w, restart, 16_472n, 65_888n),
-              outflowOf(w, earlier, SOL, 0n),
-            ]
-      );
-    }
-  });
-
-  test("without logs, a DLMM Pro collection beside a DAMM v2 one of the same token excuses nothing; neither logs nor instructions, nothing either", async () => {
+  test("neither logs nor instructions: nothing is excused, the outflow counts in full", async () => {
     const { w } = launched();
-    const both = w.add(9_900n, { sol: -240_020n });
-    ranIn(
-      both,
-      landedCalls([
-        ranDlmmCollect(DLMM_NAMES, {
-          mint: MINT,
-          feesClaimed: 120_010n,
-          benchFees: 60_005n,
-        }).call,
-        asCall(ranCollect({ mint: MINT })),
-      ])
-    );
     const bare = w.add(9_950n, { sol: -30_000n });
     bare.logMessages = null;
     bare.instructions = null;
     const pull = w.pull(PULL_SLOT);
     expect(
       (await checked({ ...w, deps: withReader(w) }, pull)).outflows
-    ).toEqual([
-      outflowOf(w, both, 240_020n, 0n),
-      outflowOf(w, bare, 30_000n, 0n),
-    ]);
+    ).toEqual([outflowOf(w, bare, 30_000n, 0n)]);
   });
 });

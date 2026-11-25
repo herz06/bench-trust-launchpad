@@ -133,7 +133,7 @@ jobs:
       # (programs/vault is the step 1 spike's, not Bench's).
       - name: Clippy on the programs, warnings as errors
         working-directory: anchor
-        run: cargo clippy -p bench -p cpi_probe -p damm_stand_in -p dlmm_stand_in --lib -- -D warnings
+        run: cargo clippy -p bench -p cpi_probe -p dlmm_stand_in --lib -- -D warnings
 
   program:
     name: Program (anchor build, LiteSVM tests, Surfpool end to end)
@@ -250,10 +250,14 @@ jobs:
           bun-version: 1.3.14
       - run: npm ci
         if: steps.plan.outputs.e2e == 'true'
-      - name: Start a local surfnet (Surfpool, offline)
+      # One surfnet for every end-to-end suite. It runs with mainnet's limit
+      # on nested calls, which a surfnet raises by default: a launch on DLMM
+      # Pro makes 60 of the 64 calls a transaction may make there.
+      - name: Start a local surfnet (Surfpool, offline, mainnet's nesting limit)
         if: steps.plan.outputs.e2e == 'true'
         run: |
-          NO_DNA=1 surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0
+          NO_DNA=1 surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
+            --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
           for attempt in $(seq 1 60); do
             curl --silent --fail -X POST http://127.0.0.1:8899 -H 'content-type: application/json' \
               -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' && exit 0
@@ -261,46 +265,21 @@ jobs:
           done
           echo "Surfpool didn't answer on port 8899" >&2
           exit 1
-      # A second surfnet for DLMM Pro: where new launches go is one setting
-      # for the whole chain, and the DAMM v2 suites need it on DAMM v2. It
-      # runs with mainnet's limit on nested calls, which a surfnet raises by
-      # default. Started now, so it is up when the DAMM v2 suites are done.
-      - name: Start a second local surfnet for DLMM Pro (Surfpool, offline, mainnet's nesting limit)
-        if: steps.plan.outputs.e2e == 'true'
-        run: |
-          mkdir -p "$RUNNER_TEMP/dlmm-surfnet" && cd "$RUNNER_TEMP/dlmm-surfnet"
-          NO_DNA=1 surfpool start --offline --ci --daemon --no-deploy --airdrop-amount 0 \
-            --port 8897 --ws-port 8898 --disable-feature 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj
-          for attempt in $(seq 1 60); do
-            curl --silent --fail -X POST http://127.0.0.1:8897 -H 'content-type: application/json' \
-              -d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' && exit 0
-            sleep 1
-          done
-          echo "Surfpool didn't answer on port 8897" >&2
-          exit 1
       - if: steps.plan.outputs.e2e == 'true'
-        name: Pull keys, token creation, the trusted sale, the close, launch and payout, the pull, the fee claims, trades, SOL sent out of a wallet and what a member's tokens cost end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, a launch on Meteora's DAMM v2, pulls, fee claims, a restart, a fee collection and a fee sweep through the settle job, buys, sells and SOL sent out as a member's browser builds them, and the cost of a payout, a buy, a sale and tokens sent in, read back as the browser reads them; Metaplex, DAMM v2 and Bench's config from the test fixtures)
+        name: Pull keys, token creation, the trusted sale and SOL sent out of a wallet end to end (v1 transactions; the relays, the opener, the go-live job, deposits and withdrawals, and SOL sent out as a member's browser builds it; Metaplex from the test fixtures)
         env:
           PULL_KEYS_E2E_RPC: http://127.0.0.1:8899
           PULL_KEYS_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-          PULL_E2E_RPC: http://127.0.0.1:8899
-          PULL_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
           TOKEN_E2E_RPC: http://127.0.0.1:8899
           TOKEN_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
           TRUSTED_SALE_E2E_RPC: http://127.0.0.1:8899
           TRUSTED_SALE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-          CLOSE_LAUNCH_E2E_RPC: http://127.0.0.1:8899
-          CLOSE_LAUNCH_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
-          TRADE_E2E_RPC: http://127.0.0.1:8899
-          TRADE_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
           WITHDRAW_E2E_RPC: http://127.0.0.1:8899
-          PORTFOLIO_E2E_RPC: http://127.0.0.1:8899
-          PORTFOLIO_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
         run: npm run test:e2e
-      # Also when the DAMM v2 suites failed, so that one run reports both.
+      # Also when the suites before it failed, so that one run reports both.
       - if: steps.plan.outputs.e2e == 'true' && !cancelled()
-        name: Tokens on Meteora DLMM Pro end to end (v1 transactions; the launch in one transaction or two, its read-back and the payout, trades made the page's way, the market's numbers, fee claims and collections, a pull through the relay, the record of what the program did; nobody else can create a token's pool; mainnet's DLMM Pro build, in launch pools)
+        name: Tokens on Meteora DLMM Pro end to end (v1 transactions; the close, the launch in one transaction or two, its read-back and the payout, trades made the page's way, the market's numbers, fee claims, collections and the fee sweep through the settle job, pulls through the relay, what a member's tokens cost, the record of what the program did; nobody else can create a token's pool; mainnet's DLMM Pro build, in launch pools)
         env:
-          DLMM_E2E_RPC: http://127.0.0.1:8897
+          DLMM_E2E_RPC: http://127.0.0.1:8899
           DLMM_E2E_PROGRAM_SO: anchor/target/deploy/bench.so
         run: npm run test:e2e:dlmm

@@ -7,13 +7,13 @@
  *   (the owner pays their pull's fee and tip, decided 2026-11-13)
  * - both resource limits in the message config, as fixed numbers, and no
  *   priority fee
- * - the passkey check (secp256r1), then `withdraw_all` directly after it,
- *   with `bench_payer` as its payer: it lends the rent of the pull's
- *   wrapped-SOL account, which the program pays back before the instruction
- *   ends, so it signs but pays nothing
+ * - the passkey check (secp256r1), then `dlmm_withdraw_all` directly after
+ *   it (app/lib/amm/pull.ts), with `bench_payer` as its payer: it lends the
+ *   rent of the pull's wrapped-SOL account, which the program pays back
+ *   before the instruction ends, so it signs but pays nothing
  * - where pulls go through Jito: the tip, a transfer from the owner's wallet
  *   to one of Jito's tip accounts that names Jito's marker (jito.ts), after
- *   `withdraw_all`, so that what the pull pays can cover it
+ *   the pull, so that what the pull pays can cover it
  * - signers: the owner's wallet, first as the fee payer, and `bench_payer`
  *
  * Nothing here asks anyone anything. Every other Bench transaction is
@@ -43,33 +43,13 @@ import {
   type Blockhash,
   type Instruction,
 } from "@solana/kit";
-import {
-  BENCH_PROGRAM_ADDRESS,
-  getWithdrawAllInstructionAsync,
-  type PasskeyApprovalArgs,
-} from "../../generated/bench";
+import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import {
   getSecp256r1Instruction,
   type SignedPasskeyApproval,
 } from "../pull-keys/encoding";
 import { TransactionTooLargeError } from "../pull-keys/transactions";
-import { findPullAccounts } from "./accounts";
 import { getTipInstruction, type PullTip } from "./jito";
-
-/**
- * The pull's budget, stated in its version 1 message config (on v1 an unset
- * limit means zero). Measured in the program's tests against mainnet's
- * DAMM v2 build (LiteSVM, 2026-11-10): 158,000 to 161,000 compute units for
- * launches from 0.001 SOL to 10,000 SOL, 125,000 into outside liquidity. The
- * limit leaves room for the searches for two program addresses' bumps, which
- * vary from token to token.
- */
-export const PULL_COMPUTE_UNIT_LIMIT = 300_000;
-/**
- * The pull loads DAMM v2 (2.2 MB of program data on mainnet), Bench's
- * program and the SPL Token program: the same limit as the launch.
- */
-export const PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 8 * 1024 * 1024;
 
 /** Solana's base fee for each signature, those the precompiles verify included. */
 export const LAMPORTS_PER_SIGNATURE = 5_000n;
@@ -100,9 +80,9 @@ export type PullTransactionContext = {
   /** Bench's program, from the page's config; must be the program this client was generated for. */
   programId: Address;
   /**
-   * `bench_payer`: `withdraw_all`'s payer only. It lends the rent of the
-   * pull's wrapped-SOL account, which comes back before the instruction
-   * ends, so it signs and pays nothing.
+   * `bench_payer`: the pull's payer only. It lends the rent of the pull's
+   * wrapped-SOL account, which comes back before the instruction ends, so it
+   * signs and pays nothing.
    */
   benchPayer: Address;
   /** The owner's wallet: the fee payer, and the tip's source. */
@@ -116,73 +96,7 @@ export type PullTransactionContext = {
   tip: PullTip | null;
 };
 
-/**
- * `withdraw_all` for `owner`'s token, paid by `payer`. Every account follows
- * from the owner, the mint and the pool (accounts.ts). The relay builds the
- * same instruction to check a pull against.
- */
-export async function buildWithdrawAllInstruction(
-  input: {
-    payer: Address;
-    owner: Address;
-    mint: Address;
-    pool: Address;
-    approval: PasskeyApprovalArgs;
-  },
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<Instruction> {
-  const a = await findPullAccounts(input, { programAddress });
-  return await getWithdrawAllInstructionAsync(
-    {
-      payer: createNoopSigner(input.payer),
-      owner: createNoopSigner(input.owner),
-      global: a.global,
-      pullKeys: a.pullKeys,
-      tokenState: a.tokenState,
-      launchRecord: a.launchRecord,
-      mint: input.mint,
-      tokenVault: a.tokenVault,
-      saleVault: a.saleVault,
-      pullWsol: a.pullWsol,
-      benchFees: a.benchFees,
-      poolAuthority: a.poolAuthority,
-      pool: input.pool,
-      position: a.position,
-      positionNftAccount: a.positionNftAccount,
-      dammTokenAVault: a.dammTokenAVault,
-      dammTokenBVault: a.dammTokenBVault,
-      dammEventAuthority: a.dammEventAuthority,
-      approval: input.approval,
-    },
-    { programAddress }
-  );
-}
-
-/**
- * The pull, unsigned: the passkey's approval of it (a signature over
- * `pullChallenge` at the owner's current counter), `withdraw_all`, and the
- * tip if there is one, all paid by the owner's wallet. Throws
- * `TransactionTooLargeError` if the approval's client data doesn't fit;
- * then the owner approves again.
- */
-export async function buildPullTransaction(
-  context: PullTransactionContext,
-  approval: SignedPasskeyApproval
-): Promise<Base64EncodedWireTransaction> {
-  return compilePullTransaction(context, approval, {
-    instruction: await buildWithdrawAllInstruction({
-      payer: context.benchPayer,
-      owner: context.owner,
-      mint: context.mint,
-      pool: context.pool,
-      approval: approval.approval,
-    }),
-    computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
-    loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-  });
-}
-
-/** A pull's own instruction with the budget its AMM's pull states. */
+/** The pull's own instruction with the budget it states (app/lib/amm/pull.ts). */
 export type PullPlan = {
   instruction: Instruction;
   computeUnitLimit: number;
@@ -190,10 +104,11 @@ export type PullPlan = {
 };
 
 /**
- * The pull as `buildPullTransaction` shapes it (see there), around `plan`:
+ * The pull, unsigned, shaped as the top of this file says, around `plan`:
  * the passkey check, the pull's instruction, the tip if there is one, in a
- * version 1 message paid by the owner with the plan's budget. Shared by the
- * pulls of both AMMs (app/lib/amm/pull.ts).
+ * version 1 message paid by the owner with the plan's budget
+ * (app/lib/amm/pull.ts). Throws `TransactionTooLargeError` if the
+ * approval's client data doesn't fit; then the owner approves again.
  */
 export function compilePullTransaction(
   context: Pick<

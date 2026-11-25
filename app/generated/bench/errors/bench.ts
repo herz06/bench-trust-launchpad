@@ -69,7 +69,7 @@ export const BENCH_ERROR__NOT_BENCH_PAYER = 0x1788; // 6024
 export const BENCH_ERROR__INVALID_TOKEN_NUMBER = 0x1789; // 6025
 /** InvalidMetadataUri: The metadata link must be https://arweave.net/ followed by a 43-character Arweave id */
 export const BENCH_ERROR__INVALID_METADATA_URI = 0x178a; // 6026
-/** MintNotBeforeWsol: The mint's address must sort before wrapped SOL's, so the token is always token A */
+/** MintNotBeforeWsol: The mint's address must sort before wrapped SOL's, so every pool has its two tokens in the same order */
 export const BENCH_ERROR__MINT_NOT_BEFORE_WSOL = 0x178b; // 6027
 /** OwnerNotSystemOwned: The owner must be a wallet: an account of the System Program */
 export const BENCH_ERROR__OWNER_NOT_SYSTEM_OWNED = 0x178c; // 6028
@@ -119,122 +119,78 @@ export const BENCH_ERROR__TICKET_APPROVAL_LIVE = 0x17a1; // 6049
 export const BENCH_ERROR__SALE_NOT_CLOSED = 0x17a2; // 6050
 /** CloseLapsed: The close lapsed: the owner has to close the trusted sale again */
 export const BENCH_ERROR__CLOSE_LAPSED = 0x17a3; // 6051
-/** LaunchSettingsNotSet: The admin hasn't set the DAMM v2 config and the template yet */
-export const BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET = 0x17a4; // 6052
-/** EmptySale: The trusted sale is empty */
-export const BENCH_ERROR__EMPTY_SALE = 0x17a5; // 6053
-/** WrongMint: Not this token's mint, or not wrapped SOL */
-export const BENCH_ERROR__WRONG_MINT = 0x17a6; // 6054
-/** WrongDammProgram: Not the DAMM v2 program */
-export const BENCH_ERROR__WRONG_DAMM_PROGRAM = 0x17a7; // 6055
-/** WrongDammConfig: Not Bench's DAMM v2 config */
-export const BENCH_ERROR__WRONG_DAMM_CONFIG = 0x17a8; // 6056
-/** WrongPoolAuthority: Not DAMM v2's pool authority */
-export const BENCH_ERROR__WRONG_POOL_AUTHORITY = 0x17a9; // 6057
-/** SupplyNotInPool: The pool didn't take the full supply */
-export const BENCH_ERROR__SUPPLY_NOT_IN_POOL = 0x17aa; // 6058
-/** PresaleNotFullyUsed: The presale swap didn't use the whole presale */
-export const BENCH_ERROR__PRESALE_NOT_FULLY_USED = 0x17ab; // 6059
-/** NothingBought: The presale swap bought no tokens */
-export const BENCH_ERROR__NOTHING_BOUGHT = 0x17ac; // 6060
-/** InvalidDammConfig: Not a DAMM v2 config whose pool creator authority is this program's PDA */
-export const BENCH_ERROR__INVALID_DAMM_CONFIG = 0x17ad; // 6061
-/** InvalidTemplate: The starting price or the fee step doesn't follow from the starting market cap */
-export const BENCH_ERROR__INVALID_TEMPLATE = 0x17ae; // 6062
-/** TemplateIsFrozen: The template is frozen */
-export const BENCH_ERROR__TEMPLATE_IS_FROZEN = 0x17af; // 6063
-/** LaunchesAlreadyOpen: Launches are already open */
-export const BENCH_ERROR__LAUNCHES_ALREADY_OPEN = 0x17b0; // 6064
-/** LaunchesNotOpen: Launches aren't open yet */
-export const BENCH_ERROR__LAUNCHES_NOT_OPEN = 0x17b1; // 6065
-/** OddPayoutAccounts: Payout accounts come in pairs: a ticket and a token account */
-export const BENCH_ERROR__ODD_PAYOUT_ACCOUNTS = 0x17b2; // 6066
-/** WrongPayoutTicket: Not a ticket of this token's trusted sale */
-export const BENCH_ERROR__WRONG_PAYOUT_TICKET = 0x17b3; // 6067
-/** WrongPayoutDestination: The token account isn't the depositor's, or holds another token */
-export const BENCH_ERROR__WRONG_PAYOUT_DESTINATION = 0x17b4; // 6068
-/** InvalidTreasury: The treasury can't be the zero address or the account the fees collect in */
-export const BENCH_ERROR__INVALID_TREASURY = 0x17b5; // 6069
-/** TreasuryNotSet: The treasury isn't set */
-export const BENCH_ERROR__TREASURY_NOT_SET = 0x17b6; // 6070
-/** WrongTreasury: Not the treasury in the settings */
-export const BENCH_ERROR__WRONG_TREASURY = 0x17b7; // 6071
-/** NothingToSweep: Nothing to forward to the treasury */
-export const BENCH_ERROR__NOTHING_TO_SWEEP = 0x17b8; // 6072
-/** TreasuryBelowRent: The treasury would hold less than its rent minimum */
-export const BENCH_ERROR__TREASURY_BELOW_RENT = 0x17b9; // 6073
-/** NotLive: The token isn't live */
-export const BENCH_ERROR__NOT_LIVE = 0x17ba; // 6074
-/** WrongPool: Not this token's pool */
-export const BENCH_ERROR__WRONG_POOL = 0x17bb; // 6075
-/** WrongPosition: Not this token's position */
-export const BENCH_ERROR__WRONG_POSITION = 0x17bc; // 6076
-/** RestartPending: A restart is pending: reseed has to run before the next pull */
-export const BENCH_ERROR__RESTART_PENDING = 0x17bd; // 6077
-/** NoRestartPending: No restart is pending */
-export const BENCH_ERROR__NO_RESTART_PENDING = 0x17be; // 6078
-/** PriceNotAtMinimum: The price isn't at the pool's minimum: the finishing sell wasn't enough */
-export const BENCH_ERROR__PRICE_NOT_AT_MINIMUM = 0x17bf; // 6079
-/** InvalidPool: Not a DAMM v2 pool */
-export const BENCH_ERROR__INVALID_POOL = 0x17c0; // 6080
-/** NothingToClaim: Nothing to claim: no fees, and nothing waiting for the owner */
-export const BENCH_ERROR__NOTHING_TO_CLAIM = 0x17c1; // 6081
-/** OwnerBelowRent: The owner's wallet would hold less than its rent minimum: claim again once more has collected */
-export const BENCH_ERROR__OWNER_BELOW_RENT = 0x17c2; // 6082
-/** NothingToCollect: Nothing to collect for Bench */
-export const BENCH_ERROR__NOTHING_TO_COLLECT = 0x17c3; // 6083
-/** NoPendingBenchPayer: No new payer waits to confirm */
-export const BENCH_ERROR__NO_PENDING_BENCH_PAYER = 0x17c4; // 6084
-/** NotPendingBenchPayer: Only the payer the admin named can confirm it */
-export const BENCH_ERROR__NOT_PENDING_BENCH_PAYER = 0x17c5; // 6085
-/** BenchPayerNotWallet: Bench's payer must be a wallet: an account of the System Program without data */
-export const BENCH_ERROR__BENCH_PAYER_NOT_WALLET = 0x17c6; // 6086
-/** WrongPoolVault: Not this pool's vault */
-export const BENCH_ERROR__WRONG_POOL_VAULT = 0x17c7; // 6087
-/** WrongPositionNftAccount: Not the account holding this position's NFT for the token */
-export const BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT = 0x17c8; // 6088
-/** WrongEventAuthority: Not DAMM v2's event authority */
-export const BENCH_ERROR__WRONG_EVENT_AUTHORITY = 0x17c9; // 6089
-/** UnexpectedPoolPrices: The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed */
-export const BENCH_ERROR__UNEXPECTED_POOL_PRICES = 0x17ca; // 6090
-/** DammTookTooMuch: DAMM v2 took more from Bench's accounts than it was offered */
-export const BENCH_ERROR__DAMM_TOOK_TOO_MUCH = 0x17cb; // 6091
 /** SaleJustReopened: The sale reopened less than a day ago: depositors have until then to withdraw */
-export const BENCH_ERROR__SALE_JUST_REOPENED = 0x17cc; // 6092
+export const BENCH_ERROR__SALE_JUST_REOPENED = 0x17a4; // 6052
+/** LaunchSettingsNotSet: The admin hasn't set the template yet */
+export const BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET = 0x17a5; // 6053
+/** EmptySale: The trusted sale is empty */
+export const BENCH_ERROR__EMPTY_SALE = 0x17a6; // 6054
+/** WrongMint: Not this token's mint, or not wrapped SOL */
+export const BENCH_ERROR__WRONG_MINT = 0x17a7; // 6055
+/** SupplyNotInPool: The pool didn't take the full supply */
+export const BENCH_ERROR__SUPPLY_NOT_IN_POOL = 0x17a8; // 6056
+/** PresaleNotFullyUsed: The presale swap didn't use the whole presale */
+export const BENCH_ERROR__PRESALE_NOT_FULLY_USED = 0x17a9; // 6057
+/** NothingBought: The presale swap bought no tokens */
+export const BENCH_ERROR__NOTHING_BOUGHT = 0x17aa; // 6058
+/** TemplateIsFrozen: The template is frozen */
+export const BENCH_ERROR__TEMPLATE_IS_FROZEN = 0x17ab; // 6059
+/** LaunchesAlreadyOpen: Launches are already open */
+export const BENCH_ERROR__LAUNCHES_ALREADY_OPEN = 0x17ac; // 6060
+/** LaunchesNotOpen: Launches aren't open yet */
+export const BENCH_ERROR__LAUNCHES_NOT_OPEN = 0x17ad; // 6061
+/** OddPayoutAccounts: Payout accounts come in pairs: a ticket and a token account */
+export const BENCH_ERROR__ODD_PAYOUT_ACCOUNTS = 0x17ae; // 6062
+/** WrongPayoutTicket: Not a ticket of this token's trusted sale */
+export const BENCH_ERROR__WRONG_PAYOUT_TICKET = 0x17af; // 6063
+/** WrongPayoutDestination: The token account isn't the depositor's, or holds another token */
+export const BENCH_ERROR__WRONG_PAYOUT_DESTINATION = 0x17b0; // 6064
+/** InvalidTreasury: The treasury can't be the zero address or the account the fees collect in */
+export const BENCH_ERROR__INVALID_TREASURY = 0x17b1; // 6065
+/** TreasuryNotSet: The treasury isn't set */
+export const BENCH_ERROR__TREASURY_NOT_SET = 0x17b2; // 6066
+/** WrongTreasury: Not the treasury in the settings */
+export const BENCH_ERROR__WRONG_TREASURY = 0x17b3; // 6067
+/** NothingToSweep: Nothing to forward to the treasury */
+export const BENCH_ERROR__NOTHING_TO_SWEEP = 0x17b4; // 6068
+/** TreasuryBelowRent: The treasury would hold less than its rent minimum */
+export const BENCH_ERROR__TREASURY_BELOW_RENT = 0x17b5; // 6069
+/** NotLive: The token isn't live */
+export const BENCH_ERROR__NOT_LIVE = 0x17b6; // 6070
+/** NothingToClaim: Nothing to claim: no fees, and nothing waiting for the owner */
+export const BENCH_ERROR__NOTHING_TO_CLAIM = 0x17b7; // 6071
+/** OwnerBelowRent: The owner's wallet would hold less than its rent minimum: claim again once more has collected */
+export const BENCH_ERROR__OWNER_BELOW_RENT = 0x17b8; // 6072
+/** NothingToCollect: Nothing to collect for Bench */
+export const BENCH_ERROR__NOTHING_TO_COLLECT = 0x17b9; // 6073
+/** NoPendingBenchPayer: No new payer waits to confirm */
+export const BENCH_ERROR__NO_PENDING_BENCH_PAYER = 0x17ba; // 6074
+/** NotPendingBenchPayer: Only the payer the admin named can confirm it */
+export const BENCH_ERROR__NOT_PENDING_BENCH_PAYER = 0x17bb; // 6075
+/** BenchPayerNotWallet: Bench's payer must be a wallet: an account of the System Program without data */
+export const BENCH_ERROR__BENCH_PAYER_NOT_WALLET = 0x17bc; // 6076
 /** NoPendingAdmin: No new admin waits to confirm */
-export const BENCH_ERROR__NO_PENDING_ADMIN = 0x17cd; // 6093
+export const BENCH_ERROR__NO_PENDING_ADMIN = 0x17bd; // 6077
 /** NotPendingAdmin: Only the admin the current one named can confirm it */
-export const BENCH_ERROR__NOT_PENDING_ADMIN = 0x17ce; // 6094
+export const BENCH_ERROR__NOT_PENDING_ADMIN = 0x17be; // 6078
 /** InvalidAdmin: Not an address that can be Bench's admin */
-export const BENCH_ERROR__INVALID_ADMIN = 0x17cf; // 6095
-/** WrongLaunchAmm: New launches don't go to this AMM: the settings name the other one */
-export const BENCH_ERROR__WRONG_LAUNCH_AMM = 0x17d0; // 6096
-/** WrongAmm: The token's pool is on the other AMM: this instruction is not for it */
-export const BENCH_ERROR__WRONG_AMM = 0x17d1; // 6097
-/** InvalidLaunchAmm: Not an AMM a launch can go to */
-export const BENCH_ERROR__INVALID_LAUNCH_AMM = 0x17d2; // 6098
-/** LaunchAmmNotReady: New launches can go to DLMM Pro only once its template is set for the current starting market cap */
-export const BENCH_ERROR__LAUNCH_AMM_NOT_READY = 0x17d3; // 6099
-/** InvalidDlmmConfig: Retired: Bench has no DLMM Pro config */
-export const BENCH_ERROR__INVALID_DLMM_CONFIG = 0x17d4; // 6100
-/** InvalidDlmmTemplate: These values aren't the DLMM Pro template for the starting market cap in the settings */
-export const BENCH_ERROR__INVALID_DLMM_TEMPLATE = 0x17d5; // 6101
-/** DlmmSettingsNotSet: Bench's DLMM Pro template isn't set */
-export const BENCH_ERROR__DLMM_SETTINGS_NOT_SET = 0x17d6; // 6102
-/** DlmmTemplateStale: The DLMM Pro template was set for another starting market cap: set it again */
-export const BENCH_ERROR__DLMM_TEMPLATE_STALE = 0x17d7; // 6103
-/** WrongDlmmConfig: Retired: Bench has no DLMM Pro config */
-export const BENCH_ERROR__WRONG_DLMM_CONFIG = 0x17d8; // 6104
+export const BENCH_ERROR__INVALID_ADMIN = 0x17bf; // 6079
+/** WrongAmm: The token's launch record isn't DLMM Pro's: it is from before DLMM Pro became Bench's only AMM, and the token is retired */
+export const BENCH_ERROR__WRONG_AMM = 0x17c0; // 6080
+/** InvalidDlmmTemplate: These values aren't the template for this starting market cap */
+export const BENCH_ERROR__INVALID_DLMM_TEMPLATE = 0x17c1; // 6081
 /** WrongDlmmAccount: Not the DLMM Pro account this token's record or DLMM Pro itself names */
-export const BENCH_ERROR__WRONG_DLMM_ACCOUNT = 0x17d9; // 6105
+export const BENCH_ERROR__WRONG_DLMM_ACCOUNT = 0x17c2; // 6082
+/** WrongPositionNftAccount: Not the account holding this position's NFT for the token */
+export const BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT = 0x17c3; // 6083
 /** UnexpectedDlmmPool: The DLMM Pro pool isn't what Bench created: its layout or its rules have changed */
-export const BENCH_ERROR__UNEXPECTED_DLMM_POOL = 0x17da; // 6106
+export const BENCH_ERROR__UNEXPECTED_DLMM_POOL = 0x17c4; // 6084
 /** DlmmTookTooMuch: DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent */
-export const BENCH_ERROR__DLMM_TOOK_TOO_MUCH = 0x17db; // 6107
+export const BENCH_ERROR__DLMM_TOOK_TOO_MUCH = 0x17c5; // 6085
 /** DlmmNotOnFloor: The pull's sale didn't end on the pool's starting price */
-export const BENCH_ERROR__DLMM_NOT_ON_FLOOR = 0x17dc; // 6108
+export const BENCH_ERROR__DLMM_NOT_ON_FLOOR = 0x17c6; // 6086
 /** DlmmPoolMoved: A fee claim moved the DLMM Pro pool's price or liquidity */
-export const BENCH_ERROR__DLMM_POOL_MOVED = 0x17dd; // 6109
+export const BENCH_ERROR__DLMM_POOL_MOVED = 0x17c7; // 6087
 
 export type BenchError =
   | typeof BENCH_ERROR__APPROVAL_ALREADY_USED
@@ -250,32 +206,23 @@ export type BenchError =
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_SET
   | typeof BENCH_ERROR__BENCH_PAYER_NOT_WALLET
   | typeof BENCH_ERROR__CLOSE_LAPSED
-  | typeof BENCH_ERROR__DAMM_TOOK_TOO_MUCH
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED
   | typeof BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG
   | typeof BENCH_ERROR__DEPOSIT_TOO_SMALL
   | typeof BENCH_ERROR__DLMM_NOT_ON_FLOOR
   | typeof BENCH_ERROR__DLMM_POOL_MOVED
-  | typeof BENCH_ERROR__DLMM_SETTINGS_NOT_SET
-  | typeof BENCH_ERROR__DLMM_TEMPLATE_STALE
   | typeof BENCH_ERROR__DLMM_TOOK_TOO_MUCH
   | typeof BENCH_ERROR__EMPTY_SALE
   | typeof BENCH_ERROR__EMPTY_TICKET
   | typeof BENCH_ERROR__INVALID_ADMIN
   | typeof BENCH_ERROR__INVALID_APPROVAL_SIGNER
   | typeof BENCH_ERROR__INVALID_BENCH_PAYER
-  | typeof BENCH_ERROR__INVALID_DAMM_CONFIG
-  | typeof BENCH_ERROR__INVALID_DLMM_CONFIG
   | typeof BENCH_ERROR__INVALID_DLMM_TEMPLATE
-  | typeof BENCH_ERROR__INVALID_LAUNCH_AMM
   | typeof BENCH_ERROR__INVALID_METADATA_URI
   | typeof BENCH_ERROR__INVALID_ORIGIN
-  | typeof BENCH_ERROR__INVALID_POOL
-  | typeof BENCH_ERROR__INVALID_TEMPLATE
   | typeof BENCH_ERROR__INVALID_TOKEN_NUMBER
   | typeof BENCH_ERROR__INVALID_TREASURY
   | typeof BENCH_ERROR__LAST_PULL_KEY
-  | typeof BENCH_ERROR__LAUNCH_AMM_NOT_READY
   | typeof BENCH_ERROR__LAUNCHES_ALREADY_OPEN
   | typeof BENCH_ERROR__LAUNCHES_NOT_OPEN
   | typeof BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET
@@ -285,7 +232,6 @@ export type BenchError =
   | typeof BENCH_ERROR__NO_PENDING_ADMIN
   | typeof BENCH_ERROR__NO_PENDING_BENCH_PAYER
   | typeof BENCH_ERROR__NO_RECOVERY_PENDING
-  | typeof BENCH_ERROR__NO_RESTART_PENDING
   | typeof BENCH_ERROR__NOT_ADMIN
   | typeof BENCH_ERROR__NOT_BENCH_PAYER
   | typeof BENCH_ERROR__NOTHING_BOUGHT
@@ -307,10 +253,8 @@ export type BenchError =
   | typeof BENCH_ERROR__OWNER_NOT_WALLET_KEY
   | typeof BENCH_ERROR__PASSKEY_NOT_VERIFIED
   | typeof BENCH_ERROR__PRESALE_NOT_FULLY_USED
-  | typeof BENCH_ERROR__PRICE_NOT_AT_MINIMUM
   | typeof BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED
   | typeof BENCH_ERROR__PULL_KEY_NOT_REGISTERED
-  | typeof BENCH_ERROR__RESTART_PENDING
   | typeof BENCH_ERROR__SALE_JUST_REOPENED
   | typeof BENCH_ERROR__SALE_NOT_CLOSED
   | typeof BENCH_ERROR__SALE_NOT_OPEN
@@ -322,27 +266,17 @@ export type BenchError =
   | typeof BENCH_ERROR__TREASURY_BELOW_RENT
   | typeof BENCH_ERROR__TREASURY_NOT_SET
   | typeof BENCH_ERROR__UNEXPECTED_DLMM_POOL
-  | typeof BENCH_ERROR__UNEXPECTED_POOL_PRICES
   | typeof BENCH_ERROR__UNKNOWN_PASSKEY
   | typeof BENCH_ERROR__WRONG_AMM
   | typeof BENCH_ERROR__WRONG_APPROVAL_SIGNER
   | typeof BENCH_ERROR__WRONG_CLIENT_DATA
-  | typeof BENCH_ERROR__WRONG_DAMM_CONFIG
-  | typeof BENCH_ERROR__WRONG_DAMM_PROGRAM
   | typeof BENCH_ERROR__WRONG_DLMM_ACCOUNT
-  | typeof BENCH_ERROR__WRONG_DLMM_CONFIG
-  | typeof BENCH_ERROR__WRONG_EVENT_AUTHORITY
-  | typeof BENCH_ERROR__WRONG_LAUNCH_AMM
   | typeof BENCH_ERROR__WRONG_MINT
   | typeof BENCH_ERROR__WRONG_OWNER
   | typeof BENCH_ERROR__WRONG_PASSKEY
   | typeof BENCH_ERROR__WRONG_PASSKEY_CHALLENGE
   | typeof BENCH_ERROR__WRONG_PAYOUT_DESTINATION
   | typeof BENCH_ERROR__WRONG_PAYOUT_TICKET
-  | typeof BENCH_ERROR__WRONG_POOL
-  | typeof BENCH_ERROR__WRONG_POOL_AUTHORITY
-  | typeof BENCH_ERROR__WRONG_POOL_VAULT
-  | typeof BENCH_ERROR__WRONG_POSITION
   | typeof BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT
   | typeof BENCH_ERROR__WRONG_SYSVAR
   | typeof BENCH_ERROR__WRONG_TICKET
@@ -364,42 +298,32 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__BENCH_PAYER_NOT_SET]: `The admin hasn't set Bench's payer yet`,
     [BENCH_ERROR__BENCH_PAYER_NOT_WALLET]: `Bench's payer must be a wallet: an account of the System Program without data`,
     [BENCH_ERROR__CLOSE_LAPSED]: `The close lapsed: the owner has to close the trusted sale again`,
-    [BENCH_ERROR__DAMM_TOOK_TOO_MUCH]: `DAMM v2 took more from Bench's accounts than it was offered`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_EXPIRED]: `The deposit approval has expired`,
     [BENCH_ERROR__DEPOSIT_APPROVAL_TOO_LONG]: `The deposit approval is valid for too long`,
     [BENCH_ERROR__DEPOSIT_TOO_SMALL]: `A deposit must be at least 0.001 SOL`,
     [BENCH_ERROR__DLMM_NOT_ON_FLOOR]: `The pull's sale didn't end on the pool's starting price`,
     [BENCH_ERROR__DLMM_POOL_MOVED]: `A fee claim moved the DLMM Pro pool's price or liquidity`,
-    [BENCH_ERROR__DLMM_SETTINGS_NOT_SET]: `Bench's DLMM Pro template isn't set`,
-    [BENCH_ERROR__DLMM_TEMPLATE_STALE]: `The DLMM Pro template was set for another starting market cap: set it again`,
     [BENCH_ERROR__DLMM_TOOK_TOO_MUCH]: `DLMM Pro took more than it was offered: from Bench's accounts, or from whoever lent a pull's rent`,
     [BENCH_ERROR__EMPTY_SALE]: `The trusted sale is empty`,
     [BENCH_ERROR__EMPTY_TICKET]: `Nothing to withdraw: the ticket is empty`,
     [BENCH_ERROR__INVALID_ADMIN]: `Not an address that can be Bench's admin`,
     [BENCH_ERROR__INVALID_APPROVAL_SIGNER]: `The approval signer can't be the all-zero key`,
     [BENCH_ERROR__INVALID_BENCH_PAYER]: `Bench's payer can't be the all-zero key or this program`,
-    [BENCH_ERROR__INVALID_DAMM_CONFIG]: `Not a DAMM v2 config whose pool creator authority is this program's PDA`,
-    [BENCH_ERROR__INVALID_DLMM_CONFIG]: `Retired: Bench has no DLMM Pro config`,
-    [BENCH_ERROR__INVALID_DLMM_TEMPLATE]: `These values aren't the DLMM Pro template for the starting market cap in the settings`,
-    [BENCH_ERROR__INVALID_LAUNCH_AMM]: `Not an AMM a launch can go to`,
+    [BENCH_ERROR__INVALID_DLMM_TEMPLATE]: `These values aren't the template for this starting market cap`,
     [BENCH_ERROR__INVALID_METADATA_URI]: `The metadata link must be https://arweave.net/ followed by a 43-character Arweave id`,
     [BENCH_ERROR__INVALID_ORIGIN]: `The origin must be 1-64 printable ASCII characters without spaces, quotes or backslashes`,
-    [BENCH_ERROR__INVALID_POOL]: `Not a DAMM v2 pool`,
-    [BENCH_ERROR__INVALID_TEMPLATE]: `The starting price or the fee step doesn't follow from the starting market cap`,
     [BENCH_ERROR__INVALID_TOKEN_NUMBER]: `Token numbers run from 1 to 99,999,999`,
     [BENCH_ERROR__INVALID_TREASURY]: `The treasury can't be the zero address or the account the fees collect in`,
     [BENCH_ERROR__LAST_PULL_KEY]: `The last pull key can't be removed`,
-    [BENCH_ERROR__LAUNCH_AMM_NOT_READY]: `New launches can go to DLMM Pro only once its template is set for the current starting market cap`,
     [BENCH_ERROR__LAUNCHES_ALREADY_OPEN]: `Launches are already open`,
     [BENCH_ERROR__LAUNCHES_NOT_OPEN]: `Launches aren't open yet`,
-    [BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET]: `The admin hasn't set the DAMM v2 config and the template yet`,
-    [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so the token is always token A`,
+    [BENCH_ERROR__LAUNCH_SETTINGS_NOT_SET]: `The admin hasn't set the template yet`,
+    [BENCH_ERROR__MINT_NOT_BEFORE_WSOL]: `The mint's address must sort before wrapped SOL's, so every pool has its two tokens in the same order`,
     [BENCH_ERROR__MISSING_APPROVAL]: `No Ed25519 approval directly before the deposit`,
     [BENCH_ERROR__MISSING_PASSKEY_SIGNATURE]: `No secp256r1 instruction where the passkey signature should be`,
     [BENCH_ERROR__NO_PENDING_ADMIN]: `No new admin waits to confirm`,
     [BENCH_ERROR__NO_PENDING_BENCH_PAYER]: `No new payer waits to confirm`,
     [BENCH_ERROR__NO_RECOVERY_PENDING]: `No pull-key recovery is pending`,
-    [BENCH_ERROR__NO_RESTART_PENDING]: `No restart is pending`,
     [BENCH_ERROR__NOT_ADMIN]: `Only the admin may change the global settings`,
     [BENCH_ERROR__NOT_BENCH_PAYER]: `Only Bench's payer can create tokens`,
     [BENCH_ERROR__NOTHING_BOUGHT]: `The presale swap bought no tokens`,
@@ -421,10 +345,8 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__OWNER_NOT_WALLET_KEY]: `The owner must be a wallet key, not a program address`,
     [BENCH_ERROR__PASSKEY_NOT_VERIFIED]: `The passkey approval lacks user presence or user verification`,
     [BENCH_ERROR__PRESALE_NOT_FULLY_USED]: `The presale swap didn't use the whole presale`,
-    [BENCH_ERROR__PRICE_NOT_AT_MINIMUM]: `The price isn't at the pool's minimum: the finishing sell wasn't enough`,
     [BENCH_ERROR__PULL_KEY_ALREADY_REGISTERED]: `This key is already one of the owner's pull keys`,
     [BENCH_ERROR__PULL_KEY_NOT_REGISTERED]: `This key is not one of the owner's pull keys`,
-    [BENCH_ERROR__RESTART_PENDING]: `A restart is pending: reseed has to run before the next pull`,
     [BENCH_ERROR__SALE_JUST_REOPENED]: `The sale reopened less than a day ago: depositors have until then to withdraw`,
     [BENCH_ERROR__SALE_NOT_CLOSED]: `The trusted sale isn't closed, or the token is already live`,
     [BENCH_ERROR__SALE_NOT_OPEN]: `The trusted sale isn't open`,
@@ -436,27 +358,17 @@ if (process.env["NODE_ENV"] !== "production") {
     [BENCH_ERROR__TREASURY_BELOW_RENT]: `The treasury would hold less than its rent minimum`,
     [BENCH_ERROR__TREASURY_NOT_SET]: `The treasury isn't set`,
     [BENCH_ERROR__UNEXPECTED_DLMM_POOL]: `The DLMM Pro pool isn't what Bench created: its layout or its rules have changed`,
-    [BENCH_ERROR__UNEXPECTED_POOL_PRICES]: `The pool's prices aren't where DAMM v2 keeps them: its layout or its rules have changed`,
     [BENCH_ERROR__UNKNOWN_PASSKEY]: `The approving passkey is not one of the owner's pull keys`,
-    [BENCH_ERROR__WRONG_AMM]: `The token's pool is on the other AMM: this instruction is not for it`,
+    [BENCH_ERROR__WRONG_AMM]: `The token's launch record isn't DLMM Pro's: it is from before DLMM Pro became Bench's only AMM, and the token is retired`,
     [BENCH_ERROR__WRONG_APPROVAL_SIGNER]: `The approval isn't signed by Bench's approval key`,
     [BENCH_ERROR__WRONG_CLIENT_DATA]: `The passkey's client data is not from Bench's site`,
-    [BENCH_ERROR__WRONG_DAMM_CONFIG]: `Not Bench's DAMM v2 config`,
-    [BENCH_ERROR__WRONG_DAMM_PROGRAM]: `Not the DAMM v2 program`,
     [BENCH_ERROR__WRONG_DLMM_ACCOUNT]: `Not the DLMM Pro account this token's record or DLMM Pro itself names`,
-    [BENCH_ERROR__WRONG_DLMM_CONFIG]: `Retired: Bench has no DLMM Pro config`,
-    [BENCH_ERROR__WRONG_EVENT_AUTHORITY]: `Not DAMM v2's event authority`,
-    [BENCH_ERROR__WRONG_LAUNCH_AMM]: `New launches don't go to this AMM: the settings name the other one`,
     [BENCH_ERROR__WRONG_MINT]: `Not this token's mint, or not wrapped SOL`,
     [BENCH_ERROR__WRONG_OWNER]: `These pull keys belong to another owner`,
     [BENCH_ERROR__WRONG_PASSKEY]: `The proof is not signed by the key being registered`,
     [BENCH_ERROR__WRONG_PASSKEY_CHALLENGE]: `The passkey approval is not for this challenge`,
     [BENCH_ERROR__WRONG_PAYOUT_DESTINATION]: `The token account isn't the depositor's, or holds another token`,
     [BENCH_ERROR__WRONG_PAYOUT_TICKET]: `Not a ticket of this token's trusted sale`,
-    [BENCH_ERROR__WRONG_POOL]: `Not this token's pool`,
-    [BENCH_ERROR__WRONG_POOL_AUTHORITY]: `Not DAMM v2's pool authority`,
-    [BENCH_ERROR__WRONG_POOL_VAULT]: `Not this pool's vault`,
-    [BENCH_ERROR__WRONG_POSITION]: `Not this token's position`,
     [BENCH_ERROR__WRONG_POSITION_NFT_ACCOUNT]: `Not the account holding this position's NFT for the token`,
     [BENCH_ERROR__WRONG_SYSVAR]: `Not the Instructions sysvar`,
     [BENCH_ERROR__WRONG_TICKET]: `This ticket belongs to another depositor or token`,

@@ -15,7 +15,6 @@ import {
   FEE_FLOOR_MARKET_CAP,
   TOTAL_SUPPLY,
   isqrt,
-  launchTemplate,
   presaleFee,
 } from "../launch-template";
 import { propertyOptions } from "../property-testing";
@@ -197,9 +196,9 @@ describe("the template, as worked out from Meteora's SDK", () => {
     }
   });
 
-  test("the exact price is DAMM v2's starting price for the same market cap", () => {
+  test("the exact price is floor(sqrt(M0 / supply) * 2^64), between the exact tick's price and the next", () => {
     for (const sol of [1n, 50n, 100n, 1_000n]) {
-      const exact = launchTemplate(sol * SOL).sqrtMinPrice;
+      const exact = isqrt(((sol * SOL) << 128n) / TOTAL_SUPPLY);
       for (const spacing of [32, 64]) {
         const template = dlmmLaunchTemplate(sol * SOL, spacing);
         expect(sqrtPriceAtTick(template.exactTick) <= exact).toBe(true);
@@ -244,9 +243,7 @@ describe("the fee step", () => {
     }
   });
 
-  test("it differs from DAMM v2's for the same market cap, because the start does", () => {
-    // DAMM v2 starts at exactly 100 SOL: step 15,970.
-    expect(launchTemplate(100n * SOL).feeSqrtPriceStepBps).toBe(15_970);
+  test("for 100 SOL: 15,968 at tick spacing 32 and 15,995 at 64, each counted from its own snapped start", () => {
     expect(dlmmLaunchTemplate(100n * SOL, 32).feeSqrtPriceStepBps).toBe(15_968);
     expect(dlmmLaunchTemplate(100n * SOL, 64).feeSqrtPriceStepBps).toBe(15_995);
   });

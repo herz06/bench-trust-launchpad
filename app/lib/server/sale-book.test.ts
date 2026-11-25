@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { getBase58Encoder, type Address } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
+  findDlmmSettingsPda,
   findGlobalPda,
   SalePhase,
 } from "../../generated/bench";
@@ -27,6 +28,7 @@ import {
   type SaleFigures,
   type SaleReading,
   type SaleRpc,
+  type SaleTemplate,
   type SaleTicket,
 } from "./sale-book";
 import {
@@ -36,11 +38,17 @@ import {
   saleOwner,
   SOL,
   writeSale,
-  writeSettings,
   writeTicket,
 } from "./test-market";
+import { RECORDED_M0, writeDlmmWorldSettings } from "./test-dlmm-market";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import type { AccountReader, ChainAccount } from "./token-chain";
+
+/** The launch template the fake RPC gives for a starting market cap, in pools of tick spacing 32. */
+const templateOf = (startingMarketCap: bigint | null): SaleTemplate =>
+  startingMarketCap === null
+    ? { startingMarketCap: null }
+    : { startingMarketCap, dlmmTickSpacing: 32 };
 
 /** What the book wrote to the error log. */
 let errors: string[];
@@ -131,9 +139,9 @@ function world(options: { readTimeoutMs?: number } = {}) {
       state.readings.push(reading);
       return answer(() => state.tickets.get(mint) ?? []);
     },
-    startingMarketCap() {
+    launchTemplate() {
       state.asked.template += 1;
-      return answer(() => state.template);
+      return answer(() => templateOf(state.template));
     },
   };
   const book = createSaleBook({
@@ -883,19 +891,16 @@ describe("the template's starting market cap", () => {
     const answers = await Promise.all(
       Array.from({ length: 1_000 }, () => w.book.template())
     );
-    for (const answer of answers)
-      expect(answer).toEqual({ startingMarketCap: M0 });
+    for (const answer of answers) expect(answer).toEqual(templateOf(M0));
     expect(w.state.asked.template).toBe(1);
 
     // The admin sets another template: it shows a minute after the last read.
     w.state.template = 1_000n * SOL;
     w.state.time = START + SALE_TEMPLATE_REFRESH_MS - 1;
-    expect(await w.book.template()).toEqual({ startingMarketCap: M0 });
+    expect(await w.book.template()).toEqual(templateOf(M0));
     expect(w.state.asked.template).toBe(1);
     w.state.time = START + SALE_TEMPLATE_REFRESH_MS;
-    expect(await w.book.template()).toEqual({
-      startingMarketCap: 1_000n * SOL,
-    });
+    expect(await w.book.template()).toEqual(templateOf(1_000n * SOL));
     expect(w.state.asked.template).toBe(2);
   });
 
@@ -909,7 +914,7 @@ describe("the template's starting market cap", () => {
     expect(errors).toEqual([]);
     w.state.template = M0;
     w.state.time = START + SALE_TEMPLATE_REFRESH_MS;
-    expect(await w.book.template()).toEqual({ startingMarketCap: M0 });
+    expect(await w.book.template()).toEqual(templateOf(M0));
   });
 
   test("a read that fails: the last one for ten minutes, read again a minute later; with nothing to serve none can be told, and it is tried again five seconds later", async () => {
@@ -922,7 +927,7 @@ describe("the template's starting market cap", () => {
     expect(w.state.asked.template).toBe(1);
     w.state.fails = false;
     w.state.time = START + SALE_TEMPLATE_RETRY_MS;
-    expect(await w.book.template()).toEqual({ startingMarketCap: M0 });
+    expect(await w.book.template()).toEqual(templateOf(M0));
     expect(w.state.asked.template).toBe(2);
     const read = w.state.time;
 
@@ -930,13 +935,13 @@ describe("the template's starting market cap", () => {
     // asked once a minute, not every five seconds.
     w.state.fails = true;
     w.state.time = read + SALE_TEMPLATE_REFRESH_MS;
-    expect(await w.book.template()).toEqual({ startingMarketCap: M0 });
+    expect(await w.book.template()).toEqual(templateOf(M0));
     expect(w.state.asked.template).toBe(3);
     w.state.time = read + SALE_TEMPLATE_REFRESH_MS + 30_000;
-    expect(await w.book.template()).toEqual({ startingMarketCap: M0 });
+    expect(await w.book.template()).toEqual(templateOf(M0));
     expect(w.state.asked.template).toBe(3);
     w.state.time = read + SALE_TEMPLATE_STALE_MS - 1;
-    expect(await w.book.template()).toEqual({ startingMarketCap: M0 });
+    expect(await w.book.template()).toEqual(templateOf(M0));
     w.state.time = read + SALE_TEMPLATE_STALE_MS;
     expect(await w.book.template()).toBeNull();
     for (const line of errors)
@@ -955,7 +960,7 @@ describe("the template's starting market cap", () => {
     release();
     const [participants, template] = await Promise.all(both);
     expect(participants).not.toBeNull();
-    expect(template).toEqual({ startingMarketCap: M0 });
+    expect(template).toEqual(templateOf(M0));
   });
 });
 
@@ -1066,27 +1071,48 @@ describe("the requests, on an RPC URL", () => {
     return { chain, fake, sent, rpc: createSaleRpc(SECRET_RPC_URL, send) };
   }
 
-  test("the starting market cap: one request for the program's settings; none while they have no template", async () => {
+  test("the template: one request, for Bench's DLMM Pro settings", async () => {
     const { chain, fake, sent, rpc } = await node();
     // No settings at all.
-    expect(await rpc.startingMarketCap()).toBeNull();
-    const settings = await writeSettings(chain, { startingMarketCap: 0n });
+    expect(await rpc.launchTemplate()).toEqual({ startingMarketCap: null });
+    // Settings without a template, then with the record's 100 SOL, then
+    // with 0.5 SOL.
+    const settings = await writeDlmmWorldSettings(chain, {
+      startingMarketCap: 0n,
+    });
     expect(settings).toBe((await findGlobalPda())[0]);
-    expect(await rpc.startingMarketCap()).toBeNull();
-    await writeSettings(chain);
-    expect(await rpc.startingMarketCap()).toBe(M0);
-    await writeSettings(chain, { startingMarketCap: SOL / 2n });
-    expect(await rpc.startingMarketCap()).toBe(500_000_000n);
-    expect(fake.calls).toEqual(
-      Array(4).fill({
-        method: "getAccountInfo",
-        params: [settings, { encoding: "base64", commitment: "confirmed" }],
-      })
-    );
+    expect(await rpc.launchTemplate()).toEqual({ startingMarketCap: null });
+    await writeDlmmWorldSettings(chain);
+    expect(await rpc.launchTemplate()).toEqual({
+      startingMarketCap: RECORDED_M0,
+      dlmmTickSpacing: 32,
+    });
+    await writeDlmmWorldSettings(chain, { startingMarketCap: SOL / 2n });
+    expect(await rpc.launchTemplate()).toEqual({
+      startingMarketCap: 500_000_000n,
+      dlmmTickSpacing: 32,
+    });
+    const [dlmmSettings] = await findDlmmSettingsPda();
+    const read = (address: Address): RpcCall => ({
+      method: "getAccountInfo",
+      params: [address, { encoding: "base64", commitment: "confirmed" }],
+    });
+    // The global settings aren't asked: the template is all in Bench's
+    // DLMM Pro settings.
+    expect(fake.calls).toEqual([
+      read(dlmmSettings),
+      read(dlmmSettings),
+      read(dlmmSettings),
+      read(dlmmSettings),
+    ]);
     expect(sent.count).toBe(4);
-    // Through the book: a template of none, or the template.
+    // Through the book: a template of none, or the template, with the
+    // tick spacing of Bench's DLMM Pro settings.
     const book = createSaleBook({ rpc });
-    expect(await book.template()).toEqual({ startingMarketCap: SOL / 2n });
+    expect(await book.template()).toEqual({
+      startingMarketCap: SOL / 2n,
+      dlmmTickSpacing: 32,
+    });
   });
 
   test("a sale's tickets: the search for its mint and the read of what it found, both through the sender", async () => {
@@ -1207,8 +1233,8 @@ describe("the requests, on an RPC URL", () => {
     // The same token under Bench's program and under another: the other
     // has its own settings and tickets, at its own addresses.
     const own = await writeSale(chain, { number: 31, presaleTotal: SOL });
-    await writeSettings(chain);
-    await writeSettings(chain, {
+    await writeDlmmWorldSettings(chain);
+    await writeDlmmWorldSettings(chain, {
       startingMarketCap: 1_000n * SOL,
       programAddress: OTHER,
     });
@@ -1226,13 +1252,15 @@ describe("the requests, on an RPC URL", () => {
     const reading = { late: () => false };
 
     const bench = createSaleRpc(SECRET_RPC_URL, send);
-    expect(await bench.startingMarketCap()).toBe(M0);
+    expect((await bench.launchTemplate()).startingMarketCap).toBe(RECORDED_M0);
     expect(
       (await bench.tickets(own.mint, reading)).map((one) => one.depositor)
     ).toEqual([wallet(1)]);
 
     const others = createSaleRpc(SECRET_RPC_URL, send, OTHER);
-    expect(await others.startingMarketCap()).toBe(1_000n * SOL);
+    expect((await others.launchTemplate()).startingMarketCap).toBe(
+      1_000n * SOL
+    );
     expect(
       (await others.tickets(own.mint, reading)).map((one) => one.depositor)
     ).toEqual([wallet(2)]);
@@ -1263,7 +1291,7 @@ describe("the requests, on an RPC URL", () => {
       return request(controller.signal);
     });
     const reads = [
-      rpc.startingMarketCap(),
+      rpc.launchTemplate(),
       rpc.tickets(sale.mint, { late: () => false }),
       rpc.accounts([sale.state]),
     ].map((read) =>

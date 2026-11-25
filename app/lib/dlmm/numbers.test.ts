@@ -8,14 +8,25 @@
  */
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import { marketCapLamports } from "../damm-pool";
+
 import { TOTAL_SUPPLY } from "../launch-template";
-import { priceSol, tokenMarketCapLamports } from "../market/numbers";
+import {
+  marketCapLamports,
+  priceSol,
+  tokenMarketCapLamports,
+} from "../market/numbers";
+import RECORDED from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import { propertyOptions } from "../property-testing";
-import { nobodyCanSell, onTheFloor, positionLamports } from "./numbers";
+import {
+  nobodyCanSell,
+  onTheFloor,
+  positionLamports,
+  pullLamports,
+} from "./numbers";
 import { maxSellTokens, quoteBuy, quoteSell } from "./quote";
 import {
   BENCH_STATES,
+  STATES,
   VECTORS,
   afterTrade,
   movedPoolArb,
@@ -125,10 +136,26 @@ describe("nobody can sell", () => {
     for (const { pool } of BENCH_STATES)
       expect(nobodyCanSell(pool)).toBe(maxSellTokens(pool) === 0n);
   });
+
+  test("the floor is the pool's own, whatever the template says now", () => {
+    // A pool made in pools of tick spacing 64 sits on its own floor, below
+    // the one tick spacing 32 puts nearest the same 100 SOL.
+    const at64 = poolNamed("fresh", 64);
+    const at32 = poolNamed("fresh");
+    expect(at64.floor.sqrtPrice < at32.floor.sqrtPrice).toBe(true);
+    expect(onTheFloor(at64)).toBe(true);
+    expect(nobodyCanSell(at64)).toBe(true);
+    // At the other one's floor it is above its own, and the other one, at
+    // this one's floor, below its own: on it.
+    expect(onTheFloor({ ...at64, sqrtPrice: at32.floor.sqrtPrice })).toBe(
+      false
+    );
+    expect(onTheFloor({ ...at32, sqrtPrice: at64.floor.sqrtPrice })).toBe(true);
+  });
 });
 
 describe("the price and the market cap need nothing of DLMM Pro's", () => {
-  test("a DLMM Pro pool keeps its price as DAMM v2 does: the template's numbers come out", () => {
+  test("a DLMM Pro pool's price is read the market's own way (market/numbers.ts): the template's numbers come out", () => {
     // 100 SOL at tick spacing 32 starts at 100.017488818 SOL of market cap.
     const fresh = poolNamed("fresh");
     const template = VECTORS.templates[0];
@@ -151,5 +178,71 @@ describe("the price and the market cap need nothing of DLMM Pro's", () => {
       tokenMarketCapLamports(poolNamed("after-1000-sol").sqrtPrice) >
         10_000n * SOL
     ).toBe(true);
+  });
+});
+
+describe("what a pull would pay, at every state the SDK worked out", () => {
+  /** The recorded run's order (anchor/programs/bench/tests/fixtures/dlmm.vectors.json): 0.001 SOL. */
+  const ORDER_LAMPORTS = BigInt(RECORDED.template.orderLamports);
+  /**
+   * What fills the order at `floor`, and the pull's own sale: half of what
+   * the order takes there, by the settings' rule (bench-settings.ts).
+   */
+  const orderAt = (floor: bigint) => {
+    const price = floor * floor;
+    const fills = ((ORDER_LAMPORTS << 128n) + price - 1n) / price;
+    return { fills, saleTokens: (ORDER_LAMPORTS << 128n) / price / 2n };
+  };
+
+  test("held against the SDK's figures for all 42 states, at both tick spacings, with an empty vault and a full one", () => {
+    expect(VECTORS.states).toHaveLength(42);
+    expect(new Set(VECTORS.states.map((state) => state.tickSpacing))).toEqual(
+      new Set([32, 64])
+    );
+    // The rule gives the recorded template's sale at its floor.
+    expect(orderAt(poolNamed("fresh").floor.sqrtPrice).saleTokens).toBe(
+      BigInt(RECORDED.template.orderSaleTokens)
+    );
+    let paying = 0;
+    for (const { state, pool } of STATES) {
+      const at = `${state.name} at ${state.tickSpacing}`;
+      // A pool that isn't Bench's has no figure: the market reads none.
+      if (!pool) continue;
+      const { holds, sqrtPrice, feeNumerator } = state.sdk;
+      if ("error" in holds) throw new Error(`${at}: no figure`);
+      const floor = pool.floor.sqrtPrice;
+      const { fills, saleTokens } = orderAt(floor);
+      for (const vaultTokens of [0n, 1_000_000_000_000n]) {
+        const got = pullLamports(pool, {
+          vaultTokens,
+          orderLamports: ORDER_LAMPORTS,
+          orderSaleTokens: saleTokens,
+        });
+        // The SDK's removal of the position (getAmountsFromLiquidity), its
+        // fee at the price before the pull, and the program's own rule.
+        const held = BigInt(holds.amountY);
+        let want: bigint;
+        if (pool.opened || BigInt(sqrtPrice) <= floor) want = 0n;
+        else if (held < 2n * ORDER_LAMPORTS) want = 0n;
+        else {
+          const half = (vaultTokens + BigInt(holds.amountX)) / 2n;
+          const sale = saleTokens < half ? saleTokens : half;
+          if (sale <= 0n) want = held;
+          else {
+            const paid =
+              sale >= fills ? ORDER_LAMPORTS : (floor * floor * sale) >> 128n;
+            const fee =
+              (paid * BigInt(feeNumerator) + 999_999_999n) / 1_000_000_000n;
+            // Meteora keeps half the fee of an order's fill.
+            want = held - (fee * 5_000n) / 10_000n;
+          }
+        }
+        expect(`${at}, vault ${vaultTokens}: ${got}`).toBe(
+          `${at}, vault ${vaultTokens}: ${want}`
+        );
+        if (want > 0n) paying++;
+      }
+    }
+    expect(paying).toBeGreaterThan(20);
   });
 });

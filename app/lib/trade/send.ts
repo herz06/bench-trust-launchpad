@@ -473,9 +473,9 @@ function sameBytes(
  * confirmed; rejects with a `TradeSendError` otherwise.
  *
  * `instructions` is given the member's wallet as the signer its
- * instructions name (instructions.ts: getTradeInstructions takes it as
- * `trader`): a stand-in that signs nothing, since the wallet's signature
- * comes from `sign`.
+ * instructions name (`getTradeInstructionsFor` in
+ * app/lib/amm/trade-instructions.ts takes it as `trader`): a stand-in that
+ * signs nothing, since the wallet's signature comes from `sign`.
  */
 export async function sendTrade(
   deps: {

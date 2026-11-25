@@ -5,9 +5,9 @@ import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 /**
  * Where the referral share of a trade made on Bench goes
  * (docs/fee-schedule.md, section 4; docs/creator-withdrawal-model.md, Fees):
- * the treasury's associated wrapped-SOL account. DAMM v2 pays a fifth of
+ * the treasury's associated wrapped-SOL account. DLMM Pro pays a fifth of
  * its own share of each trading fee into the referral account a swap
- * names, in wrapped SOL.
+ * names, in wrapped SOL (docs/dlmm-pro.md).
  *
  * A swap that names a referral account which isn't there fails, so a trade
  * names it only after the page has read it and found it to be what it

@@ -1,16 +1,12 @@
 import "server-only";
 import type { Address } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS, findBenchFeesPda } from "../../generated/bench";
-import { unclaimedFees } from "../claim-fees/claimable";
 import { previewFees, type FeePreview } from "../claim-fees/preview";
-import { decodeDammPool, decodeDammPosition } from "../damm-pool";
 import {
   findDlmmTokenAccounts,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
 import { dlmmFeeAccountsOf, dlmmFeesOf } from "../dlmm/fee-read";
-import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
-import { findPullAccounts } from "../pull/accounts";
 import type { AccountReader } from "./token-chain";
 
 /**
@@ -23,7 +19,7 @@ export type FeeState = FeePreview & {
   /** The rent minimum of an account without data, which the numbers use. */
   rentMinimum: bigint;
   /**
-   * Only on DLMM Pro, only where it is so: DLMM Pro opened the token's pool
+   * Only where it is so: DLMM Pro opened the token's pool
    * (app/lib/dlmm/pool.ts: dlmmPoolOpened). Bench's program claims none of
    * its fees any more: it refuses every collection of it for good, and the
    * owner's claim pays only what waits in the token's SOL vault. The
@@ -47,7 +43,7 @@ export class UnrecognizedPoolError extends Error {
 }
 
 /**
- * The same for a token on DLMM Pro (`dlmm`: the pool's accounts from the
+ * `readFeeState`'s read (`dlmm`: the pool's accounts from the
  * token's DLMM Pro record): the pool, its two tick arrays and the position,
  * the token's SOL vault and the program's fee account, in one request.
  * Whatever Meteora's operators switched off in the pool, its fees are read
@@ -104,19 +100,17 @@ async function readDlmmFeeState(
 }
 
 /**
- * Reads the token's pool, the program's position in it, the token's SOL vault
- * and the program's fee account at "confirmed", and works out what
- * `claim_fees` and `collect_fees` would move right now.
+ * What `dlmm_claim_fees` and `dlmm_collect_fees` would move right now for
+ * `token`, read at "confirmed": `dlmm` is its pool's accounts, from its
+ * DLMM Pro record (token-venue.ts: readTokenVenue), and `pool` the one in
+ * its launch record.
  *
- * The four accounts come from one request, so they are one moment of the
- * chain. Read one by one, a position could be answered from a later slot
- * than its pool (two nodes behind one RPC URL): just after a claim, its
- * checkpoint would then be ahead of the pool's counter, and the fees would
- * come out as an absurd amount.
- *
- * `pool` is the one in the token's launch record. Throws if the pool or the
- * position isn't DAMM v2's, or the position belongs to another pool; its
- * errors name no address.
+ * The accounts come from one request, so they are one moment of the chain.
+ * Read one by one, a position could be answered from a later slot than its
+ * pool (two nodes behind one RPC URL): just after a claim, its checkpoint
+ * would then be ahead of the pool's counter, and the fees would come out as
+ * an absurd amount. Throws `UnrecognizedPoolError` if the accounts don't
+ * read as the token's pool and position; its errors name no address.
  */
 export async function readFeeState(
   reader: Pick<AccountReader, "getAccounts" | "minimumBalance">,
@@ -124,43 +118,13 @@ export async function readFeeState(
     owner: Address;
     mint: Address;
     pool: Address;
-    /** A token on DLMM Pro: its pool's accounts, from its DLMM Pro record (launch-chain.ts: readTokenVenue). */
-    dlmm?: DlmmPoolAccounts | null;
+    dlmm: DlmmPoolAccounts;
   },
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<FeeState> {
-  if (token.dlmm)
-    return await readDlmmFeeState(
-      reader,
-      { owner: token.owner, mint: token.mint, dlmm: token.dlmm },
-      programAddress
-    );
-  const accounts = await findPullAccounts(token, { programAddress });
-  const [[pool, position, saleVault, benchFees], rentMinimum] =
-    await Promise.all([
-      reader.getAccounts([
-        token.pool,
-        accounts.position,
-        accounts.saleVault,
-        accounts.benchFees,
-      ]),
-      reader.minimumBalance(0),
-    ]);
-  if (!pool || pool.owner !== DAMM_V2_PROGRAM_ADDRESS)
-    throw new Error("The token's pool isn't a DAMM v2 account");
-  if (!position || position.owner !== DAMM_V2_PROGRAM_ADDRESS)
-    throw new Error("The token's position isn't a DAMM v2 account");
-  const decoded = decodeDammPosition(position.data);
-  if (decoded.pool !== token.pool)
-    throw new Error("The position belongs to another pool");
-  return {
-    ...previewFees({
-      // What the position hasn't claimed, as DAMM v2 counts it.
-      fees: unclaimedFees(decodeDammPool(pool.data), decoded).lamports,
-      saleVaultLamports: saleVault?.lamports ?? 0n,
-      benchFeesLamports: benchFees?.lamports ?? 0n,
-      rentMinimum,
-    }),
-    rentMinimum,
-  };
+  return await readDlmmFeeState(
+    reader,
+    { owner: token.owner, mint: token.mint, dlmm: token.dlmm },
+    programAddress
+  );
 }

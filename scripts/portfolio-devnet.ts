@@ -52,7 +52,7 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../app/generated/bench";
-import { decodeDammPool } from "../app/lib/damm-pool";
+import { decodeDlmmPool } from "../app/lib/dlmm/accounts";
 import {
   createPortfolioReader,
   loadHoldings,
@@ -363,7 +363,7 @@ async function main() {
       number: sale.number,
       mint: sale.mint,
       pool,
-      solVault: decodeDammPool(bytes(poolAccount.data)).tokenBVault,
+      solVault: decodeDlmmPool(bytes(poolAccount.data)).reserveY,
       accounts: held.accounts,
       amount: held.amount,
     });

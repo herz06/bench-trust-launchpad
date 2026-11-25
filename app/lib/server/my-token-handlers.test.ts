@@ -21,7 +21,8 @@ import {
   type OwnToken,
 } from "./my-token-handlers";
 import type { SaleDepositors } from "./sale-payouts";
-import { addressOf, sqrtPriceWith, SOL } from "./test-market";
+import { RECORDED_PULLS } from "./test-dlmm-market";
+import { addressOf, SOL } from "./test-market";
 
 /**
  * GET /api/my-token/holders with its dependencies injected: every refusal
@@ -491,7 +492,8 @@ describe("the owner's holders from the server's holders book", () => {
     number: 7,
     mint: MINT,
     pool: POOL,
-    sqrtPrice: sqrtPriceWith(10n * SOL),
+    // A pool's price after a buy of 100 SOL, as the record kept it.
+    sqrtPrice: BigInt(RECORDED_PULLS[6].before.sqrtPrice),
     feesTaken: 0n,
     marketCapLamports: 10n * SOL,
     trustedWithLamports: SOL,
@@ -516,7 +518,7 @@ describe("the owner's holders from the server's holders book", () => {
   async function accountsOnChain(): Promise<TokenAccountOfMint[]> {
     const own = await findOwnTokenAccounts({ mint: MINT, pool: POOL });
     return [
-      // The pool's token vault, Bench's token vault and payout vault, and the pool's reward vaults.
+      // Bench's token vault and payout vault, and DLMM Pro's reserve of the token.
       ...own.map((address, n) => ({
         address,
         owner: addressOf(9, n),

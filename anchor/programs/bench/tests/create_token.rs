@@ -290,7 +290,7 @@ fn the_admin_names_the_bench_payer_and_it_confirms() {
     let global = env.global();
     assert_eq!(global.bench_payer, first.pubkey());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.launch_amm, 0);
+    assert_eq!((global.retired, global.retired_switch), ([0u8; 76], 0));
     assert_eq!(global.reserved, [0u8; 16]);
     assert_eq!(global.origin(), ORIGIN.as_bytes());
 
@@ -773,7 +773,7 @@ fn a_step_2_global_still_loads_with_the_payer_unset() {
     assert!(!global.has_bench_payer());
     assert!(!global.has_approval_signer());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.launch_amm, 0);
+    assert_eq!((global.retired, global.retired_switch), ([0u8; 76], 0));
     assert_eq!(global.reserved, [0u8; 16]);
 
     // Step 2's instructions still work on it, and tokens wait for the payer.

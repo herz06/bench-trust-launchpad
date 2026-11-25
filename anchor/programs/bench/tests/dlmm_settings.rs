@@ -1,25 +1,21 @@
-//! Bench's settings for Meteora DLMM Pro (`docs/dlmm-pro.md`, section 2,
-//! item 1): the DLMM Pro template and the switch that says which AMM new
-//! launches go to. There is no config to set: Bench's pools are launch pools.
+//! Bench's template on Meteora DLMM Pro (`docs/dlmm-pro.md`, section 2,
+//! item 1): `set_dlmm_template`, the one instruction that sets it, on DLMM
+//! Pro's price grid. There is no config to set: Bench's pools are launch
+//! pools. The starting market cap's own checks, with Python's numbers, and
+//! the two switches are in `settings.rs`.
 //!
 //! The template's expected values are Meteora's SDK's
 //! (`fixtures/dlmm_math.vectors.json`).
 
 mod common;
 
-use bench::{BenchError, DlmmTemplateSet, LaunchAmmSet};
+use bench::{BenchError, DlmmTemplateSet};
 use common::dlmm::*;
 use common::launchpad::*;
 use common::*;
 use serde_json::Value;
-use solana_sdk::{
-    account::Account,
-    pubkey::Pubkey,
-    signature::{Keypair, Signer},
-};
+use solana_sdk::signature::{Keypair, Signer};
 
-/// Positions of `set_launch_amm`'s accounts.
-const SWITCH_DLMM_SETTINGS: usize = 2;
 /// The size of the DLMM Pro settings account.
 const SETTINGS_LEN: usize = 143;
 /// `MAX_DLMM_ORDER_LAMPORTS`: the most a pull's temporary order may be.
@@ -33,42 +29,13 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap()
 }
 
-/// A world whose launches are open on DAMM v2 at M0 = 100 SOL, with DLMM Pro
-/// loaded and nothing of DLMM Pro set yet.
+/// A world at go-live with DLMM Pro loaded: no template yet, so launches
+/// can't be open.
 fn world() -> (Launchpad, Keypair) {
     let mut pad = Launchpad::before_launches(31);
-    pad.open_launches_at_100_sol();
     load_dlmm_program(&mut pad.env);
     let admin = pad.env.admin.insecure_clone();
     (pad, admin)
-}
-
-/// The step DAMM v2's template takes for `m0`: the largest with
-/// `(10_000 + 19 * step)^2 * m0 <= 98_240 SOL * 10^8` (`docs/fee-schedule.md`).
-fn damm_fee_step(m0: u64) -> u32 {
-    const LIMIT: u128 = 98_240_000_000_000 * 10_000 * 10_000;
-    let fits = |step: u128| (10_000 + 19 * step).pow(2) * u128::from(m0) <= LIMIT;
-    let (mut low, mut high) = (0u128, 1u128 << 31);
-    while high - low > 1 {
-        let middle = (low + high) / 2;
-        if fits(middle) {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    low as u32
-}
-
-/// An account of `owner` holding `data`, at a new address.
-fn planted(pad: &mut Launchpad, owner: Pubkey, data: Vec<u8>) -> Pubkey {
-    let address = Pubkey::new_unique();
-    let lamports = pad.env.rent_exempt(data.len());
-    pad.env
-        .svm
-        .set_account(address, Account { lamports, data, owner, executable: false, rent_epoch: u64::MAX })
-        .unwrap();
-    address
 }
 
 // ------------------------------------------------------------------ the harness
@@ -84,7 +51,7 @@ fn the_tests_template_is_the_sdk_s() {
         .expect("the planned template");
     assert_eq!(text(&planned["startingMarketCap"]), M0_100.to_string());
     assert_eq!(planned["tickSpacing"], u64::from(TICK_SPACING));
-    assert_eq!(text(&planned["exactSqrtPrice"]), SQRT_MIN_PRICE_100.to_string());
+    assert_eq!(text(&planned["exactSqrtPrice"]), STARTING_SQRT_PRICE_100.to_string());
     assert_eq!(planned["floorTick"], i64::from(FLOOR_TICK));
     assert_eq!(text(&planned["floorSqrtPrice"]), FLOOR_SQRT_PRICE.to_string());
     assert_eq!(planned["topTick"], i64::from(TOP_TICK));
@@ -95,8 +62,10 @@ fn the_tests_template_is_the_sdk_s() {
     assert_eq!(text(&planned["launchLiquidity"]), DLMM_LIQUIDITY.to_string());
     assert_eq!(planned["floorTickArrayIndex"], i64::from(FLOOR_ARRAY));
     assert_eq!(planned["topTickArrayIndex"], i64::from(TOP_ARRAY));
-    assert_eq!(damm_fee_step(M0_100), FEE_STEP_100);
-    assert_eq!(damm_fee_step(M0), FEE_STEP_BPS);
+    // The fee step is the floor's, worked out from the market cap on the
+    // grid; M0's own would be one more.
+    assert_eq!(fee_step_for(DLMM_M0), DLMM_FEE_STEP);
+    assert_eq!(fee_step_for(M0_100), FEE_STEP_100);
 
     // The pull's temporary order in the tests, and half of what it takes.
     let order = v["orderCapacities"]
@@ -143,9 +112,9 @@ fn the_admin_sets_the_template_and_the_program_works_out_the_rest() {
 
     // The largest order, and the smallest that still leaves something to sell.
     let a = admin.pubkey();
-    ok(pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, MAX_ORDER)], &[&admin]));
+    ok(pad.env.send(&[dlmm_template_100_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, MAX_ORDER)], &[&admin]));
     assert_eq!(pad.dlmm_settings().unwrap().order_sale_tokens, 1_049_816_399);
-    ok(pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, 1)], &[&admin]));
+    ok(pad.env.send(&[dlmm_template_100_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, 1)], &[&admin]));
     assert_eq!(pad.dlmm_settings().unwrap().order_sale_tokens, 104);
 }
 
@@ -154,35 +123,45 @@ fn a_template_that_doesn_t_follow_from_the_starting_market_cap_is_refused() {
     let (mut pad, admin) = world();
     let a = admin.pubkey();
     let spacing = i32::from(TICK_SPACING);
-    for (what, tick_spacing, floor_tick, step, order) in [
-        ("no tick spacing", 0, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("a tick spacing DLMM Pro doesn't take", 257, -53_456, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("the usable tick below the nearest", TICK_SPACING, FLOOR_TICK - spacing, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("the usable tick above the nearest", TICK_SPACING, FLOOR_TICK + spacing, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("a tick off the grid", TICK_SPACING, FLOOR_TICK + 1, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("the exact price's own tick, off the grid", TICK_SPACING, -53_474, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("the nearest tick of another spacing", 64, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
-        ("a step too small", TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP - 1, ORDER_LAMPORTS),
-        ("a step too large", TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP + 1, ORDER_LAMPORTS),
-        ("DAMM v2's step, worked out for 100 SOL exactly", TICK_SPACING, FLOOR_TICK, FEE_STEP_100, ORDER_LAMPORTS),
-        ("no step", TICK_SPACING, FLOOR_TICK, 0, ORDER_LAMPORTS),
-        ("no order", TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, 0),
-        ("an order above the most allowed", TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, MAX_ORDER + 1),
+    let (m0, price) = (M0_100, STARTING_SQRT_PRICE_100);
+    let mut otherwise = Vec::new();
+    for (what, m0, price, tick_spacing, floor_tick, step, order) in [
+        ("no tick spacing", m0, price, 0, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("a tick spacing DLMM Pro doesn't take", m0, price, 257, -53_456, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the usable tick below the nearest", m0, price, TICK_SPACING, FLOOR_TICK - spacing, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the usable tick above the nearest", m0, price, TICK_SPACING, FLOOR_TICK + spacing, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("a tick off the grid", m0, price, TICK_SPACING, FLOOR_TICK + 1, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the exact price's own tick, off the grid", m0, price, TICK_SPACING, -53_474, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the nearest tick of another spacing", m0, price, 64, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("a step too small", m0, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP - 1, ORDER_LAMPORTS),
+        ("a step too large", m0, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP + 1, ORDER_LAMPORTS),
+        ("the step for M0 itself, not the floor's", m0, price, TICK_SPACING, FLOOR_TICK, FEE_STEP_100, ORDER_LAMPORTS),
+        ("no step", m0, price, TICK_SPACING, FLOOR_TICK, 0, ORDER_LAMPORTS),
+        ("no order", m0, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, 0),
+        ("an order above the most allowed", m0, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, MAX_ORDER + 1),
+        // The starting price is M0's own, exactly: not a unit off, and not the
+        // floor's price, which is a tick's (`settings.rs` holds the same for
+        // other market caps).
+        ("the starting price one below", m0, price - 1, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the starting price one above", m0, price + 1, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the floor's price in its place", m0, FLOOR_SQRT_PRICE, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("no starting market cap", 0, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("a starting market cap a lamport lower", m0 - 1, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("a starting market cap a lamport higher", m0 + 1, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
+        ("the market cap on the grid as M0", DLMM_M0, price, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, ORDER_LAMPORTS),
     ] {
-        let result = pad.env.send(&[set_dlmm_template_ix(&a, tick_spacing, floor_tick, step, order)], &[&admin]);
-        match result {
-            Ok(_) => panic!("{what}: accepted"),
-            Err(failed) => assert_eq!(
-                failed.err,
-                solana_sdk::transaction::TransactionError::InstructionError(
-                    0,
-                    solana_sdk::instruction::InstructionError::Custom(bench_code(BenchError::InvalidDlmmTemplate))
-                ),
-                "{what}"
-            ),
+        let ix = set_dlmm_template_ix(&a, m0, price, tick_spacing, floor_tick, step, order);
+        let result = pad.env.send(&[ix], &[&admin]);
+        if let Some(how) = refused_otherwise(result, 0, BenchError::InvalidDlmmTemplate) {
+            otherwise.push(format!("{what}: {how}"));
         }
     }
+    assert!(otherwise.is_empty(), "not refused with InvalidDlmmTemplate:\n{}", otherwise.join("\n"));
     assert!(pad.dlmm_settings().is_none());
+    // The floor's price is a different number: the name says which one the
+    // instruction takes.
+    assert_ne!(FLOOR_SQRT_PRICE, STARTING_SQRT_PRICE_100);
+    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
 
     // Only the admin sets it.
     let stranger = Keypair::new();
@@ -195,27 +174,21 @@ fn a_template_that_doesn_t_follow_from_the_starting_market_cap_is_refused() {
 }
 
 #[test]
-fn the_template_needs_a_starting_market_cap_and_ends_with_the_freeze() {
-    // Before the admin has set the starting market cap, there is nothing to
-    // work the DLMM Pro template out from.
-    let mut pad = Launchpad::before_launches(31);
-    let admin = pad.env.admin.insecure_clone();
-    let a = admin.pubkey();
-    fails_bench(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]), 0, BenchError::LaunchSettingsNotSet);
-
-    // Once the template is frozen, the DLMM Pro template is too: as it
-    // stands, or unset for good.
+fn the_template_ends_with_the_freeze() {
+    // Once frozen, the template stays as it stands: not the same numbers
+    // again, not another order.
     let (mut pad, admin) = world();
     let a = admin.pubkey();
     ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
+    let before = pad.env.svm.get_account(&dlmm_settings_pda()).unwrap();
     ok(pad.env.send(&[freeze_template_ix(&a)], &[&admin]));
     fails_bench(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]), 0, BenchError::TemplateIsFrozen);
     fails_bench(
-        pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, 2_000_000)], &[&admin]),
+        pad.env.send(&[dlmm_template_100_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, 2_000_000)], &[&admin]),
         0,
         BenchError::TemplateIsFrozen,
     );
-    assert_eq!(pad.dlmm_settings().unwrap().order_lamports, ORDER_LAMPORTS);
+    assert_eq!(pad.env.svm.get_account(&dlmm_settings_pda()).unwrap(), before);
 }
 
 #[test]
@@ -234,11 +207,8 @@ fn the_program_s_template_is_the_sdk_s_for_every_starting_market_cap() {
         let step = template["feeSqrtPriceStepBps"].as_u64().unwrap() as u32;
         let label = format!("{m0} lamports at tick spacing {tick_spacing}");
 
-        // The starting market cap as DAMM v2's template takes it.
-        ok(pad.env.send(&[set_template_ix(&a, m0, exact, damm_fee_step(m0))], &[&admin]));
-
         let result = pad.env.send(
-            &[set_dlmm_template_ix(&a, tick_spacing, floor_tick, step, ORDER_LAMPORTS)],
+            &[set_dlmm_template_ix(&a, m0, exact, tick_spacing, floor_tick, step, ORDER_LAMPORTS)],
             &[&admin],
         );
         if !template["tickArraysInsidePoolBitmap"].as_bool().unwrap() {
@@ -269,7 +239,10 @@ fn the_program_s_template_is_the_sdk_s_for_every_starting_market_cap() {
         let spacing = i32::from(tick_spacing);
         for neighbour in [floor_tick - spacing, floor_tick + spacing] {
             fails_bench(
-                pad.env.send(&[set_dlmm_template_ix(&a, tick_spacing, neighbour, step, ORDER_LAMPORTS)], &[&admin]),
+                pad.env.send(
+                    &[set_dlmm_template_ix(&a, m0, exact, tick_spacing, neighbour, step, ORDER_LAMPORTS)],
+                    &[&admin],
+                ),
                 0,
                 BenchError::InvalidDlmmTemplate,
             );
@@ -277,8 +250,6 @@ fn the_program_s_template_is_the_sdk_s_for_every_starting_market_cap() {
     }
     assert!(taken >= 20, "{taken} templates taken");
 }
-
-// ------------------------------------------------------------------ the switch
 
 #[test]
 fn an_order_too_small_to_sell_into_is_refused() {
@@ -298,17 +269,17 @@ fn an_order_too_small_to_sell_into_is_refused() {
     const STEP: u32 = 211;
     let (mut pad, admin) = world();
     let a = admin.pubkey();
-    ok(pad.env.send(&[set_template_ix(&a, M0, EXACT, damm_fee_step(M0))], &[&admin]));
+    let template = |floor, step, order| set_dlmm_template_ix(&a, M0, EXACT, 32, floor, step, order);
     for order in [1, 2, 4] {
         fails_bench(
-            pad.env.send(&[set_dlmm_template_ix(&a, 32, FLOOR, STEP, order)], &[&admin]),
+            pad.env.send(&[template(FLOOR, STEP, order)], &[&admin]),
             0,
             BenchError::InvalidDlmmTemplate,
         );
     }
     assert!(pad.dlmm_settings().is_none_or(|settings| !settings.has_template()));
     // 5 lamports take two base units: the sale is one.
-    ok(pad.env.send(&[set_dlmm_template_ix(&a, 32, FLOOR, STEP, 5)], &[&admin]));
+    ok(pad.env.send(&[template(FLOOR, STEP, 5)], &[&admin]));
     let settings = pad.dlmm_settings().unwrap();
     assert_eq!((settings.order_lamports, settings.order_sale_tokens), (5, 1));
     assert_eq!(settings.floor_tick, FLOOR);
@@ -316,113 +287,12 @@ fn an_order_too_small_to_sell_into_is_refused() {
     // steps beside 211 aren't the step: the template above is the one.
     for (floor, step) in [(FLOOR - 32, STEP), (FLOOR + 32, STEP), (FLOOR, STEP - 1), (FLOOR, STEP + 1)] {
         fails_bench(
-            pad.env.send(&[set_dlmm_template_ix(&a, 32, floor, step, 5)], &[&admin]),
+            pad.env.send(&[template(floor, step, 5)], &[&admin]),
             0,
             BenchError::InvalidDlmmTemplate,
         );
     }
     // The order the tests use is far from that edge here too.
-    ok(pad.env.send(&[set_dlmm_template_ix(&a, 32, FLOOR, STEP, ORDER_LAMPORTS)], &[&admin]));
+    ok(pad.env.send(&[template(FLOOR, STEP, ORDER_LAMPORTS)], &[&admin]));
     assert_eq!(pad.dlmm_settings().unwrap().order_sale_tokens, 210_072);
-}
-
-#[test]
-fn the_switch_moves_to_dlmm_pro_only_once_it_can_launch_there() {
-    let (mut pad, admin) = world();
-    let a = admin.pubkey();
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
-    let not_ready = |pad: &mut Launchpad| {
-        fails_bench(
-            pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]),
-            0,
-            BenchError::LaunchAmmNotReady,
-        );
-        assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
-    };
-
-    // No DLMM Pro settings at all: no template to launch on.
-    not_ready(&mut pad);
-
-    // With the template, it moves: a launch pool needs no config.
-    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
-    let meta = ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
-    logged(&meta.logs, &LaunchAmmSet { launch_amm: bench::AMM_DLMM_PRO });
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DLMM_PRO);
-    // Nothing else in the settings moved.
-    let global = pad.env.global();
-    assert_eq!(global.starting_market_cap, M0_100);
-    assert_eq!(global.damm_config, CONFIG);
-    assert!(global.launches_open);
-    assert_eq!(global.reserved, [0u8; 16]);
-
-    // Back to DAMM v2, always.
-    let meta = ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DAMM_V2)], &[&admin]));
-    logged(&meta.logs, &LaunchAmmSet { launch_amm: bench::AMM_DAMM_V2 });
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
-}
-
-#[test]
-fn the_switch_knows_two_amms_and_one_admin() {
-    let mut pad = Launchpad::dlmm();
-    let admin = pad.env.admin.insecure_clone();
-    let a = admin.pubkey();
-    for unknown in [2u8, 3, 255] {
-        fails_bench(pad.env.send(&[set_launch_amm_ix(&a, unknown)], &[&admin]), 0, BenchError::InvalidLaunchAmm);
-    }
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DLMM_PRO);
-
-    let stranger = Keypair::new();
-    pad.env.svm.airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL).unwrap();
-    for amm in [bench::AMM_DAMM_V2, bench::AMM_DLMM_PRO] {
-        fails_bench(
-            pad.env.send(&[set_launch_amm_ix(&stranger.pubkey(), amm)], &[&stranger]),
-            0,
-            BenchError::NotAdmin,
-        );
-    }
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DLMM_PRO);
-
-    // The settings it reads are the program's own account, nothing passed in
-    // its place: a copy of them at another address isn't taken.
-    pad.set_launch_amm(bench::AMM_DAMM_V2);
-    let settings = pad.env.svm.get_account(&dlmm_settings_pda()).unwrap();
-    let copy = planted(&mut pad, PROGRAM_ID, settings.data);
-    let mut ix = set_launch_amm_ix(&a, bench::AMM_DLMM_PRO);
-    ix.accounts[SWITCH_DLMM_SETTINGS].pubkey = copy;
-    fails_on_account(
-        pad.env.send(&[ix], &[&admin]),
-        0,
-        anchor_lang::error::ErrorCode::ConstraintSeeds,
-        "dlmm_settings",
-    );
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DAMM_V2);
-}
-
-#[test]
-fn the_switch_doesn_t_move_to_dlmm_pro_on_a_template_for_another_starting_market_cap() {
-    let (mut pad, admin) = world();
-    let a = admin.pubkey();
-    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
-    // The admin moves the starting market cap to 50 SOL: the DLMM Pro
-    // template still stands for 100.
-    ok(pad.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
-    fails_bench(
-        pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]),
-        0,
-        BenchError::LaunchAmmNotReady,
-    );
-    // Worked out again for 50 SOL, the switch moves.
-    let v = vectors();
-    let template = v["templates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|t| t["startingMarketCap"] == "50000000000" && t["tickSpacing"] == 32)
-        .unwrap()
-        .clone();
-    let floor_tick = template["floorTick"].as_i64().unwrap() as i32;
-    let step = template["feeSqrtPriceStepBps"].as_u64().unwrap() as u32;
-    ok(pad.env.send(&[set_dlmm_template_ix(&a, 32, floor_tick, step, ORDER_LAMPORTS)], &[&admin]));
-    ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
-    assert_eq!(pad.env.global().launch_amm, bench::AMM_DLMM_PRO);
 }

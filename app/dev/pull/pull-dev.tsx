@@ -41,9 +41,10 @@ import { fetchSignedInMember, type PageMember } from "../pull-keys/dev-api";
  * of a token's page, so that an owner's visit looks like anyone's.
  *
  * The page also shows the token's trading fees and claims them
- * (`claim_fees`): what a claim would pay is read from the browser's RPC, the
- * same accounts Bench's backend reads before it pays for the claim. A claim
- * needs no passkey: Bench prepares it, the wallet signs, Bench relays it.
+ * (`dlmm_claim_fees`): what a claim would pay is read from the browser's
+ * RPC, the same accounts Bench's backend reads before it pays for the claim.
+ * A claim needs no passkey: Bench prepares it, the wallet signs, Bench
+ * relays it.
  */
 
 /** `GET /api/pull/config`: public values only. */
@@ -166,8 +167,8 @@ const OUTCOMES: Record<string, string> = {
 
 /**
  * The owner's live token and its pool, whenever the page knows them. Fees can
- * be claimed while a restart is owed, without a pull key and while the pool
- * is paused, so this is wider than "a pull is ready".
+ * be claimed without a pull key and while the pool is paused, so this is
+ * wider than "a pull is ready". A retired token has none.
  */
 function liveToken(
   readiness: PullReadiness | null,
@@ -176,7 +177,7 @@ function liveToken(
   owner: Address;
   mint: Address;
   pool: Address;
-  dlmm: DlmmPoolAccounts | null;
+  dlmm: DlmmPoolAccounts;
 } | null {
   if (!readiness) return null;
   // Every status by name, so that a new one doesn't pass the type check
@@ -187,10 +188,8 @@ function liveToken(
         owner,
         mint: readiness.input.mint,
         pool: readiness.input.pool,
-        dlmm: readiness.input.dlmm ?? null,
+        dlmm: readiness.input.dlmm,
       };
-    case "restart-pending":
-      return { owner, mint: readiness.mint, pool: readiness.pool, dlmm: null };
     case "no-pull-keys":
     case "pool-opened":
     case "pool-paused":
@@ -198,10 +197,11 @@ function liveToken(
         owner,
         mint: readiness.mint,
         pool: readiness.pool,
-        dlmm: readiness.dlmm ?? null,
+        dlmm: readiness.dlmm,
       };
     case "no-token":
     case "not-live":
+    case "retired":
       return null;
     default: {
       const unhandled: never = readiness;
@@ -213,8 +213,8 @@ function liveToken(
 const WHY_NOT: Record<Exclude<PullReadiness["status"], "ready">, string> = {
   "no-token": "This wallet has no token on Bench.",
   "not-live": "The token hasn't launched yet: there is no liquidity to pull.",
-  "restart-pending":
-    "The last pull's restart is still owed (reseed): the program refuses another pull until it has run.",
+  retired:
+    "This token is retired: it was launched when Bench also launched on another AMM. Nothing can be pulled or claimed here.",
   "pool-opened":
     "DLMM Pro opened this token's pool to everyone (its whole range was bought): the program refuses every pull of it.",
   "pool-paused":
@@ -266,7 +266,6 @@ export function PullDev() {
           token.owner,
           token.mint,
           token.pool,
-          token.dlmm ? "dlmm" : "damm",
         ] as const)
       : null,
     ([, rpcUrl, programId, owner, mint, pool]) =>
@@ -274,7 +273,7 @@ export function PullDev() {
         owner,
         mint,
         pool,
-        dlmm: token?.dlmm ?? null,
+        dlmm: token!.dlmm,
       }),
     { refreshInterval: REFRESH_MS, revalidateOnFocus: true }
   );
@@ -330,7 +329,7 @@ export function PullDev() {
           wallet: token.owner,
           mint: token.mint,
           pool: token.pool,
-          ...(token.dlmm ? { dlmm: token.dlmm } : {}),
+          dlmm: token.dlmm,
         },
         { programAddress: config?.programId }
       );
@@ -533,8 +532,8 @@ export function PullDev() {
             Every trade pays a fee, and the position&apos;s share of it is split
             in half between you and Bench. A claim pays you your half, and
             whatever already waits for you in the token&apos;s SOL vault: your
-            half of fees Bench collected, and what a restart or an earlier pull
-            left there. Bench pays the transaction&apos;s fee.
+            half of fees Bench collected, and what an earlier pull left there.
+            Bench pays the transaction&apos;s fee.
           </p>
           {claimable ? (
             <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">

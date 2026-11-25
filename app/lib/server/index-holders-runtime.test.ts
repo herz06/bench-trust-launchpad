@@ -20,7 +20,8 @@ import {
 } from "./holders-book";
 import { indexHolders } from "./index-holders";
 import { createIndexHoldersDependencies } from "./index-holders-runtime";
-import { addressOf, writeLiveToken, writeTokenState } from "./test-market";
+import { RECORDED_PULLS, writeDlmmLiveToken } from "./test-dlmm-market";
+import { addressOf, writeTokenState } from "./test-market";
 import { createFakeChain, rentFor, type FakeChain } from "./test-token-chain";
 import { createMemoryTokenHoldersStore } from "./token-holders-store";
 
@@ -194,21 +195,28 @@ async function chainWithTokens() {
   const chain = createFakeChain();
   for (const number of [1, 2]) {
     writeTokenState(chain, { number });
-    await writeLiveToken(chain, { number });
-    // What nobody has bought, in the pool's token vault; what a pull's
-    // price drop didn't sell, in Bench's.
-    const [tokenVault, , poolVault] = await findOwnTokenAccounts({
+    // On DLMM Pro, under the mint and the pool test token `number` has.
+    const token = await writeDlmmLiveToken(chain, {
+      number,
+      state: RECORDED_PULLS[5],
+      as: { mint: mint(number), pool: pool(number) },
+    });
+    // What nobody has bought, in the pool's reserve of the token; what a
+    // pull's sale didn't sell, in Bench's token vault.
+    const own = await findOwnTokenAccounts({
       mint: mint(number),
       pool: pool(number),
     });
+    expect(own).toContain(token.reserveX);
+    expect(own).toContain(token.vault);
     writeTokenAccount(
       chain,
-      poolVault,
+      token.reserveX,
       mint(number),
       addressOf(9, 1),
       20_000_000_000_000n
     );
-    writeTokenAccount(chain, tokenVault, mint(number), addressOf(9, 2), 7n);
+    writeTokenAccount(chain, token.vault, mint(number), addressOf(9, 2), 7n);
   }
   writeTokenState(chain, { number: 3, phase: SalePhase.Closed });
   writeTokenState(chain, { number: 4, phase: SalePhase.Open });

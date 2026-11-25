@@ -26,6 +26,7 @@ import {
   type Instruction,
   type InstructionWithAccounts,
   type InstructionWithData,
+  type ReadonlyAccount,
   type ReadonlySignerAccount,
   type ReadonlyUint8Array,
   type WritableAccount,
@@ -38,7 +39,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/kit/program-client-core";
-import { findGlobalPda } from "../pdas";
+import { findDlmmSettingsPda, findGlobalPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
 
 export const OPEN_LAUNCHES_DISCRIMINATOR: ReadonlyUint8Array = new Uint8Array([
@@ -55,6 +56,7 @@ export type OpenLaunchesInstruction<
   TProgram extends string = typeof BENCH_PROGRAM_ADDRESS,
   TAccountAdmin extends string | AccountMeta<string> = string,
   TAccountGlobal extends string | AccountMeta<string> = string,
+  TAccountDlmmSettings extends string | AccountMeta<string> = string,
   TRemainingAccounts extends readonly AccountMeta<string>[] = [],
 > = Instruction<TProgram> &
   InstructionWithData<ReadonlyUint8Array> &
@@ -67,6 +69,9 @@ export type OpenLaunchesInstruction<
       TAccountGlobal extends string
         ? WritableAccount<TAccountGlobal>
         : TAccountGlobal,
+      TAccountDlmmSettings extends string
+        ? ReadonlyAccount<TAccountDlmmSettings>
+        : TAccountDlmmSettings,
       ...TRemainingAccounts,
     ]
   >;
@@ -101,17 +106,29 @@ export function getOpenLaunchesInstructionDataCodec(): FixedSizeCodec<
 export type OpenLaunchesAsyncInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   global?: TAccountGlobal;
+  /**
+   * The template both switches are about. It exists once
+   * `set_dlmm_template` has run.
+   */
+  dlmmSettings?: TAccountDlmmSettings;
 };
 
 export async function getOpenLaunchesInstructionAsync<
   TAccountAdmin extends InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
-  input: OpenLaunchesAsyncInput<TAccountAdmin, TAccountGlobal>,
+  input: OpenLaunchesAsyncInput<
+    TAccountAdmin,
+    TAccountGlobal,
+    TAccountDlmmSettings
+  >,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   }
@@ -125,6 +142,10 @@ export async function getOpenLaunchesInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountGlobal,
       InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDlmmSettings,
+      InstructionAccountInputAddress<TAccountDlmmSettings>
     >
   >
 > {
@@ -142,6 +163,11 @@ export async function getOpenLaunchesInstructionAsync<
   const originalAccounts = {
     admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
     global: { value: input.global ?? null, isSigner: false, isWritable: true },
+    dlmmSettings: {
+      value: input.dlmmSettings ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -152,11 +178,15 @@ export async function getOpenLaunchesInstructionAsync<
   if (!accounts.global.value) {
     accounts.global.value = await findGlobalPda({ programAddress });
   }
+  if (!accounts.dlmmSettings.value) {
+    accounts.dlmmSettings.value = await findDlmmSettingsPda({ programAddress });
+  }
 
   return Object.freeze({
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("global", accounts.global),
+      getAccountMeta("dlmmSettings", accounts.dlmmSettings),
     ],
     data: getOpenLaunchesInstructionDataEncoder().encode({}),
     programAddress,
@@ -169,6 +199,10 @@ export async function getOpenLaunchesInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountGlobal,
       InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDlmmSettings,
+      InstructionAccountInputAddress<TAccountDlmmSettings>
     >
   >);
 }
@@ -176,17 +210,25 @@ export async function getOpenLaunchesInstructionAsync<
 export type OpenLaunchesInput<
   TAccountAdmin extends InstructionSignerInput = InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput =
+    InstructionAccountInput,
 > = {
   admin: TAccountAdmin;
   global: TAccountGlobal;
+  /**
+   * The template both switches are about. It exists once
+   * `set_dlmm_template` has run.
+   */
+  dlmmSettings: TAccountDlmmSettings;
 };
 
 export function getOpenLaunchesInstruction<
   TAccountAdmin extends InstructionSignerInput,
   TAccountGlobal extends InstructionAccountInput,
+  TAccountDlmmSettings extends InstructionAccountInput,
   TProgramAddress extends Address = typeof BENCH_PROGRAM_ADDRESS,
 >(
-  input: OpenLaunchesInput<TAccountAdmin, TAccountGlobal>,
+  input: OpenLaunchesInput<TAccountAdmin, TAccountGlobal, TAccountDlmmSettings>,
   config?: {
     programAddress?: TProgramAddress | { readonly address: TProgramAddress };
   }
@@ -199,6 +241,10 @@ export function getOpenLaunchesInstruction<
   ResolvedInstructionAccountMeta<
     TAccountGlobal,
     InstructionAccountInputAddress<TAccountGlobal>
+  >,
+  ResolvedInstructionAccountMeta<
+    TAccountDlmmSettings,
+    InstructionAccountInputAddress<TAccountDlmmSettings>
   >
 > {
   // Program address.
@@ -215,6 +261,11 @@ export function getOpenLaunchesInstruction<
   const originalAccounts = {
     admin: { value: input.admin ?? null, isSigner: true, isWritable: false },
     global: { value: input.global ?? null, isSigner: false, isWritable: true },
+    dlmmSettings: {
+      value: input.dlmmSettings ?? null,
+      isSigner: false,
+      isWritable: false,
+    },
   };
   const accounts = originalAccounts as Record<
     keyof typeof originalAccounts,
@@ -225,6 +276,7 @@ export function getOpenLaunchesInstruction<
     accounts: [
       getAccountMeta("admin", accounts.admin),
       getAccountMeta("global", accounts.global),
+      getAccountMeta("dlmmSettings", accounts.dlmmSettings),
     ],
     data: getOpenLaunchesInstructionDataEncoder().encode({}),
     programAddress,
@@ -237,6 +289,10 @@ export function getOpenLaunchesInstruction<
     ResolvedInstructionAccountMeta<
       TAccountGlobal,
       InstructionAccountInputAddress<TAccountGlobal>
+    >,
+    ResolvedInstructionAccountMeta<
+      TAccountDlmmSettings,
+      InstructionAccountInputAddress<TAccountDlmmSettings>
     >
   >);
 }
@@ -249,6 +305,11 @@ export type ParsedOpenLaunchesInstruction<
   accounts: {
     admin: TAccountMetas[0];
     global: TAccountMetas[1];
+    /**
+     * The template both switches are about. It exists once
+     * `set_dlmm_template` has run.
+     */
+    dlmmSettings: TAccountMetas[2];
   };
   data: OpenLaunchesInstructionData;
 };
@@ -261,12 +322,12 @@ export function parseOpenLaunchesInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedOpenLaunchesInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 2) {
+  if (instruction.accounts.length < 3) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 2,
+        expectedAccountMetas: 3,
       }
     );
   }
@@ -278,7 +339,11 @@ export function parseOpenLaunchesInstruction<
   };
   return {
     programAddress: instruction.programAddress,
-    accounts: { admin: getNextAccount(), global: getNextAccount() },
+    accounts: {
+      admin: getNextAccount(),
+      global: getNextAccount(),
+      dlmmSettings: getNextAccount(),
+    },
     data: getOpenLaunchesInstructionDataDecoder().decode(instruction.data),
   };
 }

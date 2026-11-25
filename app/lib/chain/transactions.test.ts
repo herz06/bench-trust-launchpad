@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Address, Signature } from "@solana/kit";
-import tt12 from "../server/test-fixtures/pool-trades/tt12.json";
+import recordedRun from "../server/test-fixtures/program-actions/dlmm-e2e.json";
 import {
   toChainTransaction,
   toWatchTransaction,
@@ -9,50 +9,76 @@ import {
 
 /**
  * transactions.ts: a transaction as `getTransaction` gives it ("json"), in
- * the server's form and in the browser's, on TT 12's member's buy as devnet
- * recorded it. The server's form is held by chain-history.test.ts.
+ * the server's form and in the browser's, on the end-to-end run's DLMM Pro
+ * pull as the node recorded it (test-fixtures/program-actions/dlmm-e2e.json).
+ * The server's form is held by chain-history.test.ts.
  */
 
-const [SIGNATURE, RECORDED] = Object.entries(tt12.transactions).find(
-  ([signature]) => signature.startsWith("58HioFL3")
+const [SIGNATURE, RECORDED] = Object.entries(recordedRun.transactions).find(
+  ([signature]) => signature.startsWith("3hNYykqe")
 )!;
 const FOUND: RpcTransaction = {
   ...(RECORDED as unknown as RpcTransaction),
   slot: BigInt(RECORDED.slot),
   blockTime: BigInt(RECORDED.blockTime!),
 };
-const MEMBER = "4SbpTqyNyZoM47Z9P8Ci7nqALEqvEybWhAvPPZE2rNFk" as Address;
-const MINT = tt12.mint as Address;
+const MINT = recordedRun.mint as Address;
 const WSOL = "So11111111111111111111111111111111111111112" as Address;
-/** The pool's two vaults are owned by DAMM v2's pool authority. */
+/** The token's state, which owns the token's accounts and the position's NFT. */
+const TOKEN_STATE = "BMUqpnTGqieTmbbDNczM3EX73MCuDfgNz86vbKW7coVm" as Address;
+/** DLMM Pro's pool authority, which owns the pool's two reserves. */
 const POOL_AUTHORITY =
-  "HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC" as Address;
+  "FSUXyUKbTJ4A5Ccz5M6Uo4J2myc3RsDKTPU9vZwyeXru" as Address;
+/** The mint of the position's NFT, a Token-2022 token. */
+const POSITION_NFT_MINT =
+  "DhAfVs9Ti2c4kURoSFm1zwRUF9JQg2c4tHvReZUNBdKo" as Address;
 
 describe("the browser's form", () => {
   test("each token balance with the mint and the owner the node recorded, before and after", () => {
     const chain = toChainTransaction(SIGNATURE as Signature, FOUND);
     expect(chain.preTokenBalances).toEqual([
+      { accountIndex: 9, amount: 13n, mint: MINT, owner: TOKEN_STATE },
       {
-        accountIndex: 2,
-        amount: 20_945_942_692_159n,
+        accountIndex: 12,
+        amount: 19_828_349_455_033n,
         mint: MINT,
         owner: POOL_AUTHORITY,
       },
-      { accountIndex: 3, amount: 0n, mint: WSOL, owner: MEMBER },
       {
-        accountIndex: 4,
-        amount: 128_443_006n,
+        accountIndex: 17,
+        amount: 5_940_000_001n,
         mint: WSOL,
         owner: POOL_AUTHORITY,
       },
+      {
+        accountIndex: 23,
+        amount: 1n,
+        mint: POSITION_NFT_MINT,
+        owner: TOKEN_STATE,
+      },
     ]);
-    // The member's account is new: after the buy only.
-    expect(chain.postTokenBalances).toContainEqual({
-      accountIndex: 5,
-      amount: 203_792_284_108n,
-      mint: MINT,
-      owner: MEMBER,
-    });
+    // The pull took the pool's SOL and put the tokens back.
+    expect(chain.postTokenBalances).toEqual([
+      { accountIndex: 9, amount: 3n, mint: MINT, owner: TOKEN_STATE },
+      {
+        accountIndex: 12,
+        amount: 19_828_349_455_043n,
+        mint: MINT,
+        owner: POOL_AUTHORITY,
+      },
+      {
+        accountIndex: 17,
+        amount: 18_003_753n,
+        mint: WSOL,
+        owner: POOL_AUTHORITY,
+      },
+      {
+        accountIndex: 23,
+        amount: 1n,
+        mint: POSITION_NFT_MINT,
+        owner: TOKEN_STATE,
+      },
+    ]);
   });
 
   test("everything else is the server's form, which keeps the amounts and nothing else of a balance", () => {
@@ -99,8 +125,9 @@ describe("the browser's form", () => {
       chain.preTokenBalances!.map(({ mint, owner }) => [mint, owner])
     ).toEqual([
       [null, null],
+      [MINT, null],
       [WSOL, null],
-      [WSOL, null],
+      [POSITION_NFT_MINT, null],
     ]);
     expect(chain.postTokenBalances).toBeNull();
     // Without metadata, nothing of the balances.

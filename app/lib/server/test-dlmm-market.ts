@@ -21,7 +21,6 @@ import {
   findTokenVaultPda,
   getDlmmPoolEncoder,
   getDlmmSettingsEncoder,
-  getGlobalDecoder,
   getGlobalEncoder,
   getLaunchRecordEncoder,
 } from "../../generated/bench";
@@ -40,7 +39,7 @@ import { rentFor, type FakeChain } from "./test-token-chain";
 /**
  * Live tokens on Meteora DLMM Pro for the market's server tests
  * (market-chain.dlmm.test.ts, market-handlers.dlmm.test.ts), on the same
- * made-up chain as test-market.ts's DAMM v2 tokens (test-token-chain.ts).
+ * made-up chain as test-market.ts's (test-token-chain.ts).
  *
  * A DLMM Pro pool isn't made up here: it is written from the bytes the real
  * program recorded (anchor/programs/bench/tests/fixtures/dlmm.vectors.json,
@@ -52,8 +51,8 @@ import { rentFor, type FakeChain } from "./test-token-chain";
  * beside the pool: the token's launch record naming DLMM Pro, its DLMM Pro
  * record (`["dlmm_pool", mint]`) and its vault (`["token_vault", mint]`).
  *
- * And what a sale's tests read while launches go to DLMM Pro: the switch in
- * the program's settings, and Bench's DLMM Pro settings.
+ * And what a sale's tests read: the program's settings with launches open,
+ * and Bench's DLMM Pro settings with the template.
  *
  * Test-only: no module of the app imports this.
  */
@@ -388,28 +387,6 @@ export async function writeDlmmLiveToken(
 // ---------------------------------------------------------------- the settings
 
 /**
- * Makes the program's settings on `chain` (test-market.ts: writeSettings
- * writes them) say that new launches go to `amm`, as `set_launch_amm`
- * leaves them.
- */
-export async function setLaunchAmm(
-  chain: FakeChain,
-  amm: number,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<void> {
-  const [global] = await findGlobalPda({ programAddress });
-  const account = chain.accounts.get(global);
-  if (!account) throw new Error("No settings to switch: write them first");
-  const settings = getGlobalDecoder().decode(account.data);
-  chain.set({
-    ...account,
-    data: Uint8Array.from(
-      getGlobalEncoder().encode({ ...settings, launchAmm: amm })
-    ),
-  });
-}
-
-/**
  * Writes Bench's DLMM Pro settings (`["dlmm_settings"]`) onto `chain` as
  * `set_dlmm_template` leaves them: the template for `startingMarketCap` in
  * pools of `tickSpacing` (app/lib/dlmm/bench-settings.ts:
@@ -454,4 +431,64 @@ export async function writeDlmmSettings(
     data,
   });
   return at;
+}
+
+/** A program's settings field that isn't set: the zero address. */
+const UNSET = "11111111111111111111111111111111" as Address;
+
+/**
+ * Writes the program's settings onto `chain`: the global settings with
+ * launches open and a treasury, and Bench's DLMM Pro settings with the
+ * template for a starting market cap of `startingMarketCap` lamports
+ * (default: 100 SOL, the record's) in pools of `tickSpacing` (default 32;
+ * `writeDlmmSettings`). 0 for settings without a template: launches are
+ * then closed, there is no treasury, and there are no DLMM Pro settings.
+ * The global settings' retired bytes stay zero, as in an account created
+ * now. Returns the global settings' address.
+ */
+export async function writeDlmmWorldSettings(
+  chain: FakeChain,
+  fields: {
+    startingMarketCap?: bigint;
+    tickSpacing?: number;
+    programAddress?: Address;
+  } = {}
+): Promise<Address> {
+  const programAddress = fields.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const startingMarketCap = fields.startingMarketCap ?? RECORDED_M0;
+  const [global, bump] = await findGlobalPda({ programAddress });
+  const data = Uint8Array.from(
+    getGlobalEncoder().encode({
+      admin: addressOf(6, 1),
+      passkeyOriginLen: 0,
+      passkeyOrigin: new Uint8Array(64),
+      bump,
+      benchPayer: addressOf(6, 2),
+      approvalSigner: addressOf(6, 3),
+      launchesOpen: startingMarketCap > 0n,
+      templateFrozen: false,
+      retired: new Uint8Array(76),
+      treasury: startingMarketCap > 0n ? addressOf(6, 5) : UNSET,
+      benchFeesBump: 0,
+      // No payer and no admin wait to confirm: unset reads as the zero address.
+      pendingBenchPayer: UNSET,
+      pendingAdmin: UNSET,
+      retiredSwitch: 0,
+      reserved: new Uint8Array(16),
+    })
+  );
+  chain.set({
+    address: global,
+    owner: programAddress,
+    lamports: rentFor(data.length),
+    executable: false,
+    data,
+  });
+  if (startingMarketCap > 0n)
+    await writeDlmmSettings(chain, {
+      startingMarketCap,
+      tickSpacing: fields.tickSpacing ?? 32,
+      programAddress,
+    });
+  return global;
 }

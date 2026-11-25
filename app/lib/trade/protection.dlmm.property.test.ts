@@ -1,27 +1,26 @@
 /**
  * Property tests of the line above which a trade goes privately
- * (protection.ts: sandwichSize) on a DLMM Pro pool, played out as
- * protection.property.test.ts plays it on DAMM v2: a bot's best wrap of a
- * member's buy, with DLMM Pro's exact quote (app/lib/dlmm/quote.ts) on the
- * pools of the SDK's vectors and those pools moved to every size and price
- * (app/lib/dlmm/test-pools.ts). The bot buys first; the member's buy then
- * fills on the pool the bot moved, if it still brings the minimum of the
- * quote the member saw in the trade box (at the default slippage); then
- * the bot sells everything it bought.
+ * (protection.ts: sandwichSize) on a DLMM Pro pool, played out: a bot's
+ * best wrap of a member's buy, with DLMM Pro's exact quote
+ * (app/lib/dlmm/quote.ts) on the pools of the SDK's vectors and those pools
+ * moved to every size and price (app/lib/dlmm/test-pools.ts). The bot buys
+ * first; the member's buy then fills on the pool the bot moved, if it still
+ * brings the minimum of the quote the member saw in the trade box (at the
+ * default slippage); then the bot sells everything it bought.
  * - Up to half of `sandwichSize` no buy before it pays the bot: a trade that
  *   goes the normal way loses nothing to a wrap.
  * - From twice `sandwichSize` some buy within the member's slippage does:
  *   such a trade needs to go privately.
  *
- * Inside its range a Bench pool on DLMM Pro is a constant-product curve, as
- * DAMM v2's single range is, and the depth is the range's virtual SOL
- * (app/lib/amm/trade.ts: depthOn), so the same line holds. The member's
- * quote is the trade box's (quoteBuyOn, which quotes no buy that ends at
- * the tick below the top); the bot's trades and the member's fill are
- * DLMM Pro's own, which take no notice of Bench's line.
+ * Inside its range a Bench pool on DLMM Pro is a constant-product curve, and
+ * the depth is the range's virtual SOL (app/lib/amm/trade.ts: depthOn), so
+ * the line protection.ts draws for such a curve holds. The member's quote is
+ * the trade box's (quoteBuyOn, which quotes no buy that ends at the tick
+ * below the top); the bot's trades and the member's fill are DLMM Pro's own,
+ * which take no notice of Bench's line.
  *
- * As there: the second property needs a trade that can be wrapped at all,
- * a size of at least 100 lamports and a buy of at least 100 base units.
+ * The second property needs a trade that can be wrapped at all: a size of
+ * at least 100 lamports and a buy of at least 100 base units.
  * No network:
  *   bun test --conditions=react-server app/lib/trade/protection.dlmm.property.test.ts
  */

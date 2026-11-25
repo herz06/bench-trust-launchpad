@@ -3,7 +3,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, spyOn, test } from "bun:test";
 import {
-  AccountRole,
   address,
   decompileTransactionMessage,
   generateKeyPairSigner,
@@ -22,7 +21,6 @@ import {
   getU32Encoder,
   getU64Decoder,
   getU64Encoder,
-  isSignerRole,
   none,
   verifySignature,
   type Address,
@@ -40,12 +38,13 @@ import {
   getTokenSize,
 } from "@solana-program/token";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
+  BENCH_ERROR__NOT_LIVE,
+  BENCH_ERROR__NOTHING_TO_COLLECT,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   CLOSE_TICKET_DISCRIMINATOR,
-  COLLECT_FEES_DISCRIMINATOR,
+  DLMM_COLLECT_FEES_DISCRIMINATOR,
   DLMM_CREATE_POOL_DISCRIMINATOR,
   DLMM_LAUNCH_DISCRIMINATOR,
   DLMM_POOL_DISCRIMINATOR,
@@ -72,17 +71,19 @@ import {
   getTokenStateEncoder,
   getTokenStateSize,
   GLOBAL_DISCRIMINATOR,
-  LAUNCH_DISCRIMINATOR,
+  LAUNCH_PAYER_SEED,
   LAUNCH_RECORD_DISCRIMINATOR,
+  LAUNCH_SEED,
   LAUNCH_TOKENS_SEED,
+  LAUNCH_WSOL_SEED,
   PAYOUT_DISCRIMINATOR,
-  PULL_WSOL_SEED,
-  RESEED_DISCRIMINATOR,
+  PAYOUT_VAULT_SEED,
+  SALE_VAULT_SEED,
   SalePhase,
   SWEEP_TREASURY_DISCRIMINATOR,
   TICKET_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
-  TOTAL_SUPPLY,
+  TOKEN_VAULT_SEED,
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
   type LaunchRecord,
@@ -102,36 +103,25 @@ import {
   findDlmmReserveAddress,
   findDlmmTickArrayAddress,
 } from "../dlmm/addresses";
+import {
+  DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
+  DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../dlmm/claim";
 import { decodeMarketCapScheduler } from "../dlmm/fee";
+import { benchPoolOf } from "../dlmm/pool";
 import {
   DLMM_EVENT_AUTHORITY_ADDRESS,
   DLMM_POOL_AUTHORITY_ADDRESS,
   DLMM_PRO_PROGRAM_ADDRESS,
   MEMO_PROGRAM_ADDRESS,
 } from "../dlmm/program";
+import { COLLECT_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
 import { tickArrayIndexOf } from "../dlmm/ticks";
 import {
-  DAMM_POOL_SIZE,
-  DAMM_POSITION_SIZE,
-  decodeDammPool,
-  decodeDammPosition,
-  type DammPool,
-  type DammPosition,
-} from "../damm-pool";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  findLaunchAddresses,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
-  type LaunchAddresses,
 } from "../launch-addresses";
-import {
-  DAMM_MAX_SQRT_PRICE,
-  launchTemplate,
-  openingSqrtPrice,
-  presaleTokens,
-} from "../launch-template";
 import type { SenderRpc } from "./bench-sender";
 import { createCloseFollowUp } from "./close-sale-runtime";
 import {
@@ -146,13 +136,7 @@ import {
   type DlmmLaunchCheck,
 } from "./dlmm-launch-chain";
 import {
-  LAUNCH_COMPUTE_UNIT_LIMIT,
-  LAUNCH_COST_LAMPORTS,
-  LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-  LAUNCH_MIN_PAYER_LAMPORTS,
-  LAUNCH_RENT_BUDGET_LAMPORTS,
   type EmptyTicket,
-  type PendingRestart,
   type SaleSummary,
   type UnpaidLaunch,
   type UnpaidTicket,
@@ -163,7 +147,6 @@ import {
   followClose,
   formatSol,
   LAUNCH_PRIORITY_FEE,
-  LAUNCH_RESERVE_LAMPORTS,
   launchAndPayOut,
   launchToken,
   parseSettleSalesArguments,
@@ -183,7 +166,6 @@ import {
   settleSales,
   simulateLaunch,
   verifyLaunch,
-  type LaunchCheck,
   type LauncherDependencies,
   type SettleDependencies,
   type SettleOptions,
@@ -194,18 +176,11 @@ import {
   createSettleDependencies,
 } from "./launcher-runtime";
 import {
-  buildCollectFeesInstruction,
-  COLLECT_COMPUTE_UNIT_LIMIT,
-  COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
   COLLECT_MIN_LAMPORTS,
   COLLECT_PRIORITY_FEE,
   collectFees,
   readCollectableFees,
   readCollectedFees,
-  RESEED_COMPUTE_UNIT_LIMIT,
-  RESEED_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-  RESEED_PRIORITY_FEE,
-  reseedToken,
   SWEEP_COMPUTE_UNIT_LIMIT,
   SWEEP_MIN_LAMPORTS,
   sweepTreasury,
@@ -218,7 +193,6 @@ import {
   dlmmRecordData,
   dlmmSettingsData,
   RECORDED,
-  RECORDED_M0,
   recordedDlmmSettings,
   recordedLaunch,
   recordedToken,
@@ -245,17 +219,14 @@ import { findTicketAddress } from "./trusted-sale-relay";
 
 /**
  * The launcher against a chain in memory, with no network: the accounts as
- * the program and DAMM v2 write them, and a SenderRpc that runs `launch`,
- * `payout`, `close_ticket` and the associated token program's idempotent
- * creation the way the programs do, with the limits measured in the program's
- * tests (64 trace entries, 64 accounts, the compute budget).
+ * the program and DLMM Pro write them, and a SenderRpc that runs
+ * `dlmm_create_pool`, `dlmm_launch`, `payout`, `close_ticket`,
+ * `dlmm_collect_fees`, `sweep_treasury` and the associated token program's
+ * idempotent creation the way the programs do, with the limits measured in
+ * the program's tests (64 trace entries, 64 accounts, the compute budget).
  */
 
 const SOL = 1_000_000_000n;
-const M0 = 50n * SOL;
-const TEMPLATE = launchTemplate(M0);
-/** Bench's devnet DAMM v2 config. */
-const CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
 const URI = `https://arweave.net/${"L".repeat(43)}`;
 /** The cluster's clock when a test starts, and the owner's close a minute before. */
 const NOW = 1_800_000_000n;
@@ -264,80 +235,9 @@ const CLOSED_AT = NOW - 60n;
 const TOKEN_ACCOUNT_RENT = rentFor(165);
 const TICKET_RENT = rentFor(121);
 const LAUNCH_RECORD_RENT = rentFor(191);
-/** DAMM v2's six accounts, as the devnet launches paid for them: 0.0196 SOL with Bench's two. */
-const DAMM_RENT = 16_500_000n;
-
 // ---------------------------------------------------------------- accounts as the programs write them
 
 type Ledger = Map<Address, ChainAccount>;
-
-const POOL_DISCRIMINATOR = [241, 154, 109, 4, 17, 177, 109, 188];
-const POSITION_DISCRIMINATOR = [170, 188, 143, 228, 122, 64, 247, 208];
-
-/** A DAMM v2 pool account with `pool`'s fields where damm-pool.ts reads them. */
-function encodePool(pool: DammPool): Uint8Array {
-  const data = new Uint8Array(DAMM_POOL_SIZE);
-  data.set(POOL_DISCRIMINATOR);
-  const key = (at: number, value: Address) =>
-    data.set(getAddressEncoder().encode(value), at);
-  const u64 = (at: number, value: bigint) =>
-    data.set(getU64Encoder().encode(value), at);
-  const u128 = (at: number, value: bigint) =>
-    data.set(getU128Encoder().encode(value), at);
-  // A 256-bit number, little-endian: its low 128 bits, then its high 128.
-  const u256 = (at: number, value: bigint) => {
-    u128(at, BigInt.asUintN(128, value));
-    u128(at + 16, value >> 128n);
-  };
-  u64(8, pool.fee.cliffFeeNumerator);
-  data[16] = pool.fee.baseFeeMode;
-  data.set(getU16Encoder().encode(pool.fee.numberOfPeriod), 22);
-  data.set(getU32Encoder().encode(pool.fee.sqrtPriceStepBps), 24);
-  data.set(getU32Encoder().encode(pool.fee.schedulerExpirationDuration), 28);
-  u64(32, pool.fee.reductionFactor);
-  data[48] = pool.protocolFeePercent;
-  data[50] = pool.referralFeePercent;
-  data[56] = pool.dynamicFee ? 1 : 0;
-  u128(152, pool.initSqrtPrice);
-  key(168, pool.tokenAMint);
-  key(200, pool.tokenBMint);
-  key(232, pool.tokenAVault);
-  key(264, pool.tokenBVault);
-  u128(360, pool.liquidity);
-  u128(424, pool.sqrtMinPrice);
-  u128(440, pool.sqrtMaxPrice);
-  u128(456, pool.sqrtPrice);
-  u64(472, pool.activationPoint);
-  data[480] = pool.activationType;
-  data[481] = pool.poolStatus;
-  data[484] = pool.collectFeeMode;
-  u256(488, pool.feeAPerLiquidity);
-  u256(520, pool.feeBPerLiquidity);
-  u128(552, pool.permanentLockLiquidity);
-  key(648, pool.creator);
-  return data;
-}
-
-/** A DAMM v2 position account with `position`'s fields where damm-pool.ts reads them. */
-function encodePosition(position: DammPosition): Uint8Array {
-  const data = new Uint8Array(DAMM_POSITION_SIZE);
-  data.set(POSITION_DISCRIMINATOR);
-  // A 256-bit number, little-endian: its low 128 bits, then its high 128.
-  const u256 = (at: number, value: bigint) => {
-    data.set(getU128Encoder().encode(BigInt.asUintN(128, value)), at);
-    data.set(getU128Encoder().encode(value >> 128n), at + 16);
-  };
-  data.set(getAddressEncoder().encode(position.pool), 8);
-  data.set(getAddressEncoder().encode(position.nftMint), 40);
-  u256(72, position.feeAPerTokenCheckpoint);
-  u256(104, position.feeBPerTokenCheckpoint);
-  data.set(getU64Encoder().encode(position.feeAPending), 136);
-  data.set(getU64Encoder().encode(position.feeBPending), 144);
-  data.set(getU128Encoder().encode(position.unlockedLiquidity), 152);
-  data.set(getU128Encoder().encode(position.vestedLiquidity), 168);
-  data.set(getU128Encoder().encode(position.permanentLockedLiquidity), 184);
-  return data;
-}
 
 /** A classic SPL token account's 165 bytes. */
 function tokenAccountData(fields: {
@@ -462,14 +362,12 @@ function debit(ledger: Ledger, at: Address, lamports: bigint) {
 
 type Kind =
   | "create-token-account"
-  | "launch"
   | "payout"
   | "close-ticket"
-  | "reseed"
-  | "collect-fees"
   | "sweep-treasury"
   | "dlmm-create-pool"
-  | "dlmm-launch";
+  | "dlmm-launch"
+  | "dlmm-collect-fees";
 
 type SentInstruction = {
   kind: Kind;
@@ -522,19 +420,17 @@ async function decodeSent(wire: Base64EncodedWireTransaction): Promise<Sent> {
         kind = "create-token-account";
       else if (program !== BENCH_PROGRAM_ADDRESS)
         throw new Error("An instruction of a program the launcher never calls");
-      else if (startsWith(data, LAUNCH_DISCRIMINATOR)) kind = "launch";
       else if (startsWith(data, PAYOUT_DISCRIMINATOR)) kind = "payout";
       else if (startsWith(data, CLOSE_TICKET_DISCRIMINATOR))
         kind = "close-ticket";
-      else if (startsWith(data, RESEED_DISCRIMINATOR)) kind = "reseed";
-      else if (startsWith(data, COLLECT_FEES_DISCRIMINATOR))
-        kind = "collect-fees";
       else if (startsWith(data, SWEEP_TREASURY_DISCRIMINATOR))
         kind = "sweep-treasury";
       else if (startsWith(data, DLMM_CREATE_POOL_DISCRIMINATOR))
         kind = "dlmm-create-pool";
       else if (startsWith(data, DLMM_LAUNCH_DISCRIMINATOR))
         kind = "dlmm-launch";
+      else if (startsWith(data, DLMM_COLLECT_FEES_DISCRIMINATOR))
+        kind = "dlmm-collect-fees";
       else throw new Error("A Bench instruction the launcher never sends");
       return {
         kind,
@@ -579,14 +475,8 @@ const identityOf = (sent: Sent) =>
 type Env = {
   /** The cluster's clock, Unix seconds. */
   now: bigint;
-  /** Added to what the presale buys, as DAMM v2's rounding may. */
-  boughtOffset: bigint;
-  /** Changes what a launch leaves behind, before it's committed. */
-  tamperLaunch?: (ledger: Ledger, a: LaunchAddresses) => void;
   /** The program refuses every payout (as after a bad upgrade). */
   payoutsRefused: boolean;
-  /** The tokens whose price a finishing sell can bring to the pool's minimum: `reseed` runs for these. */
-  priceAtMinimum: Set<Address>;
   /** Changes what a DLMM Pro launch's second step leaves behind, before it's committed. */
   tamperDlmmLaunch?: (ledger: Ledger, token: RecordedToken) => void;
   /**
@@ -644,218 +534,6 @@ async function settingsOf(ledger: Ledger) {
   return getGlobalDecoder().decode(account.data);
 }
 
-/** `launch`, as launch.rs does it. */
-async function runLaunch(
-  ledger: Ledger,
-  accounts: Address[],
-  data: Uint8Array,
-  env: Env
-): Promise<Ran> {
-  const [payer, , stateAddress] = accounts;
-  const state = readState(ledger, stateAddress);
-  if (!state) throw custom(3012, "AccountNotInitialized");
-  const global = await settingsOf(ledger);
-  const a = await findLaunchAddresses({
-    mint: state.mint,
-    dammConfig: global.dammConfig,
-  });
-  const [globalAddress] = await findGlobalPda();
-  const expected = [
-    payer,
-    globalAddress,
-    stateAddress,
-    a.launchRecord,
-    state.mint,
-    WSOL_MINT_ADDRESS,
-    a.tokenVault,
-    a.saleVault,
-    a.payoutVault,
-    a.launchPayer,
-    a.launchWsol,
-    a.poolCreator,
-    a.positionNftMint,
-    a.positionNftAccount,
-    global.dammConfig,
-    a.poolAuthority,
-    a.pool,
-    a.position,
-    a.dammTokenAVault,
-    a.dammTokenBVault,
-    TOKEN_PROGRAM_ADDRESS,
-    TOKEN_2022_PROGRAM_ADDRESS,
-    SYSTEM_PROGRAM,
-    a.dammEventAuthority,
-    DAMM_V2_PROGRAM_ADDRESS,
-  ];
-  if (
-    accounts.length !== expected.length ||
-    expected.some((account, i) => accounts[i] !== account)
-  )
-    throw custom(2006, "ConstraintSeeds");
-  // The launch record is created here: a second launch finds it in use.
-  if (readRecord(ledger, a.launchRecord)) throw custom(0, "already in use");
-  if (state.phase !== SalePhase.Closed) throw custom(6050, "SaleNotClosed");
-  if (env.now >= state.closedAt + CLOSE_LAPSE)
-    throw custom(6051, "CloseLapsed");
-  if (global.dammConfig === SYSTEM_PROGRAM || global.startingMarketCap === 0n)
-    throw custom(6052, "LaunchSettingsNotSet");
-  // The switch says where launches go: this one runs only on DAMM v2.
-  if (global.launchAmm !== AMM_DAMM_V2) throw custom(6096, "WrongLaunchAmm");
-  if (state.presaleTotal === 0n) throw custom(6053, "EmptySale");
-
-  const rentBudget = getU64Decoder().decode(data, 8);
-  const template = launchTemplate(global.startingMarketCap);
-  const presale = state.presaleTotal;
-  const bought = presaleTokens(template, presale) + env.boughtOffset;
-
-  // The payer lends the budget and pays for Bench's three accounts; the
-  // budget's rest and the wrapped-SOL account's rent come back.
-  debit(
-    ledger,
-    payer,
-    rentBudget + LAUNCH_RECORD_RENT + 2n * TOKEN_ACCOUNT_RENT
-  );
-  if (rentBudget < DAMM_RENT) throw custom(1, "insufficient lamports");
-  credit(ledger, payer, rentBudget - DAMM_RENT + TOKEN_ACCOUNT_RENT);
-  debit(ledger, a.saleVault, presale);
-
-  const put = (
-    at: Address,
-    owner: Address,
-    lamports: bigint,
-    bytes: Uint8Array
-  ) =>
-    ledger.set(at, {
-      address: at,
-      owner,
-      lamports,
-      executable: false,
-      data: bytes,
-    });
-  put(
-    a.launchRecord,
-    BENCH_PROGRAM_ADDRESS,
-    LAUNCH_RECORD_RENT,
-    Uint8Array.from(
-      getLaunchRecordEncoder().encode({
-        mint: state.mint,
-        pool: a.pool,
-        position: a.position,
-        launchedAt: env.now,
-        tokensBought: bought,
-        unpaidTickets: state.depositors,
-        bump: 255,
-        payoutVaultBump: 254,
-        positionNftMintBump: 253,
-        restartPending: false,
-        pulls: 0,
-        lastPullAt: 0n,
-        amm: 0,
-        reserved: new Uint8Array(50),
-      })
-    )
-  );
-  put(
-    a.payoutVault,
-    TOKEN_PROGRAM_ADDRESS,
-    TOKEN_ACCOUNT_RENT,
-    tokenAccountData({ mint: state.mint, owner: stateAddress, amount: bought })
-  );
-  put(
-    a.pool,
-    DAMM_V2_PROGRAM_ADDRESS,
-    rentFor(DAMM_POOL_SIZE),
-    encodePool({
-      fee: {
-        cliffFeeNumerator: 15_000_000n,
-        baseFeeMode: 3,
-        numberOfPeriod: 19,
-        sqrtPriceStepBps: template.feeSqrtPriceStepBps,
-        schedulerExpirationDuration: 0xffff_ffff,
-        reductionFactor: 600_000n,
-      },
-      protocolFeePercent: 20,
-      referralFeePercent: 20,
-      dynamicFee: false,
-      initSqrtPrice: template.sqrtMinPrice,
-      tokenAMint: state.mint,
-      tokenBMint: WSOL_MINT_ADDRESS,
-      tokenAVault: a.dammTokenAVault,
-      tokenBVault: a.dammTokenBVault,
-      liquidity: template.launchLiquidity,
-      sqrtMinPrice: template.sqrtMinPrice,
-      sqrtMaxPrice: DAMM_MAX_SQRT_PRICE,
-      sqrtPrice: openingSqrtPrice(template, presale),
-      activationPoint: env.now,
-      activationType: 1,
-      poolStatus: 0,
-      collectFeeMode: 1,
-      feeAPerLiquidity: 0n,
-      feeBPerLiquidity: 0n,
-      permanentLockLiquidity: template.anchorLiquidity,
-      creator: stateAddress,
-    })
-  );
-  put(
-    a.position,
-    DAMM_V2_PROGRAM_ADDRESS,
-    rentFor(DAMM_POSITION_SIZE),
-    encodePosition({
-      pool: a.pool,
-      nftMint: a.positionNftMint,
-      feeAPerTokenCheckpoint: 0n,
-      feeBPerTokenCheckpoint: 0n,
-      feeAPending: 0n,
-      feeBPending: 0n,
-      unlockedLiquidity: template.launchLiquidity - template.anchorLiquidity,
-      vestedLiquidity: 0n,
-      permanentLockedLiquidity: template.anchorLiquidity,
-    })
-  );
-  // A Token-2022 account: the same first 165 bytes, then its extensions.
-  const nft = new Uint8Array(170);
-  nft.set(
-    tokenAccountData({
-      mint: a.positionNftMint,
-      owner: stateAddress,
-      amount: 1n,
-    })
-  );
-  nft[165] = 2;
-  put(a.positionNftAccount, TOKEN_2022_PROGRAM_ADDRESS, rentFor(170), nft);
-  put(
-    a.dammTokenAVault,
-    TOKEN_PROGRAM_ADDRESS,
-    TOKEN_ACCOUNT_RENT,
-    tokenAccountData({
-      mint: state.mint,
-      owner: a.poolAuthority,
-      amount: TOTAL_SUPPLY - 3n - bought,
-    })
-  );
-  put(
-    a.dammTokenBVault,
-    TOKEN_PROGRAM_ADDRESS,
-    TOKEN_ACCOUNT_RENT,
-    tokenAccountData({
-      mint: WSOL_MINT_ADDRESS,
-      owner: a.poolAuthority,
-      amount: presale,
-    })
-  );
-  // The supply is in the pool, dust aside.
-  setTokenAmount(ledger, a.tokenVault, 3n);
-  setData(
-    ledger,
-    stateAddress,
-    Uint8Array.from(
-      getTokenStateEncoder().encode({ ...state, phase: SalePhase.Live })
-    )
-  );
-  env.tamperLaunch?.(ledger, a);
-  return { trace: 41, units: 201_000n };
-}
-
 /** `payout`, as payout.rs does it. */
 async function runPayout(
   ledger: Ledger,
@@ -873,7 +551,7 @@ async function runPayout(
   const vault = readTokenAt(ledger, payoutVault);
   // Before the launch there is no record; after the last ticket, no vault.
   if (!state || !record || !vault) throw custom(3012, "AccountNotInitialized");
-  if (pairs.length % 2 !== 0) throw custom(6066, "OddPayoutAccounts");
+  if (pairs.length % 2 !== 0) throw custom(6062, "OddPayoutAccounts");
 
   let trace = 1;
   let units = 15_000n;
@@ -888,11 +566,11 @@ async function runPayout(
       continue;
     const ticket = readTicketAt(ledger, ticketAddress);
     if (!ticket || ticket.mint !== state.mint)
-      throw custom(6067, "WrongPayoutTicket");
+      throw custom(6063, "WrongPayoutTicket");
     if (ticket.amount === 0n) continue;
     const to = readTokenAt(ledger, destination);
     if (!to || to.mint !== state.mint || to.owner !== ticket.depositor)
-      throw custom(6068, "WrongPayoutDestination");
+      throw custom(6064, "WrongPayoutDestination");
     const tokens = (ticket.amount * record.tokensBought) / state.presaleTotal;
     // Zeroed first, so the same ticket named again is paid once.
     setData(
@@ -960,127 +638,133 @@ const anchorError = (code: number, name: string) =>
     `AnchorError occurred. Error Code: ${name}. Error Number: ${code}. Error Message: ${name}.`
   );
 
-/** `reseed`: refused until the token's price is within a finishing sell of the minimum. */
-async function runReseed(
-  ledger: Ledger,
-  [, , recordAddress]: Address[],
-  env: Env
-): Promise<Ran> {
-  const record = readRecord(ledger, recordAddress);
-  if (!record) throw custom(3012, "AccountNotInitialized");
-  if (!record.restartPending) throw anchorError(6078, "NoRestartPending");
-  if (!env.priceAtMinimum.has(record.mint))
-    throw anchorError(6079, "PriceNotAtMinimum");
-  setData(
-    ledger,
-    recordAddress,
-    Uint8Array.from(
-      getLaunchRecordEncoder().encode({ ...record, restartPending: false })
-    )
-  );
-  // The wrapped-SOL account's rent is lent and returned within the instruction.
-  return { trace: 9, units: 86_806n };
-}
+/** Where a DLMM Pro pool keeps the fees it has taken in SOL, per unit of liquidity scaled by 2^64 (dlmm/accounts.ts). */
+const POOL_FEE_GROWTH_Y_AT = 392;
+/** A DLMM Pro position's header, and each slot's size, checkpoints and pending fees after its start (dlmm/accounts.ts). */
+const POSITION_HEADER_SIZE = 144;
+const POSITION_SLOT_SIZE = 128;
+const SLOT_AT = {
+  checkpointX: 64,
+  checkpointY: 80,
+  pendingX: 96,
+  pendingY: 104,
+};
 
 /**
- * What a position is owed in SOL, as DAMM v2 counts it: what is pending, and
- * what its liquidity has earned since its checkpoint (the pool's counter is
- * scaled by 2^128).
+ * What a recorded token's position is owed in SOL right now, as DLMM Pro
+ * counts it: what is pending in each slot, and what each slot's liquidity
+ * earned since its checkpoint, the growth inside the range (the pool's, less
+ * what lies below the floor and above the top) times the liquidity, over
+ * 2^64. With the growth inside the range, which a claim makes every slot's
+ * checkpoint.
  */
-function feesOwed(pool: DammPool, position: DammPosition): bigint {
-  const liquidity =
-    position.unlockedLiquidity +
-    position.vestedLiquidity +
-    position.permanentLockedLiquidity;
-  const growth = BigInt.asUintN(
-    256,
-    pool.feeBPerLiquidity - position.feeBPerTokenCheckpoint
+function dlmmFeesOwed(ledger: Ledger, token: RecordedToken) {
+  const account = (at: string) => ledger.get(address(at))!;
+  const pool = benchPoolOf({
+    address: address(token.pool),
+    mint: address(token.mint),
+    pool: account(token.pool),
+    floorTickArray: account(token.floorTickArray),
+    topTickArray: account(token.topTickArray),
+  });
+  if (!pool) throw new Error("not a Bench pool on the made-up chain");
+  const inside = (global: bigint, floor: bigint, top: bigint) => {
+    const below = pool.tickCurrent >= pool.floor.tick ? floor : global - floor;
+    const above = pool.tickCurrent < pool.top.tick ? top : global - top;
+    return BigInt.asUintN(128, global - below - above);
+  };
+  const insideX = inside(
+    pool.feeGrowthGlobalX,
+    pool.floor.feeGrowthOutsideX,
+    pool.top.feeGrowthOutsideX
   );
-  return position.feeBPending + ((liquidity * growth) >> 128n);
+  const insideY = inside(
+    pool.feeGrowthGlobalY,
+    pool.floor.feeGrowthOutsideY,
+    pool.top.feeGrowthOutsideY
+  );
+  let lamports = 0n;
+  for (const slot of decodeDlmmPositionArray(account(token.position).data)
+    .slots) {
+    const liquidity =
+      slot.unlockedLiquidity +
+      slot.permanentLockedLiquidity +
+      slot.vestingLiquidity;
+    lamports +=
+      slot.feePendingY +
+      ((liquidity * BigInt.asUintN(128, insideY - slot.feeGrowthCheckpointY)) >>
+        64n);
+  }
+  return { lamports, insideX, insideY };
+}
+
+/** The position's data with all its fees paid out: each slot's pending fees 0, its checkpoints the growth inside the range now. */
+function dlmmPaidOut(ledger: Ledger, token: RecordedToken): Uint8Array {
+  const { insideX, insideY } = dlmmFeesOwed(ledger, token);
+  const data = Uint8Array.from(ledger.get(address(token.position))!.data);
+  for (
+    let at = POSITION_HEADER_SIZE;
+    at < data.length;
+    at += POSITION_SLOT_SIZE
+  ) {
+    data.set(getU128Encoder().encode(insideX), at + SLOT_AT.checkpointX);
+    data.set(getU128Encoder().encode(insideY), at + SLOT_AT.checkpointY);
+    data.set(getU64Encoder().encode(0n), at + SLOT_AT.pendingX);
+    data.set(getU64Encoder().encode(0n), at + SLOT_AT.pendingY);
+  }
+  return data;
 }
 
 /**
- * `collect_fees`, as fees.rs does it: DAMM v2 pays the position's fees out,
+ * `dlmm_collect_fees`, as fees.rs does it for a token of the recorded run
+ * (the made-up chain has those pools only): its accounts must be the ones
+ * written out by hand in app/lib/dlmm/test-instructions.ts, in their order.
+ * DLMM Pro then pays the position everything it is owed (dlmmFeesOwed),
  * Bench's half goes to `["bench_fees"]`, and the owner's half, with the odd
- * lamport, stays in the token's SOL vault.
+ * lamport, stays in the token's SOL vault. The program's tests measured
+ * 63,886 to 68,386 compute units and 11 calls (tests/dlmm_fees.rs).
  */
-async function runCollectFees(
+async function runDlmmCollectFees(
   ledger: Ledger,
   accounts: Address[]
 ): Promise<Ran> {
-  const [payer, stateAddress, recordAddress] = accounts;
+  const [payer, stateAddress] = accounts;
   const state = readState(ledger, stateAddress);
-  const record = readRecord(ledger, recordAddress);
-  if (!state || !record) throw custom(3012, "AccountNotInitialized");
-  const global = await settingsOf(ledger);
-  const a = await findLaunchAddresses({
-    mint: state.mint,
-    dammConfig: global.dammConfig,
-  });
-  const [tokenState] = await findTokenStatePda({ owner: state.owner });
-  const [pullWsol] = await getProgramDerivedAddress({
-    programAddress: BENCH_PROGRAM_ADDRESS,
-    seeds: [PULL_WSOL_SEED, getAddressEncoder().encode(state.mint)],
-  });
-  const [benchFees] = await findBenchFeesPda();
-  // The pool and the position are the record's; the owner's wallet isn't named.
-  const expected = [
-    payer,
-    tokenState,
-    a.launchRecord,
-    state.mint,
-    WSOL_MINT_ADDRESS,
-    a.tokenVault,
-    a.saleVault,
-    pullWsol,
-    benchFees,
-    a.poolAuthority,
-    record.pool,
-    record.position,
-    a.positionNftAccount,
-    a.dammTokenAVault,
-    a.dammTokenBVault,
-    TOKEN_PROGRAM_ADDRESS,
-    SYSTEM_PROGRAM,
-    a.dammEventAuthority,
-    DAMM_V2_PROGRAM_ADDRESS,
-  ];
+  if (!state) throw custom(3012, "AccountNotInitialized");
+  const token = recordedTokenOfMint(state.mint);
+  const names = await expectedAccounts(
+    token,
+    { payer, owner: state.owner },
+    BENCH_PROGRAM_ADDRESS
+  );
   if (
-    accounts.length !== expected.length ||
-    expected.some((account, i) => accounts[i] !== account)
+    !namesExactly(
+      accounts,
+      COLLECT_ACCOUNTS.map(([name]) => names[name])
+    )
   )
     throw custom(2006, "ConstraintSeeds");
-  if (state.phase !== SalePhase.Live) throw anchorError(6074, "NotLive");
+  if (state.phase !== SalePhase.Live)
+    throw anchorError(BENCH_ERROR__NOT_LIVE, "NotLive");
 
   // The payer lends the wrapped-SOL account's rent, and has it back before
   // the instruction ends.
   debit(ledger, payer, TOKEN_ACCOUNT_RENT);
   credit(ledger, payer, TOKEN_ACCOUNT_RENT);
 
-  const pool = decodeDammPool(ledger.get(record.pool)!.data);
-  const position = decodeDammPosition(ledger.get(record.position)!.data);
-  const fees = feesOwed(pool, position);
+  const fees = dlmmFeesOwed(ledger, token).lamports;
   const half = fees / 2n;
   // Nothing for Bench: no fees, or its account doesn't exist yet and
   // couldn't take a half this small.
   if (
     half === 0n ||
-    (ledger.get(benchFees)?.lamports ?? 0n) + half < rentFor(0)
+    (ledger.get(names.benchFees)?.lamports ?? 0n) + half < rentFor(0)
   )
-    throw anchorError(6083, "NothingToCollect");
-  // DAMM v2 pays everything the position is owed and moves its checkpoint.
-  setData(
-    ledger,
-    record.position,
-    encodePosition({
-      ...position,
-      feeBPerTokenCheckpoint: pool.feeBPerLiquidity,
-      feeBPending: 0n,
-    })
-  );
-  credit(ledger, benchFees, half);
-  credit(ledger, a.saleVault, fees - half);
-  return { trace: 9, units: 56_900n };
+    throw anchorError(BENCH_ERROR__NOTHING_TO_COLLECT, "NothingToCollect");
+  setData(ledger, address(token.position), dlmmPaidOut(ledger, token));
+  credit(ledger, names.benchFees, half);
+  credit(ledger, names.saleVault, fees - half);
+  return { trace: 11, units: 68_386n };
 }
 
 /** `sweep_treasury`: everything in `["bench_fees"]` above its rent minimum, to the treasury in the settings. */
@@ -1097,12 +781,12 @@ async function runSweepTreasury(
   if (!settings) throw custom(3012, "AccountNotInitialized");
   const global = getGlobalDecoder().decode(settings.data);
   if (global.treasury === SYSTEM_PROGRAM)
-    throw anchorError(6070, "TreasuryNotSet");
-  if (treasury !== global.treasury) throw anchorError(6071, "WrongTreasury");
+    throw anchorError(6066, "TreasuryNotSet");
+  if (treasury !== global.treasury) throw anchorError(6067, "WrongTreasury");
   const lamports = (ledger.get(benchFees)?.lamports ?? 0n) - rentFor(0);
-  if (lamports <= 0n) throw anchorError(6072, "NothingToSweep");
+  if (lamports <= 0n) throw anchorError(6068, "NothingToSweep");
   if ((ledger.get(treasury)?.lamports ?? 0n) + lamports < rentFor(0))
-    throw anchorError(6073, "TreasuryBelowRent");
+    throw anchorError(6069, "TreasuryBelowRent");
   debit(ledger, benchFees, lamports);
   credit(ledger, treasury, lamports);
   return { trace: 2, units: 7_978n };
@@ -1166,25 +850,23 @@ function readDlmmRecordAt(ledger: Ledger, at: Address): DlmmPoolRecord | null {
 
 /**
  * Bench's own accounts of a recorded token's DLMM Pro launch, worked out
- * here rather than with the app's helpers: those the DAMM v2 launch shares
- * (its launch record, its vaults, the launch payer and its wrapped SOL), the
- * account that shows DLMM Pro a base unit of the token, the settings and
- * the token's DLMM Pro record.
+ * here rather than with the app's helpers: its launch record, its vaults,
+ * the launch payer and its wrapped SOL (benchAddressesOf), the account that
+ * shows DLMM Pro a base unit of the token, the settings and the token's
+ * DLMM Pro record.
  */
 async function benchAccountsOf(token: RecordedToken) {
   const mint = address(token.mint);
-  const a = await findLaunchAddresses({ mint, dammConfig: CONFIG });
-  const [[global], [dlmmSettings], [launchTokens], dlmmRecord] =
-    await Promise.all([
-      findGlobalPda(),
-      findDlmmSettingsPda(),
-      getProgramDerivedAddress({
-        programAddress: BENCH_PROGRAM_ADDRESS,
-        seeds: [LAUNCH_TOKENS_SEED, getAddressEncoder().encode(mint)],
-      }),
-      dlmmRecordAddress(mint),
-    ]);
-  return { ...a, global, dlmmSettings, launchTokens, dlmmRecord };
+  const a = await benchAddressesOf(mint);
+  const [[dlmmSettings], [launchTokens], dlmmRecord] = await Promise.all([
+    findDlmmSettingsPda(),
+    getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [LAUNCH_TOKENS_SEED, getAddressEncoder().encode(mint)],
+    }),
+    dlmmRecordAddress(mint),
+  ]);
+  return { ...a, dlmmSettings, launchTokens, dlmmRecord };
 }
 
 const namesExactly = (accounts: Address[], expected: Address[]) =>
@@ -1225,17 +907,15 @@ async function runDlmmCreatePool(
   data: Uint8Array,
   env: Env
 ): Promise<Ran> {
-  const [payer, , , stateAddress] = accounts;
+  const [payer, , stateAddress] = accounts;
   const state = readState(ledger, stateAddress);
   if (!state) throw custom(3012, "AccountNotInitialized");
-  const global = await settingsOf(ledger);
   const settings = await dlmmSettingsOf(ledger);
   if (!settings) throw custom(3012, "AccountNotInitialized");
   const token = recordedTokenOfMint(state.mint);
   const a = await benchAccountsOf(token);
   const expected = [
     payer,
-    a.global,
     a.dlmmSettings,
     stateAddress,
     a.dlmmRecord,
@@ -1269,15 +949,12 @@ async function runDlmmCreatePool(
   if (!namesExactly(accounts, expected)) throw custom(2006, "ConstraintSeeds");
   // The record is created here: a second first step finds it in use.
   if (readDlmmRecordAt(ledger, a.dlmmRecord)) throw custom(0, "already in use");
-  if (global.launchAmm !== AMM_DLMM_PRO) throw custom(6096, "WrongLaunchAmm");
   if (state.phase !== SalePhase.Closed) throw custom(6050, "SaleNotClosed");
   if (env.now >= state.closedAt + CLOSE_LAPSE)
     throw custom(6051, "CloseLapsed");
   if (settings.startingMarketCap === 0n || settings.floorSqrtPrice === 0n)
-    throw custom(6102, "DlmmSettingsNotSet");
-  if (settings.startingMarketCap !== global.startingMarketCap)
-    throw custom(6103, "DlmmTemplateStale");
-  if (state.presaleTotal === 0n) throw custom(6053, "EmptySale");
+    throw custom(6053, "LaunchSettingsNotSet");
+  if (state.presaleTotal === 0n) throw custom(6054, "EmptySale");
   // A pair has one launch pool. Where someone else's stands, DLMM Pro's
   // creation fails in the System Program, as the record's does above.
   if (inUse(ledger, address(token.pool))) throw custom(0, "already in use");
@@ -1339,17 +1016,15 @@ async function runDlmmLaunch(
   accounts: Address[],
   env: Env
 ): Promise<Ran> {
-  const [payer, , stateAddress, recordAddress] = accounts;
+  const [payer, stateAddress, recordAddress] = accounts;
   const state = readState(ledger, stateAddress);
   if (!state) throw custom(3012, "AccountNotInitialized");
   const dlmm = readDlmmRecordAt(ledger, recordAddress);
   if (!dlmm) throw custom(3012, "AccountNotInitialized");
-  const global = await settingsOf(ledger);
   const token = recordedTokenOfMint(state.mint);
   const a = await benchAccountsOf(token);
   const expected = [
     payer,
-    a.global,
     stateAddress,
     a.dlmmRecord,
     a.launchRecord,
@@ -1378,15 +1053,14 @@ async function runDlmmLaunch(
     BENCH_EVENT_AUTHORITY,
     BENCH_PROGRAM_ADDRESS,
   ];
-  if (!namesExactly(accounts, expected)) throw custom(6105, "WrongDlmmAccount");
+  if (!namesExactly(accounts, expected)) throw custom(6082, "WrongDlmmAccount");
   // The launch record is created here: a second launch finds it in use.
   if (readRecord(ledger, a.launchRecord)) throw custom(0, "already in use");
-  if (global.launchAmm !== AMM_DLMM_PRO) throw custom(6096, "WrongLaunchAmm");
   if (state.phase !== SalePhase.Closed) throw custom(6050, "SaleNotClosed");
   if (env.now >= state.closedAt + CLOSE_LAPSE)
     throw custom(6051, "CloseLapsed");
   const presale = state.presaleTotal;
-  if (presale === 0n) throw custom(6053, "EmptySale");
+  if (presale === 0n) throw custom(6054, "EmptySale");
   const launch = recordedLaunch(token.name);
   if (presale !== BigInt(launch.presaleLamports))
     throw new Error("the made-up chain has the recorded sale's accounts only");
@@ -1508,26 +1182,22 @@ async function runTransaction(
       const ran =
         instruction.kind === "create-token-account"
           ? await runCreateTokenAccount(work, instruction.accounts)
-          : instruction.kind === "launch"
-            ? await runLaunch(work, instruction.accounts, instruction.data, env)
-            : instruction.kind === "payout"
-              ? await runPayout(work, instruction.accounts, env)
-              : instruction.kind === "reseed"
-                ? await runReseed(work, instruction.accounts, env)
-                : instruction.kind === "collect-fees"
-                  ? await runCollectFees(work, instruction.accounts)
-                  : instruction.kind === "sweep-treasury"
-                    ? await runSweepTreasury(work, instruction.accounts)
-                    : instruction.kind === "dlmm-create-pool"
-                      ? await runDlmmCreatePool(
-                          work,
-                          instruction.accounts,
-                          instruction.data,
-                          env
-                        )
-                      : instruction.kind === "dlmm-launch"
-                        ? await runDlmmLaunch(work, instruction.accounts, env)
-                        : await runCloseTicket(work, instruction.accounts, env);
+          : instruction.kind === "payout"
+            ? await runPayout(work, instruction.accounts, env)
+            : instruction.kind === "sweep-treasury"
+              ? await runSweepTreasury(work, instruction.accounts)
+              : instruction.kind === "dlmm-create-pool"
+                ? await runDlmmCreatePool(
+                    work,
+                    instruction.accounts,
+                    instruction.data,
+                    env
+                  )
+                : instruction.kind === "dlmm-launch"
+                  ? await runDlmmLaunch(work, instruction.accounts, env)
+                  : instruction.kind === "dlmm-collect-fees"
+                    ? await runDlmmCollectFees(work, instruction.accounts)
+                    : await runCloseTicket(work, instruction.accounts, env);
       trace += ran.trace;
       units += ran.units;
     } catch (error) {
@@ -1588,6 +1258,8 @@ function createFakeRpc(chain: FakeChain, env: Env): FakeRpc {
   const statuses = new Map<Signature, { confirmed: boolean; err: unknown }>();
   /** Signatures the cluster has processed: one never runs twice. */
   const processed = new Set<Signature>();
+  /** The landing under way, which the next one waits for. */
+  let landing: Promise<void> = Promise.resolve();
   const sendsOf = new Map<string, number>();
   const down = () => {
     if (rpc.options.down) throw new Error(`${SECRET_RPC_URL} refused`);
@@ -1642,19 +1314,30 @@ function createFakeRpc(chain: FakeChain, env: Env): FakeRpc {
       // The same instructions signed again later are a new transaction.
       sendsOf.delete(identityOf(sent));
       await rpc.options.beforeLanding?.(sent);
-      const ran = await runTransaction(chain.accounts, sent, env);
-      if (ran.err) {
-        // Landed and failed: nothing but the fee changes.
-        if ((chain.accounts.get(sent.feePayer)?.lamports ?? 0n) >= ran.fee)
-          debit(chain.accounts, sent.feePayer, ran.fee);
-        statuses.set(sent.signature, { confirmed: true, err: ran.err });
-        return;
+      // Transactions land one at a time, each on what the one before it
+      // left, as a cluster orders them: two that ran on the same state
+      // would otherwise undo each other's work.
+      const previous = landing;
+      let landed!: () => void;
+      landing = new Promise<void>((resolve) => (landed = resolve));
+      await previous;
+      try {
+        const ran = await runTransaction(chain.accounts, sent, env);
+        if (ran.err) {
+          // Landed and failed: nothing but the fee changes.
+          if ((chain.accounts.get(sent.feePayer)?.lamports ?? 0n) >= ran.fee)
+            debit(chain.accounts, sent.feePayer, ran.fee);
+          statuses.set(sent.signature, { confirmed: true, err: ran.err });
+          return;
+        }
+        chain.accounts.clear();
+        for (const [at, account] of ran.after) chain.accounts.set(at, account);
+        rpc.landed.push(sent);
+        if (!rpc.options.hideStatus)
+          statuses.set(sent.signature, { confirmed: true, err: null });
+      } finally {
+        landed();
       }
-      chain.accounts.clear();
-      for (const [at, account] of ran.after) chain.accounts.set(at, account);
-      rpc.landed.push(sent);
-      if (!rpc.options.hideStatus)
-        statuses.set(sent.signature, { confirmed: true, err: null });
     },
     async signatureStatus(signature) {
       return statuses.get(signature) ?? null;
@@ -1665,7 +1348,59 @@ function createFakeRpc(chain: FakeChain, env: Env): FakeRpc {
 
 // ---------------------------------------------------------------- a world to launch in
 
-type Sale = {
+/**
+ * Bench's own accounts of a token's launch: its launch record, its three
+ * vaults, the launch payer and the launch's wrapped SOL. The program derives
+ * them from the mint; here they come from their seeds, not from the app's
+ * helpers.
+ */
+type BenchAddresses = {
+  launchRecord: Address;
+  tokenVault: Address;
+  saleVault: Address;
+  payoutVault: Address;
+  launchPayer: Address;
+  launchWsol: Address;
+};
+
+async function benchAddressesOf(mint: Address): Promise<BenchAddresses> {
+  const key = getAddressEncoder().encode(mint);
+  const [
+    launchRecord,
+    tokenVault,
+    saleVault,
+    payoutVault,
+    launchPayer,
+    launchWsol,
+  ] = await Promise.all(
+    [
+      LAUNCH_SEED,
+      TOKEN_VAULT_SEED,
+      SALE_VAULT_SEED,
+      PAYOUT_VAULT_SEED,
+      LAUNCH_PAYER_SEED,
+      LAUNCH_WSOL_SEED,
+    ].map(
+      async (seed) =>
+        (
+          await getProgramDerivedAddress({
+            programAddress: BENCH_PROGRAM_ADDRESS,
+            seeds: [seed, key],
+          })
+        )[0]
+    )
+  );
+  return {
+    launchRecord,
+    tokenVault,
+    saleVault,
+    payoutVault,
+    launchPayer,
+    launchWsol,
+  };
+}
+
+type SaleOf<A extends BenchAddresses> = {
   owner: Address;
   mint: Address;
   /** The token state's address. */
@@ -1675,26 +1410,28 @@ type Sale = {
   /** The tickets, in the depositors' order. */
   tickets: Address[];
   presale: bigint;
-  a: LaunchAddresses;
+  a: A;
 };
+/** A sale of a DLMM Pro world (`launchWorld`): Bench's own addresses of its launch. */
+type BenchSale = SaleOf<BenchAddresses>;
 
-async function world(options: { balance?: bigint; settings?: boolean } = {}) {
+/** Where a world's sales' addresses come from. */
+type AddressesOf<A extends BenchAddresses> = (mint: Address) => Promise<A>;
+
+async function worldOf<A extends BenchAddresses>(
+  addressesOf: AddressesOf<A>,
+  options: { balance?: bigint; settings?: boolean } = {}
+) {
   const chain = createFakeChain();
   const payer = await testPayer();
   await deployPrograms(chain, { benchPayer: payer.address });
   const [globalAddress, globalBump] = await findGlobalPda();
-  /** The global settings with the launch settings in place (or without). */
-  const setSettings = (
-    settings: {
-      benchPayer?: Address;
-      dammConfig?: Address;
-      startingMarketCap?: bigint;
-      /** Where new launches go: DAMM v2 (0) unless set. */
-      launchAmm?: number;
-    } = {}
-  ) => {
-    const m0 = settings.startingMarketCap ?? M0;
-    const template = m0 > 0n ? launchTemplate(m0) : null;
+  /**
+   * The global settings with launches open (or without them). The
+   * template, with the starting market cap, is in Bench's DLMM Pro
+   * settings (`setDlmmSettings`).
+   */
+  const setSettings = (settings: { benchPayer?: Address } = {}) => {
     setData(
       chain.accounts,
       globalAddress,
@@ -1708,11 +1445,9 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
           approvalSigner: SYSTEM_PROGRAM,
           launchesOpen: true,
           templateFrozen: false,
-          dammConfig: settings.dammConfig ?? CONFIG,
-          startingMarketCap: m0,
-          sqrtMinPrice: template?.sqrtMinPrice ?? 0n,
-          launchLiquidity: template?.launchLiquidity ?? 0n,
-          feeSqrtPriceStepBps: template?.feeSqrtPriceStepBps ?? 0,
+          // Where the previous builds kept settings nothing reads now:
+          // zero, as in an account created today.
+          retired: new Uint8Array(76),
           // No treasury yet: unset reads as the zero address.
           treasury: SYSTEM_PROGRAM,
           benchFeesBump: 0,
@@ -1720,7 +1455,7 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
           pendingBenchPayer: SYSTEM_PROGRAM,
           // No admin waits to confirm either.
           pendingAdmin: SYSTEM_PROGRAM,
-          launchAmm: settings.launchAmm ?? AMM_DAMM_V2,
+          retiredSwitch: 0,
           reserved: new Uint8Array(16),
         })
       )
@@ -1753,9 +1488,7 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
 
   const env: Env = {
     now: NOW,
-    boughtOffset: 0n,
     payoutsRefused: false,
-    priceAtMinimum: new Set(),
     extraFirstStepCalls: 0,
   };
   const rpc = createFakeRpc(chain, env);
@@ -1805,7 +1538,7 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
     phase: SalePhase = SalePhase.Closed,
     closedAt: bigint = CLOSED_AT,
     token?: { owner: Address; mint: Address }
-  ): Promise<Sale> {
+  ): Promise<SaleOf<A>> {
     const owner = token?.owner ?? (await generateKeyPairSigner()).address;
     const mint = token?.mint ?? (await generateKeyPairSigner()).address;
     await writeToken(chain, { owner, mint, number: nextNumber++, uri: URI });
@@ -1825,7 +1558,7 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
         })
       )
     );
-    const a = await findLaunchAddresses({ mint, dammConfig: CONFIG });
+    const a = await addressesOf(mint);
     credit(chain.accounts, a.saleVault, presale);
     const depositors: Address[] = [];
     const tickets: Address[] = [];
@@ -1857,23 +1590,33 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
   /**
    * A token of the real program's recorded run (test-dlmm-launch.ts) with
    * its recorded trusted sale, closed: the owner and the mint it was
-   * launched with, the sale split among `depositors`.
+   * launched with, the sale split among `depositors`, or into `deposits`
+   * (which must add up to the recorded sale).
    */
   async function addRecordedSale(
     name: string,
-    options: { depositors?: number; closedAt?: bigint } = {}
-  ): Promise<DlmmSale> {
+    options: {
+      depositors?: number;
+      deposits?: bigint[];
+      closedAt?: bigint;
+      phase?: SalePhase;
+    } = {}
+  ): Promise<SaleOf<A> & Recorded> {
     const token = recordedToken(name);
     const launch = recordedLaunch(name);
     const presale = BigInt(launch.presaleLamports);
     const count = BigInt(options.depositors ?? 1);
-    const deposits = Array.from(
-      { length: Number(count) },
-      (_, i) => presale / count + (i === 0 ? presale % count : 0n)
-    );
+    const deposits =
+      options.deposits ??
+      Array.from(
+        { length: Number(count) },
+        (_, i) => presale / count + (i === 0 ? presale % count : 0n)
+      );
+    if (deposits.reduce((sum, deposit) => sum + deposit, 0n) !== presale)
+      throw new Error(`the deposits don't add up to ${name}'s recorded sale`);
     const sale = await addSale(
       deposits,
-      SalePhase.Closed,
+      options.phase ?? SalePhase.Closed,
       options.closedAt ?? CLOSED_AT,
       { owner: address(token.owner), mint: address(token.mint) }
     );
@@ -1882,7 +1625,7 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
 
   const balance = () => chain.accounts.get(payer.address)?.lamports ?? 0n;
   /** What a depositor holds in their associated token account; null without one. */
-  const held = async (sale: Sale, depositor: Address) => {
+  const held = async (sale: { mint: Address }, depositor: Address) => {
     const [ata] = await findAssociatedTokenPda({
       owner: depositor,
       mint: sale.mint,
@@ -1890,9 +1633,10 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
     });
     return readTokenAt(chain.accounts, ata)?.amount ?? null;
   };
-  const record = (sale: Sale) =>
+  const record = (sale: { a: { launchRecord: Address } }) =>
     readRecord(chain.accounts, sale.a.launchRecord);
-  const phaseOf = (sale: Sale) => readState(chain.accounts, sale.state)?.phase;
+  const phaseOf = (sale: { state: Address }) =>
+    readState(chain.accounts, sale.state)?.phase;
 
   return {
     chain,
@@ -1913,21 +1657,43 @@ async function world(options: { balance?: bigint; settings?: boolean } = {}) {
   };
 }
 
-type World = Awaited<ReturnType<typeof world>>;
+/** What a token of the recorded run was launched with by the real program. */
+type Recorded = { token: RecordedToken; launch: RecordedLaunch };
 
-/** A sale of a token of the recorded run: what the real program launched it with. */
-type DlmmSale = Sale & { token: RecordedToken; launch: RecordedLaunch };
+type WorldOf<A extends BenchAddresses> = Awaited<ReturnType<typeof worldOf<A>>>;
+/** Any world: what the helpers below take. */
+type AnyWorld = WorldOf<BenchAddresses>;
+
+/** A sale of a token of the recorded run, in any world. */
+type RecordedSale = BenchSale & Recorded;
 
 /**
- * A world whose settings send new launches to DLMM Pro, with the recorded
- * run's DLMM Pro settings and its starting market cap of 100 SOL.
+ * A world whose tokens launch on DLMM Pro: the global settings with launches
+ * open, and the recorded run's DLMM Pro settings. Its sales' addresses are
+ * Bench's own; a token launches only if it is one of the recorded run's
+ * (`addRecordedSale`), whose DLMM Pro accounts the made-up chain has.
  */
-async function dlmmWorld(options: { balance?: bigint } = {}) {
-  const w = await world(options);
-  w.setSettings({ startingMarketCap: RECORDED_M0, launchAmm: AMM_DLMM_PRO });
+async function launchWorld(
+  options: { balance?: bigint; settings?: boolean } = {}
+) {
+  const w = await worldOf(benchAddressesOf, options);
   await w.setDlmmSettings();
   return w;
 }
+
+/** The deposits of a launched test sale: a large one, a middling one and the minimum, as the recorded 1 SOL sale (launch-3) splits. */
+const RECORDED_DEPOSITS = [750_000_000n, 249_000_000n, 1_000_000n];
+/**
+ * Twenty deposits, all different, the smallest the minimum deposit: the
+ * recorded 0.5 SOL sale (launch-2) split. A launch leaves the sale's own fee
+ * in the position, and Bench's half of a sale this size stays below what a
+ * collection waits for (COLLECT_MIN_LAMPORTS): the settle job collects
+ * nothing from it.
+ */
+const RECORDED_TWENTY = Array.from(
+  { length: 20 },
+  (_, i) => 1_000_000n + BigInt(i) * 2_526_315n + (i === 19 ? 150n : 0n)
+);
 
 /** Wallets, mints and signatures are base58 runs of 32 or more characters. */
 const NAMES_AN_ADDRESS = /[1-9A-HJ-NP-Za-km-z]{32,}/;
@@ -1945,92 +1711,47 @@ function expectNothingNamed(outcome: object) {
 
 const DEPOSITS = [2n * SOL, 500_000_000n, 1_000_000n];
 
-// ---------------------------------------------------------------- the fakes themselves
-
-describe("the test's own stand-ins", () => {
-  test("the pool and position are written where damm-pool.ts reads them", () => {
-    const pool: DammPool = {
-      fee: {
-        cliffFeeNumerator: 15_000_000n,
-        baseFeeMode: 3,
-        numberOfPeriod: 19,
-        sqrtPriceStepBps: 22_803,
-        schedulerExpirationDuration: 0xffff_ffff,
-        reductionFactor: 600_000n,
-      },
-      protocolFeePercent: 20,
-      referralFeePercent: 21,
-      dynamicFee: false,
-      initSqrtPrice: TEMPLATE.sqrtMinPrice,
-      tokenAMint: CONFIG,
-      tokenBMint: WSOL_MINT_ADDRESS,
-      tokenAVault: TOKEN_PROGRAM_ADDRESS,
-      tokenBVault: TOKEN_2022_PROGRAM_ADDRESS,
-      liquidity: TEMPLATE.launchLiquidity,
-      sqrtMinPrice: TEMPLATE.sqrtMinPrice,
-      sqrtMaxPrice: DAMM_MAX_SQRT_PRICE,
-      sqrtPrice: 3n * TEMPLATE.sqrtMinPrice,
-      activationPoint: NOW,
-      activationType: 1,
-      poolStatus: 0,
-      collectFeeMode: 1,
-      feeAPerLiquidity: (4n << 128n) + 5n,
-      feeBPerLiquidity: (6n << 128n) + 7n,
-      permanentLockLiquidity: TEMPLATE.anchorLiquidity,
-      creator: DAMM_V2_PROGRAM_ADDRESS,
-    };
-    expect(decodeDammPool(encodePool(pool))).toEqual(pool);
-    const position: DammPosition = {
-      pool: CONFIG,
-      nftMint: WSOL_MINT_ADDRESS,
-      feeAPerTokenCheckpoint: (8n << 128n) + 9n,
-      feeBPerTokenCheckpoint: (10n << 128n) + 11n,
-      feeAPending: 1n,
-      feeBPending: 2n,
-      unlockedLiquidity: TEMPLATE.launchLiquidity - TEMPLATE.anchorLiquidity,
-      vestedLiquidity: 3n,
-      permanentLockedLiquidity: TEMPLATE.anchorLiquidity,
-    };
-    expect(decodeDammPosition(encodePosition(position))).toEqual(position);
-  });
-});
-
 // ---------------------------------------------------------------- the read-back
 
-/** A world with one sale that launchToken has launched and read back. */
-async function launched(deposits: bigint[] = DEPOSITS) {
-  const w = await world();
-  const sale = await w.addSale(deposits);
+/**
+ * A DLMM Pro world (`launchWorld`) with one recorded sale that launchToken
+ * has launched on DLMM Pro and read back: the 1 SOL sale, from one
+ * depositor unless `options` say otherwise.
+ */
+async function launchedSale(
+  name = "launch-3",
+  options: { deposits?: bigint[]; depositors?: number; balance?: bigint } = {}
+) {
+  const w = await launchWorld({ balance: options.balance });
+  const sale = await w.addRecordedSale(name, options);
   expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
   return { w, sale };
 }
+/** The recorded 1 SOL sale among three depositors (RECORDED_DEPOSITS), launched. */
+const launchedThree = () =>
+  launchedSale("launch-3", { deposits: RECORDED_DEPOSITS });
+/** The recorded 0.5 SOL sale among twenty depositors (RECORDED_TWENTY), launched. */
+const launchedTwenty = () =>
+  launchedSale("launch-2", { deposits: RECORDED_TWENTY });
 
-const patchPool = (w: World, sale: Sale, change: Partial<DammPool>) =>
-  setData(
-    w.chain.accounts,
-    sale.a.pool,
-    encodePool({
-      ...decodeDammPool(w.chain.accounts.get(sale.a.pool)!.data),
-      ...change,
-    })
-  );
-const patchFee = (w: World, sale: Sale, change: Partial<DammPool["fee"]>) =>
-  patchPool(w, sale, {
-    fee: {
-      ...decodeDammPool(w.chain.accounts.get(sale.a.pool)!.data).fee,
-      ...change,
-    },
-  });
-const patchPosition = (w: World, sale: Sale, change: Partial<DammPosition>) =>
-  setData(
-    w.chain.accounts,
-    sale.a.position,
-    encodePosition({
-      ...decodeDammPosition(w.chain.accounts.get(sale.a.position)!.data),
-      ...change,
-    })
-  );
-const patchRecord = (w: World, sale: Sale, change: Partial<LaunchRecord>) =>
+/**
+ * From now on a DLMM Pro launch in `w` leaves its pool under another
+ * creator: the token is live, and its read-back fails `pool-creator` alone.
+ */
+function launchReadsBackWrong(w: AnyWorld) {
+  w.env.tamperDlmmLaunch = (ledger, token) => {
+    const at = address(token.pool);
+    const data = Uint8Array.from(ledger.get(at)!.data);
+    data.set(getAddressEncoder().encode(STRANGER), POOL_AT.creator);
+    setData(ledger, at, data);
+  };
+}
+
+const patchRecord = (
+  w: AnyWorld,
+  sale: BenchSale,
+  change: Partial<LaunchRecord>
+) =>
   setData(
     w.chain.accounts,
     sale.a.launchRecord,
@@ -2038,7 +1759,11 @@ const patchRecord = (w: World, sale: Sale, change: Partial<LaunchRecord>) =>
       getLaunchRecordEncoder().encode({ ...w.record(sale)!, ...change })
     )
   );
-const patchState = (w: World, sale: Sale, change: Partial<TokenState>) =>
+const patchState = (
+  w: AnyWorld,
+  sale: BenchSale,
+  change: Partial<TokenState>
+) =>
   setData(
     w.chain.accounts,
     sale.state,
@@ -2051,7 +1776,7 @@ const patchState = (w: World, sale: Sale, change: Partial<TokenState>) =>
   );
 /** Rewrites the first 72 bytes of a token account: its mint, owner and amount. */
 function patchTokenAccount(
-  w: World,
+  w: AnyWorld,
   at: Address,
   change: { mint?: Address; owner?: Address; amount?: bigint }
 ) {
@@ -2064,485 +1789,11 @@ function patchTokenAccount(
 }
 const STRANGER = getAddressDecoder().decode(new Uint8Array(32).fill(99));
 
-describe("verifyLaunch: the read-back of a launch", () => {
-  test("a launch as the program and DAMM v2 leave it passes every check", async () => {
-    const { w, sale } = await launched();
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
-  });
-
-  /** One thing wrong, and the checks that must name it: exactly those. */
-  const wrong: Array<
-    [
-      what: string,
-      failed: LaunchCheck[],
-      tamper: (w: World, sale: Sale) => void,
-    ]
-  > = [
-    [
-      "the token state isn't live: what the presale was can't be told either",
-      ["token-live", "tokens-bought", "pool-presale"],
-      (w, sale) => patchState(w, sale, { phase: SalePhase.Closed }),
-    ],
-    [
-      "the record names another pool",
-      ["launch-record"],
-      (w, sale) => patchRecord(w, sale, { pool: STRANGER }),
-    ],
-    [
-      "the record names another position",
-      ["launch-record"],
-      (w, sale) => patchRecord(w, sale, { position: STRANGER }),
-    ],
-    [
-      "the record names another mint",
-      ["launch-record"],
-      (w, sale) => patchRecord(w, sale, { mint: STRANGER }),
-    ],
-    [
-      "there is no launch record",
-      ["launch-record", "tokens-bought"],
-      (w, sale) => w.chain.accounts.delete(sale.a.launchRecord),
-    ],
-    [
-      "nothing lives at the pool's address",
-      [
-        "pool",
-        "pool-range",
-        "pool-liquidity",
-        "pool-anchor",
-        "pool-fee",
-        "pool-fee-in-sol",
-        "pool-creator",
-      ],
-      (w, sale) => w.chain.accounts.delete(sale.a.pool),
-    ],
-    [
-      "the pool's account isn't DAMM v2's",
-      [
-        "pool",
-        "pool-range",
-        "pool-liquidity",
-        "pool-anchor",
-        "pool-fee",
-        "pool-fee-in-sol",
-        "pool-creator",
-      ],
-      (w, sale) =>
-        w.chain.set({
-          ...w.chain.accounts.get(sale.a.pool)!,
-          owner: BENCH_PROGRAM_ADDRESS,
-        }),
-    ],
-    [
-      "the pool pairs the token with something else than wrapped SOL",
-      ["pool"],
-      (w, sale) => patchPool(w, sale, { tokenBMint: STRANGER }),
-    ],
-    [
-      "the pool is another token's",
-      ["pool"],
-      (w, sale) => patchPool(w, sale, { tokenAMint: STRANGER }),
-    ],
-    [
-      "the pool keeps its SOL in another vault",
-      ["pool"],
-      (w, sale) => patchPool(w, sale, { tokenBVault: STRANGER }),
-    ],
-    [
-      "the range starts above the template's price",
-      ["pool-range"],
-      (w, sale) =>
-        patchPool(w, sale, { sqrtMinPrice: TEMPLATE.sqrtMinPrice + 1n }),
-    ],
-    [
-      "the range ends below DAMM v2's maximum",
-      ["pool-range"],
-      (w, sale) =>
-        patchPool(w, sale, { sqrtMaxPrice: DAMM_MAX_SQRT_PRICE - 1n }),
-    ],
-    [
-      "the pool holds less than the template's liquidity",
-      ["pool-liquidity"],
-      (w, sale) =>
-        patchPool(w, sale, { liquidity: TEMPLATE.launchLiquidity - 1n }),
-    ],
-    [
-      "nothing is locked for good",
-      ["pool-anchor"],
-      (w, sale) => patchPool(w, sale, { permanentLockLiquidity: 0n }),
-    ],
-    [
-      "the fee starts at another rate",
-      ["pool-fee"],
-      (w, sale) => patchFee(w, sale, { cliffFeeNumerator: 10_000_000n }),
-    ],
-    [
-      "the fee isn't the market-cap scheduler",
-      ["pool-fee"],
-      (w, sale) => patchFee(w, sale, { baseFeeMode: 0 }),
-    ],
-    [
-      "the fee falls in fewer steps",
-      ["pool-fee"],
-      (w, sale) => patchFee(w, sale, { numberOfPeriod: 18 }),
-    ],
-    [
-      "the fee's step isn't the template's",
-      ["pool-fee"],
-      (w, sale) => patchFee(w, sale, { sqrtPriceStepBps: 22_802 }),
-    ],
-    [
-      "the fee schedule expires",
-      ["pool-fee"],
-      (w, sale) => patchFee(w, sale, { schedulerExpirationDuration: 86_400 }),
-    ],
-    [
-      "the fee falls by another amount per step",
-      ["pool-fee"],
-      (w, sale) => patchFee(w, sale, { reductionFactor: 500_000n }),
-    ],
-    [
-      "the fee schedule starts from another price",
-      ["pool-fee"],
-      (w, sale) =>
-        patchPool(w, sale, { initSqrtPrice: TEMPLATE.sqrtMinPrice + 1n }),
-    ],
-    [
-      "fees are collected in both tokens",
-      ["pool-fee-in-sol"],
-      (w, sale) => patchPool(w, sale, { collectFeeMode: 0 }),
-    ],
-    [
-      "someone else created the pool",
-      ["pool-creator"],
-      (w, sale) => patchPool(w, sale, { creator: STRANGER }),
-    ],
-    [
-      "nothing lives at the position's address",
-      ["position", "position-liquidity"],
-      (w, sale) => w.chain.accounts.delete(sale.a.position),
-    ],
-    [
-      "the position is another pool's",
-      ["position"],
-      (w, sale) => patchPosition(w, sale, { pool: STRANGER }),
-    ],
-    [
-      "the position hangs on another NFT",
-      ["position"],
-      (w, sale) => patchPosition(w, sale, { nftMint: STRANGER }),
-    ],
-    [
-      "the anchor isn't locked in the position",
-      ["position-liquidity"],
-      (w, sale) =>
-        patchPosition(w, sale, {
-          unlockedLiquidity: TEMPLATE.launchLiquidity,
-          permanentLockedLiquidity: 0n,
-        }),
-    ],
-    [
-      "the position holds less than all the liquidity",
-      ["position-liquidity"],
-      (w, sale) =>
-        patchPosition(w, sale, {
-          unlockedLiquidity:
-            TEMPLATE.launchLiquidity - TEMPLATE.anchorLiquidity - 1n,
-        }),
-    ],
-    [
-      "part of the position is vesting",
-      ["position-liquidity"],
-      (w, sale) => patchPosition(w, sale, { vestedLiquidity: 1n }),
-    ],
-    [
-      "the position's NFT belongs to someone else",
-      ["position-nft"],
-      (w, sale) =>
-        patchTokenAccount(w, sale.a.positionNftAccount, { owner: STRANGER }),
-    ],
-    [
-      "the NFT account is empty",
-      ["position-nft"],
-      (w, sale) =>
-        patchTokenAccount(w, sale.a.positionNftAccount, { amount: 0n }),
-    ],
-    [
-      "the NFT account holds another mint",
-      ["position-nft"],
-      (w, sale) =>
-        patchTokenAccount(w, sale.a.positionNftAccount, { mint: STRANGER }),
-    ],
-    [
-      "the NFT account isn't Token-2022's",
-      ["position-nft"],
-      (w, sale) =>
-        w.chain.set({
-          ...w.chain.accounts.get(sale.a.positionNftAccount)!,
-          owner: TOKEN_PROGRAM_ADDRESS,
-        }),
-    ],
-    [
-      "there is no NFT account",
-      ["position-nft"],
-      (w, sale) => w.chain.accounts.delete(sale.a.positionNftAccount),
-    ],
-    [
-      "the presale bought 3 base units more than the curve gives",
-      ["tokens-bought"],
-      (w, sale) =>
-        patchRecord(w, sale, {
-          tokensBought: presaleTokens(TEMPLATE, sale.presale) + 3n,
-        }),
-    ],
-    [
-      "the presale bought 3 base units less than the curve gives",
-      ["tokens-bought"],
-      (w, sale) =>
-        patchRecord(w, sale, {
-          tokensBought: presaleTokens(TEMPLATE, sale.presale) - 3n,
-        }),
-    ],
-    [
-      "the pool's SOL vault is short of the presale by more than the program's dust",
-      ["pool-presale"],
-      (w, sale) =>
-        patchTokenAccount(w, sale.a.dammTokenBVault, {
-          amount: sale.presale - 11n,
-        }),
-    ],
-    [
-      "the pool's SOL vault isn't wrapped SOL",
-      ["pool-presale"],
-      (w, sale) =>
-        patchTokenAccount(w, sale.a.dammTokenBVault, { mint: sale.mint }),
-    ],
-    [
-      "the pool's SOL vault isn't the pool authority's",
-      ["pool-presale"],
-      (w, sale) =>
-        patchTokenAccount(w, sale.a.dammTokenBVault, { owner: STRANGER }),
-    ],
-    [
-      "there is no SOL vault",
-      ["pool-presale"],
-      (w, sale) => w.chain.accounts.delete(sale.a.dammTokenBVault),
-    ],
-  ];
-  for (const [what, failed, tamper] of wrong) {
-    test(`${what}: ${failed.join(", ")}`, async () => {
-      const { w, sale } = await launched();
-      tamper(w, sale);
-      expect(await verifyLaunch(w.chain.reader, sale)).toEqual({
-        ok: false,
-        failed,
-      });
-    });
-  }
-
-  test("every check has a case above that fails it alone or with the checks that read the same account", () => {
-    const named = new Set(wrong.flatMap(([, failed]) => failed));
-    const all: LaunchCheck[] = [
-      "token-live",
-      "launch-record",
-      "pool",
-      "pool-range",
-      "pool-liquidity",
-      "pool-anchor",
-      "pool-fee",
-      "pool-fee-in-sol",
-      "pool-creator",
-      "position",
-      "position-liquidity",
-      "position-nft",
-      "tokens-bought",
-      "pool-presale",
-    ];
-    expect([...named].sort()).toEqual([...all].sort());
-  });
-
-  test("what DAMM v2's rounding and the program's dust allow still passes", async () => {
-    const { w, sale } = await launched();
-    const curve = presaleTokens(TEMPLATE, sale.presale);
-    for (const off of [-2n, -1n, 1n, 2n]) {
-      patchRecord(w, sale, { tokensBought: curve + off });
-      expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
-    }
-    patchRecord(w, sale, { tokensBought: curve });
-    // The program lets the swap leave 10 lamports unused.
-    patchTokenAccount(w, sale.a.dammTokenBVault, {
-      amount: sale.presale - 10n,
-    });
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
-  });
-
-  test("a buy right after the launch doesn't fail it: the pool's SOL only grows and the price isn't compared", async () => {
-    const { w, sale } = await launched();
-    patchTokenAccount(w, sale.a.dammTokenBVault, {
-      amount: sale.presale + 5n * SOL,
-    });
-    patchPool(w, sale, {
-      sqrtPrice: 2n * openingSqrtPrice(TEMPLATE, sale.presale),
-    });
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
-  });
-
-  test("without the settings nothing can be compared: `settings` alone", async () => {
-    const { w, sale } = await launched();
-    w.setSettings({ startingMarketCap: 0n });
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({
-      ok: false,
-      failed: ["settings"],
-    });
-    w.setSettings({ dammConfig: SYSTEM_PROGRAM });
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({
-      ok: false,
-      failed: ["settings"],
-    });
-    w.chain.accounts.delete((await findGlobalPda())[0]);
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({
-      ok: false,
-      failed: ["settings"],
-    });
-  });
-
-  test("a template the settings changed to no longer matches the launch", async () => {
-    const { w, sale } = await launched();
-    w.setSettings({ startingMarketCap: 60n * SOL });
-    const result = await verifyLaunch(w.chain.reader, sale);
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.failed).toEqual([
-      "pool-range",
-      "pool-liquidity",
-      "pool-anchor",
-      "pool-fee",
-      "position-liquidity",
-      "tokens-bought",
-    ]);
-  });
-
-  test("the owner and the mint must be this token's", async () => {
-    const { w, sale } = await launched();
-    const other = await w.addSale([SOL]);
-    // Another token's mint under this owner: nothing of it is at the derived addresses.
-    const mixed = await verifyLaunch(w.chain.reader, {
-      owner: sale.owner,
-      mint: other.mint,
-    });
-    expect(mixed.ok).toBe(false);
-    if (!mixed.ok) expect(mixed.failed).toContain("token-live");
-    // A wallet without a token.
-    const none = await verifyLaunch(w.chain.reader, {
-      owner: STRANGER,
-      mint: sale.mint,
-    });
-    expect(none.ok).toBe(false);
-    if (!none.ok)
-      expect(none.failed).toEqual([
-        "token-live",
-        "pool-creator",
-        "position-nft",
-        "tokens-bought",
-        "pool-presale",
-      ]);
-  });
-
-  test("the result names checks, never an address; an unreadable chain throws", async () => {
-    const { w, sale } = await launched();
-    w.chain.accounts.delete(sale.a.pool);
-    patchRecord(w, sale, { position: STRANGER });
-    expectNothingNamed(await verifyLaunch(w.chain.reader, sale));
-    w.chain.failReads = true;
-    await expect(verifyLaunch(w.chain.reader, sale)).rejects.toThrow(
-      "RPC is down"
-    );
-  });
-});
-
 // ---------------------------------------------------------------- the launch
 
 describe("launchToken", () => {
-  test("a closed sale: one launch instruction from bench_payer, version 1, with the launch's limits and a priority fee; then the read-back", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    const before = w.balance();
-    const outcome = await launchToken(sale, w.deps);
-    expect(outcome).toEqual({ status: "launched" });
-
-    expect(w.rpc.landed).toHaveLength(1);
-    const [sent] = w.rpc.landed;
-    expect(sent.version).toBe(1);
-    expect(sent.feePayer).toBe(w.payer.address);
-    expect(sent.signers).toEqual([w.payer.address]);
-    expect(sent.config).toEqual({
-      computeUnitLimit: LAUNCH_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-      priorityFeeLamports: LAUNCH_PRIORITY_FEE.startLamports,
-    });
-    expect(sent.instructions.map((instruction) => instruction.kind)).toEqual([
-      "launch",
-    ]);
-    // The payer lends the rent budget, and nothing else is an argument.
-    expect(getU64Decoder().decode(sent.instructions[0].data, 8)).toBe(
-      LAUNCH_RENT_BUDGET_LAMPORTS
-    );
-    // Simulated before it was sent, once.
-    expect(w.rpc.simulations.map((s) => s.signature)).toEqual([sent.signature]);
-
-    // Live, with the record and the depositors' tokens waiting.
-    expect(w.phaseOf(sale)).toBe(SalePhase.Live);
-    expect(w.record(sale)).toMatchObject({
-      mint: sale.mint,
-      pool: sale.a.pool,
-      position: sale.a.position,
-      tokensBought: presaleTokens(TEMPLATE, sale.presale),
-      unpaidTickets: 3,
-    });
-    // What it cost: the rent (the budget came back), one signature and the fee.
-    expect(before - w.balance()).toBe(
-      DAMM_RENT +
-        LAUNCH_RECORD_RENT +
-        TOKEN_ACCOUNT_RENT +
-        LAMPORTS_PER_SIGNATURE +
-        LAUNCH_PRIORITY_FEE.startLamports
-    );
-    expect(before - w.balance()).toBeLessThanOrEqual(LAUNCH_RESERVE_LAMPORTS);
-    expectNothingNamed(outcome);
-  });
-
-  test("what a launch needs and costs: named, and within the sender's limits", () => {
-    expect(LAUNCH_COST_LAMPORTS).toBe(20_000_000n);
-    expect(LAUNCH_RENT_BUDGET_LAMPORTS).toBe(50_000_000n);
-    expect(LAUNCH_MIN_PAYER_LAMPORTS).toBe(70_000_000n);
-    expect(LAUNCH_RESERVE_LAMPORTS).toBe(
-      LAUNCH_COST_LAMPORTS + 5_000n + LAUNCH_PRIORITY_FEE.maxLamports
-    );
-    // The budget, Bench's three accounts and the fees fit under the minimum.
-    expect(
-      LAUNCH_RENT_BUDGET_LAMPORTS +
-        LAUNCH_RECORD_RENT +
-        2n * TOKEN_ACCOUNT_RENT +
-        LAMPORTS_PER_SIGNATURE +
-        LAUNCH_PRIORITY_FEE.maxLamports
-    ).toBeLessThan(LAUNCH_MIN_PAYER_LAMPORTS);
-    expect(LAUNCH_PRIORITY_FEE).toEqual({
-      startLamports: 10_000n,
-      maxLamports: 1_000_000n,
-    });
-  });
-
-  test("already live is a success, and nothing is sent again", async () => {
-    const { w, sale } = await launched();
-    const sends = w.rpc.sends.length;
-    const simulations = w.rpc.simulations.length;
-    expect(await launchToken(sale, w.deps)).toEqual({ status: "already-live" });
-    expect(w.rpc.sends).toHaveLength(sends);
-    expect(w.rpc.simulations).toHaveLength(simulations);
-  });
-
   test("a launch record means live, even where a node still shows the sale as closed: nothing is sent", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedSale();
     const simulations = w.rpc.simulations.length;
     // A node that is behind for the token state, but not for the record.
     patchState(w, sale, { phase: SalePhase.Closed });
@@ -2551,7 +1802,7 @@ describe("launchToken", () => {
   });
 
   test("an open sale has nothing to launch; an unknown wallet or another mint is no token", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const open = await w.addSale(DEPOSITS, SalePhase.Open);
     expect(await launchToken(open, w.deps)).toEqual({
       status: "failed",
@@ -2569,8 +1820,10 @@ describe("launchToken", () => {
   });
 
   test("a close that lapsed isn't launched: the owner has to close again", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     w.env.now = CLOSED_AT + CLOSE_LAPSE;
     expect(await launchToken(sale, w.deps)).toEqual({
       status: "failed",
@@ -2582,42 +1835,13 @@ describe("launchToken", () => {
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
   });
 
-  test("without the DAMM v2 config or the template nothing is sent", async () => {
-    const w = await world({ settings: false });
-    const sale = await w.addSale(DEPOSITS);
-    expect(await launchToken(sale, w.deps)).toEqual({
-      status: "failed",
-      kind: "settings-not-set",
-    });
-    w.setSettings({ dammConfig: SYSTEM_PROGRAM });
-    expect(await launchToken(sale, w.deps)).toEqual({
-      status: "failed",
-      kind: "settings-not-set",
-    });
-    expect(w.rpc.simulations).toHaveLength(0);
-  });
-
-  test("bench_payer must hold the budget it lends and the launch's cost, or nothing is sent", async () => {
-    const short = await world({ balance: LAUNCH_MIN_PAYER_LAMPORTS - 1n });
-    const sale = await short.addSale(DEPOSITS);
-    expect(await launchToken(sale, short.deps)).toEqual({
-      status: "failed",
-      kind: "payer-short",
-    });
-    expect(short.rpc.simulations).toHaveLength(0);
-    expect(short.rpc.sends).toHaveLength(0);
-
-    const enough = await world({ balance: LAUNCH_MIN_PAYER_LAMPORTS });
-    expect(
-      await launchToken(await enough.addSale(DEPOSITS), enough.deps)
-    ).toEqual({ status: "launched" });
-  });
-
   test("resent until it lands, the priority fee doubling with each new blockhash", async () => {
-    const w = await world();
+    const w = await launchWorld();
     // Each blockhash lasts two sends; the seventh send (the fourth blockhash) lands.
     w.rpc.options = { landOnSend: 7, blockhashLifetime: 1 };
-    const sale = await w.addSale(DEPOSITS);
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
     expect(w.rpc.blockhashes).toBe(4);
     expect(
@@ -2629,10 +1853,12 @@ describe("launchToken", () => {
   });
 
   test("the fee never passes its cap, however long the launch doesn't land", async () => {
-    const w = await world();
+    const w = await launchWorld();
     // Thirty blockhashes in the ten minutes.
     w.rpc.options = { landOnSend: 0, blockhashLifetime: 9 };
-    const sale = await w.addSale(DEPOSITS);
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const outcome = await launchToken(sale, w.deps);
     expect(outcome).toMatchObject({ status: "failed", kind: "timeout" });
     const fees = w.rpc.simulations.map(
@@ -2652,9 +1878,11 @@ describe("launchToken", () => {
   test("resent for ten minutes unless the caller sets its own limit: at a minute per blockhash, long enough for the fee to reach its cap", async () => {
     expect(SEND_TIMEOUT_MS).toBe(600_000);
     // A blockhash lasts 31 sends, two seconds apart: about a minute.
-    const patient = await world();
+    const patient = await launchWorld();
     patient.rpc.options = { landOnSend: 0, blockhashLifetime: 30 };
-    const sale = await patient.addSale(DEPOSITS);
+    const sale = await patient.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     expect(await launchToken(sale, patient.deps)).toMatchObject({
       status: "failed",
       kind: "timeout",
@@ -2676,9 +1904,11 @@ describe("launchToken", () => {
     ]);
 
     // The sender's usual two minutes would end at the second step.
-    const hurried = await world();
+    const hurried = await launchWorld();
     hurried.rpc.options = { landOnSend: 0, blockhashLifetime: 30 };
-    const other = await hurried.addSale(DEPOSITS);
+    const other = await hurried.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     expect(
       await launchToken(other, {
         ...hurried.deps,
@@ -2692,9 +1922,11 @@ describe("launchToken", () => {
   });
 
   test("landed means the launch record exists: a launch whose confirmation never shows is still read back as launched", async () => {
-    const w = await world();
+    const w = await launchWorld();
     w.rpc.options = { hideStatus: true, blockhashLifetime: 1 };
-    const sale = await w.addSale(DEPOSITS);
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
     // Not signed again once its effect was on the chain.
     expect(w.rpc.blockhashes).toBe(1);
@@ -2702,8 +1934,10 @@ describe("launchToken", () => {
   });
 
   test("another sender launched it first, before ours was simulated: already live", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const latestBlockhash = w.rpc.latestBlockhash;
     w.rpc.latestBlockhash = async () => {
       // Between our checks and our simulation, a second sender launches it.
@@ -2717,83 +1951,15 @@ describe("launchToken", () => {
     expect(w.rpc.sends).toHaveLength(1);
   });
 
-  test("another sender's launch landed just before ours: ours fails on the record, harmlessly, and the token is live", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    w.rpc.options.beforeLanding = async (sent) => {
-      w.rpc.options.beforeLanding = undefined;
-      const theirs = await runTransaction(w.chain.accounts, sent, w.env);
-      expect(theirs.err).toBeNull();
-      w.chain.accounts.clear();
-      for (const [at, account] of theirs.after)
-        w.chain.accounts.set(at, account);
-    };
-    expect(await launchToken(sale, w.deps)).toEqual({ status: "already-live" });
-    expect(w.rpc.landed).toHaveLength(0);
-    expect(w.phaseOf(sale)).toBe(SalePhase.Live);
-    expect(w.record(sale)?.unpaidTickets).toBe(3);
-  });
-
-  test("a launch the cluster refuses: simulation-failed, nothing sent, the sale still closed", async () => {
-    const w = await world();
-    w.rpc.options.simulationError = () => ({
-      InstructionError: [0, { Custom: 6052 }],
-    });
-    const sale = await w.addSale(DEPOSITS);
-    const outcome = await launchToken(sale, w.deps);
-    expect(outcome).toMatchObject({
-      status: "failed",
-      kind: "simulation-failed",
-    });
-    expect(w.rpc.sends).toHaveLength(0);
-    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
-    expectNothingNamed(outcome);
-  });
-
-  test("a launch that reads back wrong: live, read-back-failed, with the checks that didn't hold", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    // The pool comes out with nothing locked, and under another creator.
-    w.env.tamperLaunch = (ledger, a) =>
-      setData(
-        ledger,
-        a.pool,
-        encodePool({
-          ...decodeDammPool(ledger.get(a.pool)!.data),
-          permanentLockLiquidity: 0n,
-          creator: STRANGER,
-        })
-      );
-    const outcome = await launchToken(sale, w.deps);
-    expect(outcome).toEqual({
-      status: "failed",
-      kind: "read-back-failed",
-      checks: ["pool-anchor", "pool-creator"],
-    });
-    expect(w.phaseOf(sale)).toBe(SalePhase.Live);
-    // It kept reading for a while, in case a node was only behind.
-    expect(w.clock.sleeps.filter((ms) => ms === 1_000)).toHaveLength(9);
-    expectNothingNamed(outcome);
-  });
-
-  test("what DAMM v2's rounding moves the presale by doesn't fail the read-back; more does", async () => {
-    const w = await world();
-    w.env.boughtOffset = 2n;
-    expect(await launchToken(await w.addSale(DEPOSITS), w.deps)).toEqual({
-      status: "launched",
-    });
-    w.env.boughtOffset = -3n;
-    expect(await launchToken(await w.addSale(DEPOSITS), w.deps)).toEqual({
-      status: "failed",
-      kind: "read-back-failed",
-      checks: ["tokens-bought"],
-    });
-  });
-
   test("a node that is behind after the confirmation: the read-back waits for it", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    // After the launch, the node shows its record only from the third reading on.
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    // After the launch, the node shows the token's pool only from the third
+    // reading on (the read-back asks for it with the accounts that follow
+    // from the token's DLMM Pro record, in one request).
+    const pool = address(sale.token.pool);
     let behind = 0;
     w.rpc.options.beforeLanding = () => {
       behind = 2;
@@ -2802,10 +1968,12 @@ describe("launchToken", () => {
       ...w.deps,
       accounts: {
         ...w.chain.reader,
-        getAccount: async (at) =>
-          at === sale.a.launchRecord && behind-- > 0
-            ? null
-            : w.chain.reader.getAccount(at),
+        getAccounts: async (addresses) => {
+          const read = await w.chain.reader.getAccounts(addresses);
+          return addresses.includes(pool) && behind-- > 0
+            ? read.map((account, i) => (addresses[i] === pool ? null : account))
+            : read;
+        },
       },
     };
     expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
@@ -2813,8 +1981,10 @@ describe("launchToken", () => {
   });
 
   test("an unreadable chain: chain-error, before or after the launch, and the RPC's error stays out", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     w.chain.failReads = true;
     const before = await launchToken(sale, w.deps);
     expect(before).toMatchObject({ status: "failed", kind: "chain-error" });
@@ -2833,8 +2003,10 @@ describe("launchToken", () => {
   });
 
   test("an RPC that doesn't answer: rpc-error, and its URL isn't in the outcome", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     w.rpc.options.down = true;
     const outcome = await launchToken(sale, w.deps);
     expect(outcome).toMatchObject({ status: "failed", kind: "rpc-error" });
@@ -2843,8 +2015,10 @@ describe("launchToken", () => {
   });
 
   test("a payer that can't sign: send-error, nothing simulated or sent", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const deps: LauncherDependencies = {
       ...w.deps,
       sender: {
@@ -2864,7 +2038,9 @@ describe("launchToken", () => {
     expectNothingNamed(outcome);
 
     // The same for a batch of payouts.
-    const { w: v, sale: live } = await launched();
+    const { w: v, sale: live } = await launchedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const simulations = v.rpc.simulations.length;
     const paying = await payOutToken(live, {
       ...v.deps,
@@ -2889,21 +2065,8 @@ describe("launchToken", () => {
 });
 
 describe("simulateLaunch", () => {
-  test("a closed sale's launch, signed and simulated, never sent", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    expect(await simulateLaunch(sale, w.deps)).toEqual({
-      ok: true,
-      unitsConsumed: 201_000n,
-    });
-    expect(w.rpc.simulations).toHaveLength(1);
-    expect(w.rpc.simulations[0].instructions[0].kind).toBe("launch");
-    expect(w.rpc.sends).toHaveLength(0);
-    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
-  });
-
   test("not ok for a sale that isn't closed, a lapsed close, a refusal or an RPC that's down", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const open = await w.addSale(DEPOSITS, SalePhase.Open);
     expect(await simulateLaunch(open, w.deps)).toEqual({
       ok: false,
@@ -2917,7 +2080,9 @@ describe("simulateLaunch", () => {
     expect((await simulateLaunch(lapsed, w.deps)).ok).toBe(false);
     expect(w.rpc.simulations).toHaveLength(0);
 
-    const closed = await w.addSale(DEPOSITS);
+    const closed = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     w.rpc.options.simulationError = () => "refused";
     expect(await simulateLaunch(closed, w.deps)).toEqual({
       ok: false,
@@ -2955,15 +2120,10 @@ const ataOf = async (owner: Address, mint: Address) =>
       tokenProgram: TOKEN_PROGRAM_ADDRESS,
     })
   )[0];
-/** Twenty deposits, all different, the smallest the minimum deposit. */
-const TWENTY = Array.from(
-  { length: 20 },
-  (_, i) => 1_000_000n + BigInt(i) * 37_000_003n
-);
 /** What every depositor of `sale` should hold once paid: their floored share. */
-const sharesOf = (sale: Sale, bought: bigint) =>
+const sharesOf = (sale: BenchSale, bought: bigint) =>
   sale.deposits.map((deposit) => (deposit * bought) / sale.presale);
-async function holdings(w: World, sale: Sale) {
+async function holdings(w: AnyWorld, sale: BenchSale) {
   return Promise.all(
     sale.depositors.map((depositor) => w.held(sale, depositor))
   );
@@ -2971,7 +2131,7 @@ async function holdings(w: World, sale: Sale) {
 
 describe("payOutToken", () => {
   test("each depositor's token account is created in front of the payout, by bench_payer; each gets their floored share and their ticket closes", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const bought = w.record(sale)!.tokensBought;
     const vaultBefore = readTokenAt(
       w.chain.accounts,
@@ -3074,7 +2234,7 @@ describe("payOutToken", () => {
   });
 
   test("twenty depositors: batches of 8, 8 and 4 in the tickets' address order, each within the trace and its budget", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     const bought = w.record(sale)!.tokensBought;
     expect(await payOutToken(sale, w.deps)).toEqual({
       status: "complete",
@@ -3110,7 +2270,7 @@ describe("payOutToken", () => {
   });
 
   test("nothing left to pay: complete, and nothing is sent", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     expect(await payOutToken(sale, w.deps)).toEqual({
       status: "complete",
       paid: 3,
@@ -3124,7 +2284,7 @@ describe("payOutToken", () => {
   });
 
   test("a token that isn't live has nothing to pay; an unknown wallet or another mint is no token", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const closed = await w.addSale(DEPOSITS);
     expect(await payOutToken(closed, w.deps)).toEqual({
       status: "failed",
@@ -3145,7 +2305,7 @@ describe("payOutToken", () => {
   });
 
   test("approveBatch is asked before each batch with the most it can cost; a no stops the payout there", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     const asked: bigint[] = [];
     const outcome = await payOutToken(sale, w.deps, {
       approveBatch: async (cost) => {
@@ -3170,7 +2330,7 @@ describe("payOutToken", () => {
   });
 
   test("a resent batch pays nobody twice: tickets already paid are skipped by the program", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     const bought = w.record(sale)!.tokensBought;
     const all = w.unpaidTickets(sale.mint);
     // The first batch is paid; then a node whose list is behind still names all twenty.
@@ -3190,7 +2350,7 @@ describe("payOutToken", () => {
   });
 
   test("a depositor who already has their token account keeps what's in it and gets their share on top", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const bought = w.record(sale)!.tokensBought;
     const ata = await ataOf(sale.depositors[1], sale.mint);
     w.chain.set({
@@ -3226,7 +2386,7 @@ describe("payOutToken", () => {
   });
 
   test("one depositor whose token account refuses the payout doesn't hold up the others: the batch is paid ticket by ticket", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     const bought = w.record(sale)!.tokensBought;
     // The depositor whose ticket comes first: their associated token account
     // exists, but they gave it to another wallet.
@@ -3282,7 +2442,7 @@ describe("payOutToken", () => {
   });
 
   test("a cluster that refuses every payout: after 16 tickets in a row, each tried alone, the payout stops", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     w.env.payoutsRefused = true;
     const outcome = await payOutToken(sale, w.deps);
     expect(outcome).toEqual({ status: "failed", kind: "refused", paid: 0 });
@@ -3295,7 +2455,7 @@ describe("payOutToken", () => {
   });
 
   test("someone else finished the payout first: ours is refused because the vault is closed, and that is done", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const latestBlockhash = w.rpc.latestBlockhash;
     w.rpc.latestBlockhash = async () => {
       // Between our listing and our simulation, another sender pays everyone.
@@ -3314,7 +2474,7 @@ describe("payOutToken", () => {
   });
 
   test("the same batch landing from someone else just before ours: ours fails on the closed vault, harmlessly", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const bought = w.record(sale)!.tokensBought;
     w.rpc.options.beforeLanding = async (sent) => {
       w.rpc.options.beforeLanding = undefined;
@@ -3333,7 +2493,7 @@ describe("payOutToken", () => {
   });
 
   test("a batch landed when its tickets are gone: a confirmation that never shows doesn't make it sign again", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const blockhashes = w.rpc.blockhashes;
     w.rpc.options = { hideStatus: true, blockhashLifetime: 1 };
     expect(await payOutToken(sale, w.deps)).toEqual({
@@ -3345,7 +2505,7 @@ describe("payOutToken", () => {
   });
 
   test("a batch that doesn't land is signed again with a fresh blockhash and a higher fee", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     // Each blockhash lasts two sends; the third send lands.
     w.rpc.options = { landOnSend: 3, blockhashLifetime: 1 };
     expect(await payOutToken(sale, w.deps)).toEqual({
@@ -3361,7 +2521,7 @@ describe("payOutToken", () => {
   });
 
   test("a batch that never lands: timeout, with what was paid before it", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     // The first batch lands; after it nothing does.
     w.rpc.options.beforeLanding = () => {
       w.rpc.options = { landOnSend: 0, blockhashLifetime: 5 };
@@ -3377,7 +2537,7 @@ describe("payOutToken", () => {
   });
 
   test("bench_payer must cover the next batch's token accounts, or nothing is sent", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const cost = payoutBatchCostLamports(3, TOKEN_ACCOUNT_RENT);
     w.chain.set({
       ...w.chain.accounts.get(w.payer.address)!,
@@ -3398,7 +2558,7 @@ describe("payOutToken", () => {
   });
 
   test("a node that lists no ticket though the record counts some: tickets-missing, nothing sent", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const simulations = w.rpc.simulations.length;
     expect(
       await payOutToken(sale, { ...w.deps, listUnpaidTickets: async () => [] })
@@ -3407,7 +2567,7 @@ describe("payOutToken", () => {
   });
 
   test("a list that is short of the record's count: what it names is paid, the rest waits for the next run", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     const some = w.unpaidTickets(sale.mint).slice(0, 5);
     const sleeps = w.clock.sleeps.length;
     expect(
@@ -3423,7 +2583,7 @@ describe("payOutToken", () => {
   });
 
   test("a node that is behind after the last batch: the final reading waits for the record", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     // The record's count shows as paid only from the third reading after the batch.
     let behind = 0;
     w.rpc.options.beforeLanding = () => {
@@ -3447,7 +2607,7 @@ describe("payOutToken", () => {
   });
 
   test("the tickets' rent goes to the bench_payer the settings name, whoever sends", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     // The settings name another payer than the one this server sends with.
     const registered = (await generateKeyPairSigner()).address;
     w.setSettings({ benchPayer: registered });
@@ -3465,11 +2625,11 @@ describe("payOutToken", () => {
     );
   });
 
-  test("a payout asks for no AMM's config: it goes on though the settings name no DAMM v2 config", async () => {
+  test("a payout asks for no AMM's settings: it goes on without the DLMM Pro settings and with no starting market cap", async () => {
     // A payout names Bench's own accounts only, and takes one thing from
     // the settings: the payer the tickets' rent goes back to.
-    const { w, sale } = await launched();
-    w.setSettings({ dammConfig: SYSTEM_PROGRAM, startingMarketCap: 0n });
+    const { w, sale } = await launchedThree();
+    await w.setDlmmSettings(null);
     expect(await payOutToken(sale, w.deps)).toEqual({
       status: "complete",
       paid: 3,
@@ -3477,7 +2637,7 @@ describe("payOutToken", () => {
   });
 
   test("without the global settings: settings-not-set, and nothing is sent", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const [global] = await findGlobalPda();
     w.chain.accounts.delete(global);
     const sends = w.rpc.sends.length;
@@ -3490,7 +2650,7 @@ describe("payOutToken", () => {
   });
 
   test("an unreadable chain: chain-error, and nothing is sent", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const simulations = w.rpc.simulations.length;
     w.chain.failReads = true;
     const outcome = await payOutToken(sale, w.deps);
@@ -3506,14 +2666,16 @@ describe("payOutToken", () => {
 
 describe("launchAndPayOut: the close's follow-up for one token", () => {
   test("the launch, then the payouts", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     expect(await launchAndPayOut(sale, w.deps)).toEqual({
       launch: { status: "launched" },
       payout: { status: "complete", paid: 3 },
     });
     expect(w.rpc.landed.map((sent) => sent.instructions.at(-1)?.kind)).toEqual([
-      "launch",
+      "dlmm-launch",
       "payout",
     ]);
     // Again: live already, and nothing left to pay.
@@ -3524,7 +2686,7 @@ describe("launchAndPayOut: the close's follow-up for one token", () => {
   });
 
   test("no payout for a token that isn't live", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const open = await w.addSale(DEPOSITS, SalePhase.Open);
     expect(await launchAndPayOut(open, w.deps)).toEqual({
       launch: { status: "failed", kind: "not-closed" },
@@ -3533,21 +2695,25 @@ describe("launchAndPayOut: the close's follow-up for one token", () => {
   });
 
   test("a launch that reads back wrong is live all the same: its depositors are paid", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    w.env.boughtOffset = 5n;
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    launchReadsBackWrong(w);
     const result = await launchAndPayOut(sale, w.deps);
     expect(result.launch).toEqual({
       status: "failed",
       kind: "read-back-failed",
-      checks: ["tokens-bought"],
+      checks: ["pool-creator"],
     });
     expect(result.payout).toEqual({ status: "complete", paid: 3 });
   });
 
   test("followClose: the launch's outcome first, the payouts behind it", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const { launch, settled } = followClose(sale, w.deps);
     expect(await launch).toEqual({ status: "launched" });
     expect(await settled).toEqual({
@@ -3559,7 +2725,7 @@ describe("launchAndPayOut: the close's follow-up for one token", () => {
 
 describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () => {
   /** The relay's launch over a world, and what it handed over to be kept alive and logged. */
-  function followUp(w: World) {
+  function followUp(w: AnyWorld) {
     const kept: Promise<unknown>[] = [];
     const logged: string[] = [];
     const spy = spyOn(console, "error").mockImplementation(
@@ -3579,8 +2745,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   }
 
   test("answers with the launch alone; the payouts are kept alive behind it", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const f = followUp(w);
     try {
       expect(await f.launch(sale)).toBe("launched");
@@ -3589,7 +2757,7 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
       await f.kept[0];
       expect(
         w.rpc.landed.map((sent) => sent.instructions.at(-1)?.kind)
-      ).toEqual(["launch", "payout"]);
+      ).toEqual(["dlmm-launch", "payout"]);
       // Asked again (the same close relayed twice): live already, nothing sent.
       const sent = w.rpc.landed.length;
       expect(await f.launch(sale)).toBe("launched");
@@ -3602,8 +2770,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("requests posted at once share their token's one follow-up: one launch and one payout batch, and each is answered with that launch", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const kept: Promise<unknown>[] = [];
     let made = 0;
     const launch = createCloseFollowUp(
@@ -3624,8 +2794,8 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
     await kept[0];
     const kinds = (sent: { instructions: { kind?: string }[] }[]) =>
       sent.map((one) => one.instructions.at(-1)?.kind);
-    expect(kinds(w.rpc.sends)).toEqual(["launch", "payout"]);
-    expect(kinds(w.rpc.landed)).toEqual(["launch", "payout"]);
+    expect(kinds(w.rpc.sends)).toEqual(["dlmm-launch", "payout"]);
+    expect(kinds(w.rpc.landed)).toEqual(["dlmm-launch", "payout"]);
 
     // Once it has ended, the next request starts a new one, which finds
     // the token live and sends nothing.
@@ -3636,9 +2806,11 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("another token's follow-up isn't held up by one that runs", async () => {
-    const w = await world();
-    const first = await w.addSale(DEPOSITS);
-    const second = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const first = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    const second = await w.addRecordedSale("launch-1");
     const kept: Promise<unknown>[] = [];
     let made = 0;
     const launch = createCloseFollowUp(
@@ -3666,8 +2838,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
       }
     );
     try {
-      const w = await world();
-      const sale = await w.addSale(DEPOSITS);
+      const w = await launchWorld();
+      const sale = await w.addRecordedSale("launch-3", {
+        deposits: RECORDED_DEPOSITS,
+      });
       let made = 0;
       const launch = createCloseFollowUp(
         (work) => kept.push(work),
@@ -3690,15 +2864,17 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("a read-back that failed is launched for the owner, and logged by check name", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    w.env.boughtOffset = 5n;
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    launchReadsBackWrong(w);
     const f = followUp(w);
     try {
       expect(await f.launch(sale)).toBe("launched");
       await f.kept[0];
       expect(f.logged).toEqual([
-        "[close-sale] launch read-back failed: tokens-bought",
+        "[close-sale] launch read-back failed: pool-creator",
       ]);
     } finally {
       f.restore();
@@ -3706,8 +2882,12 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("a launch that failed is failed for now, and logged by kind: no wallet, no mint", async () => {
-    const w = await world({ balance: LAUNCH_MIN_PAYER_LAMPORTS - 1n });
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld({
+      balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
+    });
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const f = followUp(w);
     try {
       expect(await f.launch(sale)).toBe("failed");
@@ -3726,10 +2906,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   test("a launch that can't run on DLMM Pro at all is failed for the owner, and logged by its own kind, for a person to look into", async () => {
     // Someone else's pool where the token's would go, and a pool's creation
     // that makes too many calls by itself.
-    const taken = await dlmmWorld();
+    const taken = await launchWorld();
     const sale = await taken.addRecordedSale("launch-1");
     takePoolAddress(taken, sale);
-    const tooMany = await dlmmWorld();
+    const tooMany = await launchWorld();
     const other = await tooMany.addRecordedSale("launch-1");
     tooMany.env.extraFirstStepCalls = 23;
     for (const [w, token, line] of [
@@ -3749,8 +2929,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("a payout that stops short is logged by kind", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     w.env.payoutsRefused = true;
     const f = followUp(w);
     try {
@@ -3766,8 +2948,10 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
   });
 
   test("a host that can't keep work alive: the launch is still answered, and the follow-up still runs", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const logged: string[] = [];
     const spy = spyOn(console, "error").mockImplementation(
       (...args: unknown[]) => {
@@ -3789,7 +2973,7 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
         await new Promise((resolve) => setTimeout(resolve, 5));
       expect(
         w.rpc.landed.map((sent) => sent.instructions.at(-1)?.kind)
-      ).toEqual(["launch", "payout"]);
+      ).toEqual(["dlmm-launch", "payout"]);
     } finally {
       spy.mockRestore();
     }
@@ -3808,7 +2992,7 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
         (work) => kept.push(work),
         () => Promise.reject(new Error("https://rpc.example/?api-key=secret"))
       );
-      const world0 = await world();
+      const world0 = await launchWorld();
       const sale = await world0.addSale(DEPOSITS);
       // The relay maps a rejection to "failed" (close-sale-relay.ts: launchAfterClose).
       await expect(launch(sale)).rejects.toThrow();
@@ -3824,7 +3008,7 @@ describe("the relay's launch (close-sale-runtime.ts: createCloseFollowUp)", () =
 // ---------------------------------------------------------------- the catch-up job
 
 /** Every account of the chain that `read` recognizes, with its address. */
-function scan<T>(w: World, read: (ledger: Ledger, at: Address) => T | null) {
+function scan<T>(w: AnyWorld, read: (ledger: Ledger, at: Address) => T | null) {
   return [...w.chain.accounts.keys()].flatMap((at) => {
     const value = read(w.chain.accounts, at);
     return value ? [{ at, value }] : [];
@@ -3836,7 +3020,7 @@ function scan<T>(w: World, read: (ledger: Ledger, at: Address) => T | null) {
  * lists as the chain has them at the moment they're asked for. `calls` notes
  * each list, with how many transactions had been sent by then.
  */
-function job(w: World, overrides: Partial<SettleDependencies> = {}) {
+function job(w: AnyWorld, overrides: Partial<SettleDependencies> = {}) {
   const lines: string[] = [];
   const calls: string[] = [];
   const note = (what: string) =>
@@ -3880,13 +3064,6 @@ function job(w: World, overrides: Partial<SettleDependencies> = {}) {
         }))
         .sort((a, b) => (a.address < b.address ? -1 : 1));
     },
-    listPendingRestarts: async (): Promise<PendingRestart[]> => {
-      note("list pending restarts");
-      return scan(w, readRecord)
-        .filter(({ value }) => value.restartPending)
-        .map(({ value }) => ({ mint: value.mint, pool: value.pool }))
-        .sort((a, b) => (a.mint < b.mint ? -1 : 1));
-    },
     listLiveTokens: async (): Promise<TokenRef[]> => {
       note("list live tokens");
       return scan(w, readState)
@@ -3917,10 +3094,15 @@ function expectCountsOnly(lines: string[]) {
 
 const kindsOf = (sents: Sent[]) =>
   sents.map((sent) => sent.instructions[sent.instructions.length - 1].kind);
+/** The token state a launch's transaction names: the third account of `dlmm_create_pool`, the second of `dlmm_launch`. */
+const launchedStateOf = (sent: Sent) =>
+  sent.instructions[0].kind === "dlmm-create-pool"
+    ? sent.instructions[0].accounts[2]
+    : sent.instructions[0].accounts[1];
 const RUN = { mode: "run", maxLamports: SOL } as const;
 
 /** A ticket of `sale` that holds nothing, whose last approval runs out at `expiresAt`. */
-async function addEmptyTicket(w: World, sale: Sale, expiresAt: bigint) {
+async function addEmptyTicket(w: AnyWorld, sale: BenchSale, expiresAt: bigint) {
   const depositor = (await generateKeyPairSigner()).address;
   const ticket = await findTicketAddress(sale.mint, depositor);
   w.chain.set({
@@ -3943,22 +3125,26 @@ async function addEmptyTicket(w: World, sale: Sale, expiresAt: bigint) {
 }
 
 /**
- * A world with something of everything: two closed sales (the second closed
- * earlier), a lapsed close, an open sale with an empty ticket that is due and
- * one that isn't, and a live token whose two depositors aren't paid yet.
+ * A DLMM Pro world with something of everything: two closed sales of the
+ * recorded run (the second closed earlier), a lapsed close, an open sale
+ * with an empty ticket that is due and one that isn't, and a live token of
+ * the recorded run whose two depositors aren't paid yet.
  */
 async function busyWorld() {
-  const w = await world();
-  const later = await w.addSale(DEPOSITS);
-  const earlier = await w.addSale(
-    [SOL, 500_000_000n],
-    SalePhase.Closed,
-    CLOSED_AT - 100n
-  );
+  const w = await launchWorld();
+  const later = await w.addRecordedSale("launch-3", {
+    deposits: RECORDED_DEPOSITS,
+  });
+  const earlier = await w.addRecordedSale("launch-2", {
+    deposits: [300_000_000n, 200_000_000n],
+    closedAt: CLOSED_AT - 100n,
+  });
   const lapsed = await w.addSale([SOL], SalePhase.Closed, NOW - CLOSE_LAPSE);
   const open = await w.addSale([SOL, 0n], SalePhase.Open);
   const notDue = await addEmptyTicket(w, open, NOW + 300n);
-  const live = await w.addSale([SOL, SOL]);
+  const live = await w.addRecordedSale("launch-1", {
+    deposits: [5_000_000n, 5_000_000n],
+  });
   expect(await launchToken(live, w.deps)).toEqual({ status: "launched" });
   // What the job itself sends starts here.
   const sentBefore = w.rpc.sends.length;
@@ -3991,21 +3177,20 @@ describe("settleSales: run", () => {
       "list closed sales (after 1 sends)",
       "list unpaid launches (after 3 sends)",
       "list empty tickets (after 6 sends)",
-      "list pending restarts (after 7 sends)",
       "list live tokens (after 7 sends)",
     ]);
     const landed = b.landed();
     expect(kindsOf(landed)).toEqual([
-      "launch",
-      "launch",
+      "dlmm-launch",
+      "dlmm-launch",
       "payout",
       "payout",
       "payout",
       "close-ticket",
     ]);
     // The sale closed earlier launches first; the lapsed one not at all.
-    expect(landed[0].instructions[0].accounts[2]).toBe(b.earlier.state);
-    expect(landed[1].instructions[0].accounts[2]).toBe(b.later.state);
+    expect(launchedStateOf(landed[0])).toBe(b.earlier.state);
+    expect(launchedStateOf(landed[1])).toBe(b.later.state);
     expect(w.phaseOf(b.lapsed)).toBe(SalePhase.Closed);
     expect(w.phaseOf(b.open)).toBe(SalePhase.Open);
 
@@ -4042,10 +3227,6 @@ describe("settleSales: run", () => {
       dueTickets: 1,
       ticketsClosed: 1,
       ticketCloseFailures: 0,
-      pendingRestarts: 0,
-      reseeded: 0,
-      restartsWaiting: 0,
-      reseedFailures: {},
       collectableTokens: 0,
       collectableLamports: 0n,
       feeReadFailures: 0,
@@ -4061,12 +3242,7 @@ describe("settleSales: run", () => {
     // Two launches, seven token accounts and the fees; the rent of seven
     // tickets, three payout vaults and the empty ticket came back.
     expect(spent).toBe(
-      2n *
-        (DAMM_RENT +
-          LAUNCH_RECORD_RENT +
-          TOKEN_ACCOUNT_RENT +
-          LAMPORTS_PER_SIGNATURE +
-          LAUNCH_PRIORITY_FEE.startLamports) +
+      2n * (DLMM_LAUNCH_RENT + LAUNCH_FEE) +
         7n * TOKEN_ACCOUNT_RENT +
         3n * (LAMPORTS_PER_SIGNATURE + PAYOUT_PRIORITY_FEE.startLamports) -
         7n * TICKET_RENT -
@@ -4083,7 +3259,6 @@ describe("settleSales: run", () => {
       "[settle-sales] payouts: complete 3, incomplete 0, failed 0; tickets paid 7, stuck 0",
       "[settle-sales] empty tickets: 2 (due 1)",
       "[settle-sales] ticket closes: closed 1, failed 0",
-      "[settle-sales] pending restarts: 0",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] spent ${formatSol(spent)} SOL`,
@@ -4118,7 +3293,7 @@ describe("settleSales: run", () => {
     const j = job(b.w);
     const report = await j.run({
       mode: "run",
-      maxLamports: LAUNCH_RESERVE_LAMPORTS - 1n,
+      maxLamports: DLMM_LAUNCH_RESERVE_LAMPORTS - 1n,
     });
     expect(report).toMatchObject({
       ok: false,
@@ -4135,8 +3310,8 @@ describe("settleSales: run", () => {
   test("--max-sol: it stops between two launches, by what bench_payer's balance went down", async () => {
     const b = await busyWorld();
     const j = job(b.w);
-    const report = await j.run({ mode: "run", maxLamports: 30_000_000n });
-    // One launch cost 0.0196 SOL; a second could take it to 0.0406.
+    const report = await j.run({ mode: "run", maxLamports: 50_000_000n });
+    // One launch cost 0.034 SOL; a second could take it to 0.072.
     expect(report).toMatchObject({
       ok: false,
       stopped: "--max-sol reached",
@@ -4144,15 +3319,15 @@ describe("settleSales: run", () => {
       unpaidTokens: 0,
       ticketsPaid: 0,
     });
-    expect(kindsOf(b.landed())).toEqual(["launch"]);
-    expect(report.spentLamports! <= 30_000_000n).toBe(true);
+    expect(kindsOf(b.landed())).toEqual(["dlmm-launch"]);
+    expect(report.spentLamports! <= 50_000_000n).toBe(true);
     expect(j.lines).toContain(
       "[settle-sales] launches: launched 1, already live 0, failed 0"
     );
   });
 
   test("--max-sol: it stops between two batches of a payout", async () => {
-    const { w, sale } = await launched(TWENTY);
+    const { w, sale } = await launchedTwenty();
     const j = job(w);
     // A batch of eight can take 0.0121 SOL; the first really took 0.0018
     // (the tickets' rent came back).
@@ -4184,9 +3359,9 @@ describe("settleSales: run", () => {
   test("one sale's refused launch doesn't hold up the others", async () => {
     const b = await busyWorld();
     b.w.rpc.options.simulationError = (sent) =>
-      sent.instructions[0].kind === "launch" &&
-      sent.instructions[0].accounts[2] === b.earlier.state
-        ? { InstructionError: [0, { Custom: 6052 }] }
+      sent.instructions[0].kind === "dlmm-create-pool" &&
+      launchedStateOf(sent) === b.earlier.state
+        ? { InstructionError: [0, { Custom: 6053 }] }
         : null;
     const j = job(b.w);
     const report = await j.run(RUN);
@@ -4211,9 +3386,11 @@ describe("settleSales: run", () => {
   });
 
   test("a failure the next sale would meet too stops the job: bench_payer too low for a launch", async () => {
-    const w = await world({ balance: LAUNCH_MIN_PAYER_LAMPORTS - 1n });
-    await w.addSale(DEPOSITS);
-    await w.addSale([SOL]);
+    const w = await launchWorld({
+      balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
+    });
+    await w.addRecordedSale("launch-3", { deposits: RECORDED_DEPOSITS });
+    await w.addRecordedSale("launch-1");
     const j = job(w);
     const report = await j.run(RUN);
     expect(report).toMatchObject({
@@ -4260,7 +3437,7 @@ describe("settleSales: run", () => {
   });
 
   test("a listed record whose token can't be found is counted, and the others are still paid", async () => {
-    const { w, sale } = await launched();
+    const { w, sale } = await launchedThree();
     const j = job(w);
     const listUnpaidLaunches = j.deps.listUnpaidLaunches;
     j.deps.listUnpaidLaunches = async () => [
@@ -4282,8 +3459,10 @@ describe("settleSales: run", () => {
   });
 
   test("a token launched in this run is paid out even if the node doesn't list its record yet", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const j = job(w, { listUnpaidLaunches: async () => [] });
     const report = await j.run(RUN);
     expect(report).toMatchObject({
@@ -4298,8 +3477,10 @@ describe("settleSales: run", () => {
   });
 
   test("a sale another sender launched meanwhile counts as already live, and its depositors are paid", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     const j = job(w);
     // Listed as closed; live by the time the job gets to it.
     const listClosedSales = j.deps.listClosedSales;
@@ -4322,16 +3503,18 @@ describe("settleSales: run", () => {
   });
 
   test("a launch that reads back wrong is counted by its checks, and its depositors are still paid", async () => {
-    const w = await world();
-    const sale = await w.addSale(DEPOSITS);
-    w.env.boughtOffset = 9n;
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
+    launchReadsBackWrong(w);
     const j = job(w);
     const report = await j.run(RUN);
     expect(report).toMatchObject({
       ok: false,
       launched: 0,
       launchFailures: { "read-back-failed": 1 },
-      failedChecks: { "tokens-bought": 1 },
+      failedChecks: { "pool-creator": 1 },
       payoutsComplete: 1,
       ticketsPaid: 3,
     });
@@ -4341,7 +3524,7 @@ describe("settleSales: run", () => {
       "[settle-sales] launch failed: read-back-failed 1"
     );
     expect(j.lines).toContain(
-      "[settle-sales] read-back failed: tokens-bought 1"
+      "[settle-sales] read-back failed: pool-creator 1"
     );
     expectCountsOnly(j.lines);
   });
@@ -4378,9 +3561,13 @@ describe("settleSales: run", () => {
   });
 
   test("a token whose payouts the cluster refuses is counted, and doesn't hold up the others", async () => {
-    const w = await world();
-    const refused = await w.addSale(TWENTY);
-    const fine = await w.addSale(DEPOSITS);
+    const w = await launchWorld();
+    const refused = await w.addRecordedSale("launch-2", {
+      deposits: RECORDED_TWENTY,
+    });
+    const fine = await w.addRecordedSale("launch-3", {
+      deposits: RECORDED_DEPOSITS,
+    });
     for (const sale of [refused, fine])
       expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
     // Every payout of the first token is refused, whoever's ticket it is.
@@ -4412,7 +3599,7 @@ describe("settleSales: run", () => {
 
   test("an empty ticket is due a minute after its last approval expired; one that changed since it was listed is left alone", async () => {
     expect(TICKET_DUE_MARGIN_SECONDS).toBe(60n);
-    const w = await world();
+    const w = await launchWorld();
     const open = await w.addSale([SOL], SalePhase.Open);
     const expired = await addEmptyTicket(w, open, NOW - 61n);
     // The cluster's clock may trail this machine's: not yet.
@@ -4457,7 +3644,7 @@ describe("settleSales: run", () => {
 
   test("a ticket close that fails is counted and the next is tried; three in a row stop the job", async () => {
     expect(TICKET_CLOSE_FAILURE_LIMIT).toBe(3);
-    const five = async (w: World) => {
+    const five = async (w: AnyWorld) => {
       const open = await w.addSale([SOL], SalePhase.Open);
       const tickets: Address[] = [];
       for (let i = 0; i < 5; i++)
@@ -4467,7 +3654,7 @@ describe("settleSales: run", () => {
     const refusal = { InstructionError: [0, { Custom: 6049 }] };
 
     // The cluster refuses the second ticket's close, and only that one.
-    const w = await world();
+    const w = await launchWorld();
     const tickets = await five(w);
     w.rpc.options.simulationError = (sent) =>
       sent.instructions[0].accounts[2] === tickets[1] ? refusal : null;
@@ -4492,7 +3679,7 @@ describe("settleSales: run", () => {
     );
 
     // Every close refused: after three, the job stops.
-    const v = await world();
+    const v = await launchWorld();
     await five(v);
     v.rpc.options.simulationError = () => refusal;
     const k = job(v);
@@ -4523,7 +3710,7 @@ describe("settleSales: run", () => {
       "[settle-sales] stopped: preflight: the global settings name another bench_payer",
     ]);
 
-    const w = await world();
+    const w = await launchWorld();
     expect(await checkSettlePreflight(w.deps)).toEqual({ ok: true });
     const [global] = await findGlobalPda();
     const settings = w.chain.accounts.get(global)!;
@@ -4540,7 +3727,7 @@ describe("settleSales: run", () => {
     });
     // The launch settings aren't asked for: before launches open, the job
     // still closes empty tickets.
-    const early = await world({ settings: false });
+    const early = await launchWorld({ settings: false });
     expect(await checkSettlePreflight(early.deps)).toEqual({ ok: true });
   });
 
@@ -4589,13 +3776,13 @@ describe("settleSales: dry run", () => {
     expect(w.balance()).toBe(balance);
     // Each launch a run would send, signed and simulated: the older close first.
     const simulated = b.simulated();
-    expect(kindsOf(simulated)).toEqual(["launch", "launch"]);
-    expect(simulated[0].instructions[0].accounts[2]).toBe(b.earlier.state);
+    expect(kindsOf(simulated)).toEqual(["dlmm-launch", "dlmm-launch"]);
+    expect(launchedStateOf(simulated[0])).toBe(b.earlier.state);
 
     // Two launches; payouts for their five depositors and the two waiting;
     // one ticket to close.
     const cost =
-      2n * LAUNCH_RESERVE_LAMPORTS +
+      2n * DLMM_LAUNCH_RESERVE_LAMPORTS +
       payoutBatchCostLamports(2, TOKEN_ACCOUNT_RENT) +
       payoutBatchCostLamports(3, TOKEN_ACCOUNT_RENT) +
       payoutBatchCostLamports(2, TOKEN_ACCOUNT_RENT) +
@@ -4621,10 +3808,6 @@ describe("settleSales: dry run", () => {
       dueTickets: 1,
       ticketsClosed: 0,
       ticketCloseFailures: 0,
-      pendingRestarts: 0,
-      reseeded: 0,
-      restartsWaiting: 0,
-      reseedFailures: {},
       collectableTokens: 0,
       collectableLamports: 0n,
       feeReadFailures: 0,
@@ -4644,7 +3827,6 @@ describe("settleSales: dry run", () => {
       "[settle-sales] launch simulations: ok 2, failed 0",
       "[settle-sales] tokens with unpaid tickets: 1 (2 tickets)",
       "[settle-sales] empty tickets: 2 (due 1)",
-      "[settle-sales] pending restarts: 0",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
@@ -4655,7 +3837,7 @@ describe("settleSales: dry run", () => {
   test("a launch the cluster would refuse, or a balance short of the cost: not ok, still nothing sent", async () => {
     const b = await busyWorld();
     b.w.rpc.options.simulationError = (sent) =>
-      sent.instructions[0].accounts[2] === b.later.state ? "refused" : null;
+      launchedStateOf(sent) === b.later.state ? "refused" : null;
     const j = job(b.w);
     const report = await j.run({ mode: "dry-run" });
     expect(report).toMatchObject({
@@ -4668,15 +3850,19 @@ describe("settleSales: dry run", () => {
     );
 
     // Enough for the launch's cost, but not for the budget it has to lend.
-    const poor = await world({ balance: 60_000_000n });
-    await poor.addSale(DEPOSITS);
+    const poor = await launchWorld({
+      balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
+    });
+    await poor.addRecordedSale("launch-3", { deposits: RECORDED_DEPOSITS });
     const k = job(poor);
     const short = await k.run({ mode: "dry-run" });
     expect(short).toMatchObject({
       ok: false,
       simulations: { ok: 1, failed: 0 },
     });
-    expect(short.estimatedLamports! < 60_000_000n).toBe(true);
+    expect(short.estimatedLamports! < DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n).toBe(
+      true
+    );
     expect(k.lines.at(-1)).toBe(
       "[settle-sales] bench_payer's balance doesn't cover it"
     );
@@ -4684,7 +3870,7 @@ describe("settleSales: dry run", () => {
   });
 
   test("nothing to do: ok, at no cost", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const j = job(w);
     expect(await j.run({ mode: "dry-run" })).toMatchObject({
       ok: true,
@@ -4699,7 +3885,6 @@ describe("settleSales: dry run", () => {
       "[settle-sales] closed sales: 0 (to launch 0, lapsed 0)",
       "[settle-sales] tokens with unpaid tickets: 0 (0 tickets)",
       "[settle-sales] empty tickets: 0 (due 0)",
-      "[settle-sales] pending restarts: 0",
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
       "[settle-sales] fees collected: 0 SOL (no treasury is set)",
       "[settle-sales] cost: at most about 0 SOL; bench_payer holds 10 SOL",
@@ -4710,7 +3895,10 @@ describe("settleSales: dry run", () => {
 // ---------------------------------------------------------------- after a pull
 
 /** The settings with a treasury, which holds `lamports` already (a multisig's vault does). */
-async function setTreasury(w: World, lamports: bigint = SOL): Promise<Address> {
+async function setTreasury(
+  w: AnyWorld,
+  lamports: bigint = SOL
+): Promise<Address> {
   const treasury = (await generateKeyPairSigner()).address;
   const [global] = await findGlobalPda();
   setData(
@@ -4728,7 +3916,7 @@ async function setTreasury(w: World, lamports: bigint = SOL): Promise<Address> {
 }
 
 /** Bench's share of the fees as pulls leave it: `lamports` above the account's rent minimum. */
-async function fundBenchFees(w: World, lamports: bigint): Promise<Address> {
+async function fundBenchFees(w: AnyWorld, lamports: bigint): Promise<Address> {
   const [benchFees] = await findBenchFeesPda();
   const held = w.chain.accounts.get(benchFees)?.lamports ?? 0n;
   credit(
@@ -4739,145 +3927,12 @@ async function fundBenchFees(w: World, lamports: bigint): Promise<Address> {
   return benchFees;
 }
 
-const lamportsAt = (w: World, at: Address) =>
+const lamportsAt = (w: AnyWorld, at: Address) =>
   w.chain.accounts.get(at)?.lamports ?? 0n;
-
-describe("reseedToken: the restart a pull left behind", () => {
-  test("nothing owed: nothing is simulated or sent", async () => {
-    const { w, sale } = await launched();
-    const sends = w.rpc.sends.length;
-    const simulations = w.rpc.simulations.length;
-    expect(await reseedToken(sale.mint, w.deps)).toEqual({
-      status: "not-pending",
-    });
-    // A token that isn't live has no launch record at all.
-    const closed = await w.addSale([SOL]);
-    expect(await reseedToken(closed.mint, w.deps)).toEqual({
-      status: "not-pending",
-    });
-    expect(w.rpc.sends).toHaveLength(sends);
-    expect(w.rpc.simulations).toHaveLength(simulations);
-  });
-
-  test("while the price isn't back at the minimum the program refuses: not yet, at no cost", async () => {
-    const { w, sale } = await launched();
-    patchRecord(w, sale, { restartPending: true });
-    const balance = w.balance();
-    const sends = w.rpc.sends.length;
-    const simulations = w.rpc.simulations.length;
-
-    expect(await reseedToken(sale.mint, w.deps)).toEqual({ status: "not-yet" });
-    // Simulated once, never sent: the refusal costs nothing.
-    expect(w.rpc.simulations).toHaveLength(simulations + 1);
-    expect(w.rpc.sends).toHaveLength(sends);
-    expect(w.balance()).toBe(balance);
-    expect(w.record(sale)?.restartPending).toBe(true);
-  });
-
-  test("once the price is there: one transaction of bench_payer's, and the restart isn't owed anymore", async () => {
-    const { w, sale } = await launched();
-    patchRecord(w, sale, { restartPending: true });
-    w.env.priceAtMinimum.add(sale.mint);
-    const balance = w.balance();
-    const landedBefore = w.rpc.landed.length;
-
-    expect(await reseedToken(sale.mint, w.deps)).toEqual({
-      status: "reseeded",
-    });
-    expect(w.record(sale)?.restartPending).toBe(false);
-
-    const [sent] = w.rpc.landed.slice(landedBefore);
-    expect(sent.version).toBe(1);
-    expect(sent.feePayer).toBe(w.payer.address);
-    expect(sent.signers).toEqual([w.payer.address]);
-    expect(sent.config).toEqual({
-      computeUnitLimit: RESEED_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: RESEED_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-      priorityFeeLamports: RESEED_PRIORITY_FEE.startLamports,
-    });
-    expect(sent.instructions).toHaveLength(1);
-    const [reseed] = sent.instructions;
-    expect(reseed.kind).toBe("reseed");
-    // The payer, the token's state and record, its mint; the pool and the position of the record.
-    expect(reseed.accounts.slice(0, 4)).toEqual([
-      w.payer.address,
-      sale.state,
-      sale.a.launchRecord,
-      sale.mint,
-    ]);
-    expect(reseed.accounts[9]).toBe(sale.a.pool);
-    expect(reseed.accounts[10]).toBe(sale.a.position);
-    // It cost the fee and its priority fee, nothing else.
-    expect(balance - w.balance()).toBe(
-      LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.startLamports
-    );
-
-    // Again: nothing is owed.
-    expect(await reseedToken(sale.mint, w.deps)).toEqual({
-      status: "not-pending",
-    });
-  });
-
-  test("a restart that lands late still counts, and the priority fee rises until it does", async () => {
-    const { w, sale } = await launched();
-    patchRecord(w, sale, { restartPending: true });
-    w.env.priceAtMinimum.add(sale.mint);
-    w.rpc.options.blockhashLifetime = 3;
-    w.rpc.forgetSends();
-    // The first blockhash's sends are all lost; under the second it lands.
-    w.rpc.options.landOnSend = 5;
-    const landedBefore = w.rpc.landed.length;
-    expect(await reseedToken(sale.mint, w.deps)).toEqual({
-      status: "reseeded",
-    });
-    const [sent] = w.rpc.landed.slice(landedBefore);
-    expect(sent.config.priorityFeeLamports).toBeGreaterThan(
-      RESEED_PRIORITY_FEE.startLamports
-    );
-    expect(sent.config.priorityFeeLamports).toBeLessThanOrEqual(
-      RESEED_PRIORITY_FEE.maxLamports
-    );
-  });
-
-  test("what goes wrong is a kind, and names nothing", async () => {
-    const { w, sale } = await launched();
-    patchRecord(w, sale, { restartPending: true });
-    w.env.priceAtMinimum.add(sale.mint);
-
-    // Another refusal than "not yet".
-    w.rpc.options.simulationError = () => ({
-      InstructionError: [0, { Custom: 3012 }],
-    });
-    const refused = await reseedToken(sale.mint, w.deps);
-    expect(refused).toEqual({ status: "failed", kind: "simulation-failed" });
-    w.rpc.options.simulationError = undefined;
-
-    // The RPC doesn't answer.
-    w.rpc.options.down = true;
-    const down = await reseedToken(sale.mint, w.deps);
-    expect(down).toEqual({ status: "failed", kind: "rpc-error" });
-    w.rpc.options.down = false;
-
-    // The chain can't be read.
-    w.chain.failReads = true;
-    const unread = await reseedToken(sale.mint, w.deps);
-    expect(unread).toEqual({ status: "failed", kind: "chain-error" });
-    w.chain.failReads = false;
-
-    // A record whose token can't be found.
-    w.chain.accounts.delete(sale.a.tokenVault);
-    const lost = await reseedToken(sale.mint, w.deps);
-    expect(lost).toEqual({ status: "failed", kind: "no-token" });
-
-    for (const outcome of [refused, down, unread, lost])
-      expectNothingNamed(outcome);
-    expect(w.record(sale)?.restartPending).toBe(true);
-  });
-});
 
 describe("sweepTreasury: Bench's share of the fees", () => {
   test("without a treasury nothing is forwarded", async () => {
-    const w = await world();
+    const w = await launchWorld();
     await fundBenchFees(w, SOL);
     expect(await readCollectedFees(w.deps)).toEqual({
       treasury: null,
@@ -4888,7 +3943,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   });
 
   test("below the threshold the fees wait: a sweep costs a fee", async () => {
-    const w = await world();
+    const w = await launchWorld();
     await setTreasury(w);
     expect(await sweepTreasury(w.deps)).toEqual({
       status: "below-threshold",
@@ -4904,7 +3959,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   });
 
   test("from the threshold on: everything above the rent minimum goes to the treasury in the settings", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const treasury = await setTreasury(w);
     const benchFees = await fundBenchFees(w, SWEEP_MIN_LAMPORTS + 123n);
     const balance = w.balance();
@@ -4937,7 +3992,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   });
 
   test("the threshold can be set", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const treasury = await setTreasury(w);
     await fundBenchFees(w, 10_000n);
     expect(await sweepTreasury(w.deps, { minLamports: 10_001n })).toEqual({
@@ -4952,7 +4007,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   });
 
   test("an empty treasury isn't sent less than its rent minimum: the program would refuse", async () => {
-    const w = await world();
+    const w = await launchWorld();
     const treasury = await setTreasury(w, 0n);
     await fundBenchFees(w, rentFor(0) - 1n);
     expect(await sweepTreasury(w.deps, { minLamports: 1n })).toEqual({
@@ -4972,7 +4027,7 @@ describe("sweepTreasury: Bench's share of the fees", () => {
   });
 
   test("an RPC that doesn't answer, a chain that can't be read: a kind, nothing else", async () => {
-    const w = await world();
+    const w = await launchWorld();
     await setTreasury(w);
     await fundBenchFees(w, SOL);
     w.rpc.options.down = true;
@@ -4987,132 +4042,8 @@ describe("sweepTreasury: Bench's share of the fees", () => {
 });
 
 describe("settleSales: restarts and fees", () => {
-  /** Two live tokens whose pulls left a restart: one whose price is back at the minimum, one not; and fees to forward. */
-  async function afterPulls() {
-    const w = await world();
-    const ready = await w.addSale([SOL]);
-    const waiting = await w.addSale([SOL]);
-    const fine = await w.addSale([SOL]);
-    for (const sale of [ready, waiting, fine]) {
-      expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
-      expect((await payOutToken(sale, w.deps)).status).toBe("complete");
-    }
-    patchRecord(w, ready, { restartPending: true });
-    patchRecord(w, waiting, { restartPending: true });
-    w.env.priceAtMinimum.add(ready.mint);
-    const treasury = await setTreasury(w);
-    const benchFees = await fundBenchFees(w, 2n * SOL);
-    const sentBefore = w.rpc.landed.length;
-    return {
-      w,
-      ready,
-      waiting,
-      fine,
-      treasury,
-      benchFees,
-      landed: () => w.rpc.landed.slice(sentBefore),
-    };
-  }
-
-  test("a run restarts what the program allows and forwards the fees, after everything else", async () => {
-    const a = await afterPulls();
-    const { w } = a;
-    const start = w.balance();
-    const j = job(w);
-    const report = await j.run(RUN);
-
-    expect(j.calls.map((call) => call.split(" (")[0])).toEqual([
-      "list closed sales",
-      "list unpaid launches",
-      "list empty tickets",
-      "list pending restarts",
-      "list live tokens",
-    ]);
-    expect(kindsOf(a.landed())).toEqual(["reseed", "sweep-treasury"]);
-    expect(w.record(a.ready)?.restartPending).toBe(false);
-    // The program said "not yet" for the other; the next run asks again.
-    expect(w.record(a.waiting)?.restartPending).toBe(true);
-    expect(lamportsAt(w, a.treasury)).toBe(3n * SOL);
-    expect(lamportsAt(w, a.benchFees)).toBe(rentFor(0));
-
-    const spent = start - w.balance();
-    expect(spent).toBe(
-      LAMPORTS_PER_SIGNATURE +
-        RESEED_PRIORITY_FEE.startLamports +
-        LAMPORTS_PER_SIGNATURE
-    );
-    expect(report).toMatchObject({
-      mode: "run",
-      ok: true,
-      pendingRestarts: 2,
-      reseeded: 1,
-      restartsWaiting: 1,
-      reseedFailures: {},
-      feesCollectedLamports: 2n * SOL,
-      feesSweptLamports: 2n * SOL,
-      spentLamports: spent,
-    });
-    expect(report.sweepFailure).toBeUndefined();
-    expect(j.lines.slice(-6)).toEqual([
-      "[settle-sales] pending restarts: 2",
-      "[settle-sales] restarts: done 1, waiting for the price 1, failed 0",
-      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
-      "[settle-sales] fees collected: 2 SOL (due to be forwarded)",
-      "[settle-sales] fees forwarded: 2 SOL",
-      `[settle-sales] spent ${formatSol(spent)} SOL`,
-    ]);
-    expectCountsOnly(j.lines);
-
-    // The next run: one restart still waits, and there is nothing to forward.
-    const again = job(w);
-    const second = await again.run(RUN);
-    expect(second).toMatchObject({
-      ok: true,
-      pendingRestarts: 1,
-      reseeded: 0,
-      restartsWaiting: 1,
-      feesCollectedLamports: 0n,
-      feesSweptLamports: 0n,
-    });
-    expect(again.lines).toContain(
-      "[settle-sales] fees collected: 0 SOL (forwarded from 0.05 SOL)"
-    );
-  });
-
-  test("a dry run counts them, adds their cost, and sends nothing", async () => {
-    const a = await afterPulls();
-    const { w } = a;
-    const balance = w.balance();
-    const j = job(w);
-    const report = await j.run({ mode: "dry-run" });
-
-    const cost =
-      2n * (LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports) +
-      LAMPORTS_PER_SIGNATURE;
-    expect(report).toMatchObject({
-      mode: "dry-run",
-      ok: true,
-      pendingRestarts: 2,
-      reseeded: 0,
-      restartsWaiting: 0,
-      feesCollectedLamports: 2n * SOL,
-      feesSweptLamports: 0n,
-      estimatedLamports: cost,
-    });
-    expect(j.lines.slice(-4)).toEqual([
-      "[settle-sales] pending restarts: 2",
-      "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 0 (0 SOL)",
-      "[settle-sales] fees collected: 2 SOL (due to be forwarded)",
-      `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
-    ]);
-    expect(a.landed()).toHaveLength(0);
-    expect(w.balance()).toBe(balance);
-    expect(w.record(a.ready)?.restartPending).toBe(true);
-    expect(lamportsAt(w, a.treasury)).toBe(SOL);
-  });
-
   test("fees with no treasury to send them to: said, and the job isn't ok", async () => {
-    const w = await world();
+    const w = await launchWorld();
     await fundBenchFees(w, SOL);
     const j = job(w);
     const report = await j.run(RUN);
@@ -5125,101 +4056,71 @@ describe("settleSales: restarts and fees", () => {
     );
     expect(w.rpc.sends).toHaveLength(0);
   });
-
-  test("one token's failed restart doesn't hold up the next, nor the fees", async () => {
-    const a = await afterPulls();
-    const { w } = a;
-    w.env.priceAtMinimum.add(a.waiting.mint);
-    // The first restart listed (by mint) is refused for a reason of its own.
-    const [first] = [a.ready, a.waiting].sort((x, y) =>
-      x.mint < y.mint ? -1 : 1
-    );
-    w.rpc.options.simulationError = (sent) =>
-      sent.instructions[0].kind === "reseed" &&
-      sent.instructions[0].accounts[3] === first.mint
-        ? { InstructionError: [0, { Custom: 3012 }] }
-        : undefined;
-    const j = job(w);
-    const report = await j.run(RUN);
-    expect(report).toMatchObject({
-      ok: false,
-      pendingRestarts: 2,
-      reseeded: 1,
-      restartsWaiting: 0,
-      reseedFailures: { "simulation-failed": 1 },
-      feesSweptLamports: 2n * SOL,
-    });
-    expect(report.stopped).toBeUndefined();
-    expect(j.lines).toContain(
-      "[settle-sales] restart failed: simulation-failed 1"
-    );
-    expect(w.record(first)?.restartPending).toBe(true);
-    expectCountsOnly(j.lines);
-  });
-
-  test("--max-sol: no restart is sent that could take bench_payer past it", async () => {
-    const a = await afterPulls();
-    const { w } = a;
-    const j = job(w);
-    const report = await j.run({
-      mode: "run",
-      maxLamports:
-        LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports - 1n,
-    });
-    expect(report.stopped).toBe("--max-sol reached");
-    expect(report.reseeded).toBe(0);
-    expect(a.landed()).toHaveLength(0);
-    expect(w.record(a.ready)?.restartPending).toBe(true);
-  });
 });
 
 // ---------------------------------------------------------------- Bench's half of the fees
 
-/** Trading since the position's fees were last claimed: `lamports` more are pending in it. */
-function addFees(w: World, sale: Sale, lamports: bigint) {
-  const position = decodeDammPosition(
-    w.chain.accounts.get(sale.a.position)!.data
+/** The mint a `dlmm_collect_fees` names. */
+const collectedMint = (sent: Sent) =>
+  sent.instructions[0].kind === "dlmm-collect-fees"
+    ? sent.instructions[0].accounts[4]
+    : undefined;
+
+/** Fees in SOL come into `sale`'s position on DLMM Pro: pending in its first slot, as DLMM Pro counts a slot's fees when it touches them. */
+function addDlmmFees(w: AnyWorld, sale: RecordedSale, lamports: bigint) {
+  const at = address(sale.token.position);
+  const data = Uint8Array.from(w.chain.accounts.get(at)!.data);
+  const view = new DataView(data.buffer);
+  const pendingAt = POSITION_HEADER_SIZE + SLOT_AT.pendingY;
+  view.setBigUint64(
+    pendingAt,
+    view.getBigUint64(pendingAt, true) + lamports,
+    true
   );
-  patchPosition(w, sale, { feeBPending: position.feeBPending + lamports });
+  setData(w.chain.accounts, at, data);
 }
 
-/** What `sale`'s position is owed right now, by the chain's own count. */
-const feesIn = (w: World, sale: Sale) =>
-  feesOwed(
-    decodeDammPool(w.chain.accounts.get(sale.a.pool)!.data),
-    decodeDammPosition(w.chain.accounts.get(sale.a.position)!.data)
-  );
+/** What `sale`'s position on DLMM Pro is owed right now, by the chain's own count. */
+const dlmmFeesIn = (w: AnyWorld, sale: RecordedSale) =>
+  dlmmFeesOwed(w.chain.accounts, sale.token).lamports;
 
 /**
- * Someone else's claim of `sale`'s fees, as each of the program's three makes
- * it: the position is owed nothing, Bench's half is in the program's fee
- * account and the owner's in the token's SOL vault.
+ * Someone else's claim of `sale`'s fees on DLMM Pro, as each of the
+ * program's DLMM Pro instructions makes it: the position is owed nothing,
+ * Bench's half is in the program's fee account and the owner's in the
+ * token's SOL vault.
  */
-async function claimedElsewhere(w: World, sale: Sale) {
-  const fees = feesIn(w, sale);
+async function dlmmClaimedElsewhere(w: AnyWorld, sale: RecordedSale) {
+  const fees = dlmmFeesIn(w, sale);
   const [benchFees] = await findBenchFeesPda();
-  patchPosition(w, sale, {
-    feeBPerTokenCheckpoint: decodeDammPool(
-      w.chain.accounts.get(sale.a.pool)!.data
-    ).feeBPerLiquidity,
-    feeBPending: 0n,
-  });
+  setData(
+    w.chain.accounts,
+    address(sale.token.position),
+    dlmmPaidOut(w.chain.accounts, sale.token)
+  );
   credit(w.chain.accounts, benchFees, fees / 2n);
   credit(w.chain.accounts, sale.a.saleVault, fees - fees / 2n);
 }
 
 /**
- * `count` live tokens, in mint order (the order the job lists them in), with
- * their depositors paid; a treasury; and the program's fee account at its
- * rent minimum, as `set_treasury` leaves it.
+ * `count` live tokens of the recorded run on DLMM Pro, in mint order (the
+ * order the job lists them in), with their depositors paid; a treasury; and
+ * the program's fee account at its rent minimum, as `set_treasury` leaves
+ * it. A launch leaves its own buy's fee in the position: here it was
+ * claimed and swept already, so each position starts owed nothing.
  */
-async function liveWorld(count = 1) {
-  const w = await world();
-  const tokens: Sale[] = [];
+async function dlmmLiveWorld(count = 1) {
+  const w = await launchWorld();
+  const tokens: RecordedSale[] = [];
   for (let i = 0; i < count; i++) {
-    const sale = await w.addSale([SOL]);
+    const sale = await w.addRecordedSale(`launch-${i}`);
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
     expect((await payOutToken(sale, w.deps)).status).toBe("complete");
+    setData(
+      w.chain.accounts,
+      address(sale.token.position),
+      dlmmPaidOut(w.chain.accounts, sale.token)
+    );
     tokens.push(sale);
   }
   tokens.sort((a, b) => (a.mint < b.mint ? -1 : 1));
@@ -5240,16 +4141,42 @@ async function liveWorld(count = 1) {
   };
 }
 
-/** The mint a `collect_fees` names. */
-const collectedMint = (sent: Sent) =>
-  sent.instructions[0].kind === "collect-fees"
-    ? sent.instructions[0].accounts[3]
-    : undefined;
+describe("collectFees on DLMM Pro: Bench's half of a token's fees", () => {
+  test("the made-up chain's fees are written where dlmm/accounts.ts reads them", async () => {
+    const f = await dlmmLiveWorld();
+    const { w } = f;
+    const [sale] = f.tokens;
+    addDlmmFees(w, sale, 123_456_789n);
+    const position = decodeDlmmPositionArray(
+      w.chain.accounts.get(address(sale.token.position))!.data
+    );
+    expect(position.slots).toHaveLength(1);
+    expect(position.slots[0].feePendingY).toBe(123_456_789n);
+    expect(position.slots[0].feePendingX).toBe(0n);
+    // Paid out, every slot's checkpoints are the growth inside the range.
+    const { insideY } = dlmmFeesOwed(w.chain.accounts, sale.token);
+    const paid = decodeDlmmPositionArray(
+      dlmmPaidOut(w.chain.accounts, sale.token)
+    ).slots[0];
+    expect(paid.feePendingY).toBe(0n);
+    expect(paid.feeGrowthCheckpointY).toBe(insideY);
+    // The pool's count of the fees it took in SOL.
+    const at = address(sale.token.pool);
+    const before = decodeDlmmPool(w.chain.accounts.get(at)!.data);
+    writeAt(
+      w,
+      at,
+      POOL_FEE_GROWTH_Y_AT,
+      u128Bytes(before.feeGrowthGlobalY + 7n)
+    );
+    expect(
+      decodeDlmmPool(w.chain.accounts.get(at)!.data).feeGrowthGlobalY
+    ).toBe(before.feeGrowthGlobalY + 7n);
+  });
 
-describe("collectFees: Bench's half of a token's fees", () => {
   test("below the minimum the fees stay in the position: a collection costs a fee", async () => {
     expect(COLLECT_MIN_LAMPORTS).toBe(10_000_000n);
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
     // No fees at all.
@@ -5258,7 +4185,7 @@ describe("collectFees: Bench's half of a token's fees", () => {
       lamports: 0n,
     });
     // One lamport short of the minimum for Bench: the odd lamport is the owner's.
-    addFees(w, sale, 2n * COLLECT_MIN_LAMPORTS - 1n);
+    addDlmmFees(w, sale, 2n * COLLECT_MIN_LAMPORTS - 1n);
     expect(await readCollectableFees(sale, w.deps)).toBe(
       COLLECT_MIN_LAMPORTS - 1n
     );
@@ -5268,15 +4195,15 @@ describe("collectFees: Bench's half of a token's fees", () => {
     });
     expect(f.simulated()).toHaveLength(0);
     expect(f.sent()).toHaveLength(0);
-    expect(feesIn(w, sale)).toBe(2n * COLLECT_MIN_LAMPORTS - 1n);
+    expect(dlmmFeesIn(w, sale)).toBe(2n * COLLECT_MIN_LAMPORTS - 1n);
     expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0));
   });
 
   test("from the minimum on: one transaction of bench_payer's; Bench's half goes to the program's fee account, the owner's waits in the token's SOL vault", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    addFees(w, sale, 2n * COLLECT_MIN_LAMPORTS + 1n);
+    addDlmmFees(w, sale, 2n * COLLECT_MIN_LAMPORTS + 1n);
     const balance = w.balance();
     const vault = lamportsAt(w, sale.a.saleVault);
     expect(vault).toBe(rentFor(0));
@@ -5292,20 +4219,21 @@ describe("collectFees: Bench's half of a token's fees", () => {
       vault + COLLECT_MIN_LAMPORTS + 1n
     );
     expect(lamportsAt(w, sale.owner)).toBe(0n);
-    expect(feesIn(w, sale)).toBe(0n);
+    expect(dlmmFeesIn(w, sale)).toBe(0n);
 
     expect(f.landed()).toHaveLength(1);
     const [sent] = f.landed();
     expect(sent.version).toBe(1);
     expect(sent.feePayer).toBe(w.payer.address);
     expect(sent.signers).toEqual([w.payer.address]);
+    // DLMM Pro's own budget, and the collection's fee.
     expect(sent.config).toEqual({
-      computeUnitLimit: COLLECT_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: COLLECT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      computeUnitLimit: DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
       priorityFeeLamports: COLLECT_PRIORITY_FEE.startLamports,
     });
     expect(sent.instructions.map((instruction) => instruction.kind)).toEqual([
-      "collect-fees",
+      "dlmm-collect-fees",
     ]);
     expect(collectedMint(sent)).toBe(sale.mint);
     // It cost the fee and its priority fee, nothing else: the rent it lent
@@ -5322,64 +4250,27 @@ describe("collectFees: Bench's half of a token's fees", () => {
     expect(f.landed()).toHaveLength(1);
   });
 
-  test("the instruction names the token's accounts and the record's pool; only the payer signs, and the owner's wallet isn't named", async () => {
-    const f = await liveWorld();
-    const { w } = f;
-    const [sale] = f.tokens;
-    const instruction = await buildCollectFeesInstruction({
-      payer: w.payer.address,
-      owner: sale.owner,
-      mint: sale.mint,
-      pool: sale.a.pool,
-    });
-    expect(instruction.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
-    expect([...(instruction.data ?? [])]).toEqual([
-      ...COLLECT_FEES_DISCRIMINATOR,
-    ]);
-    const accounts = instruction.accounts ?? [];
-    const addresses = accounts.map((meta) => meta.address);
-    expect(addresses).toHaveLength(19);
-    expect(addresses.slice(0, 4)).toEqual([
-      w.payer.address,
-      sale.state,
-      sale.a.launchRecord,
-      sale.mint,
-    ]);
-    expect(addresses.slice(5, 7)).toEqual([
-      sale.a.tokenVault,
-      sale.a.saleVault,
-    ]);
-    expect(addresses[8]).toBe(f.benchFees);
-    expect(addresses.slice(10, 15)).toEqual([
-      sale.a.pool,
-      sale.a.position,
-      sale.a.positionNftAccount,
-      sale.a.dammTokenAVault,
-      sale.a.dammTokenBVault,
-    ]);
-    // Anyone may send it: whoever pays is its one signer.
-    expect(
-      accounts
-        .filter((meta) => isSignerRole(meta.role))
-        .map((meta) => meta.address)
-    ).toEqual([w.payer.address]);
-    expect(addresses).not.toContain(sale.owner);
-    // A fee claim doesn't write the pool.
-    expect(accounts[10].role).toBe(AccountRole.READONLY);
-  });
-
   test("fees that came in since the position was last touched are collected with the rest", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    // The pool's counter is ahead of the position's checkpoint by what brings
+    // The pool's count is ahead of the position's checkpoint by what brings
     // its liquidity 0.5 SOL; 0.1 SOL and a lamport were pending already.
-    const liquidity = TEMPLATE.launchLiquidity;
-    patchPool(w, sale, {
-      feeBPerLiquidity: ((500_000_000n << 128n) + liquidity - 1n) / liquidity,
-    });
-    addFees(w, sale, 100_000_001n);
-    expect(feesIn(w, sale)).toBe(600_000_001n);
+    const [slot] = decodeDlmmPositionArray(
+      w.chain.accounts.get(address(sale.token.position))!.data
+    ).slots;
+    const liquidity = slot.unlockedLiquidity + slot.permanentLockedLiquidity;
+    const growth = ((500_000_000n << 64n) + liquidity - 1n) / liquidity;
+    const at = address(sale.token.pool);
+    const pool = decodeDlmmPool(w.chain.accounts.get(at)!.data);
+    writeAt(
+      w,
+      at,
+      POOL_FEE_GROWTH_Y_AT,
+      u128Bytes(pool.feeGrowthGlobalY + growth)
+    );
+    addDlmmFees(w, sale, 100_000_001n);
+    expect(dlmmFeesIn(w, sale)).toBe(600_000_001n);
 
     expect(await collectFees(sale.mint, w.deps)).toEqual({
       status: "collected",
@@ -5388,14 +4279,14 @@ describe("collectFees: Bench's half of a token's fees", () => {
     // What the program paid is what was read.
     expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + 300_000_000n);
     expect(lamportsAt(w, sale.a.saleVault)).toBe(rentFor(0) + 300_000_001n);
-    expect(feesIn(w, sale)).toBe(0n);
+    expect(dlmmFeesIn(w, sale)).toBe(0n);
   });
 
   test("the minimum can be set; nothing at all is never collected", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    addFees(w, sale, 20_001n);
+    addDlmmFees(w, sale, 20_001n);
     expect(
       await collectFees(sale.mint, w.deps, { minLamports: 10_001n })
     ).toEqual({ status: "below-threshold", lamports: 10_000n });
@@ -5408,7 +4299,7 @@ describe("collectFees: Bench's half of a token's fees", () => {
     // the program would refuse it. A single lamport of fees is the owner's.
     const simulations = f.simulated().length;
     for (const fees of [0n, 1n]) {
-      addFees(w, sale, fees);
+      addDlmmFees(w, sale, fees);
       expect(await collectFees(sale.mint, w.deps, { minLamports: 0n })).toEqual(
         { status: "below-threshold", lamports: 0n }
       );
@@ -5418,21 +4309,21 @@ describe("collectFees: Bench's half of a token's fees", () => {
   });
 
   test("without the program's fee account a half below its rent minimum can't be collected, and isn't tried", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
     // No treasury was ever set: nothing lives at the fee account's address.
     w.chain.accounts.delete(f.benchFees);
-    addFees(w, sale, 2n * rentFor(0) - 1n);
+    addDlmmFees(w, sale, 2n * rentFor(0) - 1n);
     expect(await collectFees(sale.mint, w.deps, { minLamports: 1n })).toEqual({
       status: "below-threshold",
       lamports: 0n,
     });
     expect(f.simulated()).toHaveLength(0);
-    expect(feesIn(w, sale)).toBe(2n * rentFor(0) - 1n);
+    expect(dlmmFeesIn(w, sale)).toBe(2n * rentFor(0) - 1n);
 
     // A half worth an account creates it.
-    addFees(w, sale, 1n);
+    addDlmmFees(w, sale, 1n);
     expect(await collectFees(sale.mint, w.deps, { minLamports: 1n })).toEqual({
       status: "collected",
       lamports: rentFor(0),
@@ -5441,14 +4332,14 @@ describe("collectFees: Bench's half of a token's fees", () => {
   });
 
   test("someone else collected in between: the program finds nothing, and nothing is sent", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    addFees(w, sale, SOL);
+    addDlmmFees(w, sale, SOL);
     const balance = w.balance();
     // Read as due; by the time it is simulated, another sender's collection
     // has landed.
-    w.rpc.options.beforeSimulation = () => claimedElsewhere(w, sale);
+    w.rpc.options.beforeSimulation = () => dlmmClaimedElsewhere(w, sale);
     expect(await collectFees(sale.mint, w.deps)).toEqual({ status: "nothing" });
     expect(f.simulated()).toHaveLength(1);
     expect(f.sent()).toHaveLength(0);
@@ -5458,10 +4349,10 @@ describe("collectFees: Bench's half of a token's fees", () => {
   });
 
   test("a collection that lands late still counts, and the priority fee rises until it does", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    addFees(w, sale, SOL);
+    addDlmmFees(w, sale, SOL);
     w.rpc.options.blockhashLifetime = 3;
     w.rpc.forgetSends();
     // The first blockhash's sends are all lost; under the second it lands.
@@ -5482,10 +4373,10 @@ describe("collectFees: Bench's half of a token's fees", () => {
   });
 
   test("a collection whose confirmation never shows isn't sent again: the position's fees are gone", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    addFees(w, sale, SOL);
+    addDlmmFees(w, sale, SOL);
     // It lands at once, but the RPC never reports it.
     w.rpc.options = { hideStatus: true, blockhashLifetime: 3 };
     expect(await collectFees(sale.mint, w.deps)).toEqual({
@@ -5500,10 +4391,10 @@ describe("collectFees: Bench's half of a token's fees", () => {
   });
 
   test("what goes wrong is a kind, and names nothing", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
     const [sale] = f.tokens;
-    addFees(w, sale, SOL);
+    addDlmmFees(w, sale, SOL);
 
     // The program refuses, and not because there is nothing to collect.
     w.rpc.options.simulationError = () => ({
@@ -5540,12 +4431,12 @@ describe("collectFees: Bench's half of a token's fees", () => {
 
     // Nothing of all that was sent, and the fees are where they were.
     expect(f.sent()).toHaveLength(0);
-    expect(feesIn(w, sale)).toBe(SOL);
+    expect(dlmmFeesIn(w, sale)).toBe(SOL);
 
     // Simulated as due, but another sender's collection lands first: this
     // one then fails on the chain, at its fee's cost.
     const balance = w.balance();
-    w.rpc.options.beforeLanding = () => claimedElsewhere(w, sale);
+    w.rpc.options.beforeLanding = () => dlmmClaimedElsewhere(w, sale);
     const beaten = await collectFees(sale.mint, w.deps);
     expect(beaten).toEqual({ status: "failed", kind: "landed-with-error" });
     expect(balance - w.balance()).toBe(
@@ -5559,7 +4450,7 @@ describe("collectFees: Bench's half of a token's fees", () => {
   });
 });
 
-describe("settleSales: collections", () => {
+describe("settleSales: collections on DLMM Pro", () => {
   /** Bench's half of what the tests below put into a position that is worth collecting from. */
   const HALF = 300_000_000n;
   const COLLECT_COST =
@@ -5567,15 +4458,27 @@ describe("settleSales: collections", () => {
   /** What a collection that lands at once really costs. */
   const COLLECT_SPENT =
     LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.startLamports;
+  /**
+   * A token's fees that can't be read: its position is gone from the
+   * chain's answer. DLMM Pro never closes a position Bench's program holds,
+   * so that is the chain's matter (fee-chain.ts), not a pool that doesn't
+   * read as the token's. Returns the account, to put back.
+   */
+  const unreadable = (w: AnyWorld, sale: RecordedSale) => {
+    const at = address(sale.token.position);
+    const position = w.chain.accounts.get(at)!;
+    w.chain.accounts.delete(at);
+    return position;
+  };
 
   test("a run collects where Bench's half has reached the minimum, then forwards it; the owners' halves wait in their tokens' SOL vaults", async () => {
-    const f = await liveWorld(4);
+    const f = await dlmmLiveWorld(4);
     const { w } = f;
     const [rich, ready, small, none] = f.tokens;
-    addFees(w, rich, 2n * HALF + 1n);
+    addDlmmFees(w, rich, 2n * HALF + 1n);
     // Exactly the minimum for Bench, and one lamport short of it.
-    addFees(w, ready, 2n * COLLECT_MIN_LAMPORTS);
-    addFees(w, small, 2n * COLLECT_MIN_LAMPORTS - 1n);
+    addDlmmFees(w, ready, 2n * COLLECT_MIN_LAMPORTS);
+    addDlmmFees(w, small, 2n * COLLECT_MIN_LAMPORTS - 1n);
     const start = w.balance();
     const j = job(w);
     const report = await j.run(RUN);
@@ -5585,13 +4488,12 @@ describe("settleSales: collections", () => {
       "list closed sales",
       "list unpaid launches",
       "list empty tickets",
-      "list pending restarts",
       "list live tokens",
     ]);
     const landed = f.landed();
     expect(kindsOf(landed)).toEqual([
-      "collect-fees",
-      "collect-fees",
+      "dlmm-collect-fees",
+      "dlmm-collect-fees",
       "sweep-treasury",
     ]);
     expect(landed.slice(0, 2).map(collectedMint)).toEqual([
@@ -5609,10 +4511,10 @@ describe("settleSales: collections", () => {
     expect(lamportsAt(w, ready.a.saleVault)).toBe(
       rentFor(0) + COLLECT_MIN_LAMPORTS
     );
-    expect(feesIn(w, rich)).toBe(0n);
-    expect(feesIn(w, ready)).toBe(0n);
+    expect(dlmmFeesIn(w, rich)).toBe(0n);
+    expect(dlmmFeesIn(w, ready)).toBe(0n);
     // Below the minimum nothing moved.
-    expect(feesIn(w, small)).toBe(2n * COLLECT_MIN_LAMPORTS - 1n);
+    expect(dlmmFeesIn(w, small)).toBe(2n * COLLECT_MIN_LAMPORTS - 1n);
     for (const sale of [small, none])
       expect(lamportsAt(w, sale.a.saleVault)).toBe(rentFor(0));
 
@@ -5631,8 +4533,7 @@ describe("settleSales: collections", () => {
     });
     expect(report.collectionFailures).toEqual({});
     expect(report.stopped).toBeUndefined();
-    expect(j.lines.slice(-6)).toEqual([
-      "[settle-sales] pending restarts: 0",
+    expect(j.lines.slice(-5)).toEqual([
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
       "[settle-sales] collections: done 2 (0.31 SOL), failed 0",
       "[settle-sales] fees collected: 0.31 SOL (due to be forwarded)",
@@ -5662,12 +4563,12 @@ describe("settleSales: collections", () => {
   });
 
   test("a dry run lists them with their sum, adds their cost and the sweep's, and sends nothing", async () => {
-    const f = await liveWorld(3);
+    const f = await dlmmLiveWorld(3);
     const { w } = f;
     const [rich, ready, small] = f.tokens;
-    addFees(w, rich, 2n * HALF + 1n);
-    addFees(w, ready, 2n * COLLECT_MIN_LAMPORTS);
-    addFees(w, small, 2n * COLLECT_MIN_LAMPORTS - 1n);
+    addDlmmFees(w, rich, 2n * HALF + 1n);
+    addDlmmFees(w, ready, 2n * COLLECT_MIN_LAMPORTS);
+    addDlmmFees(w, small, 2n * COLLECT_MIN_LAMPORTS - 1n);
     const balance = w.balance();
     const j = job(w);
     const report = await j.run({ mode: "dry-run" });
@@ -5687,8 +4588,7 @@ describe("settleSales: collections", () => {
       estimatedLamports: cost,
     });
     expect(report.collectionFailures).toEqual({});
-    expect(j.lines.slice(-4)).toEqual([
-      "[settle-sales] pending restarts: 0",
+    expect(j.lines.slice(-3)).toEqual([
       "[settle-sales] tokens with 0.01 SOL or more of fees for Bench: 2 (0.31 SOL)",
       "[settle-sales] fees collected: 0 SOL (due to be forwarded with what a run collects)",
       `[settle-sales] cost: at most about ${formatSol(cost)} SOL; bench_payer holds ${formatSol(balance)} SOL`,
@@ -5697,13 +4597,13 @@ describe("settleSales: collections", () => {
     expect(f.sent()).toHaveLength(0);
     expect(f.simulated()).toHaveLength(0);
     expect(w.balance()).toBe(balance);
-    expect(feesIn(w, rich)).toBe(2n * HALF + 1n);
+    expect(dlmmFeesIn(w, rich)).toBe(2n * HALF + 1n);
     expect(lamportsAt(w, f.treasury)).toBe(SOL);
 
     // What a run would collect can stay under the sweep's own minimum: then
     // no sweep is in the cost.
-    const g = await liveWorld();
-    addFees(g.w, g.tokens[0], 2n * COLLECT_MIN_LAMPORTS);
+    const g = await dlmmLiveWorld();
+    addDlmmFees(g.w, g.tokens[0], 2n * COLLECT_MIN_LAMPORTS);
     const k = job(g.w);
     expect(await k.run({ mode: "dry-run" })).toMatchObject({
       ok: true,
@@ -5719,9 +4619,15 @@ describe("settleSales: collections", () => {
   test("without a treasury what is collected waits in the program's account, and a dry run says so beforehand", async () => {
     // Launches opened before a treasury was required: none is set, and
     // nothing lives at the fee account's address yet.
-    const { w, sale } = await launched([SOL]);
+    const { w, sale } = await launchedSale("launch-0");
     expect((await payOutToken(sale, w.deps)).status).toBe("complete");
-    addFees(w, sale, 2n * HALF);
+    // The launch's own fee was claimed already.
+    setData(
+      w.chain.accounts,
+      address(sale.token.position),
+      dlmmPaidOut(w.chain.accounts, sale.token)
+    );
+    addDlmmFees(w, sale, 2n * HALF);
     const [benchFees] = await findBenchFeesPda();
 
     const dry = job(w);
@@ -5757,9 +4663,9 @@ describe("settleSales: collections", () => {
   });
 
   test("--max-sol: no collection is sent that could take bench_payer past it", async () => {
-    const f = await liveWorld(2);
+    const f = await dlmmLiveWorld(2);
     const { w } = f;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     const j = job(w);
     const report = await j.run({ mode: "run", maxLamports: COLLECT_COST - 1n });
     expect(report).toMatchObject({
@@ -5770,7 +4676,7 @@ describe("settleSales: collections", () => {
       collectionLamports: 0n,
     });
     expect(f.sent()).toHaveLength(0);
-    expect(feesIn(w, f.tokens[0])).toBe(2n * HALF);
+    expect(dlmmFeesIn(w, f.tokens[0])).toBe(2n * HALF);
 
     // Room for one: once it has cost what it did, a second could go past.
     const k = job(w);
@@ -5787,20 +4693,20 @@ describe("settleSales: collections", () => {
       feesSweptLamports: 0n,
       spentLamports: COLLECT_SPENT,
     });
-    expect(kindsOf(f.landed())).toEqual(["collect-fees"]);
+    expect(kindsOf(f.landed())).toEqual(["dlmm-collect-fees"]);
     expect(k.lines).toContain(
       "[settle-sales] collections: done 1 (0.3 SOL), failed 0"
     );
     // What it brought waits in the program's account for the next run's sweep.
     expect(lamportsAt(w, f.benchFees)).toBe(rentFor(0) + HALF);
-    expect(feesIn(w, f.tokens[1])).toBe(2n * HALF);
+    expect(dlmmFeesIn(w, f.tokens[1])).toBe(2n * HALF);
   });
 
   test("one token's failed collection doesn't hold up the next, nor the sweep", async () => {
-    const f = await liveWorld(2);
+    const f = await dlmmLiveWorld(2);
     const { w } = f;
     const [first, second] = f.tokens;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     // The first collection listed is refused for a reason of its own.
     w.rpc.options.simulationError = (sent) =>
       collectedMint(sent) === first.mint
@@ -5819,7 +4725,10 @@ describe("settleSales: collections", () => {
       feesSweptLamports: HALF,
     });
     expect(report.stopped).toBeUndefined();
-    expect(kindsOf(f.landed())).toEqual(["collect-fees", "sweep-treasury"]);
+    expect(kindsOf(f.landed())).toEqual([
+      "dlmm-collect-fees",
+      "sweep-treasury",
+    ]);
     expect(j.lines).toContain(
       "[settle-sales] collections: done 1 (0.3 SOL), failed 1"
     );
@@ -5827,15 +4736,15 @@ describe("settleSales: collections", () => {
       "[settle-sales] collection failed: simulation-failed 1"
     );
     // The refused one's fees are still in its position, for the next run.
-    expect(feesIn(w, first)).toBe(2n * HALF);
-    expect(feesIn(w, second)).toBe(0n);
+    expect(dlmmFeesIn(w, first)).toBe(2n * HALF);
+    expect(dlmmFeesIn(w, second)).toBe(0n);
     expectCountsOnly(j.lines);
   });
 
   test("a collection that doesn't land in time stops the job; the next run goes on", async () => {
-    const f = await liveWorld(2);
+    const f = await dlmmLiveWorld(2);
     const { w } = f;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     w.rpc.options = { landOnSend: 0, blockhashLifetime: 5 };
     const j = job(w);
     const report = await j.run(RUN);
@@ -5869,19 +4778,21 @@ describe("settleSales: collections", () => {
   });
 
   test("a token someone else collected from since it was listed is left alone, and nothing fails", async () => {
-    const f = await liveWorld(3);
+    const f = await dlmmLiveWorld(3);
     const { w } = f;
     const [first, second, third] = f.tokens;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     // While the first collection is on its way, someone else's lands for the
     // second token: by its turn nothing is due there.
     w.rpc.options.beforeLanding = async (sent) => {
-      if (collectedMint(sent) === first.mint) await claimedElsewhere(w, second);
+      if (collectedMint(sent) === first.mint)
+        await dlmmClaimedElsewhere(w, second);
     };
     // The third is still due when its turn comes. By its simulation it isn't,
     // and the program says so.
     w.rpc.options.beforeSimulation = async (sent) => {
-      if (collectedMint(sent) === third.mint) await claimedElsewhere(w, third);
+      if (collectedMint(sent) === third.mint)
+        await dlmmClaimedElsewhere(w, third);
     };
     const j = job(w);
     const report = await j.run(RUN);
@@ -5902,7 +4813,10 @@ describe("settleSales: collections", () => {
       third.mint,
       undefined,
     ]);
-    expect(kindsOf(f.landed())).toEqual(["collect-fees", "sweep-treasury"]);
+    expect(kindsOf(f.landed())).toEqual([
+      "dlmm-collect-fees",
+      "sweep-treasury",
+    ]);
     expect(j.lines).toContain(
       "[settle-sales] collections: done 1 (0.3 SOL), failed 0"
     );
@@ -5912,9 +4826,9 @@ describe("settleSales: collections", () => {
   });
 
   test("a token listed as live whose launch record the node doesn't show is passed over", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
-    addFees(w, f.tokens[0], 2n * HALF);
+    addDlmmFees(w, f.tokens[0], 2n * HALF);
     const j = job(w);
     const listLiveTokens = j.deps.listLiveTokens;
     j.deps.listLiveTokens = async () => [
@@ -5932,15 +4846,11 @@ describe("settleSales: collections", () => {
   });
 
   test("one token's fees that can't be read don't hold up the others' collections, nor the forwarding", async () => {
-    const f = await liveWorld(3);
+    const f = await dlmmLiveWorld(3);
     const { w } = f;
     const [first, second, third] = f.tokens;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
-    // The second token's position isn't DAMM v2's.
-    w.chain.set({
-      ...w.chain.accounts.get(second.a.position)!,
-      owner: SYSTEM_PROGRAM,
-    });
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
+    unreadable(w, second);
 
     // A dry run counts it too, and lists the other two.
     const dry = job(w);
@@ -5968,8 +4878,8 @@ describe("settleSales: collections", () => {
     expect(report.collectionFailures).toEqual({});
     const landed = f.landed();
     expect(kindsOf(landed)).toEqual([
-      "collect-fees",
-      "collect-fees",
+      "dlmm-collect-fees",
+      "dlmm-collect-fees",
       "sweep-treasury",
     ]);
     expect(landed.slice(0, 2).map(collectedMint)).toEqual([
@@ -5984,16 +4894,13 @@ describe("settleSales: collections", () => {
   });
 
   test("when reading the fees keeps failing, that run collects nothing, and still forwards what had collected", async () => {
-    const f = await liveWorld(FEE_READ_FAILURE_LIMIT + 1);
+    const f = await dlmmLiveWorld(FEE_READ_FAILURE_LIMIT + 1);
     const { w } = f;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     // As many in a row as the job takes for the cluster's problem; the one
     // after them could be read.
     for (const sale of f.tokens.slice(0, FEE_READ_FAILURE_LIMIT))
-      w.chain.set({
-        ...w.chain.accounts.get(sale.a.position)!,
-        owner: SYSTEM_PROGRAM,
-      });
+      unreadable(w, sale);
     await fundBenchFees(w, SWEEP_MIN_LAMPORTS);
     const j = job(w);
     const report = await j.run(RUN);
@@ -6007,7 +4914,7 @@ describe("settleSales: collections", () => {
     });
     expect(report.stopped).toBeUndefined();
     expect(kindsOf(f.landed())).toEqual(["sweep-treasury"]);
-    expect(feesIn(w, f.tokens[FEE_READ_FAILURE_LIMIT])).toBe(2n * HALF);
+    expect(dlmmFeesIn(w, f.tokens[FEE_READ_FAILURE_LIMIT])).toBe(2n * HALF);
     expect(j.lines).toContain(
       `[settle-sales] tokens whose fees couldn't be read: ${FEE_READ_FAILURE_LIMIT}; reading them keeps failing, so nothing is collected`
     );
@@ -6015,17 +4922,16 @@ describe("settleSales: collections", () => {
   });
 
   test("failures that aren't in a row don't add up to the cluster's: every readable token is collected from", async () => {
-    const f = await liveWorld(FEE_READ_FAILURE_LIMIT + 2);
+    const f = await dlmmLiveWorld(FEE_READ_FAILURE_LIMIT + 2);
     const { w } = f;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     // Every token but the second can't be read: the row is broken once.
     const readable = f.tokens[1];
-    for (const sale of f.tokens)
-      if (sale !== readable)
-        w.chain.set({
-          ...w.chain.accounts.get(sale.a.position)!,
-          owner: SYSTEM_PROGRAM,
-        });
+    const gone = new Map(
+      f.tokens
+        .filter((sale) => sale !== readable)
+        .map((sale) => [sale, unreadable(w, sale)] as const)
+    );
     const j = job(w);
     const report = await j.run(RUN);
     // One, the readable one, then as many as the limit: the last isn't asked.
@@ -6038,11 +4944,7 @@ describe("settleSales: collections", () => {
     expect(f.sent()).toHaveLength(0);
 
     // With the last two readable again the row never reaches the limit.
-    for (const sale of f.tokens.slice(-2))
-      w.chain.set({
-        ...w.chain.accounts.get(sale.a.position)!,
-        owner: DAMM_V2_PROGRAM_ADDRESS,
-      });
+    for (const sale of f.tokens.slice(-2)) w.chain.set(gone.get(sale)!);
     const again = await job(w).run(RUN);
     expect(again).toMatchObject({
       ok: false,
@@ -6054,10 +4956,10 @@ describe("settleSales: collections", () => {
     expect(again.stopped).toBeUndefined();
   });
 
-  test("DLMM Pro tokens whose pool doesn't read as their own though the chain answered, as many in a row as stop a run: counted on their own, and every other token is still collected", async () => {
-    const f = await liveWorld(2);
+  test("tokens whose pool doesn't read as their own though the chain answered, as many in a row as stop a run: counted on their own, and every other token is still collected", async () => {
+    const f = await dlmmLiveWorld(2);
     const { w } = f;
-    for (const sale of f.tokens) addFees(w, sale, 2n * HALF);
+    for (const sale of f.tokens) addDlmmFees(w, sale, 2n * HALF);
     // A recorded pool on the chain, as DLMM Pro left it after a buy.
     const life = RECORDED.tokens.find((token) => token.name === "life")!;
     const claim = RECORDED.claims.find((found) => found.token === "life")!;
@@ -6119,12 +5021,9 @@ describe("settleSales: collections", () => {
     // again after them: two failures, the odd ones, a third failure are no
     // row of three.
     const unread = f.tokens[0];
-    w.chain.set({
-      ...w.chain.accounts.get(unread.a.position)!,
-      owner: SYSTEM_PROGRAM,
-    });
+    unreadable(w, unread);
     const second = f.tokens[1];
-    addFees(w, second, 2n * HALF);
+    addDlmmFees(w, second, 2n * HALF);
     const mixed = job(w);
     const failed = { owner: unread.owner, mint: unread.mint };
     mixed.deps.listLiveTokens = async () => [
@@ -6148,9 +5047,9 @@ describe("settleSales: collections", () => {
   });
 
   test("a listing of the live tokens that fails leaves the forwarding running, and its error's text is never printed", async () => {
-    const f = await liveWorld();
+    const f = await dlmmLiveWorld();
     const { w } = f;
-    addFees(w, f.tokens[0], 2n * HALF);
+    addDlmmFees(w, f.tokens[0], 2n * HALF);
     await fundBenchFees(w, SWEEP_MIN_LAMPORTS);
     const j = job(w, {
       listLiveTokens: async () => {
@@ -6167,7 +5066,7 @@ describe("settleSales: collections", () => {
     });
     expect(report.stopped).toBeUndefined();
     expect(kindsOf(f.landed())).toEqual(["sweep-treasury"]);
-    expect(feesIn(w, f.tokens[0])).toBe(2n * HALF);
+    expect(dlmmFeesIn(w, f.tokens[0])).toBe(2n * HALF);
     expect(j.lines).toContain(
       "[settle-sales] live tokens: listing them failed, so nothing is collected"
     );
@@ -6175,7 +5074,7 @@ describe("settleSales: collections", () => {
   });
 });
 
-describe("log hygiene", () => {
+describe("log hygiene on DLMM Pro", () => {
   test("nothing is logged, whatever happens: the job prints only through its own print", async () => {
     const logged: string[] = [];
     const methods = ["log", "info", "warn", "error", "debug", "trace"] as const;
@@ -6189,8 +5088,10 @@ describe("log hygiene", () => {
       const b = await busyWorld();
       await job(b.w).run({ mode: "dry-run" });
       await job(b.w).run(RUN);
-      const w = await world();
-      const sale = await w.addSale(DEPOSITS);
+      const w = await launchWorld();
+      const sale = await w.addRecordedSale("launch-3", {
+        deposits: RECORDED_DEPOSITS,
+      });
       w.rpc.options.simulationError = () => "refused";
       await launchAndPayOut(sale, w.deps);
       w.rpc.options = { down: true };
@@ -6201,8 +5102,8 @@ describe("log hygiene", () => {
       await payOutToken(sale, w.deps);
       await job(w).run(RUN);
       // Collections: listed, sent, refused, and with the RPC and the chain down.
-      const f = await liveWorld(2);
-      for (const token of f.tokens) addFees(f.w, token, SOL);
+      const f = await dlmmLiveWorld(2);
+      for (const token of f.tokens) addDlmmFees(f.w, token, SOL);
       await job(f.w).run({ mode: "dry-run" });
       f.w.rpc.options.simulationError = (sent) =>
         collectedMint(sent) === f.tokens[0].mint ? "refused" : null;
@@ -6239,7 +5140,7 @@ describe("the command line", () => {
     expect(parseSettleSalesArguments(["--run", "-h"])).toEqual({ help: true });
     expect(SETTLE_SALES_USAGE).toContain("npm run settle-sales -- --dry-run");
     // The fees: the collection and the sweep, each with the amount it starts from.
-    expect(SETTLE_SALES_USAGE).toContain("collect_fees");
+    expect(SETTLE_SALES_USAGE).toContain("(dlmm_collect_fees)");
     expect(SETTLE_SALES_USAGE).toContain(
       `${formatSol(COLLECT_MIN_LAMPORTS)} SOL`
     );
@@ -6413,13 +5314,13 @@ const stepsOf = (sents: Sent[]) =>
   sents.map((sent) => sent.instructions.map((instruction) => instruction.kind));
 
 /** The token's DLMM Pro record as the chain has it now; null without one. */
-const dlmmRecordOf = async (w: World, sale: DlmmSale) =>
+const dlmmRecordOf = async (w: AnyWorld, sale: RecordedSale) =>
   readDlmmRecordAt(w.chain.accounts, await dlmmRecordAddress(sale.mint));
 
 /** SOL sent beforehand to each of the nine addresses DLMM Pro creates in the launch's first step, or to the first `count` of them. */
 function fundFutureAddresses(
-  w: World,
-  sale: DlmmSale,
+  w: AnyWorld,
+  sale: RecordedSale,
   lamports: bigint,
   count = 9
 ) {
@@ -6433,7 +5334,7 @@ function fundFutureAddresses(
  * of Bench's with it. DLMM Pro's rule keeps the real chain from showing
  * this before a launch (only a holder of the token can create the pool).
  */
-function takePoolAddress(w: World, sale: DlmmSale) {
+function takePoolAddress(w: AnyWorld, sale: RecordedSale) {
   const data = bytes(sale.launch.pool);
   w.chain.set({
     address: address(sale.token.pool),
@@ -6445,7 +5346,7 @@ function takePoolAddress(w: World, sale: DlmmSale) {
 }
 
 /** The node's error for each simulation from now on, in order (null where it passed). */
-function recordSimulations(w: World): unknown[] {
+function recordSimulations(w: AnyWorld): unknown[] {
   const answers: unknown[] = [];
   const simulate = w.rpc.simulate;
   w.rpc.simulate = async (wire) => {
@@ -6457,7 +5358,7 @@ function recordSimulations(w: World): unknown[] {
 }
 
 /** Someone else sends the token's first step and pays for it: anyone may. */
-async function strangersFirstStep(w: World, sale: DlmmSale) {
+async function strangersFirstStep(w: AnyWorld, sale: RecordedSale) {
   const stranger = (await generateKeyPairSigner()).address;
   credit(w.chain.accounts, stranger, SOL);
   const settings = await dlmmSettingsOf(w.chain.accounts);
@@ -6503,7 +5404,7 @@ const LAUNCH_FEE = LAMPORTS_PER_SIGNATURE + LAUNCH_PRIORITY_FEE.startLamports;
 
 describe("launchToken on DLMM Pro", () => {
   test("both steps in one transaction from bench_payer, version 1, with their limits and the launch's fee, simulated once; then the read-back", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-3", { depositors: 3 });
     const before = w.balance();
     const answers = recordSimulations(w);
@@ -6558,11 +5459,6 @@ describe("launchToken on DLMM Pro", () => {
         3n * (5_000n + LAUNCH_PRIORITY_FEE.maxLamports)
     );
     expect(DLMM_LAUNCH_RESERVE_LAMPORTS).toBe(38_015_000n);
-    // More than DAMM v2's: a --max-sol between the two lets one through.
-    expect(LAUNCH_RESERVE_LAMPORTS < DLMM_LAUNCH_RESERVE_LAMPORTS).toBe(true);
-    expect(LAUNCH_MIN_PAYER_LAMPORTS < DLMM_LAUNCH_MIN_PAYER_LAMPORTS).toBe(
-      true
-    );
     // The first step's peak: the budget it lends, the record, the two token
     // accounts it shows DLMM Pro, and the fee; after a transaction of both
     // steps that failed on landing, that one's fee too.
@@ -6576,7 +5472,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("every future address funded below its rent: too many calls for one transaction, so the pool's creation goes alone and the launch after it", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2", { depositors: 2 });
     fundFutureAddresses(w, sale, rentFor(0));
     const answers = recordSimulations(w);
@@ -6630,7 +5526,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("every future address funded above its rent: too many calls for one transaction as well, and the steps go one after the other", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     fundFutureAddresses(w, sale, SOL);
     const answers = recordSimulations(w);
@@ -6650,7 +5546,7 @@ describe("launchToken on DLMM Pro", () => {
   test("four calls are all the room one transaction has: two future addresses funded below their rent still fit, a third doesn't", async () => {
     // 42 + 18 calls untouched, and two more for each address funded below
     // its rent: 64 of 64 with two of them, 66 with three.
-    const fits = await dlmmWorld();
+    const fits = await launchWorld();
     const two = await fits.addRecordedSale("launch-1");
     fundFutureAddresses(fits, two, rentFor(0), 2);
     expect(await launchToken(two, fits.deps)).toEqual({ status: "launched" });
@@ -6659,7 +5555,7 @@ describe("launchToken on DLMM Pro", () => {
     ]);
     expect(fits.rpc.simulations).toHaveLength(1);
 
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const three = await w.addRecordedSale("launch-1");
     fundFutureAddresses(w, three, rentFor(0), 3);
     const answers = recordSimulations(w);
@@ -6675,12 +5571,12 @@ describe("launchToken on DLMM Pro", () => {
 
   test("any other refusal: nothing is sent, and the node was asked once more", async () => {
     for (const err of [
-      { InstructionError: [1, { Custom: 6059 }] },
+      { InstructionError: [1, { Custom: 6057 }] },
       { InstructionError: [1, "ComputationalBudgetExceeded"] },
-      { InstructionError: [0, { Custom: 6106 }] },
+      { InstructionError: [0, { Custom: 6084 }] },
       "InsufficientFundsForFee",
     ]) {
-      const w = await dlmmWorld();
+      const w = await launchWorld();
       const sale = await w.addRecordedSale("launch-1");
       w.rpc.options.simulationError = () => err;
       const outcome = await launchToken(sale, w.deps);
@@ -6700,11 +5596,11 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("refused, and passing when asked again: the refusal stands, nothing is sent, and the next attempt launches", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     let refusals = 1;
     w.rpc.options.simulationError = () =>
-      refusals-- > 0 ? { InstructionError: [1, { Custom: 6059 }] } : null;
+      refusals-- > 0 ? { InstructionError: [1, { Custom: 6057 }] } : null;
     expect(await launchToken(sale, w.deps)).toMatchObject({
       status: "failed",
       kind: "simulation-failed",
@@ -6721,7 +5617,7 @@ describe("launchToken on DLMM Pro", () => {
     // than a transaction's 64: on a clean launch, and one where it only
     // does with SOL sent to the pool's future addresses.
     for (const scenario of ["untouched", "addresses funded"]) {
-      const w = await dlmmWorld();
+      const w = await launchWorld();
       const sale = await w.addRecordedSale("launch-1");
       if (scenario === "untouched") w.env.extraFirstStepCalls = 23;
       else {
@@ -6757,7 +5653,7 @@ describe("launchToken on DLMM Pro", () => {
   test("the pool's creation alone, refused for too many calls: too-many-calls, never sent, and the two together aren't tried again", async () => {
     // The two together make too many calls, the pool's creation alone
     // fits; by the time it is simulated alone it doesn't any more.
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2");
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.beforeSimulation = (sent) => {
@@ -6784,7 +5680,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("the pool's creation alone, failing on landing for too many calls: too-many-calls, and it was sent that once", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2");
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.beforeLanding = (sent) => {
@@ -6801,12 +5697,12 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("the pool's creation alone, refused for another reason: the refusal stands as it came, after the node was asked why", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2");
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.simulationError = (sent) =>
       sent.instructions.length === 1
-        ? { InstructionError: [0, { Custom: 6107 }] }
+        ? { InstructionError: [0, { Custom: 6085 }] }
         : null;
     const outcome = await launchToken(sale, w.deps);
     expect(outcome).toMatchObject({
@@ -6826,9 +5722,9 @@ describe("launchToken on DLMM Pro", () => {
   test("the pool's creation alone refused, and a node that can't be asked why or a chain that can't be read: rpc-error or chain-error, and nothing is sent", async () => {
     const refusedAlone = (sent: Sent) =>
       sent.instructions.length === 1
-        ? { InstructionError: [0, { Custom: 6107 }] }
+        ? { InstructionError: [0, { Custom: 6085 }] }
         : null;
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2");
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.simulationError = refusedAlone;
@@ -6845,7 +5741,7 @@ describe("launchToken on DLMM Pro", () => {
     expect(w.rpc.sends).toHaveLength(0);
     expectNothingNamed(rpcError);
 
-    const v = await dlmmWorld();
+    const v = await launchWorld();
     const other = await v.addRecordedSale("launch-2");
     fundFutureAddresses(v, other, rentFor(0));
     v.rpc.options.simulationError = refusedAlone;
@@ -6861,7 +5757,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("someone else's pool at the pair's one launch pool address, and no record: pool-taken, nothing simulated or sent, now or on the next attempt", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-3", { depositors: 2 });
     takePoolAddress(w, sale);
     const before = w.balance();
@@ -6891,7 +5787,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("lamports alone don't take the pool's address, and Bench's own pool with its record isn't someone else's: both launch", async () => {
-    const funded = await dlmmWorld();
+    const funded = await launchWorld();
     const sale = await funded.addRecordedSale("launch-3");
     credit(funded.chain.accounts, address(sale.token.pool), 10n * SOL);
     expect(await launchToken(sale, funded.deps)).toEqual({
@@ -6903,7 +5799,7 @@ describe("launchToken on DLMM Pro", () => {
 
     // After a first step, the pool as DLMM Pro left it stands at the
     // address, with the token's record: the launch goes alone.
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const started = await w.addRecordedSale("launch-3");
     await strangersFirstStep(w, started);
     takePoolAddress(w, started);
@@ -6912,7 +5808,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("someone else's pool appears while ours waits to be simulated: refused, pool-taken, and the node isn't asked why", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-5");
     w.rpc.options.beforeSimulation = () => {
       w.rpc.options.beforeSimulation = undefined;
@@ -6931,7 +5827,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("someone else's pool appears between the simulation and the landing, or while the pool's creation goes alone: pool-taken, and nothing more is sent", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-5");
     w.rpc.options.beforeLanding = () => {
       w.rpc.options.beforeLanding = undefined;
@@ -6946,7 +5842,7 @@ describe("launchToken on DLMM Pro", () => {
     expect(w.rpc.landed).toHaveLength(0);
     expect(w.rpc.simulations).toHaveLength(1);
 
-    const v = await dlmmWorld();
+    const v = await launchWorld();
     const other = await v.addRecordedSale("launch-6");
     fundFutureAddresses(v, other, rentFor(0));
     v.rpc.options.beforeSimulation = (sent) => {
@@ -6971,7 +5867,7 @@ describe("launchToken on DLMM Pro", () => {
       "another template, for another starting market cap",
       "no DLMM Pro settings",
     ]) {
-      const w = await dlmmWorld();
+      const w = await launchWorld();
       const sale = await w.addRecordedSale("launch-4");
       await strangersFirstStep(w, sale);
       if (change === "no DLMM Pro settings") await w.setDlmmSettings(null);
@@ -6982,10 +5878,6 @@ describe("launchToken on DLMM Pro", () => {
           startingMarketCap: 60n * SOL,
           floorArrayIndex: -7,
           topArrayIndex: 54,
-        });
-        w.setSettings({
-          startingMarketCap: 60n * SOL,
-          launchAmm: AMM_DLMM_PRO,
         });
       }
       const before = w.balance();
@@ -7003,7 +5895,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("SOL sent to the pool's future addresses between the simulation and the landing: the transaction fails whole, and the steps go one after the other", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-5");
     w.rpc.options.beforeLanding = (sent) => {
       if (sent.instructions.length !== 2) return;
@@ -7031,7 +5923,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("a stranger's first step lands while ours waits to be simulated: ours is refused, and the launch goes alone", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-6");
     w.rpc.options.beforeSimulation = async () => {
       w.rpc.options.beforeSimulation = undefined;
@@ -7048,7 +5940,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("in two transactions, a stranger's first step lands just before ours: ours is refused, and the launch goes alone", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-6");
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.beforeSimulation = async (sent) => {
@@ -7067,13 +5959,13 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("the launch refused after the pool's creation landed: the record stays, the sale waits, and the next attempt sends the launch alone", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-7");
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.simulationError = (sent) =>
       sent.instructions.length === 1 &&
       sent.instructions[0].kind === "dlmm-launch"
-        ? { InstructionError: [0, { Custom: 6106 }] }
+        ? { InstructionError: [0, { Custom: 6084 }] }
         : null;
     const first = await launchToken(sale, w.deps);
     expect(first).toMatchObject({
@@ -7092,7 +5984,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("in two transactions, a node that is behind after the pool's creation: the launch waits for its record; one that never shows it is a chain-error", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-8");
     fundFutureAddresses(w, sale, rentFor(0));
     const recordAt = await dlmmRecordAddress(sale.mint);
@@ -7113,7 +6005,7 @@ describe("launchToken on DLMM Pro", () => {
     expect(await launchToken(sale, deps)).toEqual({ status: "launched" });
     expect(w.clock.sleeps.filter((ms) => ms === 1_000)).toHaveLength(2);
 
-    const v = await dlmmWorld();
+    const v = await launchWorld();
     const other = await v.addRecordedSale("launch-8");
     fundFutureAddresses(v, other, rentFor(0));
     const never: LauncherDependencies = {
@@ -7130,27 +6022,35 @@ describe("launchToken on DLMM Pro", () => {
     expect(v.clock.sleeps.filter((ms) => ms === 1_000)).toHaveLength(9);
   });
 
-  test("without DLMM Pro settings or a template, with a template for another starting market cap, or a switch this app doesn't know: settings-not-set, nothing sent", async () => {
-    const w = await dlmmWorld();
+  test("without DLMM Pro settings or a template: settings-not-set, nothing sent", async () => {
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-0");
     const notSet = { status: "failed", kind: "settings-not-set" } as const;
     await w.setDlmmSettings(null);
     expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings({ startingMarketCap: 0n, floorSqrtPrice: 0n });
-    expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings({ startingMarketCap: 60n * SOL });
-    expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings();
-    w.setSettings({ startingMarketCap: RECORDED_M0, launchAmm: 2 });
-    expect(await launchToken(sale, w.deps)).toEqual(notSet);
+    for (const unset of [{ startingMarketCap: 0n }, { floorSqrtPrice: 0n }]) {
+      await w.setDlmmSettings(unset);
+      expect(await launchToken(sale, w.deps)).toEqual(notSet);
+    }
     expect(w.rpc.simulations).toHaveLength(0);
-    // With all of it in place, it launches.
-    w.setSettings({ startingMarketCap: RECORDED_M0, launchAmm: AMM_DLMM_PRO });
+    // With the template in place, it launches.
+    await w.setDlmmSettings();
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
   });
 
+  test("a launch asks nothing of the global settings: without them it goes through on Bench's DLMM Pro settings alone", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-0");
+    const [global] = await findGlobalPda();
+    w.chain.accounts.delete(global);
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(stepsOf(w.rpc.landed)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
+  });
+
   test("bench_payer must hold the budget a DLMM Pro launch lends and its cost, its first step run or not, or nothing is sent", async () => {
-    const short = await dlmmWorld({
+    const short = await launchWorld({
       balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
     });
     const sale = await short.addRecordedSale("launch-1");
@@ -7159,15 +6059,18 @@ describe("launchToken on DLMM Pro", () => {
     await strangersFirstStep(short, sale);
     expect(await launchToken(sale, short.deps)).toEqual(payerShort);
     expect(short.rpc.simulations).toHaveLength(0);
+    expect(short.rpc.sends).toHaveLength(0);
 
-    const enough = await dlmmWorld({ balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS });
+    const enough = await launchWorld({
+      balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS,
+    });
     expect(
       await launchToken(await enough.addRecordedSale("launch-1"), enough.deps)
     ).toEqual({ status: "launched" });
   });
 
   test("a close that lapsed isn't launched, nor its second step after a first that ran; after the owner's next close the launch goes alone", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-0");
     const lapsed = { status: "failed", kind: "close-lapsed" } as const;
     w.env.now = CLOSED_AT + CLOSE_LAPSE;
@@ -7183,26 +6086,8 @@ describe("launchToken on DLMM Pro", () => {
     expect(stepsOf(w.rpc.landed)).toEqual([["dlmm-launch"]]);
   });
 
-  test("the switch moved back to DAMM v2: a token whose first step ran launches on DAMM v2, and its DLMM Pro pool stays empty", async () => {
-    const w = await dlmmWorld();
-    const sale = await w.addRecordedSale("launch-6");
-    await strangersFirstStep(w, sale);
-    w.setSettings({ startingMarketCap: RECORDED_M0, launchAmm: AMM_DAMM_V2 });
-    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
-    expect(stepsOf(w.rpc.landed)).toEqual([["launch"]]);
-    expect(w.record(sale)).toMatchObject({
-      amm: AMM_DAMM_V2,
-      pool: sale.a.pool,
-      position: sale.a.position,
-    });
-    expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
-    // The DLMM Pro record stays, and nothing went into that pool.
-    expect(await dlmmRecordOf(w, sale)).not.toBeNull();
-    expect(w.chain.accounts.has(address(sale.token.pool))).toBe(false);
-  });
-
   test("already live is a success, and nothing is sent again", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-0");
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
     const sends = w.rpc.sends.length;
@@ -7213,7 +6098,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("another sender's whole launch landed just before ours: ours fails on landing, harmlessly, and the token is live", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2", { depositors: 2 });
     w.rpc.options.beforeLanding = async (sent) => {
       w.rpc.options.beforeLanding = undefined;
@@ -7228,11 +6113,12 @@ describe("launchToken on DLMM Pro", () => {
     // Not asked why, and nothing more sent.
     expect(w.rpc.simulations).toHaveLength(1);
     expect(w.rpc.sends).toHaveLength(1);
+    expect(w.phaseOf(sale)).toBe(SalePhase.Live);
     expect(w.record(sale)?.unpaidTickets).toBe(2);
   });
 
   test("a node that can't be asked why, or a chain that can't be read after the refusal: rpc-error or chain-error, and nothing is sent", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2");
     fundFutureAddresses(w, sale, rentFor(0));
     const simulate = w.rpc.simulate;
@@ -7246,7 +6132,7 @@ describe("launchToken on DLMM Pro", () => {
     expect(w.rpc.sends).toHaveLength(0);
     expectNothingNamed(rpcError);
 
-    const v = await dlmmWorld();
+    const v = await launchWorld();
     const other = await v.addRecordedSale("launch-2");
     fundFutureAddresses(v, other, rentFor(0));
     v.rpc.options.beforeSimulation = () => {
@@ -7259,7 +6145,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("a launch that reads back wrong: live, read-back-failed, with the checks that didn't hold", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-3");
     w.env.tamperDlmmLaunch = (ledger, token) => {
       const at = address(token.pool);
@@ -7279,7 +6165,7 @@ describe("launchToken on DLMM Pro", () => {
   });
 
   test("the close's follow-up: the launch on DLMM Pro, then the payouts, each depositor's floored share", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-4", { depositors: 3 });
     expect(await launchAndPayOut(sale, w.deps)).toEqual({
       launch: { status: "launched" },
@@ -7335,17 +6221,9 @@ const POSITION_AT = {
   tickUpper: 260,
 };
 
-/** A world with one recorded sale that launchToken launched on DLMM Pro and read back. */
-async function dlmmLaunched(name = "launch-3") {
-  const w = await dlmmWorld();
-  const sale = await w.addRecordedSale(name);
-  expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
-  return { w, sale };
-}
-
 /** Writes `value` into the account at `at`, from byte `offset` on. */
 function writeAt(
-  w: World,
+  w: AnyWorld,
   at: Address,
   offset: number,
   value: ArrayLike<number>
@@ -7359,8 +6237,8 @@ const u128Bytes = (value: bigint) => getU128Encoder().encode(value);
 
 /** Changes the token's DLMM Pro record. */
 async function patchDlmmRecord(
-  w: World,
-  sale: DlmmSale,
+  w: AnyWorld,
+  sale: RecordedSale,
   change: Partial<DlmmPoolRecord>
 ) {
   const at = await dlmmRecordAddress(sale.mint);
@@ -7383,7 +6261,11 @@ async function patchDlmmRecord(
  * accounts that follow from the pool, and the launch record. The launch
  * then holds together as before, around another pool.
  */
-async function moveLaunchToPool(w: World, sale: DlmmSale, pool: Address) {
+async function moveLaunchToPool(
+  w: AnyWorld,
+  sale: RecordedSale,
+  pool: Address
+) {
   const { token } = sale;
   const move = (from: Address, to: Address) => {
     const account = w.chain.accounts.get(from)!;
@@ -7422,16 +6304,16 @@ async function moveLaunchToPool(w: World, sale: DlmmSale, pool: Address) {
 }
 
 /** The pool's, the floor tick's and the position's numbers as the real launch left them. */
-const poolOf = (w: World, sale: DlmmSale): DlmmPool =>
+const poolOf = (w: AnyWorld, sale: RecordedSale): DlmmPool =>
   decodeDlmmPool(w.chain.accounts.get(address(sale.token.pool))!.data);
-const positionOf = (w: World, sale: DlmmSale): DlmmPositionArray =>
+const positionOf = (w: AnyWorld, sale: RecordedSale): DlmmPositionArray =>
   decodeDlmmPositionArray(
     w.chain.accounts.get(address(sale.token.position))!.data
   );
 
 describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
   test("the made-up chain's wrong states are written where dlmm/accounts.ts reads them", async () => {
-    const { w, sale } = await dlmmLaunched();
+    const { w, sale } = await launchedSale();
     const pool = address(sale.token.pool);
     const lower = address(sale.token.floorTickArray);
     const position = address(sale.token.position);
@@ -7528,7 +6410,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
 
   test("a DLMM Pro launch as the program and the real DLMM Pro leave it passes every check", async () => {
     for (const launch of ["launch-0", "launch-5", "launch-8"]) {
-      const { w, sale } = await dlmmLaunched(launch);
+      const { w, sale } = await launchedSale(launch);
       expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
     }
   });
@@ -7538,7 +6420,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
     [
       what: string,
       failed: DlmmLaunchCheck[],
-      tamper: (w: World, sale: DlmmSale) => void | Promise<void>,
+      tamper: (w: AnyWorld, sale: RecordedSale) => void | Promise<void>,
     ]
   > = [
     [
@@ -8010,6 +6892,13 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
         }),
     ],
     [
+      "there is no NFT account",
+      ["position-nft"],
+      (w, sale) => {
+        w.chain.accounts.delete(address(sale.token.positionNftAccount));
+      },
+    ],
+    [
       "the presale bought a base unit more than the curve gives",
       ["tokens-bought"],
       (w, sale) =>
@@ -8028,7 +6917,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
   ];
   for (const [what, failed, tamper] of wrong) {
     test(`${what}: ${failed.join(", ")}`, async () => {
-      const { w, sale } = await dlmmLaunched();
+      const { w, sale } = await launchedSale();
       await tamper(w, sale);
       expect(await verifyLaunch(w.chain.reader, sale)).toEqual({
         ok: false,
@@ -8059,7 +6948,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
   });
 
   test("a buy right after the launch, and SOL sent to the pool's SOL account, don't fail it: the price isn't compared, and the SOL comes from the curve", async () => {
-    const { w, sale } = await dlmmLaunched();
+    const { w, sale } = await launchedSale();
     const pool = poolOf(w, sale);
     writeAt(
       w,
@@ -8073,12 +6962,45 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
     expect(await verifyLaunch(w.chain.reader, sale)).toEqual({ ok: true });
   });
 
-  test("the launch record's AMM decides whose checks run: DAMM v2's byte reads it as a DAMM v2 launch, an unknown one fails launch-record alone", async () => {
-    const { w, sale } = await dlmmLaunched();
-    patchRecord(w, sale, { amm: AMM_DAMM_V2 });
-    const asDamm = await verifyLaunch(w.chain.reader, sale);
-    expect(asDamm.ok).toBe(false);
-    if (!asDamm.ok) expect(asDamm.failed).toContain("pool-anchor");
+  test("the owner and the mint must be this token's", async () => {
+    const w = await launchWorld();
+    const sale = await w.addRecordedSale("launch-3");
+    const other = await w.addRecordedSale("launch-1");
+    for (const launched of [sale, other])
+      expect(await launchToken(launched, w.deps)).toEqual({
+        status: "launched",
+      });
+    // Another live token's mint under this owner: that token's launch, under
+    // another owner's token state.
+    const mixed = await verifyLaunch(w.chain.reader, {
+      owner: sale.owner,
+      mint: other.mint,
+    });
+    expect(mixed.ok).toBe(false);
+    if (!mixed.ok) expect(mixed.failed).toContain("token-live");
+    // A wallet without a token.
+    const none = await verifyLaunch(w.chain.reader, {
+      owner: STRANGER,
+      mint: sale.mint,
+    });
+    expect(none.ok).toBe(false);
+    // Every check that reads the owner's token state: the pool's creator,
+    // its access rule and the position's NFT are the token state's, and the
+    // DLMM Pro record names accounts that follow from it.
+    if (!none.ok)
+      expect(none.failed).toEqual([
+        "token-live",
+        "dlmm-record",
+        "pool-creator",
+        "pool-closed",
+        "position-nft",
+        "tokens-bought",
+        "pool-presale",
+      ]);
+  });
+
+  test("a launch record that names an AMM this app has no code for fails launch-record alone", async () => {
+    const { w, sale } = await launchedSale();
     patchRecord(w, sale, { amm: 7 });
     expect(await verifyLaunch(w.chain.reader, sale)).toEqual({
       ok: false,
@@ -8087,7 +7009,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
   });
 
   test("the result names checks, never an address; an unreadable chain throws", async () => {
-    const { w, sale } = await dlmmLaunched();
+    const { w, sale } = await launchedSale();
     w.chain.accounts.delete(address(sale.token.pool));
     patchRecord(w, sale, { position: STRANGER });
     expectNothingNamed(await verifyLaunch(w.chain.reader, sale));
@@ -8100,7 +7022,7 @@ describe("verifyLaunch: the read-back of a DLMM Pro launch", () => {
 
 describe("simulateLaunch on DLMM Pro", () => {
   test("both steps together, signed and simulated, never sent", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     expect(await simulateLaunch(sale, w.deps)).toEqual({
       ok: true,
@@ -8110,10 +7032,11 @@ describe("simulateLaunch on DLMM Pro", () => {
       ["dlmm-create-pool", "dlmm-launch"],
     ]);
     expect(w.rpc.sends).toHaveLength(0);
+    expect(w.phaseOf(sale)).toBe(SalePhase.Closed);
   });
 
   test("too many calls together: ok in two transactions when the pool's creation passes alone (the launch can't be simulated before it has landed)", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     fundFutureAddresses(w, sale, rentFor(0));
     expect(await simulateLaunch(sale, w.deps)).toEqual({
@@ -8129,7 +7052,7 @@ describe("simulateLaunch on DLMM Pro", () => {
   });
 
   test("after a first step that ran: the launch alone", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     await strangersFirstStep(w, sale);
     expect(await simulateLaunch(sale, w.deps)).toEqual({
@@ -8140,10 +7063,10 @@ describe("simulateLaunch on DLMM Pro", () => {
   });
 
   test("not ok: refused for another reason, its first step refused alone, or settings not ready", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     w.rpc.options.simulationError = () => ({
-      InstructionError: [1, { Custom: 6059 }],
+      InstructionError: [1, { Custom: 6057 }],
     });
     expect(await simulateLaunch(sale, w.deps)).toEqual({
       ok: false,
@@ -8168,7 +7091,7 @@ describe("simulateLaunch on DLMM Pro", () => {
   });
 
   test("not ok either: someone else's pool at the token's address, which isn't simulated at all, and a pool's creation that makes too many calls by itself", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const taken = await w.addRecordedSale("launch-1");
     takePoolAddress(w, taken);
     expect(await simulateLaunch(taken, w.deps)).toEqual({
@@ -8179,7 +7102,7 @@ describe("simulateLaunch on DLMM Pro", () => {
 
     // Too many together, and the pool's creation alone as well: not a
     // launch in two transactions.
-    const v = await dlmmWorld();
+    const v = await launchWorld();
     const sale = await v.addRecordedSale("launch-2");
     v.env.extraFirstStepCalls = 23;
     expect(await simulateLaunch(sale, v.deps)).toMatchObject({ ok: false });
@@ -8198,7 +7121,7 @@ describe("simulateLaunch on DLMM Pro", () => {
 
 describe("settleSales on DLMM Pro", () => {
   test("a run launches on DLMM Pro, the older close first, finishes a launch whose first step ran alone, and pays everyone out", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const fresh = await w.addRecordedSale("launch-1", { depositors: 2 });
     const started = await w.addRecordedSale("launch-2", {
       depositors: 3,
@@ -8230,7 +7153,7 @@ describe("settleSales on DLMM Pro", () => {
   });
 
   test("a sale whose pool someone else took is counted as pool-taken in every run, with nothing sent for it; the others launch and are paid", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     const taken = await w.addRecordedSale("launch-1", {
       depositors: 2,
       closedAt: CLOSED_AT - 100n,
@@ -8286,7 +7209,7 @@ describe("settleSales on DLMM Pro", () => {
   test("a pool's creation that makes too many calls is counted as too-many-calls for each sale it stops, with nothing sent; a sale it doesn't stop launches", async () => {
     // A first step that makes five calls more: 65 of 64 where SOL was sent
     // to the pool's future addresses, 47 where none was.
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     w.env.extraFirstStepCalls = 5;
     const funded = await w.addRecordedSale("launch-1", {
       closedAt: CLOSED_AT - 100n,
@@ -8314,7 +7237,7 @@ describe("settleSales on DLMM Pro", () => {
     expectCountsOnly(j.lines);
 
     // A dry run: the one doesn't go through, the other takes two transactions.
-    const v = await dlmmWorld();
+    const v = await launchWorld();
     v.env.extraFirstStepCalls = 5;
     fundFutureAddresses(
       v,
@@ -8333,36 +7256,8 @@ describe("settleSales on DLMM Pro", () => {
     expect(v.rpc.sends).toHaveLength(0);
   });
 
-  test("--max-sol between the two AMMs' reserves: a DAMM v2 launch goes, a DLMM Pro launch doesn't", async () => {
-    const between = LAUNCH_RESERVE_LAMPORTS;
-    expect(between < DLMM_LAUNCH_RESERVE_LAMPORTS).toBe(true);
-    const damm = await world();
-    await damm.addSale(DEPOSITS);
-    expect(
-      await job(damm).run({ mode: "run", maxLamports: between })
-    ).toMatchObject({ launched: 1 });
-
-    const dlmm = await dlmmWorld();
-    await dlmm.addRecordedSale("launch-1");
-    const j = job(dlmm);
-    expect(await j.run({ mode: "run", maxLamports: between })).toMatchObject({
-      ok: false,
-      stopped: "--max-sol reached",
-      launched: 0,
-      spentLamports: 0n,
-    });
-    expect(dlmm.rpc.sends).toHaveLength(0);
-    // With room for a DLMM Pro launch, it goes.
-    expect(
-      await job(dlmm).run({
-        mode: "run",
-        maxLamports: DLMM_LAUNCH_RESERVE_LAMPORTS,
-      })
-    ).toMatchObject({ launched: 1 });
-  });
-
   test("a dry run: DLMM Pro's reserve in the cost, which launches take two transactions, and what bench_payer must hold for one", async () => {
-    const w = await dlmmWorld();
+    const w = await launchWorld();
     await w.addRecordedSale("launch-1");
     const inTwo = await w.addRecordedSale("launch-2", {
       closedAt: CLOSED_AT - 100n,
@@ -8386,8 +7281,8 @@ describe("settleSales on DLMM Pro", () => {
     );
     expectCountsOnly(j.lines);
 
-    // Enough for what a DAMM v2 launch must have, not a DLMM Pro one.
-    const poor = await dlmmWorld({
+    // A lamport short of what a launch must have.
+    const poor = await launchWorld({
       balance: DLMM_LAUNCH_MIN_PAYER_LAMPORTS - 1n,
     });
     await poor.addRecordedSale("launch-1");

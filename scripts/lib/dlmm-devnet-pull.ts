@@ -633,10 +633,9 @@ export function dlmmCollectChecks(input: {
 
 /**
  * DLMM Pro's `open_position` as its interface file has it
- * (anchor/idls/dlmm_pro.json), written out by hand as scripts/lib/
- * damm-trades.ts writes DAMM v2's: the scripts run under Node, which loads
- * no JSON without an import attribute. dlmm-devnet-pull.test.ts holds both
- * to the interface file.
+ * (anchor/idls/dlmm_pro.json), written out by hand: the scripts run under
+ * Node, which loads no JSON without an import attribute.
+ * dlmm-devnet-pull.test.ts holds both to the interface file.
  */
 export const OPEN_POSITION_DISCRIMINATOR = Uint8Array.from([
   135, 128, 47, 77, 15, 152, 240, 49,

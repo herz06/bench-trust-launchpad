@@ -12,17 +12,13 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   DLMM_CREATE_POOL_DISCRIMINATOR,
   DLMM_LAUNCH_DISCRIMINATOR,
   findDlmmSettingsPda,
-  findGlobalPda,
   findSaleVaultPda,
   findTokenStatePda,
-  getGlobalDecoder,
-  getGlobalEncoder,
   getLaunchRecordDecoder,
   getLaunchRecordEncoder,
   getTokenStateDecoder,
@@ -41,6 +37,7 @@ import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
 } from "../dlmm/bench-addresses";
+import { LAUNCH_STEP_ACCOUNTS } from "../dlmm/launch-steps";
 import { dlmmRangeTemplate } from "../dlmm/launch-template";
 import { positionLamports } from "../dlmm/numbers";
 import { benchPoolOf } from "../dlmm/pool";
@@ -66,12 +63,7 @@ import {
   readDlmmFirstStep,
   verifyDlmmLaunch,
 } from "./dlmm-launch-chain";
-import {
-  readDlmmPoolRecord,
-  readDlmmSettings,
-  readLaunchConfiguration,
-  readLaunchSettings,
-} from "./launch-chain";
+import { readDlmmPoolRecord, readDlmmSettings } from "./launch-chain";
 import {
   BENCH_EVENT_AUTHORITY,
   bytes,
@@ -93,7 +85,6 @@ import {
   rentFor,
   SYSTEM_PROGRAM,
   writeToken,
-  type FakeChain,
 } from "./test-token-chain";
 
 /**
@@ -108,6 +99,8 @@ import {
 const SOL = 1_000_000_000n;
 const NOW = 1_800_000_000n;
 const URI = `https://arweave.net/${"L".repeat(43)}`;
+/** The AMM a retired token's launch record names. */
+const RETIRED_AMM = 0;
 
 // ---------------------------------------------------------------- what the record says DLMM Pro was called with
 
@@ -331,11 +324,11 @@ describe("buildDlmmCreatePoolInstruction", () => {
       settings: await recordedDlmmSettings(),
     });
     expect(instruction.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
-    const [global] = await findGlobalPda();
     const [dlmmSettings] = await findDlmmSettingsPda();
+    // Today's build names no global settings: the template is all in
+    // Bench's DLMM Pro settings.
     expect(rolesOf(instruction)).toEqual([
       [payer, WRITABLE_SIGNER],
-      [global, READONLY],
       [dlmmSettings, READONLY],
       [init.creator, READONLY],
       [await dlmmRecordAddress(mint), WRITABLE],
@@ -369,7 +362,7 @@ describe("buildDlmmCreatePoolInstruction", () => {
       [BENCH_EVENT_AUTHORITY, READONLY],
       [BENCH_PROGRAM_ADDRESS, READONLY],
     ]);
-    expect(instruction.accounts).toHaveLength(29);
+    expect(instruction.accounts).toHaveLength(LAUNCH_STEP_ACCOUNTS);
     // The recorded calls themselves: the token state created the pool and
     // owns the position, and both calls name the same launch payer.
     expect(init.creator).toBe(address(token.tokenState));
@@ -410,7 +403,7 @@ describe("buildDlmmCreatePoolInstruction", () => {
         settings: await recordedDlmmSettings(),
       });
       const named = (instruction.accounts ?? []).map((meta) => meta.address);
-      expect(named.slice(11, 20)).toEqual(
+      expect(named.slice(10, 19)).toEqual(
         [
           token.positionNftMint,
           token.positionNftAccount,
@@ -423,7 +416,7 @@ describe("buildDlmmCreatePoolInstruction", () => {
           token.topTickArray,
         ].map((at) => address(at))
       );
-      expect(named[3]).toBe(address(token.tokenState));
+      expect(named[2]).toBe(address(token.tokenState));
     }
   );
 
@@ -442,7 +435,7 @@ describe("buildDlmmCreatePoolInstruction", () => {
     ).toBe(30_000_000n);
     const named = (instruction.accounts ?? []).map((meta) => meta.address);
     // A pair has one launch pool: the same pool, with what belongs to it.
-    expect(named.slice(11, 18)).toEqual(
+    expect(named.slice(10, 17)).toEqual(
       [
         token.positionNftMint,
         token.positionNftAccount,
@@ -454,11 +447,11 @@ describe("buildDlmmCreatePoolInstruction", () => {
       ].map((at) => address(at))
     );
     const pool = address(token.pool);
-    expect(named.slice(18, 20)).toEqual([
+    expect(named.slice(17, 19)).toEqual([
       await findDlmmTickArrayAddress(pool, -7),
       await findDlmmTickArrayAddress(pool, 54),
     ]);
-    expect(named[18]).not.toBe(address(token.floorTickArray));
+    expect(named[17]).not.toBe(address(token.floorTickArray));
   });
 });
 
@@ -477,11 +470,9 @@ describe("buildDlmmLaunchInstruction", () => {
       mint,
       pool: await poolOfRecord(token),
     });
-    const [global] = await findGlobalPda();
     const [saleVault] = await findSaleVaultPda({ mint });
     expect(rolesOf(instruction)).toEqual([
       [payer, WRITABLE_SIGNER],
-      [global, READONLY],
       [add.signer, WRITABLE],
       [await dlmmRecordAddress(mint), READONLY],
       [await benchAddress(LAUNCH_SEED, mint), WRITABLE],
@@ -513,6 +504,7 @@ describe("buildDlmmLaunchInstruction", () => {
       [BENCH_EVENT_AUTHORITY, READONLY],
       [BENCH_PROGRAM_ADDRESS, READONLY],
     ]);
+    expect(instruction.accounts).toHaveLength(LAUNCH_STEP_ACCOUNTS);
     expect(add.signer).toBe(address(token.tokenState));
     expect(swap.user_token_in).toBe(add.user_token_y);
     expect([...(instruction.data ?? [])]).toEqual([
@@ -564,7 +556,7 @@ describe("buildDlmmLaunchInstruction", () => {
       mint: address(token.mint),
       pool: await poolOfRecord(token),
     });
-    expect(instruction.accounts?.[20].address).toBe(
+    expect(instruction.accounts?.[19].address).toBe(
       address(token.bitmapExtension)
     );
     expect(swap.tick_array_bitmap_extension).toBe(
@@ -603,7 +595,7 @@ describe("isTraceLimitAt: too many calls at one instruction, and nothing else", 
       error(0, "MaxInstructionTraceLengthExceeded"),
       error(2, "MaxInstructionTraceLengthExceeded"),
       error("1", "MaxInstructionTraceLengthExceeded"),
-      error(1, { Custom: 6059 }),
+      error(1, { Custom: 6057 }),
       error(1, "ComputationalBudgetExceeded"),
       error(1, "maxInstructionTraceLengthExceeded"),
       { InstructionError: [1] },
@@ -625,39 +617,7 @@ describe("isTraceLimitAt: too many calls at one instruction, and nothing else", 
 
 // ---------------------------------------------------------------- the readers
 
-/** Rewrites the global settings' switch. */
-async function setLaunchAmm(chain: FakeChain, launchAmm: number) {
-  const [global] = await findGlobalPda();
-  const account = chain.accounts.get(global)!;
-  chain.set({
-    ...account,
-    data: Uint8Array.from(
-      getGlobalEncoder().encode({
-        ...getGlobalDecoder().decode(account.data),
-        launchAmm,
-      })
-    ),
-  });
-}
-
 describe("what the launcher reads of the DLMM Pro settings and a token's record", () => {
-  test("the switch with the launch settings, from one read of the global settings", async () => {
-    const chain = createFakeChain();
-    await deployPrograms(chain);
-    const settings = await readLaunchSettings(chain.reader);
-    expect(await readLaunchConfiguration(chain.reader)).toEqual({
-      settings: settings!,
-      launchAmm: AMM_DAMM_V2,
-    });
-    await setLaunchAmm(chain, AMM_DLMM_PRO);
-    expect(await readLaunchConfiguration(chain.reader)).toEqual({
-      settings: settings!,
-      launchAmm: AMM_DLMM_PRO,
-    });
-    chain.accounts.delete((await findGlobalPda())[0]);
-    expect(await readLaunchConfiguration(chain.reader)).toBeNull();
-  });
-
   test("the DLMM Pro settings: the program's account only", async () => {
     const chain = createFakeChain();
     const [at] = await findDlmmSettingsPda();
@@ -946,7 +906,7 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
     });
   });
 
-  test("read as a DLMM Pro launch, a launch record that names DAMM v2 fails launch-record alone", async () => {
+  test("read as a DLMM Pro launch, a retired token's launch record fails launch-record alone", async () => {
     const { chain, owner, mint } = await launchedChain("launch-2");
     const at = await benchAddress(LAUNCH_SEED, mint);
     const account = chain.accounts.get(at)!;
@@ -955,7 +915,7 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
       data: Uint8Array.from(
         getLaunchRecordEncoder().encode({
           ...getLaunchRecordDecoder().decode(account.data),
-          amm: AMM_DAMM_V2,
+          amm: RETIRED_AMM,
         })
       ),
     });

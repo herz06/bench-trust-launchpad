@@ -93,7 +93,7 @@ export type TradeAttempt = {
   /**
    * The largest buy the pool fills on Bench, in lamports, and 0 where
    * nobody can buy (app/lib/amm/trade.ts: maxBuyOn). Null or absent where
-   * the pool sets no such limit: a DAMM v2 pool's.
+   * no such limit is known.
    */
   maxBuy?: bigint | null;
   /** The member's tokens, in base units. */

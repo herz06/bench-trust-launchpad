@@ -2,9 +2,9 @@
  * The fee claims of a Bench token on Meteora DLMM Pro (docs/dlmm-pro.md,
  * section 2, item 3): the owner's `dlmm_claim_fees`, which Bench prepares
  * and the owner's browser builds again to check it, and Bench's
- * `dlmm_collect_fees`, which anyone may send. The DAMM v2 claims are
- * ../claim-fees/transactions.ts and ../server/pull-upkeep.ts;
- * app/lib/amm/fees.ts picks between the two by the token's venue.
+ * `dlmm_collect_fees`, which anyone may send (../server/pull-upkeep.ts
+ * sends Bench's). app/lib/amm/fees.ts is where the signing code finds the
+ * claim.
  *
  * Both name the pool's accounts as the token's DLMM Pro record names them,
  * and DLMM Pro's refresh writes the pool, so the pool is writable here
@@ -28,7 +28,7 @@ import {
  * The claim's and the collection's budgets, stated in their version 1
  * message config. Measured in the program's tests against mainnet's DLMM
  * Pro build (LiteSVM, 2026-11-20): the claim 66,000 to 69,000 compute
- * units, the collection 65,000 to 73,000. DAMM v2's are 120,000 each.
+ * units, the collection 65,000 to 73,000.
  */
 export const DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT = 150_000;
 export const DLMM_COLLECT_FEES_COMPUTE_UNIT_LIMIT = 150_000;

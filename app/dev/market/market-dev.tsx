@@ -21,7 +21,7 @@ import type {
  *   (`GET /api/market/tokens`, polled);
  * - one token's pulls as its own route lists them
  *   (`GET /api/market/tokens/<n>`), and everything Bench has stored of it:
- *   restarts, fee claims, collections and each pull's check with its verdict
+ *   fee claims, collections and each pull's check with its verdict
  *   (`GET /api/dev/market`, dev builds only);
  * - the chart: Birdeye's embedded widget where Birdeye follows the cluster,
  *   a note where it doesn't. Birdeye knows mainnet only, so the last section
@@ -43,8 +43,6 @@ type StoredEvent = {
   feesLamports: string | null;
   benchFeesLamports: string | null;
   tokensSold: string | null;
-  reseedLamports: string | null;
-  restartPending: boolean | null;
 };
 type StoredOutflow = {
   signature: string;
@@ -98,10 +96,7 @@ function sol(lamports: string | null): string {
  * which it can't be told what Bench's program did in it.
  */
 const notReadWhole = (event: StoredEvent) =>
-  event.kind === "unreadable" ||
-  (event.kind === "reseeded"
-    ? event.reseedLamports === null
-    : event.feesLamports === null);
+  event.kind === "unreadable" || event.feesLamports === null;
 
 const when = (unixSeconds: number | string) =>
   new Date(Number(unixSeconds) * 1000).toLocaleString();
@@ -141,10 +136,7 @@ function Rate({ solUsd }: { solUsd: SolUsdRate | null }) {
 }
 
 function notes(token: MarketToken): string {
-  return [
-    token.atMinimum ? "at the pool's minimum: nobody can sell" : "",
-    token.restartPending ? "a restart is owed: no pull until it has run" : "",
-  ]
+  return [token.atMinimum ? "at the pool's minimum: nobody can sell" : ""]
     .filter(Boolean)
     .join("; ");
 }
@@ -242,8 +234,7 @@ function TokenDetail({ number }: { number: number }) {
                 )}
                 {pull.kept !== null &&
                   pull.kept.lamports !== "0" &&
-                  `, ${pull.kept.sol} SOL left waiting for the owner`}
-                {pull.restartPending && ", its restart left to reseed"}{" "}
+                  `, ${pull.kept.sol} SOL left waiting for the owner`}{" "}
                 <span
                   className="font-mono text-xs text-muted"
                   title={pull.signature}
@@ -283,8 +274,6 @@ function TokenDetail({ number }: { number: number }) {
                     `, kept ${sol(event.keptLamports)}`}
                   {event.feesLamports !== null &&
                     `, fees ${sol(event.feesLamports)}`}
-                  {event.reseedLamports !== null &&
-                    `, the finishing sell brought ${sol(event.reseedLamports)}`}
                   {notReadWhole(event) &&
                     (event.kind === "unreadable"
                       ? ": what Bench's program did in it can't be told"
@@ -446,9 +435,9 @@ export function MarketDev() {
         </h2>
         <p className="text-sm text-muted">
           Birdeye follows mainnet only, so Bench&apos;s own tokens have no chart
-          here. Name any mainnet token and its DAMM v2 pool to see the widget as
-          a token page will embed it: does it offer market cap and SOL prices,
-          and does it stay on the pool named?
+          here. Name any mainnet token and its pool to see the widget as a token
+          page will embed it: does it offer market cap and SOL prices, and does
+          it stay on the pool named?
         </p>
         <div className="grid gap-2 text-sm sm:grid-cols-2">
           <input

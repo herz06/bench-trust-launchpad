@@ -14,6 +14,8 @@
  * program's own tests and the end-to-end tests), not here.
  */
 import { describe, expect, test } from "bun:test";
+import { marketCapLamports } from "../market/numbers";
+import { TOTAL_SUPPLY } from "../launch-template";
 import type { TradeQuote } from "../trade/quote";
 import { benchPoolOf, type DlmmBenchPool } from "./pool";
 import { FEE_DENOMINATOR, MAX_SQRT_PRICE } from "./program";
@@ -364,6 +366,29 @@ describe("a quote by hand", () => {
   const fresh = poolNamed("fresh");
   const L = fresh.liquidity;
   const F = fresh.floor.sqrtPrice;
+
+  test("the price as a market cap: the floor's is the start's 100.017488818 SOL, and twice the sqrt price is four times it, rounded down", () => {
+    const start = marketCapLamports(F, TOTAL_SUPPLY);
+    expect(start).toBe(100_017_488_818n);
+    const doubled = marketCapLamports(2n * F, TOTAL_SUPPLY);
+    expect(doubled <= 4n * start + 4n && 4n * start - doubled <= 4n).toBe(true);
+    // As the pool's own figures give it: the supply at the price, in lamports.
+    expect(start).toBe((TOTAL_SUPPLY * F * F) >> 128n);
+  });
+
+  test("a quote names the trade it is for", () => {
+    const buy = quoteBuy(fresh, SOL)!;
+    expect(buy.side).toBe("buy");
+    expect(buy.amountIn).toBe(SOL);
+    expect(buy.feeNumerator).toBe(15_000_000n);
+    expect(buy.feeLamports).toBe(15_000_000n);
+    expect(buy.nextSqrtPrice > fresh.sqrtPrice).toBe(true);
+    const sell = quoteSell(afterTrade(fresh, buy), buy.amountOut)!;
+    expect(sell.side).toBe("sell");
+    expect(sell.amountIn).toBe(buy.amountOut);
+    expect(sell.feeNumerator).toBe(15_000_000n);
+    expect(sell.nextSqrtPrice < buy.nextSqrtPrice).toBe(true);
+  });
 
   test("a buy of 1 SOL from the floor", () => {
     expect(L).toBe(1_449_264_387_631n);

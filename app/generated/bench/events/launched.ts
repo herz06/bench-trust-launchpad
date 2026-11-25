@@ -49,8 +49,13 @@ export type LaunchedEvent = {
   presaleTotal: bigint;
   /** Tokens it bought, for the depositors. */
   tokensBought: bigint;
-  /** Liquidity of the launch position, and the slice of it locked for good. */
+  /** Liquidity of the launch position. */
   liquidity: bigint;
+  /**
+   * Always 0: nothing of the position is locked. The field is from the
+   * time the program also launched on Meteora DAMM v2, and stays so that
+   * the event's bytes are what its readers know.
+   */
   anchorLiquidity: bigint;
 };
 
@@ -62,8 +67,13 @@ export type LaunchedEventArgs = {
   presaleTotal: number | bigint;
   /** Tokens it bought, for the depositors. */
   tokensBought: number | bigint;
-  /** Liquidity of the launch position, and the slice of it locked for good. */
+  /** Liquidity of the launch position. */
   liquidity: number | bigint;
+  /**
+   * Always 0: nothing of the position is locked. The field is from the
+   * time the program also launched on Meteora DAMM v2, and stays so that
+   * the event's bytes are what its readers know.
+   */
   anchorLiquidity: number | bigint;
 };
 

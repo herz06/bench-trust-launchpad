@@ -4,13 +4,13 @@
 >
 > **Goal:** a fee on buys and sells that starts at **1.5%** and falls with market cap to **0.36%**. It's pump.fun's schedule scaled by 1.2, so every tier is above pump.fun's. Of every fee, 20% goes to Meteora and the rest is split half to the token owner, half to Bench (0.3% / 0.6% / 0.6% at 1.5%).
 >
-> **Implementation:** DAMM v2's native **Fee Market Cap Scheduler**. No custom fee code. For a token whose pool is on DLMM Pro (built beside DAMM v2 since 2026-11-20; the AMM Bench launches on since 2026-11-24), DLMM Pro's own market-cap scheduler with the same values and the same split, 20 / 40 / 40: section 6.
+> **Implementation:** DLMM Pro's own **market-cap scheduler**, in its linear mode (section 1; what is DLMM Pro's own in it: section 6). No custom fee code. DAMM v2's native Fee Market Cap Scheduler ran the same schedule until step 12's second release: `decisions/damm-v2-history.md`.
 
 ---
 
-## 1. How it's implemented: DAMM v2 Fee Market Cap Scheduler
+## 1. How it's implemented: DLMM Pro's market-cap scheduler
 
-DAMM v2 has a built-in base fee mode that lowers the fee as the pool price rises above its starting price:
+DLMM Pro has a built-in base fee mode, the market-cap scheduler, that lowers the fee as the pool price rises above its starting price:
 
 ```
 passed_period = (current_sqrt_price − initial_sqrt_price) × 10,000 / (initial_sqrt_price × sqrt_price_step_bps)
@@ -21,27 +21,28 @@ With a fixed supply, market cap = price × supply, so a price-based schedule **i
 
 - **Applies to every trade**, including trades through Jupiter and other aggregators. No Bench swap wrapper needed for fees, and no bypass.
 - **Stateless:** the fee depends only on the current price versus the starting price. After a pull, the price falls back to the start and the fee automatically returns to 1.50%.
-- **Paid in SOL** with the `OnlyB` collect fee mode (fees always in the quote token).
+- **Paid in SOL** with the `OnlyY` collect fee mode (fees always in wrapped SOL, token Y).
 - **No custom fee code** to audit.
 
 ### Parameters (linear mode, 19 steps)
 
 | Parameter | Value |
 |---|---|
-| `base_fee_mode` | 3 (linear market cap scheduler) |
-| `cliff_fee_numerator` | 15,000,000 (1.50%) |
-| `number_of_period` | 19 |
-| `reduction_factor` | 600,000 (0.06% per step) |
-| `sqrt_price_step_bps` | `(√(98,240 / M0) − 1) × 10,000 / 19`, where `M0` = starting market cap in SOL. For `M0` = 100 SOL: **15,970** (22,803 for 50 SOL, the template until 2026-11-19) |
-| `scheduler_expiration_duration` | The maximum the program allows: u32::MAX = 4,294,967,295 s, about 136 years with timestamp activation **[VERIFIED on devnet 2026-11-08]**, see section 5 |
-| Collect fee mode | `OnlyB` (SOL) |
-| Dynamic (volatility) fee | Off |
+| `base_fee_mode` | 3: the market-cap scheduler, linear (`MarketCapSchedulerLinear`) |
+| `data` | 31 bytes (the SDK's `encodeMarketCapSchedulerBaseFeeData`): the five values below, little-endian, then five zero bytes |
+| Cliff fee (u64) | 15,000,000 (1.50%) |
+| Reduction per step (u64) | 600,000 (0.06% per step) |
+| Step in sqrt-price basis points (u32) | `(√(98,240 / M) − 1) × 10,000 / 19`, the largest whole step, where `M` is the market cap in SOL the pool starts at: the floor's, not `M0` (section 6). For `M0` = 100 SOL at tick spacing 32: **15,968** |
+| Expiry (u32) | The most it can hold: u32::MAX = 4,294,967,295 s, about 136 years with timestamp activation |
+| Number of steps (u16) | 19 |
+| `collect_fee_mode` | 1: `OnlyY` (fees in wrapped SOL, token Y) |
+| `dynamic_fee_parameter` | None: no dynamic (volatility) fee |
 
 The starting market cap is `M0` = 100 SOL since 2026-11-19, 50 SOL before (template in `creator-withdrawal-model.md`). The total supply (21M) doesn't affect the schedule, because the scheduler works on price ratios. If `M0` ever changes before launch, recompute `sqrt_price_step_bps` with the formula.
 
 ### Resulting tiers (`M0` = 100 SOL)
 
-The native scheduler places tier boundaries at `M0 × (1 + k × s)²`, with `s` = `(√(98,240 / M0) − 1) / 19` (in practice the stored step, 15,970, over 10,000).
+The native scheduler places tier boundaries at `M0 × (1 + k × s)²`, with `s` = `(√(98,240 / M0) − 1) / 19` (in practice the stored step over 10,000). The table is for a start at exactly 100 SOL; a pool starts on the floor, at 100.017 SOL, and stores 15,968, which moves each boundary by less than 0.02% (674.455 SOL in place of 674.441 for tier 1). The table rounds each boundary down to whole SOL, so against its figures the difference is up to 0.07% (section 6).
 
 | Tier | From market cap (SOL) | Fee |
 |---|---|---|
@@ -77,13 +78,13 @@ In terms of the SOL in the owner's position: a token holding 1,000 SOL (market c
 
 ## 3. Where the fee goes
 
-DAMM v2 splits every trading fee:
-- **Meteora protocol fee: 20% of the trading fee** by default. If a referral account is present, 20% of that protocol fee goes to the referrer.
-- **LP fee (the rest):** accrues to the program-owned position and is paid out by `claim_fees` and `collect_fees`, **50% to the owner and 50% to Bench**.
+DLMM Pro splits every trading fee:
+- **Meteora protocol fee: 20% of the trading fee** in a launch pool, as every Bench pool is (section 6). If a referral account is present, 20% of that protocol fee goes to the referrer.
+- **LP fee (the rest):** accrues to the program-owned position and is paid out by `dlmm_claim_fees` and `dlmm_collect_fees`, **50% to the owner and 50% to Bench**.
 
 ## 4. Rules
 
-1. **Fee basis: market cap**, through DAMM v2's native scheduler: no custom fee code, and no bypass through aggregators. "Trusted with" stays SOL-based.
+1. **Fee basis: market cap**, through DLMM Pro's own scheduler: no custom fee code, and no bypass through aggregators. "Trusted with" stays SOL-based.
 2. **Traders pay 1.5% at the top tier.** Meteora's 20% protocol fee comes out of that; the owner and Bench split the rest 50/50. The same 20 / 40 / 40 split applies at every tier:
 
 | Tier fee (traders pay) | Meteora (20%) | Owner (40%) | Bench (40%) |
@@ -91,24 +92,18 @@ DAMM v2 splits every trading fee:
 | 1.50% (start) | 0.30% | 0.60% | 0.60% |
 | 0.36% (floor) | 0.072% | 0.144% | 0.144% |
 
-Pass Bench as the referral account on trades made through Bench, so Bench also receives the referral share of Meteora's protocol fee on its own trades **[VERIFIED on devnet 2026-11-08: 20% of the protocol fee, paid in SOL into Bench's WSOL account on each swap]**. Meteora's docs list the protocol fee as fixed at 20% and the referral share as fixed at 20% of it. The referral account is the treasury's associated wrapped-SOL account (decided 2026-11-11; `creator-withdrawal-model.md`, Fees).
+Pass Bench as the referral account on trades made through Bench, so Bench also receives the referral share of Meteora's protocol fee on its own trades: a fifth of it, 4% of each fee (section 6) **[VERIFIED on devnet 2026-11-24 on DLMM Pro: 4% of each fee to the lamport, on buys and sells made through the trade page's code (`docs-index.md`, step 12)]**. The referral account is the treasury's associated wrapped-SOL account (decided 2026-11-11; `creator-withdrawal-model.md`, Fees).
 
 ## 5. Verify on devnet
 
-1. [x] **Scheduler expiration.** After `scheduler_expiration_duration`, the fee drops to the minimum **permanently, even if the price later falls**. That would break "fee returns to the top after a pull". Set it to the maximum the program accepts and confirm the maximum is long enough (years). **Verified on devnet 2026-11-08** (`spike/scripts/02-fee-expiration.ts`): the maximum is u32::MAX (about 136 years), and a 90-second schedule did expire to 0.36% at the start price.
-2. [x] The market cap scheduler can be used on our pool type (custom concentrated range, `OnlyB`), not only on Meteora's launch-pool configs. **Verified on devnet 2026-11-08** on a customizable pool (`spike/scripts/01-concentrated-pool.ts`); Bench's dedicated config is checked with `damm-v2.md` §4 item 9.
-3. [x] Parameter limits: `number_of_period` = 19 and `sqrt_price_step_bps` = 22,803 accepted. **Verified on devnet 2026-11-08**: stored exactly as given. The 100 SOL template's step, 15,970, was accepted by the program's `set_template` on devnet on 2026-11-19. **Verified on devnet 2026-11-21**: DAMM v2 stored it in the pool of the first launch under that template, TT 18's (`creator-withdrawal-model.md`, Template, Calibration).
-4. [x] After a pull, the fee returns to the cliff fee once the price is back at the start. **Verified on devnet 2026-11-08** (`spike/scripts/04-price-drop.ts`): 1.44% before the pull (tier 1), 1.50% after the price drop.
-5. [x] Which price the fee is computed at for a single large swap. If at the pre-swap price, a large presale buy pays the starting fee (1.50%) on its whole amount, slightly more than the same SOL spread over many public buys. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): the pre-swap price. One buy from the start to 78.9x paid 1.50% on all of it; the same SOL spread over 7 buys paid 1.423% on average. Every trade paid its tier from the table above (the 50 SOL template's then).
-6. [x] Bench as referral account on its own trades. **Verified on devnet 2026-11-08** (`spike/scripts/08-fee-tiers-referral.ts`): Bench's WSOL account receives 20% of the protocol fee (4% of each fee) on buys and sells; the LP keeps 80%. The referral account must be a WSOL account (a token-A account is rejected).
-7. [x] The fee a page quotes is the fee the pool charges. **Verified 2026-11-11** against the DAMM v2 build that runs on mainnet (`anchor/programs/bench/tests/quote_vectors.rs`): at each of the twenty steps, one price unit below every edge and on it, on pools of three templates, the fee worked out from the pool account (`app/lib/trade/quote.ts`) is the fee charged, to the lamport. The fee is the schedule's at the price before the trade, however many steps the trade crosses; a buy pays it from the SOL going in, a sale from the SOL coming out. The program's floor after the schedule's expiry applies only once 2^32 - 1 seconds have passed since the pool's activation (item 1). A pool with DAMM v2's dynamic (volatility) fee would be charged more than the schedule says: no Bench pool has one, and the page refuses to quote a pool that has (Questions for Meteora 3 in `docs-index.md`).
+DAMM v2's checklist, every item verified on devnet from 2026-11-08 on, is in `decisions/damm-v2-history.md`. What was verified on DLMM Pro, and what is still to verify there, is in section 6.
 
 ## 6. On DLMM Pro (decided 2026-11-20)
 
-A token whose pool is on DLMM Pro (`dlmm-pro.md`) has the same schedule, from DLMM Pro's own market-cap scheduler in its linear mode: 1.50% at the start, 19 steps of 0.06%, a step in `sqrt_price_step_bps`, the longest expiry, no dynamic fee, fees in SOL only (there the `OnlyY` mode). Three things to know:
+Every token's pool is on DLMM Pro (`dlmm-pro.md`); section 1 has its scheduler's parameters. Three things to know:
 
-- **The start.** The schedule counts from the pool's starting price, which on DLMM Pro is the grid price nearest `M0`: 100.017 SOL of market cap at tick spacing 32. The step follows section 1's formula from that start: **15,968**, which brings the 0.36% floor from 98,232 SOL of market cap (DAMM v2: 15,970 and 98,238 SOL). The tier boundaries are the table's to within 0.02%.
-- **Where the fee goes: as on DAMM v2 (since 2026-11-24).** Bench uses no dedicated config (decided 2026-11-24, the user: "change the fee to 20% for meteora, we dont use the custom config. 40% each for the token owner and bench"), so its pools on DLMM Pro are launch pools, where Meteora's protocol fee is 20% of the trading fee and a referral gets 20% of that: 4% of each fee. The position's 80% is split 50/50 as always, so the split is section 4's:
+- **The start.** The schedule counts from the pool's starting price, which on DLMM Pro is the grid price nearest `M0`: 100.017 SOL of market cap at tick spacing 32. The step follows section 1's formula from that start: **15,968**, which brings the 0.36% floor from 98,232 SOL of market cap. The tier boundaries are within 0.02% of those of a start at exactly 100 SOL, and within 0.07% of the table's figures, which are rounded down to whole SOL.
+- **Where the fee goes (since 2026-11-24).** Bench uses no dedicated config (decided 2026-11-24, the user: "change the fee to 20% for meteora, we dont use the custom config. 40% each for the token owner and bench"), so its pools on DLMM Pro are launch pools, where Meteora's protocol fee is 20% of the trading fee and a referral gets 20% of that: 4% of each fee. The position's 80% is split 50/50 as always, so the split is section 4's:
 
 | Tier fee (traders pay) | Meteora (20%) | Owner (40%) | Bench (40%) |
 |---|---|---|---|

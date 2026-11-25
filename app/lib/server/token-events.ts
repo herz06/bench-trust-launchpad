@@ -3,8 +3,8 @@ import type { Address, Signature } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
   DLMM_LAUNCH_DISCRIMINATOR,
-  LAUNCH_DISCRIMINATOR,
 } from "../../generated/bench";
+import { launchStepAccount } from "../dlmm/launch-steps";
 import { readBenchActions } from "./program-actions";
 import type {
   BenchAction,
@@ -16,8 +16,8 @@ import type {
 
 /**
  * Reads what Bench's own program did on a live token into the database
- * (docs/docs-index.md, step 8): its pulls, the restarts `reseed` finished,
- * its fee claims and Bench's collections.
+ * (docs/docs-index.md, step 8): its pulls, its fee claims and Bench's
+ * collections.
  *
  * - **Where they are found.** Every instruction of Bench's on a live token
  *   names the token's launch record (`["launch", mint]`), and trades don't.
@@ -79,11 +79,11 @@ import type {
  *   the run got to the token's newest transaction, with the latest the
  *   oldest of them can have landed: the caller decides how long that may
  *   last.
- * - **A check once a token is read to its newest transaction:** the
- *   restarts still owed match the record's flag. A failed check is a gap:
- *   something Bench's program did isn't in the database. The record can
- *   move while the transactions are read, so a gap counts only if the
- *   record read again afterwards shows it too.
+ * - **A check once a token is read to its newest transaction:** every pull
+ *   the record counts is stored. A failed check is a gap: something Bench's
+ *   program did isn't in the database. The record can move while the
+ *   transactions are read, so a gap counts only if the record read again
+ *   afterwards shows it too.
  *
  * Nothing here logs. An RPC error is passed on as it is: the caller keeps
  * its text out of every answer and log (the server's RPC URL may carry an
@@ -120,8 +120,6 @@ export type LaunchCounts = {
   pulls: number;
   /** Unix seconds of the last of them, by the program's clock; null before the first. */
   lastPullAt: bigint | null;
-  /** Whether a pull's restart is still owed to `reseed`. */
-  restartPending: boolean;
   /**
    * Unix seconds of the launch, by the program's clock. The node's time
    * for the launch's block is that, or a second more.
@@ -185,21 +183,18 @@ export const SLOT_READ_AS_BLOCK_ABOVE = 16;
  */
 export const LAUNCH_CLOCK_SLACK_SECONDS = 2n;
 /**
- * The place of the launch record among the accounts of Bench's `launch`
- * instruction (the generated client has the same order; the tests hold the
- * two together).
+ * The place of the launch record among the accounts of `dlmm_launch`, the
+ * instruction that creates it, in today's build (the generated client has
+ * the same order; the tests hold the two together). The previous build's
+ * launch named it one place further (app/lib/dlmm/launch-steps.ts).
  */
-export const LAUNCH_RECORD_AT = 3;
-/** The same in `dlmm_launch`, the launch of a token on DLMM Pro. */
-export const DLMM_LAUNCH_RECORD_AT = 4;
+export const DLMM_LAUNCH_RECORD_AT = 3;
 
-/** Bench's instructions that create a launch record, with its place among their accounts. */
-const LAUNCHES = [
-  { discriminator: LAUNCH_DISCRIMINATOR, recordAt: LAUNCH_RECORD_AT },
-  { discriminator: DLMM_LAUNCH_DISCRIMINATOR, recordAt: DLMM_LAUNCH_RECORD_AT },
-] as const;
-
-/** Whether a transaction is the one in which Bench's `launch` created `launchRecord`. */
+/**
+ * Whether a transaction is the one in which Bench's `dlmm_launch` created
+ * `launchRecord`, sent by today's build or by the previous one: the history
+ * of a token launched before the upgrade holds the previous build's.
+ */
 export function createdLaunchRecord(
   transaction: Pick<WatchTransaction, "failed" | "instructions">,
   launchRecord: Address,
@@ -209,11 +204,11 @@ export function createdLaunchRecord(
   return transaction.instructions.some(
     (instruction) =>
       instruction.programAddress === programAddress &&
-      LAUNCHES.some(
-        ({ discriminator, recordAt }) =>
-          discriminator.every((byte, at) => instruction.data[at] === byte) &&
-          instruction.accounts[recordAt] === launchRecord
-      )
+      DLMM_LAUNCH_DISCRIMINATOR.every(
+        (byte, at) => instruction.data[at] === byte
+      ) &&
+      launchStepAccount(instruction.accounts, DLMM_LAUNCH_RECORD_AT) ===
+        launchRecord
   );
 }
 
@@ -237,9 +232,7 @@ function noLaterThanLaunch(
 /** What a token's stored events don't account for. */
 export type EventGap =
   /** The launch record counts a pull that isn't stored. */
-  | "pull_missing"
-  /** A restart is owed where the stored events say none is, or the other way round. */
-  | "restart_mismatch";
+  "pull_missing";
 
 export type TokenSyncReport = {
   /** Transactions waiting to be read when the run began (failed ones left out). */
@@ -330,12 +323,6 @@ function stored(action: BenchAction, at: Place): StoredTokenEvent {
         tokensSold: event.tokensSold,
         restartPending: event.restartPending,
       };
-    case "reseeded":
-      return {
-        ...row,
-        tokensSold: event.tokensSold,
-        reseedLamports: event.lamports,
-      };
     case "fees_claimed":
       return {
         ...row,
@@ -404,30 +391,15 @@ export function unstoredPulls(
 
 /**
  * What the stored events of a token leave unaccounted for, against its
- * launch record.
- *
- * The record can be older than the events (a pull finalized in between), so
- * pulls beyond its count are no gap, and with them the flag isn't compared.
- * Nor is it where a pull was stored without its event: whether that pull
- * left its restart to `reseed` isn't known.
+ * launch record: a pull it counts that isn't stored. The record can be
+ * older than the events (a pull finalized in between), so pulls beyond its
+ * count are no gap.
  */
 export function eventGaps(
   events: readonly StoredTokenEvent[],
-  counts: Pick<LaunchCounts, "pulls" | "restartPending">
+  counts: Pick<LaunchCounts, "pulls">
 ): EventGap[] {
-  if (unstoredPulls(events, counts) > 0) return ["pull_missing"];
-  const pulls = events.filter((event) => event.kind === "pulled");
-  if (
-    pulls.length !== counts.pulls ||
-    pulls.some((event) => event.restartPending === null)
-  )
-    return [];
-  // Every pull whose restart was left to `reseed`, less the restarts
-  // `reseed` finished: what is still owed.
-  const owed =
-    pulls.filter((event) => event.restartPending).length -
-    events.filter((event) => event.kind === "reseeded").length;
-  return owed === (counts.restartPending ? 1 : 0) ? [] : ["restart_mismatch"];
+  return unstoredPulls(events, counts) > 0 ? ["pull_missing"] : [];
 }
 
 /** How many entries the list gave for one slot, one after the other, failed ones too. */
@@ -924,8 +896,8 @@ export async function syncTokenEvents(
   if (report.more || report.waiting || report.incomplete) return report;
   const gaps = eventGaps(events, counts);
   if (gaps.length > 0) {
-    // The record as it is now: a restart finished, or a pull landed, while
-    // the transactions were read.
+    // The record as it is now: a pull may have landed while the
+    // transactions were read.
     const now = await deps.launchCounts(token.mint);
     const still = now ? eventGaps(events, now) : gaps;
     report.gaps = gaps.filter((gap) => still.includes(gap));

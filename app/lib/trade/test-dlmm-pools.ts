@@ -9,8 +9,15 @@
  *
  * Test-only: no module of the app imports this.
  */
-import { address, getBase64Encoder } from "@solana/kit";
+import {
+  address,
+  getAddressEncoder,
+  getBase64Encoder,
+  type Address,
+} from "@solana/kit";
 import record from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
+import { decodeDlmmPool } from "../dlmm/accounts";
+import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { benchPoolOf, type DlmmBenchPool } from "../dlmm/pool";
 import { DLMM_PRO_PROGRAM_ADDRESS, type DlmmAccount } from "../dlmm/program";
 
@@ -113,3 +120,61 @@ export const RECORDED_ACCOUNTS: RecordedAccounts[] = [
 export const RECORDED_DLMM_POOLS: DlmmBenchPool[] = RECORDED_ACCOUNTS.map(
   recordedPool
 ).filter((pool): pool is DlmmBenchPool => pool !== null);
+
+/** Where a tick array names its pool (app/lib/dlmm/accounts.ts: decodeDlmmTickArray). */
+const TICK_ARRAY_POOL_AT = 8;
+
+/**
+ * A recorded pool's three accounts under another pool's address: each tick
+ * array names that pool, and the two lie at the addresses that follow from
+ * it (app/lib/dlmm/addresses.ts: findDlmmRangeTickArrays). The token and
+ * everything else stay the record's.
+ *
+ * The trade box keeps the tick arrays of each DLMM Pro pool it has read for
+ * as long as its module lives (app/lib/trade/chain.ts), and Bun runs every
+ * test file in one process: a test file that reads a pool through it needs
+ * a pool no other file reads.
+ */
+export async function recordedPoolAs(
+  vector: RecordedAccounts,
+  pool: Address
+): Promise<{
+  mint: Address;
+  pool: Address;
+  floorTickArray: Address;
+  topTickArray: Address;
+  /** The three accounts' data, as DLMM Pro owns them. */
+  data: {
+    pool: Uint8Array;
+    floorTickArray: Uint8Array;
+    topTickArray: Uint8Array;
+  };
+  /** The pool as the trade box reads it from them. */
+  read: DlmmBenchPool;
+}> {
+  const token = recordedToken(vector.token);
+  const poolData = recordedBytes(vector.pool);
+  const range = await findDlmmRangeTickArrays(pool, decodeDlmmPool(poolData));
+  if (!range) throw new Error(`no range in the pool of ${vector.token}`);
+  const [floorTickArray, topTickArray] = range;
+  const key = getAddressEncoder().encode(pool);
+  const naming = (base64: string) => {
+    const data = recordedBytes(base64);
+    data.set(key, TICK_ARRAY_POOL_AT);
+    return data;
+  };
+  const data = {
+    pool: poolData,
+    floorTickArray: naming(vector.floorTickArray),
+    topTickArray: naming(vector.topTickArray),
+  };
+  const read = benchPoolOf({
+    address: pool,
+    mint: token.mint,
+    pool: dlmmAccount(data.pool),
+    floorTickArray: dlmmAccount(data.floorTickArray),
+    topTickArray: dlmmAccount(data.topTickArray),
+  });
+  if (!read) throw new Error(`not a Bench pool under ${pool}: ${vector.token}`);
+  return { mint: token.mint, pool, floorTickArray, topTickArray, data, read };
+}

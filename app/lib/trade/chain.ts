@@ -55,22 +55,12 @@ import {
   TOKEN_NUMBER_DISCRIMINATOR,
   TOKEN_STATE_DISCRIMINATOR,
 } from "../../generated/bench";
-import {
-  venueOf,
-  type DammVenue,
-  type DlmmVenue,
-  type TokenVenue,
-} from "../amm/venue";
-import { decodeDammPool, type DammPool } from "../damm-pool";
+import { venueOf, type DlmmVenue, type TokenVenue } from "../amm/venue";
 import { decodeDlmmPool } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { inspectBenchPool, type DlmmBenchPool } from "../dlmm/pool";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
+import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import { findReferralAccount, isReferralAccount } from "./referral";
 
 /** An account as the chain has it. */
@@ -204,9 +194,9 @@ export async function loadTreasury(
 
 /**
  * Where Bench's program recorded the token in `account`, its launch record
- * (`["launch", mint]`), trades: its pool and the AMM the pool is on
- * (app/lib/amm/venue.ts). Null if the account isn't the program's launch
- * record of that mint, or names an AMM this app has no code for.
+ * (`["launch", mint]`), trades: its pool on DLMM Pro (app/lib/amm/venue.ts).
+ * Null if the account isn't the program's launch record of that mint, or is
+ * a retired token's: nothing is built for one.
  */
 function recordedVenue(
   account: TradeChainAccount | null,
@@ -329,23 +319,14 @@ type TradeMember = {
 
 /**
  * What a trade is worked out from: one moment of the chain. Where the
- * token trades and its pool go together: a pool of the AMM the token's
- * launch record names, as that AMM's own reader gives it.
+ * token trades and its pool go together: the pool the token's launch record
+ * names, as DLMM Pro's reader gives it.
  */
-export type TradeState = (
-  | {
-      /** Where the token trades, as its launch record says: on DAMM v2, in this pool. */
-      venue: DammVenue;
-      /** The token's pool. */
-      pool: DammPool;
-    }
-  | {
-      /** Where the token trades, as its launch record says: on DLMM Pro, in this pool. */
-      venue: DlmmVenue;
-      /** The token's pool, read as a Bench pool with the two tick arrays of its range (app/lib/dlmm/pool.ts). */
-      pool: DlmmBenchPool;
-    }
-) & {
+export type TradeState = {
+  /** Where the token trades, as its launch record says: on DLMM Pro, in this pool. */
+  venue: DlmmVenue;
+  /** The token's pool, read as a Bench pool with the two tick arrays of its range (app/lib/dlmm/pool.ts). */
+  pool: DlmmBenchPool;
   /** The member's wallet, tokens and accounts; null when nobody is signed in. */
   member: TradeMember | null;
   /**
@@ -383,34 +364,15 @@ async function rangeTickArraysOf(
   return findDlmmRangeTickArrays(pool, header);
 }
 
-/** The token's DAMM v2 pool in `account`: DAMM v2's pool account, pairing `mint` with wrapped SOL; else null. */
-function dammPoolOf(
-  account: TradeChainAccount | null,
-  mint: Address
-): DammPool | null {
-  if (!account || account.owner !== DAMM_V2_PROGRAM_ADDRESS) return null;
-  let pool: DammPool;
-  try {
-    pool = decodeDammPool(account.data);
-  } catch {
-    return null;
-  }
-  return pool.tokenAMint === mint && pool.tokenBMint === WSOL_MINT_ADDRESS
-    ? pool
-    : null;
-}
-
 /**
  * The pool, the member's wallet and accounts, and the referral account, in
  * one request. Null if this isn't `TT number` and its pool as a trade
  * needs them: `mint` the one the program keeps under that number, `pool`
- * the one it recorded at the launch of `mint`, on the AMM it recorded, and
- * a pool of that AMM's as a quote needs it:
- * - on DAMM v2, a pool account pairing `mint` with wrapped SOL;
- * - on DLMM Pro, a pool that reads as a Bench pool, with the two tick
- *   arrays of its range (app/lib/dlmm/pool.ts: inspectBenchPool). Any
- *   other (one a pull emptied, say, or one others joined after it opened)
- *   isn't traded here.
+ * the one it recorded at the launch of `mint`, on DLMM Pro, and a pool that
+ * reads as a Bench pool, with the two tick arrays of its range
+ * (app/lib/dlmm/pool.ts: inspectBenchPool). Any other (a retired token's,
+ * one a pull emptied, say, or one others joined after it opened) isn't
+ * traded here.
  *
  * `member` names the wallet and its two token accounts for the mint
  * (instructions.ts: findTraderAccounts); null for a visitor, for whom only
@@ -419,11 +381,11 @@ function dammPoolOf(
  * The request is `[pool, the number's record, the launch record, the
  * wallet, its two token accounts, its token state, the referral account]`,
  * the member's four and the referral account only where they are asked
- * for. For a DLMM Pro pool the two tick arrays of its range come right
- * after the launch record. Which two they are, the page learns from the
- * pool account itself: the first read of a DLMM Pro pool is the request
- * without them, then at once the request with them, from which the state
- * is taken. Every later read of that pool is one request, with them.
+ * for. The two tick arrays of the pool's range come right after the launch
+ * record. Which two they are, the page learns from the pool account itself:
+ * the first read of a pool is the request without them, then at once the
+ * request with them, from which the state is taken. Every later read of
+ * that pool is one request, with them.
  */
 export async function loadTradeState(
   reader: TradeChainReader,
@@ -465,7 +427,7 @@ export async function loadTradeState(
           ).then(([found]) => found)
         : null,
     ]);
-  // A pool read before as DLMM Pro's: the two tick arrays of its range.
+  // A pool read before: the two tick arrays of its range.
   const tickArrays = rangeTickArrays.get(input.pool) ?? [];
   const addresses = [
     input.pool,
@@ -485,37 +447,28 @@ export async function loadTradeState(
   if (numberedMint(numberAccount, programId) !== mint) return null;
   const venue = recordedVenue(recordAccount, programId, mint);
   if (!venue || venue.pool !== input.pool) return null;
-  let traded:
-    | { venue: DammVenue; pool: DammPool }
-    | { venue: DlmmVenue; pool: DlmmBenchPool };
-  if (venue.amm === "damm") {
-    const pool = dammPoolOf(poolAccount, mint);
-    if (!pool) return null;
-    traded = { venue, pool };
-  } else {
-    if (tickArrays.length === 0) {
-      // The first read of this pool: its account says which two tick
-      // arrays hold its range. They are kept, and the state is read again,
-      // whole, with them: that read is the moment it is taken from.
-      const found = await rangeTickArraysOf(poolAccount, input.pool);
-      if (!found) return null;
-      rangeTickArrays.set(input.pool, found);
-      return loadTradeState(reader, input);
-    }
-    const read = inspectBenchPool({
-      address: input.pool,
-      mint,
-      pool: poolAccount,
-      floorTickArray: accounts[3],
-      topTickArray: accounts[4],
-    });
-    if (!read.pool) return null;
-    traded = { venue, pool: read.pool };
+  if (tickArrays.length === 0) {
+    // The first read of this pool: its account says which two tick arrays
+    // hold its range. They are kept, and the state is read again, whole,
+    // with them: that read is the moment it is taken from.
+    const found = await rangeTickArraysOf(poolAccount, input.pool);
+    if (!found) return null;
+    rangeTickArrays.set(input.pool, found);
+    return loadTradeState(reader, input);
   }
+  const read = inspectBenchPool({
+    address: input.pool,
+    mint,
+    pool: poolAccount,
+    floorTickArray: accounts[3],
+    topTickArray: accounts[4],
+  });
+  if (!read.pool) return null;
 
   const referralAccount = referral ? accounts[accounts.length - 1] : null;
   const state: TradeState = {
-    ...traded,
+    venue,
+    pool: read.pool,
     member: null,
     referralAccount:
       referral && treasury && isReferralAccount(referralAccount, treasury)

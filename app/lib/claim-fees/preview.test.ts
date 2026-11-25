@@ -15,8 +15,8 @@ const preview = (
   benchFeesLamports = RENT
 ) =>
   previewFees({
-    // What the position hasn't claimed, as its AMM counts it
-    // (claimable.test.ts holds DAMM v2's count).
+    // What the position hasn't claimed, as DLMM Pro counts it
+    // (app/lib/dlmm/claimable.test.ts holds that count).
     fees,
     saleVaultLamports,
     benchFeesLamports,

@@ -5,8 +5,20 @@
  * launcher and the settle job as the server runs them
  * (app/lib/server/launcher.ts, dlmm-launch-chain.ts), then the payouts.
  *
+ * - Before launches are open a close is refused, by Bench and by the
+ *   program. Opening them can't be undone, so this is shown only where this
+ *   file's world is the surfnet's first.
  * - The settings: new launches can go to DLMM Pro only while its template is
  *   for today's starting market cap.
+ * - The close itself: one signature on a recent blockhash, two signatures'
+ *   fee for Bench's payer, a frozen sale, and nothing sent for the same
+ *   close asked about again.
+ * - A close whose blockhash runs out before it reaches the cluster: the
+ *   browser's own code (app/lib/close-sale/client.ts) prepares and signs a
+ *   fresh one, which lands, and the relay's own follow-up launches the
+ *   smallest sale there is and pays it out.
+ * - A sale closed another way while its relayed close is being sent: closed
+ *   all the same, and the settle job launches it and pays it out.
  * - One transaction where both steps fit, read back check by check: the
  *   token's pool is the launch pool of the token and wrapped SOL, created
  *   by the token state, with no partner; the two steps make 42 and 18 of
@@ -26,9 +38,9 @@
  *   dlmm-outside-pool.ts).
  * - A close that lapsed between the steps, then the second step alone after
  *   the next close.
- * - The switch moved back to DAMM v2 between the steps: the token launches
- *   on DAMM v2, and the empty pool on DLMM Pro stays as it was.
- * - Payouts; every transaction version 1.
+ * - Payouts: floored shares, the tickets and the payout vault closed, the
+ *   dust in Bench's vault, and nothing paid twice. Every transaction is
+ *   version 1, and every owner has a pull key.
  * - Run 4 of the plan: whether the surfnet returns the program's calls to
  *   itself (its events) among a transaction's instructions.
  * - The devnet script's own read-back of a launch
@@ -47,6 +59,9 @@ import {
   AccountRole,
   generateKeyPairSigner,
   getBase58Encoder,
+  getBase64Encoder,
+  getSignatureFromTransaction,
+  getTransactionDecoder,
   getU32Encoder,
   getU64Encoder,
   type AccountSignerMeta,
@@ -56,16 +71,19 @@ import {
   type Signature,
 } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
-  getSetTemplateInstructionAsync,
+  fetchGlobal,
+  fetchMaybePullKeys,
+  findGlobalPda,
+  findPullKeysPda,
   getTokenStateDecoder,
   getTokenStateEncoder,
   REOPEN_WAIT,
   SalePhase,
 } from "@/app/generated/bench";
+import { closeTrustedSale } from "@/app/lib/close-sale/client";
 import {
   toWatchTransaction,
   type RpcTransaction,
@@ -73,8 +91,8 @@ import {
 import { decodeDlmmPool } from "@/app/lib/dlmm/accounts";
 import { findDlmmLaunchPoolAddress } from "@/app/lib/dlmm/addresses";
 import {
+  dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
-  findDlmmPoolRecordAddress,
   type DlmmLaunchAddresses,
 } from "@/app/lib/dlmm/bench-addresses";
 import {
@@ -89,14 +107,34 @@ import {
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "@/app/lib/launch-addresses";
+import { presaleFee, TOTAL_SUPPLY } from "@/app/lib/launch-template";
 import {
-  launchTemplate,
-  presaleFee,
-  presaleTokens,
-  TOTAL_SUPPLY,
-} from "@/app/lib/launch-template";
-import { buildDlmmCreatePoolInstruction } from "@/app/lib/server/dlmm-launch-chain";
+  sendBenchTransaction,
+  type SendOutcome,
+} from "@/app/lib/server/bench-sender";
 import {
+  handleCloseSalePrepare,
+  handleCloseSaleRelay,
+} from "@/app/lib/server/close-sale-handlers";
+import {
+  prepareCloseSale,
+  relayCloseSale,
+  type CloseSaleDependencies,
+} from "@/app/lib/server/close-sale-relay";
+import {
+  createCloseFollowUp,
+  createCloseSaleRpc,
+} from "@/app/lib/server/close-sale-runtime";
+import {
+  buildDlmmCreatePoolInstruction,
+  buildDlmmLaunchInstruction,
+  DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT,
+  DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT,
+} from "@/app/lib/server/dlmm-launch-chain";
+import {
+  buildCloseSaleInstruction,
+  buildPayoutInstruction,
   listUnpaidTickets,
   readDlmmPoolRecord,
   readDlmmSettings,
@@ -110,6 +148,7 @@ import {
   verifyLaunch,
 } from "@/app/lib/server/launcher";
 import { createSettleDependencies } from "@/app/lib/server/launcher-runtime";
+import { createRpcPullSubmitter } from "@/app/lib/server/pull-submitter";
 import dlmmInterface from "../../anchor/idls/dlmm_pro.json";
 import {
   dlmmEventOf,
@@ -149,6 +188,7 @@ import { writeAccount } from "../../scripts/lib/surfnet";
 import {
   createDlmmWorld,
   type DlmmWorld,
+  FRESH_ORIGIN,
   RPC,
   SOL,
   STARTING_MARKET_CAP,
@@ -196,6 +236,13 @@ const NOBODY = "11111111111111111111111111111111" as Address;
 const EVENT_TAG = Uint8Array.from([
   0xe4, 0x45, 0xa5, 0x2e, 0x51, 0xcb, 0x9a, 0x1d,
 ]);
+/** The technical minimum per deposit (0.001 SOL): the smallest sale there is. */
+const MIN_DEPOSIT = 1_000_000n;
+/** The limits of a `close_sale` and of a `payout` sent straight to the program, past Bench's relay and launcher. */
+const CLOSE_COMPUTE_UNIT_LIMIT = 30_000;
+const SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 2 * 1024 * 1024;
+const PAYOUT_COMPUTE_UNIT_LIMIT = 200_000;
+const PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT = 4 * 1024 * 1024;
 
 /** This file's world on the surfnet (helpers.ts); none without one. */
 const world: DlmmWorld = RPC
@@ -203,10 +250,166 @@ const world: DlmmWorld = RPC
   : (null as unknown as DlmmWorld);
 
 describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
+  /**
+   * What an owner's close met while launches were closed, where this file's
+   * world found them so: Bench's answer before anything was signed, the
+   * program's answer to a close sent past Bench, and the sale's phase after
+   * both. Null where an earlier world on this surfnet had opened launches.
+   */
+  let beforeTheSwitch: {
+    owner: string;
+    prepared: unknown;
+    direct: SendOutcome;
+    phase: SalePhase;
+  } | null = null;
+
   beforeAll(async () => {
-    await world.prepare();
+    // Everything but the switch that opens launches: it can't be undone, so
+    // what a close meets before it can only be seen now.
+    await world.prepare({ openLaunches: false });
     LEAST = await world.rpc.getMinimumBalanceForRentExemption(0n).send();
+    if (world.launchesWereOpen) return;
+    // An owner with a pull key and a sale with a deposit: only the switch
+    // is missing.
+    const { owner } = await world.ownerWithSale("early", [SOL / 4n]);
+    await world.tick();
+    beforeTheSwitch = {
+      owner,
+      prepared: await prepareCloseSale({ id: owner }, world.closeDeps()).then(
+        () => null,
+        (error: unknown) => error
+      ),
+      direct: await closeDirectly(owner),
+      phase: (await world.tokenState(owner)).phase,
+    };
+    await world.openLaunches();
   }, TIMEOUT_MS);
+
+  /** The owner's close as their browser makes it: prepared by Bench, signed with their wallet. */
+  async function signedClose(ownerId: string): Promise<string> {
+    await world.tick();
+    const { transaction } = await prepareCloseSale(
+      { id: ownerId },
+      world.closeDeps()
+    );
+    return await world.signAsMember(ownerId, transaction);
+  }
+
+  /**
+   * `close_sale` straight to the program, with a blockhash: signed by the
+   * owner and paid by Bench's payer. A close that reaches the chain another
+   * way than Bench's relay, and how the program's own refusals are shown.
+   */
+  async function closeDirectly(
+    ownerId: string,
+    computeUnitLimit: number = CLOSE_COMPUTE_UNIT_LIMIT
+  ): Promise<SendOutcome> {
+    const outcome = await sendBenchTransaction(
+      {
+        instructions: [
+          await buildCloseSaleInstruction(world.walletOf(ownerId)),
+        ],
+        signers: [world.signerOf(ownerId)],
+        computeUnitLimit,
+        loadedAccountsDataSizeLimit: SMALL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        landed: async () => false,
+      },
+      world.sender()
+    );
+    if (outcome.status === "confirmed") world.sent.push(outcome.signature);
+    return outcome;
+  }
+
+  /**
+   * A close whose sends never reach the cluster, and whose blockhash runs
+   * out at the sender's first look (the relay's own look before it signs
+   * still finds it valid): what congestion does, without waiting a minute
+   * for a real blockhash to run out. The bytes went nowhere, so nothing can
+   * land.
+   */
+  const unheardDeps = (): CloseSaleDependencies => {
+    const real = createCloseSaleRpc(RPC!);
+    let looks = 0;
+    const rpc = {
+      ...real,
+      send: async () => {},
+      blockhashValid: async (
+        blockhash: Parameters<typeof real.blockhashValid>[0]
+      ) => (++looks === 1 ? real.blockhashValid(blockhash) : false),
+    };
+    return world.closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) });
+  };
+
+  /**
+   * The owner's browser's requests (`closeTrustedSale`), handed to the
+   * routes' handlers as the routes wire them, with the dependencies
+   * `depsFor` gives for the path asked: the member's session and sign-up as
+   * the routes check them.
+   */
+  const browserFetch =
+    (ownerId: string, depsFor: (path: string) => CloseSaleDependencies) =>
+    async (path: string, init: RequestInit): Promise<Response> => {
+      const request = new Request(`${FRESH_ORIGIN}${path}`, init);
+      const handlerDeps = {
+        sameOrigin: () => true,
+        sessionUser: async () => ({
+          id: ownerId,
+          xUserId: "x",
+          onboardedAt: new Date(),
+        }),
+        isNetworkMember: async () => true,
+        acceptedTerms: async () => true,
+        dependencies: async () => depsFor(path),
+      };
+      return path.endsWith("/prepare")
+        ? await handleCloseSalePrepare(request, handlerDeps)
+        : await handleCloseSaleRelay(request, handlerDeps);
+    };
+
+  /**
+   * An instruction of Bench's sent straight to the program by Bench's payer
+   * alone, past the launcher: how the program answers what the launcher
+   * never sends.
+   */
+  const sendDirectly = (
+    instruction: Instruction,
+    limits: { computeUnitLimit: number; loadedAccountsDataSizeLimit: number }
+  ): Promise<SendOutcome> =>
+    sendBenchTransaction(
+      {
+        instructions: [instruction],
+        signers: [],
+        ...limits,
+        landed: async () => false,
+      },
+      world.sender()
+    );
+
+  /** Whether a send failed in the simulation with this error of Bench's program, by its name in Anchor's log line. */
+  const refusedWith = (outcome: SendOutcome, name: string): boolean =>
+    outcome.status === "failed" &&
+    outcome.kind === "simulation-failed" &&
+    (outcome.logs ?? []).some((line) => line.includes(name));
+
+  /** The settle job, as `npm run settle-sales` runs it, printed under this suite's mark. */
+  async function settle(mode: "run" | "dry-run") {
+    const lines: string[] = [];
+    await world.tick();
+    const report = await settleSales(
+      {
+        ...(await createSettleDependencies({
+          benchPayer: world.payer,
+          rpcUrl: RPC!,
+          print: (line) => lines.push(line),
+        })),
+        sender: world.sender(),
+        now: () => world.clock,
+      },
+      mode === "run" ? { mode, maxLamports: SOL } : { mode }
+    );
+    console.log(lines.map((line) => `[dlmm-e2e] ${line}`).join("\n"));
+    return report;
+  }
 
   /** A plain SOL transfer, as anyone can send one. */
   const transfer = (
@@ -545,10 +748,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     const helpersAfter = rest.slice(kept.length);
 
     return failedNames([
-      ...dlmmSettingsChecks(
-        await readDlmmSettings(reader),
-        STARTING_MARKET_CAP
-      ),
+      ...dlmmSettingsChecks(await readDlmmSettings(reader)),
       // The first step from its own calls where it ran now, and from what
       // it left on the chain where it ran earlier.
       ...(createdNow
@@ -663,37 +863,130 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   }
 
   test(
-    "the switch: DLMM Pro only while its template is for today's starting market cap",
+    "before Bench opens launches a close is refused, by Bench and by the program; once the admin has opened them the same owner closes and their token launches",
     async () => {
-      await world.switchTo(AMM_DAMM_V2);
-      // Another starting market cap: the DLMM Pro template is stale.
-      const other = launchTemplate(2n * STARTING_MARKET_CAP);
-      await world.send(
-        world.admin,
-        await getSetTemplateInstructionAsync({
-          admin: world.admin,
-          startingMarketCap: other.startingMarketCap,
-          sqrtMinPrice: other.sqrtMinPrice,
-          feeSqrtPriceStepBps: other.feeSqrtPriceStepBps,
-        })
+      // The settings every launch here runs on: launches open, which the
+      // program allows only with a treasury set, and the DLMM Pro template
+      // for today's starting market cap.
+      const [global] = await findGlobalPda();
+      const settings = (await fetchGlobal(world.rpc, global, world.atConfirmed))
+        .data;
+      expect(settings.launchesOpen).toBe(true);
+      expect(settings.treasury).not.toBe(SYSTEM_PROGRAM);
+      expect(
+        failedNames(dlmmSettingsChecks(await readDlmmSettings(world.reader())))
+      ).toEqual([]);
+
+      if (!beforeTheSwitch) {
+        console.log(
+          "[dlmm-e2e] launches were open on this surfnet already: the refusal before the switch is skipped"
+        );
+        return;
+      }
+      const { owner, prepared, direct, phase } = beforeTheSwitch;
+      // Bench refused before the owner signed anything.
+      expect(prepared).toMatchObject({ code: "launches_not_open" });
+      // And so did the program, for a close that isn't Bench's.
+      expect(direct).toMatchObject({
+        status: "failed",
+        kind: "simulation-failed",
+      });
+      expect(refusedWith(direct, "LaunchesNotOpen")).toBe(true);
+      expect(phase).toBe(SalePhase.Open);
+
+      // The switch was all that was missing: the same sale closes and
+      // launches now.
+      expect((await world.tokenState(owner)).phase).toBe(SalePhase.Open);
+      await world.close(owner);
+      expect(
+        await launchToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "launched" });
+      expect(
+        await payOutToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "complete", paid: 1 });
+      await expectLaunchedOnDlmm(owner, SOL / 4n);
+      console.log(
+        '[dlmm-e2e] before the switch that opens launches: Bench refused the close with "launches_not_open" and the program with LaunchesNotOpen; after it the same sale closed and launched'
       );
-      const refused = await world.switchTo(AMM_DLMM_PRO).then(
-        () => null,
-        (error: unknown) => String(error)
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "the owner closes with one signature on a recent blockhash, through prepare and the relay, and the close freezes the sale",
+    async () => {
+      const deposits = [20_000_000n, 10_000_001n];
+      const presale = deposits[0] + deposits[1];
+      const { owner, depositors } = await world.ownerWithSale(
+        "close",
+        deposits
       );
-      expect(refused).not.toBeNull();
-      // Today's again: the switch takes it.
-      const today = launchTemplate(STARTING_MARKET_CAP);
-      await world.send(
-        world.admin,
-        await getSetTemplateInstructionAsync({
-          admin: world.admin,
-          startingMarketCap: today.startingMarketCap,
-          sqrtMinPrice: today.sqrtMinPrice,
-          feeSqrtPriceStepBps: today.feeSqrtPriceStepBps,
-        })
+      const before = await world.tokenState(owner);
+      expect(before.phase).toBe(SalePhase.Open);
+      expect(before.presaleTotal).toBe(presale);
+      expect(before.depositors).toBe(2);
+      const payerBefore = await world.balance(world.payer.address);
+
+      // Prepared by Bench (simulated without any signature), signed once by
+      // the owner. Bench's payer hasn't signed yet.
+      const signed = await signedClose(owner);
+      const result = await relayCloseSale(
+        { id: owner },
+        signed,
+        world.closeDeps()
       );
-      await world.switchTo(AMM_DLMM_PRO);
+      expect(result).toEqual({
+        status: "closed",
+        signature: expect.any(String) as never,
+        // Nothing launches from this relay: the world's close leaves the
+        // launch to the caller.
+        launch: "pending",
+      });
+      if (result.status !== "closed" || !result.signature)
+        throw new Error("the close didn't land");
+      world.sent.push(result.signature);
+
+      const state = await world.tokenState(owner);
+      expect(state.phase).toBe(SalePhase.Closed);
+      expect(state.presaleTotal).toBe(presale);
+      expect(state.closedAt > 0n).toBe(true);
+      // It cost Bench's payer two signatures and nothing else.
+      expect(payerBefore - (await world.balance(world.payer.address))).toBe(
+        10_000n
+      );
+
+      // The same signed close relayed again: closed, and nothing is sent.
+      await world.tick();
+      const sendsBefore = world.sends;
+      expect(
+        await relayCloseSale({ id: owner }, signed, world.closeDeps())
+      ).toEqual({ status: "closed", launch: "pending" });
+      expect(world.sends).toBe(sendsBefore);
+      // No second close, and no more deposits: Bench's own code refuses
+      // before anything is signed.
+      await expect(
+        prepareCloseSale({ id: owner }, world.closeDeps())
+      ).rejects.toMatchObject({ code: "sale_not_open" });
+      await expect(
+        world.deposit(depositors[1], owner, MIN_DEPOSIT)
+      ).rejects.toThrow();
+      // And a second close that reaches the program fails harmlessly.
+      const again = await closeDirectly(owner);
+      expect(again.status).toBe("failed");
+      expect(refusedWith(again, "SaleNotOpen")).toBe(true);
+      const frozen = await world.tokenState(owner);
+      expect(frozen.presaleTotal).toBe(presale);
+      expect(frozen.depositors).toBe(2);
+      expect(frozen.closedAt).toBe(state.closedAt);
+
+      // The launch and the payouts that follow a close, so that no closed
+      // sale of this test is left for another's settle job.
+      expect(
+        await launchToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "launched" });
+      expect(
+        await payOutToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "complete", paid: 2 });
     },
     TIMEOUT_MS
   );
@@ -701,13 +994,15 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   test(
     "one transaction where both steps fit: the launcher sends it once, reads it back, and the depositors are paid their floored shares",
     async () => {
-      const deposits = [SOL / 2n, SOL / 4n];
+      // Two deposits whose shares don't come out whole.
+      const deposits = [SOL / 2n, SOL / 4n + 1n];
       const presale = deposits[0] + deposits[1];
       const { owner, depositors } = await world.ownerWithSale("one", deposits);
       await world.close(owner);
       const before = new Set(world.seen);
       const payerBefore = await world.balance(world.payer.address);
       const atStart = await beforeLaunch(owner);
+      const { a } = atStart;
       expect(atStart.vaultTokens).toBe(TOTAL_SUPPLY);
 
       // The dry run's simulation first: one transaction.
@@ -723,9 +1018,16 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       ).toEqual({ status: "launched" });
       const launches = sentSince(before);
       expect(launches).toHaveLength(1);
-      const { record } = await expectLaunchedOnDlmm(owner, presale);
+      const { record, dlmm } = await expectLaunchedOnDlmm(owner, presale);
       console.log(
         `[dlmm-e2e] one-transaction launch: Bench's payer spent ${payerBefore - (await world.balance(world.payer.address))} lamports`
+      );
+      // The token is live, both depositors are still to be paid, and what
+      // the trusted sale bought waits for them in the payout vault.
+      expect((await world.tokenState(owner)).phase).toBe(SalePhase.Live);
+      expect(record.unpaidTickets).toBe(2);
+      expect((await world.tokenAccount(a.payoutVault))?.amount).toBe(
+        record.tokensBought
       );
 
       // Run 4: the program's events, written as calls of the program to
@@ -780,27 +1082,117 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         []
       );
 
-      // The payouts: each depositor's floored share.
+      // The payouts: each depositor's floored share, in one batch.
+      const mint = world.mints.get(owner)!;
+      const tickets = await listUnpaidTickets(RPC!, mint);
+      expect(tickets).toHaveLength(2);
+      const vaultBefore = (await world.tokenAccount(a.tokenVault))!.amount;
       expect(
         await payOutToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "complete", paid: 2 });
-      const mint = world.mints.get(owner)!;
-      for (const [index, depositor] of depositors.entries()) {
-        const held = await world.tokenAccount(
+      const shares = deposits.map(
+        (deposit) => (deposit * record.tokensBought) / presale
+      );
+      const held = async (depositor: string) =>
+        await world.tokenAccount(
           await world.associatedAccount(world.walletOf(depositor), mint)
         );
-        expect(held?.amount).toBe(
-          (deposits[index] * record.tokensBought) / presale
-        );
-      }
+      for (const [index, depositor] of depositors.entries())
+        expect(await held(depositor)).toEqual({
+          mint,
+          owner: world.walletOf(depositor),
+          amount: shares[index],
+        });
+      for (const ticket of tickets)
+        expect(await world.account(ticket.address)).toBeNull();
+      // Everyone is paid: the record counts nobody, the payout vault is
+      // closed, and what flooring left over is in Bench's vault with the
+      // rest of what no pool holds.
+      expect(
+        (await readLaunchRecord(world.reader(), mint))?.unpaidTickets
+      ).toBe(0);
+      expect(await world.account(a.payoutVault)).toBeNull();
+      const dust = record.tokensBought - shares[0] - shares[1];
+      expect(dust >= 0n && dust < 2n).toBe(true);
+      expect((await world.tokenAccount(a.tokenVault))?.amount).toBe(
+        vaultBefore + dust
+      );
       expect(await listUnpaidTickets(RPC!, mint)).toEqual([]);
 
-      // Live already: nothing more is sent.
+      // Again: complete, with nothing sent. A payout that reaches the
+      // program after that is refused, and nobody is paid twice.
+      const paid = new Set(world.seen);
+      expect(
+        await payOutToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "complete", paid: 0 });
+      expect(sentSince(paid)).toHaveLength(0);
+      expect(
+        (
+          await sendDirectly(
+            await buildPayoutInstruction({
+              benchPayer: world.payer.address,
+              owner: world.walletOf(owner),
+              mint,
+              pairs: [],
+            }),
+            {
+              computeUnitLimit: PAYOUT_COMPUTE_UNIT_LIMIT,
+              loadedAccountsDataSizeLimit:
+                PAYOUT_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+            }
+          )
+        ).status
+      ).toBe("failed");
+      expect((await held(depositors[0]))?.amount).toBe(shares[0]);
+
+      // Live already: nothing more is sent. And either step that reaches
+      // the program again is refused.
       const after = new Set(world.seen);
       expect(
         await launchToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "already-live" });
       expect(sentSince(after)).toHaveLength(0);
+      const settings = (await readDlmmSettings(world.reader()))!;
+      const firstAgain = await sendDirectly(
+        await buildDlmmCreatePoolInstruction({
+          payer: world.payer.address,
+          owner: world.walletOf(owner),
+          mint,
+          settings,
+        }),
+        {
+          computeUnitLimit: DLMM_CREATE_POOL_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit:
+            DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        }
+      );
+      const secondAgain = await sendDirectly(
+        await buildDlmmLaunchInstruction({
+          payer: world.payer.address,
+          owner: world.walletOf(owner),
+          mint,
+          pool: await dlmmPoolAccountsOf(dlmm),
+        }),
+        {
+          computeUnitLimit: DLMM_SECOND_STEP_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit:
+            DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+        }
+      );
+      // Each stops where it would create its own record again, before
+      // anything else runs: the first step at the token's DLMM Pro record,
+      // the second at its launch record.
+      const stoppedAt = (outcome: SendOutcome, record: Address) =>
+        outcome.status === "failed" &&
+        outcome.kind === "simulation-failed" &&
+        (outcome.logs ?? []).some(
+          (line) => line.includes(record) && line.includes("already in use")
+        );
+      expect(stoppedAt(firstAgain, a.dlmmPoolRecord)).toBe(true);
+      expect(stoppedAt(secondAgain, a.launchRecord)).toBe(true);
+      expect((await readLaunchRecord(world.reader(), mint))?.tokensBought).toBe(
+        record.tokensBought
+      );
     },
     TIMEOUT_MS
   );
@@ -1189,51 +1581,182 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   );
 
   test(
-    "the switch moved back to DAMM v2 between the steps: the token launches on DAMM v2, and its empty pool on DLMM Pro stays as it was",
+    "a close whose blockhash runs out before it reaches the cluster: the browser's code prepares and signs a fresh one by itself, which lands; then the relay's follow-up launches the smallest sale and pays it out",
     async () => {
-      const presale = SOL / 4n;
-      const { owner } = await world.ownerWithSale("back", [presale]);
-      await world.close(owner);
-      await strangersFirstStep(owner, await stranger());
-      const mint = world.mints.get(owner)!;
-      const dlmm = (await readDlmmPoolRecord(world.reader(), mint))!;
-      const poolBefore = (await world.account(dlmm.pool))!;
+      const { owner, depositors } = await world.ownerWithSale("unheard", [
+        MIN_DEPOSIT,
+      ]);
+      /** What the relay's follow-up handed over to be kept alive (next/server's `after` in the app). */
+      const followUps: Promise<unknown>[] = [];
+      // As the owner's browser runs it (app/lib/close-sale/client.ts),
+      // through the routes' handlers. The first relay's close never reaches
+      // the cluster and runs out; the second relay is the real one, with
+      // the relay's own follow-up.
+      const relays = [
+        unheardDeps,
+        () =>
+          world.closeDeps({
+            launch: createCloseFollowUp(
+              (work) => followUps.push(work),
+              world.launcher
+            ),
+          }),
+      ];
+      let relayed = 0;
+      const signedCloses: string[] = [];
+      const stages: string[] = [];
+      await world.tick();
+      const outcome = await closeTrustedSale(
+        { wallet: world.walletOf(owner), benchPayer: world.payer.address },
+        {
+          fetch: browserFetch(owner, (path) =>
+            path.endsWith("/prepare")
+              ? world.closeDeps()
+              : relays[Math.min(relayed++, relays.length - 1)]()
+          ),
+          signTransaction: async (wire) => {
+            const signed = await world.signAsMember(owner, wire);
+            signedCloses.push(signed);
+            return signed;
+          },
+          onStage: (stage) => stages.push(stage),
+        }
+      );
+      // Two closes signed, each checked by the browser before it signed:
+      // the owner pressed once.
+      expect(signedCloses).toHaveLength(2);
+      expect(stages).toEqual([
+        "preparing",
+        "signing",
+        "confirming",
+        "preparing",
+        "signing",
+        "confirming",
+      ]);
+      expect(outcome).toEqual({
+        status: "closed",
+        signature: expect.any(String) as never,
+        launch: "launched",
+      });
+      if (!outcome.signature) throw new Error("the close has no signature");
+      world.sent.push(outcome.signature as Signature);
+      // The first close never landed, and never will: its bytes went
+      // nowhere. A close's signature is its fee payer's, Bench's payer's,
+      // which signs the same way each time: this is what the first close
+      // would have landed as.
+      const first = getTransactionDecoder().decode(
+        getBase64Encoder().encode(signedCloses[0])
+      );
+      const firstSignature = getSignatureFromTransaction({
+        ...first,
+        signatures: {
+          ...first.signatures,
+          [world.payer.address]: await world.payer.sign(
+            new Uint8Array(first.messageBytes)
+          ),
+        },
+      });
+      expect(outcome.signature).not.toBe(firstSignature);
+      expect(await world.transaction(firstSignature)).toBeNull();
 
-      await world.switchTo(AMM_DAMM_V2);
-      try {
-        expect(
-          await launchToken(world.tokenRef(owner), await world.launcher())
-        ).toEqual({ status: "launched" });
-        const record = (await readLaunchRecord(world.reader(), mint))!;
-        expect(record.amm).toBe(AMM_DAMM_V2);
-        expect(record.pool).not.toBe(dlmm.pool);
-        // DAMM v2's curve, within the 2 base units its read-back allows.
-        const expected = presaleTokens(
-          launchTemplate(STARTING_MARKET_CAP),
-          presale
-        );
-        const off =
-          record.tokensBought > expected
-            ? record.tokensBought - expected
-            : expected - record.tokensBought;
-        expect(off <= 2n).toBe(true);
-        expect(
-          await verifyLaunch(world.reader(), world.tokenRef(owner))
-        ).toEqual({ ok: true });
-        // The pool on DLMM Pro: as the first step left it.
-        expect((await world.account(dlmm.pool))?.data).toEqual(poolBefore.data);
-        expect(
-          await findDlmmPoolRecordAddress(mint).then((at) => world.account(at))
-        ).not.toBeNull();
-      } finally {
-        await world.switchTo(AMM_DLMM_PRO);
-      }
+      // What the server is kept alive for after the answer: the payouts.
+      expect(followUps).toHaveLength(1);
+      await Promise.all(followUps);
+      const mint = world.mints.get(owner)!;
+      // The smallest sale there is buys tokens on DLMM Pro's curve too:
+      // exactly what the template gives for it.
+      const { record } = await expectLaunchedOnDlmm(owner, MIN_DEPOSIT);
+      expect(record.tokensBought > 0n).toBe(true);
+      expect(
+        (await readLaunchRecord(world.reader(), mint))?.unpaidTickets
+      ).toBe(0);
+      // The only depositor gets everything the trusted sale bought.
+      expect(
+        (
+          await world.tokenAccount(
+            await world.associatedAccount(world.walletOf(depositors[0]), mint)
+          )
+        )?.amount
+      ).toBe(record.tokensBought);
+      expect(
+        await world.account((await launchAddresses(owner)).payoutVault)
+      ).toBeNull();
     },
     TIMEOUT_MS
   );
 
   test(
-    "every transaction was version 1",
+    "a sale closed another way while the relay sends: closed all the same, and the settle job launches it and pays it out",
+    async () => {
+      const presale = 5_000_000n;
+      const { owner, depositors } = await world.ownerWithSale("other", [
+        presale,
+      ]);
+      const signed = await signedClose(owner);
+      // The relay's sends never reach the cluster, and its blockhash runs
+      // out at the sender's first look. Meanwhile, at the relay's first
+      // send, the sale is closed another way: by a close of the owner's
+      // that never went through Bench's relay.
+      const real = createCloseSaleRpc(RPC!);
+      let looks = 0;
+      let direct: SendOutcome | undefined;
+      const rpc = {
+        ...real,
+        send: async () => {
+          // Another transaction than the relay's, whatever the blockhash:
+          // built from the same parts on the same blockhash, it would be
+          // the very same close, with the same signature, and the relay
+          // would rightly say its own close landed.
+          direct ??= await closeDirectly(owner, CLOSE_COMPUTE_UNIT_LIMIT - 1);
+        },
+        blockhashValid: async (
+          blockhash: Parameters<typeof real.blockhashValid>[0]
+        ) => (++looks === 1 ? real.blockhashValid(blockhash) : false),
+      };
+      await world.tick();
+      expect(
+        await relayCloseSale(
+          { id: owner },
+          signed,
+          world.closeDeps({ rpc, sender: createRpcPullSubmitter({ rpc }) })
+        )
+      ).toEqual({ status: "closed", launch: "pending" });
+      expect(direct?.status).toBe("confirmed");
+      expect((await world.tokenState(owner)).phase).toBe(SalePhase.Closed);
+
+      // The settle job, as `npm run settle-sales -- --run` runs it: it
+      // launches the closed sale and pays its depositor. Nothing of the
+      // close is kept anywhere for it to send again.
+      const first = await settle("run");
+      expect(first.stopped).toBeUndefined();
+      expect(first.launched).toBeGreaterThanOrEqual(1);
+
+      const mint = world.mints.get(owner)!;
+      expect((await world.tokenState(owner)).phase).toBe(SalePhase.Live);
+      const { record } = await expectLaunchedOnDlmm(owner, presale);
+      expect(
+        (await readLaunchRecord(world.reader(), mint))?.unpaidTickets
+      ).toBe(0);
+      expect(
+        (
+          await world.tokenAccount(
+            await world.associatedAccount(world.walletOf(depositors[0]), mint)
+          )
+        )?.amount
+      ).toBe(record.tokensBought);
+      expect((await world.tokenState(owner)).presaleTotal).toBe(presale);
+
+      // A dry run afterwards sends nothing.
+      const sendsBefore = world.sends;
+      const dry = await settle("dry-run");
+      expect(dry.stopped).toBeUndefined();
+      expect(world.sends).toBe(sendsBefore);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "every transaction was version 1, and every owner has a pull key",
     async () => {
       for (const signature of world.sent)
         expect((await transactionOf(signature))?.version).toBe(1);
@@ -1246,6 +1769,18 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       }
       // At least the closes, the launches and the payouts above.
       expect(landed).toBeGreaterThanOrEqual(8);
+      // No sale closed without one: each owner here registered theirs
+      // through Bench's builder and relay.
+      expect(world.owners.length).toBeGreaterThanOrEqual(8);
+      for (const owner of world.owners) {
+        const [pullKeys] = await findPullKeysPda({
+          owner: world.walletOf(owner),
+        });
+        expect(
+          (await fetchMaybePullKeys(world.rpc, pullKeys, world.atConfirmed))
+            .exists
+        ).toBe(true);
+      }
     },
     TIMEOUT_MS
   );

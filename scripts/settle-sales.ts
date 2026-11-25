@@ -2,8 +2,8 @@
  * The catch-up job for closed sales (app/lib/server/launcher.ts;
  * docs/creator-withdrawal-model.md, Closing the trusted sale): launches
  * every closed sale, pays out the depositors of every live token, and closes
- * the empty tickets whose approval has expired; then restarts, fee
- * collections and the treasury. A close's own follow-up launches and pays out
+ * the empty tickets whose approval has expired; then fee collections and
+ * the treasury. A close's own follow-up launches and pays out
  * right away; this settles whatever that left unfinished.
  *
  *   npm run settle-sales -- --dry-run

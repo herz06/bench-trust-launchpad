@@ -16,7 +16,6 @@ import type { TradeState } from "./chain";
 import type { TradeProtectionConfig } from "./config";
 import { tradeCosts } from "./instructions";
 import { checkTrade, maxBuyLamports, planTrade, type TradeForm } from "./plan";
-import { RECORDED_POOLS } from "./test-pools";
 
 const SOL = 1_000_000_000n;
 const U64_MAX = (1n << 64n) - 1n;
@@ -116,12 +115,12 @@ describe("the largest buy a DLMM Pro pool fills, in the plan", () => {
     });
     expect(all.amountIn).toBe(MOST);
     expect(all.refusal).toBeNull();
-    // One that holds less: all it can pay, as on DAMM v2.
+    // One that holds less: all it can pay.
     const small = ready(2n * SOL);
     expect(maxBuyLamports(small, RENTS, { pool: THIN, protection: null })).toBe(
       2n * SOL - FEE
     );
-    // A first buy puts the accounts' rent aside, as on DAMM v2.
+    // A first buy puts the accounts' rent aside.
     const first = ready(2n * SOL, {
       hasTokenAccount: false,
       hasWsolAccount: false,
@@ -212,18 +211,27 @@ describe("the largest buy a DLMM Pro pool fills, in the plan", () => {
     ).toBeNull();
   });
 
-  test("a launch's pool: Max is the wallet's, as on DAMM v2, and DAMM v2's own pools have no line", () => {
+  test("a launch's pool: Max is the wallet's, and no wallet's buy reaches the pool's line", () => {
+    // A launch's pool holds the unsold supply in its range up to the top of
+    // the grid: no wallet can buy it up to the tick below the top, so the
+    // wallet decides, as launched, after buys, and after a pull.
     const rich = ready(400_000n * SOL);
-    expect(maxBuyLamports(rich, RENTS, { pool: FULL, protection: null })).toBe(
-      400_000n * SOL - FEE
-    );
-    for (const pool of RECORDED_POOLS) {
+    for (const name of [
+      "fresh",
+      "after-1-sol",
+      "after-1000-sol",
+      "after-a-pull",
+    ]) {
+      const pool = poolNamed(name);
+      expect(maxBuyOn(pool)).toBe(U64_MAX);
       expect(maxBuyLamports(rich, RENTS, { pool, protection: null })).toBe(
         400_000n * SOL - FEE
       );
-      expect(check(pool, 10n ** 15n, 10n ** 16n).refusal?.code).not.toBe(
-        "more_than_the_pool_fills"
-      );
+      // A million SOL is quoted, and nothing stands against it.
+      const large = check(pool, 10n ** 15n, 10n ** 16n);
+      expect(large.refusal).toBeNull();
+      expect(large.quote).toEqual(quoteBuyOn(pool, 10n ** 15n));
+      expect(large.quote?.amountOut).toBeGreaterThan(0n);
     }
   });
 });

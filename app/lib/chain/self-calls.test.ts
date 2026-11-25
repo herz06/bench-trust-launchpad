@@ -3,9 +3,8 @@
  * DLMM Pro instructions'), and program-data.ts's `programCalledItself`,
  * which says the logs show such a call. On DLMM Pro instructions as the
  * real program called DLMM Pro for a recorded token
- * (app/lib/server/test-dlmm-actions.ts), on look-alikes of every part of
- * such a call, and on the logs of four DAMM v2 transactions recorded on
- * devnet. No network:
+ * (app/lib/server/test-dlmm-actions.ts), and on look-alikes of every part
+ * of such a call. No network:
  *   bun test --conditions=react-server app/lib/chain/self-calls.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -25,9 +24,8 @@ import {
   DLMM_PRO_PROGRAM_ADDRESS,
   EVENT_TAG as DLMM_READERS_TAG,
 } from "../dlmm/program";
-import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
+
 import { propertyOptions, propertyTimeout } from "../property-testing";
-import recorded from "../server/program-logs.fixture.json";
 import {
   ATTACKER,
   ATTACKERS_AUTHORITY,
@@ -91,7 +89,8 @@ describe("Anchor's tag in front of an event sent as a call", () => {
     const instructionCount = Object.values(BenchInstruction).filter(
       (value) => typeof value === "number"
     ).length;
-    expect(instructionCount).toBeGreaterThan(30);
+    // Today's build has 28.
+    expect(instructionCount).toBe(28);
     expect(ofInstructions).toHaveLength(instructionCount);
     for (const [name, value] of ofInstructions) {
       expect({ name, bytes: hexOf(value) }).not.toEqual({ name, bytes: tag });
@@ -343,24 +342,6 @@ describe("whether the logs show the program calling itself", () => {
         programCalledItself(landedCalls([attacker([run.call])]).logMessages)
       ).toBe(true);
     }
-  });
-
-  test("DAMM v2 transactions recorded on devnet: no; DAMM v2 calls itself there, Bench doesn't", () => {
-    for (const { logMessages } of [
-      recorded.pull,
-      recorded.claim,
-      recorded.collection,
-      recorded.restart,
-    ]) {
-      expect(programCalledItself(logMessages)).toBe(false);
-      expect(programCalledItself(logMessages, BENCH_PROGRAM_ADDRESS)).toBe(
-        false
-      );
-    }
-    // The pull's logs show DAMM v2 calling itself for its events.
-    expect(
-      programCalledItself(recorded.pull.logMessages, DAMM_V2_PROGRAM_ADDRESS)
-    ).toBe(true);
   });
 
   test("only a frame of the program opened directly inside its own counts: logs whose depths don't add up are read no further", () => {

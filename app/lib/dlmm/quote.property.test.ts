@@ -21,11 +21,19 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { propertyOptions } from "../property-testing";
 import { schedulerFeeNumerator } from "./fee";
+import { DLMM_RECORD, recordedPool } from "../trade/test-dlmm-pools";
 import { nobodyCanSell, onTheFloor, positionLamports } from "./numbers";
-import type { DlmmBenchPool } from "./pool";
+import { benchPoolOf, type DlmmBenchPool } from "./pool";
 import { FEE_DENOMINATOR } from "./program";
 import { feeNumerator, maxSellTokens, quoteBuy, quoteSell } from "./quote";
-import { afterTrade, benchPoolArb, movedPoolArb, poolArb } from "./test-pools";
+import {
+  afterTrade,
+  benchPoolArb,
+  inputOf,
+  movedPoolArb,
+  poolArb,
+  stateNamed,
+} from "./test-pools";
 
 const U64_MAX = (1n << 64n) - 1n;
 const Q64 = 1n << 64n;
@@ -280,6 +288,57 @@ describe("a sale", () => {
   });
 });
 
+describe("what no pool takes", () => {
+  test("a pool whose swaps are off, an empty one, nothing, and more than a token account holds are no quote", () => {
+    // A pool whose swaps are switched off, and one that holds nothing (a
+    // buy into it, and the pull that left it so, as the real program
+    // recorded them), don't read as Bench pools: nothing is quoted on them.
+    expect(benchPoolOf(inputOf(stateNamed("swaps-switched-off")))).toBeNull();
+    expect(recordedPool(DLMM_RECORD.trades[28])).toBeNull();
+    expect(recordedPool(DLMM_RECORD.pulls[10])).toBeNull();
+    fc.assert(
+      fc.property(
+        poolArb,
+        amountArb,
+        fc.bigInt({ min: 1n, max: U64_MAX }),
+        (pool, amount, beyond) => {
+          for (const quote of [quoteBuy, quoteSell]) {
+            expect(quote(pool, 0n)).toBeNull();
+            expect(quote(pool, -amount)).toBeNull();
+            expect(quote(pool, U64_MAX + beyond)).toBeNull();
+          }
+        }
+      ),
+      propertyOptions(200)
+    );
+  });
+
+  test("any amount a token account holds is quoted, unless the curve says why not", () => {
+    fc.assert(
+      fc.property(movedPoolArb, amountArb, (pool, lamports) => {
+        if (quoteBuy(pool, lamports)) return;
+        // Then the fee leaves nothing, or what is left moves the price past
+        // the range's top, or brings no whole base unit.
+        const fee =
+          (lamports * feeNumerator(pool) + FEE_DENOMINATOR - 1n) /
+          FEE_DENOMINATOR;
+        const net = lamports - fee;
+        const { liquidity: L } = pool;
+        const P =
+          pool.tickCurrent < pool.floor.tick
+            ? pool.floor.sqrtPrice
+            : pool.sqrtPrice;
+        const end = P + (net * Q64) / L;
+        const exactOut = end === P ? 0n : (L * Q64 * (end - P)) / (P * end);
+        expect(net <= 0n || end > pool.top.sqrtPrice || exactOut === 0n).toBe(
+          true
+        );
+      }),
+      propertyOptions(400)
+    );
+  });
+});
+
 describe("the largest sale", () => {
   test("is exactly the boundary of what is quoted, and lands on the floor", () => {
     fc.assert(
@@ -311,6 +370,41 @@ describe("the largest sale", () => {
           expect(positionLamports(after)).toBe(0n);
         }
       }),
+      propertyOptions(500)
+    );
+  });
+
+  test("every smaller sale ends at or above the floor, and brings something unless its fee takes all the curve pays; where the largest is 0, no sale of any size brings anything", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(saleArb(poolArb), fc.tuple(poolArb, amountArb)),
+        (sale) => {
+          if (sale === null) return;
+          const [pool, tokens] = sale;
+          const most = maxSellTokens(pool);
+          const quote = quoteSell(pool, tokens);
+          if (most === 0n || tokens > most) {
+            expect(quote).toBeNull();
+            return;
+          }
+          if (quote) {
+            // Never refused for its range: it ends on the floor at the lowest.
+            expect(quote.nextSqrtPrice >= pool.floor.sqrtPrice).toBe(true);
+            return;
+          }
+          // Filled for nothing: the fee takes all the curve pays for it.
+          const { liquidity: L } = pool;
+          const P =
+            pool.tickCurrent >= pool.top.tick
+              ? pool.top.sqrtPrice
+              : pool.sqrtPrice;
+          const gross = (L * tokens * P * P) / (Q64 * (L * Q64 + tokens * P));
+          const fee =
+            (gross * feeNumerator(pool) + FEE_DENOMINATOR - 1n) /
+            FEE_DENOMINATOR;
+          expect(gross - fee <= 0n).toBe(true);
+        }
+      ),
       propertyOptions(500)
     );
   });

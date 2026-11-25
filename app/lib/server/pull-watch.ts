@@ -212,15 +212,10 @@ export type PullWatchDependencies = {
   rpc: PullWatchRpc;
   /**
    * Bench's events for `mint` in a transaction that was fetched, with its
-   * logs or without them. Whoever provides it reads DAMM v2's instructions'
-   * events from Bench's own call frames in the logs only, and DLMM Pro's
-   * from the program's calls to itself among the instructions, which
-   * nothing cuts off; it holds them against the instructions that ran in
-   * the transaction, and a collection whose logs were cut off may come with
-   * what its own transfers moved instead (program-actions.ts:
-   * benchEventsOf). A transaction without logs in which a DAMM v2
-   * instruction ran for the token must come back unreadable, whatever its
-   * transfers say: such a one excuses nothing.
+   * logs or without them. Whoever provides it reads them from the
+   * program's calls to itself among the instructions, which nothing cuts
+   * off, and holds them against the instructions that ran in the
+   * transaction (program-actions.ts: benchEventsOf).
    */
   benchEvents(
     transaction: WatchTransaction,
@@ -730,17 +725,16 @@ function orderByChain(links: readonly Link[], end: bigint): Link[] | null {
 /**
  * What Bench's own instructions took out of the pool's SOL vault in a
  * transaction, by its events for this token: a fee claim or a collection
- * takes exactly its `feesClaimed`, a restart exactly its `lamports`. "pull"
- * if the transaction is the owner's own pull, which takes everything.
+ * takes exactly its `feesClaimed`. "pull" if the transaction is the owner's
+ * own pull, which takes everything.
  *
- * `claim_fees`, `collect_fees` and `reseed` can be sent by anyone and called
- * by another program, so one of them in a transaction excuses only its own
- * lamports, not a sell next to it. A transaction that wasn't fetched and one
- * whose events can't be read excuse nothing. One the node gave without logs
- * is read all the same: a DLMM Pro instruction's event is the program's
- * call to itself among the instructions, which the logs don't hold, while
- * a DAMM v2 instruction's is in the logs, so there it can't be read
- * (`deps.benchEvents`).
+ * `dlmm_claim_fees` and `dlmm_collect_fees` can be called by another
+ * program, and a collection sent by anyone, so one of them in a transaction
+ * excuses only its own lamports, not a sell next to it. A transaction that
+ * wasn't fetched and one whose events can't be read excuse nothing. One the
+ * node gave without logs is read all the same: an instruction's event is
+ * the program's call to itself among the instructions, which the logs
+ * don't hold (`deps.benchEvents`).
  */
 async function takenByBench(
   deps: PullWatchDependencies,
@@ -756,9 +750,6 @@ async function takenByBench(
     switch (event.kind) {
       case "pulled":
         return "pull";
-      case "reseeded":
-        lamports += event.lamports;
-        break;
       case "fees_claimed":
       case "fees_collected":
         lamports += event.feesClaimed;

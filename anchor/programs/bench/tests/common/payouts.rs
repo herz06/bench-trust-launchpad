@@ -27,8 +27,8 @@ pub fn payout_ix(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Instruction {
         global: global_pda(),
         bench_payer: pad.env.payer.pubkey(),
         token_state: token_state_pda(&pad.owner.pubkey()),
-        launch_record: pad.addresses().launch_record,
-        payout_vault: pad.addresses().payout_vault,
+        launch_record: launch_record_pda(&pad.mint),
+        payout_vault: payout_vault_pda(&pad.mint),
         token_vault: token_vault_pda(&pad.mint),
         token_program: TOKEN_PROGRAM_ID,
     }

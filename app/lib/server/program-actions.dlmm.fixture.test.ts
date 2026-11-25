@@ -83,7 +83,7 @@ describe("what Bench's program did, on DLMM Pro transactions that ran", () => {
           expect(event.restartPending).toBe(false);
           break;
         default:
-          throw new Error(`unexpected ${event.kind}`);
+          throw new Error(`unexpected ${(event as { kind: string }).kind}`);
       }
     }
   });

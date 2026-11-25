@@ -3,12 +3,13 @@ use anchor_lang::prelude::*;
 use crate::{CLOSE_LAPSE, REOPEN_WAIT};
 
 /// Where a token's trusted sale stands: `Open` from token creation on, `Closed`
-/// by the owner's `close_sale`, `Live` once `launch` has run.
+/// by the owner's `close_sale`, `Live` once `dlmm_launch` has run.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SalePhase {
     /// The trusted sale takes deposits and withdrawals.
     Open,
-    /// The owner closed the sale: the amount is frozen and `launch` may run.
+    /// The owner closed the sale: the amount is frozen and the launch may run
+    /// (`dlmm_create_pool`, then `dlmm_launch`).
     /// If it hasn't 7 days after `closed_at`, the close lapses and the sale
     /// counts as open again.
     Closed,

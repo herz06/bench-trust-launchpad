@@ -2,15 +2,16 @@ import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { handlePullRelay, type PullHandlerDependencies } from "./pull-handler";
 import type { PullRelayDependencies } from "./pull-relay";
-import { MEMBER, setup } from "./test-pull";
+import { setupDlmm } from "./test-dlmm-pull";
+import { MEMBER } from "./test-pull";
 
 const ORIGIN = "http://localhost:3002";
 
 type SessionUser = { id: string; xUserId: string };
 
-/** The route's dependencies around the relay's (test-pull.ts), each answer a test can change. */
+/** The route's dependencies around the relay's for a member's DLMM Pro token (test-dlmm-pull.ts), each answer a test can change. */
 async function route(options: { tip?: boolean } = {}) {
-  const s = await setup(options);
+  const s = await setupDlmm(options);
   const web = {
     sameOrigin: true,
     member: { id: MEMBER, xUserId: "x_1" } as SessionUser | null,

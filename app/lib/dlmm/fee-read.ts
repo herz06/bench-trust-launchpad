@@ -2,8 +2,7 @@
  * What the program's position in a Bench token's DLMM Pro pool has earned
  * and not claimed, in lamports, read the way a claim would pay it: the
  * owner's page shows it, Bench's claim relay checks a claim against it, and
- * Bench's upkeep decides from it whether a collection is worth sending. The
- * DAMM v2 side is ../claim-fees/claimable.ts.
+ * Bench's upkeep decides from it whether a collection is worth sending.
  *
  * Read from four accounts, in one request by the caller
  * (`dlmmFeeAccountsOf`): the pool, its two tick arrays and the position.

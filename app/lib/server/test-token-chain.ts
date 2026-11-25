@@ -175,11 +175,7 @@ export async function deployPrograms(
         // The launch settings (step 5): unset, as on a fresh deployment.
         launchesOpen: false,
         templateFrozen: false,
-        dammConfig: SYSTEM_PROGRAM,
-        startingMarketCap: 0n,
-        sqrtMinPrice: 0n,
-        launchLiquidity: 0n,
-        feeSqrtPriceStepBps: 0,
+        retired: new Uint8Array(76),
         // No treasury yet: unset reads as the zero address.
         treasury: SYSTEM_PROGRAM,
         benchFeesBump: 0,
@@ -187,7 +183,7 @@ export async function deployPrograms(
         pendingBenchPayer: SYSTEM_PROGRAM,
         // No admin waits to confirm either.
         pendingAdmin: SYSTEM_PROGRAM,
-        launchAmm: 0,
+        retiredSwitch: 0,
         reserved: new Uint8Array(16),
       })
     ),

@@ -50,6 +50,7 @@ import {
   pullBoxText,
   pullDeadline,
   pullMayStart,
+  RETIRED_TOKEN_TEXT,
   type MyTokenView,
 } from "@/app/lib/my-token/screen";
 import { handleOf, tokenLabel, type People } from "@/app/lib/people/join";
@@ -195,7 +196,8 @@ function SignedInProfile({
   const { holdings, worth, solUsd, rateRead } = usePortfolio(me.wallet);
   const now = useNow();
   const view = read ? myTokenOf(read.readiness, Math.floor(now / 1000)) : null;
-  const pulls = view?.kind === "live" ? view.pulls : 0;
+  const pulls =
+    view?.kind === "live" || view?.kind === "retired" ? view.pulls : 0;
   const isPublic = profileIsPublic(me.published, pulls);
 
   return (
@@ -279,6 +281,9 @@ function SignedInProfile({
             ? "Your token can't be read right now. Trying again."
             : "Loading…"}
         </div>
+      ) : view.kind === "retired" ? (
+        // One sentence, and nothing to press (screen.ts: RETIRED_TOKEN_TEXT).
+        <div className="empty">{RETIRED_TOKEN_TEXT}</div>
       ) : (
         <MyTokenSection
           me={me}
@@ -480,7 +485,7 @@ function MyTokenSection({
                   wallet: address(wallet),
                   mint: address(live.mint),
                   pool: address(live.pool),
-                  ...(live.dlmm ? { dlmm: live.dlmm } : {}),
+                  dlmm: live.dlmm,
                 },
                 { onStage }
               );

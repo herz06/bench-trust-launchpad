@@ -250,10 +250,9 @@ export const DLMM_PRO_ERRORS: readonly {
 }));
 
 /**
- * The errors a trade can meet. DAMM v2 uses some of the same numbers for
- * other things (6015 is its "trade is over price range", and here an
- * invalid tick array), so a page has to know which program refused before
- * it reads one.
+ * The errors a trade can meet. Other programs use some of the same
+ * numbers for other things (Bench's own count from 6000 too), so a page
+ * has to know which program refused before it reads one.
  */
 /** The trade would bring less than its minimum: the price moved. */
 export const DLMM_EXCEEDED_SLIPPAGE = 6019;
