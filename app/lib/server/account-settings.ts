@@ -1,6 +1,6 @@
 import "server-only";
-import { users } from "@bench-network/db";
-import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { sessions, users } from "@bench-network/db";
+import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import {
   DISPLAY_NAME_RULE,
   displayNameOf,
@@ -465,11 +465,16 @@ type Confirmation =
  * (`wrong_code`, counted), and, after the right code only, an address that
  * is another member's (`email_taken`: the change is ended, the member keeps
  * the address they had, and another can be entered at once).
+ *
+ * With `keepSessionId`, a confirmed change also ends the member's other
+ * Bench sessions in the same transaction, keeping the one it came with
+ * (decided 2026-11-25): the address is the way back to a lost passkey, so
+ * whoever else was signed in is signed out once it changes.
  */
 export async function confirmEmailChange(
   memberId: string,
   code: string,
-  deps: { now(): Date },
+  deps: { now(): Date; keepSessionId?: () => Promise<string | null> },
   database: Database = db
 ): Promise<{ previousEmail: string | null }> {
   const digits = emailCodeOf(code);
@@ -477,6 +482,7 @@ export async function confirmEmailChange(
   if (!isMemberId(memberId)) throw refusal.signedOut();
   const now = deps.now();
   const typedHash = emailCodeHash(digits);
+  const keep = deps.keepSessionId ? await deps.keepSessionId() : undefined;
 
   const outcome = await inDatabase(() =>
     database.transaction(async (tx): Promise<Confirmation> => {
@@ -513,9 +519,16 @@ export async function confirmEmailChange(
         );
         // No row: there is no such member who has finished signing up, and
         // no address was replaced.
-        return confirmed.length === 1
-          ? { ended: "confirmed", previousEmail: member.email }
-          : { ended: "notSetUp" };
+        if (confirmed.length !== 1) return { ended: "notSetUp" };
+        if (keep !== undefined)
+          await tx
+            .delete(sessions)
+            .where(
+              keep
+                ? and(eq(sessions.userId, memberId), ne(sessions.id, keep))
+                : eq(sessions.userId, memberId)
+            );
+        return { ended: "confirmed", previousEmail: member.email };
       } catch (error) {
         if (!refusedOver(error, UNIQUE, "users_email_lower_unique"))
           throw error;

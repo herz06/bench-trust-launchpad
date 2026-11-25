@@ -35,6 +35,11 @@ function hashToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/** A session's id in the `sessions` table: the hash of its token. Exported for tests. */
+export function sessionIdOf(token: string): string {
+  return hashToken(token);
+}
+
 export type SessionUser = typeof users.$inferSelect;
 
 /** Stores a new session and returns its token. Exported for tests. */

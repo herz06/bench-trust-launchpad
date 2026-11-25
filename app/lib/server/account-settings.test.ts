@@ -21,7 +21,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { users } from "@bench-network/db";
+import { sessions, users } from "@bench-network/db";
 import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
@@ -62,7 +62,7 @@ import {
 } from "./onboarding";
 import { handleSignUpProfile } from "./onboarding-handlers";
 import { onboardingDependencies } from "./onboarding-runtime";
-import { findSessionUser, insertSession } from "./session";
+import { findSessionUser, insertSession, sessionIdOf } from "./session";
 import { TEST_APP_ORIGIN } from "./test-env";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -1186,6 +1186,38 @@ run(
           email: "Ines@Old.Example",
           emailVerifiedAt: T0,
         });
+      });
+
+      test("a confirmed change ends the member's other sessions and keeps the one it came with; a wrong code ends none (decided 2026-11-25)", async () => {
+        const member = await changing("leaving", "048291");
+        const other = await finished("staying");
+        const later = new Date(T0.getTime() + 30 * 24 * 60 * MINUTE);
+        await ownerDb.insert(sessions).values([
+          { id: "this-one", userId: member.id, expiresAt: later },
+          { id: "copied-one", userId: member.id, expiresAt: later },
+          { id: "someone-else", userId: other.id, expiresAt: later },
+        ]);
+        const left = async () =>
+          (await ownerDb.select({ id: sessions.id }).from(sessions))
+            .map(({ id }) => id)
+            .filter((id) =>
+              ["this-one", "copied-one", "someone-else"].includes(id)
+            )
+            .sort();
+        const keeping = {
+          now: () => at(MINUTE),
+          keepSessionId: async () => "this-one",
+        };
+        await expect(
+          confirmEmailChange(member.id, "999999", keeping, appDb)
+        ).rejects.toThrow();
+        expect(await left()).toEqual([
+          "copied-one",
+          "someone-else",
+          "this-one",
+        ]);
+        await confirmEmailChange(member.id, "048291", keeping, appDb);
+        expect(await left()).toEqual(["someone-else", "this-one"]);
       });
 
       test("the code is taken as it is typed: with the spaces of a pasted one", async () => {
@@ -2828,6 +2860,7 @@ run(
         return accountSettingsDependencies({
           database: appDb,
           sessionUser: () => findSessionUser(token, appDb),
+          sessionId: async () => sessionIdOf(token),
         });
       }
       const get = () => new Request(`${TEST_APP_ORIGIN}/api/settings`);

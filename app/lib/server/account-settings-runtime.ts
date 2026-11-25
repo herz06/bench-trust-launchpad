@@ -21,7 +21,7 @@ import { hasAcceptedTerms, newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
-import { getSessionUser } from "./session";
+import { currentSessionId, getSessionUser } from "./session";
 
 /**
  * The settings routes' dependencies for this server: the member from their
@@ -104,10 +104,13 @@ export function accountSettingsDependencies(
       id: string;
       onboardedAt: Date | null;
     } | null>;
+    /** The id of the session the request came with; the cookie's by default. */
+    sessionId?: () => Promise<string | null>;
   } = {}
 ): SettingsHandlerDependencies {
   const database = on.database ?? db;
   const sessionUser = on.sessionUser ?? getSessionUser;
+  const sessionId = on.sessionId ?? currentSessionId;
   return {
     sameOrigin: isSameOrigin,
     member: async () => {
@@ -150,7 +153,13 @@ export function accountSettingsDependencies(
       );
     },
     confirmEmailChange: (memberId, code) =>
-      confirmEmailChange(memberId, code, { now }, database),
+      confirmEmailChange(
+        memberId,
+        code,
+        // The member's other sessions end with the change (decided 2026-11-25).
+        { now, keepSessionId: sessionId },
+        database
+      ),
     cancelEmailChange: (memberId) =>
       cancelEmailChange(memberId, { now }, database),
     mailEmailChanged: async (to) =>
