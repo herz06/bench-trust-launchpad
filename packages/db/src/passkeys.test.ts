@@ -69,7 +69,6 @@ describe("migration 0014", () => {
     // Drizzle applies a migration only if it is newer than the last one the database recorded.
     for (const entry of journal.entries.slice(0, 14))
       expect(entry.when).toBeLessThan(own.when);
-    expect(journal.entries).toHaveLength(15);
   });
 
   test("creates the four tables, their triggers and the app's grants, and touches nothing else", () => {

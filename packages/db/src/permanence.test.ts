@@ -352,6 +352,7 @@ run("Phase 2 database rules", () => {
         "0012_token_holders",
         "0013_drop_pending_closes",
         "0014_passkeys",
+        "0015_token_files",
       ]);
     });
 
