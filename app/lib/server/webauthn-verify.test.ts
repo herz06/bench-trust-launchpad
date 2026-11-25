@@ -2,7 +2,12 @@ import "./test-env";
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { propertyOptions, propertyTimeout } from "@/app/lib/property-testing";
-import { base64url, fromBase64url } from "@/app/lib/pull-keys/encoding";
+import {
+  authenticatorDataOf,
+  base64url,
+  decompressKey,
+  fromBase64url,
+} from "@/app/lib/pull-keys/encoding";
 import {
   createSoftwareCredential,
   type SoftwareCredential,
@@ -18,6 +23,7 @@ import {
   verifyAttestation,
   WebAuthnError,
   type Expected,
+  type VerifiedPasskey,
 } from "./webauthn-verify";
 
 const ORIGIN = "http://localhost:3002";
@@ -79,6 +85,92 @@ async function rpIdHash(rpId = RP_ID) {
 
 const authData = async (flags = 0x05, rpId = RP_ID, extra: number[] = []) =>
   Uint8Array.from([...(await rpIdHash(rpId)), flags, 0, 0, 0, 0, ...extra]);
+
+/** Client data of a sign-in over `bytes`, padded with Chrome's extra member to exactly `length` bytes. */
+function clientDataOfLength(bytes: Uint8Array, length: number): Uint8Array {
+  const fields = {
+    type: "webauthn.get",
+    challenge: base64url(bytes),
+    origin: ORIGIN,
+    crossOrigin: false,
+  };
+  const bare = encode({ ...fields, other_keys_can_be_added_here: "" }).length;
+  const data = encode({
+    ...fields,
+    other_keys_can_be_added_here: "x".repeat(length - bare),
+  });
+  expect(data.length).toBe(length);
+  return data;
+}
+
+/** A CBOR head (RFC 8949): a major type and a length below 65,536. */
+const cborHead = (major: number, length: number): number[] =>
+  length < 24
+    ? [(major << 5) | length]
+    : length < 0x100
+      ? [(major << 5) | 24, length]
+      : [(major << 5) | 25, length >> 8, length & 0xff];
+const cborText = (text: string) => {
+  const utf8 = new TextEncoder().encode(text);
+  return [...cborHead(3, utf8.length), ...utf8];
+};
+const cborBytes = (bytes: Uint8Array) => [
+  ...cborHead(2, bytes.length),
+  ...bytes,
+];
+
+/** Extensions (a CBOR map) of exactly `length` bytes, 274 or more: one made-up member padded with zeros. */
+function extensionsOfLength(length: number): number[] {
+  const key = cborText("bench-padding");
+  // 1 byte for the map's head, 3 for the byte string's (it holds 256 bytes or more).
+  const extensions = [
+    0xa1,
+    ...key,
+    ...cborBytes(new Uint8Array(length - 1 - key.length - 3)),
+  ];
+  expect(extensions.length).toBe(length);
+  return extensions;
+}
+
+/** An attestation object as the software credential makes it (format "none"), around any authenticator data. */
+const attestationObjectAround = (authenticatorData: Uint8Array) =>
+  Uint8Array.from([
+    0xa3,
+    ...cborText("fmt"),
+    ...cborText("none"),
+    ...cborText("attStmt"),
+    0xa0,
+    ...cborText("authData"),
+    ...cborBytes(authenticatorData),
+  ]);
+
+/**
+ * A new passkey's answer over `bytes` whose authenticator data `change`
+ * rewrites. Nothing signs an attestation of format "none", so everything
+ * else in it stays valid.
+ */
+async function attestationWith(
+  credential: SoftwareCredential,
+  bytes: Uint8Array,
+  change: (authenticatorData: Uint8Array) => Uint8Array | Promise<Uint8Array>
+): Promise<AttestationJSON> {
+  const good = await attestationOf(credential, bytes);
+  const authenticatorData = authenticatorDataOf(
+    fromBase64url(good.attestationObject)
+  ).slice();
+  return {
+    ...good,
+    attestationObject: base64url(
+      attestationObjectAround(await change(authenticatorData))
+    ),
+  };
+}
+
+/** Sets the flags byte of authenticator data. */
+const flagsTo = (flags: number) => (authenticatorData: Uint8Array) => {
+  authenticatorData[32] = flags;
+  return authenticatorData;
+};
 
 describe("an assertion", () => {
   test("by the member's passkey over Bench's challenge passes", async () => {
@@ -159,6 +251,26 @@ describe("an assertion", () => {
         "the passkey answered inside another site's frame",
       ],
       [
+        'with crossOrigin as the text "true", not a boolean',
+        (bytes) => ({
+          type: "webauthn.get",
+          challenge: base64url(bytes),
+          origin: ORIGIN,
+          crossOrigin: "true",
+        }),
+        "the passkey answered inside another site's frame",
+      ],
+      [
+        "with crossOrigin null: only false, or no member at all, is fine",
+        (bytes) => ({
+          type: "webauthn.get",
+          challenge: base64url(bytes),
+          origin: ORIGIN,
+          crossOrigin: null,
+        }),
+        "the passkey answered inside another site's frame",
+      ],
+      [
         "naming a top origin",
         (bytes) => ({
           type: "webauthn.get",
@@ -219,6 +331,23 @@ describe("an assertion", () => {
         crossOrigin: false,
         other_keys_can_be_added_here:
           "do not compare clientDataJSON against a template",
+      });
+      await verifyAssertion(
+        await signedAssertion(credential, data, await authData()),
+        {
+          ...expectedFor(bytes),
+          publicKey: credential.publicKey,
+        }
+      );
+    });
+
+    test("no crossOrigin member is fine too: browsers may leave it out", async () => {
+      const credential = await createSoftwareCredential(ORIGIN);
+      const bytes = challenge();
+      const data = encode({
+        type: "webauthn.get",
+        challenge: base64url(bytes),
+        origin: ORIGIN,
       });
       await verifyAssertion(
         await signedAssertion(credential, data, await authData()),
@@ -340,6 +469,133 @@ describe("an assertion", () => {
     expect(
       await refusal(verifyAssertion({ ...good, credentialId: "a+b" }, expected))
     ).toBe("the credential id isn't canonical base64url");
+  });
+
+  test("checked with a stored key that can't check a signature is refused, never taken as valid", async () => {
+    const credential = await createSoftwareCredential(ORIGIN);
+    const bytes = challenge();
+    const good = await assertionOf(credential, bytes);
+    // x = 1: x³ - 3x + b has no square root mod p, so no point of P-256 has this x.
+    const offCurve = Uint8Array.from([0x02, ...new Uint8Array(31), 0x01]);
+    expect(() => decompressKey(offCurve)).toThrow("not a point on P-256");
+    const keys = [
+      offCurve,
+      // An x past the field's prime.
+      Uint8Array.from([0x03, ...new Uint8Array(32).fill(0xff)]),
+      // 33 bytes, but not a compressed key's prefix.
+      Uint8Array.from([0x04, ...credential.publicKey.subarray(1)]),
+    ];
+    for (const publicKey of keys) {
+      expect(
+        await refusal(
+          verifyAssertion(good, { ...expectedFor(bytes), publicKey })
+        )
+      ).toBe("the key can't check a signature");
+    }
+  });
+
+  describe("a part over Bench's size limit is refused; at the limit it passes", () => {
+    test("client data of 2,048 bytes passes, of 2,049 is refused", async () => {
+      const credential = await createSoftwareCredential(ORIGIN);
+      const bytes = challenge();
+      const expected = {
+        ...expectedFor(bytes),
+        publicKey: credential.publicKey,
+      };
+      await verifyAssertion(
+        await signedAssertion(
+          credential,
+          clientDataOfLength(bytes, 2048),
+          await authData()
+        ),
+        expected
+      );
+      expect(
+        await refusal(
+          verifyAssertion(
+            await signedAssertion(
+              credential,
+              clientDataOfLength(bytes, 2049),
+              await authData()
+            ),
+            expected
+          )
+        )
+      ).toBe("the client data has a wrong length");
+    });
+
+    test("authenticator data of 1,024 bytes (with extensions) passes, of 1,025 is refused", async () => {
+      const credential = await createSoftwareCredential(ORIGIN);
+      const bytes = challenge();
+      const expected = {
+        ...expectedFor(bytes),
+        publicKey: credential.publicKey,
+      };
+      const data = encode({
+        type: "webauthn.get",
+        challenge: base64url(bytes),
+        origin: ORIGIN,
+        crossOrigin: false,
+      });
+      // 0x85: user present and verified, extensions follow the 37 bytes.
+      await verifyAssertion(
+        await signedAssertion(
+          credential,
+          data,
+          await authData(0x85, RP_ID, extensionsOfLength(1024 - 37))
+        ),
+        expected
+      );
+      expect(
+        await refusal(
+          verifyAssertion(
+            await signedAssertion(
+              credential,
+              data,
+              await authData(0x85, RP_ID, extensionsOfLength(1025 - 37))
+            ),
+            expected
+          )
+        )
+      ).toBe("the authenticator data has a wrong length");
+    });
+
+    test("a signature of 72 bytes, the most ES256 takes in DER, passes; the same signature in 73 bytes is refused", async () => {
+      const credential = await createSoftwareCredential(ORIGIN);
+      const bytes = challenge();
+      const good = await assertionOf(credential, bytes);
+      const expected = {
+        ...expectedFor(bytes),
+        publicKey: credential.publicKey,
+      };
+      // 72 bytes when r and s both need a leading zero byte: one signature in four.
+      let longest: Uint8Array = fromBase64url(good.signature);
+      for (let tries = 0; longest.length < 72 && tries < 100; tries += 1)
+        longest = await credential.signRaw(
+          fromBase64url(good.authenticatorData),
+          fromBase64url(good.clientDataJSON)
+        );
+      expect(longest.length).toBe(72);
+      await verifyAssertion(
+        { ...good, signature: base64url(longest) },
+        expected
+      );
+      // One more leading zero in r: the DER reader still reads the same r and s, so only the length refuses it.
+      const padded = Uint8Array.from([
+        0x30,
+        longest[1] + 1,
+        0x02,
+        longest[3] + 1,
+        0x00,
+        ...longest.subarray(4),
+      ]);
+      expect(padded.length).toBe(73);
+      expect(
+        await refusal(
+          verifyAssertion({ ...good, signature: base64url(padded) }, expected)
+        )
+      ).toBe("the signature has a wrong length");
+    });
   });
 
   test(
@@ -480,6 +736,85 @@ describe("a new passkey (attestation)", () => {
     ).toBe("the COSE key is not a point on P-256");
   });
 
+  describe("authenticator data that isn't Bench's is refused, as for an assertion", () => {
+    const cases: Array<
+      [
+        string,
+        (authenticatorData: Uint8Array) => Uint8Array | Promise<Uint8Array>,
+        string,
+      ]
+    > = [
+      [
+        "another site's RP ID",
+        async (authenticatorData) => {
+          authenticatorData.set(await rpIdHash("evil.example"));
+          return authenticatorData;
+        },
+        "the passkey belongs to another site (RP ID)",
+      ],
+      ["without user presence", flagsTo(0x44), "the user wasn't present"],
+      [
+        "without user verification",
+        flagsTo(0x41),
+        "the user wasn't verified (no PIN or biometric)",
+      ],
+      [
+        "without the new credential's flag",
+        flagsTo(0x05),
+        "the new passkey's data has no credential",
+      ],
+    ];
+    for (const [name, change, reason] of cases) {
+      test(name, async () => {
+        const credential = await createSoftwareCredential(ORIGIN);
+        const bytes = challenge();
+        expect(
+          await refusal(
+            verifyAttestation(
+              await attestationWith(credential, bytes, change),
+              expectedFor(bytes)
+            )
+          )
+        ).toBe(reason);
+      });
+    }
+
+    test("rebuilt unchanged, the answer is the same bytes and passes: each case changes only what it names", async () => {
+      const credential = await createSoftwareCredential(ORIGIN);
+      const bytes = challenge();
+      const rebuilt = await attestationWith(credential, bytes, (data) => data);
+      expect(rebuilt).toEqual(await attestationOf(credential, bytes));
+      const verified = await verifyAttestation(rebuilt, expectedFor(bytes));
+      expect(verified.publicKey).toEqual(credential.publicKey);
+    });
+  });
+
+  test("authenticator data of 2,124 bytes (with extensions) passes, of 2,125 is refused", async () => {
+    const credential = await createSoftwareCredential(ORIGIN);
+    const bytes = challenge();
+    // 2,124: an assertion's 1,024 bytes, and 1,100 more for the new credential (its id and key).
+    const extendedTo = (length: number) => (authenticatorData: Uint8Array) => {
+      authenticatorData[32] |= 0x80; // extensions follow the credential
+      return Uint8Array.from([
+        ...authenticatorData,
+        ...extensionsOfLength(length - authenticatorData.length),
+      ]);
+    };
+    const verified = await verifyAttestation(
+      await attestationWith(credential, bytes, extendedTo(2124)),
+      expectedFor(bytes)
+    );
+    expect(verified.publicKey).toEqual(credential.publicKey);
+    expect(
+      await refusal(
+        verifyAttestation(
+          await attestationWith(credential, bytes, extendedTo(2125)),
+          expectedFor(bytes)
+        )
+      )
+    ).toBe("the authenticator data is too long");
+  });
+
   test("an attestation object that isn't one is refused", async () => {
     const credential = await createSoftwareCredential(ORIGIN);
     const bytes = challenge();
@@ -495,34 +830,65 @@ describe("a new passkey (attestation)", () => {
   });
 
   test(
-    "any single byte changed in the attestation object is refused or still gives exactly the same passkey",
+    "any single byte changed in the attestation object is refused or still gives exactly the same passkey; in the RP ID hash, or flags without presence, verification or the credential, always refused",
     async () => {
       const credential = await createSoftwareCredential(ORIGIN);
       const bytes = challenge();
       const good = await attestationOf(credential, bytes);
       const object = fromBase64url(good.attestationObject);
+      // The authenticator data is the object's last member: its RP ID hash (32 bytes), then its flags.
+      const authenticatorData = authenticatorDataOf(object);
+      const rpIdHashAt = object.length - authenticatorData.length;
+      const flagsAt = rpIdHashAt + 32;
+      expect(base64url(object.subarray(rpIdHashAt))).toBe(
+        base64url(authenticatorData)
+      );
+      const flagRefusals = [
+        "the user wasn't present",
+        "the user wasn't verified (no PIN or biometric)",
+        "the new passkey's data has no credential",
+      ];
       await fc.assert(
         fc.asyncProperty(
-          fc.nat(),
+          // A third of the changes anywhere, a third in the RP ID hash, a third in the flags.
+          fc.oneof(
+            fc.nat().map((at) => at % object.length),
+            fc.integer({ min: rpIdHashAt, max: flagsAt - 1 }),
+            fc.constant(flagsAt)
+          ),
           fc.integer({ min: 1, max: 255 }),
-          async (at, delta) => {
+          async (index, delta) => {
             const raw = object.slice();
-            const index = at % raw.length;
             raw[index] = (raw[index] + delta) % 256;
-            try {
-              const verified = await verifyAttestation(
+            const verify = () =>
+              verifyAttestation(
                 { ...good, attestationObject: base64url(raw) },
                 expectedFor(bytes)
               );
-              // An attestation's statement and the AAGUID aren't read: a change there may pass, but
-              // never with another key or credential.
-              expect(verified.publicKey).toEqual(credential.publicKey);
-              expect(base64url(verified.credentialId)).toBe(
-                base64url(credential.credentialId)
+            if (index >= rpIdHashAt && index < flagsAt) {
+              expect(await refusal(verify())).toBe(
+                "the passkey belongs to another site (RP ID)"
               );
+              return;
+            }
+            // User present (0x01), user verified (0x04), attested credential data (0x40).
+            if (index === flagsAt && (raw[index] & 0x45) !== 0x45) {
+              expect(flagRefusals).toContain(await refusal(verify()));
+              return;
+            }
+            let verified: VerifiedPasskey;
+            try {
+              verified = await verify();
             } catch (error) {
               expect(error).toBeInstanceOf(WebAuthnError);
+              return;
             }
+            // An attestation's statement, the AAGUID, the counter and the other flags aren't read: a
+            // change there may pass, but never with another key or credential.
+            expect(verified.publicKey).toEqual(credential.publicKey);
+            expect(base64url(verified.credentialId)).toBe(
+              base64url(credential.credentialId)
+            );
           }
         ),
         propertyOptions(200)
