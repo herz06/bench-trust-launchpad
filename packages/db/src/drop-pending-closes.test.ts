@@ -38,7 +38,8 @@ describe("migration 0013", () => {
     expect({ idx: own.idx, tag: own.tag }).toEqual({ idx: 13, tag: "0013_drop_pending_closes" });
     // Drizzle applies a migration only if it is newer than the last one the database recorded.
     for (const entry of journal.entries.slice(0, 13)) expect(entry.when).toBeLessThan(own.when);
-    expect(journal.entries).toHaveLength(14);
+    // Later migrations (0014 on) come after it.
+    for (const entry of journal.entries.slice(14)) expect(entry.when).toBeGreaterThan(own.when);
   });
 
   test("drops pending_closes once it is empty, and touches nothing else", () => {
@@ -81,7 +82,7 @@ run("after migration 0013", () => {
   test("0007's grants on the other tables are as they were", async () => {
     // Every table the app's role can reach, later migrations' tables included (0009's are
     // checked in token-events.test.ts, 0011's in onboarding-and-publishing.test.ts, 0012's in
-    // token-holders.test.ts).
+    // token-holders.test.ts, 0014's in passkeys.test.ts).
     const grants = await owner`
       select table_name, string_agg(privilege_type, ',' order by privilege_type) as privileges
       from information_schema.role_table_grants
@@ -91,8 +92,11 @@ run("after migration 0013", () => {
       ["access_requests", "INSERT,SELECT,UPDATE"],
       ["connection_requests", "INSERT,SELECT,UPDATE"],
       ["connections", "INSERT,SELECT"],
+      ["passkeys", "INSERT,SELECT,UPDATE"],
+      ["pending_sign_ins", "DELETE,INSERT,SELECT,UPDATE"],
       ["pull_check_outflows", "INSERT,SELECT"],
       ["pull_checks", "INSERT,SELECT"],
+      ["recovery_code_events", "DELETE,INSERT,SELECT"],
       ["sessions", "DELETE,INSERT,SELECT"],
       ["terms_acceptances", "INSERT,SELECT"],
       ["token_event_cursors", "INSERT,SELECT,UPDATE"],
@@ -101,6 +105,7 @@ run("after migration 0013", () => {
       ["token_holders", "DELETE,INSERT,SELECT"],
       ["users", "INSERT,SELECT,UPDATE"],
       ["wallet_claims", "DELETE,INSERT,SELECT,UPDATE"],
+      ["webauthn_challenges", "DELETE,INSERT,SELECT"],
     ]);
   });
 
