@@ -359,7 +359,13 @@ export async function handleStopOptions(
   deps: PasskeyRouteDependencies
 ): Promise<Response> {
   if (!deps.sameOrigin(request)) return forbidden();
-  if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
+  // Signed out, and each answer writes a challenge: a cap in all too, since
+  // a client's address is only as good as the proxy that gives it.
+  if (
+    !deps.allow(deps.clientOf(request), "stopPage") ||
+    !deps.allow("all", "stopPage")
+  )
+    return rateLimited();
   if (!(await bodyOf(request, z.object({}).strict()))) return badRequest();
   try {
     return answer(await deps.stopOptions());
@@ -374,7 +380,13 @@ export async function handleStop(
   deps: PasskeyRouteDependencies
 ): Promise<Response> {
   if (!deps.sameOrigin(request)) return forbidden();
-  if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
+  // Signed out, and each answer writes a challenge: a cap in all too, since
+  // a client's address is only as good as the proxy that gives it.
+  if (
+    !deps.allow(deps.clientOf(request), "stopPage") ||
+    !deps.allow("all", "stopPage")
+  )
+    return rateLimited();
   const body = await bodyOf(request, stopRequestSchema);
   if (!body) return badRequest();
   try {

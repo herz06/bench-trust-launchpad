@@ -1,5 +1,5 @@
 {
-  "id": "590b8847-fd39-4f9a-9dfb-68cc44604f89",
+  "id": "88076c54-edcd-4c22-aa75-b91cf2aaec98",
   "prevId": "d13a4abb-2a07-48d6-871d-42ea1eac13d2",
   "version": "7",
   "dialect": "postgresql",
@@ -363,6 +363,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "announced_at": {
+          "name": "announced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -458,6 +464,14 @@
         "passkeys_ended": {
           "name": "passkeys_ended",
           "value": "(\"passkeys\".\"state\" in ('active', 'pending')) = (\"passkeys\".\"ended_at\" is null)"
+        },
+        "passkeys_replacement_delay": {
+          "name": "passkeys_replacement_delay",
+          "value": "\"passkeys\".\"activates_at\" is null or \"passkeys\".\"activates_at\" >= \"passkeys\".\"created_at\" + interval '7 days'"
+        },
+        "passkeys_announced": {
+          "name": "passkeys_announced",
+          "value": "\"passkeys\".\"announced_at\" is null or \"passkeys\".\"activates_at\" is not null"
         }
       },
       "isRLSEnabled": false
@@ -1621,6 +1635,14 @@
         "webauthn_challenges_member": {
           "name": "webauthn_challenges_member",
           "value": "(\"webauthn_challenges\".\"purpose\" = 'stop_page') = (\"webauthn_challenges\".\"user_id\" is null)"
+        },
+        "webauthn_challenges_passkey": {
+          "name": "webauthn_challenges_passkey",
+          "value": "(\"webauthn_challenges\".\"purpose\" = 'remove') = (\"webauthn_challenges\".\"passkey_id\" is not null)"
+        },
+        "webauthn_challenges_target": {
+          "name": "webauthn_challenges_target",
+          "value": "(\"webauthn_challenges\".\"purpose\" = 'email') = (\"webauthn_challenges\".\"target\" is not null)"
         }
       },
       "isRLSEnabled": false

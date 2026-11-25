@@ -11,6 +11,8 @@ import { MAX_PASSKEYS } from "@/app/lib/passkeys/wire";
  * is the only passkey, even before that is written down, as a pull key's
  * replacement on-chain is (`usablePullKeys`). Until then it counts for
  * nothing, not even to approve or to stop: only the active passkeys do.
+ * One whose warning mail never went out (`announcedAt` null) counts for
+ * nothing at all: it neither waits nor takes effect.
  */
 
 export type PasskeyState =
@@ -21,6 +23,8 @@ export type PasskeyRow = {
   credentialId: string;
   state: PasskeyState;
   activatesAt: Date | null;
+  /** When the mail that warns of a replacement went out; null before, and for other passkeys. */
+  announcedAt: Date | null;
 };
 
 export type EffectivePasskeys<Row extends PasskeyRow> = {
@@ -36,7 +40,9 @@ export function effectivePasskeys<Row extends PasskeyRow>(
   rows: readonly Row[],
   now: Date
 ): EffectivePasskeys<Row> {
-  const pending = rows.find((row) => row.state === "pending") ?? null;
+  const pending =
+    rows.find((row) => row.state === "pending" && row.announcedAt !== null) ??
+    null;
   if (pending && pending.activatesAt && pending.activatesAt <= now)
     return { usable: [pending], waiting: null, matured: pending };
   return {

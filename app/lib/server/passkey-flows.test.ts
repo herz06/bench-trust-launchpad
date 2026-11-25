@@ -14,7 +14,7 @@ import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
-import { fromBase64url } from "@/app/lib/pull-keys/encoding";
+import { bytesToHex, fromBase64url } from "@/app/lib/pull-keys/encoding";
 import {
   createSoftwareCredential,
   type SoftwareCredential,
@@ -295,7 +295,13 @@ run(
         expect(await canStamp(step.key, signedIn.userId)).toBe(true);
         const [row] = await stored(signedIn.userId);
         expect(row.state).toBe("active");
-        expect(row.keyCiphertext).not.toContain("02");
+        // Neither the key itself nor its usual spellings are in the column.
+        for (const spelling of [
+          bytesToHex(credential.publicKey),
+          Buffer.from(credential.publicKey).toString("base64url"),
+          Buffer.from(credential.publicKey).toString("base64"),
+        ])
+          expect(row.keyCiphertext).not.toContain(spelling);
         expect(
           openPasskeyKey(signedIn.userId, row.credentialId, row.keyCiphertext)
         ).toEqual(credential.publicKey);

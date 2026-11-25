@@ -15,7 +15,7 @@ import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
 import { emailChangedMail } from "./mailer";
-import { checkEmailApproval } from "./passkey-flows";
+import { checkEmailApproval, notifyStopped } from "./passkey-flows";
 import { passkeyFlowDependencies } from "./passkey-runtime";
 import { hasAcceptedTerms, newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
@@ -128,8 +128,12 @@ export function accountSettingsDependencies(
     changeDisplayName: (memberId, name) =>
       changeDisplayName(memberId, name, { now }, database),
     startEmailChange: async (memberId, email, approval) => {
-      const passkeys = await passkeyFlowDependencies();
-      return startEmailChange(
+      const passkeys = { ...(await passkeyFlowDependencies()), database };
+      // A replacement the approval stopped: told of once the change is written.
+      const approved: {
+        outcome: Awaited<ReturnType<typeof checkEmailApproval>> | null;
+      } = { outcome: null };
+      await startEmailChange(
         memberId,
         email,
         {
@@ -140,17 +144,20 @@ export function accountSettingsDependencies(
             allowCodeMail(mail.to, "settings") &&
             (await serverMailer()).send(mail),
           // The member's passkey approves exactly this address.
-          approve: (tx, address) =>
-            checkEmailApproval(
-              { ...passkeys, database },
+          approve: async (tx, address) => {
+            approved.outcome = await checkEmailApproval(
+              passkeys,
               tx,
               memberId,
               approval,
               address
-            ),
+            );
+          },
         },
         database
       );
+      const told = approved.outcome;
+      if (told) notifyStopped(passkeys, told.email, told.stopped);
     },
     confirmEmailChange: (memberId, code) =>
       confirmEmailChange(

@@ -5,7 +5,7 @@ import {
   users,
   webauthnChallenges,
 } from "@bench-network/db";
-import { and, count, eq, gt, isNull, lt } from "drizzle-orm";
+import { and, count, eq, gt, isNull, lt, sql } from "drizzle-orm";
 import { base64url, bytesToHex, fromBase64url } from "../pull-keys/encoding";
 import {
   addApprovalChallenge,
@@ -53,14 +53,17 @@ import {
   usableByCredential,
 } from "./passkey-rules";
 import {
+  announcePasskey,
   CredentialTakenError,
   effective,
   endOtherSessions,
   endPasskey,
   insertPasskey,
   lockedPasskeys,
+  lockMember,
   markUsed,
   passkeyByCredential,
+  pendingRow,
   publicKeyOf,
   type StoredPasskey,
 } from "./passkey-store";
@@ -209,6 +212,13 @@ const refuse = {
     ),
   notFound: () =>
     new PasskeyFlowError("not_found", 404, "That passkey isn't one of yours."),
+  /** A member who never had a passkey: theirs is made at sign-in, right after X, never here. */
+  noPasskey: () =>
+    new PasskeyFlowError(
+      "no_passkey",
+      409,
+      "Your passkey is made when you sign in: sign out, then sign in with X again."
+    ),
 };
 
 export type PasskeyFlowDependencies = {
@@ -236,14 +246,23 @@ export const RECOVERY_WRONG_CODES_PER_WEEK = 10;
 export const CHALLENGE_MS = 5 * 60_000;
 
 const DAY = 24 * 60 * 60_000;
+const WEEK = 7 * DAY;
 
 // ---------------------------------------------------------------- shared pieces
 
-/** An address as a step shows it: its first letter and its domain. */
+/**
+ * An address as a step shows it to whoever holds the X account: the first
+ * letters of its name and its domain, and the domain's ending. Neither the
+ * name's length nor the domain is told: they would help someone guess the
+ * mailbox to break into.
+ */
 export function maskEmail(email: string): string {
   const at = email.lastIndexOf("@");
-  if (at < 1) return "your email";
-  return `${email[0]}${"•".repeat(Math.min(6, Math.max(2, at - 1)))}${email.slice(at)}`;
+  if (at < 1 || at === email.length - 1) return "your email";
+  const domain = email.slice(at + 1);
+  const dot = domain.lastIndexOf(".");
+  const ending = dot > 0 && dot < domain.length - 1 ? domain.slice(dot) : "";
+  return `${email[0]}•••@${domain[0]}•••${ending}`;
 }
 
 function replacementOf(row: StoredPasskey | null): PendingReplacement | null {
@@ -376,21 +395,36 @@ function notify(
   });
 }
 
-/** Takes a one-time challenge outside sign-in; false if it isn't there (or ran out). */
+/** Tells the member that a waiting replacement was stopped, if one was. */
+export function notifyStopped(
+  deps: PasskeyFlowDependencies,
+  email: string | null,
+  stopped: { createdAt: Date } | null
+): void {
+  if (!stopped) return;
+  const requestedAt = stopped.createdAt;
+  notify(deps, email, (to) => passkeyStoppedMail({ to, requestedAt }));
+}
+
+/** What a challenge was made for: its purpose, whose it is, and what it names. */
+type ChallengeMatch =
+  | { purpose: "add" | "stop"; userId: string }
+  | { purpose: "remove"; userId: string; passkeyId: string }
+  | { purpose: "email"; userId: string; target: string }
+  | { purpose: "stop_page"; userId: null };
+
+/**
+ * Takes a one-time challenge outside sign-in; false if it isn't there, ran
+ * out, or was made for anything else than `match` says. Only this one row
+ * is touched: expired ones go in `dropExpiredChallenges`, outside any
+ * change's transaction, so that no two of them ever wait on each other.
+ */
 async function takeChallenge(
   tx: Transaction,
   challenge: string | null,
-  match: {
-    purpose: "add" | "remove" | "stop" | "email" | "stop_page";
-    userId: string | null;
-    passkeyId?: string;
-    target?: string;
-  },
+  match: ChallengeMatch,
   now: Date
 ): Promise<boolean> {
-  await tx
-    .delete(webauthnChallenges)
-    .where(lt(webauthnChallenges.expiresAt, now));
   if (!challenge) return false;
   const taken = await tx
     .delete(webauthnChallenges)
@@ -401,15 +435,27 @@ async function takeChallenge(
         match.userId === null
           ? isNull(webauthnChallenges.userId)
           : eq(webauthnChallenges.userId, match.userId),
-        match.passkeyId
+        match.purpose === "remove"
           ? eq(webauthnChallenges.passkeyId, match.passkeyId)
-          : undefined,
-        match.target ? eq(webauthnChallenges.target, match.target) : undefined,
+          : isNull(webauthnChallenges.passkeyId),
+        match.purpose === "email"
+          ? eq(webauthnChallenges.target, match.target)
+          : isNull(webauthnChallenges.target),
         gt(webauthnChallenges.expiresAt, now)
       )
     )
     .returning({ challenge: webauthnChallenges.challenge });
   return taken.length === 1;
+}
+
+/** Deletes the challenges that ran out: one statement of its own, before a new one is made. */
+async function dropExpiredChallenges(
+  database: Database,
+  now: Date
+): Promise<void> {
+  await database
+    .delete(webauthnChallenges)
+    .where(lt(webauthnChallenges.expiresAt, now));
 }
 
 /** What an email change's approval is bound to: the new address, without its case. */
@@ -667,14 +713,20 @@ export async function finishWithFirstPasskey(
 
 // ---------------------------------------------------------------- a lost passkey
 
-async function recoveryEventsSince(
+/** A member's events of `kind` since `since`: how many, and the oldest one's time. */
+async function recoveryEventsWindow(
   tx: Transaction,
   userId: string,
   kind: "sent" | "wrong",
   since: Date
-): Promise<number> {
+): Promise<{ total: number; oldest: Date | null }> {
   const [row] = await tx
-    .select({ total: count() })
+    .select({
+      total: count(),
+      oldest: sql<Date | null>`min(${recoveryCodeEvents.at})`.mapWith(
+        (value: string | Date | null) => (value ? new Date(value) : null)
+      ),
+    })
     .from(recoveryCodeEvents)
     .where(
       and(
@@ -683,8 +735,43 @@ async function recoveryEventsSince(
         gt(recoveryCodeEvents.at, since)
       )
     );
-  return row?.total ?? 0;
+  return { total: row?.total ?? 0, oldest: row?.oldest ?? null };
 }
+
+/**
+ * Whether the member's lost-passkey codes are paused, and until when: 10
+ * wrong codes in a week, or 3 codes sent in a day. Each pause lasts until
+ * the oldest event it counts leaves its window. Read under the member's lock.
+ */
+async function recoveryPause(
+  tx: Transaction,
+  userId: string,
+  now: Date
+): Promise<Date | null> {
+  const ends: Date[] = [];
+  const wrong = await recoveryEventsWindow(
+    tx,
+    userId,
+    "wrong",
+    new Date(now.getTime() - WEEK)
+  );
+  if (wrong.total >= RECOVERY_WRONG_CODES_PER_WEEK)
+    ends.push(new Date((wrong.oldest ?? now).getTime() + WEEK));
+  const sent = await recoveryEventsWindow(
+    tx,
+    userId,
+    "sent",
+    new Date(now.getTime() - DAY)
+  );
+  if (sent.total >= RECOVERY_CODES_PER_DAY)
+    ends.push(new Date((sent.oldest ?? now).getTime() + DAY));
+  if (ends.length === 0) return null;
+  return new Date(Math.max(...ends.map((end) => end.getTime())));
+}
+
+/** The seconds from `now` until `until`, at least one. */
+const secondsUntil = (until: Date, now: Date) =>
+  Math.max(1, (until.getTime() - now.getTime()) / 1000);
 
 /** A code to the member's confirmed address: the step becomes a lost-passkey request, X's token gone. */
 export async function requestRecoveryCode(
@@ -707,25 +794,20 @@ export async function requestRecoveryCode(
       if (pending.step === "create") return fail(refuse.notRecoverable());
       const member = await memberOf(tx, pending.userId);
       if (!member.email) return fail(refuse.noEmail());
-      // Old counts go; what is left bounds a member across steps and restarts.
+      // Counted under the member's lock: steps at once can't go over the limits.
+      await lockMember(tx, pending.userId);
+      // The member's old counts go; what is left bounds them across steps and restarts.
       await tx
         .delete(recoveryCodeEvents)
-        .where(lt(recoveryCodeEvents.at, new Date(now.getTime() - 7 * DAY)));
-      if (
-        (await recoveryEventsSince(
-          tx,
-          pending.userId,
-          "wrong",
-          new Date(now.getTime() - 7 * DAY)
-        )) >= RECOVERY_WRONG_CODES_PER_WEEK ||
-        (await recoveryEventsSince(
-          tx,
-          pending.userId,
-          "sent",
-          new Date(now.getTime() - DAY)
-        )) >= RECOVERY_CODES_PER_DAY
-      )
-        return fail(refuse.codeLimit(DAY / 1000));
+        .where(
+          and(
+            eq(recoveryCodeEvents.userId, pending.userId),
+            lt(recoveryCodeEvents.at, new Date(now.getTime() - WEEK))
+          )
+        );
+      const pausedUntil = await recoveryPause(tx, pending.userId, now);
+      if (pausedUntil)
+        return fail(refuse.codeLimit(secondsUntil(pausedUntil, now)));
       if (
         pending.codeSentAt &&
         now.getTime() < pending.codeSentAt.getTime() + EMAIL_CODE_RESEND_MS
@@ -808,16 +890,21 @@ export async function confirmRecoveryCode(
       pending.codeAttempts >= EMAIL_CODE_MAX_ATTEMPTS
     )
       return { outcome: fail(refuse.codeExpired()), paused: null };
-    const weekAgo = new Date(now.getTime() - 7 * DAY);
-    const wrong = await recoveryEventsSince(
+    // Counted under the member's lock: steps at once can't go over the limit.
+    await lockMember(tx, pending.userId);
+    const wrong = await recoveryEventsWindow(
       tx,
       pending.userId,
       "wrong",
-      weekAgo
+      new Date(now.getTime() - WEEK)
     );
-    if (wrong >= RECOVERY_WRONG_CODES_PER_WEEK)
+    if (wrong.total >= RECOVERY_WRONG_CODES_PER_WEEK)
       return {
-        outcome: fail(refuse.codeLimit(DAY / 1000)),
+        outcome: fail(
+          refuse.codeLimit(
+            secondsUntil(new Date((wrong.oldest ?? now).getTime() + WEEK), now)
+          )
+        ),
         paused: null,
       };
     if (!sameHash(pending.codeHash, emailCodeHash(code))) {
@@ -827,9 +914,15 @@ export async function confirmRecoveryCode(
         .values({ userId: pending.userId, kind: "wrong", at: now });
       return {
         outcome: fail(refuse.codeWrong()),
-        // The tenth wrong code in a week pauses the requests, and the member is told.
+        // The tenth wrong code in a week pauses the requests until the
+        // oldest of the ten is a week old, and the member is told.
         paused:
-          wrong + 1 >= RECOVERY_WRONG_CODES_PER_WEEK ? member.email : null,
+          wrong.total + 1 >= RECOVERY_WRONG_CODES_PER_WEEK && member.email
+            ? {
+                to: member.email,
+                until: new Date((wrong.oldest ?? now).getTime() + WEEK),
+              }
+            : null,
       };
     }
     const challenge = newChallenge();
@@ -844,8 +937,11 @@ export async function confirmRecoveryCode(
       paused: null,
     };
   });
-  if (result.paused)
-    notify(deps, result.paused, (to) => recoveryPausedMail({ to }));
+  const paused = result.paused;
+  if (paused)
+    notify(deps, paused.to, (to) =>
+      recoveryPausedMail({ to, until: paused.until })
+    );
   const confirmed = unwrap(result.outcome);
   return {
     step: "recovery_passkey",
@@ -883,34 +979,40 @@ export async function finishRecovery(
         input.attestation,
         fromBase64url(pending.challenge)
       );
-      if (!verified) {
+      /** A refused passkey counts as a wrong try; the fifth ends the step. */
+      const refusedTry = async () => {
         if ((await countWrongPasskey(tx, pending.id)) >= MAX_PASSKEY_TRIES) {
           await deletePendingSignIn(tx, pending.id);
           return fail(refuse.tooManyTries());
         }
         return fail(refuse.passkeyRefused());
-      }
+      };
+      if (!verified) return refusedTry();
       const member = await memberOf(tx, pending.userId);
       if (!member.email) return fail(refuse.noEmail());
       const rows = await lockedPasskeys(tx, pending.userId, now);
       if (rows.length === 0) return fail(refuse.notRecoverable());
-      // Asking again replaces the request that waits, and the 7 days start over.
-      const { waiting } = effective(rows, now);
-      if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
       const activatesAt = new Date(now.getTime() + REPLACEMENT_DELAY_MS);
       let created: StoredPasskey;
       try {
-        created = await insertPasskey(tx, {
-          userId: pending.userId,
-          credentialId: input.attestation.credentialId,
-          publicKey: verified.publicKey,
-          transports: input.attestation.transports,
-          createdAt: now,
-          activatesAt,
+        // In a savepoint: a passkey that is already registered leaves the
+        // request that waits as it was.
+        created = await tx.transaction(async (savepoint) => {
+          // Asking again replaces the request before, announced or not (one
+          // waits at a time), and the 7 days start over.
+          const before = pendingRow(rows);
+          if (before) await endPasskey(savepoint, before.id, "cancelled", now);
+          return insertPasskey(savepoint, {
+            userId: pending.userId,
+            credentialId: input.attestation.credentialId,
+            publicKey: verified.publicKey,
+            transports: input.attestation.transports,
+            createdAt: now,
+            activatesAt,
+          });
         });
       } catch (error) {
-        if (error instanceof CredentialTakenError)
-          return fail(refuse.passkeyRefused());
+        if (error instanceof CredentialTakenError) return refusedTry();
         throw error;
       }
       await deletePendingSignIn(tx, pending.id);
@@ -922,7 +1024,10 @@ export async function finishRecovery(
       });
     })
   );
-  // The mail is the member's warning: without it, nothing waits.
+  // The mail is the member's warning: only once it went out does the new
+  // passkey wait (and take effect at its date). Until then it counts for
+  // nothing, so a request whose mail never went out, a crash between the
+  // two included, never takes effect.
   const sent = await deps.send(
     passkeyRequestedMail({
       to: requested.email,
@@ -930,12 +1035,19 @@ export async function finishRecovery(
       activatesAt: requested.activatesAt,
     })
   );
-  if (!sent) {
+  const announced =
+    sent &&
+    (await deps.database.transaction(async (tx) => {
+      await lockMember(tx, requested.userId);
+      return announcePasskey(tx, requested.id, deps.now());
+    }));
+  if (!announced) {
     await deps.database.transaction(async (tx) => {
-      await lockedPasskeys(tx, requested.userId, deps.now());
+      await lockMember(tx, requested.userId);
       await endPasskey(tx, requested.id, "cancelled", deps.now());
     });
-    throw refuse.mailUnavailable();
+    // Another request replaced this one meanwhile, or its mail didn't go out.
+    throw sent ? refuse.stepExpired() : refuse.mailUnavailable();
   }
   return {
     step: "recovery_requested",
@@ -950,6 +1062,7 @@ export async function stopPageOptions(
 ): Promise<StopOptions> {
   const now = deps.now();
   const challenge = newChallenge();
+  await dropExpiredChallenges(deps.database, now);
   await deps.database.insert(webauthnChallenges).values({
     challenge,
     userId: null,
@@ -1006,10 +1119,7 @@ export async function stopFromPage(
       });
     })
   );
-  if (result.stopped) {
-    const requestedAt = result.stopped.createdAt;
-    notify(deps, result.email, (to) => passkeyStoppedMail({ to, requestedAt }));
-  }
+  notifyStopped(deps, result.email, result.stopped);
   return { stopped: replacementOf(result.stopped) };
 }
 
@@ -1033,7 +1143,8 @@ function listOf(rows: readonly StoredPasskey[], now: Date): PasskeyList {
   return {
     passkeys: [...usable, ...(waiting ? [waiting] : [])].map(summaryOf),
     replacement: replacementOf(waiting),
-    canAdd: rows.length === 0 || canAdd(rows, now),
+    // A member who never had a passkey makes their first at sign-in, never here.
+    canAdd: !firstPasskeyAllowed(rows) && canAdd(rows, now),
     canRemove: canRemove(rows, now),
   };
 }
@@ -1057,9 +1168,13 @@ export async function settingsOptions(
 ): Promise<PasskeyOptions> {
   const now = deps.now();
   const challenge = newChallenge();
+  await dropExpiredChallenges(deps.database, now);
   return unwrap(
     await deps.database.transaction(async (tx) => {
       const rows = await lockedPasskeys(tx, userId, now);
+      // A Bench session alone never sets up a first passkey, nor approves
+      // anything without one: that passkey is made at sign-in, after X.
+      if (firstPasskeyAllowed(rows)) return fail(refuse.noPasskey());
       const { usable } = effective(rows, now);
       if (
         request.purpose === "remove" &&
@@ -1080,14 +1195,11 @@ export async function settingsOptions(
         return ok<PasskeyOptions>({
           purpose: "add",
           creation: creationOptions(deps, challenge, handle, rows),
-          approval:
-            usable.length > 0
-              ? {
-                  rpId: deps.rpId,
-                  allowCredentials: descriptors(usable),
-                  timeoutMs: PASSKEY_TIMEOUT_MS,
-                }
-              : null,
+          approval: {
+            rpId: deps.rpId,
+            allowCredentials: descriptors(usable),
+            timeoutMs: PASSKEY_TIMEOUT_MS,
+          },
         });
       }
       return ok<PasskeyOptions>({
@@ -1110,7 +1222,7 @@ async function approver(
   return (await checkedAssertion(deps, approval, challenge, row)) ? row : null;
 }
 
-/** Adds a passkey, approved by a usable one (none for a member who never had one). */
+/** Adds a passkey, approved by a usable one. A member who never had one makes it at sign-in. */
 export async function addPasskey(
   deps: PasskeyFlowDependencies,
   userId: string,
@@ -1123,7 +1235,7 @@ export async function addPasskey(
       type Added = {
         rows: StoredPasskey[];
         email: string | null;
-        first: boolean;
+        stopped: StoredPasskey | null;
       };
       if (
         !(await takeChallenge(
@@ -1142,25 +1254,23 @@ export async function addPasskey(
       );
       if (!verified) return fail(refuse.passkeyRefused());
       const rows = await lockedPasskeys(tx, userId, now);
-      const first = firstPasskeyAllowed(rows);
+      if (firstPasskeyAllowed(rows)) return fail(refuse.noPasskey());
       const { waiting } = effective(rows, now);
-      if (!first) {
-        if (!input.approval) return fail(refuse.wrongPasskey());
-        const by = await approver(
-          deps,
-          rows,
-          input.approval,
-          addApprovalChallenge({
-            creationChallenge: challengeBytes,
-            credentialId: verified.credentialId,
-            publicKey: verified.publicKey,
-          }),
-          now
-        );
-        if (!by) return fail(refuse.wrongPasskey());
-        if (!canAdd(rows, now)) return fail(refuse.limitReached());
-        await markUsed(tx, by.id, now);
-      }
+      if (!input.approval) return fail(refuse.wrongPasskey());
+      const by = await approver(
+        deps,
+        rows,
+        input.approval,
+        addApprovalChallenge({
+          creationChallenge: challengeBytes,
+          credentialId: verified.credentialId,
+          publicKey: verified.publicKey,
+        }),
+        now
+      );
+      if (!by) return fail(refuse.wrongPasskey());
+      if (!canAdd(rows, now)) return fail(refuse.limitReached());
+      await markUsed(tx, by.id, now);
       try {
         await insertPasskey(tx, {
           userId,
@@ -1176,17 +1286,18 @@ export async function addPasskey(
         throw error;
       }
       // A passkey-approved change while a replacement waits stops it.
-      if (!first && waiting) await endPasskey(tx, waiting.id, "cancelled", now);
+      if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
       return ok<Added>({
         rows: await lockedPasskeys(tx, userId, now),
         email: (await memberOf(tx, userId)).email,
-        first,
+        stopped: waiting,
       });
     })
   );
   notify(deps, added.email, (to) =>
-    passkeyAddedMail({ to, appUrl: deps.appUrl, first: added.first })
+    passkeyAddedMail({ to, appUrl: deps.appUrl, first: false })
   );
+  notifyStopped(deps, added.email, added.stopped);
   return listOf(added.rows, now);
 }
 
@@ -1205,7 +1316,11 @@ export async function removePasskey(
   const challenge = challengeOf(input.approval.clientDataJSON);
   const removed = unwrap(
     await deps.database.transaction(async (tx) => {
-      type Removed = { rows: StoredPasskey[]; email: string | null };
+      type Removed = {
+        rows: StoredPasskey[];
+        email: string | null;
+        stopped: StoredPasskey | null;
+      };
       if (
         !(await takeChallenge(
           tx,
@@ -1235,12 +1350,14 @@ export async function removePasskey(
       return ok<Removed>({
         rows: await lockedPasskeys(tx, userId, now),
         email: (await memberOf(tx, userId)).email,
+        stopped: waiting,
       });
     })
   );
   notify(deps, removed.email, (to) =>
     passkeyRemovedMail({ to, appUrl: deps.appUrl })
   );
+  notifyStopped(deps, removed.email, removed.stopped);
   return listOf(removed.rows, now);
 }
 
@@ -1282,17 +1399,17 @@ export async function stopFromSettings(
       });
     })
   );
-  if (result.stopped) {
-    const requestedAt = result.stopped.createdAt;
-    notify(deps, result.email, (to) => passkeyStoppedMail({ to, requestedAt }));
-  }
+  notifyStopped(deps, result.email, result.stopped);
   return listOf(result.rows, now);
 }
 
 /**
  * An email change's approval (account-settings.ts): a usable passkey's
  * answer over the challenge made for exactly this new address. A member who
- * never had a passkey has nothing to approve with, and needs none.
+ * never had a passkey can't change it: their passkey is made at sign-in
+ * first. A passkey-approved change stops a replacement that waits: the
+ * stopped one is answered, for its mail once the change is written
+ * (`notifyStopped`), along with the address that mail goes to.
  */
 export async function checkEmailApproval(
   deps: PasskeyFlowDependencies,
@@ -1300,10 +1417,10 @@ export async function checkEmailApproval(
   userId: string,
   approval: AssertionJSON | null,
   newEmail: string
-): Promise<void> {
+): Promise<{ stopped: StoredPasskey | null; email: string | null }> {
   const now = deps.now();
   const rows = await lockedPasskeys(tx, userId, now);
-  if (firstPasskeyAllowed(rows)) return;
+  if (firstPasskeyAllowed(rows)) throw refuse.noPasskey();
   if (!approval) throw refuse.wrongPasskey();
   const challenge = challengeOf(approval.clientDataJSON);
   if (
@@ -1324,4 +1441,10 @@ export async function checkEmailApproval(
   );
   if (!by) throw refuse.wrongPasskey();
   await markUsed(tx, by.id, now);
+  const { waiting } = effective(rows, now);
+  if (waiting) await endPasskey(tx, waiting.id, "cancelled", now);
+  return {
+    stopped: waiting,
+    email: waiting ? (await memberOf(tx, userId)).email : null,
+  };
 }

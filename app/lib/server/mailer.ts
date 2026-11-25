@@ -518,17 +518,19 @@ export function passkeyRemovedMail(input: {
 }
 
 /** Tells a member that replacing a lost passkey is paused after too many wrong codes. */
-export function recoveryPausedMail(input: { to: string }): Mail {
+/** Sent at the tenth wrong code in a week: codes for a lost passkey can be asked for again from `until`. */
+export function recoveryPausedMail(input: { to: string; until: Date }): Mail {
+  const until = mailTime(input.until);
   return noticeMail({
     to: input.to,
     subject: "Replacing a passkey on your Bench account is paused",
     preview: "Too many wrong codes were entered.",
     heading: "Too many wrong codes",
     paragraphs: [
-      "Too many wrong codes were entered to replace a lost passkey on your Bench account, so asking for a new passkey is paused for a day. Your passkeys stay as they are.",
+      `Too many wrong codes were entered to replace a lost passkey on your Bench account, so asking for a new passkey is paused until ${until}. Your passkeys stay as they are.`,
       "If that wasn't you, someone who holds your X account may be trying to replace your passkey. Don't give a code from Bench to anyone.",
     ],
     button: null,
-    footer: "If it was you, wait a day and ask for a new code.",
+    footer: `If it was you, ask for a new code after ${until}.`,
   });
 }

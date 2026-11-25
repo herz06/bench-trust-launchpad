@@ -110,7 +110,7 @@ const refusal = {
     new SettingsError(
       "passkey_needed",
       403,
-      "Approve the new address with one of your passkeys, then try again"
+      "Approve the new address with one of your passkeys, then try again. Without a passkey yet, sign out and sign in with X again first: it is made then."
     ),
   wrongPasskey: () =>
     new SettingsError(
@@ -266,7 +266,10 @@ async function lockedMember(tx: Transaction, memberId: string) {
     })
     .from(users)
     .where(eq(users.id, memberId))
-    .for("update")
+    // Not FOR UPDATE: that would also hold up the key checks of rows that
+    // name the member (a passkey added meanwhile), and two changes could
+    // then wait on each other. Two steps of one member still go one by one.
+    .for("no key update")
     .limit(1);
   return member;
 }
@@ -367,19 +370,11 @@ export async function startEmailChange(
       )
         throw refusal.sameEmail();
 
-      try {
-        await deps.approve(tx, address);
-      } catch (error) {
-        if (error instanceof PasskeyFlowError)
-          throw error.code === "wrong_passkey"
-            ? refusal.wrongPasskey()
-            : refusal.passkeyNeeded();
-        throw error;
-      }
-
       // The times of the last code, which a cancelled change keeps: only
       // while that code could still have been entered does it hold the
       // next one up. One without the time it was sent holds nobody up.
+      // Before the approval: a refusal after it would hand its challenge
+      // back, for the same answer to be used again.
       if (
         member.emailCodeExpiresAt !== null &&
         member.emailCodeExpiresAt.getTime() > now.getTime()
@@ -389,6 +384,16 @@ export async function startEmailChange(
           EMAIL_CODE_RESEND_MS -
           now.getTime();
         if (wait > 0) throw refusal.codeJustSent(Math.ceil(wait / 1000));
+      }
+
+      try {
+        await deps.approve(tx, address);
+      } catch (error) {
+        if (error instanceof PasskeyFlowError)
+          throw error.code === "wrong_passkey"
+            ? refusal.wrongPasskey()
+            : refusal.passkeyNeeded();
+        throw error;
       }
 
       await tx

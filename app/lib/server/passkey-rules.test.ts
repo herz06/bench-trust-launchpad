@@ -16,14 +16,17 @@ import {
 const NOW = new Date("2026-12-01T12:00:00Z");
 const later = (ms: number) => new Date(NOW.getTime() + ms);
 let next = 0;
+/** A row; a replacement is announced (its mail went out) unless `announced` is false. */
 const row = (
   state: PasskeyState,
-  activatesAt: Date | null = null
+  activatesAt: Date | null = null,
+  announced = true
 ): PasskeyRow => ({
   id: `row-${++next}`,
   credentialId: `credential-${next}`,
   state,
   activatesAt,
+  announcedAt: activatesAt && announced ? NOW : null,
 });
 
 describe("which passkeys count", () => {
@@ -61,6 +64,47 @@ describe("which passkeys count", () => {
       settlement([row("active"), row("pending", later(1))], NOW)
     ).toBeNull();
     expect(settlement([row("active")], NOW)).toBeNull();
+  });
+});
+
+describe("a replacement nobody was told of", () => {
+  test("counts for nothing: it neither waits nor takes effect, even long after its date", () => {
+    const a = row("active");
+    const untold = row("pending", later(-1), false);
+    for (const at of [NOW, later(365 * 24 * 60 * 60 * 1000)]) {
+      const answer = effectivePasskeys([a, untold], at);
+      expect(answer.usable).toEqual([a]);
+      expect(answer.waiting).toBeNull();
+      expect(answer.matured).toBeNull();
+      expect(settlement([a, untold], at)).toBeNull();
+      expect(
+        usableByCredential([a, untold], untold.credentialId, at)
+      ).toBeNull();
+    }
+  });
+
+  test("once told of, it waits, then takes effect at its date", () => {
+    const a = row("active");
+    const told = row("pending", later(1));
+    expect(effectivePasskeys([a, told], NOW).waiting).toBe(told);
+    expect(settlement([a, told], later(1))).toEqual({
+      activate: told.id,
+      replace: [a.id],
+    });
+  });
+});
+
+describe("what a replacement taking effect replaces", () => {
+  test("the passkeys in use, never one that had already ended", () => {
+    const removed = row("removed");
+    const cancelled = row("cancelled");
+    const replaced = row("replaced");
+    const a = row("active");
+    const b = row("active");
+    const replacement = row("pending", NOW);
+    expect(
+      settlement([removed, a, cancelled, replaced, b, replacement], NOW)
+    ).toEqual({ activate: replacement.id, replace: [a.id, b.id] });
   });
 });
 

@@ -63,6 +63,17 @@ import {
 import { handleSignUpProfile } from "./onboarding-handlers";
 import { onboardingDependencies } from "./onboarding-runtime";
 import { findSessionUser, insertSession, sessionIdOf } from "./session";
+import {
+  createSoftwareCredential,
+  type SoftwareCredential,
+} from "../pull-keys/software-passkey.dev";
+import { base64url, fromBase64url } from "../pull-keys/encoding";
+import { toAssertionJSON } from "../passkeys/wire";
+import type { SettingsHandlerDependencies } from "./account-settings-handlers";
+import { serverEnv } from "./env";
+import { settingsOptions } from "./passkey-flows";
+import { passkeyFlowDependencies } from "./passkey-runtime";
+import { insertPasskey } from "./passkey-store";
 import { TEST_APP_ORIGIN } from "./test-env";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -2857,11 +2868,54 @@ run(
           new Date(Date.now() + 60 * MINUTE),
           appDb
         );
-        return accountSettingsDependencies({
+        const routes = accountSettingsDependencies({
           database: appDb,
           sessionUser: () => findSessionUser(token, appDb),
           sessionId: async () => sessionIdOf(token),
         });
+        // The member's passkey, as if made at sign-in: an email change asks for it.
+        const credential = await createSoftwareCredential(
+          serverEnv.PASSKEY_ORIGIN
+        );
+        await appDb.transaction((tx) =>
+          insertPasskey(tx, {
+            userId: member.id,
+            credentialId: base64url(credential.credentialId),
+            publicKey: credential.publicKey,
+            transports: ["internal"],
+            activatesAt: null,
+            createdAt: new Date(),
+          })
+        );
+        passkeyOf.set(routes, { memberId: member.id, credential });
+        return routes;
+      }
+      /** Each member's passkey, by the routes made for them. */
+      const passkeyOf = new Map<
+        SettingsHandlerDependencies,
+        { memberId: string; credential: SoftwareCredential }
+      >();
+      /** An email change's request, approved by the member's passkey for exactly that address. */
+      async function emailPost(
+        routes: SettingsHandlerDependencies,
+        body: { email: string }
+      ) {
+        const owner = passkeyOf.get(routes);
+        if (!owner) throw new Error("these routes have no passkey");
+        const options = await settingsOptions(
+          { ...(await passkeyFlowDependencies()), database: appDb },
+          owner.memberId,
+          { purpose: "email", email: body.email }
+        );
+        if (options.purpose !== "email")
+          throw new Error("email options expected");
+        const approval = toAssertionJSON({
+          credentialId: owner.credential.credentialId,
+          ...(await owner.credential.assert(
+            fromBase64url(options.options.challenge)
+          )),
+        });
+        return post("email", { ...body, approval });
       }
       const get = () => new Request(`${TEST_APP_ORIGIN}/api/settings`);
       const post = (path: string, body: unknown) =>
@@ -2946,7 +3000,7 @@ run(
           // Their own address is no new one.
           const same = await answer(
             await handleStartEmailChange(
-              post("email", { email: oldAddress.toLowerCase() }),
+              await emailPost(routes, { email: oldAddress.toLowerCase() }),
               routes
             )
           );
@@ -2955,7 +3009,7 @@ run(
           const before = nowSeconds();
           const [status, waitingFor] = await answer(
             await handleStartEmailChange(
-              post("email", { email: ` ${newAddress} ` }),
+              await emailPost(routes, { email: ` ${newAddress} ` }),
               routes
             )
           );
@@ -2983,7 +3037,7 @@ run(
           // At once again: not yet, and no second mail.
           const [tooSoon, wait] = await answer(
             await handleStartEmailChange(
-              post("email", { email: "elsewhere@settings.example" }),
+              await emailPost(routes, { email: "elsewhere@settings.example" }),
               routes
             )
           );
@@ -3058,7 +3112,7 @@ run(
         const routes = await routesFor(member);
         const lines = await logged(async () => {
           await handleStartEmailChange(
-            post("email", { email: "cancel@new.settings.example" }),
+            await emailPost(routes, { email: "cancel@new.settings.example" }),
             routes
           );
           const code = codeMailedTo("cancel@new.settings.example");
@@ -3116,7 +3170,7 @@ run(
                 routes
               ),
               await handleStartEmailChange(
-                post("email", { email: "unset@settings.example" }),
+                await emailPost(routes, { email: "unset@settings.example" }),
                 routes
               ),
               await handleConfirmEmailChange(
@@ -3224,7 +3278,7 @@ run(
         const address = "late@new.settings.example";
         const lines = await logged(async () => {
           await handleStartEmailChange(
-            post("email", { email: address }),
+            await emailPost(routes, { email: address }),
             routes
           );
           const first = codeMailedTo(address);
@@ -3257,7 +3311,7 @@ run(
           // A new one goes out at once, and is the one that counts.
           const [again, waitingFor] = await answer(
             await handleStartEmailChange(
-              post("email", { email: address }),
+              await emailPost(routes, { email: address }),
               routes
             )
           );
@@ -3285,7 +3339,7 @@ run(
         const lines = await logged(async () => {
           const [status, waitingFor] = await answer(
             await handleStartEmailChange(
-              post("email", { email: "Held@Settings.Example" }),
+              await emailPost(routes, { email: "Held@Settings.Example" }),
               routes
             )
           );
@@ -3342,7 +3396,7 @@ run(
             const [status] = await answer(
               await handleStartEmailChange(
                 // The same mailbox, however it is capitalized.
-                post("email", {
+                await emailPost(routes, {
                   email: asker % 2 ? address.toUpperCase() : address,
                 }),
                 routes
@@ -3381,7 +3435,7 @@ run(
           const routes = await routesFor(member);
           const [status, body] = await answer(
             await handleStartEmailChange(
-              post("email", { email: address }),
+              await emailPost(routes, { email: address }),
               routes
             )
           );

@@ -429,6 +429,11 @@ export const passkeys = pgTable(
     state: text().notNull(),
     /** When a replacement takes effect; set for every row that was one. */
     activatesAt: timestamp("activates_at", { withTimezone: true }),
+    /**
+     * When the mail that warns of a replacement went out. A replacement takes effect, and is
+     * shown as waiting, only once it did: one whose mail never went out counts for nothing.
+     */
+    announcedAt: timestamp("announced_at", { withTimezone: true }),
     createdAt: createdAt(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     /** When the passkey stopped counting; null while active or pending. */
@@ -448,6 +453,13 @@ export const passkeys = pgTable(
       "passkeys_ended",
       sql`(${table.state} in ('active', 'pending')) = (${table.endedAt} is null)`,
     ),
+    // A replacement waits 7 days from the moment it was asked for, never less.
+    check(
+      "passkeys_replacement_delay",
+      sql`${table.activatesAt} is null or ${table.activatesAt} >= ${table.createdAt} + interval '7 days'`,
+    ),
+    // Only a replacement is announced.
+    check("passkeys_announced", sql`${table.announcedAt} is null or ${table.activatesAt} is not null`),
     // One replacement waits at a time: starting again cancels the one before.
     uniqueIndex("passkeys_one_pending").on(table.userId).where(sql`${table.state} = 'pending'`),
     index("passkeys_user_id_index").on(table.userId),
@@ -527,6 +539,15 @@ export const webauthnChallenges = pgTable(
     check(
       "webauthn_challenges_member",
       sql`(${table.purpose} = 'stop_page') = (${table.userId} is null)`,
+    ),
+    // A removal's challenge names its passkey, an email change's its address, and nothing else does.
+    check(
+      "webauthn_challenges_passkey",
+      sql`(${table.purpose} = 'remove') = (${table.passkeyId} is not null)`,
+    ),
+    check(
+      "webauthn_challenges_target",
+      sql`(${table.purpose} = 'email') = (${table.target} is not null)`,
     ),
     index("webauthn_challenges_user_id_index").on(table.userId),
   ],

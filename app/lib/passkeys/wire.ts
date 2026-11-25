@@ -278,6 +278,8 @@ export const PASSKEY_ERROR_CODES = [
   "limit_reached",
   "last_passkey",
   "not_found",
+  /** Settings, for a member who never had a passkey: it is made at sign-in, after X. */
+  "no_passkey",
   "wallet_mismatch",
   "sign_in_failed",
 ] as const;

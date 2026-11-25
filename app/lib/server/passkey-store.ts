@@ -1,6 +1,6 @@
 import "server-only";
 import { passkeys, sessions } from "@bench-network/db";
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import type { PasskeyTransport } from "../passkeys/wire";
 import type { Transaction } from "./onboarding";
 import { openPasskeyKey, sealPasskeyKey } from "./passkey-crypto";
@@ -41,9 +41,24 @@ function toStored(row: typeof passkeys.$inferSelect): StoredPasskey {
     transports: row.transports,
     state: row.state as PasskeyState,
     activatesAt: row.activatesAt,
+    announcedAt: row.announcedAt,
     createdAt: row.createdAt,
     lastUsedAt: row.lastUsedAt,
   };
+}
+
+/**
+ * The member's lock for the transaction: every change of their passkeys,
+ * and every count of their lost-passkey codes, holds it. Taken after a
+ * sign-in step's row, never before one.
+ */
+export async function lockMember(
+  tx: Transaction,
+  userId: string
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`passkeys:${userId}`}, 0))`
+  );
 }
 
 /**
@@ -56,9 +71,7 @@ export async function lockedPasskeys(
   userId: string,
   now: Date
 ): Promise<StoredPasskey[]> {
-  await tx.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`passkeys:${userId}`}, 0))`
-  );
+  await lockMember(tx, userId);
   const rows = (
     await tx.select().from(passkeys).where(eq(passkeys.userId, userId))
   ).map(toStored);
@@ -144,6 +157,40 @@ export async function markUsed(
     .update(passkeys)
     .set({ lastUsedAt: now })
     .where(and(eq(passkeys.id, id), eq(passkeys.state, "active")));
+}
+
+/**
+ * Marks a replacement announced once the mail that warns of it went out:
+ * from then on it waits, and takes effect at its date. False if it no
+ * longer waits (another request replaced it meanwhile).
+ */
+export async function announcePasskey(
+  tx: Transaction,
+  id: string,
+  now: Date
+): Promise<boolean> {
+  const announced = await tx
+    .update(passkeys)
+    .set({ announcedAt: now })
+    .where(
+      and(
+        eq(passkeys.id, id),
+        eq(passkeys.state, "pending"),
+        isNull(passkeys.announcedAt)
+      )
+    )
+    .returning({ id: passkeys.id });
+  return announced.length === 1;
+}
+
+/**
+ * The member's replacement row, announced or not: a new request cancels it,
+ * since one may wait at a time. Only an announced one counts otherwise.
+ */
+export function pendingRow(
+  rows: readonly StoredPasskey[]
+): StoredPasskey | null {
+  return rows.find((row) => row.state === "pending") ?? null;
 }
 
 /** Ends a passkey in use (removed) or a waiting replacement (cancelled). */

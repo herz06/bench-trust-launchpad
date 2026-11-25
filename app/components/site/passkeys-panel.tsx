@@ -527,8 +527,8 @@ function SignInPanel({
         <>
           {part.rows.length === 0 && !part.waiting ? (
             <p className="note" style={{ margin: 0 }}>
-              You have no passkey yet. Make one now: your next sign-in asks for
-              it.
+              You have no passkey yet. It is made when you sign in: sign out,
+              then sign in with X again, and Bench asks for it right after X.
             </p>
           ) : (
             <div className="st-rows">
@@ -585,25 +585,23 @@ function SignInPanel({
               {problem}
             </p>
           )}
-          <div className="st-acts">
-            <button
-              type="button"
-              className="btn primary"
-              disabled={busy || !part.canAdd}
-              title={
-                part.canAdd
-                  ? undefined
-                  : "You have 4 passkeys, the most there can be"
-              }
-              onClick={onAdd}
-            >
-              {working === "add"
-                ? "Adding…"
-                : part.rows.length === 0
-                  ? "Make a passkey"
-                  : "Add a passkey"}
-            </button>
-          </div>
+          {(part.rows.length > 0 || part.waiting) && (
+            <div className="st-acts">
+              <button
+                type="button"
+                className="btn primary"
+                disabled={busy || !part.canAdd}
+                title={
+                  part.canAdd
+                    ? undefined
+                    : "You have 4 passkeys, the most there can be"
+                }
+                onClick={onAdd}
+              >
+                {working === "add" ? "Adding…" : "Add a passkey"}
+              </button>
+            </div>
+          )}
           {part.rows.length === 1 && part.canAdd && (
             <p className="note" style={{ margin: 0 }}>
               A second passkey on another device, such as your phone, lets you
@@ -682,7 +680,7 @@ function PullsPanel({
           <Note
             text={
               pulls.candidates.length === 0
-                ? "Make a passkey first, under Passkeys: pulls use it."
+                ? "Your passkey is made when you sign in: sign out, then sign in with X again. Pulls use it."
                 : "None of your passkeys approves pulls yet. Set one up for pulls: your device asks you to confirm with it, and your wallet signs."
             }
           />
@@ -766,7 +764,7 @@ function PullsPanel({
           {pulls.noneOfYours && !pulls.replacement?.signIn && (
             <div className="callout bad" role="status">
               {pulls.candidates.length === 0
-                ? "None of your passkeys approves pulls, so you can't pull. Make a passkey first, under Passkeys."
+                ? "None of your passkeys approves pulls, so you can't pull. Your passkey is made when you sign in: sign out, then sign in with X again."
                 : "None of your passkeys approves pulls, so you can't pull. If you still have one of the passkeys above, add one of yours with it. If you don't, replace them with one of yours: that takes 7 days."}
               {pulls.canReplace && (
                 <div className="st-acts">

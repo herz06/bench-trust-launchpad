@@ -35,13 +35,21 @@ export function signInCookieName(): string {
 }
 
 export function signInCookieOptions(expires: Date) {
+  return { ...signInCookieAttributes(), expires };
+}
+
+/**
+ * The cookie's attributes, for clearing it too: a `__Host-` cookie is only
+ * replaced by one with the same Secure and Path, so a bare delete (Next's
+ * `delete(name)` sends neither) leaves it in the browser.
+ */
+export function signInCookieAttributes() {
   return {
     httpOnly: true,
     // Set and read by Bench's own page after X sent the member back.
     sameSite: "strict" as const,
     secure: serverEnv.NODE_ENV === "production",
     path: "/",
-    expires,
   };
 }
 

@@ -27,7 +27,11 @@ import type {
   PasskeyRoute,
   PasskeyRouteDependencies,
 } from "./passkey-handlers";
-import { signInCookieName, signInCookieOptions } from "./pending-sign-in";
+import {
+  signInCookieAttributes,
+  signInCookieName,
+  signInCookieOptions,
+} from "./pending-sign-in";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { createSession, currentSessionId, getSessionUser } from "./session";
@@ -50,7 +54,8 @@ import { beginXSignIn } from "./x-sign-in";
  *   by everyone (turnkey-throttle.ts).
  * - `step`: 60 per browser in 10 minutes (a step's answers and reloads).
  * - `recovery`: 20 per browser in 10 minutes.
- * - `stopPage`: 20 per browser in 10 minutes.
+ * - `stopPage`: 20 per browser in 10 minutes, and 120 a minute in all: it
+ *   is signed out, and each challenge it hands out is a row.
  * - `settings`: 120 per member in 10 minutes (a page reads its list when it
  *   loads); `settingsChange`: 30 per member in 10 minutes.
  */
@@ -71,6 +76,8 @@ export const PASSKEY_LIMITS: Record<
 
 /** X sign-ins in all, per minute. */
 export const SIGN_INS_PER_MINUTE = 60;
+/** The stop page's answers in all, per minute. */
+export const STOP_PAGE_PER_MINUTE = 120;
 
 const limiters = Object.fromEntries(
   Object.entries(PASSKEY_LIMITS).map(([route, { limit, windowMs }]) => [
@@ -79,10 +86,12 @@ const limiters = Object.fromEntries(
   ])
 ) as Record<PasskeyRoute, (key: string) => boolean>;
 const allSignIns = createRateLimiter(SIGN_INS_PER_MINUTE, MINUTE);
+const allStops = createRateLimiter(STOP_PAGE_PER_MINUTE, MINUTE);
 
 /** Whether this browser or member may ask this route once more now. Asking counts. */
 export function allowPasskeyRoute(key: string, route: PasskeyRoute): boolean {
   if (route === "signInX" && key === "all") return allSignIns("all");
+  if (route === "stopPage" && key === "all") return allStops("all");
   return limiters[route](`${route}:${key}`);
 }
 
@@ -138,7 +147,10 @@ export function passkeyRouteDependencies(): PasskeyRouteDependencies {
       );
     },
     async clearStepToken() {
-      (await cookies()).delete(signInCookieName());
+      (await cookies()).delete({
+        name: signInCookieName(),
+        ...signInCookieAttributes(),
+      });
     },
     async member() {
       const user = await getSessionUser();

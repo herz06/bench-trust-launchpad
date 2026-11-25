@@ -178,7 +178,7 @@ export function emailApproval(
   if (list && !list.passkeys.some((passkey) => passkey.state === "active"))
     return {
       blocked: true,
-      text: "Create a passkey first, under Passkeys: an email change is approved with it.",
+      text: "Your passkey is made when you sign in: sign out, then sign in with X again. An email change is approved with it.",
       stops: null,
     };
   const stops = alsoStops(list?.replacement ?? null, f);
@@ -233,6 +233,8 @@ function refusalText(error: PasskeySettingsError): string {
       return "Your only passkey can't be removed.";
     case "not_found":
       return "That passkey isn't in your list any more.";
+    case "no_passkey":
+      return "Your passkey is made when you sign in: sign out, then sign in with X again.";
     case "forbidden":
       return "Make changes from Bench's own page.";
     case "not_configured":

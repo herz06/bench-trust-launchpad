@@ -199,7 +199,7 @@ describe("what the page says", () => {
   test("an email change can't be approved without a passkey; Bench decides while the list isn't known", () => {
     expect(emailApproval(list({ passkeys: [PENDING] }), f)).toEqual({
       blocked: true,
-      text: "Create a passkey first, under Passkeys: an email change is approved with it.",
+      text: "Your passkey is made when you sign in: sign out, then sign in with X again. An email change is approved with it.",
       stops: null,
     });
     expect(emailApproval(list({ passkeys: [] }), f).blocked).toBe(true);

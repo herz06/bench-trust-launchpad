@@ -368,6 +368,7 @@ describe("what a refusal leaves of the step", () => {
       limit_reached: "restart",
       last_passkey: "restart",
       not_found: "restart",
+      no_passkey: "restart",
       wallet_mismatch: "restart",
       sign_in_failed: "restart",
       request_failed: "stay",

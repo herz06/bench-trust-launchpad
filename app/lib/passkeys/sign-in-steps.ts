@@ -92,6 +92,7 @@ const FALLBACK: Record<SignInErrorCode, string> = {
   limit_reached: "Your account has as many passkeys as it can have.",
   last_passkey: "That is your last passkey.",
   not_found: "Bench couldn't find that.",
+  no_passkey: "Your passkey is made when you sign in. Sign in with X again.",
   wallet_mismatch: "Your wallet doesn't match your account.",
   sign_in_failed: "Signing in failed. Sign in with X again.",
   request_failed: "Bench didn't answer. Check your connection and try again.",

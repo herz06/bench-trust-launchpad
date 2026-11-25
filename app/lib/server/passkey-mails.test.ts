@@ -47,7 +47,7 @@ describe("the passkey mails", () => {
       passkeyAddedMail({ to: "a@example.com", appUrl: APP, first: true }),
       passkeyAddedMail({ to: "a@example.com", appUrl: APP, first: false }),
       passkeyRemovedMail({ to: "a@example.com", appUrl: APP }),
-      recoveryPausedMail({ to: "a@example.com" }),
+      recoveryPausedMail({ to: "a@example.com", until: new Date(0) }),
       passkeyRequestedMail({
         to: "a@example.com",
         appUrl: `${APP}/"<x>`,

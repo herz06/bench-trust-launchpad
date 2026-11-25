@@ -6,6 +6,7 @@ CREATE TABLE "passkeys" (
 	"transports" text[] DEFAULT '{}'::text[] NOT NULL,
 	"state" text NOT NULL,
 	"activates_at" timestamp with time zone,
+	"announced_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"last_used_at" timestamp with time zone,
 	"ended_at" timestamp with time zone,
@@ -13,7 +14,9 @@ CREATE TABLE "passkeys" (
 	CONSTRAINT "passkeys_state" CHECK ("passkeys"."state" in ('active', 'pending', 'replaced', 'removed', 'cancelled')),
 	CONSTRAINT "passkeys_credential_id" CHECK (length("passkeys"."credential_id") between 2 and 1364 and "passkeys"."credential_id" ~ '^[A-Za-z0-9_-]+$'),
 	CONSTRAINT "passkeys_pending_date" CHECK ("passkeys"."state" <> 'pending' or "passkeys"."activates_at" is not null),
-	CONSTRAINT "passkeys_ended" CHECK (("passkeys"."state" in ('active', 'pending')) = ("passkeys"."ended_at" is null))
+	CONSTRAINT "passkeys_ended" CHECK (("passkeys"."state" in ('active', 'pending')) = ("passkeys"."ended_at" is null)),
+	CONSTRAINT "passkeys_replacement_delay" CHECK ("passkeys"."activates_at" is null or "passkeys"."activates_at" >= "passkeys"."created_at" + interval '7 days'),
+	CONSTRAINT "passkeys_announced" CHECK ("passkeys"."announced_at" is null or "passkeys"."activates_at" is not null)
 );
 --> statement-breakpoint
 CREATE TABLE "pending_sign_ins" (
@@ -54,7 +57,9 @@ CREATE TABLE "webauthn_challenges" (
 	"expires_at" timestamp with time zone NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "webauthn_challenges_purpose" CHECK ("webauthn_challenges"."purpose" in ('add', 'remove', 'stop', 'email', 'stop_page')),
-	CONSTRAINT "webauthn_challenges_member" CHECK (("webauthn_challenges"."purpose" = 'stop_page') = ("webauthn_challenges"."user_id" is null))
+	CONSTRAINT "webauthn_challenges_member" CHECK (("webauthn_challenges"."purpose" = 'stop_page') = ("webauthn_challenges"."user_id" is null)),
+	CONSTRAINT "webauthn_challenges_passkey" CHECK (("webauthn_challenges"."purpose" = 'remove') = ("webauthn_challenges"."passkey_id" is not null)),
+	CONSTRAINT "webauthn_challenges_target" CHECK (("webauthn_challenges"."purpose" = 'email') = ("webauthn_challenges"."target" is not null))
 );
 --> statement-breakpoint
 ALTER TABLE "passkeys" ADD CONSTRAINT "passkeys_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
@@ -71,14 +76,15 @@ CREATE INDEX "webauthn_challenges_user_id_index" ON "webauthn_challenges" USING 
 -- replacement takes effect. Its state only moves forward: a waiting replacement takes effect or
 -- is stopped (pending to active or cancelled), and a passkey in use is removed or replaced
 -- (active to removed or replaced). While a passkey counts, its last use and its end may be
--- written; an ended passkey stays exactly as it ended. Rows are never deleted, for every role,
--- the owner included: whether a member ever had a passkey decides whether X alone may set up
--- their first one, so that must not come back.
+-- written; an ended passkey stays exactly as it ended. A replacement is announced once, while it
+-- waits (the mail that warns the member went out), and takes effect only if it was. Rows are never
+-- deleted, for every role, the owner included: whether a member ever had a passkey decides whether
+-- X alone may set up their first one, so that must not come back.
 CREATE FUNCTION "public"."check_passkey_change"() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
 	IF (NEW.id, NEW.user_id, NEW.credential_id, NEW.key_ciphertext, NEW.transports, NEW.activates_at, NEW.created_at)
 		IS DISTINCT FROM (OLD.id, OLD.user_id, OLD.credential_id, OLD.key_ciphertext, OLD.transports, OLD.activates_at, OLD.created_at) THEN
-		RAISE EXCEPTION 'a passkey stays what it was made as: only its state, last use and end change'
+		RAISE EXCEPTION 'a passkey stays what it was made as: only its state, last use, announcement and end change'
 			USING ERRCODE = 'restrict_violation';
 	END IF;
 	IF OLD.state NOT IN ('active', 'pending') THEN
@@ -90,6 +96,15 @@ BEGIN
 		OR (OLD.state = 'active' AND NEW.state IN ('removed', 'replaced'))
 	) THEN
 		RAISE EXCEPTION 'a passkey can''t go from % to %', OLD.state, NEW.state
+			USING ERRCODE = 'restrict_violation';
+	END IF;
+	IF NEW.announced_at IS DISTINCT FROM OLD.announced_at
+		AND NOT (OLD.announced_at IS NULL AND OLD.state = 'pending' AND NEW.state = 'pending') THEN
+		RAISE EXCEPTION 'a replacement is announced once, while it waits'
+			USING ERRCODE = 'restrict_violation';
+	END IF;
+	IF OLD.state = 'pending' AND NEW.state = 'active' AND OLD.announced_at IS NULL THEN
+		RAISE EXCEPTION 'a replacement the member wasn''t told of can''t take effect'
 			USING ERRCODE = 'restrict_violation';
 	END IF;
 	RETURN NEW;

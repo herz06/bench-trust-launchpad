@@ -350,8 +350,9 @@ export async function fetchPasskeyList(
 
 /**
  * A new passkey, made on this device. A current passkey approves exactly
- * that new one (wire.ts: addApprovalChallenge), so it takes two touches; a
- * member without any passkey makes their first with one.
+ * that new one (wire.ts: addApprovalChallenge), so it takes two touches. A
+ * member without any passkey makes their first at sign-in, not here: Bench
+ * refuses it (`no_passkey`).
  */
 export async function addSignInPasskey(
   deps: PasskeySettingsDeps = {}

@@ -22,12 +22,20 @@ export function sessionCookieName() {
 }
 
 function cookieOptions(expires: Date) {
+  return { ...sessionCookieAttributes(), expires };
+}
+
+/**
+ * The cookie's attributes, for clearing it too: a `__Host-` cookie is only
+ * replaced by one with the same Secure and Path, so a bare delete (Next's
+ * `delete(name)` sends neither) leaves it in the browser.
+ */
+export function sessionCookieAttributes() {
   return {
     httpOnly: true,
     sameSite: "lax" as const,
     secure: serverEnv.NODE_ENV === "production",
     path: "/",
-    expires,
   };
 }
 
@@ -124,5 +132,5 @@ export async function destroySession() {
   const store = await cookies();
   const token = store.get(sessionCookieName())?.value;
   if (token) await deleteSession(token);
-  store.delete(sessionCookieName());
+  store.delete({ name: sessionCookieName(), ...sessionCookieAttributes() });
 }
