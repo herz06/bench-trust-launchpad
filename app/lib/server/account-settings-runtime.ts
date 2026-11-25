@@ -15,6 +15,8 @@ import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
 import { emailChangedMail } from "./mailer";
+import { checkEmailApproval } from "./passkey-flows";
+import { passkeyFlowDependencies } from "./passkey-runtime";
 import { hasAcceptedTerms, newEmailCode } from "./onboarding";
 import { serverMailer } from "./outside-runtime";
 import { createRateLimiter } from "./rate-limit";
@@ -122,8 +124,9 @@ export function accountSettingsDependencies(
     settings: (memberId) => accountSettings(memberId, now(), database),
     changeDisplayName: (memberId, name) =>
       changeDisplayName(memberId, name, { now }, database),
-    startEmailChange: (memberId, email) =>
-      startEmailChange(
+    startEmailChange: async (memberId, email, approval) => {
+      const passkeys = await passkeyFlowDependencies();
+      return startEmailChange(
         memberId,
         email,
         {
@@ -133,9 +136,19 @@ export function accountSettingsDependencies(
           send: async (mail) =>
             allowCodeMail(mail.to, "settings") &&
             (await serverMailer()).send(mail),
+          // The member's passkey approves exactly this address.
+          approve: (tx, address) =>
+            checkEmailApproval(
+              { ...passkeys, database },
+              tx,
+              memberId,
+              approval,
+              address
+            ),
         },
         database
-      ),
+      );
+    },
     confirmEmailChange: (memberId, code) =>
       confirmEmailChange(memberId, code, { now }, database),
     cancelEmailChange: (memberId) =>

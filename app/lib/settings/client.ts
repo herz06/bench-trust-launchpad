@@ -4,9 +4,15 @@
  *
  *   fetchAccountSettings()     → the member's settings
  *   changeDisplayName(name)    → saves a new display name
- *   startEmailChange(email)    → sends a code to a new email address
+ *   startEmailChange(email, approval)
+ *                              → sends a code to a new email address, with
+ *                                a current passkey's approval of it
  *   confirmEmailChange(code)   → confirms the new address with that code
  *   cancelEmailChange()        → drops a change that is waiting for its code
+ *
+ * The approval comes from app/lib/passkeys/settings-client.ts
+ * (approveEmailChange): the email is the way back to an account whose
+ * passkeys are lost, so a copied Bench session alone mustn't redirect it.
  *
  * Each answers with the member's `AccountSettings` as they stand now.
  * Whatever Bench refuses or fails at throws `SettingsRequestError` with the
@@ -15,6 +21,7 @@
  *
  * Fetch is a parameter, so tests pass their own. No server-only code.
  */
+import type { AssertionJSON } from "../passkeys/wire";
 import type { FetchLike } from "../trusted-sale/client";
 import type { AccountSettings, SettingsErrorCode } from "./types";
 
@@ -125,12 +132,17 @@ export function changeDisplayName(
   return ask(deps, "/api/settings/name", { name });
 }
 
-/** Has a code sent to a new email address. The confirmed one stays the member's until the new one is confirmed. */
+/**
+ * Has a code sent to a new email address, with a current passkey's approval
+ * of exactly that address (also to send a new code). The confirmed one
+ * stays the member's until the new one is confirmed.
+ */
 export function startEmailChange(
   email: string,
+  approval: AssertionJSON,
   deps: SettingsClientDeps = {}
 ): Promise<AccountSettings> {
-  return ask(deps, "/api/settings/email", { email });
+  return ask(deps, "/api/settings/email", { email, approval });
 }
 
 /** Confirms the new email address with the code that was sent to it. */

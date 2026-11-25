@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useAccountSettings } from "@/app/lib/hooks/use-account-settings";
+import { usePasskeyList } from "@/app/lib/hooks/use-passkey-list";
 import {
   DISPLAY_NAME_RULE,
   displayNameOf,
@@ -10,6 +11,15 @@ import {
   emailOf,
 } from "@/app/lib/onboarding/rules";
 import { justSentOnForm } from "@/app/lib/onboarding/setup";
+import {
+  approveEmailChange,
+  PasskeySettingsError,
+} from "@/app/lib/passkeys/settings-client";
+import {
+  emailApproval,
+  localFormats,
+  passkeySettingsMessage,
+} from "@/app/lib/passkeys/settings-panel";
 import { useSession } from "@/app/lib/session/session";
 import {
   cancelEmailChange,
@@ -41,9 +51,17 @@ function useNowSeconds(): number {
   return now;
 }
 
-/** What a failed request is told as: Bench's own sentence, or a general one. */
+/**
+ * What a failed request is told as: Bench's own sentence, the passkey's
+ * failure in the passkeys' words (an email change is approved with one),
+ * or a general one.
+ */
 const sentenceOf = (cause: unknown, fallback: string) =>
-  cause instanceof SettingsRequestError ? cause.message : fallback;
+  cause instanceof SettingsRequestError
+    ? cause.message
+    : cause instanceof PasskeySettingsError
+      ? passkeySettingsMessage(cause, "email")
+      : fallback;
 
 /**
  * The member's display name (docs/README__Bench.md, Settings): saved at
@@ -135,9 +153,16 @@ export function NamePanel() {
  * until then; once it is confirmed, the old address is told. What the
  * panel shows is Bench's last answer (app/lib/settings/screen.ts): the
  * code's step names the address the code went to, never the form's.
+ *
+ * Sending a code, a new one too, is approved with one of the member's
+ * passkeys first (app/lib/passkeys/settings-client.ts: approveEmailChange):
+ * the email is the way back to an account whose passkeys are lost. While a
+ * new passkey waits to replace theirs, that approval stops it, and the form
+ * says so before it is sent.
  */
 export function EmailPanel() {
   const { settings, error, keep, readAgain } = useAccountSettings();
+  const passkeys = usePasskeyList();
   const toast = useToast();
   const [editing, setEditing] = useState(false);
   const [address, setAddress] = useState("");
@@ -145,6 +170,8 @@ export function EmailPanel() {
   const [problem, setProblem] = useState("");
   const [note, setNote] = useState("");
   const [pending, setPending] = useState(false);
+  /** While a code is asked for: the passkey's prompt is open, or the request is on its way. */
+  const [phase, setPhase] = useState<"passkey" | "sending">("sending");
   const now = useNowSeconds();
 
   if (!settings)
@@ -159,6 +186,7 @@ export function EmailPanel() {
       </div>
     );
   const step = emailStep(settings, editing, now);
+  const approval = emailApproval(passkeys.list, localFormats);
   // Whatever went wrong last, in whichever step the panel is on now: a
   // refusal that reads the settings again can move it to another one.
   const shownProblem = problem && (
@@ -190,18 +218,30 @@ export function EmailPanel() {
     }
   }
 
+  /** A code to `email`: a passkey approves it first, then Bench sends it. */
+  async function approvedStart(email: string) {
+    setPhase("passkey");
+    const approved = await approveEmailChange(email);
+    setPhase("sending");
+    return startEmailChange(email, approved);
+  }
+
+  /** Bench took a passkey's approval: a new passkey that waited is stopped, so the list is read again. */
+  const passkeysChanged = () => void passkeys.readAgain().catch(() => {});
+
   function send(event: FormEvent) {
     event.preventDefault();
-    if (pending) return;
+    if (pending || approval.blocked) return;
     const email = emailOf(address);
     if (email === null) {
       setProblem(`${EMAIL_RULE}.`);
       return;
     }
-    void ask(() => startEmailChange(email), {
+    void ask(() => approvedStart(email), {
       done: () => {
         setEditing(false);
         setCode("");
+        passkeysChanged();
       },
       // On the form: nothing of what was typed was saved.
       refused: (cause) =>
@@ -228,11 +268,14 @@ export function EmailPanel() {
     });
   }
 
-  /** A new code, to the address Bench waits for. Never the form's. */
+  /** A new code, to the address Bench waits for. Never the form's. A passkey approves it too. */
   function sendAgain(sentTo: string) {
-    if (pending) return;
-    void ask(() => startEmailChange(sentTo), {
-      done: () => setNote("A new code is on its way."),
+    if (pending || approval.blocked) return;
+    void ask(() => approvedStart(sentTo), {
+      done: () => {
+        setNote("A new code is on its way.");
+        passkeysChanged();
+      },
     });
   }
 
@@ -295,6 +338,9 @@ export function EmailPanel() {
             </span>
             <small>{formNote(step.email)}</small>
           </label>
+          <p className="note" style={{ margin: 0 }}>
+            {approval.text}
+          </p>
           {shownProblem}
           <div className="st-acts">
             <button
@@ -308,8 +354,16 @@ export function EmailPanel() {
             >
               Cancel
             </button>
-            <button type="submit" className="btn primary" disabled={pending}>
-              {pending ? "Sending…" : "Send code"}
+            <button
+              type="submit"
+              className="btn primary"
+              disabled={pending || approval.blocked}
+            >
+              {!pending
+                ? "Send code"
+                : phase === "passkey"
+                  ? "Confirm with your passkey…"
+                  : "Sending…"}
             </button>
           </div>
         </form>
@@ -336,14 +390,19 @@ export function EmailPanel() {
               <button
                 type="button"
                 className="st-link"
-                disabled={pending}
+                disabled={pending || approval.blocked}
                 onClick={() => sendAgain(step.sentTo)}
               >
                 Send a new code
               </button>
-              .
+              , approved with your passkey.
             </small>
           </label>
+          {approval.stops && (
+            <p className="note" style={{ margin: 0 }}>
+              {approval.stops}
+            </p>
+          )}
           {note && !problem && <p role="status">{note}</p>}
           {shownProblem}
           <div className="st-acts">

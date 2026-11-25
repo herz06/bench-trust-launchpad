@@ -11,6 +11,7 @@ import {
 import type { AccountSettings, SettingsErrorCode } from "../settings/types";
 import { db, type Database } from "./db";
 import { confirmationCodeMail, type Mail } from "./mailer";
+import { PasskeyFlowError } from "./passkey-flows";
 import {
   codeOf,
   EMAIL_CODE_MAX_ATTEMPTS,
@@ -105,6 +106,18 @@ export class SettingsError extends Error {
 const refusal = {
   /** The session names a member the database doesn't have. */
   signedOut: () => new SettingsError("signed_out", 401, "Sign in first"),
+  passkeyNeeded: () =>
+    new SettingsError(
+      "passkey_needed",
+      403,
+      "Approve the new address with one of your passkeys, then try again"
+    ),
+  wrongPasskey: () =>
+    new SettingsError(
+      "wrong_passkey",
+      401,
+      "That passkey isn't one of yours, or it didn't sign. Try again with one of your passkeys."
+    ),
   notSetUp: () =>
     new SettingsError("not_set_up", 403, "Finish signing up first"),
   invalidName: () => new SettingsError("invalid_name", 400, DISPLAY_NAME_RULE),
@@ -319,6 +332,13 @@ export async function startEmailChange(
     now(): Date;
     newCode(): string;
     send(mail: Mail): Promise<boolean>;
+    /**
+     * The member's passkey approves exactly this address, in the change's
+     * own transaction (passkey-flows.ts: checkEmailApproval): the email is
+     * the way back after a lost passkey, so a Bench session alone mustn't
+     * redirect it. Throws a PasskeyFlowError when it doesn't.
+     */
+    approve(tx: Transaction, address: string): Promise<void>;
   },
   database: Database = db
 ): Promise<void> {
@@ -346,6 +366,16 @@ export async function startEmailChange(
         member.email.toLowerCase() === address.toLowerCase()
       )
         throw refusal.sameEmail();
+
+      try {
+        await deps.approve(tx, address);
+      } catch (error) {
+        if (error instanceof PasskeyFlowError)
+          throw error.code === "wrong_passkey"
+            ? refusal.wrongPasskey()
+            : refusal.passkeyNeeded();
+        throw error;
+      }
 
       // The times of the last code, which a cancelled change keeps: only
       // while that code could still have been entered does it hold the

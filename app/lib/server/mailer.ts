@@ -235,22 +235,23 @@ function settingsUrl(appUrl: string): string {
 /**
  * Tells the address a member's account had until now that the account's
  * email address was changed, and what to do if that wasn't them. Whoever
- * changed it may hold their X account, and so may also start replacing
- * their passkeys: the mail warns of that, says when a replacement takes
- * effect, and that any passkey they still have stops it on the Settings
- * page, where it leads, once they are signed in. It names neither the new
- * address nor the member.
+ * changed it may also ask for a new passkey: the mail warns of that, says
+ * that a new passkey works only 7 days later, and that any passkey they
+ * still have stops it on the stop page, signed out too. It names neither the
+ * new address nor the member.
  */
 export function emailChangedMail(input: { to: string; appUrl: string }): Mail {
   const { to } = input;
   const link = settingsUrl(input.appUrl);
+  const warning =
+    "Whoever changed it may also ask for a new passkey for your account. A new passkey works only 7 days after it was asked for, and any passkey you still have stops it: on the Settings page, or on Bench's stop page when you are signed out.";
   const subject = "The email address of your Bench account was changed";
   const text = [
     "The email address of your Bench account was changed. This is the address it had before.",
     "",
     `If that wasn't you, sign in to Bench and look at your settings: ${link}`,
     "",
-    "Someone who holds your X account may also start replacing your passkeys. A replacement takes effect 7 days after it was started, and any passkey you still have stops it on the Settings page once you are signed in.",
+    warning,
     "",
     "If you changed it yourself, there is nothing you need to do.",
   ].join("\n");
@@ -269,7 +270,7 @@ export function emailChangedMail(input: { to: string; appUrl: string }): Mail {
           If that wasn&#39;t you, sign in to Bench and look at your settings.
         </p>
         <p style="margin:0 0 24px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">
-          Someone who holds your X account may also start replacing your passkeys. A replacement takes effect 7 days after it was started, and any passkey you still have stops it on the Settings page once you are signed in.
+          ${escapeHtml(warning)}
         </p>
         <a href="${escapeHtml(link)}" style="display:inline-block;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">Open Settings</a>
       </div>

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { AssertionJSON } from "../passkeys/wire";
 import type { FetchLike } from "../trusted-sale/client";
 import {
   cancelEmailChange,
@@ -51,6 +52,14 @@ const SETTLED: AccountSettings = {
   pendingEmail: null,
   codeExpiresAt: null,
   resendAt: null,
+};
+
+/** A current passkey's approval of the new address (app/lib/passkeys/settings-client.ts). */
+const APPROVAL: AssertionJSON = {
+  credentialId: "AQEBAQEBAQEBAQEBAQEBAQ",
+  authenticatorData: "SZYN5YgOjGh0NBcPZHZgW4_krrmihjLHmVzzuoMdl2MFAAAAAA",
+  clientDataJSON: "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0In0",
+  signature: "MEUCIQDdAiEA",
 };
 
 const post = (path: string, body: unknown): Call => ({
@@ -176,13 +185,16 @@ describe("the four changes", () => {
     ]);
   });
 
-  test("a new address goes out alone", async () => {
+  test("a new address goes out with a passkey's approval of it, and nothing else", async () => {
     const server = bench(() => json(SETTINGS));
-    expect(await startEmailChange("lena@new.example", server)).toEqual(
-      SETTINGS
-    );
+    expect(
+      await startEmailChange("lena@new.example", APPROVAL, server)
+    ).toEqual(SETTINGS);
     expect(server.calls).toEqual([
-      post("/api/settings/email", { email: "lena@new.example" }),
+      post("/api/settings/email", {
+        email: "lena@new.example",
+        approval: APPROVAL,
+      }),
     ]);
   });
 
@@ -206,7 +218,7 @@ describe("the four changes", () => {
     const server = bench(() => json(SETTINGS));
     await fetchAccountSettings(server);
     await changeDisplayName("Lena B", server);
-    await startEmailChange("lena@new.example", server);
+    await startEmailChange("lena@new.example", APPROVAL, server);
     await confirmEmailChange("123456", server);
     await cancelEmailChange(server);
     expect(
@@ -260,6 +272,7 @@ describe("a refusal", () => {
     const refused = await failure(
       startEmailChange(
         "lena@new.example",
+        APPROVAL,
         bench(() =>
           json(
             {
@@ -283,6 +296,7 @@ describe("a refusal", () => {
     const none = await failure(
       startEmailChange(
         "lena@new.example",
+        APPROVAL,
         bench(() =>
           json({ error: { code: "code_just_sent", retryAfterSeconds: 0 } }, 429)
         )
@@ -294,6 +308,7 @@ describe("a refusal", () => {
       const odd = await failure(
         startEmailChange(
           "lena@new.example",
+          APPROVAL,
           bench(
             () =>
               new Response(

@@ -205,7 +205,7 @@ describe("the routes' dependencies", () => {
     expect(await refusal(deps.changeDisplayName(member, "?"))).toBe(
       "invalid_name"
     );
-    expect(await refusal(deps.startEmailChange(member, "nowhere"))).toBe(
+    expect(await refusal(deps.startEmailChange(member, "nowhere", null))).toBe(
       "invalid_email"
     );
     expect(await refusal(deps.confirmEmailChange(member, "48291"))).toBe(

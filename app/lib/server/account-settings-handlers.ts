@@ -12,6 +12,7 @@ import type {
   SettingsErrorCode,
   SettingsErrorPayload,
 } from "../settings/types";
+import { assertionSchema, type AssertionJSON } from "../passkeys/wire";
 import { SettingsError } from "./account-settings";
 
 /**
@@ -21,8 +22,9 @@ import { SettingsError } from "./account-settings";
  *
  *   GET  /api/settings                the member's settings
  *   POST /api/settings/name           { name }: save a new display name
- *   POST /api/settings/email          { email }: mail a code to a new
- *                                     address
+ *   POST /api/settings/email          { email, approval }: mail a code
+ *                                     to a new address, approved by a
+ *                                     passkey of the member's
  *   POST /api/settings/email/confirm  { code }: confirm the new address
  *   POST /api/settings/email/cancel   {}: drop a change that is waiting
  *
@@ -76,7 +78,11 @@ export type SettingsHandlerDependencies = {
   /** The member's settings (account-settings.ts: accountSettings); null if there is no such member. */
   settings(memberId: string): Promise<AccountSettings | null>;
   changeDisplayName(memberId: string, name: string): Promise<void>;
-  startEmailChange(memberId: string, email: string): Promise<void>;
+  startEmailChange(
+    memberId: string,
+    email: string,
+    approval: AssertionJSON | null
+  ): Promise<void>;
   /** Answers the address the new one replaced; null if the member had none. */
   confirmEmailChange(
     memberId: string,
@@ -108,7 +114,12 @@ const signedOut = () => errorResponse(401, "signed_out", "Sign in first");
 
 // No lengths here: a field that is too long is that field's own refusal.
 const nameSchema = z.strictObject({ name: z.string() });
-const emailSchema = z.strictObject({ email: z.string() });
+const emailSchema = z.strictObject({
+  email: z.string(),
+  // A usable passkey's approval of exactly this address (passkeys/wire.ts);
+  // a member who never had a passkey sends none.
+  approval: assertionSchema.nullable().optional(),
+});
 const confirmSchema = z.strictObject({ code: z.string().max(64) });
 // Nothing: whose change is dropped is the session's to say.
 const cancelSchema = z.strictObject({});
@@ -242,7 +253,7 @@ export function handleStartEmailChange(
       return errorResponse(400, "bad_request", "Send an email address");
     const email = emailOf(parsed.data.email);
     if (email === null) return errorResponse(400, "invalid_email", EMAIL_RULE);
-    await deps.startEmailChange(memberId, email);
+    await deps.startEmailChange(memberId, email, parsed.data.approval ?? null);
     return settingsResponse(deps, memberId);
   });
 }

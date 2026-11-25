@@ -20,6 +20,10 @@
  * - **A new passkey proves itself:** the device signs the new key's own
  *   challenge right after creating it, so a key that can't sign is never
  *   registered and can't lock the owner out.
+ * - **Or a passkey the member already has:** with `existing` (one of their
+ *   sign-in passkeys, app/lib/passkeys/wire.ts), setting up, adding and a
+ *   replacement create nothing. That passkey signs the proof, in a prompt
+ *   that offers it alone, and becomes the pull key as it is.
  * - **A change of existing keys is approved by one of them:** adding and
  *   removing need the wallet too; cancelling a replacement needs a passkey
  *   alone, so a member who has lost their X account can still stop a
@@ -120,6 +124,12 @@ export type PasskeyDevice = {
   }): Promise<PasskeyAssertion>;
 };
 
+/** A passkey the member already has (a sign-in passkey): its credential id, and its compressed P-256 key. */
+export type ExistingPasskey = {
+  credentialId: Uint8Array;
+  publicKey: Uint8Array;
+};
+
 /** What a change is made for. */
 export type PasskeyChangeInput = {
   config: PasskeyConfig;
@@ -129,6 +139,11 @@ export type PasskeyChangeInput = {
   state: PullKeysState | null;
   /** What the passkey is called in the device's own list. */
   userName: string;
+  /**
+   * For setting up, adding and a replacement: the passkey to register, one
+   * the member already has. Nothing is created then; it proves itself.
+   */
+  existing?: ExistingPasskey;
 };
 
 export type PasskeyClientDeps = {
@@ -163,6 +178,8 @@ export type PasskeyClientDeps = {
  * A change that wasn't made: Bench's refusal with its code, or one of this
  * module's own:
  * - `already_set_up`: a first passkey is asked for where there is one;
+ * - `already_registered`: the existing passkey to add, or to replace the
+ *   keys with, is one of the wallet's already;
  * - `not_set_up`: a change of keys where none is set up;
  * - `too_many`: a fifth passkey;
  * - `last_passkey`: removing the only one;
@@ -379,39 +396,35 @@ function registeredKeys(w: Working): readonly Uint8Array[] {
 }
 
 /**
- * A new passkey on this device, with its proof: its signature over its own
- * challenge. It is remembered (`rememberOnceLanded`) only once the change
- * that registers it has landed: one that registers nothing isn't kept in
- * the browser's note.
+ * The key a change registers: a new passkey on this device, or the member's
+ * `existing` one, which nothing creates. A new one is remembered
+ * (`rememberOnceLanded`) only once the change that registers it has
+ * landed: one that registers nothing isn't kept in the browser's note.
  */
-async function newKeyWithProof(w: Working): Promise<{
-  created: NewPasskey;
-  key: Uint8Array;
-  proof: SignedPasskeyApproval;
-}> {
-  const { config, userName } = w.input;
+async function keyToRegister(
+  w: Working
+): Promise<{ created: NewPasskey | null; passkey: ExistingPasskey }> {
+  const { config, userName, existing } = w.input;
+  if (existing) return { created: null, passkey: existing };
   const created = await w.device.create({ rpId: config.rpId, userName });
-  return {
-    created,
-    key: created.publicKey,
-    proof: await proofOf(w, created),
-  };
+  return { created, passkey: created };
 }
 
-/** Sends a change that registers `created`, and remembers it once Bench says it has landed. */
+/** Sends a change that registers a passkey, and remembers one this device `created` once Bench says it has landed. */
 async function rememberOnceLanded(
   w: Working,
-  created: NewPasskey,
+  created: NewPasskey | null,
   sent: Promise<{ signature: string }>
 ): Promise<{ signature: string }> {
   const result = await sent;
-  w.memory.remember(w.input.wallet, created);
+  if (created) w.memory.remember(w.input.wallet, created);
   return result;
 }
 
+/** The key to register, signing its own challenge: the prompt offers that passkey alone. */
 async function proofOf(
   w: Working,
-  created: NewPasskey
+  passkey: ExistingPasskey
 ): Promise<SignedPasskeyApproval> {
   const { config, wallet } = w.input;
   // From the chain's clock, read just before the prompt opens.
@@ -419,21 +432,36 @@ async function proofOf(
   const challenge = pullKeyChallenge(
     config.programId,
     wallet,
-    created.publicKey,
+    passkey.publicKey,
     expiresAt
   );
   const assertion = await w.device.approve({
     rpId: config.rpId,
     challenge,
-    allowCredentialIds: [created.credentialId],
+    allowCredentialIds: [passkey.credentialId],
   });
   return toSignedApproval({
-    publicKey: created.publicKey,
+    publicKey: passkey.publicKey,
     assertion,
     challenge,
     origin: config.origin,
     expiresAt,
   });
+}
+
+/** An existing passkey that is one of the wallet's keys already is neither added nor a replacement. */
+function refuseRegistered(w: Working): void {
+  const { existing } = w.input;
+  if (
+    existing &&
+    registeredKeys(w).some((candidate) =>
+      sameKey(candidate, existing.publicKey)
+    )
+  )
+    throw new PasskeyChangeError(
+      "already_registered",
+      "That passkey is one of this wallet's already"
+    );
 }
 
 /**
@@ -544,7 +572,10 @@ async function send(
   );
 }
 
-/** The member's first passkey. The wallet signs; Bench pays the keys' account. */
+/**
+ * The member's first passkey: a new one, or their `existing` one. The
+ * wallet signs; Bench pays the keys' account.
+ */
 export async function setUpPasskey(
   input: PasskeyChangeInput,
   deps: PasskeyClientDeps = {}
@@ -556,19 +587,26 @@ export async function setUpPasskey(
     );
   const w = await working(input, deps);
   w.stage("preparing");
-  const { created, key, proof } = await newKeyWithProof(w);
+  const { created, passkey } = await keyToRegister(w);
+  const proof = await proofOf(w, passkey);
   return rememberOnceLanded(
     w,
     created,
     send(
       w,
-      await buildRegisterPullKeyTransaction(await contextOf(w), { key, proof }),
+      await buildRegisterPullKeyTransaction(await contextOf(w), {
+        key: passkey.publicKey,
+        proof,
+      }),
       true
     )
   );
 }
 
-/** Another passkey: a registered one approves the new key, and the new one proves itself. */
+/**
+ * Another passkey, new or the member's `existing` one: a registered one
+ * approves it, and it proves itself.
+ */
 export async function addPasskey(
   input: PasskeyChangeInput,
   deps: PasskeyClientDeps = {}
@@ -582,23 +620,23 @@ export async function addPasskey(
       "too_many",
       `A wallet has at most ${MAX_PASSKEYS} passkeys`
     );
+  refuseRegistered(w);
   w.stage("preparing");
-  // The approval names the new key, so the new passkey comes first.
-  const { config, userName } = input;
-  const created = await w.device.create({ rpId: config.rpId, userName });
+  // The approval names the added key, so a new passkey comes first.
+  const { created, passkey } = await keyToRegister(w);
   const approval = await approvalByRegisteredKey(
     w,
     KeyChangeAction.Add,
-    created.publicKey
+    passkey.publicKey
   );
-  const proof = await proofOf(w, created);
+  const proof = await proofOf(w, passkey);
   return rememberOnceLanded(
     w,
     created,
     send(
       w,
       await buildAddPullKeyTransaction(await contextOf(w), {
-        newKey: created.publicKey,
+        newKey: passkey.publicKey,
         approval,
         proof,
       }),
@@ -639,9 +677,9 @@ export async function removePasskey(
 }
 
 /**
- * Every passkey lost: a new one, set with the wallet alone, that becomes
- * the only passkey 7 days from now. Starting again replaces a pending
- * replacement and restarts the 7 days.
+ * Every passkey lost: a new one, or the member's `existing` one, set with
+ * the wallet alone, that becomes the only passkey 7 days from now. Starting
+ * again replaces a pending replacement and restarts the 7 days.
  */
 export async function startReplacement(
   input: PasskeyChangeInput,
@@ -650,15 +688,17 @@ export async function startReplacement(
   if (!input.state)
     throw new PasskeyChangeError("not_set_up", "No passkey is set up yet");
   const w = await working(input, deps);
+  refuseRegistered(w);
   w.stage("preparing");
-  const { created, key, proof } = await newKeyWithProof(w);
+  const { created, passkey } = await keyToRegister(w);
+  const proof = await proofOf(w, passkey);
   return rememberOnceLanded(
     w,
     created,
     send(
       w,
       await buildStartPullKeyRecoveryTransaction(await contextOf(w), {
-        newKey: key,
+        newKey: passkey.publicKey,
         proof,
       }),
       true

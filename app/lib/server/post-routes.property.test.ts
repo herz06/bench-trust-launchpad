@@ -76,6 +76,7 @@ import {
 } from "./passkey-handlers";
 import {
   addPasskeyRequestSchema,
+  assertionSchema,
   passkeyOptionsRequestSchema,
   recoveryConfirmRequestSchema,
   recoveryPasskeyRequestSchema,
@@ -925,8 +926,15 @@ describe("POST /api/settings/name, /email, /email/confirm and /email/cancel", ()
             call: (request) => handleStartEmailChange(request, deps(touches)),
             path: "/api/settings/email",
             touches,
+            // { email } or { email, approval }: a passkey's approval, or null
+            // (passkeys/wire.ts); the fake approves any well-formed one.
             documented: (body) =>
-              hasExactly(body, ["email"]) &&
+              (hasExactly(body, ["email"]) ||
+                (hasExactly(body, ["email", "approval"]) &&
+                  ((body as { approval: unknown }).approval === null ||
+                    assertionSchema.safeParse(
+                      (body as { approval: unknown }).approval
+                    ).success))) &&
               typeof (body as { email: unknown }).email === "string" &&
               emailOf((body as { email: string }).email) !== null,
             allowedTouches: () => ({ sent: 1 }),

@@ -118,6 +118,8 @@ describe("a refusal, and what is refused without a database", () => {
     send: async () => {
       throw new Error("a mail was sent");
     },
+    // The passkey's approval of an address is tested in passkey-flows.test.ts.
+    approve: async () => {},
   };
 
   test("a refusal is an error with a code for the page, a status and a sentence", () => {
@@ -323,7 +325,12 @@ run(
         outbox.push(mail);
         return true;
       }
-    ) => ({ now: () => now, newCode: () => code, send });
+    ) => ({
+      now: () => now,
+      newCode: () => code,
+      send,
+      approve: async () => {},
+    });
     /** A member who is signing up: the terms accepted, a handle and a name saved, and the sign-up's code `code` mailed at `now`. */
     async function signingUp(
       handle: string,

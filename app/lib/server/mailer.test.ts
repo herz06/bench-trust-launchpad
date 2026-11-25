@@ -840,7 +840,7 @@ describe("the mail that an account's email address was changed", () => {
   const NOT_YOU =
     "If that wasn't you, sign in to Bench and look at your settings";
   const WARNING =
-    "Someone who holds your X account may also start replacing your passkeys. A replacement takes effect 7 days after it was started, and any passkey you still have stops it on the Settings page once you are signed in.";
+    "Whoever changed it may also ask for a new passkey for your account. A new passkey works only 7 days after it was asked for, and any passkey you still have stops it: on the Settings page, or on Bench's stop page when you are signed out.";
   const YOURSELF =
     "If you changed it yourself, there is nothing you need to do.";
 
@@ -884,16 +884,15 @@ describe("the mail that an account's email address was changed", () => {
     expect(sent.text.split("://")).toHaveLength(2);
   });
 
-  test("its warning: a replacement takes effect 7 days after it was started, and a passkey stops it once its owner is signed in", () => {
+  test("its warning: a new passkey works only 7 days after it was asked for, and any passkey stops it, signed out too", () => {
     const sent = emailChangedMail({ to: TO, appUrl });
     for (const part of [sent.text, sent.html]) {
-      expect(part).toContain("may also start replacing your passkeys");
-      expect(part).toContain("7 days after it was started");
+      expect(part).toContain("may also ask for a new passkey");
+      expect(part).toContain("7 days after it was asked for");
       // Never "in 7 days": a mail can arrive late.
       expect(part).not.toMatch(/\bin 7 days\b/);
-      expect(part).toContain(
-        "any passkey you still have stops it on the Settings page once you are signed in"
-      );
+      expect(part).toContain("any passkey you still have stops it");
+      expect(part).toContain("stop page when you are signed out");
     }
   });
 

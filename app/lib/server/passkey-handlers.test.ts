@@ -36,15 +36,16 @@ const ATTESTATION = {
   attestationObject: b64,
   transports: ["internal"],
 };
+const OPTIONS = {
+  challenge: "A".repeat(43),
+  rpId: "localhost",
+  allowCredentials: [],
+  timeoutMs: 1,
+};
 const STEP: SignInStep = {
   step: "passkey",
   handle: "lena",
-  options: {
-    challenge: "A".repeat(43),
-    rpId: "localhost",
-    allowCredentials: [],
-    timeoutMs: 1,
-  },
+  options: OPTIONS,
   replacement: null,
   recoveryEmail: null,
   expiresAt: new Date().toISOString(),
@@ -110,15 +111,10 @@ function fakes(overrides: Partial<PasskeyRouteDependencies> = {}) {
       step: "recovery_requested",
       activatesAt: new Date(0).toISOString(),
     }),
-    stopOptions: record("stopOptions", {
-      options: STEP.step === "passkey" ? STEP.options : null,
-    }),
+    stopOptions: record("stopOptions", { options: OPTIONS }),
     stopFromPage: record("stopFromPage", { stopped: null }),
     list: record("list", LIST),
-    options: record("options", {
-      purpose: "stop",
-      options: STEP.step === "passkey" ? STEP.options : null,
-    }),
+    options: record("options", { purpose: "stop" as const, options: OPTIONS }),
     add: record("add", LIST),
     remove: record("remove", LIST),
     stop: record("stop", LIST),

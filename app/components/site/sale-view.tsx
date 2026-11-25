@@ -245,7 +245,7 @@ function DepositBox({
       return <BoxNote text="Loading…" />;
     case "owner":
       return (
-        <BoxNote text="This is your own trusted sale. Closing it launches your token: that is done on your profile, once Bench has opened launches, and it needs a passkey set up in Settings.">
+        <BoxNote text="This is your own trusted sale. Closing it launches your token: that is done on your profile, once Bench has opened launches, and it needs your passkey set up for pulls in Settings.">
           <BoxLink href="/profile">Go to Profile</BoxLink>
         </BoxNote>
       );

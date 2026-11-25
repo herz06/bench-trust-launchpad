@@ -729,6 +729,10 @@ describe("what the page says in the approved words", () => {
     expect(others[1]).toBe(
       "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good."
     );
+    // An owner without a pull key sets up the passkey they sign in with.
+    expect(others[2]).toBe(
+      "A pull is approved with your passkey: set it up for pulls first."
+    );
     expect(others[5]).toContain("7 lamports");
   });
 });
