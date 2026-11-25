@@ -1238,10 +1238,8 @@ export function marketLeaderboardDependencies(): LeaderboardDependencies {
 /**
  * A token's mark for its trades (pool-trades.ts): a value that changes
  * whenever its pool has been traded on, and never comes back to one it had.
- * - The pool's count of the fees it has taken only grows, with every trade
- *   that pays a fee. Held against the recorded trades of the real DAMM v2
- *   (quote.vectors.json): it grew with each of the 233 that brought the
- *   trader anything.
+ * - The pool's count of the fees it has taken (market-chain.ts:
+ *   feesTaken) only grows, with every trade that pays a fee.
  * - The price and the pulls stand beside it: a price can come back to
  *   where it was (a buy and a sale of what it brought; a buy and the
  *   owner's pull), which is why they alone wouldn't do.

@@ -443,8 +443,11 @@ describe("the job's dependencies", () => {
     } finally {
       globalThis.fetch = offline;
     }
-    expect(requests).toEqual([]);
+    // All a report asks of the chain: which tokens are retired. Asked once;
+    // without the answer the report says so and leaves no row out.
+    expect(requests.map(({ method }) => method)).toEqual(["unreachable"]);
     expect(printed).toEqual([
+      "[index-tokens] which tokens are retired can't be read now: their rows are shown too",
       "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole",
     ]);
   });

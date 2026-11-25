@@ -5,10 +5,10 @@
  * its interface file (anchor/idls/dlmm_pro.json), each pool account as the
  * program's own test recorded it against mainnet's DLMM Pro
  * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json: tokens[]), and
- * the member's two accounts as the Token program derives them; around it
- * what wrapped SOL and a private trade's tip need, the whole trade written
- * out by hand (below), and compared with what a DAMM v2 trade has around
- * its swap (app/lib/trade/instructions.ts). No network:
+ * the member's two accounts as the Token program derives them; around it,
+ * what wrapped SOL and a private trade's tip need, as
+ * app/lib/trade/instructions.ts wraps a swap: the whole trade written out
+ * by hand (below). No network:
  *   bun test --conditions=react-server app/lib/amm/trade-instructions.dlmm.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -42,7 +42,7 @@ import {
   TRADE_MIN_TIP_LAMPORTS,
 } from "../jito/tip";
 import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
-import { getTradeInstructions, type TradeInput } from "../trade/instructions";
+import { type TradeInput } from "../trade/instructions";
 import type { TradeProtection } from "../trade/protection";
 import { minimumOut } from "../trade/quote";
 import { findReferralAccount } from "../trade/referral";
@@ -51,7 +51,6 @@ import {
   recordedBenchPool,
   recordedToken,
 } from "../trade/test-dlmm-pools";
-import { RECORDED_POOLS } from "../trade/test-pools";
 import { getTradeInstructionsFor } from "./trade-instructions";
 import { venueOf } from "./venue";
 
@@ -186,23 +185,6 @@ describe("a buy on DLMM Pro", () => {
     expect(PAST.tickCurrent).toBeGreaterThan(BELOW.tickCurrent);
     expect(CROSSED.tickCurrent).toBe(CROSSED.floor.tick - 1);
   });
-
-  test("around the swap, exactly what a DAMM v2 buy has around its own: the two accounts made where missing, the SOL wrapped, the wrapped SOL closed", async () => {
-    const input = order({ side: "buy" });
-    const built = await getTradeInstructionsFor(venue, BELOW, input);
-    const damm = await getTradeInstructions(
-      { mint: LIFE.mint, pool: LIFE.pool },
-      input
-    );
-    expect(built).toHaveLength(6);
-    expect(damm).toHaveLength(6);
-    for (const at of [0, 1, 2, 3, 5]) expect(built[at]).toEqual(damm[at]);
-    // The member alone signs, in the swap too.
-    const signer = built[4].accounts!.find(
-      (account) => account.role === AccountRole.READONLY_SIGNER
-    );
-    expect(signer && "signer" in signer && signer.signer).toBe(trader);
-  });
 });
 
 describe("a sale on DLMM Pro", () => {
@@ -234,21 +216,6 @@ describe("a sale on DLMM Pro", () => {
         address(one)
       )
     );
-  });
-
-  test("around the swap, exactly what a DAMM v2 sale has: the wrapped-SOL account made and closed, and with a sale of everything the token account closed last", async () => {
-    for (const sellsAll of [false, true]) {
-      const input = order({ side: "sell", sellsAll });
-      const built = await getTradeInstructionsFor(venue, PAST, input);
-      const damm = await getTradeInstructions(
-        { mint: LIFE.mint, pool: LIFE.pool },
-        input
-      );
-      expect(built).toHaveLength(sellsAll ? 4 : 3);
-      expect(built.length).toBe(damm.length);
-      for (const [at, instruction] of built.entries())
-        if (at !== 1) expect(instruction).toEqual(damm[at]);
-    }
   });
 });
 
@@ -323,27 +290,10 @@ describe("what a DLMM Pro trade can carry", () => {
       role: AccountRole.READONLY,
     });
   });
-
-  test("a private trade's tip, last, as on DAMM v2", async () => {
-    const protection = {
-      tipLamports: 25_000n,
-      tipAccount: JITO_TIP_ACCOUNTS[0],
-    };
-    for (const side of ["buy", "sell"] as const) {
-      const input = order({ side, protection });
-      const built = await getTradeInstructionsFor(venue, PAST, input);
-      const damm = await getTradeInstructions(
-        { mint: LIFE.mint, pool: LIFE.pool },
-        input
-      );
-      expect(built.at(-1)).toEqual(damm.at(-1));
-      expect(built.at(-1)!.programAddress).not.toBe(DLMM_PRO);
-    }
-  });
 });
 
 describe("what isn't built", () => {
-  test("a trade of nothing, or without at least one unit asked back, as on DAMM v2", async () => {
+  test("a trade of nothing, or without at least one unit asked back", async () => {
     await expect(
       getTradeInstructionsFor(
         venue,
@@ -362,33 +312,6 @@ describe("what isn't built", () => {
       await expect(
         getTradeInstructionsFor(venue, BELOW, order({ side, minimumOut: 0n }))
       ).rejects.toThrow(new RangeError("A trade names the least it may bring"));
-  });
-
-  test("a pool that isn't the token's own on DLMM Pro, and a DAMM v2 pool where the token is on DLMM Pro, or the other way round", async () => {
-    const other = recordedBenchPool(DLMM_RECORD.launches[0]);
-    // Another token's DLMM Pro pool, or this pool under another mint.
-    await expect(
-      getTradeInstructionsFor(venue, other, order({ side: "buy" }))
-    ).rejects.toThrow("isn't the token's own pool");
-    await expect(
-      getTradeInstructionsFor(
-        venueOf({ mint: other.mint, pool: LIFE.pool, amm: 1 }),
-        BELOW,
-        order({ side: "buy" })
-      )
-    ).rejects.toThrow("isn't the token's own pool");
-    // A DAMM v2 pool for a token on DLMM Pro.
-    await expect(
-      getTradeInstructionsFor(venue, RECORDED_POOLS[0], order({ side: "buy" }))
-    ).rejects.toThrow("isn't the token's own pool");
-    // A DLMM Pro pool for a token on DAMM v2.
-    await expect(
-      getTradeInstructionsFor(
-        venueOf({ mint: LIFE.mint, pool: LIFE.pool, amm: 0 }),
-        BELOW,
-        order({ side: "buy" })
-      )
-    ).rejects.toThrow("isn't the token's own pool");
   });
 
   test("a pool that isn't the token's own on DLMM Pro: another token's pool, or this pool under another mint", async () => {

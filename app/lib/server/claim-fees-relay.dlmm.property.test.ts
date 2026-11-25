@@ -78,19 +78,18 @@ import {
 
 /**
  * The fee claim's relay for a token on DLMM Pro against an independent
- * statement of what it allows (claim-fees-relay.property.test.ts is DAMM
- * v2's): `dlmm_claim_fees` alone with its 26 accounts and their roles as the
- * program's interface has them (app/lib/dlmm/test-instructions.ts, written
- * by hand, derived from raw seeds), Bench's payer paying, DLMM Pro's budget
- * and no priority fee, written with the statement's own writer
- * (testing/v1-wire.ts), not with Bench's builder. The tokens' pools are the
- * states the real program recorded (dlmm.vectors.json): alice's from a
- * recorded claim, bob's from a recorded trade, carol's and dave's from two
- * recorded launches, each marked as opened to everyone by DLMM Pro. A claim
- * of an opened pool is the same instruction with the same accounts, and
- * pays what waits in the token's SOL vault: carol's holds 1 SOL, so hers is
- * allowed as anyone's; nothing waits in dave's, so nothing of his may be
- * signed.
+ * statement of what it allows: `dlmm_claim_fees` alone with its 26 accounts
+ * and their roles as the program's interface has them
+ * (app/lib/dlmm/test-instructions.ts, written by hand, derived from raw
+ * seeds), Bench's payer paying, DLMM Pro's budget and no priority fee,
+ * written with the statement's own writer (testing/v1-wire.ts), not with
+ * Bench's builder. The tokens' pools are the states the real program recorded
+ * (dlmm.vectors.json): alice's from a recorded claim, bob's from a recorded
+ * trade, carol's and dave's from two recorded launches, each marked as opened
+ * to everyone by DLMM Pro. A claim of an opened pool is the same instruction
+ * with the same accounts, and pays what waits in the token's SOL vault:
+ * carol's holds 1 SOL, so hers is allowed as anyone's; nothing waits in
+ * dave's, so nothing of his may be signed.
  */
 
 const SOL = 1_000_000_000n;

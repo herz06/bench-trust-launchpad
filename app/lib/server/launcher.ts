@@ -1,50 +1,25 @@
 import "server-only";
-import {
-  createNoopSigner,
-  getAddressDecoder,
-  getU64Decoder,
-  type Address,
-  type Instruction,
-} from "@solana/kit";
+import { createNoopSigner, type Address, type Instruction } from "@solana/kit";
 import {
   findAssociatedTokenPda,
   getCreateAssociatedTokenIdempotentInstruction,
   getTokenSize,
 } from "@solana-program/token";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
-  findTokenStatePda,
-  PRESALE_DUST_LAMPORTS,
   SalePhase,
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
-  type LaunchRecord,
 } from "../../generated/bench";
-import { UnknownAmmError, venueOf } from "../amm/venue";
-import { decodeDammPool, decodeDammPosition } from "../damm-pool";
+import { RetiredTokenError, venueOf } from "../amm/venue";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
 } from "../dlmm/bench-addresses";
 import { dlmmSettingsReadiness } from "../dlmm/bench-settings";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  findLaunchAddresses,
-  TOKEN_2022_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
-import {
-  DAMM_MAX_SQRT_PRICE,
-  FEE_CLIFF_NUMERATOR,
-  FEE_NUMBER_OF_PERIODS,
-  launchTemplate,
-  presaleTokens,
-  solToLamports,
-  type LaunchTemplate,
-} from "../launch-template";
+import { TOKEN_PROGRAM_ADDRESS } from "../launch-addresses";
+import { solToLamports } from "../launch-template";
 import {
   sendBenchTransaction,
   simulateBenchTransaction,
@@ -71,13 +46,8 @@ import {
 } from "./dlmm-launch-chain";
 import { UnrecognizedPoolError } from "./fee-chain";
 import {
-  buildLaunchInstruction,
   buildPayoutInstruction,
   effectivePhase,
-  LAUNCH_COMPUTE_UNIT_LIMIT,
-  LAUNCH_COST_LAMPORTS,
-  LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-  LAUNCH_MIN_PAYER_LAMPORTS,
   readDlmmPoolRecord,
   readDlmmSettings,
   readLaunchConfiguration,
@@ -88,7 +58,6 @@ import {
   type LaunchSettings,
   type SaleSummary,
   type UnpaidLaunch,
-  type PendingRestart,
   type UnpaidTicket,
 } from "./launch-chain";
 import {
@@ -97,12 +66,9 @@ import {
   collectFees,
   readCollectableFees,
   readCollectedFees,
-  reseedToken,
-  RESEED_PRIORITY_FEE,
   SWEEP_MIN_LAMPORTS,
   sweepTreasury,
   type CollectOutcome,
-  type ReseedOutcome,
   type SweepOutcome,
 } from "./pull-upkeep";
 import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
@@ -117,12 +83,11 @@ import { closeExpiredTicket } from "./trusted-sale-tickets";
  * that settles whatever an earlier run left unfinished
  * (scripts/settle-sales.ts).
  *
- * - The launch (`launch` on DAMM v2; `dlmm_create_pool` and `dlmm_launch` on
- *   DLMM Pro, dlmm-launch-chain.ts) and `payout` are permissionless and no
- *   member is there: Bench's payer sends them and pays (bench-sender.ts:
- *   version 1, simulated first, resent until confirmed, the priority fee
- *   rising with each new blockhash). The global settings say which AMM new
- *   launches go to.
+ * - The launch (`dlmm_create_pool` and `dlmm_launch` on DLMM Pro,
+ *   dlmm-launch-chain.ts) and `payout` are permissionless and no member is
+ *   there: Bench's payer sends them and pays (bench-sender.ts: version 1,
+ *   simulated first, resent until confirmed, the priority fee rising with
+ *   each new blockhash).
  * - Everything is idempotent: a token that's already live, a batch that's
  *   already paid and a payout after the last ticket all count as done. The
  *   close's own follow-up and the catch-up job can run at the same time.
@@ -153,17 +118,12 @@ export const PAYOUT_PRIORITY_FEE: PriorityFee = {
   maxLamports: 200_000n,
 };
 
-/** The most a launch can take from bench_payer for good: its cost, its signature and the highest priority fee. */
-export const LAUNCH_RESERVE_LAMPORTS =
-  LAUNCH_COST_LAMPORTS +
-  LAMPORTS_PER_SIGNATURE +
-  LAUNCH_PRIORITY_FEE.maxLamports;
-
 /**
- * The same for a launch on DLMM Pro: its cost, and three transactions at the
- * highest priority fee. That many are the most one launch sends: both steps
- * together, refused on landing (SOL sent to the pool's future addresses in
- * between), then each step alone (dlmm-launch-chain.ts).
+ * The most a launch can take from bench_payer for good: its cost, and three
+ * transactions at the highest priority fee. That many are the most one
+ * launch sends: both steps together, refused on landing (SOL sent to the
+ * pool's future addresses in between), then each step alone
+ * (dlmm-launch-chain.ts).
  */
 export const DLMM_LAUNCH_RESERVE_LAMPORTS =
   DLMM_LAUNCH_COST_LAMPORTS +
@@ -255,131 +215,22 @@ const sendOptions = (deps: LauncherDependencies): SendOptions => ({
   timeoutMs: deps.send?.timeoutMs ?? SEND_TIMEOUT_MS,
 });
 
-/** The template for the settings' starting market cap; null while the config or the template isn't set. */
-function templateOf(
-  settings: LaunchSettings | null
-): { dammConfig: Address; template: LaunchTemplate } | null {
-  if (!settings?.dammConfig || settings.startingMarketCap === 0n) return null;
-  try {
-    return {
-      dammConfig: settings.dammConfig,
-      template: launchTemplate(settings.startingMarketCap),
-    };
-  } catch {
-    // A starting market cap the template's math refuses: the program wouldn't have stored it.
-    return null;
-  }
-}
-
 // ---------------------------------------------------------------- the read-back
 
 /**
- * The fee schedule every Bench pool is created with (docs/fee-schedule.md;
- * launch.rs): 1.5% falling in 19 steps of 0.06% with the market cap, never
- * expiring, and collected in SOL only.
+ * A read-back's checks, by name (dlmm-launch-chain.ts: DlmmLaunchCheck).
  */
-const FEE_MODE_MARKET_CAP_LINEAR = 3;
-const FEE_REDUCTION_FACTOR = 600_000n;
-const FEE_SCHEDULER_EXPIRATION = 0xffff_ffff;
-const COLLECT_FEE_ONLY_SOL = 1;
-/** DAMM v2's own rounding can move what the presale buys by a base unit (launch-template.ts). */
-const TOKENS_BOUGHT_TOLERANCE = 2n;
-
-/**
- * The read-back's checks of a DAMM v2 launch, by name:
- * - `settings`: the global settings hold the DAMM v2 config and the template;
- * - `token-live`: the owner's token state is this mint's, and live;
- * - `launch-record`: the record names the mint, and the pool and position at
- *   their derived addresses;
- * - `pool`: a DAMM v2 pool lives there, pairing the token with wrapped SOL in
- *   the derived vaults;
- * - `pool-range`: from the template's starting price to DAMM v2's maximum;
- * - `pool-liquidity`: the template's launch liquidity;
- * - `pool-anchor`: exactly the anchor slice is locked for good;
- * - `pool-fee`: the fee schedule, starting from the template's price;
- * - `pool-fee-in-sol`: fees are collected in SOL only;
- * - `pool-creator`: the token state created the pool;
- * - `position`: a DAMM v2 position lives there, this pool's, under the
- *   derived NFT mint;
- * - `position-liquidity`: it holds all the liquidity, the anchor locked, none
- *   vesting;
- * - `position-nft`: its NFT is held for the token state;
- * - `tokens-bought`: the presale bought what the curve gives (within 2 base
- *   units);
- * - `pool-presale`: the pool's SOL vault got the whole presale.
- */
-export type DammLaunchCheck =
-  | "settings"
-  | "token-live"
-  | "launch-record"
-  | "pool"
-  | "pool-range"
-  | "pool-liquidity"
-  | "pool-anchor"
-  | "pool-fee"
-  | "pool-fee-in-sol"
-  | "pool-creator"
-  | "position"
-  | "position-liquidity"
-  | "position-nft"
-  | "tokens-bought"
-  | "pool-presale";
-
-/**
- * A read-back's checks on either AMM: DAMM v2's above, DLMM Pro's
- * (dlmm-launch-chain.ts: DlmmLaunchCheck), which add `dlmm-record` and
- * `pool-closed` and share the other names.
- */
-export type LaunchCheck = DammLaunchCheck | DlmmLaunchCheck;
+export type LaunchCheck = DlmmLaunchCheck;
 
 /** Which checks failed; names of checks only, no address. */
 export type VerifyLaunchResult =
   { ok: true } | { ok: false; failed: LaunchCheck[] };
 
-/** A DAMM v2 account's decoded data; null if nothing of DAMM v2's lives at `address`. */
-async function readDammAccount<T>(
-  reader: AccountReader,
-  address: Address,
-  decode: (data: Uint8Array) => T
-): Promise<T | null> {
-  const account = await reader.getAccount(address);
-  if (!account || account.owner !== DAMM_V2_PROGRAM_ADDRESS) return null;
-  try {
-    return decode(account.data);
-  } catch {
-    return null;
-  }
-}
-
-/** A token account's program, mint, owner and amount: the same first 72 bytes in SPL Token and Token-2022. */
-async function readTokenAccount(
-  reader: AccountReader,
-  address: Address
-): Promise<{
-  program: Address;
-  mint: Address;
-  owner: Address;
-  amount: bigint;
-} | null> {
-  const account = await reader.getAccount(address);
-  if (!account || account.data.length < 72) return null;
-  const key = (at: number) =>
-    getAddressDecoder().decode(account.data.subarray(at, at + 32));
-  return {
-    program: account.owner,
-    mint: key(0),
-    owner: key(32),
-    amount: getU64Decoder().decode(account.data, 64),
-  };
-}
-
 /**
- * The read-back of a launch, on the AMM its launch record names
- * (../amm/venue.ts): a DLMM Pro launch's is `verifyDlmmLaunch`
- * (dlmm-launch-chain.ts); a DAMM v2 launch's, and a token without a launch
- * record, `verifyDammLaunch` below, as before DLMM Pro. A record that names
- * an AMM this app has no code for is never read as another AMM's:
- * `launch-record` fails, and nothing else can be compared.
+ * The read-back of a launch (dlmm-launch-chain.ts: verifyDlmmLaunch). A
+ * launch record that doesn't name DLMM Pro, a retired token's
+ * (../amm/venue.ts), is never read as a DLMM Pro launch: `launch-record`
+ * fails, and nothing else can be compared.
  *
  * RPC errors throw.
  */
@@ -390,142 +241,15 @@ export async function verifyLaunch(
 ): Promise<VerifyLaunchResult> {
   const record = await readLaunchRecord(reader, expected.mint, programAddress);
   if (record) {
-    let amm: string;
     try {
-      amm = venueOf(record).amm;
+      venueOf(record);
     } catch (error) {
-      if (error instanceof UnknownAmmError)
+      if (error instanceof RetiredTokenError)
         return { ok: false, failed: ["launch-record"] };
       throw error;
     }
-    if (amm === "dlmm")
-      return await verifyDlmmLaunch(reader, expected, programAddress);
   }
-  return await verifyDammLaunch(reader, expected, record, programAddress);
-}
-
-/**
- * The read-back of a DAMM v2 launch, from the chain's state at "confirmed":
- * the token state, the launch record (`record`, as `verifyLaunch` read it),
- * the pool, the position and its NFT, and the pool's SOL, against the
- * template the global settings hold. Every check is made; the result names
- * those that failed (see DammLaunchCheck). An account that's missing fails
- * each check that reads it. Without the settings nothing can be compared,
- * and `settings` is the only name.
- *
- * It's the launch that is checked, so it belongs right after one. Two
- * amounts move later: liquidity someone else adds raises the pool's
- * (`pool-liquidity`), and the owner's pull empties the position. Trades don't
- * disturb it: a buy only adds to the pool's SOL, and nobody holds tokens to
- * sell before the payouts, so `pool-presale` asks for at least the presale
- * (less the 10 lamports the program tolerates), not for exactly it.
- *
- * RPC errors throw.
- */
-async function verifyDammLaunch(
-  reader: AccountReader,
-  expected: TokenRef,
-  record: LaunchRecord | null,
-  programAddress: Address
-): Promise<VerifyLaunchResult> {
-  const settings = templateOf(await readLaunchSettings(reader, programAddress));
-  if (!settings) return { ok: false, failed: ["settings"] };
-  const { template } = settings;
-  const a = await findLaunchAddresses(
-    { mint: expected.mint, dammConfig: settings.dammConfig },
-    { programAddress }
-  );
-  const [tokenState] = await findTokenStatePda(
-    { owner: expected.owner },
-    { programAddress }
-  );
-
-  const state = await readTokenState(reader, expected.owner, programAddress);
-  const pool = await readDammAccount(reader, a.pool, decodeDammPool);
-  const position = await readDammAccount(
-    reader,
-    a.position,
-    decodeDammPosition
-  );
-  const nft = await readTokenAccount(reader, a.positionNftAccount);
-  const solVault = await readTokenAccount(reader, a.dammTokenBVault);
-
-  const live =
-    state !== null &&
-    state.owner === expected.owner &&
-    state.mint === expected.mint &&
-    state.phase === SalePhase.Live;
-  // The close froze it, and the launch doesn't change it.
-  const presale = live ? state.presaleTotal : null;
-  const bought = presale === null ? null : presaleTokens(template, presale);
-
-  const checks: Record<Exclude<DammLaunchCheck, "settings">, boolean> = {
-    "token-live": live,
-    "launch-record":
-      record !== null &&
-      record.mint === expected.mint &&
-      record.pool === a.pool &&
-      record.position === a.position,
-    pool:
-      pool !== null &&
-      pool.tokenAMint === expected.mint &&
-      pool.tokenBMint === WSOL_MINT_ADDRESS &&
-      pool.tokenAVault === a.dammTokenAVault &&
-      pool.tokenBVault === a.dammTokenBVault,
-    "pool-range":
-      pool !== null &&
-      pool.sqrtMinPrice === template.sqrtMinPrice &&
-      pool.sqrtMaxPrice === DAMM_MAX_SQRT_PRICE,
-    "pool-liquidity":
-      pool !== null && pool.liquidity === template.launchLiquidity,
-    "pool-anchor":
-      pool !== null && pool.permanentLockLiquidity === template.anchorLiquidity,
-    "pool-fee":
-      pool !== null &&
-      pool.fee.cliffFeeNumerator === FEE_CLIFF_NUMERATOR &&
-      pool.fee.baseFeeMode === FEE_MODE_MARKET_CAP_LINEAR &&
-      BigInt(pool.fee.numberOfPeriod) === FEE_NUMBER_OF_PERIODS &&
-      pool.fee.sqrtPriceStepBps === template.feeSqrtPriceStepBps &&
-      pool.fee.schedulerExpirationDuration === FEE_SCHEDULER_EXPIRATION &&
-      pool.fee.reductionFactor === FEE_REDUCTION_FACTOR &&
-      pool.initSqrtPrice === template.sqrtMinPrice,
-    "pool-fee-in-sol":
-      pool !== null && pool.collectFeeMode === COLLECT_FEE_ONLY_SOL,
-    "pool-creator": pool !== null && pool.creator === tokenState,
-    position:
-      position !== null &&
-      position.pool === a.pool &&
-      position.nftMint === a.positionNftMint,
-    "position-liquidity":
-      position !== null &&
-      position.permanentLockedLiquidity === template.anchorLiquidity &&
-      position.unlockedLiquidity ===
-        template.launchLiquidity - template.anchorLiquidity &&
-      position.vestedLiquidity === 0n,
-    "position-nft":
-      nft !== null &&
-      nft.program === TOKEN_2022_PROGRAM_ADDRESS &&
-      nft.mint === a.positionNftMint &&
-      nft.owner === tokenState &&
-      nft.amount === 1n,
-    "tokens-bought":
-      record !== null &&
-      bought !== null &&
-      record.tokensBought >= bought - TOKENS_BOUGHT_TOLERANCE &&
-      record.tokensBought <= bought + TOKENS_BOUGHT_TOLERANCE,
-    "pool-presale":
-      solVault !== null &&
-      presale !== null &&
-      presale > 0n &&
-      solVault.program === TOKEN_PROGRAM_ADDRESS &&
-      solVault.mint === WSOL_MINT_ADDRESS &&
-      solVault.owner === a.poolAuthority &&
-      solVault.amount >= presale - PRESALE_DUST_LAMPORTS,
-  };
-  const failed = (
-    Object.keys(checks) as Exclude<DammLaunchCheck, "settings">[]
-  ).filter((name) => !checks[name]);
-  return failed.length === 0 ? { ok: true } : { ok: false, failed };
+  return await verifyDlmmLaunch(reader, expected, programAddress);
 }
 
 // ---------------------------------------------------------------- the launch
@@ -536,11 +260,10 @@ async function verifyDammLaunch(
  * - `not-closed`: the trusted sale is open, so there's nothing to launch;
  * - `close-lapsed`: the close is 7 days old; the sale is open again and the
  *   owner has to close it again;
- * - `settings-not-set`: the global settings have no DAMM v2 config or template;
- *   while new launches go to DLMM Pro, the DLMM Pro settings have no
- *   template, or a template for another starting market cap (stale), unless
- *   the token's pool was created already; or the settings name an AMM this
- *   app doesn't know;
+ * - `settings-not-set`: there are no global settings, or the switch the
+ *   program still keeps doesn't send new launches to DLMM Pro, or the DLMM
+ *   Pro settings have no template, or a template for another starting
+ *   market cap (stale), unless the token's pool was created already;
  * - `pool-taken`: on DLMM Pro, the token has no DLMM Pro record, and the one
  *   launch pool its pair has exists all the same: someone else created it
  *   (dlmm-launch-chain.ts: readDlmmFirstStep). The first step can't run, now
@@ -553,8 +276,7 @@ async function verifyDammLaunch(
  *   within the limit whatever was sent to the pool's future addresses (60
  *   of 64 calls at the most), so this means one of the two has changed: for
  *   a person to look into as well;
- * - `payer-short`: bench_payer holds less than LAUNCH_MIN_PAYER_LAMPORTS, or
- *   DLMM_LAUNCH_MIN_PAYER_LAMPORTS for a launch on DLMM Pro;
+ * - `payer-short`: bench_payer holds less than DLMM_LAUNCH_MIN_PAYER_LAMPORTS;
  * - `simulation-failed`, `landed-with-error`, `timeout`, `rpc-error`: how the
  *   sender's attempt ended (bench-sender.ts), with the token still not live;
  * - `send-error`: the transaction couldn't be built or signed;
@@ -600,18 +322,14 @@ const launchFailed = (
     : { status: "failed", kind, cause };
 
 /**
- * The launch a closed sale is due, by where the settings say new launches
- * go (`set_launch_amm`; anyone can send a launch, so it is never the
- * sender's choice):
- * - on DAMM v2, the one `launch`;
- * - on DLMM Pro, both steps (`dlmm_create_pool`, then `dlmm_launch`) from
- *   Bench's DLMM Pro settings, or the second alone where the token's DLMM
- *   Pro record says the first has run, sent by anyone. Its pool keeps the
- *   template it was created with, so that second step needs nothing of
- *   today's settings, and a template gone stale doesn't stop it.
+ * The launch a closed sale is due (anyone can send a launch, so it is never
+ * the sender's choice): both steps (`dlmm_create_pool`, then `dlmm_launch`)
+ * from Bench's DLMM Pro settings, or the second alone where the token's
+ * DLMM Pro record says the first has run, sent by anyone. Its pool keeps
+ * the template it was created with, so that second step needs nothing of
+ * today's settings, and a template gone stale doesn't stop it.
  */
 type DueLaunch =
-  | { status: "due"; amm: "damm"; dammConfig: Address }
   | { status: "due"; amm: "dlmm"; step: "both"; settings: DlmmSettings }
   | { status: "due"; amm: "dlmm"; step: "second"; record: DlmmPoolRecord };
 
@@ -642,13 +360,8 @@ async function readDueLaunch(
     deps.accounts,
     programAddress
   );
-  if (!configuration) return launchFailed("settings-not-set");
-  if (configuration.launchAmm === AMM_DAMM_V2) {
-    const settings = templateOf(configuration.settings);
-    if (!settings) return launchFailed("settings-not-set");
-    return { status: "due", amm: "damm", dammConfig: settings.dammConfig };
-  }
-  if (configuration.launchAmm !== AMM_DLMM_PRO)
+  // The program refuses a DLMM Pro launch while its switch says otherwise.
+  if (!configuration || configuration.launchAmm !== AMM_DLMM_PRO)
     return launchFailed("settings-not-set");
   const first = await readDlmmFirstStep(
     deps.accounts,
@@ -672,32 +385,6 @@ async function readDueLaunch(
   )
     return launchFailed("settings-not-set");
   return { status: "due", amm: "dlmm", step: "both", settings };
-}
-
-/** The launch as a Bench transaction: one instruction, the limits measured for it, a fee that rises. */
-async function launchTransaction(
-  token: TokenRef,
-  dammConfig: Address,
-  deps: LauncherDependencies,
-  programAddress: Address
-) {
-  return {
-    instructions: [
-      await buildLaunchInstruction(
-        {
-          payer: deps.sender.benchPayer.address,
-          owner: token.owner,
-          mint: token.mint,
-          dammConfig,
-        },
-        programAddress
-      ),
-    ],
-    signers: [],
-    computeUnitLimit: LAUNCH_COMPUTE_UNIT_LIMIT,
-    loadedAccountsDataSizeLimit: LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-    priorityFee: LAUNCH_PRIORITY_FEE,
-  };
 }
 
 /** A DLMM Pro launch's transaction: its instructions, the budget measured for them, the launch's fee that rises. */
@@ -783,9 +470,9 @@ type SendResult = SendOutcome | { status: "error"; cause: unknown };
  *
  * - The second step alone where the first has run: it landed when the
  *   launch record exists.
- * - Otherwise both steps in one transaction, simulated once, as DAMM v2's
- *   launch is. A refused or failed transaction changed nothing, but the
- *   chain may have moved since it was read, so it is read again:
+ * - Otherwise both steps in one transaction, simulated once. A refused or
+ *   failed transaction changed nothing, but the chain may have moved since
+ *   it was read, so it is read again:
  *   - live (another sender's launch) is done;
  *   - the token's DLMM Pro record (a stranger's first step, landed before
  *     ours) leaves the second step alone;
@@ -958,7 +645,7 @@ async function sendDlmmLaunch(
 /**
  * Launches `token` if its sale is closed and the close hasn't lapsed: checks
  * that bench_payer can pay, sends the launch due (simulated first, resent
- * until it lands; on DLMM Pro one or two transactions, `sendDlmmLaunch`),
+ * until it lands, in one or two transactions: `sendDlmmLaunch`),
  * then reads the launch back (`verifyLaunch`). A token that is live already
  * is a success: a second launch, by this call or another sender, fails
  * harmlessly on the launch record. Nothing is sent for a sale that's open,
@@ -982,44 +669,13 @@ export async function launchToken(
   } catch (cause) {
     return launchFailed("chain-error", cause);
   }
-  if (
-    balance <
-    (due.amm === "damm"
-      ? LAUNCH_MIN_PAYER_LAMPORTS
-      : DLMM_LAUNCH_MIN_PAYER_LAMPORTS)
-  )
+  if (balance < DLMM_LAUNCH_MIN_PAYER_LAMPORTS)
     return launchFailed("payer-short");
 
   // 2. The launch. It landed if the launch record exists.
-  let sent: SendResult;
-  if (due.amm === "damm") {
-    try {
-      sent = await sendBenchTransaction(
-        {
-          ...(await launchTransaction(
-            token,
-            due.dammConfig,
-            deps,
-            programAddress
-          )),
-          landed: async () =>
-            (await readLaunchRecord(
-              deps.accounts,
-              token.mint,
-              programAddress
-            )) !== null,
-        },
-        deps.sender,
-        sendOptions(deps)
-      );
-    } catch (cause) {
-      sent = { status: "error", cause };
-    }
-  } else {
-    const dlmm = await sendDlmmLaunch(token, due, deps, programAddress);
-    if ("outcome" in dlmm) return dlmm.outcome;
-    sent = dlmm.sent;
-  }
+  const dlmm = await sendDlmmLaunch(token, due, deps, programAddress);
+  if ("outcome" in dlmm) return dlmm.outcome;
+  const sent: SendResult = dlmm.sent;
 
   // 3. Whatever the sender says, the chain decides.
   if (sent.status === "confirmed" || sent.status === "landed") {
@@ -1066,7 +722,7 @@ export async function launchToken(
  * simulated with signature checks, never sent. Not ok for a sale that isn't
  * closed or whose launch the cluster would refuse.
  *
- * On DLMM Pro it simulates the step that is due: the second alone where the
+ * It simulates the step that is due: the second alone where the
  * first has run, else both together. Where the node refuses the two only
  * for making too many calls together (`isTraceLimitAt`), the launch takes
  * two transactions: it is ok if the pool's creation passes alone, and
@@ -1083,13 +739,6 @@ export async function simulateLaunch(
   try {
     const due = await readDueLaunch(token, deps, programAddress);
     if (due.status !== "due") return { ok: false, unitsConsumed: null };
-    if (due.amm === "damm") {
-      const { ok, unitsConsumed } = await simulateBenchTransaction(
-        await launchTransaction(token, due.dammConfig, deps, programAddress),
-        deps.sender
-      );
-      return { ok, unitsConsumed };
-    }
     if (due.step === "second") {
       const { ok, unitsConsumed } = await simulateBenchTransaction(
         await dlmmSecondStepTransaction(
@@ -1128,8 +777,7 @@ export async function simulateLaunch(
  * - `not-live`: the token hasn't launched, so there's no launch record;
  * - `settings-not-set`: the global settings aren't there to read. A payout
  *   takes one thing from them, the payer the tickets' rent goes back to;
- *   which AMM the token is on, and whether that AMM's config is set, is
- *   nothing to it;
+ *   whether the launch settings are set is nothing to it;
  * - `tickets-missing`: the record counts unpaid tickets, but the node lists
  *   none (its index is behind, or it doesn't serve the list);
  * - `payer-short`: bench_payer can't pay the next batch's token accounts;
@@ -1447,8 +1095,6 @@ export type SettleDependencies = LauncherDependencies & {
   listUnpaidLaunches(): Promise<UnpaidLaunch[]>;
   /** Every empty ticket (launch-chain.ts: listEmptyTickets). */
   listEmptyTickets(): Promise<EmptyTicket[]>;
-  /** The live tokens whose last pull left its restart to `reseed` (launch-chain.ts: listPendingRestarts). */
-  listPendingRestarts(): Promise<PendingRestart[]>;
   /** Every token whose sale is stored as live (launch-chain.ts: listSalesInPhase). */
   listLiveTokens(): Promise<TokenRef[]>;
   /** One line of output. */
@@ -1494,12 +1140,6 @@ export type SettleReport = {
   dueTickets: number;
   ticketsClosed: number;
   ticketCloseFailures: number;
-  /** Live tokens whose last pull left its restart to `reseed`. */
-  pendingRestarts: number;
-  reseeded: number;
-  /** Restarts the program refused for now: the price isn't back at the pool's minimum. */
-  restartsWaiting: number;
-  reseedFailures: Counts<ReseedFailureKind | "unexpected-error">;
   /**
    * Live tokens whose position holds enough fees for Bench to collect
    * (pull-upkeep.ts: COLLECT_MIN_LAMPORTS), and Bench's half of those fees.
@@ -1532,7 +1172,6 @@ export type SettleReport = {
   spentLamports?: bigint;
 };
 
-type ReseedFailureKind = Extract<ReseedOutcome, { status: "failed" }>["kind"];
 type CollectFailureKind = Extract<CollectOutcome, { status: "failed" }>["kind"];
 type SweepFailureKind =
   Extract<SweepOutcome, { status: "failed" }>["kind"] | "no-treasury";
@@ -1563,7 +1202,6 @@ const STOP_REASONS: Partial<
   Record<
     | LaunchFailureKind
     | PayoutFailureKind
-    | ReseedFailureKind
     | CollectFailureKind
     | SweepFailureKind,
     string
@@ -1622,9 +1260,8 @@ export async function checkSettlePreflight(
  * follow-up left unfinished, in this order.
  *
  *   a. Launches every sale that is closed and whose close hasn't lapsed, the
- *      oldest close first, on the AMM the settings send new launches to. On
- *      DLMM Pro that includes the second step of a launch whose first step
- *      landed alone, by anyone. A sale that can't launch there at all
+ *      oldest close first. That includes the second step of a launch whose
+ *      first step landed alone, by anyone. A sale that can't launch at all
  *      (`pool-taken`, `too-many-calls`: LaunchFailureKind) is counted under
  *      that name in every run while its close stands: the job has no
  *      memory, and the name is what tells a person to look. Nothing is sent
@@ -1634,16 +1271,13 @@ export async function checkSettlePreflight(
  *      tickets (those launched in a. included).
  *   c. Closes the empty tickets whose last approval expired at least a minute
  *      ago; their rent goes back to bench_payer.
- *   d. Restarts the position of every live token whose last pull left that
- *      to `reseed`, where the program allows it: where the price isn't back
- *      at the pool's minimum yet, it refuses, and the next run tries again.
- *   e. Collects Bench's half of the trading fees of every live token where
- *      that half has reached 0.01 SOL (`collect_fees`). The owner's half
- *      then waits in the token's SOL vault for their next claim or pull. A
- *      token whose fees can't be read is counted and passed over; f. doesn't
- *      depend on any of them.
- *   f. Forwards Bench's share of the fees to the treasury, once at least
- *      0.05 SOL has collected: what e. just brought in included.
+ *   d. Collects Bench's half of the trading fees of every live token where
+ *      that half has reached 0.01 SOL (`dlmm_collect_fees`). The owner's
+ *      half then waits in the token's SOL vault for their next claim or
+ *      pull. A token whose fees can't be read is counted and passed over;
+ *      e. doesn't depend on any of them.
+ *   e. Forwards Bench's share of the fees to the treasury, once at least
+ *      0.05 SOL has collected: what d. just brought in included.
  *
  * The owners' closes themselves are no step of it: a close runs on a recent
  * blockhash, so one that didn't land can't land later, and there is nothing
@@ -1651,7 +1285,7 @@ export async function checkSettlePreflight(
  * job resent the ones that hadn't landed).
  *
  * - **Dry run:** sends nothing. It lists what a run would do, simulates each
- *   launch (and says how many take two transactions on DLMM Pro), and
+ *   launch (and says how many take two transactions), and
  *   compares the most a run could cost with bench_payer's balance.
  * - **Run:** stops before bench_payer would have spent more than
  *   `maxLamports`, by how far its balance has gone down since the start.
@@ -1690,10 +1324,6 @@ export async function settleSales(
     dueTickets: 0,
     ticketsClosed: 0,
     ticketCloseFailures: 0,
-    pendingRestarts: 0,
-    reseeded: 0,
-    restartsWaiting: 0,
-    reseedFailures: {},
     collectableTokens: 0,
     collectableLamports: 0n,
     feeReadFailures: 0,
@@ -1765,20 +1395,11 @@ export async function settleSales(
 
   /** The sales to launch, the oldest close first. */
   let due: SaleSummary[] = [];
-  /**
-   * The most one launch can take from bench_payer, and what bench_payer must
-   * hold before one is sent: on the AMM the settings send new launches to.
-   * Every launch due goes there: each AMM's launch refuses while the switch
-   * names the other (WrongLaunchAmm).
-   */
-  let launchReserve = LAUNCH_RESERVE_LAMPORTS;
-  let launchMinPayer = LAUNCH_MIN_PAYER_LAMPORTS;
   /** Tokens found live in this run: paid out below even if the node doesn't list their record yet. */
   const nowLive: SaleSummary[] = [];
   /** The unpaid tickets of each token to pay out. */
   let unpaidPerToken: number[] = [];
   let dueTickets: EmptyTicket[] = [];
-  let pendingRestarts: PendingRestart[] = [];
   /** The live tokens to collect Bench's half of the fees from. */
   let collectable: Address[] = [];
   /** Whether the fees are due to be forwarded. */
@@ -1789,9 +1410,7 @@ export async function settleSales(
     programAddress: deps.programAddress,
     send: deps.send,
   });
-  /** What one restart can cost: its fee, at the most its priority fee rises to. */
-  const RESEED_COST = LAMPORTS_PER_SIGNATURE + RESEED_PRIORITY_FEE.maxLamports;
-  /** What one collection can cost: the same, with its own priority fee. */
+  /** What one collection can cost: its fee, at the most its priority fee rises to. */
   const COLLECT_COST =
     LAMPORTS_PER_SIGNATURE + COLLECT_PRIORITY_FEE.maxLamports;
 
@@ -1811,16 +1430,6 @@ export async function settleSales(
     say(
       `closed sales: ${stored.length} (to launch ${due.length}, lapsed ${report.lapsedCloses})`
     );
-    if (due.length > 0) {
-      const configuration = await step("reading the launch settings", () =>
-        readLaunchConfiguration(deps.accounts, programAddress)
-      );
-      if (configuration === undefined) return;
-      if (configuration?.launchAmm === AMM_DLMM_PRO) {
-        launchReserve = DLMM_LAUNCH_RESERVE_LAMPORTS;
-        launchMinPayer = DLMM_LAUNCH_MIN_PAYER_LAMPORTS;
-      }
-    }
 
     if (dryRun) {
       const simulations = { ok: 0, failed: 0 };
@@ -1846,7 +1455,7 @@ export async function settleSales(
     }
 
     for (const sale of due) {
-      if (!(await affords(launchReserve))) break;
+      if (!(await affords(DLMM_LAUNCH_RESERVE_LAMPORTS))) break;
       let outcome: LaunchOutcome;
       try {
         outcome = await launchToken(sale, deps);
@@ -2012,52 +1621,9 @@ export async function settleSales(
     );
   }
 
-  // d. The live tokens whose last pull left its restart to `reseed`.
-  async function restarts() {
-    const pending = await step("listing the pending restarts", () =>
-      deps.listPendingRestarts()
-    );
-    if (!pending) return;
-    pendingRestarts = pending;
-    report.pendingRestarts = pending.length;
-    say(`pending restarts: ${pending.length}`);
-    if (dryRun || pending.length === 0) return;
-
-    for (const restart of pending) {
-      if (!(await affords(RESEED_COST))) break;
-      let outcome: ReseedOutcome;
-      try {
-        outcome = await reseedToken(restart.mint, upkeep());
-      } catch {
-        problems++;
-        count(report.reseedFailures, "unexpected-error");
-        halt("a restart failed unexpectedly");
-        break;
-      }
-      if (outcome.status === "reseeded") report.reseeded++;
-      // The program's own answer while holders haven't sold the price down.
-      else if (outcome.status === "not-yet") report.restartsWaiting++;
-      else if (outcome.status === "failed") {
-        problems++;
-        count(report.reseedFailures, outcome.kind);
-        const reason = STOP_REASONS[outcome.kind];
-        if (reason) {
-          halt(reason);
-          break;
-        }
-      }
-      // "not-pending": restarted since it was listed; nothing to do.
-    }
-    say(
-      `restarts: done ${report.reseeded}, waiting for the price ${report.restartsWaiting}, failed ${total(report.reseedFailures)}`
-    );
-    if (total(report.reseedFailures) > 0)
-      say(`restart failed: ${listed(report.reseedFailures)}`);
-  }
-
-  // e. Bench's half of the fees of every live token, where it is worth a collection.
+  // d. Bench's half of the fees of every live token, where it is worth a collection.
   async function collections() {
-    // Forwarding what has collected (f.) needs none of these reads. So what
+    // Forwarding what has collected (e.) needs none of these reads. So what
     // can't be listed or read here is this step's own problem, counted, and
     // the job goes on. No error's text is printed: it could name the RPC.
     let live: TokenRef[];
@@ -2148,7 +1714,7 @@ export async function settleSales(
       say(`collection failed: ${listed(report.collectionFailures)}`);
   }
 
-  // f. Bench's share of the fees, to the treasury.
+  // e. Bench's share of the fees, to the treasury.
   async function fees() {
     const collected = await step("reading the collected fees", () =>
       readCollectedFees(upkeep())
@@ -2213,9 +1779,8 @@ export async function settleSales(
       ...unpaidPerToken,
     ];
     let cost =
-      BigInt(due.length) * launchReserve +
+      BigInt(due.length) * DLMM_LAUNCH_RESERVE_LAMPORTS +
       BigInt(dueTickets.length) * LAMPORTS_PER_SIGNATURE +
-      BigInt(pendingRestarts.length) * RESEED_COST +
       BigInt(collectable.length) * COLLECT_COST +
       (sweepDue ? LAMPORTS_PER_SIGNATURE : 0n);
     for (const depositors of ticketsPerToken) {
@@ -2231,7 +1796,7 @@ export async function settleSales(
     );
     const covered =
       startBalance >= cost &&
-      (due.length === 0 || startBalance >= launchMinPayer);
+      (due.length === 0 || startBalance >= DLMM_LAUNCH_MIN_PAYER_LAMPORTS);
     if (!covered) {
       problems++;
       say("bench_payer's balance doesn't cover it");
@@ -2241,7 +1806,6 @@ export async function settleSales(
   await launches();
   if (!halted()) await payouts();
   if (!halted()) await tickets();
-  if (!halted()) await restarts();
   if (!halted()) await collections();
   if (!halted()) await fees();
   if (dryRun) {
@@ -2269,11 +1833,9 @@ export async function settleSales(
 
 export const SETTLE_SALES_USAGE = `Settles what the closes left unfinished: launches every closed sale, pays out
 the depositors of every live token, and closes the empty tickets whose approval
-has expired. Then what pulls leave:
-it restarts the positions the program lets it restart (reseed). Then the fees:
-it collects Bench's half from every live token where that half has reached
-0.01 SOL (collect_fees), and forwards Bench's share to the treasury once
-0.05 SOL has collected.
+has expired. Then the fees: it collects Bench's half from every live token
+where that half has reached 0.01 SOL (dlmm_collect_fees), and forwards Bench's
+share to the treasury once 0.05 SOL has collected.
 
   npm run settle-sales -- --dry-run
   npm run settle-sales -- --run --max-sol <SOL>

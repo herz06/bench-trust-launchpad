@@ -11,7 +11,7 @@
  *   of `STEP_SQRT_PRICE_BPS`: at the start market cap × (1 + k × step)², so
  *   the steps are equal in the square root of the market cap. After a pull
  *   the price is back at the start, and so is the fee.
- * - **The split:** Meteora takes 20% of each fee, as on DAMM v2; the
+ * - **The split:** Meteora takes 20% of each fee (a launch pool's cut); the
  *   position's 80% is the owner's and Bench's, half each: 40% of the fee to
  *   each (through a config of Bench's it would have been 10% and 45% each).
  *

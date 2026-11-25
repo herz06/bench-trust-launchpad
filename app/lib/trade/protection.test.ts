@@ -7,10 +7,7 @@
  *   bun test --conditions=react-server app/lib/trade/protection.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import { getBase64Encoder } from "@solana/kit";
-import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
 import { quoteBuyOn, quoteSellOn, type TradePool } from "../amm/trade";
-import { decodeDammPool, type DammPool } from "../damm-pool";
 import type { DlmmBenchPool } from "../dlmm/pool";
 import { poolNamed } from "../dlmm/test-pools";
 import {
@@ -26,7 +23,6 @@ import {
   sandwichSize,
   tipToCount,
 } from "./protection";
-import { quoteBuy } from "./quote";
 
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -39,21 +35,6 @@ const BELOW_STEP = poolNamed("below-fee-step-1");
 const AT_STEP = poolNamed("fee-step-1");
 /** From the schedule's last step on, at the 0.36% floor. */
 const FLOOR = poolNamed("fee-step-19");
-
-/**
- * DAMM v2's case alone, which a DLMM Pro pool can't be: a pool whose fee
- * Bench doesn't quote. On DLMM Pro such a pool never reads as a Bench pool
- * (app/lib/dlmm/pool.ts: benchPoolOf), so nothing is ever asked of it here.
- */
-function poolBefore(note: string): DammPool {
-  const vector = golden.vectors.find((one) => one.note === note);
-  if (!vector) throw new Error(`No vector "${note}"`);
-  return decodeDammPool(new Uint8Array(getBase64Encoder().encode(vector.pool)));
-}
-/** A launch of the 50 SOL template at its opening price: 50 SOL deep, at the 1.5% fee. */
-const OPENING = poolBefore("buy for 0.001 SOL");
-/** A pool whose fee Bench can't quote: one with DAMM v2's dynamic fee. */
-const NOT_BENCH = { ...OPENING, dynamicFee: true };
 
 /** A band as Bench's server could give it: 0.00001 to 0.00009 SOL. */
 const BAND: TradeProtectionConfig = {
@@ -91,18 +72,6 @@ describe("the size at which wrapping a trade pays a bot (sandwichSize)", () => {
     expect(largeTradeFrom(FLOOR)).toBe(5_642_042_554n);
     // Half of 3,740,045,975 is 1,870,022,987.5: rounded up.
     expect(largeTradeFrom(AT_STEP)).toBe(1_870_022_988n);
-  });
-
-  test("a pool whose fee Bench doesn't quote has none, and nothing on it goes privately", () => {
-    expect(() => sandwichSize(NOT_BENCH)).toThrow("Not a Bench pool");
-    expect(largeTradeFrom(NOT_BENCH)).toBeNull();
-    const quote = quoteBuy(OPENING, 1_000n * 1_000_000_000n)!;
-    expect(
-      protectionFor({ pool: NOT_BENCH, side: "buy", quote, config: BAND })
-    ).toBeNull();
-    expect(
-      tipToCount({ pool: NOT_BENCH, lamports: quote.amountIn, config: BAND })
-    ).toBe(0n);
   });
 });
 

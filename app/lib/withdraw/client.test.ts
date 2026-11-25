@@ -36,7 +36,8 @@ const MIN = 650_240n;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const UPGRADEABLE_LOADER =
   "BPFLoaderUpgradeab1e11111111111111111111111" as Address;
-const DAMM_V2 = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
+/** A program that owns pools. */
+const POOL_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
 const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
 const DESTINATION = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
 const BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N" as Blockhash;
@@ -293,9 +294,9 @@ describe("a withdrawal from the press of the button to its confirmation", () => 
     expect(
       await refused({ [DESTINATION]: holding(1n, UPGRADEABLE_LOADER) })
     ).toBe("program");
-    expect(await refused({ [DESTINATION]: holding(8_630_400n, DAMM_V2) })).toBe(
-      "not_a_wallet"
-    );
+    expect(
+      await refused({ [DESTINATION]: holding(8_630_400n, POOL_PROGRAM) })
+    ).toBe("not_a_wallet");
     expect(await refused({ [DESTINATION]: null }, { lamports: MIN - 1n })).toBe(
       "new_wallet_too_small"
     );

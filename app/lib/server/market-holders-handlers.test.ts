@@ -488,8 +488,8 @@ describe("a token's holders from the server's holders book", () => {
   async function accountsOnChain(): Promise<TokenAccountOfMint[]> {
     const own = await findOwnTokenAccounts({ mint: MINT, pool: POOL });
     return [
-      // The pool's token vault, Bench's token vault and payout vault, and
-      // the pool's two reward vaults: whoever their owner is, no holders.
+      // Bench's token vault and payout vault, and DLMM Pro's reserve of
+      // the token: whoever their owner is, no holders.
       ...own.map((address, n) => ({
         address,
         owner: addressOf(9, n),
@@ -508,7 +508,7 @@ describe("a token's holders from the server's holders book", () => {
 
   test("the pool's and Bench's own accounts are no holders; a wallet's accounts add up; equal amounts in the order of the wallets' addresses", async () => {
     const own = await findOwnTokenAccounts({ mint: MINT, pool: POOL });
-    expect(own).toHaveLength(6);
+    expect(own).toHaveLength(3);
     const book = createHoldersBook({
       rpc: { tokenAccountsOfMint: () => accountsOnChain() },
       now: () => START,

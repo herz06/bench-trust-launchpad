@@ -18,7 +18,6 @@ import {
   type V1TransactionConfig,
 } from "@solana/kit";
 import {
-  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_SALE_DISCRIMINATOR,
   findGlobalPda,
@@ -45,7 +44,7 @@ import {
 import { closableFrom } from "../market/sale";
 import type { MessageSigner } from "./bench-payer";
 import { DLMM_LAUNCH_MIN_PAYER_LAMPORTS } from "./dlmm-launch-chain";
-import { effectivePhase, LAUNCH_MIN_PAYER_LAMPORTS } from "./launch-chain";
+import { effectivePhase } from "./launch-chain";
 import { decodeWireTransaction, malformedV1Message } from "./pull-key-relay";
 import { EXPIRY_GRACE_MS, type PullSubmitter } from "./pull-submitter";
 import {
@@ -105,29 +104,14 @@ export const CLOSE_SALE_FEE_LAMPORTS = 2n * LAMPORTS_PER_SIGNATURE;
 /**
  * What bench_payer must hold before an owner may close: the launch follows
  * within seconds and can't wait for a top-up. So it is what the launcher
- * itself asks for before it sends a launch (LAUNCH_MIN_PAYER_LAMPORTS: the
- * 0.05 SOL the launch lends DAMM v2's new accounts and gets back in part, and
- * what it costs in the end), and the close's own fee on top. A close that
- * passes here doesn't leave its launch waiting for SOL, unless other
- * launches spend it in between.
+ * itself asks for before it sends a launch (DLMM_LAUNCH_MIN_PAYER_LAMPORTS:
+ * the 0.05 SOL it lends DLMM Pro's new accounts and gets back, and what it
+ * costs in the end), and the close's own fee on top. A close that passes
+ * here doesn't leave its launch waiting for SOL, unless other launches
+ * spend it in between.
  */
 export const MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE =
-  LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS;
-
-/**
- * The same for the AMM the global settings send new launches to
- * (`launchAmm`, as `set_launch_amm` set it): MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE
- * on DAMM v2, and on DLMM Pro what the launcher asks for before a DLMM Pro
- * launch (DLMM_LAUNCH_MIN_PAYER_LAMPORTS: the 0.05 SOL it lends DLMM Pro's
- * new accounts and gets back, and what it costs in the end), with the
- * close's fee on top. Any other value is read as DAMM v2, as before DLMM
- * Pro: no launch runs on it anyway.
- */
-export function minBenchPayerLamportsToClose(launchAmm: number): bigint {
-  return launchAmm === AMM_DLMM_PRO
-    ? DLMM_LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS
-    : MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE;
-}
+  DLMM_LAUNCH_MIN_PAYER_LAMPORTS + CLOSE_SALE_FEE_LAMPORTS;
 
 /** How long the relay's answer waits for the launch; a slower launch is reported as pending. */
 export const LAUNCH_WAIT_MS = 30_000;
@@ -468,10 +452,8 @@ async function checkClosePreconditions(
       "no_pull_key",
       "Register your passkey first: no token goes live without one"
     );
-  // The launch that follows goes to the AMM the settings name now.
-  if (
-    (payer?.lamports ?? 0n) < minBenchPayerLamportsToClose(settings.launchAmm)
-  )
+  // The launch that follows is on DLMM Pro.
+  if ((payer?.lamports ?? 0n) < MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE)
     throw new CloseSaleError(
       "payer_low",
       "Bench can't pay for launches right now; try again later"

@@ -22,6 +22,7 @@
  */
 import { FRAMED_APPROVAL_REFUSAL } from "../pull-keys/encoding";
 import type { PullOutcome } from "../pull/client";
+import { RETIRED_TOKEN_TEXT } from "./screen";
 
 export type MyTokenAction = "close" | "claim" | "pull";
 export type MyTokenStage = "preparing" | "signing" | "confirming";
@@ -142,6 +143,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "owner_below_rent",
     "below_minimum",
     "claims_ended",
+    "retired",
     "payer_low",
     "bad_transaction",
     "not_own_wallet",
@@ -157,7 +159,7 @@ const REFUSED_AT_RELAY: Record<MyTokenAction, ReadonlySet<string>> = {
     "no_wallet",
     "no_token",
     "not_live",
-    "restart_pending",
+    "retired",
     "bad_transaction",
     "not_own_wallet",
     "simulation_failed",
@@ -307,9 +309,11 @@ function refusalText(action: MyTokenAction, code: string): string {
       return "What is waiting is below the 0.00001 SOL a claim is made from.";
     case "claims_ended":
       return "Your pool was opened to everyone: fees can no longer be claimed.";
+    // A token launched when Bench also launched on another AMM: the relays'
+    // refusal, in My Token's own sentence for it.
+    case "retired":
+      return RETIRED_TOKEN_TEXT;
     // The pull.
-    case "restart_pending":
-      return "Your last pull's restart is still owed: no pull until it has run.";
     case "not_sent":
       return "Bench couldn't hand the pull over, so nothing happened. Press Pull again.";
     case "too_slow":

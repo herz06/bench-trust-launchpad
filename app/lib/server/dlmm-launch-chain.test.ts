@@ -12,7 +12,6 @@ import {
   type ReadonlyUint8Array,
 } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   DLMM_CREATE_POOL_DISCRIMINATOR,
@@ -108,6 +107,8 @@ import {
 const SOL = 1_000_000_000n;
 const NOW = 1_800_000_000n;
 const URI = `https://arweave.net/${"L".repeat(43)}`;
+/** The AMM a retired token's launch record names, and the switch's value before DLMM Pro. */
+const RETIRED_AMM = 0;
 
 // ---------------------------------------------------------------- what the record says DLMM Pro was called with
 
@@ -647,7 +648,7 @@ describe("what the launcher reads of the DLMM Pro settings and a token's record"
     const settings = await readLaunchSettings(chain.reader);
     expect(await readLaunchConfiguration(chain.reader)).toEqual({
       settings: settings!,
-      launchAmm: AMM_DAMM_V2,
+      launchAmm: RETIRED_AMM,
     });
     await setLaunchAmm(chain, AMM_DLMM_PRO);
     expect(await readLaunchConfiguration(chain.reader)).toEqual({
@@ -946,7 +947,7 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
     });
   });
 
-  test("read as a DLMM Pro launch, a launch record that names DAMM v2 fails launch-record alone", async () => {
+  test("read as a DLMM Pro launch, a retired token's launch record fails launch-record alone", async () => {
     const { chain, owner, mint } = await launchedChain("launch-2");
     const at = await benchAddress(LAUNCH_SEED, mint);
     const account = chain.accounts.get(at)!;
@@ -955,7 +956,7 @@ describe("verifyDlmmLaunch on what the real program's launches left", () => {
       data: Uint8Array.from(
         getLaunchRecordEncoder().encode({
           ...getLaunchRecordDecoder().decode(account.data),
-          amm: AMM_DAMM_V2,
+          amm: RETIRED_AMM,
         })
       ),
     });

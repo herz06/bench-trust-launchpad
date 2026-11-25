@@ -22,7 +22,6 @@ import {
 } from "@solana/kit";
 import record from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   findTokenNumberPda,
@@ -36,14 +35,10 @@ import {
 import { decodeDlmmPool, DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import { findDlmmRangeTickArrays } from "../dlmm/addresses";
 import { benchPoolOf, inspectBenchPool } from "../dlmm/pool";
-import { isDlmmPool } from "../amm/trade";
+
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { stateNamed } from "../dlmm/test-pools";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
+import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import {
   loadTradeState,
   type TradeChainAccount,
@@ -454,16 +449,15 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     const state = await loadTradeState(chain(world).reader, inputOf(at));
     expect(state?.pool).toEqual(benchOf(at)!);
     const pool = state!.pool;
-    expect(isDlmmPool(pool) && pool.opened).toBeTrue();
+    expect(pool.opened).toBeTrue();
   });
 
   test("no state where the pool account isn't DLMM Pro's pool; nothing is kept of it, and nothing more is asked", async () => {
     const at = launched("launch-3");
     const notAPool: Array<TradeChainAccount | null> = [
       null,
-      // Another program's, DAMM v2's among them.
+      // Another program's.
       { ...at.accounts.pool, owner: OTHER },
-      { ...at.accounts.pool, owner: DAMM_V2_PROGRAM_ADDRESS },
       // DLMM Pro's, but not a pool.
       at.accounts.floor,
       dlmm(at.accounts.pool.data.slice(0, 500)),
@@ -485,37 +479,6 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       await loadTradeState(reader, inputOf(at, { member: null }))
     ).not.toBeNull();
     expect(asked[0]).toEqual([at.pool, number, launch]);
-  });
-
-  test("no state where the launch record doesn't name this pool on DLMM Pro", async () => {
-    const at = launched("launch-4");
-    const other = launched("launch-5");
-    const wrong: Array<{ pool?: Address; amm?: number; mint?: Address }> = [
-      // Another pool, a real Bench pool of DLMM Pro among them.
-      { pool: OTHER },
-      { pool: other.pool },
-      // This pool, recorded on DAMM v2: a DLMM Pro pool isn't DAMM v2's.
-      { amm: AMM_DAMM_V2 },
-      // An AMM this app has no code for.
-      { amm: 2 },
-      // Another token's record.
-      { mint: other.mint },
-    ];
-    for (const fields of wrong) {
-      const { world, number, launch } = await worldOf(at, {}, fields);
-      const { reader, asked } = chain(world);
-      expect(await loadTradeState(reader, inputOf(at))).toBeNull();
-      expect(asked).toHaveLength(1);
-      expect(asked[0].slice(0, 3)).toEqual([at.pool, number, launch]);
-    }
-    // A route that names another token's number, or a number with no token.
-    const { world } = await worldOf(at);
-    expect(
-      await loadTradeState(
-        chain(world).reader,
-        inputOf(at, { number: NUMBER + 1 })
-      )
-    ).toBeNull();
   });
 
   test("no state where the launch record names another pool, another token or an AMM byte the program never writes", async () => {
@@ -547,6 +510,16 @@ describe("what a trade on DLMM Pro is worked out from", () => {
         inputOf(at, { number: NUMBER + 1 })
       )
     ).toBeNull();
+  });
+
+  test("a retired token, whose launch record names the AMM Bench left: no state, nothing is built, and nothing more is asked", async () => {
+    const at = launched("launch-4");
+    // 0: what devnet's retired tokens' launch records name.
+    const { world, number, launch } = await worldOf(at, {}, { amm: 0 });
+    const { reader, asked } = chain(world);
+    expect(await loadTradeState(reader, inputOf(at))).toBeNull();
+    expect(asked).toHaveLength(1);
+    expect(asked[0].slice(0, 3)).toEqual([at.pool, number, launch]);
   });
 
   test("the recorded empty pool, that a pull left with nothing in it: no state, today's request and the one with the tick arrays, and later one", async () => {
@@ -641,7 +614,7 @@ describe("what a trade on DLMM Pro is worked out from", () => {
       pool: second.pool,
     });
     const pool = state!.pool;
-    expect(isDlmmPool(pool) && pool.address).toBe(second.pool);
+    expect(pool.address).toBe(second.pool);
   });
 
   test("an answer that doesn't line up with the question is no answer, on the second read too", async () => {

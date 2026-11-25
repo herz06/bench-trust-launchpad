@@ -2,6 +2,7 @@ import { SECRET_RPC_URL } from "./test-env";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import {
+  afterAll,
   afterEach,
   beforeAll,
   beforeEach,
@@ -23,7 +24,7 @@ import type {
 } from "../market/types";
 import { CLUSTERS } from "./env";
 import type { HoldersRead } from "./holders-book";
-import type { SaleSummary } from "./launch-chain";
+import { forgetRetiredMints, type SaleSummary } from "./launch-chain";
 import {
   handleMarketToken,
   type MarketTokenDependencies,
@@ -108,6 +109,11 @@ import type { StoredTokenEvent, WatchTransaction } from "./token-events-types";
 /** What the runtime wrote to the error log. */
 let errors: string[];
 let spies: ReturnType<typeof spyOn>[];
+
+// The scan for retired tokens is kept for the process (launch-chain.ts:
+// listRetiredMints): this file starts and ends as a new process would.
+beforeAll(() => forgetRetiredMints());
+afterAll(() => forgetRetiredMints());
 
 beforeEach(() => {
   errors = [];
@@ -677,9 +683,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       });
       expect(node.calls).toHaveLength(0);
 
-      // The list: found through the node's index, read again directly, then
-      // the launch records, the tokens' DLMM Pro records, then each token's
-      // pool, its two tick arrays and its vault.
+      // The list: found through the node's index, read again directly; every
+      // launch record found and read the same way, once for the process, to
+      // leave out the retired tokens; then the live tokens' launch records,
+      // the tokens' DLMM Pro records, then each token's pool, its two tick
+      // arrays and its vault.
       response = await tokensRoute();
       expect(response.status).toBe(200);
       expect(response.headers.get("cache-control")).toBe(
@@ -752,6 +760,8 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       expect(methods(node.calls)).toEqual([
         "getProgramAccounts",
         "getMultipleAccounts",
+        "getProgramAccounts",
+        "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -780,7 +790,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         // come all the same, without the list of pulls.
         pullHistory: null,
       });
-      expect(methods(node.calls).slice(5)).toEqual(["getProgramAccounts"]);
+      expect(methods(node.calls).slice(7)).toEqual(["getProgramAccounts"]);
       expect(errors).toEqual(["[market] pulls: unreadable"]);
       errors.length = 0;
       // A token whose sale is still open isn't live, and has no numbers:
@@ -837,7 +847,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // program's settings and, since they send launches to DLMM Pro,
       // Bench's DLMM Pro settings, and the owner's token state for whoever
       // tells whose wallet that is. No holders: it has none yet.
-      expect(methods(node.calls).slice(6).sort()).toEqual([
+      expect(methods(node.calls).slice(8).sort()).toEqual([
         "getAccountInfo",
         "getAccountInfo",
         "getMultipleAccounts",
@@ -848,14 +858,14 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // Asked again within its five seconds, by however many: nothing is read.
       for (let i = 0; i < 20; i++)
         expect((await tokenRoute("31")).status).toBe(200);
-      expect(node.calls).toHaveLength(10);
+      expect(node.calls).toHaveLength(12);
       // A number without a token is the list's to refuse: nothing is read.
       response = await tokenRoute("32");
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({
         error: { code: "not_found", message: "No token has this number" },
       });
-      expect(node.calls).toHaveLength(10);
+      expect(node.calls).toHaveLength(12);
 
       // Five seconds on, after a buy of TT 12: the numbers are read again
       // (two requests), the list isn't; and TT 12's holders are read.
@@ -869,7 +879,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       );
       expect(bought.token.atMinimum).toBe(false);
       expect(bought.holders).toBe(0);
-      expect(methods(node.calls).slice(10)).toEqual([
+      expect(methods(node.calls).slice(12)).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getProgramAccounts",
@@ -908,7 +918,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // The live tokens' numbers, which are five seconds old (two
       // requests), then the sales' token states again and its owner's
       // token state. The settings aren't a minute old.
-      expect(methods(node.calls).slice(13).sort()).toEqual([
+      expect(methods(node.calls).slice(15).sort()).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -920,11 +930,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       const live31 = (await response.json()) as MarketLiveTokenPayload;
       expect(live31.token.mint).toBe(launched.mint);
       expect(live31.sale).toBeNull();
-      // The list of every token twice, and the holders of TT 7, TT 12 and
-      // TT 31 once each.
+      // The list of every token twice, the launch records once for the
+      // process, and the holders of TT 7, TT 12 and TT 31 once each.
       expect(
         methods(node.calls).filter((method) => method === "getProgramAccounts")
-      ).toHaveLength(5);
+      ).toHaveLength(6);
       // Nothing failed but the database's reads: the list of pulls once for
       // TT 12 and once for TT 31, whose wallet TT 31's owner's is, and the
       // lookup of the tokens' owners, which is tried again after a minute.
@@ -2464,7 +2474,10 @@ describe("what one visitor can set off, asking for every sale in turn", () => {
         asked.searches.push({ mint, at: state.time });
         return [];
       },
-      startingMarketCap: async () => RECORDED_M0,
+      launchTemplate: async () => ({
+        startingMarketCap: RECORDED_M0,
+        dlmmTickSpacing: 32,
+      }),
     };
     const sale = createSaleDependencies({
       sale: snapshots.sale,

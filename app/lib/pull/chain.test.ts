@@ -157,7 +157,8 @@ function chain() {
         )
       );
     },
-    async record(fields: { restartPending?: boolean; pulls?: number } = {}) {
+    /** A retired token's launch record: it names the AMM Bench left (0), as devnet's retired tokens' do. */
+    async retiredRecord(fields: { pulls?: number } = {}) {
       const [at] = await getProgramDerivedAddress({
         programAddress: BENCH_PROGRAM_ADDRESS,
         seeds: [LAUNCH_SEED, getAddressEncoder().encode(mint)],
@@ -175,7 +176,7 @@ function chain() {
             bump: 255,
             payoutVaultBump: 255,
             positionNftMintBump: 255,
-            restartPending: fields.restartPending ?? false,
+            restartPending: false,
             pulls: fields.pulls ?? 0,
             lastPullAt: 0n,
             amm: 0,
@@ -407,6 +408,20 @@ describe("loadPullInput", () => {
     }
   });
 
+  test("a retired token: its own status with its pulls, and nothing more is asked (no keys, blockhash or wallet)", async () => {
+    const c = chain();
+    await c.token(SalePhase.Live);
+    await c.retiredRecord({ pulls: 3 });
+    await c.keys();
+    c.wallet(2_000_000n);
+    expect(await loadPullInput(c.reader, config, owner)).toEqual({
+      status: "retired",
+      mint,
+      pulls: 3,
+    });
+    expect(c.blockhashes()).toBe(0);
+  });
+
   test("a live token whose launch record can't be read isn't treated as live", async () => {
     const c = chain();
     await c.token(SalePhase.Live);
@@ -416,20 +431,6 @@ describe("loadPullInput", () => {
       mint,
       sale: null,
     });
-  });
-
-  test("while a restart is owed no pull is offered", async () => {
-    const c = chain();
-    await c.token(SalePhase.Live);
-    await c.record({ restartPending: true, pulls: 1 });
-    await c.keys();
-    expect(await loadPullInput(c.reader, config, owner)).toEqual({
-      status: "restart-pending",
-      mint,
-      pool,
-      pulls: 1,
-    });
-    expect(c.blockhashes()).toBe(0);
   });
 
   test("without a registered key there is nothing to approve with", async () => {

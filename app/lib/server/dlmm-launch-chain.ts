@@ -92,9 +92,8 @@ import type { AccountReader, ChainAccount } from "./token-chain";
 /**
  * A launch on Meteora DLMM Pro, as Bench's server sends and reads it back
  * (docs/dlmm-pro.md, section 2, item 2; docs/creator-withdrawal-model.md,
- * Presale and launch 3 and Launch reliability). The DAMM v2 launch is
- * launch-chain.ts; the launcher (launcher.ts) chooses between the two by the
- * switch in the global settings.
+ * Presale and launch 3 and Launch reliability). The launcher (launcher.ts)
+ * sends it.
  *
  * A DLMM Pro launch is two instructions, both permissionless and both for a
  * sale the owner has closed:
@@ -158,8 +157,8 @@ export const DLMM_LAUNCH_RENT_BUDGET_LAMPORTS = 50_000_000n;
 /**
  * What a DLMM Pro launch costs its payer once the unused budget is back: the
  * rent of DLMM Pro's accounts, the token's DLMM Pro record, the launch record
- * and the payout vault. 0.0340 SOL in the program's tests, against 0.0196 on
- * DAMM v2; the payout vault's rent comes back when the payouts complete.
+ * and the payout vault. 0.0340 SOL in the program's tests; the payout
+ * vault's rent comes back when the payouts complete.
  * The two token accounts the first step shows DLMM Pro cost nothing: the
  * step closes them again. Rounded up.
  */
@@ -174,8 +173,7 @@ export const DLMM_LAUNCH_COST_LAMPORTS = 35_000_000n;
  * has back when the step closes them. With the highest priority fee on both
  * transactions a launch can have sent by then, that stays under 0.06 SOL, so
  * this also covers the fees and leaves the payer's own account rent-exempt.
- * DAMM v2's is LAUNCH_MIN_PAYER_LAMPORTS (launch-chain.ts); the close relay
- * asks for the one of the AMM new launches go to.
+ * The close relay asks for it too (close-sale-relay.ts).
  */
 export const DLMM_LAUNCH_MIN_PAYER_LAMPORTS =
   DLMM_LAUNCH_RENT_BUDGET_LAMPORTS + DLMM_LAUNCH_COST_LAMPORTS;

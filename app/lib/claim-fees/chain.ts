@@ -4,7 +4,7 @@
  * pool, the program's position in it, the token's SOL vault, the program's
  * fee account and the owner's wallet.
  *
- *   loadClaimable(reader, programId, { owner, mint, pool }) → Claimable | null
+ *   loadClaimable(reader, programId, { owner, mint, pool, dlmm }) → Claimable | null
  *
  * It asks the browser's RPC only, never Bench. Bench's backend reads the same
  * accounts itself before it pays for a claim (app/lib/server/fee-chain.ts),
@@ -14,15 +14,11 @@
  */
 import { createSolanaRpc, getBase64Encoder, type Address } from "@solana/kit";
 import { findBenchFeesPda } from "../../generated/bench";
-import { decodeDammPool, decodeDammPosition } from "../damm-pool";
 import {
   findDlmmTokenAccounts,
   type DlmmPoolAccounts,
 } from "../dlmm/bench-addresses";
 import { dlmmFeeAccountsOf, dlmmFeesOf } from "../dlmm/fee-read";
-import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
-import { findPullAccounts } from "../pull/accounts";
-import { unclaimedFees } from "./claimable";
 import {
   claimRefusal,
   previewFees,
@@ -98,18 +94,19 @@ export type Claimable = FeePreview & {
 };
 
 /**
- * What `claim_fees` would pay `token.owner` right now. `pool` is the one in
- * the token's launch record. null if the pool or the position isn't DAMM
- * v2's, which a live token's always are.
+ * What `dlmm_claim_fees` would pay `token.owner` right now, read from the
+ * pool, its two tick arrays, the position, the SOL vault, Bench's fee
+ * account and the owner's wallet in one request (app/lib/dlmm/fee-read.ts).
+ * `pool` is the one in the token's launch record, and `dlmm` its pool's
+ * accounts as its DLMM Pro record names them. null without them (nothing
+ * is read), and if the pool or the position isn't DLMM Pro's and the
+ * token's.
  *
- * A token on DLMM Pro (`dlmm`: its pool's accounts as its DLMM Pro record
- * names them) is read the same way, from its pool, its two tick arrays, the
- * position, the SOL vault, Bench's fee account and the owner's wallet in one
- * request (app/lib/dlmm/fee-read.ts). A pool DLMM Pro opened earns the
- * owner no more fees: a claim of it makes no call into the pool and pays
- * only what waits in the token's SOL vault (their half of fees Bench
- * collected before, payouts their wallet couldn't take). It is refused with
- * `claims_ended` only where nothing waits; otherwise the usual rules apply.
+ * A pool DLMM Pro opened earns the owner no more fees: a claim of it makes
+ * no call into the pool and pays only what waits in the token's SOL vault
+ * (their half of fees Bench collected before, payouts their wallet couldn't
+ * take). It is refused with `claims_ended` only where nothing waits;
+ * otherwise the usual rules apply.
  */
 export async function loadClaimable(
   reader: FeeChainReader,
@@ -118,52 +115,17 @@ export async function loadClaimable(
     owner: Address;
     mint: Address;
     pool: Address;
+    // Optional only because the end-to-end tests (tests/dlmm-e2e) pass what
+    // a page read, which may be nothing.
     dlmm?: DlmmPoolAccounts | null;
   }
 ): Promise<Claimable | null> {
-  if (token.dlmm)
-    return await loadDlmmClaimable(reader, programId, {
-      owner: token.owner,
-      mint: token.mint,
-      dlmm: token.dlmm,
-    });
-  const accounts = await findPullAccounts(token, { programAddress: programId });
-  const [[pool, position, saleVault, benchFees, wallet], rentMinimum] =
-    await Promise.all([
-      reader.accounts([
-        token.pool,
-        accounts.position,
-        accounts.saleVault,
-        accounts.benchFees,
-        token.owner,
-      ]),
-      reader.rentMinimum(),
-    ]);
-  if (
-    !pool ||
-    !position ||
-    pool.owner !== DAMM_V2_PROGRAM_ADDRESS ||
-    position.owner !== DAMM_V2_PROGRAM_ADDRESS
-  )
-    return null;
-  const decoded = decodeDammPosition(position.data);
-  if (decoded.pool !== token.pool) return null;
-  const preview = previewFees({
-    // What the position hasn't claimed, as DAMM v2 counts it.
-    fees: unclaimedFees(decodeDammPool(pool.data), decoded).lamports,
-    saleVaultLamports: saleVault?.lamports ?? 0n,
-    benchFeesLamports: benchFees?.lamports ?? 0n,
-    rentMinimum,
+  if (!token.dlmm) return null;
+  return await loadDlmmClaimable(reader, programId, {
+    owner: token.owner,
+    mint: token.mint,
+    dlmm: token.dlmm,
   });
-  const walletLamports = wallet?.lamports ?? 0n;
-  const refusal = claimRefusal(preview.owner, walletLamports, rentMinimum);
-  return {
-    ...preview,
-    walletLamports,
-    rentMinimum,
-    refusal,
-    payable: refusal === null,
-  };
 }
 
 /** `loadClaimable` for a token on DLMM Pro. */

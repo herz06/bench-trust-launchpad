@@ -25,6 +25,8 @@ import {
 import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
   BENCH_PROGRAM_ADDRESS,
+  getLaunchRecordDecoder,
+  getLaunchRecordEncoder,
   getTokenStateDecoder,
   getTokenStateEncoder,
   SalePhase,
@@ -37,14 +39,7 @@ import {
   DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../dlmm/pull";
 import { getSecp256r1Instruction } from "../pull-keys/encoding";
-import { findPullAccounts } from "../pull/accounts";
 import { getTipInstruction, MAX_TIP_LAMPORTS } from "../pull/jito";
-import {
-  buildPullTransaction,
-  buildWithdrawAllInstruction,
-  PULL_COMPUTE_UNIT_LIMIT,
-  PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-} from "../pull/transactions";
 import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import { SECP256R1_PROGRAM_ADDRESS } from "./pull-key-relay";
 import {
@@ -60,10 +55,8 @@ import {
   BLOCKHASH,
   decode,
   LIFETIME,
-  liveToken,
   newKeys,
   PAYER_LAMPORTS,
-  setup,
   signAs,
   SYSTEM_PROGRAM,
   TIP,
@@ -72,9 +65,7 @@ import { rentFor } from "./test-token-chain";
 
 /**
  * The pull relay (pull-relay.ts) for a member whose live token is on DLMM
- * Pro (test-dlmm-pull.ts: setupDlmm). The five tests that still build a
- * DAMM v2 token (test-pull.ts: setup) are DAMM v2's own: each has its DLMM
- * Pro twin here or in pull-relay.dlmm.test.ts.
+ * Pro (test-dlmm-pull.ts: setupDlmm).
  */
 type DlmmSetup = Awaited<ReturnType<typeof setupDlmm>>;
 
@@ -102,8 +93,9 @@ function handBuilt(
   const config =
     options.config === undefined
       ? {
-          computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
-          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          computeUnitLimit: DLMM_PULL_COMPUTE_UNIT_LIMIT,
+          loadedAccountsDataSizeLimit:
+            DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
         }
       : options.config;
   const message =
@@ -253,13 +245,6 @@ describe("relaying a pull", () => {
       expect(error.status).toBe(503);
     }
   });
-
-  test("where pulls go through Jito, the pull carries the tip", async () => {
-    const s = await setup({ tip: true });
-    const result = await s.relay(await s.pull());
-    expect(result.status).toBe("landed");
-    expect(s.submissions).toHaveLength(1);
-  });
 });
 
 describe("what the relay refuses before anything is signed", () => {
@@ -293,47 +278,6 @@ describe("what the relay refuses before anything is signed", () => {
     const s = await setupDlmm();
     await refused(s.relay("not base64 !!"), "bad_transaction");
     await refused(s.relay("AAAA"), "bad_transaction");
-    untouched(s);
-  });
-
-  test("a wallet without a token, with one that hasn't launched, or with a restart pending", async () => {
-    const s = await setup();
-    const wire = await s.pull();
-    const a = await findPullAccounts({
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-    });
-
-    const record = s.chain.accounts.get(a.launchRecord)!;
-    const state = s.chain.accounts.get(a.tokenState)!;
-    s.chain.accounts.delete(a.tokenState);
-    await refused(s.relay(wire), "no_token");
-
-    for (const phase of [SalePhase.Open, SalePhase.Closed]) {
-      s.chain.set({
-        ...state,
-        data: Uint8Array.from(
-          getTokenStateEncoder().encode({
-            ...getTokenStateDecoder().decode(state.data),
-            phase,
-          })
-        ),
-      });
-      await refused(s.relay(wire), "not_live");
-    }
-
-    // Live, but its record is missing: not something a launch leaves.
-    s.chain.set(state);
-    s.chain.accounts.delete(a.launchRecord);
-    await refused(s.relay(wire), "not_live");
-
-    s.chain.set(record);
-    await liveToken(s.chain, s.member.address, s.mint, s.pool, {
-      restartPending: true,
-    });
-    await refused(s.relay(wire), "restart_pending");
-    expect(s.simulated).toHaveLength(0);
     untouched(s);
   });
 
@@ -380,6 +324,31 @@ describe("what the relay refuses before anything is signed", () => {
     expect((await s.relay(wire)).status).toBe("landed");
     expect(s.simulated).toHaveLength(1);
     expect(s.payer.signed).toHaveLength(1);
+  });
+
+  test("a retired token, whose launch record names the AMM Bench left: refused as retired, before anything is simulated or signed", async () => {
+    const s = await setupDlmm();
+    const wire = await s.pull();
+    const a = await findDlmmTokenAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+    });
+    const record = s.chain.accounts.get(a.launchRecord)!;
+    s.chain.set({
+      ...record,
+      data: Uint8Array.from(
+        getLaunchRecordEncoder().encode({
+          ...getLaunchRecordDecoder().decode(record.data),
+          // 0: what devnet's retired tokens' launch records name.
+          amm: 0,
+        })
+      ),
+    });
+    const error = await refused(s.relay(wire), "retired");
+    expect(error.status).toBe(410);
+    expect(error.message).toContain("retired");
+    expect(s.simulated).toHaveLength(0);
+    untouched(s);
   });
 
   test("a chain that can't be read", async () => {
@@ -601,57 +570,6 @@ describe("what the relay refuses before anything is signed", () => {
         dlmmHandBuilt(s.member.address, [bad, pull])
       );
       await refused(s.relay(wire), "bad_transaction", "passkey check");
-    }
-    untouched(s);
-  });
-
-  test("withdraw_all with an account more, another role, or a byte more", async () => {
-    const s = await setup();
-    const check = getSecp256r1Instruction(APPROVAL.signature);
-    const pull = await buildWithdrawAllInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-      approval: APPROVAL.approval,
-    });
-    const extraAccount: Instruction = {
-      ...pull,
-      accounts: [
-        ...pull.accounts!,
-        { address: (await newKeys()).address, role: AccountRole.WRITABLE },
-      ],
-    };
-    // The settings, which a pull only reads, named writable.
-    const writableGlobal: Instruction = {
-      ...pull,
-      accounts: pull.accounts!.map((account, i) =>
-        i === 2 ? { ...account, role: AccountRole.WRITABLE } : account
-      ),
-    };
-    const trailingByte: Instruction = {
-      ...pull,
-      data: Uint8Array.from([...pull.data!, 0]),
-    };
-    const otherInstruction: Instruction = {
-      ...pull,
-      data: Uint8Array.from([
-        ...pull.data!.slice(0, 7),
-        0,
-        ...pull.data!.slice(8),
-      ]),
-    };
-    for (const bad of [
-      extraAccount,
-      writableGlobal,
-      trailingByte,
-      otherInstruction,
-    ]) {
-      const wire = await signAs(
-        s.member,
-        handBuilt(s.member.address, [check, bad])
-      );
-      await refused(s.relay(wire), "bad_transaction");
     }
     untouched(s);
   });
@@ -879,21 +797,6 @@ describe("what the simulation must show of bench_payer: it ends where it began",
     }
   });
 
-  test("with the node's balances, they are the simulation's own: nothing else is read for them", async () => {
-    const s = await setup();
-    const { pullWsol } = await findPullAccounts({
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-    });
-    // bench_payer's account isn't even on the chain the relay reads: the
-    // simulation's balances decide.
-    s.chain.accounts.delete(s.payer.address);
-    expect((await s.relay(await s.pull())).status).toBe("landed");
-    expect(s.chain.reads).not.toContain(pullWsol);
-    expect(s.chain.reads).not.toContain(s.payer.address);
-  });
-
   test("without them, bench_payer and the wrapped-SOL address are read just after the simulation, in one request", async () => {
     const s = await setupDlmm();
     withBalances(s, false);
@@ -1059,22 +962,7 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
     expect(s.simulated).toHaveLength(0);
     expect(s.submissions).toHaveLength(0);
   };
-  /** The member's pull rewritten by `edit` (testing/v1-wire.ts reads and writes it), then signed by the member. */
-  async function rewritten(
-    s: Awaited<ReturnType<typeof setup>>,
-    edit: (tx: V1) => V1
-  ) {
-    const unsigned = await buildPullTransaction(s.context, APPROVAL);
-    const parsed = parseV1(
-      Uint8Array.from(getBase64Encoder().encode(unsigned))
-    );
-    if (!parsed.ok) throw new Error(parsed.why);
-    return signAs(
-      s.member,
-      getBase64Decoder().decode(encodeV1(edit(parsed.tx)))
-    );
-  }
-  /** The same for the member's DLMM Pro pull. */
+  /** The member's DLMM Pro pull rewritten by `edit` (testing/v1-wire.ts reads and writes it), then signed by the member. */
   async function rewrittenDlmm(s: DlmmSetup, edit: (tx: V1) => V1) {
     const unsigned = await buildPullTransactionFor(s.context, APPROVAL);
     const parsed = parseV1(
@@ -1184,23 +1072,6 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
       await refused(s.relay(wire), "bad_transaction", message);
       untouched(s);
     }
-  });
-
-  test("an index past the accounts in withdraw_all: 400, not a crash the route answers 502", async () => {
-    const s = await setup();
-    const wire = await rewritten(s, (tx) => ({
-      ...tx,
-      instructions: tx.instructions.map((ix, i) =>
-        i === 1
-          ? {
-              ...ix,
-              accounts: [...ix.accounts.slice(0, -1), tx.accounts.length],
-            }
-          : ix
-      ),
-    }));
-    await refused(s.relay(wire), "bad_transaction", "doesn't have");
-    untouched(s);
   });
 
   test("an index past the accounts in dlmm_withdraw_all: 400, not a crash the route answers 502", async () => {

@@ -158,7 +158,7 @@ describe("what program.ts copies from DLMM Pro's interface file", () => {
   test("Anchor's event tag is sha256('anchor:event'), its first 8 bytes backwards", () => {
     const hash = createHash("sha256").update("anchor:event").digest();
     expect([...EVENT_TAG]).toEqual([...hash.subarray(0, 8)].reverse());
-    // As the app already reads DAMM v2's events (app/lib/chain/swaps.ts).
+    // As Bench's own program writes its events too (app/lib/chain/self-calls.ts).
     expect([...EVENT_TAG]).toEqual([228, 69, 165, 46, 81, 203, 154, 29]);
   });
 

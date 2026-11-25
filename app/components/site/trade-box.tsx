@@ -252,7 +252,7 @@ export function TradeBox({ market }: { market: MarketLiveTokenPayload }) {
             }
           );
         },
-        // In the words of the AMM the token is on: each numbers its own errors.
+        // In the words of DLMM Pro, the AMM the token is on: it numbers its own errors.
         explain: (error) => tradeErrorMessageOn(error, amm),
         mayRetry: tradeMayBeRetried,
       })

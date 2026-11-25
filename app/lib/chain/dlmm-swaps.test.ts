@@ -33,10 +33,7 @@ import {
 } from "../trade/test-dlmm-pools";
 import { placedTradesOf } from "./dlmm-swaps";
 import { placedTradesOf as poolPlacedTradesOf, tradesOf } from "./pool-swaps";
-import {
-  placedTradesOf as dammPlacedTradesOf,
-  type PlacedTrade,
-} from "./swaps";
+import type { PlacedTrade } from "./swaps";
 import {
   BENCH_DLMM_INSTRUCTIONS,
   benchDlmmRan,
@@ -151,9 +148,8 @@ describe("every trade the record holds", () => {
         },
       ];
       expect(placedTradesOf(transaction, pool.address)).toEqual(expected);
-      // Read through the readers of every AMM, it is the same.
+      // Read through the pool's reader (pool-swaps.ts), it is the same.
       expect(poolPlacedTradesOf(transaction, pool.address)).toEqual(expected);
-      expect(dammPlacedTradesOf(transaction, pool.address)).toEqual([]);
       read += 1;
     }
     expect(read).toBe(25);
@@ -370,8 +366,8 @@ describe("what a transaction holds", () => {
   });
 
   test("a recorded pool's address, as a page reads it: the trades reader takes the pool it is given and no other", () => {
-    // `life`'s 1-lamport buy, which brought nothing: still a trade, as on
-    // DAMM v2 every swap of the pool is one.
+    // `life`'s 1-lamport buy, which brought nothing: still a trade, as
+    // every swap of the pool is one.
     const trade = RECORDED_TRADES[0];
     expect(trade.amountOut).toBe("0");
     const life = recordedToken("life");

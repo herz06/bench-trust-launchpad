@@ -4,17 +4,13 @@ import { createNoopSigner, type Address, type Signature } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
   getDlmmLaunchInstruction,
-  getLaunchInstruction,
 } from "../../generated/bench";
 import {
   address,
   eventLine,
   frame,
   landed,
-  ranCollect,
   ranOther,
-  ranPull,
-  ranReseed,
   type Ran,
 } from "./test-bench-actions";
 import {
@@ -33,7 +29,6 @@ import {
   DLMM_LAUNCH_RECORD_AT,
   eventGaps,
   LAUNCH_CLOCK_SLACK_SECONDS,
-  LAUNCH_RECORD_AT,
   pullsNotStored,
   SLOT_READ_AS_BLOCK_ABOVE,
   syncTokenEvents,
@@ -61,51 +56,8 @@ const OTHER_PROGRAM = address(5);
 const TOKEN = { mint: MINT, launchRecord: RECORD };
 const OTHER_TOKEN = { mint: OTHER_MINT, launchRecord: OTHER_RECORD };
 
-const pull = (
-  pulls: number,
-  options: { paid?: bigint; restartPending?: boolean; mint?: Address } = {}
-) => ranPull({ mint: options.mint ?? MINT, pulls, ...options });
-const reseed = () => ranReseed({ mint: MINT });
-const collect = (mint: Address = MINT) => ranCollect({ mint });
 /** A launch or a payout: Bench's instruction, and none of the four. */
 const other = () => ranOther({ mint: MINT });
-
-/** Bench's `launch` as the generated client builds it, creating `record`. */
-function launchInstruction(
-  record: Address,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): WatchInstruction {
-  const built = getLaunchInstruction(
-    {
-      payer: createNoopSigner(address(220)),
-      global: address(221),
-      tokenState: address(222),
-      launchRecord: record,
-      mint: MINT,
-      tokenVault: address(223),
-      saleVault: address(224),
-      payoutVault: address(225),
-      launchPayer: address(226),
-      launchWsol: address(227),
-      poolCreator: address(228),
-      positionNftMint: address(229),
-      positionNftAccount: address(230),
-      dammConfig: address(231),
-      pool: address(232),
-      position: address(233),
-      dammTokenAVault: address(234),
-      dammTokenBVault: address(235),
-      dammEventAuthority: address(236),
-      rentBudget: 0n,
-    },
-    { programAddress }
-  );
-  return {
-    programAddress,
-    accounts: built.accounts.map((account) => account.address),
-    data: new Uint8Array(built.data),
-  };
-}
 
 /**
  * Bench's DLMM Pro instructions for `mint` as they ran
@@ -271,10 +223,9 @@ const LAUNCHED_LATE = 1_800_000_000n;
 
 const counted = (
   pulls: number,
-  restartPending = false,
   lastPullAt: bigint | null = pulls > 0 ? 1_700_000_000n : null,
   launchedAt: bigint = LAUNCHED_LATE
-): LaunchCounts => ({ pulls, lastPullAt, restartPending, launchedAt });
+): LaunchCounts => ({ pulls, lastPullAt, launchedAt });
 
 function dependencies(
   rpc: TokenEventsRpc,
@@ -308,7 +259,7 @@ describe("reading a token's transactions", () => {
       { name: "claim", slot: 31n, ran: [dlmmClaim()] },
     ]);
     const report = await syncTokenEvents(
-      dependencies(rpc, counted(1, false, 1_700_000_020n)),
+      dependencies(rpc, counted(1, 1_700_000_020n)),
       TOKEN
     );
     expect(report).toEqual({
@@ -382,20 +333,6 @@ describe("reading a token's transactions", () => {
       mint: MINT,
       signature: "claim" as Signature,
       slot: 31n,
-    });
-  });
-
-  test("a restart: what its finishing sell sold and brought", async () => {
-    const { rpc } = chain([
-      { name: "pull-1", slot: 20n, ran: [pull(1, { restartPending: true })] },
-      { name: "reseed", slot: 25n, ran: [reseed()] },
-    ]);
-    await syncTokenEvents(dependencies(rpc), TOKEN);
-    expect((await store.events(MINT))[1]).toMatchObject({
-      kind: "reseeded",
-      tokensSold: 4_321n,
-      reseedLamports: 16_472n,
-      paidLamports: null,
     });
   });
 
@@ -553,7 +490,7 @@ describe("a list that isn't the whole of it", () => {
     ];
     const { rpc, calls } = chain(history);
     // The token launched with its first transaction, in slot 20.
-    const launched = counted(1, false, 1_700_000_020n, 1_700_000_020n);
+    const launched = counted(1, 1_700_000_020n, 1_700_000_020n);
     await syncTokenEvents(
       dependencies(rpc, launched, { maxTransactions: 1 }),
       TOKEN
@@ -582,7 +519,7 @@ describe("a list that isn't the whole of it", () => {
       { name: "claim", slot: 30n, ran: [dlmmClaim()] },
     ];
     const { rpc, calls } = chain(history);
-    const launched = counted(0, false, null, 1_700_000_010n);
+    const launched = counted(0, null, 1_700_000_010n);
     // A node that keeps less history: its list ends after the claim.
     const whole = rpc.signatures;
     rpc.signatures = async (...args) =>
@@ -634,7 +571,7 @@ describe("a list that isn't the whole of it", () => {
         { name: "claim", slot: 20n, ran: [dlmmClaim()] },
       ]);
       const report = await syncTokenEvents(
-        dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+        dependencies(rpc, counted(0, null, 1_700_000_010n)),
         TOKEN
       );
       expect(report.incomplete).toBe(!whole);
@@ -657,7 +594,7 @@ describe("a list that isn't the whole of it", () => {
     ]);
     expect(
       await syncTokenEvents(
-        dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+        dependencies(rpc, counted(0, null, 1_700_000_010n)),
         TOKEN
       )
     ).toMatchObject({ found: 2, read: 2, stored: 1, incomplete: false });
@@ -684,7 +621,7 @@ describe("a list that isn't the whole of it", () => {
       },
     ];
     const { rpc, calls } = chain(history);
-    const launched = counted(0, false, null, 1_700_000_010n);
+    const launched = counted(0, null, 1_700_000_010n);
     const report = await syncTokenEvents(dependencies(rpc, launched), TOKEN);
     expect(report).toMatchObject({
       found: 2,
@@ -745,7 +682,7 @@ describe("a list that isn't the whole of it", () => {
       { name: "b", slot: 30n, ran: [dlmmClaim()], blockTime: 1_700_000_090n },
       { name: "c", slot: 40n, ran: [dlmmClaim()], blockTime: 1_700_000_100n },
     ];
-    const launched = counted(0, false, null, 1_700_000_010n);
+    const launched = counted(0, null, 1_700_000_010n);
     for (const [limit, asked, behindSince, cursorSlot] of [
       [0, [], 1_700_000_070n, null],
       // A limit of 1 gets past the launch: the look at it costs nothing more.
@@ -801,7 +738,7 @@ describe("a list that isn't the whole of it", () => {
       { name: "launch", slot: 10n, ran: [dlmmLaunchOf()] },
       { name: "pull-1", slot: 20n, ran: [dlmmPull(1)] },
     ];
-    const launched = counted(1, false, 1_700_000_020n, 1_700_000_010n);
+    const launched = counted(1, 1_700_000_020n, 1_700_000_010n);
     const { rpc, calls } = chain(history);
     expect(
       await syncTokenEvents(dependencies(rpc, launched), TOKEN)
@@ -852,7 +789,7 @@ describe("a list that isn't the whole of it", () => {
         { name: "claim", slot: 20n, ran: [dlmmClaim()] },
       ]);
       const report = await syncTokenEvents(
-        dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+        dependencies(rpc, counted(0, null, 1_700_000_010n)),
         TOKEN
       );
       expect(report.incomplete).toBe(!whole);
@@ -892,7 +829,7 @@ describe("a list that isn't the whole of it", () => {
       };
       expect(
         await syncTokenEvents(
-          dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+          dependencies(rpc, counted(0, null, 1_700_000_010n)),
           TOKEN
         )
       ).toMatchObject({
@@ -931,7 +868,7 @@ describe("a list that isn't the whole of it", () => {
         );
       expect(
         await syncTokenEvents(
-          dependencies(rpc, counted(0, false, null, 1_700_000_010n)),
+          dependencies(rpc, counted(0, null, 1_700_000_010n)),
           TOKEN
         )
       ).toMatchObject({ read: 0, incomplete: true });
@@ -956,7 +893,7 @@ describe("a list that isn't the whole of it", () => {
       },
     ];
     const { rpc } = chain(history);
-    const launched = counted(0, false, null, 1_700_000_010n);
+    const launched = counted(0, null, 1_700_000_010n);
     expect(
       await syncTokenEvents(dependencies(rpc, launched), TOKEN)
     ).toMatchObject({ read: 0, incomplete: true, waiting: false });
@@ -976,35 +913,6 @@ describe("a list that isn't the whole of it", () => {
     expect(
       await syncTokenEvents(dependencies(rpc, launched), TOKEN)
     ).toMatchObject({ read: 2, stored: 1, incomplete: false, waiting: false });
-  });
-
-  test("the launch record's place in `launch` is the generated client's", () => {
-    const built = launchInstruction(RECORD);
-    expect(built.accounts[LAUNCH_RECORD_AT]).toBe(RECORD);
-    expect(built.accounts.filter((account) => account === RECORD)).toHaveLength(
-      1
-    );
-    const ran = { failed: false, instructions: [built] };
-    expect(createdLaunchRecord(ran, RECORD)).toBe(true);
-    expect(createdLaunchRecord(ran, OTHER_RECORD)).toBe(false);
-    // A failed transaction created nothing, and neither did one that only
-    // names the record somewhere else, or another instruction of Bench's.
-    expect(createdLaunchRecord({ ...ran, failed: true }, RECORD)).toBe(false);
-    expect(createdLaunchRecord({ ...ran, instructions: null }, RECORD)).toBe(
-      false
-    );
-    expect(
-      createdLaunchRecord(
-        { failed: false, instructions: [launchInstruction(OTHER_RECORD)] },
-        RECORD
-      )
-    ).toBe(false);
-    expect(
-      createdLaunchRecord(
-        { failed: false, instructions: [other().instruction] },
-        other().instruction.accounts[LAUNCH_RECORD_AT]
-      )
-    ).toBe(false);
   });
 
   test("on DLMM Pro, `dlmm_launch` creates the record: its place there is the generated client's", async () => {
@@ -1100,7 +1008,7 @@ describe("a list that isn't the whole of it", () => {
   test("a cursor below the token's very first transaction is passed by a list that ends with the launch", async () => {
     const history: Landed[] = [{ name: "launch", slot: 10n, ran: [other()] }];
     const { rpc } = chain(history);
-    const launched = counted(0, false, null, 1_700_000_010n);
+    const launched = counted(0, null, 1_700_000_010n);
     // As the migration to whole slots leaves a cursor: one slot back.
     await store.record(
       { mint: MINT, signature: "launch" as Signature, slot: 9n },
@@ -1157,7 +1065,7 @@ describe("what one run doesn't finish", () => {
     ];
     const { rpc } = chain(history);
     const first = await syncTokenEvents(
-      dependencies(rpc, counted(2, false, 1_700_000_040n)),
+      dependencies(rpc, counted(2, 1_700_000_040n)),
       TOKEN
     );
     // Nothing after it is read, so the cursor can't pass it; and no check
@@ -1352,7 +1260,7 @@ describe("a slot with many of the token's transactions", () => {
       { name: "pull-1", slot: 30n, ran: [dlmmPull(1)] },
       { name: "claim", slot: 40n, ran: [dlmmClaim()] },
     ]);
-    const deps = dependencies(rpc, counted(1, false, 1_700_000_030n), {
+    const deps = dependencies(rpc, counted(1, 1_700_000_030n), {
       maxTransactions: LIMIT,
     });
     // The run keeps the six oldest entries: the launch and five of slot
@@ -1980,7 +1888,7 @@ describe("what a reading leaves alone", () => {
       ...crowd,
       { name: "pull-1", slot: 30n, ran: [dlmmPull(1)] },
     ]);
-    const noBlocks = dependencies(rpc, counted(1, false, 1_700_000_030n), {
+    const noBlocks = dependencies(rpc, counted(1, 1_700_000_030n), {
       maxBlocks: 0,
     });
     for (let reading = 0; reading < 3; reading++)
@@ -2230,84 +2138,6 @@ describe("what isn't Bench's instruction for this token", () => {
     ]);
   });
 
-  test("logs that were cut off: what ran is stored, a collection with what its transfers moved and a pull without amounts, which waits for a person", async () => {
-    const ran = [collect(), pull(1)];
-    const { rpc } = chain([
-      {
-        name: "cut",
-        slot: 20n,
-        ran,
-        // Cut off inside the pull, before its event.
-        logs: [
-          ...landed(ran).logMessages.slice(0, ran[0].logs.length + 2),
-          "Log truncated",
-        ],
-      },
-    ]);
-    const report = await syncTokenEvents(dependencies(rpc, counted(1)), TOKEN);
-    expect(report).toMatchObject({
-      read: 1,
-      stored: 2,
-      unreadable: 0,
-      // The pull the launch record counts is in the database.
-      pullsUnstored: 0,
-      gaps: [],
-    });
-    const events = await store.events(MINT);
-    expect(
-      events.map((event) => [
-        event.kind,
-        event.ordinal,
-        event.pullNumber,
-        event.paidLamports,
-        event.feesLamports,
-      ])
-    ).toEqual([
-      // A collection's amounts are in the transfers it made, which no log
-      // can cut off (program-actions.ts).
-      ["fees_collected", 0, null, null, 120_010n],
-      ["pulled", 1, null, null, null],
-    ]);
-    expect(events[0]).toMatchObject({
-      benchFeesLamports: 60_005n,
-      keptLamports: 60_005n,
-    });
-    expect(await store.flagged()).toEqual([events[1]]);
-    // It is a pull all the same: the watch checks it.
-    expect(
-      (await store.uncheckedPulls()).map((event) => event.signature)
-    ).toEqual(["cut" as Signature]);
-  });
-
-  test("logs that say something else than the instructions: a row says so, and no amount is taken from them", async () => {
-    const { rpc } = chain([
-      {
-        name: "odd",
-        slot: 20n,
-        ran: [collect()],
-        // The collection's event twice.
-        logs: [...collect().logs, ...collect().logs],
-      },
-    ]);
-    const report = await syncTokenEvents(dependencies(rpc), TOKEN);
-    expect(report).toMatchObject({ read: 1, stored: 1, unreadable: 1 });
-    expect(
-      (await store.events(MINT)).map((event) => [
-        event.kind,
-        event.ordinal,
-        event.feesLamports,
-      ])
-    ).toEqual([
-      // What the collection's own transfers moved, not what the logs say.
-      ["fees_collected", 0, 120_010n],
-      ["unreadable", 1, null],
-    ]);
-    // The transaction still waits for a person.
-    expect((await store.flagged()).map((event) => event.kind)).toEqual([
-      "unreadable",
-    ]);
-  });
-
   test("logs that were cut off: DLMM Pro's instructions are stored with the events of their calls to themselves, which the logs don't hold", async () => {
     const ran = [dlmmCollect(), dlmmPull(1)];
     const { rpc } = chain([
@@ -2475,92 +2305,6 @@ describe("the checks against the launch record", () => {
 
   test("a pull finalized after the record was read is no gap", () => {
     expect(eventGaps([stored(1), stored(2, true)], counted(1))).toEqual([]);
-  });
-
-  test("a restart owed, finished, and owed again", () => {
-    expect(eventGaps([stored(1, true)], counted(1, true))).toEqual([]);
-    expect(
-      eventGaps([stored(1, true), event("reseeded")], counted(1, false))
-    ).toEqual([]);
-    expect(
-      eventGaps(
-        [stored(1, true), event("reseeded"), stored(2, true)],
-        counted(2, true)
-      )
-    ).toEqual([]);
-  });
-
-  test("the record and the stored events disagree about a restart", () => {
-    // The record says one is owed; no stored pull left one.
-    expect(eventGaps([stored(1)], counted(1, true))).toEqual([
-      "restart_mismatch",
-    ]);
-    // A restart was finished that isn't stored.
-    expect(eventGaps([stored(1, true)], counted(1, false))).toEqual([
-      "restart_mismatch",
-    ]);
-  });
-
-  test("restarts aren't compared where a pull was stored without its event", () => {
-    // Whether that pull left its restart to `reseed` isn't known.
-    expect(eventGaps([stored(1), bare()], counted(2, true))).toEqual([]);
-    expect(eventGaps([bare()], counted(1, false))).toEqual([]);
-  });
-
-  test("a run reports them once the token is read to its end", async () => {
-    const { rpc } = chain([
-      { name: "pull-1", slot: 20n, ran: [pull(1, { restartPending: true })] },
-    ]);
-    expect(
-      await syncTokenEvents(dependencies(rpc, counted(2, true)), TOKEN)
-    ).toMatchObject({ pullsUnstored: 1, gaps: ["pull_missing"] });
-    expect(
-      await syncTokenEvents(dependencies(rpc, counted(1, false)), TOKEN)
-    ).toMatchObject({ pullsUnstored: 0, gaps: ["restart_mismatch"] });
-    expect(
-      await syncTokenEvents(dependencies(rpc, counted(1, true)), TOKEN)
-    ).toMatchObject({ gaps: [] });
-  });
-
-  test("a gap counts only if the record read again afterwards shows it too", async () => {
-    const { rpc } = chain([
-      { name: "pull-1", slot: 20n, ran: [pull(1, { restartPending: true })] },
-      { name: "reseed", slot: 25n, ran: [reseed()] },
-    ]);
-    // The record was read while the restart was still owed; the restart
-    // was final by the time the transactions were listed.
-    const records = [counted(1, true), counted(1, false)];
-    let asked = 0;
-    const moving = dependencies(rpc, null, {
-      launchCounts: async () => records[Math.min(asked++, 1)],
-    });
-    expect(await syncTokenEvents(moving, TOKEN)).toMatchObject({
-      stored: 2,
-      gaps: [],
-    });
-    expect(asked).toBe(2);
-
-    // A record that says the same both times: the gap stands.
-    asked = 0;
-    const standing = dependencies(rpc, null, {
-      launchCounts: async () => {
-        asked += 1;
-        return counted(1, true);
-      },
-    });
-    expect(await syncTokenEvents(standing, TOKEN)).toMatchObject({
-      gaps: ["restart_mismatch"],
-    });
-    expect(asked).toBe(2);
-
-    // And a record that can't be read again leaves it standing too.
-    asked = 0;
-    const lost = dependencies(rpc, null, {
-      launchCounts: async () => (asked++ === 0 ? counted(1, true) : null),
-    });
-    expect(await syncTokenEvents(lost, TOKEN)).toMatchObject({
-      gaps: ["restart_mismatch"],
-    });
   });
 
   test("a run reports a missing pull once the token is read to its end", async () => {

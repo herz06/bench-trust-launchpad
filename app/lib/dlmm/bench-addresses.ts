@@ -68,7 +68,7 @@ export function findDlmmPoolRecordAddress(
   return bench(programAddress, DLMM_POOL_SEED, key(mint));
 }
 
-/** The mint of the program's position NFT, `["dlmm_position_nft_mint", mint]`: its own seed, not DAMM v2's. */
+/** The mint of the program's position NFT, `["dlmm_position_nft_mint", mint]`. */
 export function findDlmmPositionNftMintAddress(
   mint: Address,
   programAddress: Address = BENCH_PROGRAM_ADDRESS

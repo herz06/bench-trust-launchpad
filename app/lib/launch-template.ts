@@ -1,9 +1,13 @@
 /**
- * The template every Bench token launches with
- * (docs/creator-withdrawal-model.md, Template; docs/fee-schedule.md): what
- * follows from the starting market cap M0. The program checks the same
- * numbers when the admin sets the template (`set_template`), so M0 is the
- * only free value. Integer math only, mirroring the program.
+ * What every Bench token's launch shares (docs/creator-withdrawal-model.md,
+ * Template; docs/fee-schedule.md): the supply, the fee's schedule and the
+ * fee on the presale's buy. DLMM Pro's own template is
+ * app/lib/dlmm/launch-template.ts. Integer math only, mirroring the
+ * program.
+ *
+ * `launchTemplate` and `presaleTokens` are the global template the program
+ * still stores with `set_template` (scripts/set-template.ts) until its next
+ * release, which drops it; tests/dlmm-e2e sets it too. They go with it.
  */
 
 /** Every token's fixed supply in base units: 21,000,000 tokens with 6 decimals. */
@@ -76,7 +80,7 @@ export function launchTemplate(startingMarketCap: bigint): LaunchTemplate {
   };
 }
 
-/** The pool's fee at the starting price: 1.5%, as DAMM v2 writes it (parts in 10^9). */
+/** The pool's fee at the starting price: 1.5%, written in parts in 10^9. */
 export const FEE_CLIFF_NUMERATOR = 15_000_000n;
 const FEE_DENOMINATOR = 1_000_000_000n;
 
@@ -113,18 +117,6 @@ export function presaleTokens(
     (template.startingMarketCap * DAMM_MAX_SQRT_PRICE +
       net * (DAMM_MAX_SQRT_PRICE - template.sqrtMinPrice))
   );
-}
-
-/**
- * The pool's sqrt price right after the presale buy, the opening price:
- * `sqrtMin + S * 2^128 / liquidity`, with `S` the presale after the fee.
- */
-export function openingSqrtPrice(
-  template: LaunchTemplate,
-  presaleLamports: bigint
-): bigint {
-  const net = presaleLamports - presaleFee(presaleLamports);
-  return template.sqrtMinPrice + (net << 128n) / template.launchLiquidity;
 }
 
 /** Lamports for an amount in SOL written as a decimal ("50", "0.5"), exactly. */

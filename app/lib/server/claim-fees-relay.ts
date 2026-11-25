@@ -27,6 +27,7 @@ import {
   CLAIM_FEES_DISCRIMINATORS,
 } from "../amm/fees";
 import type { PullVenue } from "../amm/pull";
+import { RetiredTokenError } from "../amm/venue";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
 import type { MessageSigner } from "./bench-payer";
 import { readFeeState, type FeeState } from "./fee-chain";
@@ -44,7 +45,7 @@ import { LAMPORTS_PER_SIGNATURE, type AccountReader } from "./token-chain";
  *   before the owner signs anything, a claim the program would refuse (no
  *   live token, nothing to pay, a wallet that can't take the payout) and one
  *   Bench doesn't pay for (a payout below the fee, bench_payer too low).
- *   Then it builds the unsigned version 1 transaction `[claim_fees]`:
+ *   Then it builds the unsigned version 1 transaction `[dlmm_claim_fees]`:
  *   bench_payer is the fee payer and lends the wrapped-SOL account's rent,
  *   the owner's wallet is the other signer, on a recent blockhash. It
  *   simulates it and answers it with what it would pay.
@@ -135,6 +136,8 @@ export type ClaimFeesErrorCode =
   | "no_token"
   /** The token hasn't launched: there are no fees yet. */
   | "not_live"
+  /** A retired token (app/lib/amm/venue.ts: RetiredTokenError): its fees can't be claimed here. */
+  | "retired"
   /** No fees, and nothing waiting for the owner (the program's `NothingToClaim`). */
   | "nothing_to_claim"
   /** The payout would leave the owner's wallet below its rent minimum (the program's `OwnerBelowRent`). */
@@ -168,6 +171,7 @@ export const CLAIM_FEES_STATUS: Record<ClaimFeesErrorCode, number> = {
   no_wallet: 403,
   no_token: 404,
   not_live: 409,
+  retired: 410,
   nothing_to_claim: 409,
   owner_below_rent: 409,
   below_minimum: 409,
@@ -255,26 +259,21 @@ async function ownWallet(
 }
 
 /**
- * The token of a wallet and its pool, as the chain has them, and on DLMM
- * Pro its pool's accounts from the token's DLMM Pro record.
+ * The token of a wallet and its pool, as the chain has them, and its
+ * pool's accounts from the token's DLMM Pro record.
  */
 type LiveToken = {
   mint: Address;
   pool: Address;
-  dlmm: DlmmPoolAccounts | null;
+  dlmm: DlmmPoolAccounts;
 };
 
 /** The token's venue as the claim's builders take it (app/lib/amm/fees.ts). */
 function venueOfToken(token: LiveToken): PullVenue {
-  return token.dlmm
-    ? {
-        venue: { amm: "dlmm", mint: token.mint, pool: token.pool },
-        dlmm: token.dlmm,
-      }
-    : {
-        venue: { amm: "damm", mint: token.mint, pool: token.pool },
-        dlmm: null,
-      };
+  return {
+    venue: { amm: "dlmm", mint: token.mint, pool: token.pool },
+    dlmm: token.dlmm,
+  };
 }
 
 /**
@@ -293,7 +292,12 @@ async function readLiveToken(
       state && state.phase === SalePhase.Live
         ? await readTokenVenue(deps.accounts, state.mint, programAddress)
         : null;
-  } catch {
+  } catch (error) {
+    if (error instanceof RetiredTokenError)
+      throw new ClaimFeesError(
+        "retired",
+        "This token was retired when Bench moved to DLMM Pro: its fees can't be claimed here any more"
+      );
     throw chainUnread();
   }
   if (!state)
@@ -309,13 +313,13 @@ async function readLiveToken(
   return {
     mint: state.mint,
     pool: live.record.pool,
-    dlmm: live.dlmm?.accounts ?? null,
+    dlmm: live.dlmm.accounts,
   };
 }
 
 /**
  * What a claim would pay right now. Refuses, with nothing signed or paid for:
- * - what `claim_fees` itself refuses (fees.rs): a payout of nothing, and one
+ * - what `dlmm_claim_fees` itself refuses (instructions/dlmm/fees.rs): a payout of nothing, and one
  *   that would leave the owner's wallet below its rent minimum;
  * - what Bench doesn't relay: a payout below the fee Bench pays for it, and
  *   any claim while bench_payer can't lend the wrapped-SOL account's rent
@@ -410,12 +414,11 @@ function customError(err: unknown): number | null {
  * pool doesn't read as the token's for another reason. It comes back as any
  * other refusal in simulation ("simulation_failed": nothing was sent),
  * never as "claims_ended", which only the relay's own read of the pool says.
- * A claim calls the token's AMM, the SPL Token program and the System
- * Program. DAMM v2's own errors end at 6072 (cp_amm 0.2.5), DLMM Pro's at
- * 6050 (its interface file), and the other two's are far below, so today
- * these numbers are Bench's; a later AMM could reach them. So where the
- * simulation's logs are there, they must also name the error as Anchor logs
- * Bench's.
+ * A claim calls DLMM Pro, the SPL Token program and the System Program. DLMM
+ * Pro's own errors end at 6050 (its interface file), and the other two's are
+ * far below, so today these numbers are Bench's; a later AMM could reach
+ * them. So where the simulation's logs are there, they must also name the
+ * error as Anchor logs Bench's.
  */
 async function simulateClaim(
   transaction: Base64EncodedWireTransaction,
@@ -456,7 +459,7 @@ async function simulateClaim(
 /**
  * Builds the unsigned claim for the signed-in member's own token: the
  * token, then what the claim would pay and bench_payer's balance, then
- * `[claim_fees]` on a recent blockhash, simulated. Returns base64 wire bytes
+ * `[dlmm_claim_fees]` on a recent blockhash, simulated. Returns base64 wire bytes
  * with empty signatures, and the payout as the chain stood. Nothing is
  * reserved or stored.
  */
@@ -503,7 +506,7 @@ export async function prepareClaimFees(
 // ---------------------------------------------------------------- the relay
 
 /**
- * Whether the message carries a `claim_fees` of Bench's program for another
+ * Whether the message carries a `dlmm_claim_fees` of Bench's program for another
  * wallet than `wallet`: the owner is the instruction's second account.
  */
 function claimsForAnotherWallet(

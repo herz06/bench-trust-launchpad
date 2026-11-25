@@ -19,15 +19,17 @@
  *   opened to everyone earns no more fees: what already waited for the
  *   owner is still offered, and says why it is all there is.
  * - **Publish profile**: permanent, asked twice by the page.
- * - **Pull liquidity**: the one place the passkey is asked for. Not while a
- *   restart is owed (the program refuses), not while the token's pool is
- *   paused (DLMM Pro refuses), not without a passkey (Settings), not where
- *   no SOL is behind the token, not while the owner's wallet
- *   holds less than the pull costs it (its rent minimum, the fee and Jito's
- *   tip: the owner pays them, decided 2026-11-13), not before the code a
- *   pull needs is loaded, and only from what was read less than 45 seconds
+ * - **Pull liquidity**: the one place the passkey is asked for. Not while the
+ *   token's pool is paused (DLMM Pro refuses), not without a passkey
+ *   (Settings), not where no SOL is behind the token, not while the owner's
+ *   wallet holds less than the pull costs it (its rent minimum, the fee and
+ *   Jito's tip: the owner pays them, decided 2026-11-13), not before the code
+ *   a pull needs is loaded, and only from what was read less than 45 seconds
  *   before it starts (a blockhash lasts about a minute): a pull that would
  *   start from an older read starts nothing, and the page reads again.
+ *
+ * A retired token (app/lib/pull/chain.ts: "retired") shows one sentence,
+ * `RETIRED_TOKEN_TEXT`, and none of the four.
  */
 import type { Claimable } from "../claim-fees/chain";
 import type { DlmmPoolAccounts } from "../dlmm/bench-addresses";
@@ -48,26 +50,31 @@ export type MyTokenView =
     }
   /** Its state says live, and its launch record isn't readable yet: the launch is just landing. */
   | { kind: "launching"; mint: string }
+  /** A retired token: nothing can be traded, claimed or pulled here any more. `pulls` is how often its owner pulled. */
+  | { kind: "retired"; mint: string; pulls: number }
   | {
       kind: "live";
       mint: string;
       pool: string;
       pulls: number;
-      restartPending: boolean;
       /**
-       * Only where it is so, on DLMM Pro: DLMM Pro opened the token's pool
-       * to everyone (holders bought every token in it). The program refuses
-       * its pull for good, and its fees are no longer claimed: a claim pays
-       * only what already waited for the owner.
+       * Only where it is so: DLMM Pro opened the token's pool to everyone
+       * (holders bought every token in it). The program refuses its pull
+       * for good, and its fees are no longer claimed: a claim pays only
+       * what already waited for the owner.
        */
       opened?: true;
       /**
-       * Only for a token on DLMM Pro: its pool's accounts as its DLMM Pro
-       * record names them, read from the chain with the rest. Its fee claim
-       * names them (app/lib/claim-fees: loadClaimable, claimFees).
+       * The pool's accounts as the token's DLMM Pro record names them, read
+       * from the chain with the rest. Its fee claim names them
+       * (app/lib/claim-fees: loadClaimable, claimFees).
        */
-      dlmm?: DlmmPoolAccounts;
+      dlmm: DlmmPoolAccounts;
     };
+
+/** What My Token shows for a retired token, and all it shows (`MyTokenView` "retired"). */
+export const RETIRED_TOKEN_TEXT =
+  "This test token was retired when Bench moved to DLMM Pro. It can't be traded, claimed or pulled here any more.";
 
 export function myTokenOf(
   readiness: PullReadiness,
@@ -88,13 +95,11 @@ export function myTokenOf(
         phase,
       };
     }
-    case "restart-pending":
+    case "retired":
       return {
-        kind: "live",
+        kind: "retired",
         mint: readiness.mint,
-        pool: readiness.pool,
         pulls: readiness.pulls,
-        restartPending: true,
       };
     case "pool-opened":
       return {
@@ -102,7 +107,6 @@ export function myTokenOf(
         mint: readiness.mint,
         pool: readiness.pool,
         pulls: readiness.pulls,
-        restartPending: false,
         opened: true,
         dlmm: readiness.dlmm,
       };
@@ -114,7 +118,6 @@ export function myTokenOf(
         mint: readiness.mint,
         pool: readiness.pool,
         pulls: readiness.pulls,
-        restartPending: false,
         dlmm: readiness.dlmm,
       };
     case "no-pull-keys":
@@ -123,8 +126,7 @@ export function myTokenOf(
         mint: readiness.mint,
         pool: readiness.pool,
         pulls: readiness.pulls,
-        restartPending: false,
-        ...(readiness.dlmm ? { dlmm: readiness.dlmm } : {}),
+        dlmm: readiness.dlmm,
       };
     case "ready":
       return {
@@ -132,8 +134,7 @@ export function myTokenOf(
         mint: readiness.input.mint,
         pool: readiness.input.pool,
         pulls: readiness.pulls,
-        restartPending: false,
-        ...(readiness.input.dlmm ? { dlmm: readiness.input.dlmm } : {}),
+        dlmm: readiness.input.dlmm,
       };
   }
 }
@@ -237,8 +238,6 @@ export function claimBoxOf(
 /** What the pull's control offers. */
 export type PullBox =
   | { kind: "offer" }
-  /** An earlier pull's restart is still owed: the program refuses another pull until it has run. */
-  | { kind: "restart_owed" }
   /** DLMM Pro opened the token's pool to everyone: the program refuses every pull of it, for good. */
   | { kind: "ended" }
   /**
@@ -291,8 +290,7 @@ export function pullBoxText(
   switch (box.kind) {
     case "offer":
       return `Take all ${words.trustedWith}. Holders keep their tokens, and your profile becomes public. Your passkey approves it.`;
-    case "restart_owed":
-      return "Your last pull's restart is still owed: there is nothing to pull until holders' selling has brought the price to its start.";
+
     case "ended":
       return "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good.";
     case "paused":
@@ -329,8 +327,6 @@ export function pullBoxOf(input: {
 }): PullBox | null {
   if (input.view.kind !== "live") return null;
   switch (input.readiness.status) {
-    case "restart-pending":
-      return { kind: "restart_owed" };
     case "pool-opened":
       return { kind: "ended" };
     // "Trusted with" reads 0 meanwhile: the pause is said instead of "nothing".

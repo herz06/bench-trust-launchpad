@@ -21,6 +21,7 @@ import {
   publishBoxOf,
   pullBoxOf,
   pullWalletShortText,
+  RETIRED_TOKEN_TEXT,
   type MyTokenView,
 } from "./screen";
 
@@ -44,6 +45,18 @@ const notLive = (s: OwnSale | null): PullReadiness => ({
   mint: MINT,
   sale: s,
 });
+/** A token's pool accounts, as its DLMM Pro record names them: only carried, never read here. */
+const DLMM: DlmmPoolAccounts = {
+  pool: POOL,
+  oracle: address("SysvarC1ock11111111111111111111111111111111"),
+  reserveX: address("SysvarEpochSchedu1e111111111111111111111111"),
+  reserveY: address("SysvarRecentB1ockHashes11111111111111111111"),
+  position: address("SysvarS1otHashes111111111111111111111111111"),
+  positionNftAccount: address("SysvarStakeHistory1111111111111111111111111"),
+  tickArrayLower: address("Sysvar1nstructions1111111111111111111111111"),
+  tickArrayUpper: address("SysvarFees111111111111111111111111111111111"),
+  bitmapExtension: address("SysvarRewards111111111111111111111111111111"),
+};
 const CONFIG: PullInput["config"] = {
   programId: BENCH_PROGRAM_ADDRESS,
   benchPayer: OWNER,
@@ -67,6 +80,7 @@ const INPUT: PullInput = {
   // Enough for the pull's fee and the wallet's minimum.
   walletLamports: 1_000_000_000n,
   walletMinimum: 650_240n,
+  dlmm: DLMM,
 };
 /** A live token ready to pull, from `INPUT` with `over` changed. */
 const readyWith = (over: Partial<PullInput>): PullReadiness => ({
@@ -76,18 +90,6 @@ const readyWith = (over: Partial<PullInput>): PullReadiness => ({
 });
 const ready = readyWith({});
 const money = (lamports: bigint) => `${lamports} lamports`;
-/** A token on DLMM Pro's pool accounts, as its DLMM Pro record names them: only carried, never read here. */
-const DLMM: DlmmPoolAccounts = {
-  pool: POOL,
-  oracle: address("SysvarC1ock11111111111111111111111111111111"),
-  reserveX: address("SysvarEpochSchedu1e111111111111111111111111"),
-  reserveY: address("SysvarRecentB1ockHashes11111111111111111111"),
-  position: address("SysvarS1otHashes111111111111111111111111111"),
-  positionNftAccount: address("SysvarStakeHistory1111111111111111111111111"),
-  tickArrayLower: address("Sysvar1nstructions1111111111111111111111111"),
-  tickArrayUpper: address("SysvarFees111111111111111111111111111111111"),
-  bitmapExtension: address("SysvarRewards111111111111111111111111111111"),
-};
 /** A token on DLMM Pro whose pool Meteora's operators paused. */
 const PAUSED: PullReadiness = {
   status: "pool-paused",
@@ -126,20 +128,49 @@ describe("the owner's token as the page shows it", () => {
       mint: MINT,
       pool: POOL,
       pulls: 1,
-      restartPending: false,
+      dlmm: DLMM,
     });
     expect(
       myTokenOf(
-        { status: "restart-pending", mint: MINT, pool: POOL, pulls: 2 },
+        {
+          status: "no-pull-keys",
+          mint: MINT,
+          pool: POOL,
+          pulls: 0,
+          dlmm: DLMM,
+        },
         NOW
       )
-    ).toMatchObject({ kind: "live", restartPending: true, pulls: 2 });
+    ).toMatchObject({ kind: "live", pulls: 0 });
+  });
+
+  test("a retired token: its own view, with its pulls, and nothing of a live token's", () => {
+    expect(myTokenOf({ status: "retired", mint: MINT, pulls: 2 }, NOW)).toEqual(
+      { kind: "retired", mint: MINT, pulls: 2 }
+    );
+    expect(RETIRED_TOKEN_TEXT).toBe(
+      "This test token was retired when Bench moved to DLMM Pro. It can't be traded, claimed or pulled here any more."
+    );
+    // No control is offered for it: not the close's, the claim's or the pull's.
+    const view = myTokenOf({ status: "retired", mint: MINT, pulls: 2 }, NOW);
     expect(
-      myTokenOf(
-        { status: "no-pull-keys", mint: MINT, pool: POOL, pulls: 0 },
-        NOW
-      )
-    ).toMatchObject({ kind: "live", restartPending: false, pulls: 0 });
+      closeBoxOf({
+        view,
+        launchesOpen: true,
+        hasPasskey: true,
+        nowSeconds: NOW,
+      })
+    ).toBeNull();
+    expect(
+      pullBoxOf({
+        view,
+        readiness: { status: "retired", mint: MINT, pulls: 2 },
+        loadedAt: NOW * 1000,
+        nowMs: NOW * 1000,
+        trustedLamports: 1n,
+        prepared: true,
+      })
+    ).toBeNull();
   });
 
   test("a pool DLMM Pro opened: live, with no restart owed, and marked so", () => {
@@ -159,7 +190,6 @@ describe("the owner's token as the page shows it", () => {
       mint: MINT,
       pool: POOL,
       pulls: 1,
-      restartPending: false,
       opened: true,
       dlmm: DLMM,
     });
@@ -173,36 +203,8 @@ describe("the owner's token as the page shows it", () => {
       mint: MINT,
       pool: POOL,
       pulls: 1,
-      restartPending: false,
       dlmm: DLMM,
     });
-  });
-
-  test("a token on DLMM Pro carries its pool's accounts, which its claim names, whether or not it can be pulled; a token on DAMM v2 none", () => {
-    expect(myTokenOf(readyWith({ dlmm: DLMM }), NOW)).toMatchObject({
-      kind: "live",
-      dlmm: DLMM,
-    });
-    expect(
-      myTokenOf(
-        {
-          status: "no-pull-keys",
-          mint: MINT,
-          pool: POOL,
-          pulls: 0,
-          dlmm: DLMM,
-        },
-        NOW
-      )
-    ).toMatchObject({ kind: "live", dlmm: DLMM });
-    expect("dlmm" in myTokenOf(ready, NOW)).toBe(false);
-    expect(
-      "dlmm" in
-        myTokenOf(
-          { status: "no-pull-keys", mint: MINT, pool: POOL, pulls: 0 },
-          NOW
-        )
-    ).toBe(false);
   });
 
   test("a token on DLMM Pro carries its pool's accounts, which its claim names, whether or not it can be pulled", () => {
@@ -211,7 +213,6 @@ describe("the owner's token as the page shows it", () => {
       mint: MINT,
       pool: POOL,
       pulls: 1,
-      restartPending: false,
       dlmm: DLMM,
     });
     expect(
@@ -230,7 +231,6 @@ describe("the owner's token as the page shows it", () => {
       mint: MINT,
       pool: POOL,
       pulls: 0,
-      restartPending: false,
       dlmm: DLMM,
     });
   });
@@ -643,70 +643,6 @@ describe("the pull's control", () => {
     );
   });
 
-  test("not while a restart is owed, not without a passkey, none before the launch", () => {
-    const owed: PullReadiness = {
-      status: "restart-pending",
-      mint: MINT,
-      pool: POOL,
-      pulls: 1,
-    };
-    expect(
-      pullBoxOf({
-        view: myTokenOf(owed, NOW),
-        readiness: owed,
-        loadedAt: at,
-        nowMs: at,
-        trustedLamports: 1n,
-        prepared: true,
-      })
-    ).toEqual({ kind: "restart_owed" });
-    const keyless: PullReadiness = {
-      status: "no-pull-keys",
-      mint: MINT,
-      pool: POOL,
-      pulls: 0,
-    };
-    expect(
-      pullBoxOf({
-        view: myTokenOf(keyless, NOW),
-        readiness: keyless,
-        loadedAt: at,
-        nowMs: at,
-        trustedLamports: 1n,
-        prepared: true,
-      })
-    ).toEqual({ kind: "no_passkey" });
-    // A pool DLMM Pro opened: pulls have ended, whatever else holds.
-    const opened: PullReadiness = {
-      status: "pool-opened",
-      mint: MINT,
-      pool: POOL,
-      pulls: 1,
-      dlmm: DLMM,
-    };
-    expect(
-      pullBoxOf({
-        view: myTokenOf(opened, NOW),
-        readiness: opened,
-        loadedAt: at,
-        nowMs: at,
-        trustedLamports: 1n,
-        prepared: true,
-      })
-    ).toEqual({ kind: "ended" });
-    const before = notLive(sale());
-    expect(
-      pullBoxOf({
-        view: myTokenOf(before, NOW),
-        readiness: before,
-        loadedAt: at,
-        nowMs: at,
-        trustedLamports: 1n,
-        prepared: true,
-      })
-    ).toBeNull();
-  });
-
   test("not without a passkey, not once pulls have ended, none before the launch", () => {
     const box = (readiness: PullReadiness) =>
       pullBoxOf({
@@ -781,7 +717,6 @@ describe("what the page says in the approved words", () => {
     expect(pullBoxText({ kind: "paused" }, words)).toBe(PULL_PAUSED_TEXT);
     const others = [
       pullBoxText({ kind: "offer" }, words),
-      pullBoxText({ kind: "restart_owed" }, words),
       pullBoxText({ kind: "ended" }, words),
       pullBoxText({ kind: "no_passkey" }, words),
       pullBoxText({ kind: "nothing" }, words),
@@ -791,10 +726,10 @@ describe("what the page says in the approved words", () => {
     expect(others).not.toContain(PULL_PAUSED_TEXT);
     expect(new Set(others).size).toBe(others.length);
     expect(others[0]).toContain("Take all 1 SOL.");
-    expect(others[2]).toBe(
+    expect(others[1]).toBe(
       "Holders bought every token in your pool, which opened it to everyone. Pulls have ended for good."
     );
-    expect(others[6]).toContain("7 lamports");
+    expect(others[5]).toContain("7 lamports");
   });
 });
 

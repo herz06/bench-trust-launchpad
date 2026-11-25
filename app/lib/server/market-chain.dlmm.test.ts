@@ -12,7 +12,6 @@ import {
   decodeDlmmPool,
   decodeDlmmTickArray,
 } from "../dlmm/accounts";
-import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
 import { benchPoolOf, dlmmPoolOpened, dlmmPoolPaused } from "../dlmm/pool";
 import { tickArraysInBitmap } from "../dlmm/ticks";
 import { tokenMarketCapLamports } from "../market/numbers";
@@ -35,12 +34,7 @@ import {
   type RecordedStanding,
   type RecordedState,
 } from "./test-dlmm-market";
-import {
-  addressOf,
-  SOL,
-  writeLiveToken,
-  type MarketTestToken,
-} from "./test-market";
+import { addressOf } from "./test-market";
 import {
   createFakeChain,
   SYSTEM_PROGRAM,
@@ -143,7 +137,7 @@ const POOL_STATUS_AT = 566;
 /** Where a pool's tick array bitmap begins: 16 u64, the lowest bits first; bit `index + 512` for tick array `index`. */
 const BITMAP_AT = 408;
 
-/** Makes the launch record at `at` name the AMM `amm`: 0 DAMM v2, 1 DLMM Pro, others none this app knows. */
+/** Makes the launch record at `at` name the AMM `amm`: 1 DLMM Pro; any other, a retired token's. */
 function nameAmm(chain: FakeChain, at: Address, amm: number) {
   const account = chain.accounts.get(at)!;
   const record = getLaunchRecordDecoder().decode(account.data);
@@ -484,164 +478,6 @@ describe("a DLMM Pro pool that isn't Bench's shape any more", () => {
 });
 
 describe("what a snapshot reads for DLMM Pro tokens", () => {
-  test("the launch records in one request, the DLMM Pro tokens' records in the next, then each token's accounts in one request, both AMMs packed together", async () => {
-    const chain = createFakeChain();
-    const programAddress = freshProgram();
-    const first = await writeLiveToken(chain, {
-      number: 1,
-      sol: SOL,
-      programAddress,
-    });
-    const life = await writeDlmmLiveToken(chain, {
-      number: 2,
-      state: RECORDED_PULLS[0],
-      programAddress,
-    });
-    const third = await writeLiveToken(chain, { number: 3, programAddress });
-    const thin = await writeDlmmLiveToken(chain, {
-      number: 4,
-      state: RECORDED_PULLS[6],
-      programAddress,
-    });
-    const listed = [thin, first, life, third];
-    const snapshot = await readMarketSnapshot(
-      deps(chain, listed, programAddress)
-    );
-    expect(snapshot.tokens.map(({ number }) => number)).toEqual([1, 2, 3, 4]);
-    expect(snapshot.leftOut).toBe(0);
-    const accounts = [
-      // A DLMM Pro token: its pool, the pool's two tick arrays as its
-      // record names them, and its vault; no position.
-      thin.pool,
-      thin.tickArrayLower,
-      thin.tickArrayUpper,
-      thin.vault,
-      // A DAMM v2 token: its pool, the program's position and its vault.
-      first.pool,
-      first.position,
-      first.vault,
-      life.pool,
-      life.tickArrayLower,
-      life.tickArrayUpper,
-      life.vault,
-      third.pool,
-      third.position,
-      third.vault,
-    ];
-    expect(chain.requests).toEqual([
-      listed.map((token) => token.launchRecord),
-      [thin.dlmmRecord, life.dlmmRecord],
-      accounts,
-    ]);
-    // And nothing one by one, which a node could answer from another slot.
-    expect(chain.reads).toEqual(chain.requests.flat());
-    // The tick arrays are the recorded tokens' own.
-    expect([life.tickArrayLower, life.tickArrayUpper]).toEqual([
-      recordedToken("life").floorTickArray as Address,
-      recordedToken("life").topTickArray as Address,
-    ]);
-
-    // The next snapshot: the DLMM Pro records are kept, and only the launch
-    // records and the tokens' accounts are read again.
-    chain.requests.length = 0;
-    expect(
-      await readMarketSnapshot(deps(chain, listed, programAddress))
-    ).toEqual(snapshot);
-    expect(chain.requests).toEqual([
-      listed.map((token) => token.launchRecord),
-      accounts,
-    ]);
-  });
-
-  test("at most 100 addresses a request, packed in the order listed, and a token's accounts never apart: 350 tokens, two of every five on DLMM Pro", async () => {
-    const chain = createFakeChain();
-    const programAddress = freshProgram();
-    // Five tokens make 17 addresses, so whole requests of 100 addresses
-    // would cut tokens apart.
-    const onDlmm = (number: number) => number % 5 === 0 || number % 5 === 2;
-    const tokens: (MarketTestToken | DlmmTestToken)[] = [];
-    for (let number = 1; number <= 350; number++)
-      tokens.push(
-        onDlmm(number)
-          ? await writeDlmmLiveToken(chain, {
-              number,
-              state: RECORDED_PULLS[0],
-              vaultTokens: BigInt(RECORDED_PULLS[0].vaultTokens),
-              // More DLMM Pro tokens than the record has: its pool, under
-              // a mint and an address of their own.
-              as: {
-                mint: addressOf(0xd1, number),
-                pool: addressOf(0xd2, number),
-              },
-              programAddress,
-            })
-          : await writeLiveToken(chain, { number, sol: SOL, programAddress })
-      );
-    // Listed in no particular order.
-    const listed = [...tokens].reverse();
-    const snapshot = await readMarketSnapshot(
-      deps(chain, listed, programAddress)
-    );
-    expect(snapshot.leftOut).toBe(0);
-    expect(snapshot.tokens.map(({ number }) => number)).toEqual(
-      tokens.map(({ number }) => number)
-    );
-    // Each DLMM Pro token as the recorded pool it was written from.
-    for (const market of snapshot.tokens.filter(({ number }) => onDlmm(number)))
-      expect(market.trustedWithLamports).toBe(53_131_052_542n);
-
-    const dlmm = listed.filter(
-      (token): token is DlmmTestToken => "dlmmRecord" in token
-    );
-    expect(dlmm).toHaveLength(140);
-    const groups = listed.map((token) =>
-      "dlmmRecord" in token
-        ? [token.pool, token.tickArrayLower, token.tickArrayUpper, token.vault]
-        : [token.pool, token.position, token.vault]
-    );
-    const sizes = chain.requests.map((request) => request.length);
-    // The launch records, then the DLMM Pro records, 100 a request each, in
-    // the order listed.
-    expect(sizes.slice(0, 6)).toEqual([100, 100, 100, 50, 100, 40]);
-    expect(chain.requests.slice(0, 4).flat()).toEqual(
-      listed.map((token) => token.launchRecord)
-    );
-    expect(chain.requests.slice(4, 6).flat()).toEqual(
-      dlmm.map((token) => token.dlmmRecord)
-    );
-    // Then the tokens' accounts: every group whole, in the order listed,
-    // each request filled as far as the next group fits.
-    const requests = chain.requests.slice(6);
-    expect(requests.flat()).toEqual(groups.flat());
-    let next = 0;
-    for (const request of requests) {
-      expect(request.length).toBeLessThanOrEqual(100);
-      let at = 0;
-      while (
-        next < groups.length &&
-        at + groups[next].length <= request.length
-      ) {
-        expect(request.slice(at, at + groups[next].length)).toEqual(
-          groups[next]
-        );
-        at += groups[next].length;
-        next++;
-      }
-      expect(at).toBe(request.length);
-      if (next < groups.length)
-        expect(request.length + groups[next].length).toBeGreaterThan(100);
-    }
-    expect(next).toBe(groups.length);
-
-    // The next snapshot asks for no DLMM Pro record.
-    chain.requests.length = 0;
-    await readMarketSnapshot(deps(chain, listed, programAddress));
-    expect(chain.requests.map((request) => request.length).slice(0, 4)).toEqual(
-      [100, 100, 100, 50]
-    );
-    expect(chain.requests.slice(4).flat()).toEqual(groups.flat());
-  });
-
   test("a DLMM Pro token's record is read once and kept for good; one that can't be read is asked for again until it can", async () => {
     const chain = createFakeChain();
     const programAddress = freshProgram();
@@ -820,32 +656,6 @@ describe("a DLMM Pro token that can't be read is left out and counted, never gue
       );
   });
 
-  test("a DAMM v2 token whose launch record names an AMM this app has no code for: left out, not read as DAMM v2's", async () => {
-    const chain = createFakeChain();
-    const programAddress = freshProgram();
-    const shown = await writeLiveToken(chain, {
-      number: 1,
-      sol: SOL,
-      programAddress,
-    });
-    const unknown = await writeLiveToken(chain, {
-      number: 2,
-      sol: SOL,
-      programAddress,
-    });
-    nameAmm(chain, unknown.launchRecord, 2);
-    const snapshot = await readMarketSnapshot(
-      deps(chain, [shown, unknown], programAddress)
-    );
-    expect(snapshot.tokens.map(({ number }) => number)).toEqual([1]);
-    expect(snapshot.leftOut).toBe(1);
-    // Nothing of it is read past its launch record.
-    expect(chain.requests).toEqual([
-      [shown.launchRecord, unknown.launchRecord],
-      [shown.pool, shown.position, shown.vault],
-    ]);
-  });
-
   test("its DLMM Pro record is missing, isn't the program's, or isn't of this token and its pool", async () => {
     const breaks: Record<string, Break> = {
       "no record": (chain, token) => chain.accounts.delete(token.dlmmRecord),
@@ -967,41 +777,10 @@ describe("a DLMM Pro token that can't be read is left out and counted, never gue
     );
     expect(lower.pool).toBe(recordedToken("thin").pool as Address);
   });
-
-  test("the launch record's AMM decides: DLMM Pro's accounts under DAMM v2's byte, and DAMM v2's under DLMM Pro's, are no token", async () => {
-    const chain = createFakeChain();
-    const programAddress = freshProgram();
-    // Recorded on DLMM Pro, its launch record saying DAMM v2.
-    const dlmm = await writeDlmmLiveToken(chain, {
-      number: 1,
-      state: RECORDED_PULLS[0],
-      amm: 0,
-      programAddress,
-    });
-    // A DAMM v2 token whose launch record says DLMM Pro: it has no DLMM Pro
-    // record to name its pool's accounts.
-    const damm = await writeLiveToken(chain, {
-      number: 2,
-      sol: SOL,
-      programAddress,
-    });
-    nameAmm(chain, damm.launchRecord, 1);
-    const snapshot = await readMarketSnapshot(
-      deps(chain, [dlmm, damm], programAddress)
-    );
-    expect(snapshot).toEqual({ tokens: [], leftOut: 2 });
-    // DAMM v2's accounts were asked for the one, its DLMM Pro record for
-    // the other, and nothing else.
-    expect(chain.requests).toEqual([
-      [dlmm.launchRecord, damm.launchRecord],
-      [await findDlmmPoolRecordAddress(damm.mint, programAddress)],
-      [dlmm.pool, dlmm.position, dlmm.vault],
-    ]);
-  });
 });
 
 describe("what a snapshot says of a DLMM Pro token", () => {
-  test("the fields of a DAMM v2 token's numbers, and none of the program's accounts behind them", async () => {
+  test("the same fields as any token's numbers, and none of the program's accounts behind them", async () => {
     const { token, snapshot } = await snapshotOf({
       number: 6,
       state: RECORDED_PULLS[0],

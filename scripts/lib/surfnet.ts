@@ -1,9 +1,13 @@
 /**
  * Surfpool cheatcodes for local surfnets: loading a program at a fixed address,
  * as `solana-test-validator --upgradeable-program` did, and writing an account.
- * Used by `scripts/surfnet-load-program.ts`, `scripts/surfnet-load-damm.ts`,
- * `scripts/surfnet-load-dlmm.ts` and the end-to-end tests. The cheatcodes
- * exist only on a surfnet, never on devnet or mainnet.
+ * Used by `scripts/surfnet-load-program.ts`, `scripts/surfnet-load-dlmm.ts`
+ * and the end-to-end tests. The cheatcodes exist only on a surfnet, never on
+ * devnet or mainnet.
+ *
+ * Meteora DAMM v2 and Bench's config of it stay here for the end-to-end
+ * tests alone: the program's `open_launches` asks for that config until its
+ * next release takes it out.
  */
 import { readFileSync } from "node:fs";
 import {

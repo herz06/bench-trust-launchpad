@@ -48,11 +48,9 @@ import {
   recordedBytes as bytes,
   recordedPool,
 } from "../trade/test-dlmm-pools";
-import { RECORDED_POOLS } from "../trade/test-pools";
 import {
   depthOn,
   feeNumeratorOn,
-  isDlmmPool,
   maxBuyOn,
   maxSellTokensOn,
   quoteBuyOn,
@@ -106,25 +104,6 @@ const NEAR_THE_LINE = ALL.filter(
 });
 
 describe("a DLMM Pro pool, asked of its AMM", () => {
-  test("the record holds pools of every kind the box meets", () => {
-    // Launches, trades on both sides of the arrays' boundary, a crossed
-    // floor, pulled pools.
-    expect(RECORDED.length).toBeGreaterThan(40);
-    expect(
-      RECORDED.some((pool) => pool.tickCurrent < pool.floor.tick)
-    ).toBeTrue();
-    const arrayOf = (pool: DlmmBenchPool) =>
-      tickArrayIndexOf(pool.tickCurrent, pool.tickSpacing);
-    expect(
-      RECORDED.some((pool) => arrayOf(pool) === pool.floor.tickArrayIndex)
-    ).toBeTrue();
-    expect(
-      RECORDED.some((pool) => arrayOf(pool) > pool.floor.tickArrayIndex)
-    ).toBeTrue();
-    for (const pool of ALL) expect(isDlmmPool(pool)).toBeTrue();
-    for (const pool of RECORDED_POOLS) expect(isDlmmPool(pool)).toBeFalse();
-  });
-
   test("the fee, a sale's quote and the most that can be sold are DLMM Pro's own", () => {
     let sold = 0;
     for (const pool of ALL) {
@@ -165,10 +144,6 @@ describe("a DLMM Pro pool, asked of its AMM", () => {
     expect(stopped).toBeGreaterThan(0);
   });
 
-  test("DAMM v2's pools have no largest buy: their price rises as far as SOL is paid in", () => {
-    for (const pool of RECORDED_POOLS) expect(maxBuyOn(pool)).toBeNull();
-  });
-
   test("the record holds pools of every kind the box meets, each read as DLMM Pro's", () => {
     // Launches, trades on both sides of the arrays' boundary, a crossed
     // floor, pulled pools.
@@ -184,10 +159,7 @@ describe("a DLMM Pro pool, asked of its AMM", () => {
     expect(
       RECORDED.some((pool) => arrayOf(pool) > pool.floor.tickArrayIndex)
     ).toBeTrue();
-    for (const pool of ALL) {
-      expect(isDlmmPool(pool)).toBeTrue();
-      expect(pool.amm).toBe("dlmm");
-    }
+    for (const pool of ALL) expect(pool.amm).toBe("dlmm");
   });
 
   test("on every pool of the vectors and the record the fee, both quotes and the most that can be sold are DLMM Pro's own", () => {

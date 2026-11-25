@@ -13,16 +13,7 @@ import {
   type DlmmTestToken,
   type DlmmTestTokenFields,
 } from "./test-dlmm-market";
-import {
-  addressOf,
-  marketPoolData,
-  SOL,
-  sqrtPriceWith,
-  TEMPLATE,
-  trustedWithFor,
-  writeLiveToken,
-  type MarketTestToken,
-} from "./test-market";
+import { addressOf } from "./test-market";
 import {
   createFakeChain,
   SYSTEM_PROGRAM,
@@ -34,7 +25,7 @@ const OTHER_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA" as Address;
 /** The snapshot's dependencies over a fake chain: the lister answers `tokens`. */
 function deps(
   chain: FakeChain,
-  tokens: readonly Pick<MarketTestToken, "number" | "mint">[]
+  tokens: readonly { number: number; mint: Address }[]
 ): MarketChainDependencies {
   return {
     reader: chain.reader,
@@ -177,22 +168,6 @@ describe("readMarketSnapshot", () => {
     ]).toEqual([98_499_996_249n, 53_131_052_542n, 0n]);
   });
 
-  test("the launch records in one request, then each pool with its position and vault in one request: one moment of the chain", async () => {
-    const chain = createFakeChain();
-    const tokens = [
-      await writeLiveToken(chain, { number: 3, sol: SOL }),
-      await writeLiveToken(chain, { number: 1 }),
-      await writeLiveToken(chain, { number: 2, sol: 5n * SOL }),
-    ];
-    await readMarketSnapshot(deps(chain, tokens));
-    expect(chain.requests).toEqual([
-      tokens.map((token) => token.launchRecord),
-      tokens.flatMap((token) => [token.pool, token.position, token.vault]),
-    ]);
-    // And nothing one by one, which a node could answer from another slot.
-    expect(chain.reads).toEqual(chain.requests.flat());
-  });
-
   test("the launch records in one request, the DLMM Pro records in the next, then each pool with its tick arrays and vault in one request: one moment of the chain", async () => {
     const chain = createFakeChain();
     const tokens = [
@@ -229,69 +204,6 @@ describe("readMarketSnapshot", () => {
     ]);
   });
 
-  test("why one request: a position read after a pull, with the pool as it was before it, would show SOL that is gone", async () => {
-    // A pull paid the owner the 10 SOL in the position and restarted it with
-    // the unsold tokens, half the launch liquidity here. What the arithmetic
-    // makes of the pool before that pull (its liquidity still the launch's)
-    // and the position after it: one request can't produce that pair; two
-    // could.
-    const chain = createFakeChain();
-    const token = await writeLiveToken(chain, {
-      number: 5,
-      sol: 10n * SOL,
-      pulls: 1,
-      lastPullAt: 1_762_810_830n,
-      unlocked: TEMPLATE.launchLiquidity / 2n - TEMPLATE.anchorLiquidity,
-      poolLiquidity: TEMPLATE.launchLiquidity,
-    });
-    const [torn] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
-    // Nearly all of the 10 SOL that are gone: the half the position no
-    // longer has looks like someone else's liquidity the drop would take.
-    expect(torn.trustedWithLamports > 9n * SOL).toBe(true);
-
-    // The same position with the pool of its own moment: at the minimum
-    // again, and the owner is trusted with nothing.
-    chain.set({
-      ...chain.accounts.get(token.pool)!,
-      data: marketPoolData({
-        mint: token.mint,
-        sqrtPrice: TEMPLATE.sqrtMinPrice,
-      }),
-    });
-    const [whole] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
-    expect(whole.trustedWithLamports).toBe(0n);
-    expect(whole.atMinimum).toBe(true);
-  });
-
-  test("the fees a pool has taken are its own count of them, whole", async () => {
-    const chain = createFakeChain();
-    const token = await writeLiveToken(chain, { number: 5, sol: 10n * SOL });
-    // A count that fills more than half of its 256 bits.
-    const feesTaken = (0xabcdn << 200n) | (7n << 128n) | 12_345n;
-    chain.set({
-      ...chain.accounts.get(token.pool)!,
-      data: marketPoolData({
-        mint: token.mint,
-        sqrtPrice: sqrtPriceWith(10n * SOL),
-        feesTaken,
-      }),
-    });
-    const [read] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
-    expect(read.feesTaken).toBe(feesTaken);
-    // The same pool a trade later: the count has grown, the price hasn't moved.
-    chain.set({
-      ...chain.accounts.get(token.pool)!,
-      data: marketPoolData({
-        mint: token.mint,
-        sqrtPrice: sqrtPriceWith(10n * SOL),
-        feesTaken: feesTaken + 1n,
-      }),
-    });
-    const [later] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
-    expect(later.feesTaken).toBe(feesTaken + 1n);
-    expect(later.sqrtPrice).toBe(read.sqrtPrice);
-  });
-
   test("a DLMM Pro pool's count of the fees it has taken is its own, whole", async () => {
     const chain = createFakeChain();
     const token = await writeToken(chain, { number: 5 });
@@ -326,49 +238,6 @@ describe("readMarketSnapshot", () => {
     expect(later.feesTaken).toBe(feesTaken + 1n);
     expect(later.sqrtPrice).toBe(read.sqrtPrice);
     expect(later.trustedWithLamports).toBe(read.trustedWithLamports);
-  });
-
-  test("at most 100 addresses a request, and a token's pool, position and vault never apart", async () => {
-    const chain = createFakeChain();
-    const tokens: MarketTestToken[] = [];
-    for (let number = 1; number <= 230; number++)
-      tokens.push(await writeLiveToken(chain, { number, sol: SOL }));
-    // Listed in no particular order.
-    const listed = [...tokens].reverse();
-
-    const snapshot = await readMarketSnapshot(deps(chain, listed));
-    expect(snapshot.leftOut).toBe(0);
-    expect(snapshot.tokens.map((token) => token.number)).toEqual(
-      tokens.map((token) => token.number)
-    );
-    expect(snapshot.tokens.every((token) => token.pulls === 0)).toBe(true);
-
-    expect(chain.requests.map((request) => request.length)).toEqual([
-      // The launch records.
-      100, 100, 30,
-      // The pools, positions and vaults: 33 tokens a request.
-      99, 99, 99, 99, 99, 99, 96,
-    ]);
-    // Every record once, in the order listed.
-    expect(chain.requests.slice(0, 3).flat()).toEqual(
-      listed.map((token) => token.launchRecord)
-    );
-    // Every pool followed by its own position and vault.
-    expect(chain.requests.slice(3).flat()).toEqual(
-      listed.flatMap((token) => [token.pool, token.position, token.vault])
-    );
-    for (const token of tokens) {
-      const together = chain.requests.filter(
-        (request) =>
-          request.includes(token.pool) ||
-          request.includes(token.position) ||
-          request.includes(token.vault)
-      );
-      expect(together).toHaveLength(1);
-      expect(together[0]).toContain(token.pool);
-      expect(together[0]).toContain(token.position);
-      expect(together[0]).toContain(token.vault);
-    }
   });
 
   test("at most 100 addresses a request, and a token's pool, tick arrays and vault never apart", async () => {
@@ -619,36 +488,6 @@ describe("readMarketSnapshot", () => {
     expect((error as Error).message).toBe(
       "The accounts read don't match the ones asked for"
     );
-  });
-
-  test("the position's own liquidity counts, whatever the launch gave it; the market cap follows the price alone", async () => {
-    const chain = createFakeChain();
-    // Restarted after a pull with a quarter of the launch liquidity.
-    const quarter = TEMPLATE.launchLiquidity / 4n;
-    const token = await writeLiveToken(chain, {
-      number: 9,
-      sol: 10n * SOL,
-      pulls: 1,
-      lastPullAt: 1_762_810_830n,
-      unlocked: quarter - TEMPLATE.anchorLiquidity,
-    });
-    const [market] = (await readMarketSnapshot(deps(chain, [token]))).tokens;
-    expect(market.trustedWithLamports).toBe(
-      trustedWithFor({
-        sol: 10n * SOL,
-        unlocked: quarter - TEMPLATE.anchorLiquidity,
-      })
-    );
-    // The position's 2.5 SOL, less the drop's fee on the anchor's.
-    const whole =
-      (quarter * (sqrtPriceWith(10n * SOL) - TEMPLATE.sqrtMinPrice)) >> 128n;
-    expect(whole).toBe((10n * SOL) / 4n);
-    expect(
-      market.trustedWithLamports < whole &&
-        whole - market.trustedWithLamports < 20_000n
-    ).toBe(true);
-    expect(market.marketCapLamports).toBe(72n * SOL - 1n);
-    expect(market.lastPullAt).toBe(1_762_810_830);
   });
 
   test("a snapshot names the token and its pool, and no owner, wallet or member", async () => {

@@ -14,7 +14,7 @@
  * program's own tests and the end-to-end tests), not here.
  */
 import { describe, expect, test } from "bun:test";
-import { marketCapLamports } from "../damm-pool";
+import { marketCapLamports } from "../market/numbers";
 import { TOTAL_SUPPLY } from "../launch-template";
 import type { TradeQuote } from "../trade/quote";
 import { benchPoolOf, type DlmmBenchPool } from "./pool";

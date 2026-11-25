@@ -518,7 +518,7 @@ describe("the owner's holders from the server's holders book", () => {
   async function accountsOnChain(): Promise<TokenAccountOfMint[]> {
     const own = await findOwnTokenAccounts({ mint: MINT, pool: POOL });
     return [
-      // The pool's token vault, Bench's token vault and payout vault, and the pool's reward vaults.
+      // Bench's token vault and payout vault, and DLMM Pro's reserve of the token.
       ...own.map((address, n) => ({
         address,
         owner: addressOf(9, n),

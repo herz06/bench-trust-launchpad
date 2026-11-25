@@ -1,7 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { getBase64Encoder } from "@solana/kit";
-import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
-import { decodeDammPool, type DammPool } from "../damm-pool";
 import { maxSellTokens, quoteBuy, quoteSell } from "../dlmm/quote";
 import { poolNamed } from "../dlmm/test-pools";
 import { tokensForProceeds } from "./amounts";
@@ -40,19 +37,6 @@ const EXACT = {
 const ON_THE_FLOOR = poolNamed("fresh");
 /** The same pool after a buy for 1 SOL. */
 const AFTER_A_BUY = poolNamed("after-1-sol");
-
-/**
- * DAMM v2's case alone: a pool whose fee Bench can't quote. A DLMM Pro pool
- * can't be one: such a pool never reads as a Bench pool there
- * (app/lib/dlmm/pool.ts: benchPoolOf).
- */
-function poolBefore(note: string): DammPool {
-  const vector = golden.vectors.find((one) => one.note === note);
-  if (!vector) throw new Error(`No vector "${note}"`);
-  return decodeDammPool(new Uint8Array(getBase64Encoder().encode(vector.pool)));
-}
-/** A DAMM v2 pool of the 50 SOL template after a buy for 1 SOL, as the Rust test recorded it. */
-const TRADED = poolBefore("1 SOL: sell half back");
 
 type Member = NonNullable<TradeState["member"]>;
 const member = (more: Partial<Member> = {}): Member => ({
@@ -310,21 +294,6 @@ describe("the trade a form stands for", () => {
       null,
       null,
     ]);
-  });
-
-  test("a pool whose fee Bench can't quote isn't traded here, by anyone", () => {
-    const other = { ...TRADED, dynamicFee: true };
-    for (const who of [member({ holding: 5_000_000n }), null])
-      for (const one of [
-        form({ text: "100" }),
-        form({ side: "sell", text: "20" }),
-        form({ side: "sell", sellAll: true }),
-      ]) {
-        const refused = plan({ form: one, pool: other, member: who });
-        expect(refused.quote).toBeNull();
-        expect(refused.refusal?.code).toBe("not_traded_here");
-        expect(orderOf(refused, DEFAULT_SLIPPAGE_BPS)).toBeNull();
-      }
   });
 });
 

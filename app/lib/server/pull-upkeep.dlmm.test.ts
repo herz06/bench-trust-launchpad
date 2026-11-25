@@ -11,7 +11,7 @@
  *   collect, never as a failure: three failures in a row stop the settle
  *   job's collections of every token (launcher.ts);
  * - the collection is `dlmm_collect_fees` alone, with its own budget, from
- *   bench_payer, at the same threshold as DAMM v2's;
+ *   bench_payer, at the job's threshold (COLLECT_MIN_LAMPORTS);
  * - the program's `NothingToCollect` is "nothing", by its name and number.
  * No network:
  *   bun test --conditions=react-server app/lib/server/pull-upkeep.dlmm.test.ts

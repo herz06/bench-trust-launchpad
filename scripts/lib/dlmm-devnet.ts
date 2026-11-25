@@ -3,7 +3,7 @@
  * (scripts/close-and-launch-devnet.ts, pull-devnet.ts, trade-devnet.ts):
  * the named checks their read-backs are made of, the events Bench's
  * program wrote for its DLMM Pro instructions, and what a refused trade's
- * slippage looks like on each AMM.
+ * slippage looks like.
  *
  * The read-backs themselves are dlmm-devnet-launch.ts (the launch) and
  * dlmm-devnet-pull.ts (trades, claims, collections, the pull, a stranger's
@@ -59,7 +59,6 @@ import type {
   WatchTransaction,
 } from "../../app/lib/chain/transactions";
 import { DLMM_EXCEEDED_SLIPPAGE } from "../../app/lib/dlmm/program";
-import { DAMM_EXCEEDED_SLIPPAGE } from "../../app/lib/trade/errors";
 
 // ---------------------------------------------------------------- named checks
 
@@ -267,21 +266,13 @@ export function dlmmEventInTransaction<K extends DlmmInstructionKind>(
 
 /**
  * The program error a trade meets when the pool would give one base unit
- * less than its minimum, on each AMM: each numbers its own errors
- * (app/lib/trade/errors.ts), so trade-devnet.ts expects the one of the
- * token's AMM.
+ * less than its minimum: DLMM Pro's own ExceededSlippage, which
+ * trade-devnet.ts expects (app/lib/trade/errors.ts).
  */
 export function slippageErrorOn(amm: AmmKind): { code: number; name: string } {
-  switch (amm) {
-    case "damm":
-      return {
-        code: DAMM_EXCEEDED_SLIPPAGE,
-        name: "DAMM v2's ExceededSlippage",
-      };
-    case "dlmm":
-      return {
-        code: DLMM_EXCEEDED_SLIPPAGE,
-        name: "DLMM Pro's ExceededSlippage",
-      };
-  }
+  void amm;
+  return {
+    code: DLMM_EXCEEDED_SLIPPAGE,
+    name: "DLMM Pro's ExceededSlippage",
+  };
 }

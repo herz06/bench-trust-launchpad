@@ -13,12 +13,12 @@ import { within } from "./within";
  * per server instance, like the market's snapshot.
  *
  * **What a trade is,** and why Bench's own swaps (the launch's buy, a pull's
- * price drop, a restart's sale) are none: app/lib/chain/pool-swaps.ts,
+ * sale into its own order) are none: app/lib/chain/pool-swaps.ts,
  * `tradesOf`, which a member's browser reads their own trades with too, and
- * behind it the reader of the pool's AMM (app/lib/chain/swaps.ts for DAMM
- * v2). In short: every `EvtSwap2` DAMM v2 sent itself for the pool in a
- * transaction that landed, read from the instructions that ran and never
- * from the logs, with whoever signed as the swap's payer as the trader.
+ * behind it DLMM Pro's reader (app/lib/chain/dlmm-swaps.ts). In short:
+ * every `EvtSwap` DLMM Pro emitted for the pool in a transaction that
+ * landed, read from the instructions that ran and never from the logs,
+ * with whoever signed as the swap's `user` as the trader.
  *
  * **How it is read.** A pool's trades are found in the list of transactions
  * that name the pool (`getSignaturesForAddress`), each fetched once.

@@ -6,7 +6,6 @@ import {
   getFeesCollectedEventEncoder,
   getPaidOutEventEncoder,
   getPulledEventEncoder,
-  getReseededEventEncoder,
 } from "../../generated/bench";
 import {
   dataLine,
@@ -22,10 +21,6 @@ import {
   systemTransfer,
   tokenTransfer,
 } from "./test-bench-actions";
-import {
-  benchTransactionArb,
-  type BenchTransaction,
-} from "./test-bench-runtime";
 import {
   attacker,
   attackersSelfCall,
@@ -55,14 +50,10 @@ import type { ParsedBenchEvent, WatchInstruction } from "./token-events-types";
  * an event of another kind, of another token, or of another length. The
  * model notes which.
  *
- * Also the same parts put between the random transactions of DAMM v2's
- * instructions and an attacker's (test-bench-runtime.ts), for the tests of
- * the two AMMs' instructions in one transaction (`mixedTransactionArb`).
- *
  * Test-only: no module of the app imports this.
  */
 
-/** The tokens the runs name: the same as test-bench-runtime.ts's. */
+/** The tokens the runs name. */
 export const MINT = seeded(1);
 export const OTHER_MINT = seeded(2);
 /** An attacker's own wallet and token accounts, and another program. */
@@ -93,15 +84,6 @@ export type Spoiling = (typeof SPOILINGS)[number];
 
 /** A DLMM Pro instruction as generated, and how its call to itself was spoiled. */
 export type DlmmRun = DlmmRan & { spoiled: Spoiling };
-
-/** A transaction as generated: its calls, and the runs of both AMMs' instructions behind them. */
-export type MixedTransaction = {
-  calls: Call[];
-  /** DAMM v2's, by their instruction (test-bench-runtime.ts). */
-  damm: BenchTransaction["runs"];
-  /** DLMM Pro's, by their instruction. */
-  dlmm: Map<WatchInstruction, DlmmRun>;
-};
 
 const amountArb = fc.oneof(
   fc.bigInt({ min: 0n, max: 1_000_000n }),
@@ -240,38 +222,24 @@ const lookAlikeOf = (
               restartLiquidity: 0n,
               restartPending: false,
             })
-          : kind === "reseeded"
-            ? getReseededEventEncoder().encode({
+          : kind === "fees_claimed"
+            ? getFeesClaimedEventEncoder().encode({
                 mint: MINT,
-                tokensSold: amount,
-                lamports: amount,
-                restartLiquidity: 0n,
+                owner: OWNER_OF_EVENTS,
+                feesClaimed: amount,
+                benchFees: 0n,
+                paid: amount,
               })
-            : kind === "fees_claimed"
-              ? getFeesClaimedEventEncoder().encode({
-                  mint: MINT,
-                  owner: OWNER_OF_EVENTS,
-                  feesClaimed: amount,
-                  benchFees: 0n,
-                  paid: amount,
-                })
-              : getFeesCollectedEventEncoder().encode({
-                  mint: MINT,
-                  feesClaimed: amount,
-                  benchFees: 0n,
-                  kept: amount,
-                })
+            : getFeesCollectedEventEncoder().encode({
+                mint: MINT,
+                feesClaimed: amount,
+                benchFees: 0n,
+                kept: amount,
+              })
       );
       return how === "line" ? eventLine(bytes) : attackersSelfCall(bytes);
     });
 
-/** Look-alikes of Bench's four events, the restart's among them: among DAMM v2's instructions. */
-const lookAlikeArb = lookAlikeOf([
-  "pulled",
-  "reseeded",
-  "fees_claimed",
-  "fees_collected",
-]);
 /** Look-alikes of the three events of DLMM Pro's instructions. */
 const dlmmLookAlikeArb = lookAlikeOf([
   "pulled",
@@ -289,7 +257,7 @@ const fakeRuntimeLineArb = fc.constantFrom(
 /** DLMM Pro's instructions as one call of the transaction's own: one alone, or a claim or a collection an attacker's program calls among look-alikes. */
 const dlmmPartArb = (
   names: DlmmNames,
-  lookAlikes: fc.Arbitrary<string | Call> = lookAlikeArb
+  lookAlikes: fc.Arbitrary<string | Call> = dlmmLookAlikeArb
 ): fc.Arbitrary<{ call: Call; runs: DlmmRun[] }> =>
   fc.oneof(
     {
@@ -436,79 +404,12 @@ export function landedDlmm(transaction: DlmmTransaction, mint = MINT) {
   return { instructions, logMessages, ran, selfCalls };
 }
 
-/**
- * A random transaction of DAMM v2's (test-bench-runtime.ts) with up to three
- * parts of DLMM Pro's put between its own calls; none now and then, as the
- * DAMM v2 transactions alone.
- */
-export const mixedTransactionArb = (
-  names: DlmmNames
-): fc.Arbitrary<MixedTransaction> =>
-  fc
-    .tuple(
-      benchTransactionArb,
-      fc.array(fc.tuple(dlmmPartArb(names), fc.nat()), { maxLength: 3 })
-    )
-    .map(([base, parts]) => {
-      const calls = [...base.calls];
-      const dlmm = new Map<WatchInstruction, DlmmRun>();
-      for (const [part, place] of parts) {
-        calls.splice(place % (calls.length + 1), 0, part.call);
-        for (const run of part.runs) dlmm.set(run.instruction, run);
-      }
-      return { calls, damm: base.runs, dlmm };
-    });
-
-/** One of the seven as it ran for a token: where its event is, its event, its place among the instructions. */
+/** One of DLMM Pro's three as it ran for a token: where its event is, its event, its place among the instructions. */
 export type MixedRun = {
-  source: "log" | "self-call";
+  source: "self-call";
   kind: ParsedBenchEvent["kind"];
   event: ParsedBenchEvent;
   at: number;
   /** DLMM Pro's: how its call to itself was spoiled. */
   spoiled: Spoiling;
 };
-
-/**
- * What a node gives for the transaction, whole, and the runs of `mint` of
- * both AMMs in the order they ran, each with its place among the
- * instructions.
- */
-export function landedMixed(transaction: MixedTransaction, mint = MINT) {
-  const instructions = instructionsOf(transaction.calls);
-  const { logMessages } = logsOf(transaction.calls);
-  const ran = instructions.flatMap((instruction, at): MixedRun[] => {
-    const damm = transaction.damm.get(instruction);
-    if (damm)
-      return damm.mint === mint
-        ? [
-            {
-              source: "log",
-              kind: damm.kind,
-              event: damm.event,
-              at,
-              spoiled: "none",
-            },
-          ]
-        : [];
-    const dlmm = transaction.dlmm.get(instruction);
-    if (dlmm)
-      return dlmm.event.mint === mint
-        ? [
-            {
-              source: "self-call",
-              kind: dlmm.kind,
-              event: dlmm.event,
-              at,
-              spoiled: dlmm.spoiled,
-            },
-          ]
-        : [];
-    return [];
-  });
-  /** How many calls of Bench's program to itself the logs show, of any token. */
-  const selfCalls = [...transaction.dlmm.values()].filter(
-    (run) => run.spoiled !== "left out"
-  ).length;
-  return { instructions, logMessages, ran, selfCalls };
-}

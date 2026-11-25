@@ -104,12 +104,10 @@ export type PullInput = {
   /** The rent minimum of a wallet on the cluster: the owner's must keep it. */
   walletMinimum: bigint;
   /**
-   * Only for a token on DLMM Pro: its pool's accounts as its DLMM Pro
-   * record names them (`["dlmm_pool", mint]`), which its pull names. Absent
-   * for a token on DAMM v2, whose pull's accounts follow from `mint` and
-   * `pool`.
+   * The pool's accounts as the token's DLMM Pro record names them
+   * (`["dlmm_pool", mint]`), which its pull names.
    */
-  dlmm?: DlmmPoolAccounts;
+  dlmm: DlmmPoolAccounts;
 };
 
 /** Where a pull stands: the passkey and the transaction, the wallet's signature, Bench's relay. */
@@ -319,17 +317,14 @@ export async function pullLiquidity(
     expiresAt,
   });
 
-  // 2. The pull itself, on the token's AMM, with Jito's tip where pulls go
-  //    through Jito.
+  // 2. The pull itself, with Jito's tip where pulls go through Jito.
   const unsigned = await buildPullTransactionFor(
     {
       programId: config.programId,
       benchPayer: config.benchPayer,
       owner: input.owner,
-      venue: input.dlmm
-        ? { amm: "dlmm", mint: input.mint, pool: input.pool }
-        : { amm: "damm", mint: input.mint, pool: input.pool },
-      dlmm: input.dlmm ?? null,
+      venue: { amm: "dlmm", mint: input.mint, pool: input.pool },
+      dlmm: input.dlmm,
       lifetime: input.lifetime,
       tip: config.tip
         ? {

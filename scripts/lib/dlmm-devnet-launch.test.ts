@@ -23,7 +23,6 @@ import {
 } from "@solana/kit";
 import vectors from "../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   DLMM_CREATE_POOL_DISCRIMINATOR,
   DLMM_LAUNCH_DISCRIMINATOR,
@@ -438,9 +437,10 @@ describe("each check fails on its own wrong state (launches[3], 1 SOL)", () => {
     ).toEqual([LIVE]);
   });
 
-  test("a launch record of DAMM v2, of another pool, or with a restart owed", async () => {
+  test("a retired token's launch record, one of another pool, or one with a restart owed", async () => {
     for (const change of [
-      { amm: AMM_DAMM_V2 },
+      // A retired token's record names the AMM Bench left (app/lib/amm/venue.ts).
+      { amm: 0 },
       { pool: OTHER },
       { restartPending: true },
     ])

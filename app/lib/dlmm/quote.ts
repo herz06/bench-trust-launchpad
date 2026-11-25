@@ -1,10 +1,9 @@
 /**
  * What a trade on a Bench token's Meteora DLMM Pro pool fills for, worked
  * out from the pool's accounts the way the program's `swap` fills it: what
- * the trader receives, the fee, and the price afterwards. The DAMM v2
- * quote is ../trade/quote.ts; a page shows either before a member signs
- * and takes the trade's minimum from it, so every rounding here is the
- * program's.
+ * the trader receives, the fee, and the price afterwards. A page shows it
+ * before a member signs and takes the trade's minimum from it
+ * (../trade/quote.ts: minimumOut), so every rounding here is the program's.
  *
  * A Bench pool is one range of the token against wrapped SOL, from the
  * floor to the highest tick, with no order in it (pool.ts: benchPoolOf

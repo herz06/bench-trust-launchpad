@@ -24,7 +24,8 @@ const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
 const OTHER = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const STAKE_PROGRAM = "Stake11111111111111111111111111111111111111" as Address;
-const DAMM_V2 = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
+/** A program that owns pools. */
+const POOL_PROGRAM = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG" as Address;
 /** The owner of the sysvars, the Rent sysvar's among them. */
 const SYSVAR = "Sysvar1111111111111111111111111111111111111" as Address;
 const LOADERS = [
@@ -214,9 +215,14 @@ describe("withdrawalRefusal", () => {
         message:
           "This address belongs to a program, not a wallet: SOL sent to it wouldn't reach a wallet. Enter a wallet's address.",
       });
-    // Any other account a program owns: a pool's of DAMM v2, an account of
+    // Any other account a program owns: a pool program's, an account of
     // Bench's program, a stake account, a sysvar.
-    for (const owner of [DAMM_V2, BENCH_PROGRAM_ADDRESS, STAKE_PROGRAM, SYSVAR])
+    for (const owner of [
+      POOL_PROGRAM,
+      BENCH_PROGRAM_ADDRESS,
+      STAKE_PROGRAM,
+      SYSVAR,
+    ])
       expect(refusal({ destinationAccount: at(2n * SOL, owner) })).toEqual({
         code: "not_a_wallet",
         message:
@@ -334,16 +340,16 @@ describe("withdrawalRefusal", () => {
     // Any other program's account: after the wallet and the address, before
     // the amount.
     expect(
-      code({ walletLamports: 0n, destinationAccount: at(1n, DAMM_V2) })
+      code({ walletLamports: 0n, destinationAccount: at(1n, POOL_PROGRAM) })
     ).toBe("empty_wallet");
     expect(
-      code({ destination: WALLET, destinationAccount: at(1n, DAMM_V2) })
+      code({ destination: WALLET, destinationAccount: at(1n, POOL_PROGRAM) })
     ).toBe("own_wallet");
-    expect(code({ destinationAccount: at(1n, DAMM_V2), amount: "" })).toBe(
+    expect(code({ destinationAccount: at(1n, POOL_PROGRAM), amount: "" })).toBe(
       "not_a_wallet"
     );
     expect(
-      code({ destinationAccount: at(1n, DAMM_V2), amount: 5n * SOL })
+      code({ destinationAccount: at(1n, POOL_PROGRAM), amount: 5n * SOL })
     ).toBe("not_a_wallet");
     expect(code({ destinationAccount: null, amount: "1,5" })).toBe(
       "not_an_amount"

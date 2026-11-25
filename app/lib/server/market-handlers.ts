@@ -91,12 +91,12 @@ import type { StoredTokenEvent } from "./token-events-types";
  * - `startingMarketCap` is the launch template's, from the program's
  *   settings, and `projected` what the launch would open at with what is
  *   committed now: the opening market cap and the tokens the sale would buy
- *   (app/lib/market/sale.ts: projectedOpening). While new launches go to
- *   DLMM Pro, both are on its curve, and the starting market cap is the one
- *   its price grid snaps M0 to, where a token really starts there
- *   (saleStartingMarketCap: 100.017 SOL for 100 SOL). Both are null while
- *   the settings have no template: nothing can launch then, and nothing is
- *   projected. The sale's own figures are answered all the same.
+ *   (app/lib/market/sale.ts: projectedOpening). Both are on DLMM Pro's
+ *   curve, and the starting market cap is the one its price grid snaps M0
+ *   to, where a token really starts (saleStartingMarketCap: 100.017 SOL for
+ *   100 SOL). Both are null while nothing can launch (sale-book.ts:
+ *   SaleTemplate), and nothing is projected. The sale's own figures are
+ *   answered all the same.
  * - `ownerConfirmed` says whether the wallet the token's state names
  *   belongs to the member whose token number this is (market-runtime.ts,
  *   trader-numbers.ts), as it does for a live token. False where they don't
@@ -431,8 +431,8 @@ function pullsOf(pulls: readonly StoredTokenEvent[]): MarketPull[] {
 }
 
 /**
- * The starting market cap a template answer gives: its lamports, null for
- * settings without a template, and undefined where what came is neither.
+ * The starting market cap a template answer gives: its lamports, null
+ * while nothing can launch, and undefined where what came is neither.
  */
 function startingMarketCapOf(
   template: SaleTemplate | null
@@ -445,16 +445,16 @@ function startingMarketCapOf(
 }
 
 /**
- * DLMM Pro's tick spacing a template answer gives while new launches go to
- * DLMM Pro: null where it gives none (they go to DAMM v2), and undefined
- * where what came is no spacing.
+ * DLMM Pro's tick spacing a template answer gives with its starting market
+ * cap: null where it gives none (nothing can launch), and undefined where
+ * what came is no spacing.
  */
 function dlmmTickSpacingOf(
   template: SaleTemplate | null
 ): number | null | undefined {
   if (typeof template !== "object" || template === null) return undefined;
+  if (template.startingMarketCap === null) return null;
   const { dlmmTickSpacing } = template;
-  if (dlmmTickSpacing === undefined) return null;
   return typeof dlmmTickSpacing === "number" ? dlmmTickSpacing : undefined;
 }
 
@@ -501,7 +501,7 @@ async function saleResponse(
   const launched = phase === "live";
   // Without a template nothing can launch, and nothing is projected.
   const projected =
-    startingMarketCap === null
+    startingMarketCap === null || dlmmTickSpacing === null
       ? null
       : projectedOpening(
           startingMarketCap,
@@ -523,7 +523,7 @@ async function saleResponse(
         ? null
         : Number(figures.closedAt),
     startingMarketCap:
-      startingMarketCap === null
+      startingMarketCap === null || dlmmTickSpacing === null
         ? null
         : amountOf(
             saleStartingMarketCap(startingMarketCap, dlmmTickSpacing),

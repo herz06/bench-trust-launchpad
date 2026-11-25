@@ -25,7 +25,6 @@ import {
   getTokenSize,
   TOKEN_PROGRAM_ADDRESS,
 } from "@solana-program/token";
-import idl from "../../../anchor/idls/cp_amm.json";
 import dlmmIdl from "../../../anchor/idls/dlmm_pro.json";
 import dlmmRecord from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import { findTokenVaultPda } from "../../generated/bench";
@@ -34,11 +33,7 @@ import {
   findDlmmTokenAccounts,
 } from "../dlmm/bench-addresses";
 import { tickArrayIndexOf } from "../dlmm/ticks";
-import {
-  findLaunchAddresses,
-  TOKEN_2022_PROGRAM_ADDRESS,
-} from "../launch-addresses";
-import { findPullAccounts } from "../pull/accounts";
+import { TOKEN_2022_PROGRAM_ADDRESS } from "../launch-addresses";
 import {
   createHoldersBook,
   createHoldersRpc,
@@ -304,86 +299,26 @@ type IdlInstruction = {
   accounts: { name: string; pda?: { seeds: IdlSeed[] } }[];
   args: { name: string; type: unknown }[];
 };
-const dammInstruction = (name: string) => {
-  const found = (idl.instructions as unknown as IdlInstruction[]).find(
-    (instruction) => instruction.name === name
-  );
-  if (!found) throw new Error(`the IDL has no instruction ${name}`);
-  return found;
-};
-
-/**
- * The address DAMM v2's IDL (anchor/idls/cp_amm.json, which the program's CPI
- * types are generated from) gives an instruction's account: the IDL's seeds,
- * with `named` for the accounts and the arguments they name.
- */
-async function dammAddress(
-  instruction: string,
-  account: string,
-  named: Record<string, ReadonlyUint8Array>
-): Promise<Address> {
-  const seeds = dammInstruction(instruction).accounts.find(
-    (one) => one.name === account
-  )?.pda?.seeds;
-  if (!seeds) throw new Error(`the IDL seeds no ${account}`);
-  const [found] = await getProgramDerivedAddress({
-    programAddress: address(idl.address),
-    seeds: seeds.map((seed) => {
-      if (seed.kind === "const") return Uint8Array.from(seed.value);
-      if (!named[seed.path]) throw new Error(`no ${seed.path} was given`);
-      return named[seed.path];
-    }),
-  });
-  return found;
-}
-
 describe("the token's own accounts", () => {
-  /** TT 10 on devnet, its pool, and Bench's devnet DAMM v2 config. */
+  /** TT 10 on devnet, a retired token, and the pool its launch record names. */
   const TT10 = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
   const TT10_POOL = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
-  const CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
 
-  test("Bench's token vault and payout vault, and the pool's token vault and two reward vaults", async () => {
+  test("Bench's token vault and payout vault, and DLMM Pro's reserve of the token", async () => {
     expect(await findOwnTokenAccounts({ mint: TT10, pool: TT10_POOL })).toEqual(
       [
         // The program's client derives the token vault.
         (await findTokenVaultPda({ mint: TT10 }))[0],
         // The payout vault, derived independently (web3.js v1) for the
-        // devnet program ID, and the pool's token vault as Meteora's SDK
-        // derives it (launch-addresses.test.ts).
+        // devnet program ID.
         address("3VSpPQdfwvN7327XVGqaS7BweLSMGrgYzvA4MBDEiKgP"),
-        address("9T9AXKBb4T929tp2SyKrr59r7rMmGih8jzx5saTGiq7M"),
-        // The reward vaults, from the IDL's seeds alone (below): no pool of
-        // Bench's has one to hold them against.
-        address("8uEMKN1Lkp5cFT587npH3nAatQ8Xmupt3nC9t1fdYRbp"),
-        address("9treeLCTWNNSsGSVZSUMttmj1J4AR5NZwd8e6Rqm1rJC"),
         // DLMM Pro's reserve of the token in a pool at this address, from
-        // the seeds of DLMM Pro's interface file (below). TT 10's pool is on
-        // DAMM v2, so DLMM Pro has no account there: naming it leaves out
-        // nothing anyone holds.
+        // the seeds of DLMM Pro's interface file (below). TT 10 is a
+        // retired token, so DLMM Pro has no account there: naming it leaves
+        // out nothing anyone holds.
         address("2w8uDYmfk7mNDXktb1KYvZCAcqKMe3gooarVtKdPymW5"),
       ]
     );
-  });
-
-  test("Bench's two and the pool's token vault are the addresses the launch and the pull name, for any mint", async () => {
-    for (const mint of [TT10, addressOf(1, 31), addressOf(1, 4_000)]) {
-      const launch = await findLaunchAddresses({ mint, dammConfig: CONFIG });
-      const own = await findOwnTokenAccounts({ mint, pool: launch.pool });
-      expect(own.slice(0, 3)).toEqual([
-        launch.tokenVault,
-        launch.payoutVault,
-        launch.dammTokenAVault,
-      ]);
-      // Six accounts, and none of them the pool's wrapped-SOL vault.
-      expect(new Set([...own, launch.dammTokenBVault]).size).toBe(7);
-      const pull = await findPullAccounts({
-        owner: wallet(1),
-        mint,
-        pool: launch.pool,
-      });
-      expect([own[0], own[2]]).toEqual([pull.tokenVault, pull.dammTokenAVault]);
-    }
   });
 
   test("Bench's two and DLMM Pro's reserve are the addresses DLMM Pro's launch and pull name, for any mint", async () => {
@@ -399,75 +334,27 @@ describe("the token's own accounts", () => {
       });
       const own = await findOwnTokenAccounts({ mint, pool: launch.pool });
       // Bench's two first, DLMM Pro's reserve of the token last.
-      expect([own[0], own[1], own[5]]).toEqual([
+      expect(own).toEqual([
         launch.tokenVault,
         launch.payoutVault,
         launch.reserveX,
       ]);
-      // Six accounts, and none of them the pool's wrapped-SOL reserve.
-      expect(new Set([...own, launch.reserveY]).size).toBe(7);
+      // None of them the pool's wrapped-SOL reserve.
+      expect(new Set([...own, launch.reserveY]).size).toBe(4);
       const pull = await findDlmmTokenAccounts({ owner: wallet(1), mint });
       expect(own[0]).toBe(pull.tokenVault);
     }
-  });
-
-  test("the pool's vaults have the seeds DAMM v2's own IDL gives them", async () => {
-    const key = getAddressEncoder();
-    const own = await findOwnTokenAccounts({ mint: TT10, pool: TT10_POOL });
-    const pool = key.encode(TT10_POOL);
-    // The vault of the pool's token A, whichever instruction made the pool.
-    for (const instruction of [
-      "initialize_pool",
-      "initialize_pool_with_dynamic_config",
-      "initialize_customizable_pool",
-    ])
-      expect(
-        await dammAddress(instruction, "token_a_vault", {
-          token_a_mint: key.encode(TT10),
-          pool,
-        })
-      ).toBe(own[2]);
-    // A reward vault is seeded by the pool and the reward's index, one
-    // byte; a pool keeps two rewards, so there are no others.
-    expect(
-      dammInstruction("initialize_reward").args.find(
-        (arg) => arg.name === "reward_index"
-      )?.type
-    ).toBe("u8");
-    for (const index of [0, 1])
-      expect(
-        await dammAddress("initialize_reward", "reward_vault", {
-          pool,
-          reward_index: Uint8Array.of(index),
-        })
-      ).toBe(own[3 + index]);
-    const rewards = (
-      idl.types as unknown as {
-        name: string;
-        type: { fields?: { name: string; type: unknown }[] };
-      }[]
-    )
-      .find((type) => type.name === "Pool")
-      ?.type.fields?.find((field) => field.name === "reward_infos")?.type;
-    expect(rewards).toEqual({
-      array: [{ defined: { name: "RewardInfo" } }, 2],
-    });
-    expect(own).toHaveLength(6);
   });
 
   test("the pool's vaults follow the pool it is given; Bench's two follow the mint alone", async () => {
     const here = await findOwnTokenAccounts({ mint: TT10, pool: TT10_POOL });
     const there = await findOwnTokenAccounts({ mint: TT10, pool: POOL });
     expect(there.slice(0, 2)).toEqual(here.slice(0, 2));
-    for (const index of [2, 3, 4, 5])
-      expect(there[index]).not.toBe(here[index]);
-    // Another token in the same pool, which no token of Bench's is: its
-    // own three differ, and so does DLMM Pro's reserve, which is of the
-    // mint too; the reward vaults are the pool's alone.
+    expect(there[2]).not.toBe(here[2]);
+    // Another token in the same pool, which no token of Bench's is: all
+    // three differ, DLMM Pro's reserve being of the mint too.
     const other = await findOwnTokenAccounts({ mint: MINT, pool: TT10_POOL });
-    for (const index of [0, 1, 2, 5])
-      expect(other[index]).not.toBe(here[index]);
-    expect(other.slice(3, 5)).toEqual(here.slice(3, 5));
+    for (const index of [0, 1, 2]) expect(other[index]).not.toBe(here[index]);
   });
 
   test("on DLMM Pro, the pool's reserve of the token: every recorded pool's own, by the seeds of DLMM Pro's interface file", async () => {
@@ -499,13 +386,13 @@ describe("the token's own accounts", () => {
       });
       const own = await findOwnTokenAccounts({ mint, pool });
       // The reserve the real program's pool has, as the record wrote it
-      // down, last of the six.
-      expect([token.name, own[5], fromIdl]).toEqual([
+      // down, last of the three.
+      expect([token.name, own[2], fromIdl]).toEqual([
         token.name,
         address(token.reserveX),
         address(token.reserveX),
       ]);
-      expect(own).toHaveLength(6);
+      expect(own).toHaveLength(3);
       // The pool's wrapped-SOL reserve holds no token of the mint anyway.
       expect(own).not.toContain(address(token.reserveY));
     }
@@ -1756,7 +1643,7 @@ describe("what is kept at the most", () => {
 
 describe("from the node's accounts to a token's holders", () => {
   test("the request, the token's own accounts by their addresses, the wallets' sums; and nothing of the URL when the node is down", async () => {
-    const [tokenVault, payoutVault, poolTokenVault, , rewardVault] =
+    const [tokenVault, payoutVault, reserve] =
       await findOwnTokenAccounts(TOKEN);
     const tokenState = wallet(90);
     const poolAuthority = wallet(91);
@@ -1782,22 +1669,12 @@ describe("from the node's accounts to a token's holders", () => {
         }),
       },
       {
-        address: poolTokenVault,
+        address: reserve,
         owner: TOKEN_PROGRAM_ADDRESS,
         data: tokenAccountData({
           mint: MINT,
           owner: poolAuthority,
           amount: 20_999_999_991_900n,
-        }),
-      },
-      // A reward of the pool's, paid in the token itself.
-      {
-        address: rewardVault,
-        owner: TOKEN_PROGRAM_ADDRESS,
-        data: tokenAccountData({
-          mint: MINT,
-          owner: poolAuthority,
-          amount: 50_000n,
         }),
       },
       // Three wallets: one with two accounts, one that sold everything.

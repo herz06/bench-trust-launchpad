@@ -17,13 +17,7 @@ import {
   type DlmmPool as DlmmPoolRecord,
   type LaunchRecord,
 } from "../../generated/bench";
-import { UnknownAmmError, venueOf, type TokenVenue } from "../amm/venue";
-import {
-  decodeDammPool,
-  decodeDammPosition,
-  type DammPool,
-  type DammPosition,
-} from "../damm-pool";
+import { RetiredTokenError, venueOf, type TokenVenue } from "../amm/venue";
 import {
   decodeDlmmPool,
   decodeDlmmTickArray,
@@ -37,33 +31,23 @@ import {
 import { benchPoolOf, dlmmPoolPaused } from "../dlmm/pool";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { tickArrayIndexOf } from "../dlmm/ticks";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
-import {
-  nobodyCanSell,
-  tokenMarketCapLamports,
-  trustedWithLamports,
-} from "../market/numbers";
+import { WSOL_MINT_ADDRESS } from "../launch-addresses";
+import { tokenMarketCapLamports } from "../market/numbers";
 import { findLaunchRecordAddress, type SaleSummary } from "./launch-chain";
 import type { AccountReader, ChainAccount } from "./token-chain";
 
 /**
  * Every live token's numbers, as the chain shows them to anyone: the price
  * and the market cap from the token's pool, what its owner is "trusted with"
- * (what a pull would take out of that pool for them) from the pool, the
- * program's position in it and the token's vault, and the pulls from its
- * launch record (docs/creator-withdrawal-model.md, Template and Fees).
- * Bench's market routes answer from one such snapshot (market-handlers.ts,
+ * (what a pull would take out of that pool for them) from the pool and the
+ * token's vault, and the pulls from its launch record
+ * (docs/creator-withdrawal-model.md, Template and Fees). Bench's market
+ * routes answer from one such snapshot (market-handlers.ts,
  * market-runtime.ts).
  *
- * A token's pool is on Meteora DAMM v2 or on Meteora DLMM Pro, as its
- * launch record says (app/lib/amm/venue.ts). Each AMM's pool is read with
- * that AMM's own code, and both give the same numbers: the price and the
- * market cap by the same formulas, "trusted with" as that AMM's pull would
- * pay it (app/lib/market/numbers.ts for DAMM v2, app/lib/dlmm/numbers.ts
- * for DLMM Pro).
+ * A token's pool is on Meteora DLMM Pro, as its launch record says
+ * (app/lib/amm/venue.ts), and is read with DLMM Pro's own code: "trusted
+ * with" as its pull would pay it (app/lib/dlmm/numbers.ts).
  *
  * Nothing here signs or sends, and nothing is taken from a request: the
  * tokens are the ones the program's own accounts say are live.
@@ -74,22 +58,22 @@ export type TokenMarket = {
   /** The token's number: the n in "TT n". */
   number: number;
   mint: Address;
-  /** The token's pool, on whichever AMM, as its launch record names it. */
+  /** The token's pool, as its launch record names it. */
   pool: Address;
   /** The pool's price: sqrt(lamports per base unit) in Q64.64. */
   sqrtPrice: bigint;
   /**
    * The pool's own count of the fees it has taken in SOL, per unit of
-   * liquidity (DAMM v2's `fee_b_per_liquidity`, DLMM Pro's
-   * `fee_growth_global_y`). It only ever grows, with every trade that pays
-   * the pool's liquidity part of its fee, so it tells that the pool was
-   * traded on even where the price is back where it was (market-runtime.ts:
-   * tradesMark). No figure for a page, and no route sends it.
+   * liquidity (DLMM Pro's `fee_growth_global_y`). It only ever grows, with
+   * every trade that pays the pool's liquidity part of its fee, so it tells
+   * that the pool was traded on even where the price is back where it was
+   * (market-runtime.ts: tradesMark). No figure for a page, and no route sends
+   * it.
    */
   feesTaken: bigint;
   /** The price times the fixed supply. */
   marketCapLamports: bigint;
-  /** What the owner's pull would take out of the pool for them right now (app/lib/market/numbers.ts). */
+  /** What the owner's pull would take out of the pool for them right now (app/lib/dlmm/numbers.ts). */
   trustedWithLamports: bigint;
   /** Unix time of the launch, in seconds, by the program's clock. */
   launchedAt: number;
@@ -101,12 +85,12 @@ export type TokenMarket = {
   pulls: number;
   /** Unix time of the last pull, in seconds; null before the first. */
   lastPullAt: number | null;
-  /** The last pull's restart is still owed (`reseed`). Never on DLMM Pro, where no restart is owed. */
+  /** The launch record's `restart_pending`: never set for a token on DLMM Pro, whose pull owes no restart. */
   restartPending: boolean;
   /**
    * Nobody can sell right now: the price is the pool's minimum, or so
    * close above it that no sale would bring a lamport
-   * (app/lib/market/numbers.ts and app/lib/dlmm/numbers.ts: nobodyCanSell).
+   * (app/lib/dlmm/numbers.ts: nobodyCanSell).
    */
   atMinimum: boolean;
 };
@@ -116,9 +100,10 @@ export type MarketSnapshot = {
   tokens: TokenMarket[];
   /**
    * Live tokens that aren't among them: an account of theirs was missing,
-   * wasn't the program's, its AMM's or SPL Token's, or couldn't be decoded,
-   * or their launch record names an AMM this app has no code for. They are
-   * left out, never guessed.
+   * wasn't the program's, DLMM Pro's or SPL Token's, or couldn't be
+   * decoded. They are left out, never guessed. Retired tokens are never
+   * among the live ones (launch-chain.ts: listSales), so they aren't counted
+   * here.
    */
   leftOut: number;
 };
@@ -202,19 +187,6 @@ function launchRecordOf(
   }
 }
 
-/** `account`'s data decoded if DAMM v2 owns the account and it decodes; else null. */
-function dammAccount<T>(
-  account: ChainAccount | null,
-  decode: (data: Uint8Array) => T
-): T | null {
-  if (!account || account.owner !== DAMM_V2_PROGRAM_ADDRESS) return null;
-  try {
-    return decode(account.data);
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Asks for `addresses` in one request. An answer that doesn't line up with
  * the question is no answer.
@@ -252,7 +224,7 @@ function vaultTokensOf(
   }
 }
 
-/** A live token whose launch record was read, with the AMM it names and its vault's address. */
+/** A live token whose launch record was read, with its venue and its vault's address. */
 type Launched = {
   number: number;
   mint: Address;
@@ -260,52 +232,6 @@ type Launched = {
   venue: TokenVenue;
   vault: Address;
 };
-
-/**
- * The token's numbers from its pool, position and vault, or null if they
- * aren't what the numbers take them for: the token's own pool, with the
- * token as token A and wrapped SOL as token B (the price is SOL per token
- * only then), the position in that pool, and the vault of that token.
- */
-function marketOf(
-  token: Launched,
-  pool: DammPool | null,
-  position: DammPosition | null,
-  vaultTokens: bigint | null
-): TokenMarket | null {
-  if (
-    !pool ||
-    !position ||
-    vaultTokens === null ||
-    position.pool !== token.record.pool ||
-    pool.tokenAMint !== token.mint ||
-    pool.tokenBMint !== WSOL_MINT_ADDRESS ||
-    pool.sqrtPrice < pool.sqrtMinPrice
-  )
-    return null;
-  return {
-    number: token.number,
-    mint: token.mint,
-    pool: token.record.pool,
-    sqrtPrice: pool.sqrtPrice,
-    feesTaken: pool.feeBPerLiquidity,
-    marketCapLamports: tokenMarketCapLamports(pool.sqrtPrice),
-    trustedWithLamports: trustedWithLamports({
-      pool,
-      position,
-      vaultTokens,
-      restartPending: token.record.restartPending,
-    }),
-    launchedAt: Number(token.record.launchedAt),
-    presaleTokens: token.record.tokensBought,
-    unpaidTickets: token.record.unpaidTickets,
-    pulls: token.record.pulls,
-    lastPullAt:
-      token.record.pulls === 0 ? null : Number(token.record.lastPullAt),
-    restartPending: token.record.restartPending,
-    atMinimum: nobodyCanSell(pool),
-  };
-}
 
 // ---------------------------------------------------------------- a token on DLMM Pro
 
@@ -457,9 +383,8 @@ function isTickArrayOf(
  *   reading of the pool, and its "trusted with" would be a guess.
  * - Anything else, or a vault that isn't the token's: null.
  *
- * The launch record's figures are taken as for a DAMM v2 token
- * (`marketOf`); no restart is ever owed on DLMM Pro, and the program
- * records none.
+ * The launch record's figures are taken as it has them; the program
+ * records no restart owed on DLMM Pro.
  */
 function dlmmMarketOf(
   token: Launched,
@@ -523,12 +448,16 @@ function dlmmMarketOf(
 
 // ---------------------------------------------------------------- the snapshot
 
-/** The token's venue as its launch record names it; null for an AMM this app has no code for. */
+/**
+ * The token's venue as its launch record names it; null for a retired token
+ * (app/lib/amm/venue.ts), which the list of live tokens leaves out before
+ * (launch-chain.ts: listSales).
+ */
 function venueOfRecord(record: LaunchRecord): TokenVenue | null {
   try {
     return venueOf(record);
   } catch (error) {
-    if (error instanceof UnknownAmmError) return null;
+    if (error instanceof RetiredTokenError) return null;
     throw error;
   }
 }
@@ -566,19 +495,17 @@ function packed(groups: readonly Group[]): Group[][] {
  *
  * 1. the live tokens, from `listLiveTokens`;
  * 2. their launch records (`["launch", mint]`), up to 100 a request: each
- *    names the token's AMM, its pool and the program's position, counts its
- *    pulls and says whether a restart is owed;
- * 3. the DLMM Pro records (`["dlmm_pool", mint]`) of the DLMM Pro tokens
- *    not read before, up to 100 a request: each is read once and kept for
- *    good (`keptDlmmRecords`). A list without DLMM Pro tokens asks nothing
- *    here;
- * 4. each token's accounts: on DAMM v2 its pool, the program's position and
- *    the token's vault (`["token_vault", mint]`); on DLMM Pro its pool, the
- *    pool's two tick arrays as its DLMM Pro record names them (the floor's
- *    and the top's: under the pool's access rule the range's liquidity is
- *    the program's position, so the position itself isn't read), and the
- *    vault. Packed in the order listed, up to 100 addresses a request
- *    (`packed`): 33 DAMM v2 tokens a request, as before DLMM Pro.
+ *    names the token's pool and the program's position and counts its
+ *    pulls;
+ * 3. the DLMM Pro records (`["dlmm_pool", mint]`) of the tokens not read
+ *    before, up to 100 a request: each is read once and kept for good
+ *    (`keptDlmmRecords`);
+ * 4. each token's accounts: its pool, the pool's two tick arrays as its
+ *    DLMM Pro record names them (the floor's and the top's: under the
+ *    pool's access rule the range's liquidity is the program's position, so
+ *    the position itself isn't read), and the token's vault
+ *    (`["token_vault", mint]`). Packed in the order listed, up to 100
+ *    addresses a request (`packed`): 25 tokens a request.
  *
  * A token's accounts always come from one request, so they are one moment
  * of the chain (the rule in fee-chain.ts): read apart, a position could be
@@ -587,11 +514,12 @@ function packed(groups: readonly Group[]): Group[][] {
  * them, so right after a pull a snapshot can show the new price with the
  * old count of pulls; the next one has both.
  *
- * A token whose launch record names an AMM this app has no code for, or
- * whose record, DLMM Pro record, pool, position or vault is missing, isn't
- * the program's, its AMM's or SPL Token's, or doesn't decode is left out
- * and counted (`leftOut`). A DLMM Pro token whose pool no longer reads as
- * Bench's but is still the token's own is shown (`dlmmMarketOf`).
+ * A token whose launch record doesn't name DLMM Pro (a retired token, which
+ * `listLiveTokens` leaves out before), or whose record, DLMM Pro record,
+ * pool, tick arrays or vault is missing, isn't the program's, DLMM Pro's or
+ * SPL Token's, or doesn't decode is left out and counted (`leftOut`). A
+ * token whose pool no longer reads as Bench's but is still the token's own
+ * is shown (`dlmmMarketOf`).
  *
  * Rejects if the tokens can't be listed or a request fails: a snapshot never
  * comes back short. Such an error can carry the RPC's own text, so callers
@@ -635,24 +563,11 @@ export async function readMarketSnapshot(
 
   const dlmmRecords = await readDlmmRecords(
     deps.reader,
-    launched.filter(({ venue }) => venue.amm === "dlmm"),
+    launched,
     programAddress
   );
 
   const groups = launched.flatMap((token): Group[] => {
-    if (token.venue.amm === "damm")
-      return [
-        {
-          addresses: [token.record.pool, token.record.position, token.vault],
-          marketOf: ([pool, position, vault]) =>
-            marketOf(
-              token,
-              dammAccount(pool, decodeDammPool),
-              dammAccount(position, decodeDammPosition),
-              vaultTokensOf(vault, token.mint)
-            ),
-        },
-      ];
     const record = dlmmRecords.get(token.mint);
     return record
       ? [

@@ -12,14 +12,7 @@ import {
   type LiveLaunch,
   type PullVerdictName,
 } from "./index-tokens";
-import {
-  address,
-  landed,
-  ranCollect,
-  ranPull,
-  ranReseed,
-  type Ran,
-} from "./test-bench-actions";
+import { address, landed, type Ran } from "./test-bench-actions";
 import {
   asRan,
   dlmmNames,
@@ -84,7 +77,6 @@ function token(
       pool: address(seed + 100),
       pulls,
       lastPullAt: pulls > 0 ? START : null,
-      restartPending: false,
       // The record's first transaction created it.
       launchedAt: timeOf(history[0]?.slot ?? 0n),
       ...launch,
@@ -126,6 +118,8 @@ type Scenario = {
   )[];
   now?: bigint;
   maxTransactions?: number;
+  /** The retired tokens' mints, as the chain's one scan of the launch records gives them; none if absent. "unreadable": the scan fails. */
+  retired?: readonly Address[] | "unreadable";
 };
 
 function dependencies(scenario: Scenario) {
@@ -216,6 +210,10 @@ function dependencies(scenario: Scenario) {
   };
   const deps: IndexDependencies = {
     listLiveTokens: async () => scenario.tokens.map(({ mint }) => ({ mint })),
+    async retiredMints() {
+      if (scenario.retired === "unreadable") throw failing();
+      return new Set(scenario.retired ?? []);
+    },
     async launchRecord(mint) {
       const entry = scenario.tokens.find((one) => one.mint === mint)!;
       if (entry.broken) throw failing();
@@ -276,9 +274,6 @@ function dependencies(scenario: Scenario) {
   };
   return { deps, calls };
 }
-
-const pulled = (mint: Address, pulls: number, paid = 2_000_000_000n) =>
-  ranPull({ mint, pulls, paid });
 
 /**
  * Bench's DLMM Pro instructions for `mint` as they ran
@@ -705,66 +700,6 @@ describe("what the launch record counts and the database doesn't hold", () => {
       "tokens whose list of transactions the node didn't give whole, or whose block didn't hold what the list named (reading stopped there): 1"
     );
     expect(printed[at + 1]).toBe(`  ${entry.mint}`);
-  });
-
-  test("stored restarts that don't match the launch record", async () => {
-    const entry = token(
-      6,
-      1,
-      [
-        {
-          name: "pull-pending",
-          slot: 20n,
-          ran: [ranPull({ mint: address(6), pulls: 1, restartPending: true })],
-        },
-      ],
-      // The record says no restart is owed, and no `reseed` is listed.
-      { restartPending: false }
-    );
-    const { deps } = dependencies({ tokens: [entry] });
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
-    const at = printed.indexOf(
-      "tokens whose stored restarts don't match the launch record: 1"
-    );
-    expect(printed[at + 1]).toBe(`  ${entry.mint}`);
-
-    // With the restart listed, they match.
-    entry.history.push({
-      name: "reseed",
-      slot: 25n,
-      ran: [ranReseed({ mint: address(6) })],
-    });
-    printed.length = 0;
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
-  });
-
-  test("a restart that became final while the token was read is no mismatch", async () => {
-    const entry = token(
-      6,
-      1,
-      [
-        {
-          name: "pull-pending",
-          slot: 20n,
-          ran: [ranPull({ mint: address(6), pulls: 1, restartPending: true })],
-        },
-        { name: "reseed", slot: 25n, ran: [ranReseed({ mint: address(6) })] },
-      ],
-      { restartPending: true }
-    );
-    const { deps } = dependencies({ tokens: [entry] });
-    const record = deps.launchRecord;
-    let asked = 0;
-    deps.launchRecord = async (mint) => {
-      const launch = await record(mint);
-      asked += 1;
-      // From the second time on the record has the restart too.
-      return asked > 1 && launch && launch !== "not-final"
-        ? { ...launch, restartPending: false }
-        : launch;
-    };
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
-    expect(asked).toBe(2);
   });
 });
 
@@ -1288,25 +1223,6 @@ describe("findings", () => {
 });
 
 describe("transactions that weren't read whole", () => {
-  /** A pull whose logs were cut off before its event, after a collection for another token. */
-  const cutPull = (): Token => {
-    const ran = [
-      ranCollect({ mint: address(2) }),
-      pulled(address(7), 1, 5_000_000_000n),
-    ];
-    return token(7, 1, [
-      {
-        name: "cut-pull",
-        slot: 20n,
-        ran,
-        logs: [
-          ...landed(ran).logMessages.slice(0, ran[0].logs.length + 1),
-          "Log truncated",
-        ],
-      },
-    ]);
-  };
-
   /**
    * A pull whose call to itself is missing, after a collection for another
    * token: that it ran is known, what it paid isn't.
@@ -1322,25 +1238,6 @@ describe("transactions that weren't read whole", () => {
         ],
       },
     ]);
-
-  test("a pull whose logs were cut off is stored, checked and counted, and waits for a person", async () => {
-    const tokens = [cutPull()];
-    const { deps, calls } = dependencies({ tokens });
-    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: false });
-    expect(printed).toContain("transactions read: 1, events stored: 1");
-    // The launch record's pull is in the database: no pull is missing.
-    expect(printed.join("\n")).not.toContain("isn't stored");
-    // It is checked as a pull that paid nothing: every share is larger.
-    expect(calls.checkPull).toHaveLength(1);
-    expect(calls.checkPull[0]).toMatchObject({
-      signature: "cut-pull",
-      paidLamports: 0n,
-      keptLamports: 0n,
-    });
-    expect(printed).toContain("pulls checked: 1");
-    expect(printed).toContain("transactions that weren't read whole: 1");
-    expectCountsOnly(tokens);
-  });
 
   test("a pull without its own call's event is stored, checked and counted, and waits for a person", async () => {
     const tokens = [pullWithoutItsEvent()];
@@ -1756,5 +1653,100 @@ describe("the command line", () => {
       ["--dry-run", "--check-limit", "5000"],
     ])
       expect(() => parseIndexTokensArguments(args)).toThrow(IndexUsageError);
+  });
+});
+
+describe("a retired token: what the database holds of it waits for nothing", () => {
+  const RETIRED = address(3);
+  /** A retired token's rows, stored before DLMM Pro: a transaction that wasn't read whole, and a pull without a check, landed two hours ago. */
+  async function storeRetiredRows() {
+    const none = {
+      pullNumber: null,
+      paidLamports: null,
+      keptLamports: null,
+      feesLamports: null,
+      benchFeesLamports: null,
+      tokensSold: null,
+      reseedLamports: null,
+      restartPending: null,
+    };
+    const landed = START + 1_000n - 7_200n;
+    await store.record(
+      { mint: RETIRED, signature: "old-odd" as Signature, slot: 30n },
+      [
+        {
+          ...none,
+          signature: "old-odd" as Signature,
+          slot: 30n,
+          blockTime: landed,
+          mint: RETIRED,
+          ordinal: 0,
+          kind: "unreadable",
+        },
+      ]
+    );
+    await store.record(
+      { mint: RETIRED, signature: "old-pull" as Signature, slot: 31n },
+      [
+        {
+          ...none,
+          signature: "old-pull" as Signature,
+          slot: 31n,
+          blockTime: landed,
+          mint: RETIRED,
+          ordinal: 0,
+          kind: "pulled",
+          pullNumber: 1,
+          paidLamports: 5_000_000_000n,
+          keptLamports: 0n,
+          feesLamports: 0n,
+          benchFeesLamports: 0n,
+          tokensSold: 0n,
+          restartPending: false,
+        },
+      ]
+    );
+  }
+
+  test("its rows are left out of a run, a dry run and the report: its pull isn't checked, and nothing waits", async () => {
+    await storeRetiredRows();
+    const { deps, calls } = dependencies({ tokens: [], retired: [RETIRED] });
+    expect(await indexTokens(deps, { mode: "run" })).toEqual({ ok: true });
+    expect(calls.checkPull).toHaveLength(0);
+    expect(printed).toContain("pulls checked: 0");
+    expect(printed).toContain("transactions that weren't read whole: 0");
+    expect(await indexTokens(deps, { mode: "dry-run" })).toEqual({ ok: true });
+    expect(printed).toContain(
+      "stored pulls a run would check: 0 (and every pull it stores)"
+    );
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: true });
+    expect(printed).toEqual([
+      "[index-tokens] report: 0 findings waiting for a decision, 0 pulls unchecked for more than an hour, 0 transactions not read whole",
+    ]);
+    // A live token's rows, the same ones, would wait.
+    printed.length = 0;
+    const live = dependencies({ tokens: [], retired: [] });
+    expect(await indexTokens(live.deps, { mode: "report" })).toEqual({
+      ok: false,
+    });
+    expect(printed[0]).toBe(
+      "[index-tokens] report: 0 findings waiting for a decision, 1 pull unchecked for more than an hour, 1 transaction not read whole"
+    );
+  });
+
+  test("which tokens are retired can't be read: a run and a dry run fail, the report says so and shows every row", async () => {
+    await storeRetiredRows();
+    const { deps, calls } = dependencies({ tokens: [], retired: "unreadable" });
+    await expect(indexTokens(deps, { mode: "run" })).rejects.toThrow();
+    await expect(indexTokens(deps, { mode: "dry-run" })).rejects.toThrow();
+    expect(calls.checkPull).toHaveLength(0);
+    printed.length = 0;
+    expect(await indexTokens(deps, { mode: "report" })).toEqual({ ok: false });
+    expect(printed.slice(0, 2)).toEqual([
+      "[index-tokens] which tokens are retired can't be read now: their rows are shown too",
+      "[index-tokens] report: 0 findings waiting for a decision, 1 pull unchecked for more than an hour, 1 transaction not read whole",
+    ]);
+    expect(printed.join("\n")).not.toContain("api-key");
   });
 });

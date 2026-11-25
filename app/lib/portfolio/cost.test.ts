@@ -14,15 +14,8 @@ import {
   dlmmSwapRan,
   EVENT_TAG,
 } from "../chain/test-dlmm-swaps";
-import {
-  toChainTransaction,
-  type ChainTransaction,
-  type RpcTransaction,
-  type WatchInstruction,
-} from "../chain/transactions";
+import { type WatchInstruction } from "../chain/transactions";
 import { getDlmmSwapInstruction } from "../dlmm/swap";
-import tt12 from "../server/test-fixtures/pool-trades/tt12.json";
-import tt15 from "../server/test-fixtures/pool-trades/tt15.json";
 import {
   RECORDED_TRADES,
   recordedBenchPool,
@@ -43,9 +36,7 @@ import {
   ACCOUNT,
   addressOf,
   BENCH_PAYER,
-  benchSwapRan,
   createAccountRan,
-  DAMM,
   dlmmSwapOf,
   MINT,
   OTHER_MINT,
@@ -70,126 +61,10 @@ import {
  * cost.ts: what the tokens a wallet holds cost it, replayed from its
  * history. On a made-up chain whose transactions carry the real bytes:
  * DLMM Pro's swaps by its interface file, Bench's payout and its `PaidOut`
- * event, the Token program's transfers. And on what is DAMM v2's own until
- * DAMM v2 leaves the app: transactions recorded from devnet on DAMM v2 (TT
- * 12's member and TT 15's outsider, each a buy and a part sold), its older
- * `swap`, and Bench's own swaps there.
+ * event, the Token program's transfers.
  */
 
 // ---------------------------------------------------------------- recorded transactions
-
-type Recorded = {
-  mint: string;
-  pool: string;
-  transactions: Record<
-    string,
-    {
-      slot: number;
-      blockTime: number | null;
-      meta: unknown;
-      transaction: unknown;
-    }
-  >;
-};
-
-/** The one recorded transaction whose signature begins with `start`, in the browser's form. */
-function recorded(file: Recorded, start: string): ChainTransaction {
-  const found = Object.entries(file.transactions).filter(([signature]) =>
-    signature.startsWith(start)
-  );
-  if (found.length !== 1) throw new Error(`Not one transaction: ${start}`);
-  const [[signature, transaction]] = found;
-  return toChainTransaction(signature as Signature, {
-    slot: BigInt(transaction.slot),
-    blockTime:
-      transaction.blockTime === null ? null : BigInt(transaction.blockTime),
-    meta: transaction.meta as RpcTransaction["meta"],
-    transaction: transaction.transaction as RpcTransaction["transaction"],
-  });
-}
-
-/** A recorded token's subject for `wallet` and its accounts, on devnet's program. */
-async function recordedSubject(
-  file: Recorded,
-  wallet: string,
-  accounts: string[]
-): Promise<CostSubject> {
-  const mint = file.mint as Address;
-  return {
-    wallet: wallet as Address,
-    mint,
-    pool: file.pool as Address,
-    programId: BENCH_PROGRAM_ADDRESS,
-    payoutVault: (await payoutVaultsOf(mint)).payoutVault,
-    accounts: accounts as Address[],
-  };
-}
-
-describe("on recorded transactions", () => {
-  test("TT 12's member bought 203,792,284,108 for 0.5 SOL and sold 42,000,000,000: the rest cost their share of the 0.5 SOL, rounded down", async () => {
-    // docs/docs-index.md, step 8, the staged case.
-    const subject = await recordedSubject(
-      tt12,
-      "4SbpTqyNyZoM47Z9P8Ci7nqALEqvEybWhAvPPZE2rNFk",
-      ["NpsqaQoEvbKGTZBLfhhZmXEwPbB1ddDTzwENumJsSkr"]
-    );
-    const buy = recorded(tt12, "58HioFL3");
-    const sale = recorded(tt12, "2tkLBMoC");
-    expect(effectOf(buy, subject)!.steps).toEqual([
-      { kind: "buy", tokens: 203_792_284_108n, lamports: 500_000_000n },
-    ]);
-    expect(effectOf(sale, subject)!.steps).toEqual([
-      { kind: "sale", tokens: 42_000_000_000n },
-    ]);
-    // 500,000,000 × 161,792,284,108 / 203,792,284,108 = 396,953,900.43…
-    expect(replayCost([buy, sale], subject, 161_792_284_108n)).toEqual({
-      invested: 396_953_900n,
-      received: false,
-    });
-    // After the buy alone, all of the 0.5 SOL.
-    expect(replayCost([buy], subject, 203_792_284_108n)).toEqual({
-      invested: 500_000_000n,
-      received: false,
-    });
-  });
-
-  test("TT 15's outsider bought for 0.5 SOL and sold 4,086,467,893,103 of 10,118,909,588,656", async () => {
-    const subject = await recordedSubject(
-      tt15,
-      "6TuFWn5ctc8ktyniCurkn54KvbLTHQAJ7WxYvGuKSw9D",
-      ["BWSbRbXEZNevaQzjHrD4rwsCG1izJzvuDWq7JHmsU4Q5"]
-    );
-    const history = [recorded(tt15, "3WJcFeun"), recorded(tt15, "3P3qPpCS")];
-    // The account's address as the recorded transactions name it.
-    const account = history[0].accountKeys.find((key) =>
-      key.startsWith("BWSbRbXE")
-    )!;
-    const withAccount = { ...subject, accounts: [account] };
-    expect(replayCost(history, withAccount, 6_032_441_695_553n)).toEqual({
-      invested: 298_077_655n,
-      received: false,
-    });
-  });
-
-  test("a recorded pull, read for the token's state that signed its price drop: the drop is Bench's own swap, no sale", async () => {
-    // 3N39Hwnp, TT 15's first pull: the token's state (the payer of the
-    // pull's swap) got its vault's tokens back from the pool, less what the
-    // price drop sold. All of it is "in": nothing of it was the state's
-    // own trade.
-    const pull = recorded(tt15, "3N39Hwnp");
-    const vault = pull.accountKeys.find((key) => key.startsWith("3VXXeZES"))!;
-    const state = pull.postTokenBalances!.find(
-      ({ accountIndex }) => pull.accountKeys[accountIndex] === vault
-    )!.owner!;
-    const subject = {
-      ...(await recordedSubject(tt15, state, [])),
-      accounts: [vault],
-    };
-    expect(effectOf(pull, subject)!.steps).toEqual([
-      { kind: "in", tokens: 3_511_706_860_215n },
-    ]);
-  });
-});
 
 describe("on the record's trades on DLMM Pro", () => {
   /** An instruction with its accounts as addresses, as the node lists it. */
@@ -454,18 +329,6 @@ describe("a buy, a sale", () => {
       invested: 0n,
       received: false,
     });
-  });
-
-  test("DAMM v2's older `swap` is a buy too", () => {
-    const chain = new TestChain();
-    chain.buy({
-      trader: WALLET,
-      account: ACCOUNT,
-      lamports: 5n,
-      tokens: 9n,
-      instruction: "swap",
-    });
-    expect(costNow(chain)).toEqual({ invested: 5n, received: false });
   });
 
   test("several swaps in one transaction: each in the order it ran", () => {
@@ -1159,99 +1022,6 @@ describe("the wallet's own accounts", () => {
 });
 
 describe("Bench's own swaps", () => {
-  test("the launch's buy signed by the wallet's address is no buy: the tokens came in, at no cost", () => {
-    // Nothing on the chain looks like this: only Bench's program signs for
-    // a launch's payer. The rule is held all the same: tradesOf decides.
-    const chain = new TestChain();
-    const swap = {
-      side: "buy" as const,
-      account: ACCOUNT,
-      lamports: 900n,
-      tokens: 50n,
-    };
-    const moves = [
-      { kind: "create" as const, account: ACCOUNT, owner: WALLET },
-      {
-        kind: "move" as const,
-        from: DAMM.tokenVault,
-        to: ACCOUNT,
-        amount: 50n,
-      },
-    ];
-    const [bench, ...called] = benchSwapRan("launch", WALLET, swap);
-    chain.land({
-      payer: WALLET,
-      instructions: [{ ran: bench, called }],
-      moves,
-    });
-    expect(costNow(chain)).toEqual({ invested: 0n, received: true });
-    // The same buy under another program is the wallet's own.
-    const other = new TestChain();
-    other.land({
-      payer: WALLET,
-      instructions: [
-        { ran: { ...bench, programAddress: addressOf(12, 2) }, called },
-      ],
-      moves,
-    });
-    expect(costNow(other)).toEqual({ invested: 900n, received: false });
-  });
-
-  test("a pull's price drop and a restart's sale signed with the wallet's address are no sales, and leave at the average cost all the same", () => {
-    for (const kind of ["withdraw_all", "reseed"] as const) {
-      const chain = new TestChain();
-      buy(chain, 1_000n, 100n);
-      const [bench, ...called] = benchSwapRan(kind, WALLET, {
-        side: "sell",
-        account: ACCOUNT,
-        lamports: 3n,
-        tokens: 50n,
-      });
-      const signature = chain.land({
-        payer: BENCH_PAYER,
-        instructions: [{ ran: bench, called }],
-        moves: [
-          { kind: "move", from: ACCOUNT, to: DAMM.tokenVault, amount: 50n },
-        ],
-      });
-      expect(effect(chain, signature)!.steps).toEqual([
-        { kind: "out", tokens: 50n },
-      ]);
-      expect(costNow(chain)).toEqual({ invested: 500n, received: false });
-    }
-  });
-
-  test("Bench's own swaps in transactions that name the wallet's account and move nothing of it: nothing", () => {
-    const chain = new TestChain();
-    buy(chain, 10n, 10n);
-    const [bench, ...called] = benchSwapRan("withdraw_all", addressOf(6, 1), {
-      side: "sell",
-      account: addressOf(6, 9),
-      lamports: 3n,
-      tokens: 50n,
-    });
-    chain.tokens.set(addressOf(6, 9), {
-      mint: MINT,
-      owner: addressOf(6, 1),
-      amount: 50n,
-    });
-    const signature = chain.land({
-      payer: BENCH_PAYER,
-      instructions: [{ ran: bench, called }],
-      moves: [
-        {
-          kind: "move",
-          from: addressOf(6, 9),
-          to: DAMM.tokenVault,
-          amount: 50n,
-        },
-      ],
-      names: [ACCOUNT],
-    });
-    expect(effect(chain, signature)!.steps).toEqual([]);
-    expect(costNow(chain)).toEqual({ invested: 10n, received: false });
-  });
-
   test("dlmm_launch's buy signed by the wallet's address is no buy: the tokens came in, at no cost", () => {
     // Nothing on the chain looks like this: only Bench's program signs for
     // a launch's payer. The rule is held all the same: the trades reader

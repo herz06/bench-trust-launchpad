@@ -1,7 +1,7 @@
 /**
- * Shared by the admin scripts for the launch settings (set-damm-config.ts,
- * set-template.ts, freeze-template.ts, open-launches.ts,
- * set-dlmm-template.ts, set-launch-amm.ts): load the admin's keypair, check
+ * Shared by the admin scripts for the launch settings (set-template.ts,
+ * freeze-template.ts, open-launches.ts, set-dlmm-template.ts,
+ * set-launch-amm.ts): load the admin's keypair, check
  * it is the global settings' admin, and send one instruction as a version 1
  * transaction.
  */

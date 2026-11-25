@@ -1,10 +1,9 @@
 /**
  * A live token's numbers from its Meteora DLMM Pro pool: the SOL in the
  * program's position, what the owner's pull would take of it, and whether
- * anybody can sell. The DAMM v2 side is ../market/numbers.ts; the price and
- * the market cap need nothing from here, because both AMMs keep the price
- * the same way (that file's `priceSol`, `priceUsd` and
- * `tokenMarketCapLamports` take either pool's `sqrtPrice`).
+ * anybody can sell. The price and the market cap need nothing from here:
+ * ../market/numbers.ts (`priceSol`, `priceUsd`, `tokenMarketCapLamports`)
+ * takes the pool's `sqrtPrice`.
  *
  * Everything is exact integer math, rounded as DLMM Pro rounds it. Pure
  * arithmetic, no server-only code.
@@ -40,10 +39,9 @@ export function positionLamports(pool: DlmmBenchPool): bigint {
 
 /**
  * "Trusted with" on DLMM Pro: what the owner's pull would take out of the
- * pool for them right now, in lamports, apart from the position's fees. The
- * DAMM v2 side is ../market/numbers.ts, trustedWithLamports. It follows the
- * program's `dlmm_withdraw_all` step by step (docs/dlmm-pro.md, section 2,
- * item 4), with DLMM Pro's own rounding at each:
+ * pool for them right now, in lamports, apart from the position's fees. It
+ * follows the program's `dlmm_withdraw_all` step by step (docs/dlmm-pro.md,
+ * section 2, item 4), with DLMM Pro's own rounding at each:
  *
  * - Nothing with the price on the floor or below it: the position is all
  *   tokens there, and the pull only claims.
@@ -66,7 +64,7 @@ export function positionLamports(pool: DlmmBenchPool): bigint {
  * Pro record's (`["dlmm_pool", mint]`): the template its pool was created
  * with.
  *
- * Not in it, as on DAMM v2: the owner's half of the fees the pull claims
+ * Not in it: the owner's half of the fees the pull claims
  * too, SOL already waiting for them in the token's SOL vault, and what the
  * pull costs them to send.
  *

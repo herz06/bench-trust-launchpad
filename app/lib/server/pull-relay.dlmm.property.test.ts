@@ -90,16 +90,16 @@ import {
 } from "./test-token-chain";
 
 /**
- * The pull relay for a token on DLMM Pro against an independent statement
- * of what it allows (pull-relay.property.test.ts is DAMM v2's): the same
- * rules, with `dlmm_withdraw_all`'s 36 accounts and their roles as the
- * program's interface has them (app/lib/dlmm/test-instructions.ts, written
- * by hand and derived from raw seeds here, never from the app's builders),
- * DLMM Pro's cap of 600,000 compute units, and what Bench's payer may end
- * with: higher by exactly what others had sent to the four addresses it
- * lends rent for (the wrapped-SOL account's gift up to its rent, the
- * temporary order's three accounts' whole where the pull made an order;
- * measured to the lamport, run 3 of the DLMM Pro build's parts 7 to 9).
+ * The pull relay for a token on DLMM Pro against an independent statement of
+ * what it allows: the relay's rules, with `dlmm_withdraw_all`'s 36 accounts
+ * and their roles as the program's interface has them
+ * (app/lib/dlmm/test-instructions.ts, written by hand and derived from raw
+ * seeds here, never from the app's builders), DLMM Pro's cap of 600,000
+ * compute units, and what Bench's payer may end with: higher by exactly what
+ * others had sent to the four addresses it lends rent for (the wrapped-SOL
+ * account's gift up to its rent, the temporary order's three accounts' whole
+ * where the pull made an order; measured to the lamport, run 3 of the DLMM
+ * Pro build's parts 7 to 9).
  */
 
 const CU_CAP = 600_000;
@@ -248,10 +248,10 @@ function readApproval(data: Uint8Array, at: number): number {
  * `dlmm_withdraw_all` of Bench's program for this owner and token (its data
  * its discriminator and one approval, read in full; its 36 accounts and
  * their roles exactly the hand-written list's, Bench's payer its payer) and,
- * exactly where pulls go through Jito, after it the tip as on DAMM v2; no
- * other account; signers exactly the payer and the wallet; writable exactly
- * what those instructions write; Bench's payer's slot empty; the wallet's
- * signature valid.
+ * exactly where pulls go through Jito, after it the tip; no other account;
+ * signers exactly the payer and the wallet; writable exactly what those
+ * instructions write; Bench's payer's slot empty; the wallet's signature
+ * valid.
  */
 async function allowed(
   wire: Uint8Array,
@@ -507,7 +507,7 @@ function pulls(oddOnes: fc.Arbitrary<Odd>) {
       signature: bytes(64),
       key: bytes(33),
       message: fc.uint8Array({ minLength: 37, maxLength: 120 }),
-      // Now and then one between DAMM v2's cap and DLMM Pro's.
+      // Now and then one above 400,000, below DLMM Pro's cap.
       computeUnitLimit: fc.oneof(
         { weight: 3, arbitrary: fc.integer({ min: 1, max: CU_CAP }) },
         { weight: 1, arbitrary: fc.integer({ min: 400_001, max: CU_CAP }) }

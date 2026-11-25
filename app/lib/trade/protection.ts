@@ -5,13 +5,13 @@
  *
  * A bot that wraps a trade (buys just before it, sells just after) pays the
  * pool's fee on both of its own legs and gains only the price move the
- * member's trade makes. On DAMM v2's curve a trade of S lamports moves the
+ * member's trade makes. On the pool's curve a trade of S lamports moves the
  * price by about 2·S / depth, where depth is the pool's virtual SOL at the
- * current price (`liquidity × √P / 2^128`); the bot's fees come to about
- * 2·fee of what it puts in. So wrapping pays only for a trade larger than
- * about `fee × depth`: `sandwichSize`. A trade of at least half that goes
- * privately (half, as a margin for bots with lower costs and for the
- * estimate), on a cluster that sends large trades through Jito.
+ * current price (`liquidity × √P / 2^64`: app/lib/amm/trade.ts, depthOn); the
+ * bot's fees come to about 2·fee of what it puts in. So wrapping pays only
+ * for a trade larger than about `fee × depth`: `sandwichSize`. A trade of at
+ * least half that goes privately (half, as a margin for bots with lower costs
+ * and for the estimate), on a cluster that sends large trades through Jito.
  *
  * Such a trade carries a tip: an amount drawn at random within the band the
  * trade config gives, to one of Jito's tip accounts at random, so Bench's
@@ -20,8 +20,8 @@
  * the tip can be (`tipToCount`): a press can't then be refused for SOL the
  * screen said was enough. The page calls it part of the network fee.
  *
- * protection.property.test.ts plays a bot's best wrap of a buy on the
- * program's own pools: it loses below half of `sandwichSize`, and can win
+ * protection.dlmm.property.test.ts plays a bot's best wrap of a buy on
+ * DLMM Pro's pools: it loses below half of `sandwichSize`, and can win
  * above twice that.
  *
  * Pure arithmetic on bigints: it runs in a browser.

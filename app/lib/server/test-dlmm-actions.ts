@@ -1,9 +1,8 @@
 /**
  * TESTS ONLY. Bench's three DLMM Pro instructions as they ran in a landed
- * transaction (program-actions.ts), as test-bench-actions.ts has DAMM v2's
- * four: each as the tree of what it called (app/lib/chain/test-runtime.ts),
- * so that the node's list of instructions and the logs come from the same
- * run.
+ * transaction (program-actions.ts): each as the tree of what it called
+ * (app/lib/chain/test-runtime.ts), so that the node's list of instructions
+ * and the logs come from the same run.
  *
  * What each calls is what the real program called for the recorded token
  * "calls" (anchor/programs/bench/tests/fixtures/dlmm.vectors.json, `calls`):
@@ -16,9 +15,9 @@
  * the generated client's encoders. Every account of Bench's is the one the
  * program checks, from raw seeds (app/lib/dlmm/test-instructions.ts).
  *
- * Also: DAMM v2's instructions of test-bench-actions.ts in the same form, for
- * transactions of both AMMs, and an attacker's program that calls
- * `dlmm_collect_fees` (anyone may) and writes look-alikes around it.
+ * Also: an instruction of test-bench-actions.ts in the same form (`asCall`),
+ * and an attacker's program that calls `dlmm_collect_fees` (anyone may) and
+ * writes look-alikes around it.
  *
  * Test-only: no module of the app imports this.
  */
@@ -493,19 +492,19 @@ export function ranDlmmCollect(
 }
 
 /**
- * One of DAMM v2's instructions of test-bench-actions.ts as a call: its own
- * lines, what it called (each a call of its own), and its event line last,
- * as the program logs it.
+ * An instruction of test-bench-actions.ts as a call: its own lines, what it
+ * called (each a call of its own), and its event line last, as the program
+ * logs it.
  */
-export function asCall(damm: Ran): Call {
+export function asCall(ran: Ran): Call {
   // Between the frame's opening line and its `consumed` and `success` lines.
-  const own = damm.logs.slice(1, -2);
+  const own = ran.logs.slice(1, -2);
   const isEvent = (line: string) => line.startsWith("Program data: ");
   return {
-    instruction: damm.instruction,
+    instruction: ran.instruction,
     body: [
       ...own.filter((line) => !isEvent(line)),
-      ...(damm.inner ?? []).map((called) => leaf(called)),
+      ...(ran.inner ?? []).map((called) => leaf(called)),
       ...own.filter(isEvent),
     ],
   };

@@ -97,7 +97,6 @@ import { findDlmmLaunchPoolAddress } from "@/app/lib/dlmm/addresses";
 import {
   dlmmPoolAccountsOf,
   findDlmmLaunchAddresses,
-  findDlmmPoolRecordAddress,
   type DlmmLaunchAddresses,
 } from "@/app/lib/dlmm/bench-addresses";
 import {
@@ -115,7 +114,6 @@ import {
 import {
   launchTemplate,
   presaleFee,
-  presaleTokens,
   TOTAL_SUPPLY,
 } from "@/app/lib/launch-template";
 import {
@@ -1631,50 +1629,6 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       expect(await scriptsReadBack(owner, presale, atStart, launches)).toEqual(
         []
       );
-    },
-    TIMEOUT_MS
-  );
-
-  test(
-    "the switch moved back to DAMM v2 between the steps: the token launches on DAMM v2, and its empty pool on DLMM Pro stays as it was",
-    async () => {
-      const presale = SOL / 4n;
-      const { owner } = await world.ownerWithSale("back", [presale]);
-      await world.close(owner);
-      await strangersFirstStep(owner, await stranger());
-      const mint = world.mints.get(owner)!;
-      const dlmm = (await readDlmmPoolRecord(world.reader(), mint))!;
-      const poolBefore = (await world.account(dlmm.pool))!;
-
-      await world.switchTo(AMM_DAMM_V2);
-      try {
-        expect(
-          await launchToken(world.tokenRef(owner), await world.launcher())
-        ).toEqual({ status: "launched" });
-        const record = (await readLaunchRecord(world.reader(), mint))!;
-        expect(record.amm).toBe(AMM_DAMM_V2);
-        expect(record.pool).not.toBe(dlmm.pool);
-        // DAMM v2's curve, within the 2 base units its read-back allows.
-        const expected = presaleTokens(
-          launchTemplate(STARTING_MARKET_CAP),
-          presale
-        );
-        const off =
-          record.tokensBought > expected
-            ? record.tokensBought - expected
-            : expected - record.tokensBought;
-        expect(off <= 2n).toBe(true);
-        expect(
-          await verifyLaunch(world.reader(), world.tokenRef(owner))
-        ).toEqual({ ok: true });
-        // The pool on DLMM Pro: as the first step left it.
-        expect((await world.account(dlmm.pool))?.data).toEqual(poolBefore.data);
-        expect(
-          await findDlmmPoolRecordAddress(mint).then((at) => world.account(at))
-        ).not.toBeNull();
-      } finally {
-        await world.switchTo(AMM_DLMM_PRO);
-      }
     },
     TIMEOUT_MS
   );

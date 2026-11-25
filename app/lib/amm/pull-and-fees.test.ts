@@ -1,10 +1,9 @@
 /**
- * The owner's pull and fee claim, on the AMM the token's launch record names
- * (app/lib/amm/pull.ts, fees.ts), and what the owner's browser reads and
- * checks for a token on DLMM Pro (app/lib/pull/chain.ts: loadPullInput,
- * app/lib/claim-fees/chain.ts: loadClaimable, app/lib/claim-fees/client.ts:
- * checkPreparedClaim). On DAMM v2 the bytes are exactly the ones its own
- * builders make. Against accounts the real program recorded
+ * The owner's pull and fee claim on DLMM Pro (app/lib/amm/pull.ts,
+ * fees.ts), and what the owner's browser reads and checks for a token
+ * (app/lib/pull/chain.ts: loadPullInput, app/lib/claim-fees/chain.ts:
+ * loadClaimable, app/lib/claim-fees/client.ts: checkPreparedClaim).
+ * Against accounts the real program recorded
  * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json), in fake readers:
  *   bun test app/lib/amm/pull-and-fees.test.ts
  */
@@ -35,13 +34,7 @@ import {
 import { loadClaimable, type FeeChainReader } from "../claim-fees/chain";
 import { checkPreparedClaim } from "../claim-fees/client";
 import { previewFees } from "../claim-fees/preview";
-import {
-  buildClaimFeesInstruction,
-  buildClaimFeesTransaction,
-  CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-  CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-  compileClaimFeesTransaction,
-} from "../claim-fees/transactions";
+import { compileClaimFeesTransaction } from "../claim-fees/transactions";
 import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import {
   dlmmPoolAccountsOf,
@@ -65,13 +58,7 @@ import {
 import { createSoftwarePasskeyFromSeed } from "../pull-keys/software-passkey.dev";
 import { loadPullInput, type PullChainReader } from "../pull/chain";
 import type { PullPageConfig } from "../pull/client";
-import {
-  buildPullTransaction,
-  buildWithdrawAllInstruction,
-  compilePullTransaction,
-  PULL_COMPUTE_UNIT_LIMIT,
-  PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-} from "../pull/transactions";
+import { compilePullTransaction } from "../pull/transactions";
 import { buildClaimFeesTransactionFor, claimFeesPlanFor } from "./fees";
 import { buildPullTransactionFor, pullPlanFor } from "./pull";
 
@@ -121,10 +108,6 @@ const CONFIG: PullPageConfig = {
   tip: null,
 };
 
-const DAMM_AT = {
-  venue: { amm: "damm" as const, mint: MINT, pool: address(TOKEN.pool) },
-  dlmm: null,
-};
 const DLMM_AT = {
   venue: { amm: "dlmm" as const, mint: MINT, pool: ACCOUNTS.pool },
   dlmm: ACCOUNTS,
@@ -146,50 +129,6 @@ const plainPlan = <T extends { instruction: Instruction }>(plan: T) => ({
 });
 
 describe("the pull, on the token's AMM", () => {
-  test("DAMM v2: withdraw_all with DAMM v2's budget, and exactly the bytes of its own builder", async () => {
-    const plan = await pullPlanFor(DAMM_AT, {
-      payer: PAYER,
-      owner: OWNER,
-      approval: APPROVAL,
-    });
-    expect(plainPlan(plan)).toEqual({
-      instruction: plain(
-        await buildWithdrawAllInstruction({
-          payer: PAYER,
-          owner: OWNER,
-          mint: MINT,
-          pool: DAMM_AT.venue.pool,
-          approval: APPROVAL,
-        })
-      ),
-      computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-    });
-    const signed = {
-      signature: {
-        publicKey: passkey.publicKey,
-        signature: new Uint8Array(64),
-        message: new Uint8Array(32),
-      },
-      approval: APPROVAL,
-    };
-    const context = {
-      programId: BENCH_PROGRAM_ADDRESS,
-      benchPayer: PAYER,
-      owner: OWNER,
-      lifetime: LIFETIME,
-      tip: null,
-    };
-    expect(
-      await buildPullTransactionFor({ ...context, ...DAMM_AT }, signed)
-    ).toBe(
-      await buildPullTransaction(
-        { ...context, mint: MINT, pool: DAMM_AT.venue.pool },
-        signed
-      )
-    );
-  });
-
   test("DLMM Pro: dlmm_withdraw_all with DLMM Pro's budget; never without the pool's own accounts", async () => {
     expect(
       plainPlan(
@@ -213,7 +152,10 @@ describe("the pull, on the token's AMM", () => {
       loadedAccountsDataSizeLimit: DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     });
     expect(DLMM_PULL_COMPUTE_UNIT_LIMIT).toBe(450_000);
-    for (const dlmm of [null, { ...ACCOUNTS, pool: SYSTEM }])
+    for (const dlmm of [
+      null as unknown as DlmmPoolAccounts,
+      { ...ACCOUNTS, pool: SYSTEM },
+    ])
       await expect(
         pullPlanFor(
           { ...DLMM_AT, dlmm },
@@ -256,36 +198,6 @@ describe("the pull, on the token's AMM", () => {
 });
 
 describe("the fee claim, on the token's AMM", () => {
-  test("DAMM v2: claim_fees with DAMM v2's budget, and exactly the bytes of its own builder", async () => {
-    expect(
-      plainPlan(await claimFeesPlanFor(DAMM_AT, { payer: PAYER, owner: OWNER }))
-    ).toEqual({
-      instruction: plain(
-        await buildClaimFeesInstruction({
-          payer: PAYER,
-          owner: OWNER,
-          mint: MINT,
-          pool: DAMM_AT.venue.pool,
-        })
-      ),
-      computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-    });
-    const input = { benchPayer: PAYER, owner: OWNER, lifetime: LIFETIME };
-    const viaVenue = await buildClaimFeesTransactionFor({
-      ...input,
-      ...DAMM_AT,
-    });
-    const own = await buildClaimFeesTransaction({
-      ...input,
-      mint: MINT,
-      pool: DAMM_AT.venue.pool,
-    });
-    expect(new Uint8Array(viaVenue.messageBytes)).toEqual(
-      new Uint8Array(own.messageBytes)
-    );
-  });
-
   test("DLMM Pro: dlmm_claim_fees with DLMM Pro's budget; never without the pool's own accounts", async () => {
     expect(
       plainPlan(await claimFeesPlanFor(DLMM_AT, { payer: PAYER, owner: OWNER }))
@@ -301,7 +213,10 @@ describe("the fee claim, on the token's AMM", () => {
       computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
       loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     });
-    for (const dlmm of [null, { ...ACCOUNTS, pool: SYSTEM }])
+    for (const dlmm of [
+      null as unknown as DlmmPoolAccounts,
+      { ...ACCOUNTS, pool: SYSTEM },
+    ])
       await expect(
         claimFeesPlanFor({ ...DLMM_AT, dlmm }, { payer: PAYER, owner: OWNER })
       ).rejects.toThrow();
@@ -325,45 +240,6 @@ describe("the fee claim, on the token's AMM", () => {
     expect(new Uint8Array(viaVenue.messageBytes)).toEqual(
       new Uint8Array(own.messageBytes)
     );
-  });
-
-  test("the owner's browser signs only the claim of the AMM it read: a DLMM Pro claim for a DLMM Pro token, and no DAMM v2 claim for it, nor the other way round", async () => {
-    const input = { benchPayer: PAYER, owner: OWNER, lifetime: LIFETIME };
-    const wire = async (at: typeof DAMM_AT | typeof DLMM_AT) =>
-      getBase64EncodedWireTransaction(
-        await buildClaimFeesTransactionFor({ ...input, ...at })
-      );
-    const askedDlmm = {
-      wallet: OWNER,
-      mint: MINT,
-      pool: ACCOUNTS.pool,
-      dlmm: ACCOUNTS,
-    };
-    const askedDamm = { wallet: OWNER, mint: MINT, pool: ACCOUNTS.pool };
-    // It answers the wallet that is to sign: the owner's.
-    expect(await checkPreparedClaim(await wire(DLMM_AT), askedDlmm)).toBe(
-      OWNER
-    );
-    expect(await checkPreparedClaim(await wire(DAMM_AT), askedDamm)).toBe(
-      OWNER
-    );
-    await expect(
-      checkPreparedClaim(await wire(DAMM_AT), askedDlmm)
-    ).rejects.toMatchObject({ code: "wrong_transaction" });
-    await expect(
-      checkPreparedClaim(await wire(DLMM_AT), askedDamm)
-    ).rejects.toMatchObject({ code: "wrong_transaction" });
-    // The pool's accounts the browser read, not others.
-    await expect(
-      checkPreparedClaim(await wire(DLMM_AT), {
-        ...askedDlmm,
-        dlmm: {
-          ...ACCOUNTS,
-          tickArrayLower: ACCOUNTS.tickArrayUpper,
-          tickArrayUpper: ACCOUNTS.tickArrayLower,
-        },
-      })
-    ).rejects.toMatchObject({ code: "wrong_transaction" });
   });
 
   test("the owner's browser signs only the DLMM Pro claim of the pool's accounts it read", async () => {
@@ -594,7 +470,7 @@ async function dlmmChain(
 }
 
 describe("what the owner's browser reads of a token on DLMM Pro", () => {
-  test("ready to pull: the pool's accounts from the token's DLMM Pro record ride along; DAMM v2's restart flag doesn't count there", async () => {
+  test("ready to pull: the pool's accounts from the token's DLMM Pro record ride along; the record's restart flag doesn't count there", async () => {
     for (const restartPending of [false, true]) {
       const c = await dlmmChain({ restartPending });
       const loaded = await loadPullInput(c.pullReader, CONFIG, OWNER);
@@ -648,10 +524,11 @@ describe("what the owner's browser reads of a token on DLMM Pro", () => {
         sale: null,
       });
     }
+    // A record of any other AMM is a retired token's (app/lib/amm/venue.ts).
     const unknown = await dlmmChain({ amm: 9 });
     expect(
       (await loadPullInput(unknown.pullReader, CONFIG, OWNER)).status
-    ).toBe("not-live");
+    ).toBe("retired");
   });
 
   test("what a claim would pay: the recorded claim's fees, split as a claim splits them, with what waits in the SOL vault, in one request", async () => {
@@ -794,19 +671,6 @@ describe("what the owner's browser reads of a token on DLMM Pro", () => {
         "pool-opened"
       );
     }
-  });
-
-  test("a pause is read only from DLMM Pro's own pool of a token on DLMM Pro: never from another program's account, never for a token on DAMM v2", async () => {
-    const foreign = await dlmmChain({ paused: 1, poolOwner: SYSTEM });
-    expect(
-      (await loadPullInput(foreign.pullReader, CONFIG, OWNER)).status
-    ).toBe("ready");
-    // A launch record that says DAMM v2, whatever lies at its pool's address.
-    const damm = await dlmmChain({ amm: 0, paused: 1 });
-    const loaded = await loadPullInput(damm.pullReader, CONFIG, OWNER);
-    expect(loaded.status).toBe("ready");
-    if (loaded.status !== "ready") return;
-    expect("dlmm" in loaded.input).toBe(false);
   });
 
   test("a pause is read only from DLMM Pro's own pool: never from another program's account at the pool's address", async () => {

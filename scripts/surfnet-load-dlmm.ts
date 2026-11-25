@@ -7,8 +7,9 @@
  * (scripts/set-dlmm-template.ts) and send new launches there
  * (scripts/set-launch-amm.ts).
  *
- * Opening launches still needs Bench's DAMM v2 config too
- * (scripts/surfnet-load-damm.ts). Start the surfnet with mainnet's limit on
+ * Until the program's next release, opening launches needs one more
+ * setting of the old program's, which the end-to-end tests' world writes
+ * (tests/dlmm-e2e/helpers.ts). Start the surfnet with mainnet's limit on
  * nested calls (`--disable-feature
  * 6TkHkRmP7JZy1fdM6fg5uXn76wChQBWGokHBJzrLB3mj`). The cheatcodes it uses
  * don't exist on devnet or mainnet.

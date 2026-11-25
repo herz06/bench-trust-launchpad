@@ -6,7 +6,7 @@ import {
   type Signature,
 } from "@solana/kit";
 import { toChainTransaction, type RpcTransaction } from "../chain/transactions";
-import tt12 from "../server/test-fixtures/pool-trades/tt12.json";
+import recordedRun from "../server/test-fixtures/program-actions/dlmm-e2e.json";
 import {
   createTokenHistoryReader,
   HISTORY_LIST_PAGE,
@@ -125,9 +125,10 @@ describe("the browser's own reader", () => {
   });
 
   test("a transaction: 'json', every version up to 1, at 'confirmed', in the browser's form with its mints and owners", async () => {
-    // TT 12's member's buy, recorded from devnet.
-    const [signature, recorded] = Object.entries(tt12.transactions).find(
-      ([key]) => key.startsWith("58HioFL3")
+    // The end-to-end run's DLMM Pro pull, as the node recorded it
+    // (test-fixtures/program-actions/dlmm-e2e.json).
+    const [signature, recorded] = Object.entries(recordedRun.transactions).find(
+      ([key]) => key.startsWith("3hNYykqe")
     )!;
     const node = fakeNode((_, [asked]) =>
       asked === signature ? recorded : null
@@ -142,12 +143,13 @@ describe("the browser's own reader", () => {
           blockTime: BigInt(recorded.blockTime!),
         })
       );
-      // The member's new account, with its mint and owner, after the buy.
+      // An account of the token's state after the pull, with its mint and
+      // its owner.
       expect(found!.postTokenBalances).toContainEqual({
-        accountIndex: 5,
-        amount: 203_792_284_108n,
-        mint: tt12.mint as Address,
-        owner: "4SbpTqyNyZoM47Z9P8Ci7nqALEqvEybWhAvPPZE2rNFk" as Address,
+        accountIndex: 9,
+        amount: 3n,
+        mint: recordedRun.mint as Address,
+        owner: "BMUqpnTGqieTmbbDNczM3EX73MCuDfgNz86vbKW7coVm" as Address,
       });
       expect(await reader.transaction(signatureOf(9))).toBeNull();
       expect(node.requests[0]).toEqual({

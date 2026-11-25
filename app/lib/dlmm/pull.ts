@@ -1,9 +1,8 @@
 /**
  * The pull of a Bench token on Meteora DLMM Pro, `dlmm_withdraw_all`
  * (docs/dlmm-pro.md, section 2, item 4), as the owner's browser builds it
- * and Bench's relay builds it again to check it, byte for byte. The DAMM v2
- * pull is ../pull/transactions.ts; app/lib/amm/pull.ts picks between the
- * two by the token's venue.
+ * and Bench's relay builds it again to check it, byte for byte.
+ * app/lib/amm/pull.ts is where the signing code finds it.
  *
  * Its 36 accounts: the owner and the lender of the rent (Bench's payer),
  * Bench's own accounts of the token, every DLMM Pro account of the pool as
@@ -33,7 +32,7 @@ import {
  * 2026-11-20): 326,000 to 349,000 compute units, 345,000 with every address
  * the pull creates funded beforehand with the least anyone can send; the
  * searches for the temporary order's two addresses vary by token
- * (3,000 to 20,000). Decided 2026-11-20: 450,000. DAMM v2's is 300,000.
+ * (3,000 to 20,000). Decided 2026-11-20: 450,000.
  */
 export const DLMM_PULL_COMPUTE_UNIT_LIMIT = 450_000;
 /** The pull loads DLMM Pro (1.55 MB), Bench's program (1.35 MB) and the token programs. */

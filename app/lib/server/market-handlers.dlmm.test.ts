@@ -1,18 +1,12 @@
 import "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { SalePhase } from "../../generated/bench";
-import {
-  lamportsToSol,
-  priceSol,
-  tokenMarketCapLamports,
-} from "../market/numbers";
+import { tokenMarketCapLamports } from "../market/numbers";
 import type {
-  MarketLiveTokenPayload,
   MarketSale,
   MarketSaleTokenPayload,
   SolUsdRate,
 } from "../market/types";
-import { readMarketSnapshot } from "./market-chain";
 import {
   amountOf,
   handleMarketToken,
@@ -20,14 +14,8 @@ import {
   type ReadSnapshot,
 } from "./market-handlers";
 import type { SaleTemplate } from "./sale-book";
-import {
-  RECORDED_LAUNCHES,
-  RECORDED_M0,
-  RECORDED_PULLS,
-  writeDlmmLiveToken,
-} from "./test-dlmm-market";
-import { saleMint, SOL, writeLiveToken } from "./test-market";
-import { createFakeChain } from "./test-token-chain";
+import { RECORDED_LAUNCHES, RECORDED_M0 } from "./test-dlmm-market";
+import { saleMint, SOL } from "./test-market";
 
 /**
  * GET /api/market/tokens/<number> (market-handlers.ts) where Meteora DLMM
@@ -35,7 +23,7 @@ import { createFakeChain } from "./test-token-chain";
  * which starts where DLMM Pro's price grid puts it and projects on DLMM
  * Pro's curve, held against the launches the real program made there; and
  * a live token on DLMM Pro, answered as any token is. market-handlers.test.ts
- * holds everything else, and DAMM v2's answers.
+ * holds everything else.
  */
 
 const RATE: SolUsdRate = { usd: 163.42, asOf: 1_762_810_830, stale: false };
@@ -166,25 +154,13 @@ describe("a trusted sale while new launches go to DLMM Pro", () => {
     }
   });
 
-  test("without a tick spacing: DAMM v2's start and projection, exactly as before DLMM Pro", async () => {
-    const dlmm = await saleOf({ presaleTotal: SOL });
-    const damm = await saleOf({
-      presaleTotal: SOL,
-      template: { startingMarketCap: M0 },
-    });
-    expect(damm.startingMarketCap).toEqual(amountOf(M0, RATE));
-    expect(damm.projected).not.toEqual(dlmm.projected);
-    // Everything else is the same answer.
-    expect({ ...damm, startingMarketCap: null, projected: null }).toEqual({
-      ...dlmm,
-      startingMarketCap: null,
-      projected: null,
-    });
-  });
-
   test("settings without a template: no start and no projection, a tick spacing or not", async () => {
     const sale = await saleOf({
-      template: { startingMarketCap: null, dlmmTickSpacing: 32 },
+      // A spacing beside no template is no template the book gives.
+      template: {
+        startingMarketCap: null,
+        dlmmTickSpacing: 32,
+      } as unknown as SaleTemplate,
     });
     expect(sale).toMatchObject({ startingMarketCap: null, projected: null });
   });
@@ -219,47 +195,5 @@ describe("a trusted sale while new launches go to DLMM Pro", () => {
       expect([spacing, response.status]).toEqual([spacing, 503]);
       expect(errors).toEqual(["[market] token failed"]);
     }
-  });
-});
-
-describe("a live token on DLMM Pro", () => {
-  test("answered as any live token is, with the same fields as a DAMM v2 token's, from the snapshot", async () => {
-    const chain = createFakeChain();
-    const pull = RECORDED_PULLS[0];
-    const dlmm = await writeDlmmLiveToken(chain, {
-      number: 8,
-      state: pull,
-      vaultTokens: BigInt(pull.vaultTokens),
-    });
-    const damm = await writeLiveToken(chain, { number: 7, sol: SOL });
-    const snapshot: ReadSnapshot = {
-      ...(await readMarketSnapshot({
-        reader: chain.reader,
-        listLiveTokens: async () => [damm, dlmm],
-      })),
-      readAt: READ_AT,
-    };
-    expect(snapshot.leftOut).toBe(0);
-    const answer = async (number: string) => {
-      const response = await handleMarketToken(number, deps({ snapshot }));
-      expect(response.status).toBe(200);
-      return ((await response.json()) as MarketLiveTokenPayload).token;
-    };
-    const [onDlmm, onDamm] = [await answer("8"), await answer("7")];
-    const sqrtPrice = BigInt(pull.before.sqrtPrice);
-    expect(onDlmm).toMatchObject({
-      number: 8,
-      mint: dlmm.mint,
-      pool: dlmm.pool,
-      price: { sol: priceSol(sqrtPrice) },
-      marketCap: amountOf(tokenMarketCapLamports(sqrtPrice), RATE),
-      // What the real pull took: 53.131052542 SOL.
-      trustedWith: amountOf(53_131_052_542n, RATE),
-      restartPending: false,
-      atMinimum: false,
-    });
-    expect(onDlmm.trustedWith.sol).toBe(lamportsToSol(53_131_052_542n));
-    expect(Object.keys(onDlmm).sort()).toEqual(Object.keys(onDamm).sort());
-    expect(errors).toEqual([]);
   });
 });

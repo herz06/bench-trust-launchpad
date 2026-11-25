@@ -1,11 +1,12 @@
 /**
  * Property tests of where a trusted sale stands and what its launch would
- * open at (sale.ts), against docs/creator-withdrawal-model.md, Template:
- * with S the SOL that reaches the position (what is committed less the
- * pool's 1.5%),
- * - the tokens bought are `supply * S / (M0 + S * (1 - sqrtPmin / sqrtPmax))`;
- * - the public opening market cap is `(M0 + S)^2 / M0`, for a range
- *   without a top (the pool's range ends at DAMM v2's maximum: a hair less);
+ * open at on DLMM Pro (sale.ts), against docs/creator-withdrawal-model.md,
+ * Template: with S the SOL that reaches the position (what is committed
+ * less the pool's 1.5%) and M the floor's market cap,
+ * - the tokens bought are the docs' formula for a range from the floor to
+ *   the top of DLMM Pro's grid, within a hair;
+ * - the public opening market cap is `(M + S)^2 / M`, less what the grid's
+ *   top takes, within a hair;
  * - nothing committed opens at the starting market cap itself;
  * - more committed never opens lower or buys fewer tokens, and the sale
  *   never buys the whole supply.
@@ -16,32 +17,12 @@ import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
 import { CLOSE_LAPSE, SalePhase } from "../../generated/bench";
 import { dlmmLaunchTemplate } from "../dlmm/launch-template";
-import {
-  DAMM_MAX_SQRT_PRICE,
-  launchTemplate,
-  TOTAL_SUPPLY,
-} from "../launch-template";
+import { TOTAL_SUPPLY } from "../launch-template";
 import { propertyOptions } from "../property-testing";
 import { projectedOpening, saleStartingMarketCap, salePhaseOf } from "./sale";
 
 const SOL = 1_000_000_000n;
 const U64_MAX = (1n << 64n) - 1n;
-
-/** A starting market cap the program takes as a template: from 0.001 SOL to just below the fee's floor. */
-const startArb = fc
-  .oneof(
-    fc.constant(50n * SOL),
-    fc.bigInt({ min: 1_000_000n, max: 1_000n * SOL }),
-    fc.bigInt({ min: 1_000_000n, max: 98_000n * SOL })
-  )
-  .filter((m0) => {
-    try {
-      launchTemplate(m0);
-      return true;
-    } catch {
-      return false;
-    }
-  });
 
 /** What a trusted sale can hold: from nothing to what a u64 holds. */
 const committedArb = fc.oneof(
@@ -54,102 +35,6 @@ const committedArb = fc.oneof(
 /** What reaches the position: what is committed less 1.5%, the fee rounded up. */
 const reaching = (committed: bigint) =>
   committed - (committed * 15n + 999n) / 1_000n;
-
-describe("what a launch would open at (projectedOpening)", () => {
-  test("the tokens are the spec's formula for a range that ends at DAMM v2's maximum, to the base unit", () => {
-    fc.assert(
-      fc.property(startArb, committedArb, (m0, committed) => {
-        const { tokens } = projectedOpening(m0, committed);
-        const s = reaching(committed);
-        const { sqrtMinPrice } = launchTemplate(m0);
-        // supply * S / (M0 + S * (1 - min / max)), rounded down.
-        expect(tokens).toBe(
-          (TOTAL_SUPPLY * s * DAMM_MAX_SQRT_PRICE) /
-            (m0 * DAMM_MAX_SQRT_PRICE +
-              s * (DAMM_MAX_SQRT_PRICE - sqrtMinPrice))
-        );
-        // At least what a range without a top gives, supply * S / (M0 + S).
-        expect(tokens >= (TOTAL_SUPPLY * s) / (m0 + s)).toBe(true);
-        // Never the whole supply: the depositors' share is below one.
-        expect(tokens < TOTAL_SUPPLY).toBe(true);
-      }),
-      propertyOptions(400)
-    );
-  });
-
-  test("the market cap is (M0 + S)^2 / M0 less what the range's top takes, and never below M0", () => {
-    fc.assert(
-      fc.property(startArb, committedArb, (m0, committed) => {
-        const { marketCapLamports: cap } = projectedOpening(m0, committed);
-        const s = reaching(committed);
-        // (M0 + S)^2 / M0 is for a range without a top. With the top at
-        // DAMM v2's maximum the same SOL buys slightly more tokens, so the
-        // price ends slightly lower: the square root by at most a factor
-        // of 1 - min / max, the market cap by at most twice that (min and
-        // max the template's sqrt prices). And the rounding: two lamports,
-        // and a part in 10^12.
-        const min = launchTemplate(m0).sqrtMinPrice;
-        const max = DAMM_MAX_SQRT_PRICE;
-        const exact = (m0 + s) * (m0 + s); // over M0
-        const scale = 10n ** 12n;
-        // cap * M0 <= exact, with the rounding's slack.
-        expect((cap * m0 - 2n * m0) * scale <= exact * (scale + 1n)).toBe(true);
-        // cap * M0 >= exact * (1 - 2 * min / (max - min)), with the slack.
-        expect(
-          (cap * m0 + 2n * m0) * scale * (max - min) >=
-            exact * ((max - min) * (scale - 1n) - 2n * min * scale)
-        ).toBe(true);
-        expect(cap >= m0).toBe(true);
-      }),
-      propertyOptions(400)
-    );
-  });
-
-  test("nothing committed, or too little to leave anything after the fee: the starting market cap and no tokens", () => {
-    fc.assert(
-      fc.property(startArb, fc.constantFrom(0n, 1n), (m0, committed) => {
-        expect(projectedOpening(m0, committed)).toEqual({
-          marketCapLamports: m0,
-          tokens: 0n,
-        });
-      }),
-      propertyOptions(100)
-    );
-  });
-
-  test("more committed never opens lower and never buys fewer tokens", () => {
-    fc.assert(
-      fc.property(
-        startArb,
-        committedArb,
-        fc.oneof(fc.bigInt({ min: 0n, max: 3n }), committedArb),
-        (m0, committed, more) => {
-          const total = committed + more > U64_MAX ? U64_MAX : committed + more;
-          const less = projectedOpening(m0, committed);
-          const after = projectedOpening(m0, total);
-          expect(after.marketCapLamports >= less.marketCapLamports).toBe(true);
-          expect(after.tokens >= less.tokens).toBe(true);
-        }
-      ),
-      propertyOptions(400)
-    );
-  });
-
-  test("a negative amount or a starting market cap that is no template's throws", () => {
-    fc.assert(
-      fc.property(
-        startArb,
-        fc.bigInt({ min: 1n, max: U64_MAX }),
-        (m0, amount) => {
-          expect(() => projectedOpening(m0, -amount)).toThrow();
-          expect(() => projectedOpening(-amount, 1n)).toThrow();
-          expect(() => projectedOpening(0n, amount)).toThrow();
-        }
-      ),
-      propertyOptions(100)
-    );
-  });
-});
 
 /** A tick spacing DLMM Pro takes, Bench's 32 most often. */
 const spacingArb = fc.oneof(

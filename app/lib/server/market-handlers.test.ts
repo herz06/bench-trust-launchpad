@@ -36,14 +36,7 @@ import {
   writeDlmmLiveToken,
   type DlmmTestToken,
 } from "./test-dlmm-market";
-import {
-  addressOf,
-  saleMint,
-  saleOwner,
-  SOL,
-  sqrtPriceWith,
-  writeLiveToken,
-} from "./test-market";
+import { addressOf, saleMint, saleOwner, SOL } from "./test-market";
 import { createFakeChain } from "./test-token-chain";
 import type { StoredTokenEvent } from "./token-events-types";
 
@@ -939,38 +932,6 @@ describe("GET /api/market/tokens/<number>", () => {
     );
     expect(text).not.toContain("api-key");
     expect(errors).toEqual(["[market] token failed"]);
-  });
-
-  test("the price follows the curve: 50 SOL in the position, four times the starting market cap", async () => {
-    const chain = createFakeChain();
-    const token = await writeLiveToken(chain, { number: 3, sol: 50n * SOL });
-    snapshot = {
-      ...(await readMarketSnapshot({
-        reader: chain.reader,
-        listLiveTokens: async () => [token],
-      })),
-      readAt: READ_AT,
-    };
-    expect(snapshot.tokens[0].sqrtPrice).toBe(sqrtPriceWith(50n * SOL));
-    const body = (await (
-      await handleMarketToken("3", deps())
-    ).json()) as MarketLiveTokenPayload;
-    expect(body.token.marketCap).toEqual({
-      usd: "32684.0",
-      sol: "199.999999999",
-      lamports: "199999999999",
-    });
-    // The position's 50 SOL, less the 1.5% fee the pull's price drop pays
-    // on the anchor's 0.005 SOL.
-    expect(body.token.trustedWith).toEqual({
-      usd: "8170.99",
-      sol: "49.999925000",
-      lamports: "49999925000",
-    });
-    expect(body.token.price).toEqual({
-      usd: "0.00155638",
-      sol: "0.000009523809523",
-    });
   });
 
   test("the figures are the pool's own: a pool the real program's pull took 53.131052542 SOL from", async () => {

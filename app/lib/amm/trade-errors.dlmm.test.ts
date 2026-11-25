@@ -1,10 +1,10 @@
 /**
  * What a member is told when a trade on a token whose pool is on DLMM Pro
  * didn't go through (trade-errors.ts, app/lib/trade/errors.ts:
- * dlmmRefusalOf): DLMM Pro's own numbers read as DLMM Pro's, into the same
- * sentences the page has for DAMM v2; and no sentence the page can say, on
- * any of DLMM Pro's errors or any of the page's own refusals, names an AMM
- * or what one is made of. No network:
+ * dlmmRefusalOf): DLMM Pro's own numbers read as DLMM Pro's, into the
+ * page's sentences; and no sentence the page can say, on any of DLMM Pro's
+ * errors or any of the page's own refusals, names an AMM or what one is
+ * made of. No network:
  *   bun test --conditions=react-server app/lib/amm/trade-errors.dlmm.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -17,16 +17,7 @@ import {
   DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
   DLMM_PRO_ERRORS,
 } from "../dlmm/program";
-import {
-  DAMM_AMOUNT_IS_ZERO,
-  DAMM_EXCEEDED_SLIPPAGE,
-  DAMM_POOL_DISABLED,
-  DAMM_PRICE_RANGE_VIOLATION,
-  dammRefusalOf,
-  dlmmRefusalOf,
-  tradeErrorMessage,
-  tradeErrorMessageWith,
-} from "../trade/errors";
+import { dlmmRefusalOf, tradeErrorMessageWith } from "../trade/errors";
 import {
   NOT_AN_AMOUNT,
   NOT_TRADED_HERE,
@@ -56,27 +47,6 @@ const FAILURES: readonly TradeFailure[] = [
 const AMM_WORDS = /dlmm|damm|meteora|amm|tick|bin|liquidity/i;
 
 describe("DLMM Pro's refusals, in the page's words", () => {
-  test("the price moved, the pool can't fill it, too small, not enough in the wallet: today's sentences", () => {
-    expect(dlmmRefusalOf(DLMM_EXCEEDED_SLIPPAGE)).toBe(
-      dammRefusalOf(DAMM_EXCEEDED_SLIPPAGE)
-    );
-    expect(dlmmRefusalOf(DLMM_EXCEEDED_SLIPPAGE)).toStartWith(
-      "The price moved more than your slippage allows"
-    );
-    expect(dlmmRefusalOf(DLMM_NOT_CONSUMING_FULL_AMOUNT_IN)).toBe(
-      POOL_CANT_FILL
-    );
-    expect(dammRefusalOf(DAMM_PRICE_RANGE_VIOLATION)).toBe(POOL_CANT_FILL);
-    expect(POOL_CANT_FILL).toBe(
-      "The pool can't fill a trade of this size right now. Try a smaller amount."
-    );
-    expect(dlmmRefusalOf(DLMM_AMOUNT_IS_ZERO)).toBe(
-      dammRefusalOf(DAMM_AMOUNT_IS_ZERO)
-    );
-    expect(dlmmRefusalOf(1)).toBe(dammRefusalOf(1));
-    expect(dlmmRefusalOf(1)).toStartWith("Your wallet doesn't hold enough");
-  });
-
   test("every other error of DLMM Pro's gets the general sentence: none is the member's to put right", () => {
     const worded = [
       DLMM_EXCEEDED_SLIPPAGE,
@@ -99,54 +69,6 @@ describe("DLMM Pro's refusals, in the page's words", () => {
     );
     expect(dlmmRefusalOf(4242)).toBeNull();
     expect(dlmmRefusalOf(null)).toBeNull();
-  });
-
-  test("a number is read by the AMM that refused: DAMM v2's 6002 and 6015 mean nothing of the kind on DLMM Pro, and the other way round", () => {
-    // DLMM Pro's 6002 is "Invalid admin", its 6015 "Invalid tick array".
-    for (const code of [
-      DAMM_EXCEEDED_SLIPPAGE,
-      DAMM_PRICE_RANGE_VIOLATION,
-      DAMM_POOL_DISABLED,
-      DAMM_AMOUNT_IS_ZERO,
-    ])
-      expect(dlmmRefusalOf(code)).toBeNull();
-    // DAMM v2 has no 6019, 6020 or 6039 of the kind.
-    for (const code of [
-      DLMM_EXCEEDED_SLIPPAGE,
-      DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
-      DLMM_AMOUNT_IS_ZERO,
-    ])
-      expect(dammRefusalOf(code)).toBeNull();
-    const moved = new TradeSendError("refused", DLMM_EXCEEDED_SLIPPAGE);
-    expect(tradeErrorMessageOn(moved, "dlmm")).toStartWith(
-      "The price moved more than your slippage allows"
-    );
-    expect(tradeErrorMessageOn(moved, "damm")).toBe(
-      "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
-    );
-  });
-
-  test("on DLMM Pro the page says what it says on DAMM v2 for every way a trade can end, with DLMM Pro's refusal in it", () => {
-    for (const failure of FAILURES)
-      for (const programError of [
-        ...DLMM_PRO_ERRORS.map(({ code }) => code),
-        1,
-        4242,
-        null,
-      ]) {
-        const error = new TradeSendError(failure, programError, SIGNATURE);
-        expect(tradeErrorMessageOn(error, "dlmm")).toBe(
-          tradeErrorMessageWith(error, dlmmRefusalOf)
-        );
-      }
-    // DAMM v2's words are what they always were.
-    for (const failure of FAILURES)
-      for (const programError of [6002, 6003, 6006, 6015, 6019, 1, null]) {
-        const error = new TradeSendError(failure, programError, SIGNATURE);
-        expect(tradeErrorMessageWith(error, dammRefusalOf)).toBe(
-          tradeErrorMessage(error)
-        );
-      }
   });
 
   test("the price moved, the pool can't fill it, too small, not enough in the wallet: each in its own sentence", () => {

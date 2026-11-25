@@ -1,8 +1,8 @@
 /**
  * The one instruction of Meteora DLMM Pro a trade is: `swap`, between the
- * trader's own two token accounts, on a Bench token's pool. The DAMM v2
- * side is `swap2` in ../trade/instructions.ts; like it, this is only the
- * swap, and what wrapped SOL needs around it is the trade's.
+ * trader's own two token accounts, on a Bench token's pool. This is only
+ * the swap: what wrapped SOL needs around it is the trade's
+ * (../trade/instructions.ts: wrapTradeSwap).
  *
  * `swap` takes an amount and the least it may bring, and fills the whole
  * amount or nothing. Beside its own accounts it names:

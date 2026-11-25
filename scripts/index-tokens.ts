@@ -1,6 +1,6 @@
 /**
  * Reads what Bench's own program did on live tokens into the database
- * (pulls, restarts, fee claims and collections), and checks every pull for
+ * (pulls, fee claims and collections), and checks every pull for
  * SOL taken out of its pool just before it (app/lib/server/index-tokens.ts;
  * docs/docs-index.md, step 8; docs/creator-withdrawal-model.md, Pull without
  * warning 7).

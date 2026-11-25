@@ -32,8 +32,14 @@ import type {
  *   in that run.
  * - **A dry run** says what a run would read and check, and stores nothing.
  *   It names a token that can't be read the same way.
- * - **A report** prints what waits for a decision, with its evidence.
- *   Nothing on the chain is read for it, so it works while the RPC is down.
+ * - **A report** prints what waits for a decision, with its evidence. Of
+ *   the chain it reads only which tokens are retired (below), so it works
+ *   while the RPC is down: it then says so, and leaves none of the rows out.
+ *
+ * A retired token (app/lib/amm/venue.ts) isn't among the live tokens, and
+ * what the database holds of it waits for nothing: its stored pulls aren't
+ * checked, and its findings, its unchecked pulls and its transactions that
+ * weren't read whole are left out of every mode (`retiredMints`).
  *
  * What waits for a decision, each until a person has settled it in
  * validator-blocklist.ts. Nothing here edits those lists.
@@ -62,8 +68,7 @@ import type {
  *   serve, which keeps everything after it unread;
  * - transactions that have waited for more than an hour because a run
  *   reads only so many (`--read-limit` raises that);
- * - a list of transactions that wasn't whole, from which nothing is read;
- * - stored restarts that don't match the launch record.
+ * - a list of transactions that wasn't whole, from which nothing is read.
  * Each makes the run not ok. Inside the hour the first three are a node
  * that lags or a token that is being caught up, and only counted.
  *
@@ -97,14 +102,15 @@ export type LiveLaunch = {
   pulls: number;
   /** Unix seconds of the last pull, by the program's clock; null before the first. */
   lastPullAt: bigint | null;
-  restartPending: boolean;
   /** Unix seconds of the launch, by the program's clock. */
   launchedAt: bigint;
 };
 
 export type IndexDependencies = {
-  /** Every live token, from the chain. */
+  /** Every live token, from the chain: the retired ones aren't among them. */
   listLiveTokens(): Promise<readonly { mint: Address }[]>;
+  /** The retired tokens' mints, from the chain (launch-chain.ts: listRetiredMints). */
+  retiredMints(): Promise<ReadonlySet<Address>>;
   /**
    * A live token's launch record, finalized. "not-final" if the token is
    * live and its launch isn't final yet, seconds after it: the next run
@@ -462,7 +468,6 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
   const stalled: Address[] = [];
   const behind: Address[] = [];
   const listsNotWhole: Address[] = [];
-  const restartsOff: Address[] = [];
   for (const token of tokens) {
     if (failuresInARow >= MAX_FAILURES_IN_A_ROW) break;
     try {
@@ -512,8 +517,6 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
         if (overdue(report.pullsUnstoredSince)) pullsMissing.push(token.mint);
         else pullsNotStoredYet += 1;
       }
-      if (report.gaps.includes("restart_mismatch"))
-        restartsOff.push(token.mint);
     } catch {
       unreadable.push(token.mint);
       failuresInARow += 1;
@@ -559,11 +562,6 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
     deps,
     "tokens whose list of transactions the node didn't give whole, or whose block didn't hold what the list named (reading stopped there)",
     listsNotWhole
-  );
-  printTokens(
-    deps,
-    "tokens whose stored restarts don't match the launch record",
-    restartsOff
   );
 
   // ---- the pulls
@@ -635,7 +633,6 @@ async function run(deps: IndexDependencies): Promise<{ ok: boolean }> {
       stalled.length === 0 &&
       behind.length === 0 &&
       listsNotWhole.length === 0 &&
-      restartsOff.length === 0 &&
       nothingWaits(waits),
   };
 }
@@ -800,26 +797,65 @@ async function report(
   return { ok: nothingWaits(waits) };
 }
 
+/**
+ * The store as the job reads it: the rows a person may have to look at
+ * (`checks`, `uncheckedPulls`, `flagged`) without those of the tokens in
+ * `retired`, which wait for nothing.
+ */
+function withoutRetired(
+  store: TokenEventStore,
+  retired: ReadonlySet<Address>
+): TokenEventStore {
+  const current = <Row>(rows: Row[], mintOf: (row: Row) => Address) =>
+    rows.filter((row) => !retired.has(mintOf(row)));
+  return {
+    cursor: (mint) => store.cursor(mint),
+    record: (cursor, events) => store.record(cursor, events),
+    events: (mint) => store.events(mint),
+    pulls: (mint, limit) => store.pulls(mint, limit),
+    recordCheck: (check) => store.recordCheck(check),
+    flagged: async () => current(await store.flagged(), (row) => row.mint),
+    uncheckedPulls: async () =>
+      current(await store.uncheckedPulls(), (pull) => pull.mint),
+    checks: async () => current(await store.checks(), ({ pull }) => pull.mint),
+  };
+}
+
 /** Runs the job in one of its three modes. `ok` is the exit code: nothing failed and nothing waits for a decision. */
 export async function indexTokens(
   deps: IndexDependencies,
   options: IndexOptions
 ): Promise<{ ok: boolean }> {
+  // A run and a dry run read the chain anyway: there, retired tokens that
+  // can't be told fail the job as the live tokens would. The report reads
+  // nothing else there, and goes on with every row.
+  let retired: ReadonlySet<Address>;
+  if (options.mode !== "report") retired = await deps.retiredMints();
+  else
+    try {
+      retired = await deps.retiredMints();
+    } catch {
+      retired = new Set();
+      deps.print(
+        "[index-tokens] which tokens are retired can't be read now: their rows are shown too"
+      );
+    }
+  const job = { ...deps, store: withoutRetired(deps.store, retired) };
   switch (options.mode) {
     case "dry-run":
-      return await dryRun(deps);
+      return await dryRun(job);
     case "run":
-      return await run(deps);
+      return await run(job);
     case "report":
-      return await report(deps, options);
+      return await report(job, options);
   }
 }
 
 // ---------------------------------------------------------------- the command line
 
-export const INDEX_TOKENS_USAGE = `Reads what Bench's program did on live tokens into the database (pulls,
-restarts, fee claims and collections), and checks every pull for SOL taken
-out of its pool just before it.
+export const INDEX_TOKENS_USAGE = `Reads what Bench's program did on live tokens into the database (pulls, fee
+claims and collections), and checks every pull for SOL taken out of its pool
+just before it.
 
   npm run index-tokens -- --dry-run
   npm run index-tokens -- --run
@@ -829,7 +865,7 @@ out of its pool just before it.
   --run      reads every live token's new transactions and checks every pull
              that has no check yet
   --report   prints what waits for a decision, with its evidence; reads
-             nothing on the chain
+             nothing on the chain but which tokens are retired
 
   --read-limit <n>   with --run: the most requests for transactions and
              blocks a run makes for one token (default 1000). For a token

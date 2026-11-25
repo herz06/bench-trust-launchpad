@@ -217,7 +217,7 @@ function privateWorld() {
   return w;
 }
 
-/** A program's refusal as a simulation reports it: DAMM v2's 6002, the price moved past the minimum. */
+/** A program's refusal as a simulation reports it: a custom error of its own (6002). */
 const MOVED_TOO_FAR = { InstructionError: [3, { Custom: 6002 }] };
 
 type Offer = { endpoint: string; at: number; wire: string };

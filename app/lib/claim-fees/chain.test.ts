@@ -14,55 +14,12 @@ import {
 } from "../dlmm/bench-addresses";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import { poolOfTokenState } from "../dlmm/test-pools";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  findLaunchAddresses,
-} from "../launch-addresses";
-import { findPullAccounts } from "../pull/accounts";
 import { loadClaimable, type FeeChainReader } from "./chain";
-import { poolData, positionData } from "./test-accounts";
 
 const RENT = 650_240n;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
-const CONFIG = "63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu" as Address;
 
 type Held = { owner: Address; lamports: bigint; data: Uint8Array };
-
-/** A token whose position owes `pending` lamports, on a chain kept in a map. */
-async function tokenOwing(pending: bigint) {
-  const owner = (await generateKeyPairSigner()).address;
-  const mint = (await generateKeyPairSigner()).address;
-  const { pool } = await findLaunchAddresses({ mint, dammConfig: CONFIG });
-  const token = { owner, mint, pool };
-  const accounts = await findPullAccounts(token);
-  const chain = new Map<Address, Held>();
-  const damm = (data: Uint8Array): Held => ({
-    owner: DAMM_V2_PROGRAM_ADDRESS,
-    lamports: 1n,
-    data,
-  });
-  const wallet = (lamports: bigint): Held => ({
-    owner: SYSTEM_PROGRAM,
-    lamports,
-    data: new Uint8Array(),
-  });
-  chain.set(pool, damm(poolData(0n)));
-  chain.set(accounts.position, damm(positionData({ pool, pending })));
-  chain.set(accounts.saleVault, wallet(RENT));
-  chain.set(accounts.benchFees, wallet(RENT));
-  const asked: Address[][] = [];
-  const reader: FeeChainReader = {
-    async accounts(addresses) {
-      asked.push([...addresses]);
-      return addresses.map((address) => chain.get(address) ?? null);
-    },
-    async rentMinimum() {
-      return RENT;
-    },
-  };
-  const load = () => loadClaimable(reader, BENCH_PROGRAM_ADDRESS, token);
-  return { token, accounts, chain, damm, wallet, asked, load };
-}
 
 /** The record's claim made again at once: the program's position has nothing left to claim then. */
 const CLAIMED = vectors.claims.find((claim) => claim.feesLamports === "0")!;
@@ -225,20 +182,6 @@ describe("loadClaimable", () => {
     });
   });
 
-  test("it asks for the five accounts in one request", async () => {
-    const { load, asked, token, accounts } = await tokenOwing(10n);
-    await load();
-    expect(asked).toEqual([
-      [
-        token.pool,
-        accounts.position,
-        accounts.saleVault,
-        accounts.benchFees,
-        token.owner,
-      ],
-    ]);
-  });
-
   test("it asks for the seven accounts in one request: the pool, its two tick arrays, the position, the SOL vault, Bench's fee account and the wallet", async () => {
     const { load, asked, token, accounts } = await dlmmTokenOwing(10n);
     await load();
@@ -253,31 +196,6 @@ describe("loadClaimable", () => {
         token.owner,
       ],
     ]);
-  });
-
-  test("a pool or a position that isn't DAMM v2's gives nothing to show", async () => {
-    const { load, chain, token, accounts, damm, wallet } =
-      await tokenOwing(10n);
-    const position = chain.get(accounts.position)!;
-
-    chain.delete(accounts.position);
-    expect(await load()).toBeNull();
-    chain.set(accounts.position, { ...position, owner: SYSTEM_PROGRAM });
-    expect(await load()).toBeNull();
-    // A position of another pool.
-    const other = (await generateKeyPairSigner()).address;
-    chain.set(
-      accounts.position,
-      damm(positionData({ pool: other, pending: 10n }))
-    );
-    expect(await load()).toBeNull();
-
-    chain.set(accounts.position, position);
-    expect(await load()).not.toBeNull();
-    chain.set(token.pool, wallet(RENT));
-    expect(await load()).toBeNull();
-    chain.delete(token.pool);
-    expect(await load()).toBeNull();
   });
 
   test("a pool or a position that isn't DLMM Pro's gives nothing to show", async () => {

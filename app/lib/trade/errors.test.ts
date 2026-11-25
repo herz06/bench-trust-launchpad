@@ -43,21 +43,6 @@ describe("what a member is told when a trade didn't go through", () => {
     );
   });
 
-  test("DAMM v2's other refusals, and not enough in the wallet", () => {
-    const told = (code: number) =>
-      tradeErrorMessage(new TradeSendError("refused", code));
-    expect(told(6015)).toStartWith(
-      "The pool can't fill a trade of this size right now."
-    );
-    expect(told(6003)).toStartWith("Trading in this pool is switched off");
-    expect(told(6006)).toStartWith("The amount is too small to trade.");
-    expect(told(1)).toStartWith("Your wallet doesn't hold enough");
-    // A refusal this page doesn't know is still a refusal.
-    expect(told(4242)).toBe(
-      "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
-    );
-  });
-
   test("DLMM Pro's other refusals, and not enough in the wallet", () => {
     const told = (code: number) =>
       onDlmmPro(new TradeSendError("refused", code));

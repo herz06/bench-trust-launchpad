@@ -21,11 +21,9 @@ import {
   BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__UNEXPECTED_DLMM_POOL,
   BENCH_PROGRAM_ADDRESS,
-  CLAIM_FEES_DISCRIMINATOR,
   DLMM_CLAIM_FEES_DISCRIMINATOR,
 } from "../../generated/bench";
 import { previewFees } from "../claim-fees/preview";
-import { buildClaimFeesTransaction } from "../claim-fees/transactions";
 import {
   buildDlmmClaimFeesInstruction,
   DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
@@ -354,57 +352,6 @@ describe("a claim of a token on DLMM Pro", () => {
     await refused(s.relay(wire), "claims_ended", "opened to everyone");
     expect(s.simulated).toHaveLength(simulated);
     untouched(s);
-  });
-
-  test("DAMM v2's claim_fees for a token on DLMM Pro, or dlmm_claim_fees with other accounts: not the claim Bench prepares", async () => {
-    const s = await setupDlmmClaim();
-    const damm = await buildClaimFeesTransaction({
-      benchPayer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.accounts.pool,
-      lifetime: {
-        blockhash: testBlockhash(77) as Blockhash,
-        lastValidBlockHeight: 1_000n,
-      },
-    });
-    const { message } = messageOf(getBase64EncodedWireTransaction(damm));
-    expect(
-      new Uint8Array(message.instructions[0].data ?? []).slice(0, 8)
-    ).toEqual(new Uint8Array(CLAIM_FEES_DISCRIMINATOR));
-    await refused(
-      s.relay(await signAs(s.member, getBase64EncodedWireTransaction(damm))),
-      "bad_transaction"
-    );
-
-    const swapped = await buildDlmmClaimFeesInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      accounts: {
-        ...s.accounts,
-        tickArrayLower: s.accounts.tickArrayUpper,
-        tickArrayUpper: s.accounts.tickArrayLower,
-      },
-    });
-    await refused(
-      s.relay(await signAs(s.member, handBuilt(s.payer.address, [swapped]))),
-      "bad_transaction"
-    );
-    // The same claim with the right accounts passes.
-    const right = await buildDlmmClaimFeesInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      accounts: s.accounts,
-    });
-    expect(
-      (
-        await s.relay(
-          await signAs(s.member, handBuilt(s.payer.address, [right]))
-        )
-      ).status
-    ).toBe("claimed");
   });
 
   test("dlmm_claim_fees for another wallet, sent by the member: refused as another wallet's claim", async () => {

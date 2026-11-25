@@ -37,13 +37,12 @@
  *       through Bench's prepare and relay, the launch and the payouts
  *       through the launcher, and the script's own read-back. For a token
  *       that is closed or live already (after `--close` and the settle job),
- *       it goes on from there and reads everything back. On the AMM new
- *       launches go to: while that is DLMM Pro, the launcher's DLMM Pro
- *       launch (both steps in one transaction where they fit, else one
- *       after the other; the second alone where the token's pool exists
+ *       it goes on from there and reads everything back. The launcher's
+ *       DLMM Pro launch (both steps in one transaction where they fit, else
+ *       one after the other; the second alone where the token's pool exists
  *       already), and the script says which it took and how many of a
- *       transaction's 64 calls each step made. Its read-back is then DLMM
- *       Pro's (scripts/lib/dlmm-devnet-launch.ts): the pool, its range and
+ *       transaction's 64 calls each step made. Its read-back
+ *       (scripts/lib/dlmm-devnet-launch.ts): the pool, its range and
  *       the position against the template in Bench's DLMM Pro settings and
  *       in the token's DLMM Pro record; the pool the launch pool of the
  *       token and wrapped SOL, created by the token state, with no partner
@@ -137,7 +136,6 @@ import {
   type TransactionSigner,
 } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
@@ -164,7 +162,6 @@ import {
   CloseSaleRequestError,
   type FetchLike,
 } from "../app/lib/close-sale/client";
-import { decodeDammPool, decodeDammPosition } from "../app/lib/damm-pool";
 import { decodeDlmmPool } from "../app/lib/dlmm/accounts";
 import {
   dlmmPoolAccountsOf,
@@ -173,23 +170,7 @@ import {
 } from "../app/lib/dlmm/bench-addresses";
 import { dlmmSettingsReadiness } from "../app/lib/dlmm/bench-settings";
 import { dlmmRangeTemplate } from "../app/lib/dlmm/launch-template";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  findLaunchAddresses,
-  WSOL_MINT_ADDRESS,
-  type LaunchAddresses,
-} from "../app/lib/launch-addresses";
-import {
-  DAMM_MAX_SQRT_PRICE,
-  FEE_CLIFF_NUMERATOR,
-  launchTemplate,
-  openingSqrtPrice,
-  presaleFee,
-  presaleTokens,
-  solToLamports,
-  TOTAL_SUPPLY,
-  type LaunchTemplate,
-} from "../app/lib/launch-template";
+import { solToLamports, TOTAL_SUPPLY } from "../app/lib/launch-template";
 import { tokenMarketCapLamports } from "../app/lib/market/numbers";
 import {
   approvalExpiry,
@@ -477,18 +458,14 @@ async function readGlobal(): Promise<Global> {
   return (await fetchGlobal(rpc, address, confirmed)).data;
 }
 
-/** The template the global settings hold, or null while it isn't set. */
-function templateOf(global: Global): LaunchTemplate | null {
-  if (global.startingMarketCap === 0n) return null;
-  return launchTemplate(global.startingMarketCap);
-}
+/** Whether the global settings hold a template: a starting market cap. */
+const templateSet = (global: Global) => global.startingMarketCap > 0n;
 
-/** Where new launches go, as `set_launch_amm` last set it (DAMM v2 until then). */
-function launchAmmName(launchAmm: number): string {
-  if (launchAmm === AMM_DAMM_V2) return "DAMM v2";
-  if (launchAmm === AMM_DLMM_PRO) return "DLMM Pro";
-  return `an AMM this app doesn't know (${launchAmm})`;
-}
+/**
+ * Whether new launches go to DLMM Pro, as the switch the program still
+ * keeps says (`set_launch_amm`): nothing launches until they do.
+ */
+const launchesGoToDlmm = (global: Global) => global.launchAmm === AMM_DLMM_PRO;
 
 /** Bench's DLMM Pro settings (`["dlmm_settings"]`), or null until the admin set some. */
 async function readDlmmSettings(): Promise<DlmmSettings | null> {
@@ -549,15 +526,18 @@ const now = () => BigInt(Math.floor(Date.now() / 1000));
 
 async function survey() {
   const global = await readGlobal();
-  const template = templateOf(global);
   say(
     `launches ${global.launchesOpen ? "open" : "NOT open"}; template ${
-      template
+      templateSet(global)
         ? `M0 ${formatSol(global.startingMarketCap)} SOL${global.templateFrozen ? " (frozen)" : ""}`
         : "not set"
-    }; DAMM v2 config ${global.dammConfig}`
+    }`
   );
-  say(`new launches go to ${launchAmmName(global.launchAmm)}`);
+  say(
+    launchesGoToDlmm(global)
+      ? "new launches go to DLMM Pro"
+      : "new launches DON'T go to DLMM Pro: nothing launches until they do (scripts/set-launch-amm.ts)"
+  );
   say(dlmmSettingsLine(await readDlmmSettings(), global));
   say(
     `Bench's payer ${payer.address}: ${formatSol(await balance(payer.address))} SOL`
@@ -969,11 +949,11 @@ async function closeSale(owner: GeneratedMember) {
   const token = await tokenOf(owner);
   if (!token) return check(`${owner.handle} has a token`, false);
   const global = await readGlobal();
-  if (!global.launchesOpen || !templateOf(global))
+  if (!global.launchesOpen || !templateSet(global))
     return check(
       "launches are open and the template is set",
       false,
-      "run the admin scripts first (set-damm-config, set-template, open-launches)"
+      "run the admin scripts first (set-template, set-dlmm-template, set-launch-amm, open-launches)"
     );
   if (!(await ensurePullKey(owner, token.wallet, global))) return;
   const presale = token.state.presaleTotal;
@@ -995,109 +975,7 @@ async function launchSale(owner: GeneratedMember) {
   say(`--- ${owner.handle} (member ${owner.id}): close, launch, pay out ---`);
   const token = await tokenOf(owner);
   if (!token) return check(`${owner.handle} has a token`, false);
-  const { wallet, statePda } = token;
-  const mint = token.state.mint;
-  const global = await readGlobal();
-  // The launcher launches on the AMM new launches go to; on DLMM Pro the
-  // read-back is DLMM Pro's.
-  if (global.launchAmm === AMM_DLMM_PRO)
-    return await launchSaleOnDlmm(owner, token, global);
-  const template = templateOf(global);
-  if (!global.launchesOpen || !template)
-    return check(
-      "launches are open and the template is set",
-      false,
-      "run the admin scripts first (set-damm-config, set-template, open-launches)"
-    );
-  const a = await findLaunchAddresses({ mint, dammConfig: global.dammConfig });
-  const atStart = await balance(payer.address);
-  const readState = () => tokenStateAt(statePda);
-
-  // 1. The pull key: no token goes live without one.
-  if (!(await ensurePullKey(owner, wallet, global))) return;
-  const afterKey = await balance(payer.address);
-
-  // 2. The close: prepared and relayed by Bench on a recent blockhash,
-  //    signed once by the owner; Bench's payer pays the fee.
-  let state = (await readState()) ?? token.state;
-  const presale = state.presaleTotal;
-  say(
-    `TT ${state.number} (mint ${mint}): ${PHASES[effectivePhase(state, now())]}, ${formatSol(presale)} SOL from ${state.depositors} depositor(s)`
-  );
-  if (effectivePhase(state, now()) === SalePhase.Open) {
-    if (presale === 0n)
-      return check("the trusted sale holds deposits", false, "it's empty");
-    if (!(await closeThroughRelay(owner, wallet, global))) return;
-    state = (await readState()) ?? state;
-    check("the sale is closed", state.phase === SalePhase.Closed);
-    check("the close froze the amount", state.presaleTotal === presale);
-  }
-  const afterClose = await balance(payer.address);
-
-  // 3. The launch, by the launcher: one instruction sent by Bench's payer
-  //    alone, then the launcher's own read-back against the template.
-  const launcher = await launcherDependencies();
-  let mark = sentByLauncher.length;
-  const launch = await launchToken({ owner: wallet, mint }, launcher);
-  await sayLanded("launch", mark);
-  if (launch.status === "failed" && launch.kind !== "read-back-failed") {
-    say(`launch: FAILED (${launch.kind})`);
-    failures.push("launch");
-    return;
-  }
-  if (launch.status === "already-live") say("launch: already live");
-  check(
-    "the launcher's read-back holds",
-    launch.status !== "failed",
-    launch.status === "failed" ? (launch.checks ?? []).join(", ") : ""
-  );
-  const afterLaunch = await balance(payer.address);
-  const record = await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed);
-  if (!record.exists) return check("the launch record exists", false);
-  const bought = record.data.tokensBought;
-  // Read the pool before anything else: once it trades, its price moves.
-  await readBackLaunch({ owner: statePda, mint, a, template, presale, bought });
-  const vaultAfterLaunch = (await tokenAccount(a.tokenVault))?.amount ?? 0n;
-
-  // 4. The payouts, by the launcher: batches of 8, each depositor's token
-  //    account created in front. The launch record says how many tickets
-  //    are left to pay.
-  const unpaid =
-    record.data.unpaidTickets === 0
-      ? []
-      : await listUnpaidTickets(rpcUrl, mint);
-  if (unpaid.length === 0) say("payouts: nothing left to pay");
-  // Only a run that pays every depositor can tell the rounding dust apart.
-  const paysEveryone =
-    unpaid.length > 0 && unpaid.length === record.data.unpaidTickets;
-  if (record.data.unpaidTickets > 0) {
-    mark = sentByLauncher.length;
-    const payout = await payOutToken({ owner: wallet, mint }, launcher);
-    await sayLanded("payout", mark);
-    say(
-      `payouts: ${payout.status}${payout.status === "failed" ? ` (${payout.kind})` : ""}, ${payout.paid} ticket(s) paid`
-    );
-    check("the launcher paid every depositor", payout.status === "complete");
-    if (payout.status !== "complete") return;
-  }
-  const afterPayouts = await balance(payer.address);
-  await readBackPayouts({
-    mint,
-    a,
-    presale,
-    bought,
-    unpaid,
-    paysEveryone,
-    vaultAfterLaunch,
-  });
-
-  say(
-    `Bench's payer paid: pull key ${formatSol(atStart - afterKey)} SOL, close ${formatSol(
-      afterKey - afterClose
-    )}, launch ${formatSol(afterClose - afterLaunch)}, payouts ${formatSol(
-      afterLaunch - afterPayouts
-    )} (negative: rent came back); in all ${formatSol(atStart - afterPayouts)} SOL`
-  );
+  return await launchSaleOnDlmm(owner, token, await readGlobal());
 }
 
 async function associatedAccount(owner: Address, mint: Address) {
@@ -1109,134 +987,10 @@ async function associatedAccount(owner: Address, mint: Address) {
   return address;
 }
 
-/** The pool, the position and the vaults right after the launch, against the template. */
-async function readBackLaunch(input: {
-  owner: Address;
-  mint: Address;
-  a: LaunchAddresses;
-  template: LaunchTemplate;
-  presale: bigint;
-  bought: bigint;
-}) {
-  const { owner: tokenState, mint, a, template, presale, bought } = input;
-  const state = await tokenStateAt(tokenState);
-  check("the token is live", state?.phase === SalePhase.Live);
-  check("the frozen amount is unchanged", state?.presaleTotal === presale);
-
-  const expected = presaleTokens(template, presale);
-  const off = bought > expected ? bought - expected : expected - bought;
-  check(
-    "the presale bought the curve's tokens",
-    off <= 2n,
-    `${bought} bought, ${expected} expected`
-  );
-
-  const poolAccount = await account(a.pool);
-  if (!poolAccount || poolAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
-    return check("the pool exists at its address", false);
-  const pool = decodeDammPool(poolAccount.data);
-  check(
-    "the pool pairs the token with wrapped SOL",
-    pool.tokenAMint === mint && pool.tokenBMint === WSOL_MINT_ADDRESS
-  );
-  check(
-    "the pool's vaults are the derived ones",
-    pool.tokenAVault === a.dammTokenAVault &&
-      pool.tokenBVault === a.dammTokenBVault
-  );
-  check(
-    "the range runs from the template's price to DAMM v2's maximum",
-    pool.sqrtMinPrice === template.sqrtMinPrice &&
-      pool.sqrtMaxPrice === DAMM_MAX_SQRT_PRICE
-  );
-  check(
-    "the pool holds the template's liquidity",
-    pool.liquidity === template.launchLiquidity
-  );
-  check(
-    "the anchor is locked for good",
-    pool.permanentLockLiquidity === template.anchorLiquidity
-  );
-  check(
-    "the fee schedule is the template's",
-    pool.fee.cliffFeeNumerator === FEE_CLIFF_NUMERATOR &&
-      pool.fee.baseFeeMode === 3 &&
-      pool.fee.numberOfPeriod === 19 &&
-      pool.fee.sqrtPriceStepBps === template.feeSqrtPriceStepBps &&
-      pool.fee.schedulerExpirationDuration === 0xffff_ffff &&
-      pool.fee.reductionFactor === 600_000n &&
-      pool.initSqrtPrice === template.sqrtMinPrice,
-    `step ${pool.fee.sqrtPriceStepBps}, Meteora ${pool.protocolFeePercent}%, referral ${pool.referralFeePercent}% of that`
-  );
-  check(
-    "fees are in SOL only and trading is open",
-    pool.collectFeeMode === 1 &&
-      pool.activationType === 1 &&
-      pool.poolStatus === 0
-  );
-  check("the token state created the pool", pool.creator === tokenState);
-  const opening = openingSqrtPrice(template, presale);
-  check(
-    "the opening price is the presale's",
-    pool.sqrtPrice === opening,
-    pool.sqrtPrice === opening
-      ? `sqrt price ${opening}`
-      : `sqrt price ${pool.sqrtPrice}, expected ${opening}: someone may have traded already`
-  );
-
-  const positionAccount = await account(a.position);
-  if (!positionAccount || positionAccount.owner !== DAMM_V2_PROGRAM_ADDRESS)
-    return check("the position exists at its address", false);
-  const position = decodeDammPosition(positionAccount.data);
-  check(
-    "the position is this pool's, under the derived NFT mint",
-    position.pool === a.pool && position.nftMint === a.positionNftMint
-  );
-  check(
-    "the position holds all the liquidity, its anchor locked",
-    position.permanentLockedLiquidity === template.anchorLiquidity &&
-      position.unlockedLiquidity ===
-        template.launchLiquidity - template.anchorLiquidity &&
-      position.vestedLiquidity === 0n
-  );
-  const nft = await tokenAccount(a.positionNftAccount);
-  check(
-    "the position's NFT belongs to the token state",
-    nft?.owner === tokenState && nft.amount === 1n
-  );
-
-  const solVault = await tokenAccount(a.dammTokenBVault);
-  check(
-    "the pool got the whole presale",
-    solVault?.amount === presale,
-    `${formatSol(solVault?.amount ?? 0n)} SOL`
-  );
-  const left = (await tokenAccount(a.tokenVault))?.amount ?? 0n;
-  const inPool = (await tokenAccount(a.dammTokenAVault))?.amount;
-  check(
-    "the supply is in the pool",
-    inPool !== undefined && left <= 1_000n,
-    `${left} base units left in the token vault`
-  );
-  check(
-    "the launch's helper accounts are gone",
-    (await account(a.launchPayer)) === null &&
-      (await account(a.launchWsol)) === null
-  );
-  // (M0 + S)^2 / M0, with S the presale after the pool's fee.
-  const net = presale - presaleFee(presale);
-  const m0 = template.startingMarketCap;
-  say(
-    `  opening market cap ${formatSol(((m0 + net) * (m0 + net)) / m0)} SOL; the depositors hold ${
-      (bought * 10_000n) / TOTAL_SUPPLY
-    } bps of the supply`
-  );
-}
-
-/** Every depositor's tokens, the closed tickets and the payout vault, after the payouts (Bench's own accounts of the token: the same on either AMM). */
+/** Every depositor's tokens, the closed tickets and the payout vault, after the payouts (Bench's own accounts of the token). */
 async function readBackPayouts(input: {
   mint: Address;
-  a: Pick<LaunchAddresses, "launchRecord" | "payoutVault" | "tokenVault">;
+  a: { launchRecord: Address; payoutVault: Address; tokenVault: Address };
   presale: bigint;
   bought: bigint;
   unpaid: readonly UnpaidTicket[];
@@ -1404,12 +1158,12 @@ async function dlmmLaunchAccounts(
 }
 
 /**
- * `--launch` while new launches go to DLMM Pro: the pull key and the close
- * as on DAMM v2, the launcher's DLMM Pro launch, the script's own
- * read-back of it, then the payouts. Before anything is sent, the close
- * included: launches open, and Bench's DLMM Pro settings ready for today's
- * starting market cap, unless the token's pool exists already (its second
- * step takes everything from the token's record).
+ * `--launch`: the pull key and the close, the launcher's DLMM Pro launch,
+ * the script's own read-back of it, then the payouts. Before anything is
+ * sent, the close included: launches open and going to DLMM Pro, and
+ * Bench's DLMM Pro settings ready for today's starting market cap, unless
+ * the token's pool exists already (its second step takes everything from
+ * the token's record).
  */
 async function launchSaleOnDlmm(
   owner: GeneratedMember,
@@ -1419,12 +1173,11 @@ async function launchSaleOnDlmm(
   const { wallet, statePda } = token;
   const mint = token.state.mint;
   const reader = createAccountReader(rpcUrl);
-  say("new launches go to DLMM Pro");
-  if (!global.launchesOpen || global.startingMarketCap === 0n)
+  if (!global.launchesOpen || !templateSet(global) || !launchesGoToDlmm(global))
     return check(
-      "launches are open and the template is set",
+      "launches are open, the template is set and new launches go to DLMM Pro",
       false,
-      "run the admin scripts first (set-damm-config, set-template, open-launches)"
+      "run the admin scripts first (set-template, set-dlmm-template, set-launch-amm, open-launches)"
     );
   const settings = await readDlmmSettings();
   if (await readDlmmPoolRecord(reader, mint))
@@ -1445,7 +1198,8 @@ async function launchSaleOnDlmm(
   if (!(await ensurePullKey(owner, wallet, global))) return;
   const afterKey = await balance(payer.address);
 
-  // 2. The close, as on DAMM v2.
+  // 2. The close: prepared and relayed by Bench on a recent blockhash,
+  //    signed once by the owner; Bench's payer pays the fee.
   let state = (await readState()) ?? token.state;
   const presale = state.presaleTotal;
   say(
@@ -1649,7 +1403,9 @@ async function launchSaleOnDlmm(
   const afterLaunch = await balance(payer.address);
   const vaultAfterLaunch = tokenAmountOf(tokenVault?.data) ?? 0n;
 
-  // 4. The payouts, by the launcher, as on DAMM v2.
+  // 4. The payouts, by the launcher: batches of 8, each depositor's token
+  //    account created in front. The launch record says how many tickets
+  //    are left to pay.
   const unpaid =
     launchRecord.data.unpaidTickets === 0
       ? []
@@ -1798,7 +1554,7 @@ async function outsiderStep(step: Extract<Step, { kind: "outsider" }>) {
       return check(
         "the token hasn't launched yet, or launched on DLMM Pro",
         false,
-        "it launched on DAMM v2: its holders can create its DLMM Pro launch pool, and no launch of Bench's needs that address"
+        "it is a retired token (app/lib/amm/venue.ts): its holders can create its DLMM Pro launch pool, and no launch of Bench's needs that address"
       );
     const free = outsidePoolFreeChecks({ pool: before[0] });
     report(free);

@@ -28,21 +28,9 @@ import {
 } from "../dlmm/pull";
 import { expectedAccounts, PULL_ACCOUNTS } from "../dlmm/test-instructions";
 import { getSecp256r1Instruction } from "../pull-keys/encoding";
-import {
-  buildPullTransaction,
-  buildWithdrawAllInstruction,
-  PULL_COMPUTE_UNIT_LIMIT,
-  PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-} from "../pull/transactions";
-import { buildPullTransactionFor } from "../amm/pull";
-import {
-  MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT,
-  MAX_PULL_COMPUTE_UNIT_LIMIT,
-  PullError,
-  type PullErrorCode,
-} from "./pull-relay";
+import { PullError, type PullErrorCode } from "./pull-relay";
 import { DLMM_TOKEN, setupDlmm } from "./test-dlmm-pull";
-import { accountsOf, APPROVAL, LIFETIME, setup, signAs } from "./test-pull";
+import { accountsOf, APPROVAL, LIFETIME, signAs } from "./test-pull";
 import { rentFor } from "./test-token-chain";
 
 /**
@@ -188,165 +176,9 @@ describe("relaying the pull of a token on DLMM Pro", () => {
     expect(s.submissions).toHaveLength(1);
   });
 
-  test("DLMM Pro owes no restart: the DAMM v2 flag on its record doesn't stop the pull", async () => {
+  test("DLMM Pro owes no restart: the restart flag on its record doesn't stop the pull", async () => {
     const s = await setupDlmm({ restartPending: true });
     expect((await s.relay(await s.pull())).status).toBe("landed");
-  });
-});
-
-describe("the AMM is the chain's, never the transaction's", () => {
-  test("DAMM v2's withdraw_all for a token on DLMM Pro: refused before anything is simulated", async () => {
-    const s = await setupDlmm();
-    const damm = await signAs(
-      s.member,
-      await buildPullTransaction(
-        {
-          programId: BENCH_PROGRAM_ADDRESS,
-          benchPayer: s.payer.address,
-          owner: s.member.address,
-          mint: s.mint,
-          pool: s.accounts.pool,
-          lifetime: LIFETIME,
-          tip: null,
-        },
-        APPROVAL
-      )
-    );
-    await refused(
-      s.relay(damm),
-      "bad_transaction",
-      "The second instruction must be dlmm_withdraw_all"
-    );
-    expect(s.simulated).toHaveLength(0);
-    untouched(s);
-  });
-
-  test("dlmm_withdraw_all for a token on DAMM v2: refused before anything is simulated", async () => {
-    const s = await setup();
-    const { accounts } = await setupDlmm();
-    const dlmm = await signAs(
-      s.member,
-      await buildPullTransactionFor(
-        {
-          programId: BENCH_PROGRAM_ADDRESS,
-          benchPayer: s.payer.address,
-          owner: s.member.address,
-          venue: { amm: "dlmm", mint: s.mint, pool: s.pool },
-          dlmm: { ...accounts, pool: s.pool },
-          lifetime: LIFETIME,
-          tip: null,
-        },
-        APPROVAL
-      )
-    );
-    // DLMM Pro's budget is already over DAMM v2's cap: that refuses it
-    // first. Within DAMM v2's cap, the instruction does.
-    await refused(s.relay(dlmm), "bad_transaction", "compute unit limit");
-    const pull = await buildDlmmWithdrawAllInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      accounts: { ...accounts, pool: s.pool },
-      approval: APPROVAL.approval,
-    });
-    const within = await signAs(
-      s.member,
-      handBuilt(
-        s.member.address,
-        [getSecp256r1Instruction(APPROVAL.signature), pull],
-        {
-          computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT,
-          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-        }
-      )
-    );
-    await refused(
-      s.relay(within),
-      "bad_transaction",
-      "The second instruction must be withdraw_all"
-    );
-    expect(s.simulated).toHaveLength(0);
-    untouched(s);
-  });
-
-  test("the cap is the token's AMM's: 600,000 on DLMM Pro, and DAMM v2's 400,000 stays DAMM v2's", async () => {
-    expect(MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT).toBe(600_000);
-    expect(MAX_PULL_COMPUTE_UNIT_LIMIT).toBe(400_000);
-
-    const s = await setupDlmm();
-    const instructions = [
-      getSecp256r1Instruction(APPROVAL.signature),
-      await dlmmPull(s),
-    ];
-    const good = {
-      computeUnitLimit: DLMM_PULL_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-    };
-    for (const [config, message] of [
-      [null, "compute unit limit"],
-      [
-        { ...good, computeUnitLimit: MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT + 1 },
-        "at most 600000",
-      ],
-      [
-        {
-          ...good,
-          loadedAccountsDataSizeLimit:
-            DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + 1,
-        },
-        "loaded accounts data size",
-      ],
-      [{ ...good, heapSize: 64 * 1024 }, "heap"],
-      [{ ...good, priorityFeeLamports: 1n }, "priority fee"],
-    ] as const) {
-      const wire = await signAs(
-        s.member,
-        handBuilt(s.member.address, instructions, config as Config)
-      );
-      await refused(s.relay(wire), "bad_transaction", message);
-    }
-    untouched(s);
-
-    // DLMM Pro's cap, and a budget between the two caps, pass for DLMM Pro.
-    for (const computeUnitLimit of [
-      MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT,
-      500_000,
-    ]) {
-      const wire = await signAs(
-        s.member,
-        handBuilt(s.member.address, instructions, { ...good, computeUnitLimit })
-      );
-      expect((await s.relay(wire)).status).toBe("landed");
-    }
-    expect(s.submissions).toHaveLength(2);
-
-    // The same budget between the caps is refused for a DAMM v2 token.
-    const d = await setup();
-    const damm = await signAs(
-      d.member,
-      handBuilt(
-        d.member.address,
-        [
-          getSecp256r1Instruction(APPROVAL.signature),
-          await buildWithdrawAllInstruction({
-            payer: d.payer.address,
-            owner: d.member.address,
-            mint: d.mint,
-            pool: d.pool,
-            approval: APPROVAL.approval,
-          }),
-        ],
-        {
-          computeUnitLimit: 500_000,
-          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-        }
-      )
-    );
-    await refused(d.relay(damm), "bad_transaction", "at most 400000");
-    // DAMM v2's own budget is unchanged.
-    expect(PULL_COMPUTE_UNIT_LIMIT).toBeLessThanOrEqual(
-      MAX_PULL_COMPUTE_UNIT_LIMIT
-    );
   });
 });
 

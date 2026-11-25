@@ -31,7 +31,6 @@ export type FinalizedLaunch = {
   pulls: number;
   /** Unix seconds of the last pull, by the program's clock; null before the first. */
   lastPullAt: bigint | null;
-  restartPending: boolean;
   /**
    * Unix seconds of the launch, by the program's clock: the time of the
    * block whose transaction created the record.
@@ -59,7 +58,6 @@ export async function readFinalizedLaunch(
     pool: record.pool,
     pulls: record.pulls,
     lastPullAt: record.pulls === 0 ? null : record.lastPullAt,
-    restartPending: record.restartPending,
     launchedAt: record.launchedAt,
   };
 }

@@ -40,7 +40,7 @@ import { rentFor, type FakeChain } from "./test-token-chain";
 /**
  * Live tokens on Meteora DLMM Pro for the market's server tests
  * (market-chain.dlmm.test.ts, market-handlers.dlmm.test.ts), on the same
- * made-up chain as test-market.ts's DAMM v2 tokens (test-token-chain.ts).
+ * made-up chain as test-market.ts's (test-token-chain.ts).
  *
  * A DLMM Pro pool isn't made up here: it is written from the bytes the real
  * program recorded (anchor/programs/bench/tests/fixtures/dlmm.vectors.json,
@@ -466,8 +466,8 @@ const UNSET = "11111111111111111111111111111111" as Address;
  * switch on DLMM Pro, and Bench's DLMM Pro settings with the template for
  * that market cap in pools of `tickSpacing` (default 32; `writeDlmmSettings`).
  * 0 for settings without a template: the global settings then have none,
- * and there are no DLMM Pro settings. The global settings' DAMM v2 config
- * and template stay unset: nothing a token on DLMM Pro does reads them.
+ * and there are no DLMM Pro settings. The global settings' old config and
+ * template fields stay unset: nothing a token on DLMM Pro does reads them.
  * Returns the global settings' address.
  */
 export async function writeDlmmWorldSettings(

@@ -259,8 +259,8 @@ describe("the fee at a price", () => {
         isqrt((lamports << 128n) / TOTAL_SUPPLY)
       );
     expect(at(start)).toBe(15_000_000n);
-    // Section 1's table, from market cap in SOL: DAMM v2's boundaries at
-    // 100 SOL rounded down. DLMM Pro's lie at start × (1 + k × 1.5968)².
+    // Section 1's table, from market cap in SOL, rounded down. DLMM Pro's
+    // boundaries lie at start × (1 + k × 1.5968)².
     const table = [
       674n,
       1_759n,

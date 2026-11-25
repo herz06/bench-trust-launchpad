@@ -24,10 +24,9 @@
  *       on <owner>'s token, what the page relies on:
  *       - a trade that names no referral account lands and fills the same;
  *       - a trade whose minimum is one base unit above what the pool gives
- *         is refused in the simulation with the ExceededSlippage of the
- *         token's AMM (DAMM v2's 6002, DLMM Pro's 6019: each numbers its own
- *         errors), and nothing is signed; the page's words for it are the
- *         AMM's (app/lib/amm/trade-errors.ts);
+ *         is refused in the simulation with DLMM Pro's ExceededSlippage
+ *         (6019), and nothing is signed; the page's words for it are DLMM
+ *         Pro's (app/lib/amm/trade-errors.ts);
  *       - a swap that names a referral account which doesn't exist is
  *         refused in the simulation: that is why the page looks first;
  *       - how long the holders request trails a first buy and a last sale.
@@ -42,9 +41,9 @@
  * - Everything else is the page's own: the chain read with the launch
  *   record's check (chain.ts), the quote (quote.ts), the checks before a
  *   trade (plan.ts), the trade itself (client.ts, instructions.ts), the
- *   simulation and the following of it (send.ts). Each goes through the
- *   AMM switch (app/lib/amm/), so a token on DLMM Pro is traded, quoted and
- *   held to its quote on DLMM Pro, with the same steps and checks.
+ *   simulation and the following of it (send.ts), through app/lib/amm/ as
+ *   the page goes: a token is traded, quoted and held to its quote on DLMM
+ *   Pro.
  *
  * Settings come from .env.local (SOLANA_RPC_URL, DATABASE_URL). Dev builds
  * with the fake Turnkey organization only, on a local database: never real
@@ -65,7 +64,6 @@ import {
   SalePhase,
 } from "../app/generated/bench";
 import {
-  isDlmmPool,
   maxSellTokensOn,
   quoteBuyOn,
   type TradePool,
@@ -314,15 +312,11 @@ async function traderNamed(
 }
 
 /**
- * What a quoted trade pays the referral account it names, on the pool's
- * AMM: on DAMM v2 Meteora's share of the fee and of that the referral's,
- * each rounded down as the program does; on DLMM Pro its own split
- * (app/lib/dlmm/fee.ts: splitFee).
+ * What a quoted trade pays the referral account it names: DLMM Pro's own
+ * split (app/lib/dlmm/fee.ts: splitFee).
  */
 function referralShareOf(pool: TradePool, quote: TradeQuote): bigint {
-  if (isDlmmPool(pool)) return feeSharesOf(pool, quote, true).referral;
-  const meteora = (quote.feeLamports * BigInt(pool.protocolFeePercent)) / 100n;
-  return (meteora * BigInt(pool.referralFeePercent)) / 100n;
+  return feeSharesOf(pool, quote, true).referral;
 }
 
 /** What a trade is worked out from, for `trader` on `token` (always with the treasury's referral account looked at). */
@@ -543,7 +537,7 @@ async function survey(members: readonly GeneratedMember[]) {
     }
     const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     say(
-      `TT ${token.number}${state.venue.amm === "dlmm" ? " (on DLMM Pro)" : ""}: ${priceSol(state.pool.sqrtPrice)} SOL a token; ${formatSol(DEFAULT_BUY_LAMPORTS)} buys ${quote ? formatTokens(quote.amountOut) : "nothing"} at a fee of ${quote ? formatFee(quote.feeNumerator) : "?"}; ${formatTokens(maxSellTokensOn(state.pool))} tokens can be sold at the most`
+      `TT ${token.number}: ${priceSol(state.pool.sqrtPrice)} SOL a token; ${formatSol(DEFAULT_BUY_LAMPORTS)} buys ${quote ? formatTokens(quote.amountOut) : "nothing"} at a fee of ${quote ? formatFee(quote.feeNumerator) : "?"}; ${formatTokens(maxSellTokensOn(state.pool))} tokens can be sold at the most`
     );
   }
   for (const member of members) {

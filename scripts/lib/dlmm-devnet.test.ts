@@ -5,8 +5,8 @@
  * tests/dlmm-e2e (mainnet's DLMM Pro build), kept by part 9 as the event
  * reader's fixture. The node cut the pull's log; its event is read whole
  * from the program's call to itself. Also a launch built here from the
- * program's own event encoders, and what a refused trade's slippage is on
- * each AMM. No network:
+ * program's own event encoders, and what a refused trade's slippage is.
+ * No network:
  *   bun test --conditions=react-server scripts/lib/dlmm-devnet.test.ts
  */
 import { describe, expect, test } from "bun:test";
@@ -340,25 +340,6 @@ describe("a launch's two events", () => {
 });
 
 describe("the scripts' small helpers", () => {
-  test("a trade's slippage on each AMM: its program's own error, and the page's words for it", () => {
-    expect(slippageErrorOn("damm")).toEqual({
-      code: 6002,
-      name: "DAMM v2's ExceededSlippage",
-    });
-    expect(slippageErrorOn("dlmm")).toEqual({
-      code: 6019,
-      name: "DLMM Pro's ExceededSlippage",
-    });
-    // DLMM Pro's 6019 is the price that moved; DAMM v2's 6019 means nothing to the page.
-    const refused = new TradeSendError("refused", 6019, null);
-    expect(tradeErrorMessageOn(refused, "dlmm")).toBe(
-      "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through. Nothing was signed, and nothing was paid."
-    );
-    expect(tradeErrorMessageOn(refused, "damm")).not.toBe(
-      tradeErrorMessageOn(refused, "dlmm")
-    );
-  });
-
   test("a trade's slippage on DLMM Pro: its program's own error, and the page's words for it", () => {
     expect(slippageErrorOn("dlmm")).toEqual({
       code: 6019,

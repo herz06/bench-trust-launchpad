@@ -11,14 +11,10 @@ import {
   TRANSFER_CHECKED_DISCRIMINATOR,
   TRANSFER_DISCRIMINATOR,
 } from "@solana-program/token";
-import idl from "../../../anchor/idls/cp_amm.json";
 import {
   BENCH_PROGRAM_ADDRESS,
   getPaidOutEventEncoder,
-  LAUNCH_DISCRIMINATOR,
   PAYOUT_DISCRIMINATOR,
-  RESEED_DISCRIMINATOR,
-  WITHDRAW_ALL_DISCRIMINATOR,
 } from "../../generated/bench";
 import { payoutVaultsOf } from "../chain/payouts";
 import { DLMM_SIDE, dlmmSwapRan } from "../chain/test-dlmm-swaps";
@@ -30,10 +26,6 @@ import {
   type RpcTransaction,
   type WatchInstruction,
 } from "../chain/transactions";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
 import type { HistoryEntry, TokenHistoryReader } from "./history";
 
 /**
@@ -50,11 +42,6 @@ import type { HistoryEntry, TokenHistoryReader } from "./history";
  * its interface file (app/lib/chain/test-dlmm-swaps.ts), Bench's payout by
  * the generated client's discriminator, its `PaidOut` event by the
  * generated encoder, the Token program's transfers by its own tags.
- *
- * And DAMM v2's swaps (`swapRan`, `benchSwapRan`: its instruction and
- * `EvtSwap2` laid out by its IDL, anchor/idls/cp_amm.json), for the tests
- * of what is DAMM v2's own until DAMM v2 leaves the app; a swap of the
- * chain is DAMM v2's only where it names DAMM v2's instruction.
  */
 
 // ---------------------------------------------------------------- names
@@ -88,25 +75,6 @@ export const SECOND_ACCOUNT = addressOf(4, 2);
 /** Someone else, and their token account of the mint. */
 export const STRANGER = addressOf(3, 2);
 export const STRANGERS_ACCOUNT = addressOf(4, 3);
-/** DAMM v2's own accounts of the pools: their authority, event authority and token vaults. */
-export const DAMM = {
-  poolAuthority: addressOf(5, 1),
-  eventAuthority: addressOf(5, 2),
-  tokenVault: addressOf(5, 3),
-  solVault: addressOf(5, 4),
-};
-/** The pool's token vault of `mint`: DAMM.tokenVault for MINT, another for each other mint. */
-const vaults = new Map<Address, Address>();
-export function poolVaultOf(mint: Address): Address {
-  if (mint === MINT) return DAMM.tokenVault;
-  let vault = vaults.get(mint);
-  if (!vault) {
-    vault = addressOf(5, 100 + vaults.size);
-    vaults.set(mint, vault);
-  }
-  return vault;
-}
-
 /**
  * The pool's reserve of `mint` on DLMM Pro, where a buy's tokens come from
  * and a sale's go: DLMM_SIDE.reserveX for MINT, another for each other
@@ -125,8 +93,6 @@ export function reserveOf(mint: Address): Address {
 /** The pool's reserve of MINT. */
 export const RESERVE = reserveOf(MINT);
 
-/** The trader's wrapped-SOL account: its SOL isn't the token's, so no balance of it is kept. */
-const TRADERS_SOL = addressOf(5, 5);
 /** Bench's accounts of the token: its state (the vaults' authority), launch record, settings and payer. */
 export const TOKEN_STATE = addressOf(6, 1);
 const LAUNCH_RECORD = addressOf(6, 2);
@@ -137,56 +103,14 @@ export const { payoutVault: PAYOUT_VAULT, tokenVault: TOKEN_VAULT } =
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const OTHER_PROGRAM = addressOf(7, 1);
 
-// ---------------------------------------------------------------- DAMM v2, by its IDL
-
-type IdlType = string | { defined: { name: string } };
-type IdlField = { name: string; type: IdlType };
-type IdlStruct = { name: string; type: { fields?: IdlField[] } };
-
-const idlStructs = new Map(
-  (idl.types as unknown as IdlStruct[]).map((struct) => [struct.name, struct])
-);
-const swapInstruction = (name: "swap" | "swap2") => {
-  const found = idl.instructions.find((entry) => entry.name === name);
-  if (!found) throw new Error(`the IDL has no instruction ${name}`);
-  return found;
-};
-/** Anchor's tag for an event sent as an instruction (`EVENT_IX_TAG_LE`), which the IDL doesn't carry. */
-const EVENT_TAG = [228, 69, 165, 46, 81, 203, 154, 29];
-const SWAP_EVENT_DISCRIMINATOR = idl.events.find(
-  (event) => event.name === "EvtSwap2"
-)!.discriminator;
-
-/** A value of an IDL type as borsh writes it: integers little-endian, a struct's fields one after the other. */
-function borsh(type: IdlType, value: unknown, out: number[]) {
-  if (typeof type === "object") {
-    const fields = idlStructs.get(type.defined.name)?.type.fields;
-    if (!fields) throw new Error(`the IDL has no struct ${type.defined.name}`);
-    for (const field of fields)
-      borsh(field.type, (value as Record<string, unknown>)[field.name], out);
-    return;
-  }
-  if (value === undefined) throw new Error(`a ${type} is missing`);
-  if (type === "pubkey") {
-    out.push(...getAddressEncoder().encode(value as Address));
-    return;
-  }
-  if (type === "bool") {
-    out.push(value ? 1 : 0);
-    return;
-  }
-  const size = { u8: 1, u64: 8, u128: 16 }[type];
-  if (!size) throw new Error(`unexpected IDL type ${type}`);
-  let rest = BigInt(value as bigint | number);
-  for (let at = 0; at < size; at++) {
+/** A u64's 8 bytes, little-endian. */
+const u64 = (value: bigint): number[] => {
+  const out: number[] = [];
+  let rest = value;
+  for (let at = 0; at < 8; at++) {
     out.push(Number(rest & 0xffn));
     rest >>= 8n;
   }
-}
-
-const u64 = (value: bigint): number[] => {
-  const out: number[] = [];
-  borsh("u64", value, out);
   return out;
 };
 
@@ -230,133 +154,7 @@ export type MadeSwap = {
   pool?: Address;
   /** The pool's token. Default: MINT. */
   mint?: Address;
-  /**
-   * DAMM v2's instruction: given, the swap is DAMM v2's (swapRan's default
-   * is `swap2`). Without it, tradeTop and the chain's buys and sales swap
-   * on DLMM Pro.
-   */
-  instruction?: "swap" | "swap2";
 };
-
-/**
- * A swap as DAMM v2 runs it and the node lists it: the instruction, with
- * its accounts where the IDL has them, its two transfers, and the event it
- * sends itself.
- */
-export function swapRan(made: MadeSwap): WatchInstruction[] {
-  const pool = made.pool ?? POOL;
-  const mint = made.mint ?? MINT;
-  const tokenVault = poolVaultOf(mint);
-  const buy = made.side === "buy";
-  const [paid, got] = buy
-    ? [made.lamports, made.tokens]
-    : [made.tokens, made.lamports];
-  const [from, to] = buy
-    ? [TRADERS_SOL, made.account]
-    : [made.account, TRADERS_SOL];
-  const named: Record<string, Address> = {
-    pool_authority: DAMM.poolAuthority,
-    pool,
-    input_token_account: from,
-    output_token_account: to,
-    token_a_vault: tokenVault,
-    token_b_vault: DAMM.solVault,
-    token_a_mint: mint,
-    token_b_mint: WSOL_MINT_ADDRESS,
-    payer: made.trader,
-    token_a_program: TOKEN_PROGRAM_ADDRESS,
-    token_b_program: TOKEN_PROGRAM_ADDRESS,
-    // No referral: Anchor puts the program in an optional account's place.
-    referral_token_account: DAMM_V2_PROGRAM_ADDRESS,
-    event_authority: DAMM.eventAuthority,
-    program: DAMM_V2_PROGRAM_ADDRESS,
-  };
-  const instruction = swapInstruction(made.instruction ?? "swap2");
-  const parameters: number[] = [...u64(paid), ...u64(0n)];
-  if (instruction.name === "swap2") parameters.push(0);
-  const event: number[] = [...EVENT_TAG, ...SWAP_EVENT_DISCRIMINATOR];
-  borsh(
-    { defined: { name: "EvtSwap2" } },
-    {
-      pool,
-      trade_direction: buy ? 1 : 0,
-      collect_fee_mode: 1,
-      has_referral: false,
-      params: { amount_0: paid, amount_1: 0n, swap_mode: 0 },
-      swap_result: {
-        included_fee_input_amount: paid,
-        excluded_fee_input_amount: paid,
-        amount_left: 0n,
-        output_amount: got,
-        next_sqrt_price: 900_108_944_359_803_676n,
-        claiming_fee: 0n,
-        protocol_fee: 0n,
-        compounding_fee: 0n,
-        referral_fee: 0n,
-      },
-      included_transfer_fee_amount_in: paid,
-      included_transfer_fee_amount_out: got,
-      excluded_transfer_fee_amount_out: got,
-      current_timestamp: 1_794_400_000n,
-      reserve_a_amount: 1n,
-      reserve_b_amount: 1n,
-    },
-    event
-  );
-  return [
-    {
-      programAddress: DAMM_V2_PROGRAM_ADDRESS,
-      accounts: instruction.accounts.map((account) => named[account.name]),
-      data: Uint8Array.from([...instruction.discriminator, ...parameters]),
-    },
-    transferCheckedRan(
-      from,
-      buy ? DAMM.solVault : tokenVault,
-      paid,
-      made.trader,
-      buy ? WSOL_MINT_ADDRESS : mint
-    ),
-    transferCheckedRan(
-      buy ? tokenVault : DAMM.solVault,
-      to,
-      got,
-      DAMM.poolAuthority,
-      buy ? mint : WSOL_MINT_ADDRESS
-    ),
-    {
-      programAddress: DAMM_V2_PROGRAM_ADDRESS,
-      accounts: [DAMM.eventAuthority],
-      data: Uint8Array.from(event),
-    },
-  ];
-}
-
-/** Bench's instructions that swap, with the account each signs its swap with in place `payerAt`. */
-const BENCH_SWAPS = {
-  launch: { discriminator: LAUNCH_DISCRIMINATOR, payerAt: 9 },
-  withdraw_all: { discriminator: WITHDRAW_ALL_DISCRIMINATOR, payerAt: 4 },
-  reseed: { discriminator: RESEED_DISCRIMINATOR, payerAt: 1 },
-} as const;
-
-/** An instruction of Bench's that swaps, signing its swap with `signer`, and the swap DAMM v2 made under it. */
-export function benchSwapRan(
-  kind: keyof typeof BENCH_SWAPS,
-  signer: Address,
-  swap: Omit<MadeSwap, "trader">,
-  programId: Address = BENCH_PROGRAM_ADDRESS
-): WatchInstruction[] {
-  const { discriminator, payerAt } = BENCH_SWAPS[kind];
-  const accounts = Array.from({ length: 12 }, (_, at) => addressOf(8, at));
-  accounts[payerAt] = signer;
-  return [
-    {
-      programAddress: programId,
-      accounts,
-      data: Uint8Array.from(discriminator),
-    },
-    ...swapRan({ ...swap, trader: signer }),
-  ];
-}
 
 // ---------------------------------------------------------------- logs
 
@@ -542,15 +340,10 @@ export class TestChain {
 
   constructor() {
     // The pool's and the payout vault's tokens, from before any history
-    // read: the pool's reserve on DLMM Pro, and its vault on DAMM v2.
+    // read: the pool's reserve on DLMM Pro.
     this.tokens.set(RESERVE, {
       mint: MINT,
       owner: DLMM_SIDE.poolAuthority,
-      amount: 10n ** 18n,
-    });
-    this.tokens.set(DAMM.tokenVault, {
-      mint: MINT,
-      owner: DAMM.poolAuthority,
       amount: 10n ** 18n,
     });
     this.tokens.set(PAYOUT_VAULT, {
@@ -572,22 +365,9 @@ export class TestChain {
     return reserve;
   }
 
-  /** The pool's token vault of `mint` on DAMM v2, with tokens in it from before any history read. */
-  vault(mint: Address): Address {
-    const vault = poolVaultOf(mint);
-    if (!this.tokens.has(vault))
-      this.tokens.set(vault, {
-        mint,
-        owner: DAMM.poolAuthority,
-        amount: 10n ** 18n,
-      });
-    return vault;
-  }
-
   /** The pool's account of the swap's mint that the swap moves tokens out of and into. */
   private poolAccount(swap: Omit<MadeSwap, "side">): Address {
-    const mint = swap.mint ?? MINT;
-    return swap.instruction ? this.vault(mint) : this.reserve(mint);
+    return this.reserve(swap.mint ?? MINT);
   }
 
   /** What `account` holds now: 0 where it isn't a token account. */
@@ -907,10 +687,10 @@ export function dlmmSwapOf(made: MadeSwap): WatchInstruction[] {
 
 /**
  * A swap as one of the transaction's own instructions, with what it
- * called: DLMM Pro's, or DAMM v2's where the swap names its instruction.
+ * called: DLMM Pro's.
  */
 export function tradeTop(swap: MadeSwap): Top {
-  const [ran, ...called] = swap.instruction ? swapRan(swap) : dlmmSwapOf(swap);
+  const [ran, ...called] = dlmmSwapOf(swap);
   return { ran, called };
 }
 

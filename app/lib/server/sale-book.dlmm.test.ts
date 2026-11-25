@@ -2,7 +2,6 @@ import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { Address } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   findDlmmSettingsPda,
   findGlobalPda,
@@ -21,7 +20,7 @@ import {
   writeDlmmSettings,
   writeDlmmWorldSettings,
 } from "./test-dlmm-market";
-import { SOL, writeSettings } from "./test-market";
+import { writeSettings } from "./test-market";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import type { ChainAccount } from "./token-chain";
 
@@ -29,9 +28,10 @@ import type { ChainAccount } from "./token-chain";
  * The launch template a trusted sale is shown with while new launches go to
  * Meteora DLMM Pro (sale-book.ts: `launchTemplate`, and the book's
  * `template`): the starting market cap with DLMM Pro's tick spacing, read
- * from the program's settings and Bench's DLMM Pro settings. While launches
- * go to DAMM v2 the template is what it was before DLMM Pro, and so are the
- * requests; sale-book.test.ts holds those.
+ * from the program's settings and Bench's DLMM Pro settings. While the
+ * switch the program still keeps doesn't send new launches to DLMM Pro, or
+ * Bench's DLMM Pro settings aren't ready, nothing can launch: no starting
+ * market cap shows.
  */
 
 /** What the book wrote to the error log. */
@@ -111,24 +111,6 @@ async function world() {
 const M0 = RECORDED_M0;
 
 describe("the launch template, while new launches go to DLMM Pro", () => {
-  test("while the switch says DAMM v2: the starting market cap alone, from one request, whatever the DLMM Pro settings are", async () => {
-    const w = await world();
-    await writeSettings(w.chain, { startingMarketCap: M0 });
-    expect(await w.rpc.launchTemplate()).toStrictEqual({
-      startingMarketCap: M0,
-    });
-    // Ready DLMM Pro settings change nothing until the switch moves.
-    await writeDlmmSettings(w.chain, {
-      startingMarketCap: M0,
-      tickSpacing: 32,
-    });
-    await setLaunchAmm(w.chain, AMM_DAMM_V2);
-    expect(await w.rpc.launchTemplate()).toStrictEqual({
-      startingMarketCap: M0,
-    });
-    expect(w.asked).toEqual([w.global, w.global]);
-  });
-
   test("while it says DLMM Pro, on settings ready for today's starting market cap: the tick spacing too, from a second request", async () => {
     const w = await world();
     // The switch on DLMM Pro, and its settings ready at tick spacing 32.
@@ -150,35 +132,6 @@ describe("the launch template, while new launches go to DLMM Pro", () => {
       startingMarketCap: M0,
       dlmmTickSpacing: 64,
     });
-    // The starting market cap alone stays what it always was: one request.
-    w.asked.length = 0;
-    expect(await w.rpc.startingMarketCap()).toBe(M0);
-    expect(w.asked).toEqual([w.global]);
-  });
-
-  test("while it says DLMM Pro on settings that aren't ready, no launch runs at all: the template is DAMM v2's, as before the switch", async () => {
-    const unready: Record<string, (chain: FakeChain) => Promise<unknown>> = {
-      "no DLMM Pro settings": async () => {},
-      // The admin set another starting market cap since: the template has
-      // to be set again (`DlmmTemplateStale`).
-      "a template for another starting market cap": (chain) =>
-        writeDlmmSettings(chain, {
-          startingMarketCap: 50n * SOL,
-          tickSpacing: 32,
-        }),
-    };
-    for (const [what, write] of Object.entries(unready)) {
-      const w = await world();
-      await writeSettings(w.chain, { startingMarketCap: M0 });
-      await setLaunchAmm(w.chain, AMM_DLMM_PRO);
-      await write(w.chain);
-      expect([what, await w.rpc.launchTemplate()]).toStrictEqual([
-        what,
-        { startingMarketCap: M0 },
-      ]);
-      expect([what, w.asked]).toEqual([what, [w.global, w.dlmmSettings]]);
-      for (const spy of spies.splice(1)) spy.mockRestore();
-    }
   });
 
   test("no settings, or settings without a template: no starting market cap, and nothing asked of the DLMM Pro settings", async () => {
@@ -197,6 +150,30 @@ describe("the launch template, while new launches go to DLMM Pro", () => {
     });
     expect(w.asked).toEqual([w.global, w.global]);
   });
+
+  test("a switch that doesn't send new launches to DLMM Pro, or DLMM Pro settings for another starting market cap: nothing can launch, and no starting market cap shows", async () => {
+    const w = await world();
+    await writeSettings(w.chain, { startingMarketCap: M0 });
+    await writeDlmmSettings(w.chain, {
+      startingMarketCap: M0,
+      tickSpacing: 32,
+    });
+    // The switch as writeSettings leaves it, not on DLMM Pro: one request.
+    expect(await w.rpc.launchTemplate()).toStrictEqual({
+      startingMarketCap: null,
+    });
+    expect(w.asked).toEqual([w.global]);
+    // On DLMM Pro, with settings for another starting market cap: stale.
+    await setLaunchAmm(w.chain, AMM_DLMM_PRO);
+    await writeDlmmSettings(w.chain, {
+      startingMarketCap: 2n * M0,
+      tickSpacing: 32,
+    });
+    expect(await w.rpc.launchTemplate()).toStrictEqual({
+      startingMarketCap: null,
+    });
+    expect(w.asked).toEqual([w.global, w.global, w.dlmmSettings]);
+  });
 });
 
 describe("the book's template", () => {
@@ -204,14 +181,10 @@ describe("the book's template", () => {
     const state = {
       time: 1_762_810_830_000,
       template: { startingMarketCap: M0, dlmmTickSpacing: 32 } as SaleTemplate,
-      asked: { launchTemplate: 0, startingMarketCap: 0 },
+      asked: { launchTemplate: 0 },
     };
     const rpc: SaleRpc = {
       tickets: async () => [],
-      async startingMarketCap() {
-        state.asked.startingMarketCap += 1;
-        return state.template.startingMarketCap;
-      },
       async launchTemplate() {
         state.asked.launchTemplate += 1;
         return state.template;
@@ -226,19 +199,23 @@ describe("the book's template", () => {
         startingMarketCap: M0,
         dlmmTickSpacing: 32,
       });
-    expect(state.asked).toEqual({ launchTemplate: 1, startingMarketCap: 0 });
+    expect(state.asked).toEqual({ launchTemplate: 1 });
     // What one asker gets is theirs: changing it changes nobody else's.
-    answers[0]!.dlmmTickSpacing = 1;
+    (answers[0] as { dlmmTickSpacing: number }).dlmmTickSpacing = 1;
     expect(await book.template()).toStrictEqual({
       startingMarketCap: M0,
       dlmmTickSpacing: 32,
     });
-    // The admin moves the switch back: it shows a minute after the last read.
-    state.template = { startingMarketCap: M0 };
-    expect((await book.template())?.dlmmTickSpacing).toBe(32);
+    // The admin moves the switch away from DLMM Pro: nothing can launch,
+    // which shows a minute after the last read.
+    state.template = { startingMarketCap: null };
+    expect(await book.template()).toStrictEqual({
+      startingMarketCap: M0,
+      dlmmTickSpacing: 32,
+    });
     state.time += SALE_TEMPLATE_REFRESH_MS;
-    expect(await book.template()).toStrictEqual({ startingMarketCap: M0 });
-    expect(state.asked).toEqual({ launchTemplate: 2, startingMarketCap: 0 });
+    expect(await book.template()).toStrictEqual({ startingMarketCap: null });
+    expect(state.asked).toEqual({ launchTemplate: 2 });
     expect(errors).toEqual([]);
   });
 
@@ -256,15 +233,5 @@ describe("the book's template", () => {
     };
     expect(await createSaleBook({ rpc: failing }).template()).toBeNull();
     expect(errors).toEqual(["[market] template: unreadable"]);
-  });
-
-  test("an RPC without a launch template: the starting market cap alone, as before DLMM Pro", async () => {
-    const rpc: SaleRpc = {
-      tickets: async () => [],
-      startingMarketCap: async () => 500_000_000n,
-    };
-    expect(await createSaleBook({ rpc }).template()).toStrictEqual({
-      startingMarketCap: 500_000_000n,
-    });
   });
 });

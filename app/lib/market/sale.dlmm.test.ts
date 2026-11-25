@@ -4,7 +4,7 @@
  * held against the launches Bench's program made on mainnet's DLMM Pro
  * build (anchor/programs/bench/tests/fixtures/dlmm.vectors.json: the trusted
  * sale's lamports, the tokens its buy bought, and where the pool stood right
- * after). DAMM v2's projection is sale.test.ts's, and stays what it was.
+ * after).
  */
 import { describe, expect, test } from "bun:test";
 import record from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
@@ -229,19 +229,6 @@ describe("what a launch on DLMM Pro would open at", () => {
     // 3^30 lamports, about 205,891 SOL, buy all but 0.05% of the supply.
     expect(last.marketCapLamports > 1_000_000n * M0).toBe(true);
     expect(last.tokens > (TOTAL_SUPPLY * 9_995n) / 10_000n).toBe(true);
-  });
-
-  test("without a tick spacing: DAMM v2's projection and M0 itself, as before DLMM Pro", () => {
-    for (const committed of [0n, 1n, 1_000_000n, SOL, 7n * SOL, 10_000n * SOL])
-      expect(projectedOpening(M0, committed, null)).toEqual(
-        projectedOpening(M0, committed)
-      );
-    expect(saleStartingMarketCap(M0)).toBe(M0);
-    expect(saleStartingMarketCap(M0, null)).toBe(M0);
-    // And the two curves are two: the same sale opens elsewhere on each.
-    expect(projectedOpening(M0, SOL, SPACING)).not.toEqual(
-      projectedOpening(M0, SOL)
-    );
   });
 
   test("no projection for a tick spacing or a starting market cap no DLMM Pro template can have, or for an amount that is none", () => {

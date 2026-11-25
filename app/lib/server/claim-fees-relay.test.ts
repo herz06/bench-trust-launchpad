@@ -29,18 +29,15 @@ import {
   BENCH_ERROR__NOTHING_TO_CLAIM,
   BENCH_ERROR__OWNER_BELOW_RENT,
   BENCH_PROGRAM_ADDRESS,
-  COLLECT_FEES_DISCRIMINATOR,
   DLMM_COLLECT_FEES_DISCRIMINATOR,
+  getLaunchRecordDecoder,
+  getLaunchRecordEncoder,
   getTokenStateDecoder,
   getTokenStateEncoder,
   SalePhase,
 } from "../../generated/bench";
 import { loadClaimable, type FeeChainReader } from "../claim-fees/chain";
-import {
-  buildClaimFeesInstruction,
-  CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-  CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-} from "../claim-fees/transactions";
+
 import {
   buildDlmmClaimFeesInstruction,
   DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
@@ -57,7 +54,7 @@ import {
   type ClaimFeesDependencies,
   type ClaimFeesErrorCode,
 } from "./claim-fees-relay";
-import { FEES, hold, RENT, setup, SOL, WSOL_RENT } from "./test-claim-fees";
+import { FEES, hold, RENT, SOL, WSOL_RENT } from "./test-claim-fees";
 import { setupDlmmClaim } from "./test-dlmm-claim-fees";
 import { decode, MEMBER, newKeys, signAs, SYSTEM_PROGRAM } from "./test-pull";
 import { testBlockhash } from "./test-token-chain";
@@ -65,18 +62,10 @@ import { testBlockhash } from "./test-token-chain";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 const NOBODY = "33333333-3333-4333-8333-333333333333";
 
-type World = Awaited<ReturnType<typeof setup>>;
 type DlmmWorld = Awaited<ReturnType<typeof setupDlmmClaim>>;
 
 /** Every address of a test's worlds: no refusal may name one. */
 let named: string[] = [];
-
-/** A member whose live token on DAMM v2 owes fees (test-claim-fees.ts): for the three tests of DAMM v2's own `claim_fees`. */
-async function world(options: { pending?: bigint } = {}): Promise<World> {
-  const s = await setup(options);
-  named.push(s.member.address, s.payer.address, s.mint, s.pool);
-  return s;
-}
 
 /**
  * A member whose live token on DLMM Pro owes `pending` lamports of fees,
@@ -157,22 +146,6 @@ const plain = (instruction: Instruction): Instruction => ({
   })),
 });
 
-/** `claim_fees` for the member's own token, as account metas a test can change. */
-async function claimInstruction(
-  s: World,
-  change: Partial<Parameters<typeof buildClaimFeesInstruction>[0]> = {}
-): Promise<Instruction> {
-  return plain(
-    await buildClaimFeesInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-      ...change,
-    })
-  );
-}
-
 /** `dlmm_claim_fees` for the member's own DLMM Pro token, as account metas a test can change. */
 async function dlmmClaimInstruction(
   s: DlmmWorld,
@@ -211,11 +184,7 @@ const withAccount = (
 /** A version 1 message's budget, or none. */
 type Config = Parameters<typeof setTransactionMessageConfig>[0] | null;
 
-const BUDGET = {
-  computeUnitLimit: CLAIM_FEES_COMPUTE_UNIT_LIMIT,
-  loadedAccountsDataSizeLimit: CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-};
-/** What every DLMM Pro claim states (dlmm/claim.ts). */
+/** What every claim states (dlmm/claim.ts). */
 const DLMM_BUDGET = {
   computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
   loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
@@ -243,7 +212,7 @@ function handBuilt(
       ),
     (m) => appendTransactionMessageInstructions(instructions, m)
   );
-  const config = options.config === undefined ? BUDGET : options.config;
+  const config = options.config === undefined ? DLMM_BUDGET : options.config;
   const message =
     (options.version ?? 1) === 1 && config
       ? setTransactionMessageConfig(
@@ -313,6 +282,7 @@ describe("what a claim costs Bench, and what it answers", () => {
       no_wallet: 403,
       no_token: 404,
       not_live: 409,
+      retired: 410,
       nothing_to_claim: 409,
       owner_below_rent: 409,
       below_minimum: 409,
@@ -339,37 +309,6 @@ describe("what a claim costs Bench, and what it answers", () => {
 // ---------------------------------------------------------------- prepare
 
 describe("prepare", () => {
-  test("claim_fees alone on a fresh blockhash, paid by Bench's payer, simulated, nothing signed; answered with what it would pay", async () => {
-    const s = await world();
-    const { transaction, payout } = await s.prepare();
-    const { compiled, message } = messageOf(transaction);
-    expect(compiled.version).toBe(1);
-    expect(compiled.staticAccounts[0]).toBe(s.payer.address);
-    expect(Object.entries(decode(transaction).signatures).sort()).toEqual(
-      [
-        [s.payer.address, null],
-        [s.member.address, null],
-      ].sort() as never
-    );
-    // The fixed budget, and no priority fee.
-    expect(message.config).toEqual(BUDGET);
-    // The blockhash the RPC just answered.
-    expect(compiled.lifetimeToken as string).toBe(testBlockhash(0));
-    expect(s.state.blockhashes).toBe(1);
-
-    expect(message.instructions).toHaveLength(1);
-    const expected = await claimInstruction(s);
-    expect(expected.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
-    expect(plain(message.instructions[0])).toEqual(expected);
-
-    // The owner's half with the odd lamport, and Bench's half.
-    expect(payout).toEqual({ owner: "6000001", bench: "6000000" });
-
-    // Simulated, unsigned; nothing signed for Bench's payer, nothing sent.
-    expect(s.simulated).toEqual([transaction]);
-    untouched(s);
-  });
-
   test("dlmm_claim_fees alone on a fresh blockhash, paid by Bench's payer, simulated, nothing signed; answered with what it would pay", async () => {
     const s = await dlmmWorld();
     const { transaction, payout } = await s.prepare();
@@ -529,6 +468,29 @@ describe("prepare", () => {
     s.chain.accounts.delete(s.bench.launchRecord);
     await refused(s.prepare(), "not_live");
     expect(s.simulated).toHaveLength(0);
+  });
+
+  test("refuses a retired token, whose launch record names the AMM Bench left, at prepare and at the relay, before anything is simulated or signed", async () => {
+    const s = await dlmmWorld();
+    const wire = await s.claim();
+    const record = s.chain.accounts.get(s.bench.launchRecord)!;
+    s.chain.set({
+      ...record,
+      data: Uint8Array.from(
+        getLaunchRecordEncoder().encode({
+          ...getLaunchRecordDecoder().decode(record.data),
+          // 0: what devnet's retired tokens' launch records name.
+          amm: 0,
+        })
+      ),
+    });
+    for (const ask of [() => s.prepare(), () => s.relay(wire)]) {
+      const error = await refused(ask(), "retired");
+      expect(error.status).toBe(410);
+      expect(error.message).toContain("retired");
+    }
+    expect(s.simulated).toHaveLength(1); // prepare's, before the record changed
+    untouched(s);
   });
 
   test("refuses when there is nothing to pay", async () => {
@@ -970,68 +932,6 @@ describe("relay", () => {
         s.member,
         dlmmHandBuilt(s.payer.address, instructions)
       );
-      await refused(s.relay(wire), "bad_transaction", "isn't the claim");
-    }
-    expect(s.simulated).toHaveLength(0);
-    untouched(s);
-  });
-
-  test("refuses claim_fees for another program, or with other data", async () => {
-    const s = await world();
-    const claim = await claimInstruction(s);
-    const stranger = (await newKeys()).address;
-    for (const bad of [
-      { ...claim, programAddress: stranger },
-      // A byte more, a byte less, another byte, and another instruction's name.
-      { ...claim, data: Uint8Array.from([...claim.data!, 0]) },
-      { ...claim, data: claim.data!.slice(0, 7) },
-      { ...claim, data: Uint8Array.from([...claim.data!.slice(0, 7), 0]) },
-      { ...claim, data: new Uint8Array(COLLECT_FEES_DISCRIMINATOR) },
-    ]) {
-      const wire = await signAs(s.member, handBuilt(s.payer.address, [bad]));
-      await refused(s.relay(wire), "bad_transaction", "isn't the claim");
-    }
-    expect(s.simulated).toHaveLength(0);
-    untouched(s);
-  });
-
-  test("refuses any other account in claim_fees, one more or one less", async () => {
-    const s = await world();
-    const claim = await claimInstruction(s);
-    const stranger = (await newKeys()).address;
-    expect(claim.accounts).toHaveLength(20);
-    // Every account but the owner in turn: the payer, the token's, Bench's
-    // fee account, the pool's, the programs.
-    for (let index = 0; index < 20; index++) {
-      if (index === 1) continue;
-      const wire = await signAs(
-        s.member,
-        handBuilt(s.payer.address, [
-          withAccount(claim, index, { address: stranger }),
-        ])
-      );
-      await refused(s.relay(wire), "bad_transaction", "isn't the claim");
-    }
-    // Another owner is another wallet's claim.
-    const others = await signAs(
-      s.member,
-      handBuilt(s.payer.address, [withAccount(claim, 1, { address: stranger })])
-    );
-    await refused(s.relay(others), "not_own_wallet");
-
-    const more: Instruction = {
-      ...claim,
-      accounts: [
-        ...claim.accounts!,
-        { address: stranger, role: AccountRole.WRITABLE },
-      ],
-    };
-    const less: Instruction = {
-      ...claim,
-      accounts: claim.accounts!.slice(0, 19),
-    };
-    for (const bad of [more, less]) {
-      const wire = await signAs(s.member, handBuilt(s.payer.address, [bad]));
       await refused(s.relay(wire), "bad_transaction", "isn't the claim");
     }
     expect(s.simulated).toHaveLength(0);

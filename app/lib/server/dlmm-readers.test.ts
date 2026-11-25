@@ -11,7 +11,6 @@ import { describe, expect, test } from "bun:test";
 import { address, getBase64Encoder, type Address } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   findBenchFeesPda,
   getDlmmPoolEncoder,
@@ -149,18 +148,6 @@ describe("a live token's venue on the server", () => {
         tickArrayLower: address(TOKEN.floorTickArray),
         tickArrayUpper: address(TOKEN.topTickArray),
       })
-    );
-  });
-
-  test("on DAMM v2: no DLMM Pro record is asked for", async () => {
-    const chain = await world({ amm: AMM_DAMM_V2, dlmmRecord: false });
-    const found = await readTokenVenue(chain.reader, MINT, PROGRAM);
-    expect(found?.venue.amm).toBe("damm");
-    expect(found?.dlmm).toBeNull();
-    // Not even read: a DAMM v2 token's pull, claim and collection cost no
-    // read more than before DLMM Pro.
-    expect(chain.reads).not.toContain(
-      await findDlmmPoolRecordAddress(MINT, PROGRAM)
     );
   });
 

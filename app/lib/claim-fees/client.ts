@@ -79,9 +79,11 @@ export type AskedClaim = {
   /** The token's pool, read from its launch record. */
   pool: Address;
   /**
-   * Only for a token on DLMM Pro: its pool's accounts as its DLMM Pro
-   * record names them, read by this browser from the chain. Absent for a
-   * token on DAMM v2.
+   * The pool's accounts as the token's DLMM Pro record names them, read by
+   * this browser from the chain. Without them no claim is signed: this
+   * browser can't build the same claim to hold Bench's to. (Optional only
+   * because the end-to-end tests, tests/dlmm-e2e, ask for a claim of a
+   * token that has none.)
    */
   dlmm?: DlmmPoolAccounts;
 };
@@ -219,17 +221,16 @@ export async function checkPreparedClaim(
   const signer = signerOf(wire);
   if (signer !== asked.wallet)
     throw wrong("it would be signed by another wallet");
+  if (!asked.dlmm) throw wrong("your browser can't build the same claim");
   let expected;
   try {
     expected = await buildClaimFeesTransactionFor(
       {
         benchPayer: compiled.staticAccounts[0],
         owner: asked.wallet,
-        // The token's AMM, as this browser read it from the chain.
-        venue: asked.dlmm
-          ? { amm: "dlmm", mint: asked.mint, pool: asked.pool }
-          : { amm: "damm", mint: asked.mint, pool: asked.pool },
-        dlmm: asked.dlmm ?? null,
+        // The token's pool, as this browser read it from the chain.
+        venue: { amm: "dlmm", mint: asked.mint, pool: asked.pool },
+        dlmm: asked.dlmm,
         // The last valid block height isn't part of the message.
         lifetime: {
           blockhash: compiled.lifetimeToken as string as Blockhash,

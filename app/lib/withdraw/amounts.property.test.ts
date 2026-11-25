@@ -50,7 +50,7 @@ const TOKEN_PROGRAMS: Address[] = [
   TOKEN_PROGRAM_ADDRESS,
   TOKEN_2022_PROGRAM_ADDRESS,
 ];
-/** Other programs' accounts: the stake program's, DAMM v2's, the sysvars'. */
+/** Other programs' accounts: the stake program's, a pool program's, the sysvars'. */
 const OTHER_OWNERS = [
   "Stake11111111111111111111111111111111111111",
   "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
