@@ -16,6 +16,7 @@ import {
   base64url,
   compressPoint,
   compressSpki,
+  decompressKey,
   freshBytes,
   fromBase64url,
   toSignedApproval,
@@ -175,5 +176,190 @@ export async function createSoftwarePasskeyFromSeed(
     origin,
     privateKey,
     compressPoint(fromBase64url(x), fromBase64url(y))
+  );
+}
+
+// ---------------------------------------------------------------- sign-in credentials (attestations)
+
+/** A software passkey with a credential id that can also be "created": what a browser's `create()` returns. */
+export type SoftwareCredential = SoftwarePasskey & {
+  credentialId: Uint8Array<ArrayBuffer>;
+  /** What `navigator.credentials.create()` returns for `challenge` (format "none"). */
+  attest(challenge: Uint8Array): Promise<SoftwareAttestation>;
+  /** An ES256 signature (DER) over any authenticator data and client data: for tests of refusals. */
+  signRaw(
+    authenticatorData: Uint8Array,
+    clientDataJSON: Uint8Array
+  ): Promise<Uint8Array>;
+};
+
+export type SoftwareAttestation = {
+  clientDataJSON: Uint8Array;
+  attestationObject: Uint8Array;
+  transports: string[];
+};
+
+type Cbor = number | string | Uint8Array | Map<Cbor, Cbor>;
+
+/** The bit of CBOR an attestation object needs: small integers, byte and text strings, maps. */
+function encodeCbor(value: Cbor): number[] {
+  const head = (major: number, length: number): number[] => {
+    if (length < 24) return [(major << 5) | length];
+    if (length < 0x100) return [(major << 5) | 24, length];
+    if (length < 0x10000)
+      return [(major << 5) | 25, length >> 8, length & 0xff];
+    return [
+      (major << 5) | 26,
+      (length >>> 24) & 0xff,
+      (length >> 16) & 0xff,
+      (length >> 8) & 0xff,
+      length & 0xff,
+    ];
+  };
+  if (typeof value === "number")
+    return value >= 0 ? head(0, value) : head(1, -1 - value);
+  if (typeof value === "string") {
+    const bytes = new TextEncoder().encode(value);
+    return [...head(3, bytes.length), ...bytes];
+  }
+  if (value instanceof Uint8Array) return [...head(2, value.length), ...value];
+  const out = head(5, value.size);
+  for (const [key, item] of value)
+    out.push(...encodeCbor(key), ...encodeCbor(item));
+  return out;
+}
+
+/** WebAuthn flags of a new credential: user present, user verified, attested credential data. */
+const NEW_CREDENTIAL_FLAGS = 0x45;
+
+/**
+ * A sign-in credential for `origin` (its host is the RP ID): a software
+ * passkey with a credential id, which also answers `create()`. `seed` makes
+ * the same credential every time, like `createSoftwarePasskeyFromSeed`, for
+ * generated members only.
+ */
+export async function createSoftwareCredential(
+  origin: string,
+  options: { seed?: string } = {}
+): Promise<SoftwareCredential> {
+  let passkey: SoftwarePasskey;
+  let signer: CryptoKey;
+  let credentialId: Uint8Array<ArrayBuffer>;
+  if (options.seed !== undefined) {
+    passkey = await createSoftwarePasskeyFromSeed(origin, options.seed);
+    signer = await seededSigner(options.seed);
+    credentialId = freshBytes(
+      (
+        await sha256(
+          new TextEncoder().encode(
+            `${DEV_PULL_KEY_DOMAIN}:credential:${options.seed}`
+          )
+        )
+      ).subarray(0, 16)
+    );
+  } else {
+    const pair = await crypto.subtle.generateKey(P256, false, [
+      "sign",
+      "verify",
+    ]);
+    const publicKey = compressSpki(
+      new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey))
+    );
+    passkey = await passkeyFor(origin, pair.privateKey, publicKey);
+    signer = pair.privateKey;
+    credentialId = freshBytes(crypto.getRandomValues(new Uint8Array(16)));
+  }
+  const rpIdHash = await sha256(
+    new TextEncoder().encode(new URL(origin).hostname)
+  );
+  const point = decompressKey(passkey.publicKey);
+  const coseKey: Cbor = new Map<Cbor, Cbor>([
+    [1, 2],
+    [3, -7],
+    [-1, 1],
+    [-2, point.slice(1, 33)],
+    [-3, point.slice(33, 65)],
+  ]);
+
+  async function signRaw(
+    authenticatorData: Uint8Array,
+    clientDataJSON: Uint8Array
+  ): Promise<Uint8Array> {
+    const signed = Uint8Array.from([
+      ...authenticatorData,
+      ...(await sha256(clientDataJSON)),
+    ]);
+    return rawToDer(
+      new Uint8Array(
+        await crypto.subtle.sign(
+          { name: "ECDSA", hash: "SHA-256" },
+          signer,
+          signed
+        )
+      )
+    );
+  }
+
+  return {
+    ...passkey,
+    credentialId,
+    signRaw,
+    async attest(challenge) {
+      const authData = Uint8Array.from([
+        ...rpIdHash,
+        NEW_CREDENTIAL_FLAGS,
+        0,
+        0,
+        0,
+        0, // signature counter
+        ...new Uint8Array(16), // AAGUID: none
+        credentialId.length >> 8,
+        credentialId.length & 0xff,
+        ...credentialId,
+        ...encodeCbor(coseKey),
+      ]);
+      const attestationObject = Uint8Array.from(
+        encodeCbor(
+          new Map<Cbor, Cbor>([
+            ["fmt", "none"],
+            ["attStmt", new Map()],
+            ["authData", authData],
+          ])
+        )
+      );
+      const clientDataJSON = new TextEncoder().encode(
+        JSON.stringify({
+          type: "webauthn.create",
+          challenge: base64url(challenge),
+          origin,
+          crossOrigin: false,
+        })
+      );
+      return { clientDataJSON, attestationObject, transports: ["internal"] };
+    },
+  };
+}
+
+/** The private key `createSoftwarePasskeyFromSeed` derives, for `signRaw`. */
+async function seededSigner(seed: string): Promise<CryptoKey> {
+  const digest = await sha256(
+    new TextEncoder().encode(`${DEV_PULL_KEY_DOMAIN}:${seed}`)
+  );
+  const number = digest.reduce(
+    (value, byte) => (value << 8n) | BigInt(byte),
+    0n
+  );
+  const scalar = ((number % (P256_ORDER - 1n)) + 1n)
+    .toString(16)
+    .padStart(64, "0");
+  const scalarBytes = Uint8Array.from({ length: 32 }, (_, i) =>
+    parseInt(scalar.slice(2 * i, 2 * i + 2), 16)
+  );
+  return crypto.subtle.importKey(
+    "pkcs8",
+    Uint8Array.from([...P256_PKCS8_PREFIX, ...scalarBytes]),
+    P256,
+    false,
+    ["sign"]
   );
 }

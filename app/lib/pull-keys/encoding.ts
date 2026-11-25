@@ -334,6 +334,83 @@ export function publicKeyFromAuthenticatorData(
   return compressPoint(x, y);
 }
 
+/** Authenticator data's extension-data flag: CBOR extensions follow the rest. */
+const FLAG_EXTENSION_DATA = 0x80;
+
+/** What a new credential's authenticator data says, read whole (attestedCredential). */
+export type AttestedCredential = {
+  rpIdHash: Uint8Array;
+  flags: number;
+  credentialId: Uint8Array<ArrayBuffer>;
+  /** Compressed P-256 key, 33 bytes; its point is checked to be on the curve. */
+  publicKey: Uint8Array;
+};
+
+/**
+ * The new credential in authenticator data with attested credential data,
+ * checked whole for a server that registers it: the flag is set, the
+ * credential id is 1 to 1023 bytes, the key is a COSE ES256 key on P-256
+ * whose point is on the curve, and nothing but extensions (when their flag
+ * says so) follows the key.
+ */
+export function attestedCredential(authData: Uint8Array): AttestedCredential {
+  const credentialStart = AUTHENTICATOR_DATA_MIN + 16; // after the AAGUID
+  if (authData.length < credentialStart + 2)
+    throw new Error("the authenticator data is too short for a new credential");
+  const flags = authData[32];
+  if (!(flags & FLAG_ATTESTED_CREDENTIAL))
+    throw new Error("the authenticator data holds no new credential");
+  const idLength =
+    (authData[credentialStart] << 8) | authData[credentialStart + 1];
+  const idStart = credentialStart + 2;
+  if (idLength < 1 || idLength > 1023 || idStart + idLength > authData.length)
+    throw new Error("the credential id has a wrong length");
+  const credentialId = freshBytes(
+    authData.subarray(idStart, idStart + idLength)
+  );
+  const { value, end } = decodeCbor(authData, idStart + idLength);
+  if (!(value instanceof Map))
+    throw new Error("the credential's public key is not a COSE key");
+  if (value.get(1) !== 2 || value.get(3) !== -7 || value.get(-1) !== 1)
+    throw new Error("the passkey is not ES256 on P-256");
+  const x = value.get(-2);
+  const y = value.get(-3);
+  if (
+    !(x instanceof Uint8Array) ||
+    !(y instanceof Uint8Array) ||
+    x.length !== 32 ||
+    y.length !== 32
+  )
+    throw new Error("the COSE key has no 32-byte coordinates");
+  const publicKey = compressPoint(x, y);
+  // decompressKey recomputes y from x and refuses a point off the curve.
+  const point = decompressKey(publicKey);
+  if (!bytesEqual(point.subarray(33), y))
+    throw new Error("the COSE key is not a point on P-256");
+  if (!(flags & FLAG_EXTENSION_DATA) && end !== authData.length)
+    throw new Error("the authenticator data has trailing bytes");
+  return {
+    rpIdHash: authData.slice(0, 32),
+    flags,
+    credentialId,
+    publicKey,
+  };
+}
+
+/** The authenticator data inside a WebAuthn attestation object (any format; its statement isn't read). */
+export function authenticatorDataOf(attestationObject: Uint8Array): Uint8Array {
+  const { value, end } = decodeCbor(attestationObject);
+  if (end !== attestationObject.length)
+    throw new Error("the attestation object has trailing bytes");
+  const authData = value instanceof Map ? value.get("authData") : undefined;
+  if (!(authData instanceof Uint8Array))
+    throw new Error("the attestation object has no authenticator data");
+  const format = value instanceof Map ? value.get("fmt") : undefined;
+  if (typeof format !== "string")
+    throw new Error("the attestation object names no format");
+  return authData;
+}
+
 /** Fallback for browsers without `getPublicKey()`: the key inside the attestation object. */
 export function publicKeyFromAttestationObject(
   attestationObject: Uint8Array
