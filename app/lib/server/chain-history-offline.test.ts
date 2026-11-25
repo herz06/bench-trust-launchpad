@@ -22,6 +22,7 @@ import {
 } from "bun:test";
 import type { Signature } from "@solana/kit";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { logsOf, type Call } from "../chain/test-runtime";
 import {
   createChainHistory,
   createPacedSender,
@@ -30,8 +31,10 @@ import {
 import { indexTokens } from "./index-tokens";
 import { createIndexDependencies } from "./index-tokens-runtime";
 import { readBenchActions } from "./program-actions";
-import { address, ranCollect } from "./test-bench-actions";
+import { address } from "./test-bench-actions";
+import { dlmmNames, ranDlmmCollect } from "./test-dlmm-actions";
 import { createMemoryTokenEventStore } from "./token-events-store";
+import type { WatchInstruction } from "./token-events-types";
 
 const OFFLINE = "http://offline.invalid/";
 const realFetch = globalThis.fetch;
@@ -55,12 +58,41 @@ function base58(bytes: Uint8Array): string {
 const MINT = address(1);
 const WRAPPER = address(90);
 const VAULT = address(91);
-const collect = ranCollect({ mint: MINT, depth: 2 });
-// One instruction of a wrapper program, which calls Bench's `collect_fees`.
+/**
+ * Bench's `dlmm_collect_fees` as it ran (test-dlmm-actions.ts): with what it
+ * called on DLMM Pro and the token programs, and its call to itself with
+ * its event last.
+ */
+const collect = ranDlmmCollect(await dlmmNames(), { mint: MINT });
+// One instruction of a wrapper program, which calls Bench's collection.
+const wrapper: Call = {
+  instruction: {
+    programAddress: WRAPPER,
+    accounts: [address(213), BENCH_PROGRAM_ADDRESS, VAULT],
+    data: Uint8Array.of(9),
+  },
+  body: [collect.call],
+};
+/** Every instruction that ran, in the node's order, with its stack height. */
+const ran: { instruction: WatchInstruction; height: number }[] = [];
+const walk = (call: Call, height: number) => {
+  ran.push({ instruction: call.instruction, height });
+  for (const part of call.body)
+    if (typeof part !== "string") walk(part, height + 1);
+};
+walk(wrapper, 1);
 const staticKeys = [address(213), WRAPPER, BENCH_PROGRAM_ADDRESS];
 const loadedWritable = [VAULT];
-const loadedReadonly = collect.instruction.accounts.filter(
-  (account) => !staticKeys.includes(account)
+const loadedReadonly = [
+  ...new Set(
+    ran.flatMap(({ instruction }) => [
+      instruction.programAddress,
+      ...instruction.accounts,
+    ])
+  ),
+].filter(
+  (account) =>
+    !staticKeys.includes(account) && !loadedWritable.includes(account)
 );
 const allKeys = [...staticKeys, ...loadedWritable, ...loadedReadonly];
 const indexOf = (account: string) => allKeys.indexOf(account as never);
@@ -111,21 +143,15 @@ const wrapped = (name: string) => ({
     innerInstructions: [
       {
         index: 0,
-        instructions: [
-          {
-            programIdIndex: 2,
-            accounts: collect.instruction.accounts.map(indexOf),
-            data: base58(collect.instruction.data),
-            stackHeight: 2,
-          },
-        ],
+        instructions: ran.slice(1).map(({ instruction, height }) => ({
+          programIdIndex: indexOf(instruction.programAddress),
+          accounts: instruction.accounts.map(indexOf),
+          data: base58(instruction.data),
+          stackHeight: height,
+        })),
       },
     ],
-    logMessages: [
-      `Program ${WRAPPER} invoke [1]`,
-      ...collect.logs,
-      `Program ${WRAPPER} success`,
-    ],
+    logMessages: logsOf([wrapper]).logMessages,
     // Beyond what a double holds.
     preTokenBalances: [tokenBalance("9007199254740993123")],
     postTokenBalances: [tokenBalance("9007199254740993000")],
@@ -287,10 +313,11 @@ describe("the adapter on a node's own JSON", () => {
     expect(transaction.blockTime).toBe(1800000000n);
     expect(transaction.failed).toBe(false);
     expect(transaction.accountKeys).toEqual(allKeys);
-    expect(transaction.instructions?.map((one) => one.programAddress)).toEqual([
-      WRAPPER,
-      BENCH_PROGRAM_ADDRESS,
-    ]);
+    // Every instruction that ran, in order, each with its program, its
+    // accounts and its data as they were.
+    expect(transaction.instructions).toEqual(
+      ran.map(({ instruction }) => instruction)
+    );
     expect(transaction.instructions?.[1].accounts).toEqual(
       collect.instruction.accounts
     );
@@ -299,7 +326,9 @@ describe("the adapter on a node's own JSON", () => {
     ]);
     expect(readBenchActions(transaction, { mint: MINT })).toMatchObject({
       unreadable: false,
-      actions: [{ kind: "fees_collected", event: { feesClaimed: 120_010n } }],
+      actions: [
+        { kind: "fees_collected", event: { feesClaimed: 27_201_511n } },
+      ],
     });
   });
 
@@ -329,7 +358,7 @@ describe("the adapter on a node's own JSON", () => {
     expect(block[0].instructions).toHaveLength(1);
     expect(readBenchActions(block[1], { mint: MINT })).toMatchObject({
       unreadable: false,
-      actions: [{ kind: "fees_collected", event: { kept: 60_005n } }],
+      actions: [{ kind: "fees_collected", event: { kept: 13_600_756n } }],
     });
   });
 

@@ -36,9 +36,9 @@ import {
   saleOwner,
   SOL,
   writeSale,
-  writeSettings,
   writeTicket,
 } from "./test-market";
+import { RECORDED_M0, writeDlmmWorldSettings } from "./test-dlmm-market";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
 import type { AccountReader, ChainAccount } from "./token-chain";
 
@@ -1070,12 +1070,16 @@ describe("the requests, on an RPC URL", () => {
     const { chain, fake, sent, rpc } = await node();
     // No settings at all.
     expect(await rpc.startingMarketCap()).toBeNull();
-    const settings = await writeSettings(chain, { startingMarketCap: 0n });
+    // Settings that send launches to DLMM Pro, without a template, then
+    // with the record's 100 SOL, then with 0.5 SOL.
+    const settings = await writeDlmmWorldSettings(chain, {
+      startingMarketCap: 0n,
+    });
     expect(settings).toBe((await findGlobalPda())[0]);
     expect(await rpc.startingMarketCap()).toBeNull();
-    await writeSettings(chain);
-    expect(await rpc.startingMarketCap()).toBe(M0);
-    await writeSettings(chain, { startingMarketCap: SOL / 2n });
+    await writeDlmmWorldSettings(chain);
+    expect(await rpc.startingMarketCap()).toBe(RECORDED_M0);
+    await writeDlmmWorldSettings(chain, { startingMarketCap: SOL / 2n });
     expect(await rpc.startingMarketCap()).toBe(500_000_000n);
     expect(fake.calls).toEqual(
       Array(4).fill({
@@ -1084,9 +1088,13 @@ describe("the requests, on an RPC URL", () => {
       })
     );
     expect(sent.count).toBe(4);
-    // Through the book: a template of none, or the template.
+    // Through the book: a template of none, or the template, with the
+    // tick spacing of Bench's DLMM Pro settings.
     const book = createSaleBook({ rpc });
-    expect(await book.template()).toEqual({ startingMarketCap: SOL / 2n });
+    expect(await book.template()).toEqual({
+      startingMarketCap: SOL / 2n,
+      dlmmTickSpacing: 32,
+    });
   });
 
   test("a sale's tickets: the search for its mint and the read of what it found, both through the sender", async () => {
@@ -1207,8 +1215,8 @@ describe("the requests, on an RPC URL", () => {
     // The same token under Bench's program and under another: the other
     // has its own settings and tickets, at its own addresses.
     const own = await writeSale(chain, { number: 31, presaleTotal: SOL });
-    await writeSettings(chain);
-    await writeSettings(chain, {
+    await writeDlmmWorldSettings(chain);
+    await writeDlmmWorldSettings(chain, {
       startingMarketCap: 1_000n * SOL,
       programAddress: OTHER,
     });
@@ -1226,7 +1234,7 @@ describe("the requests, on an RPC URL", () => {
     const reading = { late: () => false };
 
     const bench = createSaleRpc(SECRET_RPC_URL, send);
-    expect(await bench.startingMarketCap()).toBe(M0);
+    expect(await bench.startingMarketCap()).toBe(RECORDED_M0);
     expect(
       (await bench.tickets(own.mint, reading)).map((one) => one.depositor)
     ).toEqual([wallet(1)]);

@@ -1,12 +1,14 @@
 import { SECRET_RPC_URL } from "./test-env";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
+  createNoopSigner,
   getAddressDecoder,
   getAddressEncoder,
   getBase58Decoder,
   getProgramDerivedAddress,
   isSignature,
   type Address,
+  type Instruction,
   type Signature,
 } from "@solana/kit";
 import {
@@ -14,11 +16,13 @@ import {
   TRANSFER_CHECKED_DISCRIMINATOR,
 } from "@solana-program/token";
 import idl from "../../../anchor/idls/cp_amm.json";
+import dlmmIdl from "../../../anchor/idls/dlmm_pro.json";
 import {
   BENCH_PROGRAM_ADDRESS,
   CLAIM_FEES_DISCRIMINATOR,
   COLLECT_FEES_DISCRIMINATOR,
   LAUNCH_DISCRIMINATOR,
+  parseDlmmWithdrawAllInstruction,
   parseLaunchInstruction,
   parseReseedInstruction,
   parseWithdrawAllInstruction,
@@ -26,9 +30,28 @@ import {
   WITHDRAW_ALL_DISCRIMINATOR,
 } from "../../generated/bench";
 import {
+  benchDlmmRan,
+  benchEventRan,
+  DLMM_PRO,
+  dlmmEventRan,
+  dlmmSwapEventData,
+  dlmmSwapInstruction,
+  dlmmSwapRan,
+  type MadeDlmmSwap,
+} from "../chain/test-dlmm-swaps";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { getDlmmSwapInstruction } from "../dlmm/swap";
+import {
   DAMM_V2_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "../launch-addresses";
+import {
+  DLMM_RECORD,
+  RECORDED_TRADES,
+  recordedBenchPool,
+  recordedToken,
+  type RecordedTrade,
+} from "../trade/test-dlmm-pools";
 import { toWatchTransaction, type RpcTransaction } from "./chain-history";
 import {
   createPoolTrades,
@@ -57,11 +80,17 @@ import type {
 } from "./token-events-types";
 
 /**
- * pool-trades.ts: what a trade is, on transactions recorded from devnet
- * (test-fixtures/pool-trades: every transaction of TT 15's pool, and the
- * three newest of TT 12's) and on transactions made from them; and how a
- * token's trades are read and kept, over a fake of the chain's history and
- * a clock that only moves when a test moves it. No network, no database.
+ * pool-trades.ts: what a trade is on DLMM Pro, on the trades and pulls the
+ * program's own test recorded against mainnet's DLMM Pro build
+ * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json) and on
+ * transactions laid out by DLMM Pro's interface file; and how a token's
+ * trades are read and kept, over a fake of the chain's history and a clock
+ * that only moves when a test moves it. No network, no database.
+ *
+ * Until DAMM v2 leaves the app, also what a trade is on DAMM v2, on
+ * transactions recorded from devnet (test-fixtures/pool-trades: every
+ * transaction of TT 15's pool, and the three newest of TT 12's) and on
+ * transactions made from them.
  */
 
 /** What the reader wrote to the error log. */
@@ -1141,6 +1170,674 @@ describe("a trade, wherever it sits in a transaction", () => {
   });
 });
 
+// ---------------------------------------------------------------- DLMM Pro, by its interface file
+
+/** The same instruction with its accounts as addresses, as the node lists it. */
+const listed = (instruction: Instruction): WatchInstruction => ({
+  programAddress: instruction.programAddress,
+  accounts: (instruction.accounts ?? []).map(({ address }) => address),
+  data: Uint8Array.from(instruction.data ?? []),
+});
+
+/** A recorded event's bytes (from its discriminator on) as the instruction DLMM Pro reports it with: Anchor's tag in front. */
+const eventOf = (hex: string): Uint8Array =>
+  Uint8Array.from([
+    ...EVENT_TAG,
+    ...(hex.match(/../g) ?? []).map((pair) => parseInt(pair, 16)),
+  ]);
+
+/** The landed trade of the record (anchor/programs/bench/tests/fixtures/dlmm.vectors.json) of pool `token` with this note. */
+function recordedTrade(token: string, note: string): RecordedTrade {
+  const found = RECORDED_TRADES.filter(
+    (trade) => trade.token === token && trade.note === note && trade.landed
+  );
+  if (found.length !== 1) throw new Error(`Not one recorded trade: ${note}`);
+  return found[0];
+}
+
+/**
+ * A recorded trade as a transaction of `trader`'s: the swap the page builds
+ * for it (app/lib/dlmm/swap.ts) on the recorded pool, then the event DLMM
+ * Pro emitted for it, its recorded bytes. The program's own test made each
+ * against mainnet's DLMM Pro build.
+ */
+async function recordedTradeRan(
+  trade: RecordedTrade,
+  trader: Address
+): Promise<WatchInstruction[]> {
+  const swap = await getDlmmSwapInstruction(recordedBenchPool(trade), {
+    trader: createNoopSigner(trader),
+    side: trade.side === "buy" ? "buy" : "sell",
+    amountIn: BigInt(trade.amountIn),
+    minimumOut: 1n,
+    referralAccount: null,
+  });
+  return [listed(swap), dlmmEventRan(eventOf(trade.event!.bytes))];
+}
+
+/** A recorded trade as the reader tells it: its side and the amounts the record measured. */
+const recordedTold = (trade: RecordedTrade) =>
+  trade.side === "buy"
+    ? `buy ${trade.amountIn} lamports, ${trade.amountOut} tokens`
+    : `sell ${trade.amountOut} lamports, ${trade.amountIn} tokens`;
+
+const DLMM_POOL = addressOf(12, 1);
+const DLMM_OTHER_POOL = addressOf(12, 2);
+const DLMM_MINT = addressOf(12, 3);
+const DLMM_ACCOUNT = addressOf(12, 4);
+/** The accounts Bench's instructions sign their swaps with on DLMM Pro: dlmm_launch's launch payer and dlmm_withdraw_all's token state. */
+const LAUNCH_PAYER = addressOf(12, 5);
+const TOKEN_STATE = addressOf(12, 6);
+
+/** TRADER's swap on DLMM Pro of `lamports` for three times as many tokens, of DLMM_POOL; the price after it SQRT_PRICE and the lamports. */
+const dlmmSwap = (
+  side: "buy" | "sell",
+  lamports: bigint,
+  from: Partial<MadeDlmmSwap> = {}
+) =>
+  dlmmSwapRan({
+    pool: DLMM_POOL,
+    mint: DLMM_MINT,
+    side,
+    lamports,
+    tokens: lamports * 3n,
+    trader: TRADER,
+    account: DLMM_ACCOUNT,
+    postSqrtPrice: SQRT_PRICE + lamports,
+    ...from,
+  });
+const dlmmBuy = (lamports: bigint, from: Partial<MadeDlmmSwap> = {}) =>
+  dlmmSwap("buy", lamports, from);
+const dlmmSell = (lamports: bigint, from: Partial<MadeDlmmSwap> = {}) =>
+  dlmmSwap("sell", lamports, from);
+
+/** An instruction of DLMM Pro's other than a swap, by the interface file's name: what Bench's instructions call there. */
+const dlmmCallOf = (name: string, pool: Address): WatchInstruction => {
+  const found = dlmmIdl.instructions.find((entry) => entry.name === name);
+  if (!found) throw new Error(`DLMM Pro's interface file has no ${name}`);
+  return {
+    programAddress: DLMM_PRO,
+    accounts: [pool],
+    data: Uint8Array.from(found.discriminator),
+  };
+};
+
+/**
+ * A launch in one transaction: dlmm_create_pool, DLMM Pro's creation of the
+ * pool it called and the event Bench's program writes by calling itself;
+ * then dlmm_launch, its buy with the trusted sale's SOL and its event.
+ */
+const dlmmLaunchRan = (pool: Address = DLMM_POOL): WatchInstruction[] => [
+  benchDlmmRan("dlmm_create_pool"),
+  dlmmCallOf("initialize_launch_pool", pool),
+  benchEventRan(),
+  benchDlmmRan("dlmm_launch", LAUNCH_PAYER),
+  ...dlmmBuy(50_000n, { trader: LAUNCH_PAYER, pool }),
+  benchEventRan(),
+];
+/** A pull: dlmm_withdraw_all, its sale into its own order signed by the token state, and its event. */
+const dlmmPullRan = (pool: Address = DLMM_POOL): WatchInstruction[] => [
+  benchDlmmRan("dlmm_withdraw_all", TOKEN_STATE),
+  ...dlmmSell(3n, { trader: TOKEN_STATE, pool }),
+  benchEventRan(),
+];
+/** The owner's fee claim, or Bench's collection: DLMM Pro's claim it called, and its event. No swap. */
+const dlmmFeesRan = (
+  kind: "dlmm_claim_fees" | "dlmm_collect_fees",
+  pool: Address = DLMM_POOL
+): WatchInstruction[] => [
+  benchDlmmRan(kind),
+  dlmmCallOf("claim_fee", pool),
+  benchEventRan(),
+];
+
+describe("a trade on DLMM Pro", () => {
+  test("a pool's history: only the members' swaps are trades; the launch, the fee claims and a pull hold none", () => {
+    // The kinds of transaction a pool on DLMM Pro has: a trade is a swap
+    // DLMM Pro made for anyone but Bench's program.
+    const history: [string, WatchInstruction[]][] = [
+      ["the launch, both steps", dlmmLaunchRan()],
+      ["a member's buy", dlmmBuy(5n)],
+      ["the owner's fee claim", dlmmFeesRan("dlmm_claim_fees")],
+      ["Bench's collection", dlmmFeesRan("dlmm_collect_fees")],
+      ["another member's buy", dlmmBuy(10n, { trader: addressOf(6, 4) })],
+      ["the owner's pull", dlmmPullRan()],
+      ["a member's sale", dlmmSell(7n)],
+    ];
+    expect(
+      history.map(([what, instructions]) => [
+        what,
+        tradesTold(landedWith(instructions), DLMM_POOL),
+      ])
+    ).toEqual([
+      ["the launch, both steps", []],
+      ["a member's buy", ["buy 5 lamports, 15 tokens"]],
+      ["the owner's fee claim", []],
+      ["Bench's collection", []],
+      ["another member's buy", ["buy 10 lamports, 30 tokens"]],
+      ["the owner's pull", []],
+      ["a member's sale", ["sell 7 lamports, 21 tokens"]],
+    ]);
+  });
+
+  test("a trade's signature, place in its block and time are its transaction's own", () => {
+    const transaction = landedWith(dlmmSell(7n), {
+      signature: signatureOf(9),
+      slot: 520_804_095n,
+      blockTime: 1_794_328_416n,
+    });
+    expect(tradesOf(transaction, DLMM_POOL)).toEqual([
+      {
+        signature: signatureOf(9),
+        ordinal: 0,
+        slot: 520_804_095n,
+        blockTime: 1_794_328_416,
+        side: "sell",
+        lamports: 7n,
+        tokens: 21n,
+        sqrtPriceAfter: SQRT_PRICE + 7n,
+        trader: TRADER,
+      },
+    ]);
+    // A node that gave no time for the block.
+    expect(
+      tradesOf({ ...transaction, blockTime: null }, DLMM_POOL)![0].blockTime
+    ).toBeNull();
+  });
+});
+
+describe("Bench's own swaps on DLMM Pro", () => {
+  test("the launch's buy and a pull's sale into its order are no trades", () => {
+    // DLMM Pro has no restart: a pull puts the unsold tokens back in its
+    // own transaction. So these two are Bench's only swaps there.
+    expect(tradesOf(landedWith(dlmmLaunchRan()), DLMM_POOL)).toEqual([]);
+    expect(tradesOf(landedWith(dlmmPullRan()), DLMM_POOL)).toEqual([]);
+    // Every pull of the record that sold into its order, with the sale's
+    // recorded event behind the swap that made it.
+    let pulls = 0;
+    for (const pull of DLMM_RECORD.pulls) {
+      if (!pull.saleEvent) continue;
+      const token = recordedToken(pull.token);
+      const sale = dlmmSwapInstruction({
+        side: "sell",
+        amountIn: BigInt(pull.tokensSold),
+        trader: token.tokenState,
+        account: addressOf(12, 7),
+        pool: token.pool,
+        mint: token.mint,
+      });
+      expect(
+        tradesOf(
+          landedWith([
+            benchDlmmRan("dlmm_withdraw_all", token.tokenState),
+            sale,
+            dlmmEventRan(eventOf(pull.saleEvent.bytes)),
+            benchEventRan(),
+          ]),
+          token.pool
+        )
+      ).toEqual([]);
+      pulls += 1;
+    }
+    expect(pulls).toBe(7);
+  });
+
+  test("the same swaps under another program are trades like any other: it is the instruction they sit under that tells", () => {
+    /** The same transaction with Bench's instructions sent to another program instead. */
+    const throughAnother = (instructions: WatchInstruction[]) =>
+      landedWith(
+        instructions.map((instruction) =>
+          instruction.programAddress === BENCH_PROGRAM_ADDRESS
+            ? { ...instruction, programAddress: OTHER_PROGRAM }
+            : instruction
+        )
+      );
+    expect(tradesTold(throughAnother(dlmmLaunchRan()), DLMM_POOL)).toEqual([
+      "buy 50000 lamports, 150000 tokens",
+    ]);
+    expect(tradesTold(throughAnother(dlmmPullRan()), DLMM_POOL)).toEqual([
+      "sell 3 lamports, 9 tokens",
+    ]);
+    // The trader is whoever signed as the swap's user.
+    expect(tradesOf(throughAnother(dlmmPullRan()), DLMM_POOL)![0].trader).toBe(
+      TOKEN_STATE
+    );
+    // Where that other address is Bench's program, as on a local chain,
+    // they are its own again.
+    for (const own of [dlmmLaunchRan(), dlmmPullRan()])
+      expect(tradesOf(throughAnother(own), DLMM_POOL, OTHER_PROGRAM)).toEqual(
+        []
+      );
+  });
+
+  test("a trade behind an instruction of Bench's is still a trade: anyone can send a collection", () => {
+    const sale = dlmmSell(7n);
+    const one = ["sell 7 lamports, 21 tokens"];
+    for (const own of [
+      dlmmFeesRan("dlmm_collect_fees"),
+      dlmmFeesRan("dlmm_claim_fees"),
+      dlmmPullRan(),
+      dlmmLaunchRan(),
+    ])
+      expect(tradesTold(landedWith([...own, ...sale]), DLMM_POOL)).toEqual(one);
+    // And in front of one.
+    expect(
+      tradesTold(landedWith([...sale, ...dlmmPullRan()]), DLMM_POOL)
+    ).toEqual(one);
+    // Its place is among the trades: Bench's own swap isn't counted.
+    expect(
+      tradesOf(landedWith([...dlmmPullRan(), ...sale]), DLMM_POOL)![0].ordinal
+    ).toBe(0);
+  });
+
+  test("several instructions of Bench's in one transaction: each swap is told by the one that ran last before it", () => {
+    // A collection and then a pull; a pull and then a launch; a launch and
+    // then a pull.
+    for (const [first, second] of [
+      [dlmmFeesRan("dlmm_collect_fees"), dlmmPullRan()],
+      [dlmmPullRan(), dlmmLaunchRan()],
+      [dlmmLaunchRan(), dlmmPullRan()],
+    ])
+      expect(tradesOf(landedWith([...first, ...second]), DLMM_POOL)).toEqual(
+        []
+      );
+  });
+
+  test("a swap whose user is another account of Bench's instruction is a trade", () => {
+    // A pull whose fee the trader paid, and then their own swap: their
+    // wallet is among the pull's accounts, as its fee payer.
+    const pull = dlmmPullRan();
+    const feePayer = parseDlmmWithdrawAllInstruction({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      accounts: pull[0].accounts.map((address) => ({ address, role: 0 })),
+      // The pull's data carries its passkey approval besides the tag.
+      data: Uint8Array.from([...pull[0].data, ...new Uint8Array(8), 0]),
+    }).accounts.payer.address;
+    expect(feePayer).not.toBe(TOKEN_STATE);
+    expect(
+      tradesTold(
+        landedWith([
+          ...pull,
+          ...dlmmSell(5n, { trader: feePayer, tokens: 9n }),
+        ]),
+        DLMM_POOL
+      )
+    ).toEqual(["sell 5 lamports, 9 tokens"]);
+  });
+
+  test("only what follows dlmm_launch or dlmm_withdraw_all is Bench's own: the token state as user behind a collection is a trade", () => {
+    // Nothing on the chain looks like this: only Bench's program signs for
+    // a token state, and a collection makes no swap. The rule is held all
+    // the same: the instruction of Bench's that ran last decides.
+    const swap = dlmmSell(5n, { trader: TOKEN_STATE, tokens: 9n });
+    expect(
+      tradesTold(
+        landedWith([...dlmmFeesRan("dlmm_collect_fees"), ...swap]),
+        DLMM_POOL
+      )
+    ).toEqual(["sell 5 lamports, 9 tokens"]);
+    // Behind the pull itself it is the pull's.
+    expect(
+      tradesTold(landedWith([...dlmmPullRan(), ...swap]), DLMM_POOL)
+    ).toEqual([]);
+  });
+});
+
+describe("a trade on DLMM Pro, wherever it sits in a transaction", () => {
+  test("a made-up swap is a recorded one, byte for byte", async () => {
+    // The event of the record's buy of 0.01 SOL, field for field as DLMM
+    // Pro's interface file names them, is the bytes DLMM Pro emitted.
+    const trade = DLMM_RECORD.trades.find(
+      ({ token, note }) => token === "life" && note === "0.01 SOL"
+    )!;
+    const event = trade.event!;
+    const life = recordedToken("life");
+    expect(
+      dlmmSwapEventData({
+        pool: life.pool,
+        swapForY: event.swapForY,
+        amountIn: BigInt(event.amountIn),
+        amountOut: BigInt(event.amountOut),
+        postSqrtPrice: BigInt(event.postSqrtPrice),
+        fields: {
+          pre_tick_id: event.preTick,
+          post_tick_id: event.postTick,
+          pre_sqrt_price: BigInt(event.preSqrtPrice),
+          amount_left: BigInt(event.amountLeft),
+          // Bench's tokens and wrapped SOL take no transfer fee.
+          transfer_fee_in: 0n,
+          transfer_fee_out: 0n,
+          mm_fee: BigInt(event.mmFee),
+          protocol_fee: BigInt(event.protocolFee),
+          limit_order_fee: BigInt(event.limitOrderFee),
+          host_fee: BigInt(event.hostFee),
+          partner_fee: BigInt(event.partnerFee),
+          fees_on_input: event.feesOnInput,
+          fees_on_token_x: event.feesOnTokenX,
+        },
+      })
+    ).toEqual(eventOf(event.bytes));
+    // The swap the page builds names the pool, the user and DLMM Pro's
+    // event authority where the interface file has them; the made-up swap
+    // has the pool and the user in the same places, under the same tag.
+    const places = dlmmIdl.instructions
+      .find(({ name }) => name === "swap")!
+      .accounts.map(({ name }) => name);
+    const built = (
+      await recordedTradeRan(recordedTrade("life", "0.01 SOL"), TRADER)
+    )[0];
+    expect(built.accounts[places.indexOf("pool")]).toBe(life.pool);
+    expect(built.accounts[places.indexOf("user")]).toBe(TRADER);
+    const made = dlmmSwapInstruction({
+      side: "buy",
+      amountIn: 10_000_000n,
+      trader: TRADER,
+      account: DLMM_ACCOUNT,
+      pool: life.pool,
+      mint: life.mint,
+    });
+    expect(made.accounts[places.indexOf("pool")]).toBe(life.pool);
+    expect(made.accounts[places.indexOf("user")]).toBe(TRADER);
+    expect([...made.data.slice(0, 8)]).toEqual([...built.data.slice(0, 8)]);
+    // The event authority is the program address that has to sign DLMM
+    // Pro's call of an event: only DLMM Pro can sign for it.
+    const [eventAuthority] = await getProgramDerivedAddress({
+      programAddress: DLMM_PRO_PROGRAM_ADDRESS,
+      seeds: [new TextEncoder().encode("__event_authority")],
+    });
+    expect(built.accounts[places.indexOf("event_authority")]).toBe(
+      eventAuthority
+    );
+    // A made-up swap reads as the trade it was made as.
+    expect(tradesOf(landedWith(dlmmBuy(7n)), DLMM_POOL)).toEqual([
+      {
+        signature: signatureOf(0),
+        ordinal: 0,
+        slot: 77n,
+        blockTime: 1_794_400_000,
+        side: "buy",
+        lamports: 7n,
+        tokens: 21n,
+        sqrtPriceAfter: SQRT_PRICE + 7n,
+        trader: TRADER,
+      },
+    ]);
+    expect(tradesTold(landedWith(dlmmSell(7n)), DLMM_POOL)).toEqual([
+      "sell 7 lamports, 21 tokens",
+    ]);
+  });
+
+  test("every byte of the amounts and of the price is read", () => {
+    const [trade] = tradesOf(
+      landedWith(
+        dlmmSell(0xf1e2d3c4b5a69788n, {
+          tokens: 0x0102030405060708n,
+          postSqrtPrice: 0xa1b2c3d4e5f60718293a4b5c6d7e8f90n,
+        })
+      ),
+      DLMM_POOL
+    )!;
+    expect(trade.lamports).toBe(0xf1e2d3c4b5a69788n);
+    expect(trade.tokens).toBe(0x0102030405060708n);
+    // The price is a u128: both halves.
+    expect(trade.sqrtPriceAfter).toBe(0xa1b2c3d4e5f60718293a4b5c6d7e8f90n);
+  });
+
+  test("several swaps in one transaction: each is a trade, numbered in the order they ran", async () => {
+    const transaction = landedWith([
+      otherRan(TRADER),
+      ...dlmmBuy(1n),
+      ...dlmmSell(2n),
+      otherRan(TRADER),
+      ...dlmmBuy(3n),
+    ]);
+    expect(
+      tradesOf(transaction, DLMM_POOL)!.map((trade) => [
+        trade.ordinal,
+        told(trade),
+      ])
+    ).toEqual([
+      [0, "buy 1 lamports, 3 tokens"],
+      [1, "sell 2 lamports, 6 tokens"],
+      [2, "buy 3 lamports, 9 tokens"],
+    ]);
+    // Two recorded ones in one transaction: the buy, then the sale.
+    const buy = recordedTrade("life", "0.01 SOL");
+    const sale = recordedTrade("life", "half of what the trader holds");
+    expect(
+      tradesTold(
+        landedWith([
+          ...(await recordedTradeRan(buy, TRADER)),
+          ...(await recordedTradeRan(sale, TRADER)),
+        ]),
+        recordedToken("life").pool
+      )
+    ).toEqual([
+      "buy 10000000 lamports, 2027799262 tokens",
+      "sell 4851846 lamports, 1014001030 tokens",
+    ]);
+  });
+
+  test("a swap of another pool is none of this pool's", async () => {
+    // A recorded trade of one pool, read for the other's.
+    const life = recordedToken("life");
+    const thin = recordedToken("thin");
+    const lifes = landedWith(
+      await recordedTradeRan(recordedTrade("life", "0.01 SOL"), TRADER)
+    );
+    const thins = landedWith(
+      await recordedTradeRan(
+        recordedTrade("thin", "after a buy of 100 SOL"),
+        TRADER
+      )
+    );
+    expect(tradesOf(lifes, thin.pool)).toEqual([]);
+    expect(tradesOf(thins, life.pool)).toEqual([]);
+    expect(tradesOf(lifes, life.pool)).toHaveLength(1);
+    // Both pools in one transaction: each pool's own, numbered by itself.
+    const both = landedWith([
+      ...dlmmBuy(1n, { pool: DLMM_OTHER_POOL }),
+      ...dlmmBuy(2n),
+      ...dlmmSell(3n, { pool: DLMM_OTHER_POOL }),
+      ...dlmmSell(4n),
+    ]);
+    expect(
+      tradesOf(both, DLMM_POOL)!.map((trade) => [trade.ordinal, told(trade)])
+    ).toEqual([
+      [0, "buy 2 lamports, 6 tokens"],
+      [1, "sell 4 lamports, 12 tokens"],
+    ]);
+    expect(tradesTold(both, DLMM_OTHER_POOL)).toEqual([
+      "buy 1 lamports, 3 tokens",
+      "sell 3 lamports, 9 tokens",
+    ]);
+  });
+
+  test("a swap that another program made for somebody is a trade, and whoever signed as its user is the trader", () => {
+    // An aggregator's route: its own instruction, then the swap it called.
+    const vault = addressOf(6, 2);
+    expect(
+      tradesOf(
+        landedWith([
+          otherRan(vault, DLMM_POOL),
+          ...dlmmBuy(5n, { trader: vault }),
+        ]),
+        DLMM_POOL
+      )
+    ).toMatchObject([{ side: "buy", lamports: 5n, trader: vault }]);
+  });
+
+  test("nothing is read from the logs: an event counts where DLMM Pro sent it to itself", () => {
+    // The same transaction without logs, or with logs anyone wrote.
+    const transaction = landedWith(dlmmBuy(5n), {
+      logMessages: [
+        `Program ${DLMM_PRO} invoke [1]`,
+        "Program log: Instruction: Swap",
+        `Program ${DLMM_PRO} success`,
+      ],
+    });
+    const expected = tradesOf(transaction, DLMM_POOL);
+    expect(expected).toHaveLength(1);
+    for (const logMessages of [null, [], ["Log truncated"]]) {
+      const withLogs = { ...transaction, logMessages };
+      expect(tradesOf(withLogs, DLMM_POOL)).toEqual(expected);
+    }
+    // The event as a log line, the way `emit!` would write it, in a
+    // transaction where no swap ran.
+    const [, , , event] = dlmmBuy(5n);
+    const line = `Program data: ${Buffer.from(event.data.slice(8)).toString("base64")}`;
+    expect(
+      tradesOf(
+        landedWith([otherRan(DLMM_POOL)], {
+          logMessages: [
+            `Program ${DLMM_PRO} invoke [1]`,
+            "Program log: Instruction: Swap",
+            line,
+            `Program ${DLMM_PRO} success`,
+          ],
+        }),
+        DLMM_POOL
+      )
+    ).toEqual([]);
+  });
+
+  test("what looks like a swap's event and isn't one", () => {
+    const [swap, paid, got, event] = dlmmBuy(5n);
+    const none = (instructions: WatchInstruction[]) =>
+      expect(tradesOf(landedWith(instructions), DLMM_POOL)).toEqual([]);
+    const withData = (data: Uint8Array): WatchInstruction => ({
+      ...event,
+      data,
+    });
+    // The very bytes, sent to another program: anyone can do that.
+    none([swap, paid, got, { ...event, programAddress: OTHER_PROGRAM }]);
+    // And a swap that another program "ran": the event is DLMM Pro's, the
+    // instruction before it isn't.
+    none([{ ...swap, programAddress: OTHER_PROGRAM }, paid, got, event]);
+    // No swap in front of it at all, or one of another pool.
+    none([event]);
+    none([otherRan(DLMM_POOL), event]);
+    none([...dlmmBuy(1n, { pool: DLMM_OTHER_POOL }).slice(0, 3), event]);
+    // An event that names another pool than its swap.
+    none([
+      swap,
+      paid,
+      got,
+      dlmmEventRan(
+        dlmmSwapEventData({
+          pool: DLMM_OTHER_POOL,
+          swapForY: false,
+          amountIn: 5n,
+          amountOut: 15n,
+        })
+      ),
+    ]);
+    // DLMM Pro's other instructions before it: a liquidity change's
+    // accounts, with this swap's event behind them.
+    none([
+      { ...swap, data: dlmmCallOf("add_liquidity", DLMM_POOL).data },
+      paid,
+      got,
+      event,
+    ]);
+    // Another event of DLMM Pro's, with the same bytes behind its name.
+    const other = dlmmIdl.events.find(
+      ({ name }) => name === "EvtAddLiquidity"
+    )!;
+    none([
+      swap,
+      paid,
+      got,
+      withData(
+        Uint8Array.from([
+          ...EVENT_TAG,
+          ...other.discriminator,
+          ...event.data.slice(16),
+        ])
+      ),
+    ]);
+    // The event's name without Anchor's tag in front, and with other bytes
+    // in the tag's place: no call of an event.
+    none([swap, paid, got, withData(event.data.slice(8))]);
+    none([
+      swap,
+      paid,
+      got,
+      withData(event.data.map((byte, at) => (at < 8 ? 0 : byte))),
+    ]);
+    // One byte short, and one byte long: another event than the interface
+    // file's.
+    none([swap, paid, got, withData(event.data.slice(0, -1))]);
+    none([swap, paid, got, withData(Uint8Array.from([...event.data, 0]))]);
+    // A side that is neither of the two: `swap_for_y` (after the pool, two
+    // ticks and two prices) is a bool, and 2 is none.
+    none([
+      swap,
+      paid,
+      got,
+      withData(event.data.map((byte, at) => (at === 88 ? 2 : byte))),
+    ]);
+    // A swap that names no user: too few accounts.
+    none([{ ...swap, accounts: swap.accounts.slice(0, 8) }, paid, got, event]);
+    // And the real thing, for comparison.
+    expect(
+      tradesOf(landedWith([swap, paid, got, event]), DLMM_POOL)
+    ).toHaveLength(1);
+  });
+
+  test("the event's side, not the swap's accounts, says which side it was", () => {
+    // Token X in (`swap_for_y`) is a sale, SOL in a buy, whatever else the
+    // swap names.
+    const [buy, ...buyMoved] = dlmmBuy(5n);
+    expect(
+      tradesTold(
+        landedWith([
+          buy,
+          ...buyMoved.slice(0, 2),
+          dlmmEventRan(
+            dlmmSwapEventData({
+              pool: DLMM_POOL,
+              swapForY: true,
+              amountIn: 5n,
+              amountOut: 15n,
+            })
+          ),
+        ]),
+        DLMM_POOL
+      )
+    ).toEqual(["sell 15 lamports, 5 tokens"]);
+    const [sale, ...saleMoved] = dlmmSell(5n);
+    expect(
+      tradesTold(
+        landedWith([
+          sale,
+          ...saleMoved.slice(0, 2),
+          dlmmEventRan(
+            dlmmSwapEventData({
+              pool: DLMM_POOL,
+              swapForY: false,
+              amountIn: 15n,
+              amountOut: 5n,
+            })
+          ),
+        ]),
+        DLMM_POOL
+      )
+    ).toEqual(["buy 15 lamports, 5 tokens"]);
+  });
+
+  test("an event belongs to the swap that ran last before it", () => {
+    // Two swaps by two traders: each event has its own swap's user.
+    const second = addressOf(6, 3);
+    expect(
+      tradesOf(
+        landedWith([...dlmmBuy(1n), ...dlmmSell(2n, { trader: second })]),
+        DLMM_POOL
+      )!.map(({ trader }) => trader)
+    ).toEqual([TRADER, second]);
+  });
+});
+
 // ---------------------------------------------------------------- the chain's history, faked
 
 const START = 1_794_400_000;
@@ -1277,11 +1974,34 @@ const nth = (
     blockTime: BigInt(START + n),
     ...from,
   });
+/** The token the made-up trades below swap, and the trader's account of it: the same for every one. */
+const TRADED = { mint: addressOf(11, 1), account: addressOf(11, 2) };
+
+/**
+ * TRADER's swap of `pool` as DLMM Pro runs it and the node lists it
+ * (app/lib/chain/test-dlmm-swaps.ts: the instruction, its two transfers
+ * and its event), the event saying the price after it is SQRT_PRICE and
+ * the lamports.
+ */
+const memberSwapRan = (made: {
+  pool: Address;
+  side: "buy" | "sell";
+  lamports: bigint;
+  tokens: bigint;
+}) =>
+  dlmmSwapRan({
+    ...made,
+    trader: TRADER,
+    account: TRADED.account,
+    mint: TRADED.mint,
+    postSqrtPrice: SQRT_PRICE + made.lamports,
+  });
+
 /** The nth as a trade of `pool`: a buy of n lamports (a sale where n is even), so a trade is known by its lamports. */
 const tradeAt = (n: number, pool: Address = POOL) =>
   nth(
     n,
-    swapRan({
+    memberSwapRan({
       pool,
       side: n % 2 === 1 ? "buy" : "sell",
       lamports: BigInt(n),
@@ -1293,7 +2013,7 @@ const tradesAt = (n: number, count: number) =>
   nth(
     n,
     Array.from({ length: count }, (_, place) =>
-      swapRan({
+      memberSwapRan({
         pool: POOL,
         side: "buy",
         lamports: BigInt(n * 100 + place),
@@ -1428,6 +2148,125 @@ describe("a recorded pool, read as a page asks for it", () => {
       moved: 1n,
     });
     expect(mixed!.trades).toHaveLength(6);
+    expect(w.node.took().lists).toBe(2);
+  });
+});
+
+describe("the record's pools on DLMM Pro, read as a page asks for it", () => {
+  /**
+   * A pool of the record as a node lists it, the oldest first from the
+   * `first`th transaction: the launch (made up, both steps), then every
+   * trade the record made on it that landed, each a transaction of
+   * TRADER's with the event's recorded bytes, then a pull whose sale into
+   * its order the record holds, with that sale's recorded event.
+   */
+  async function recordedHistory(name: string, first: number) {
+    const token = recordedToken(name);
+    const trades = RECORDED_TRADES.filter(
+      (trade) => trade.token === name && trade.landed
+    );
+    const pull = DLMM_RECORD.pulls.find(
+      (entry) => entry.token === name && entry.saleEvent
+    )!;
+    const instructions: WatchInstruction[][] = [
+      dlmmLaunchRan(token.pool),
+      ...(await Promise.all(
+        trades.map((trade) => recordedTradeRan(trade, TRADER))
+      )),
+      [
+        benchDlmmRan("dlmm_withdraw_all", token.tokenState),
+        dlmmSwapInstruction({
+          side: "sell",
+          amountIn: BigInt(pull.tokensSold),
+          trader: token.tokenState,
+          account: addressOf(12, 7),
+          pool: token.pool,
+          mint: token.mint,
+        }),
+        dlmmEventRan(eventOf(pull.saleEvent!.bytes)),
+        benchEventRan(),
+      ],
+    ];
+    const transactions = instructions.map((ran, at) => nth(first + at, ran));
+    return { token, trades, transactions };
+  }
+
+  test("life: its twenty-one trades, the newest first, read in two lists and twenty-three transactions", async () => {
+    const w = world();
+    const life = await recordedHistory("life", 0);
+    for (const transaction of life.transactions)
+      w.node.add(life.token.pool, transaction);
+    const page = await w.trades.newest({ ...life.token, moved: 1n });
+    expect(life.trades).toHaveLength(21);
+    expect(page).toEqual({
+      // The nth trade is the transaction after the launch's n.
+      trades: life.trades
+        .map((trade, at) => {
+          const n = 1 + at;
+          const buy = trade.side === "buy";
+          return {
+            signature: signatureOf(n),
+            ordinal: 0,
+            slot: BigInt(1_000 + n),
+            blockTime: START + n,
+            side: trade.side as "buy" | "sell",
+            lamports: BigInt(buy ? trade.amountIn : trade.amountOut!),
+            tokens: BigInt(buy ? trade.amountOut! : trade.amountIn),
+            sqrtPriceAfter: BigInt(trade.after!.sqrtPrice),
+            trader: TRADER,
+          };
+        })
+        .reverse(),
+      // The list was read to its end: there is nothing before these.
+      older: null,
+      readAt: NOW / 1000,
+      stale: false,
+    });
+    expect(page!.trades.map(told)).toEqual(
+      [...life.trades].reverse().map(recordedTold)
+    );
+    // The pool's list, then what lies before its oldest entry: nothing.
+    expect(w.node.calls.lists).toEqual([
+      { pool: life.token.pool, before: null, limit: TRADES_LIST_PAGE },
+      {
+        pool: life.token.pool,
+        before: life.transactions[0].signature,
+        limit: TRADES_LIST_PAGE,
+      },
+    ]);
+    // Each of the twenty-three once, the newest first.
+    expect(w.node.calls.fetched).toEqual(
+      [...life.transactions].reverse().map(({ signature }) => signature)
+    );
+  });
+
+  test("thin beside it: its own four, and neither token's list holds the other's", async () => {
+    const w = world();
+    const life = await recordedHistory("life", 0);
+    const thin = await recordedHistory("thin", 100);
+    for (const { token, transactions } of [life, thin])
+      for (const transaction of transactions)
+        w.node.add(token.pool, transaction);
+    const lifes = await w.trades.newest({ ...life.token, moved: 1n });
+    const thins = await w.trades.newest({ ...thin.token, moved: 1n });
+    expect(thins!.trades.map(told)).toEqual(
+      [...thin.trades].reverse().map(recordedTold)
+    );
+    expect(thins!.trades.map(({ signature }) => signature)).toEqual(
+      thin.transactions
+        .slice(1, -1)
+        .reverse()
+        .map(({ signature }) => signature)
+    );
+    expect(lifes!.trades).toHaveLength(21);
+    // life's pool asked for under thin's mint is another token's list.
+    w.node.took();
+    const mixed = await w.trades.newest({
+      mint: thin.token.mint,
+      pool: life.token.pool,
+      moved: 1n,
+    });
+    expect(mixed!.trades).toHaveLength(21);
     expect(w.node.took().lists).toBe(2);
   });
 });
@@ -2009,9 +2848,11 @@ describe("a cursor", () => {
 
   test("a signature that isn't in the token's list, or a place the transaction doesn't have, is none either", async () => {
     const { w } = await paged();
+    const other = tokenOf(2);
+    w.node.add(other.pool, tradeAt(4_001, other.pool));
     for (const bad of [
       // A real signature of another pool's, and one of nothing.
-      `${TT15_BUY.signature}:0`,
+      `${signatureOf(4_001)}:0`,
       `${signatureOf(4_000)}:0`,
       // In the pool's list, and not read yet: nothing a page could have named.
       `${signatureOf(5)}:0`,

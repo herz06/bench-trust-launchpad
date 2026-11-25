@@ -8,15 +8,23 @@
  */
 import { describe, expect, test } from "bun:test";
 import record from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
-import { dlmmLaunchTemplate } from "../dlmm/launch-template";
-import { TOTAL_SUPPLY } from "../launch-template";
+import {
+  dlmmLaunchTemplate,
+  dlmmOpeningSqrtPrice,
+  dlmmPresaleTokens,
+} from "../dlmm/launch-template";
+import { VECTORS } from "../dlmm/test-pools";
+import { presaleFee, TOTAL_SUPPLY } from "../launch-template";
 import { tokenMarketCapLamports } from "./numbers";
 import { projectedOpening, saleStartingMarketCap } from "./sale";
+import { supplyShareLabel } from "./token-page";
 
 const SOL = 1_000_000_000n;
 /** The record's launches were made at 100 SOL (dlmm_vectors.rs: open_launches_at_100_sol), in pools of tick spacing 32. */
 const M0 = 100n * SOL;
 const SPACING = record.template.tickSpacing;
+/** Where a token starts there: the floor's market cap, 100.017488818 SOL. */
+const START = 100_017_488_818n;
 
 describe("what a launch on DLMM Pro would open at", () => {
   test("every launch the real program made: exactly the tokens its trusted sale bought, and the market cap where it left the pool", () => {
@@ -67,6 +75,145 @@ describe("what a launch on DLMM Pro would open at", () => {
     // The sale's 1.5% fee is rounded up: of 66 lamports it takes 1, and 65
     // reach the pool.
     expect(projectedOpening(M0, 66n, SPACING).tokens).toBeGreaterThan(0n);
+  });
+
+  test("the template's own numbers, for every template Meteora's SDK worked out: the tokens the sale buys, and the market cap at the price after that buy", () => {
+    let some = 0;
+    for (const vector of VECTORS.templates) {
+      const m0 = BigInt(vector.startingMarketCap);
+      const template = dlmmLaunchTemplate(m0, vector.tickSpacing);
+      // The template is the SDK's: its floor, and the liquidity that holds
+      // the whole supply from there.
+      expect([template.floorSqrtPrice, template.launchLiquidity]).toEqual([
+        BigInt(vector.floorSqrtPrice),
+        BigInt(vector.launchLiquidity),
+      ]);
+      // With nothing committed: the floor's market cap itself, no tokens.
+      expect(projectedOpening(m0, 0n, vector.tickSpacing)).toEqual({
+        marketCapLamports: BigInt(vector.snappedStartingMarketCap),
+        tokens: 0n,
+      });
+      for (const committed of [
+        1_000_000n,
+        20_000_000n,
+        SOL,
+        2n * SOL,
+        123_456_789_012n,
+        10_000n * SOL,
+      ]) {
+        expect(projectedOpening(m0, committed, vector.tickSpacing)).toEqual({
+          tokens: dlmmPresaleTokens(template, committed),
+          marketCapLamports: tokenMarketCapLamports(
+            dlmmOpeningSqrtPrice(template, committed)
+          ),
+        });
+        some++;
+      }
+    }
+    expect(some).toBeGreaterThan(100);
+  });
+
+  test("a sale the fee leaves nothing of opens at the start too; from the first lamport that reaches the pool it opens above", () => {
+    // 1.5% of one lamport, rounded up, is the lamport.
+    expect(presaleFee(1n)).toBe(1n);
+    expect(projectedOpening(M0, 1n, SPACING)).toEqual({
+      marketCapLamports: START,
+      tokens: 0n,
+    });
+    expect(presaleFee(2n)).toBe(1n);
+    const first = projectedOpening(M0, 2n, SPACING);
+    expect(first.marketCapLamports > START).toBe(true);
+    expect(first.tokens > 0n).toBe(true);
+    // The least a sale can hold: one deposit of the 0.001 SOL minimum, as
+    // the real program launched it (launches[0]).
+    expect(record.launches[0].presaleLamports).toBe("1000000");
+    expect(projectedOpening(M0, 1_000_000n, SPACING)).toEqual({
+      marketCapLamports: 100_019_458_828n,
+      tokens: 206_811_793n,
+    });
+  });
+
+  test("it follows the docs' curve from the floor's market cap M: (M + S)^2 / M and S / (M + S), with S what reaches the pool after the 1.5% fee", () => {
+    expect(saleStartingMarketCap(M0, SPACING)).toBe(START);
+    const off = (a: bigint, b: bigint) => (a > b ? a - b : b - a);
+    for (const committed of [
+      2n,
+      SOL / 100n,
+      SOL,
+      2n * SOL,
+      50n * SOL,
+      500n * SOL,
+      10_000n * SOL,
+    ]) {
+      const net = committed - presaleFee(committed);
+      const { marketCapLamports, tokens } = projectedOpening(
+        M0,
+        committed,
+        SPACING
+      );
+      const curveCap = ((START + net) * (START + net)) / START;
+      const curveTokens = (TOTAL_SUPPLY * net) / (START + net);
+      // Within one part in 10^10 of the formulas, on either side: the
+      // floor's price is a rounded square root and its market cap is
+      // rounded down too, which near the start can put the projection a
+      // lamport or a few base units on the other side of the curve. The
+      // range has a top, the top of DLMM Pro's grid, which further up
+      // gives a hair more tokens and a hair less market cap.
+      expect(off(marketCapLamports, curveCap) * 10n ** 10n <= curveCap).toBe(
+        true
+      );
+      expect(off(tokens, curveTokens) * 10n ** 10n <= curveTokens).toBe(true);
+    }
+    // 317 base units more than the curve on a 10,000 SOL sale.
+    const large = 10_000n * SOL - presaleFee(10_000n * SOL);
+    expect(
+      projectedOpening(M0, 10_000n * SOL, SPACING).tokens -
+        (TOTAL_SUPPLY * large) / (START + large)
+    ).toBe(317n);
+    // A sale as large as the starting market cap, before the fee: just
+    // under four times the start, and just under half the supply.
+    const doubled = projectedOpening(M0, 100n * SOL, SPACING);
+    expect(doubled.marketCapLamports).toBe(394_023_023_690n);
+    expect(doubled.tokens).toBe(10_419_736_882_255n);
+    expect(supplyShareLabel(doubled.tokens.toString())).toBe("49.61%");
+    // A 2 SOL sale: 1.93% of the supply.
+    expect(
+      supplyShareLabel(
+        projectedOpening(M0, 2n * SOL, SPACING).tokens.toString()
+      )
+    ).toBe("1.93%");
+  });
+
+  test("more committed: a higher opening and more tokens, never the whole supply", () => {
+    let last = projectedOpening(M0, 0n, SPACING);
+    for (const committed of [
+      2n,
+      1_000_000n,
+      1_000_002n,
+      SOL,
+      10n * SOL,
+      1_000n * SOL,
+      1_000_000n * SOL,
+    ]) {
+      const next = projectedOpening(M0, committed, SPACING);
+      expect(next.marketCapLamports > last.marketCapLamports).toBe(true);
+      expect(next.tokens > last.tokens).toBe(true);
+      expect(next.tokens < TOTAL_SUPPLY).toBe(true);
+      last = next;
+    }
+    // Lamport by lamport it never falls: a lamport the fee's rounding
+    // takes changes nothing, every other one raises both.
+    let before = projectedOpening(M0, 999_900n, SPACING);
+    for (let committed = 999_901n; committed <= 1_000_100n; committed++) {
+      const next = projectedOpening(M0, committed, SPACING);
+      expect(next.marketCapLamports >= before.marketCapLamports).toBe(true);
+      expect(next.tokens >= before.tokens).toBe(true);
+      before = next;
+    }
+    // 0.001 SOL and a lamport: the lamport is the fee's.
+    expect(projectedOpening(M0, 1_000_001n, SPACING)).toEqual(
+      projectedOpening(M0, 1_000_000n, SPACING)
+    );
   });
 
   test("more committed: never a lower opening, never fewer tokens, never the whole supply", () => {

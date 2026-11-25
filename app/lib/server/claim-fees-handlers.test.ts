@@ -20,14 +20,15 @@ import {
   CLAIM_FEES_FEE_LAMPORTS,
   type ClaimFeesDependencies,
 } from "./claim-fees-relay";
-import { hold, RENT, setup, WSOL_RENT } from "./test-claim-fees";
+import { FEES, hold, RENT, WSOL_RENT } from "./test-claim-fees";
+import { setupDlmmClaim } from "./test-dlmm-claim-fees";
 import { decode, MEMBER, newKeys, signAs } from "./test-pull";
 
 const ORIGIN = "http://localhost:3002";
 const OTHER = "22222222-2222-4222-8222-222222222222";
 
 type SessionUser = { id: string; xUserId: string };
-type World = Awaited<ReturnType<typeof setup>>;
+type World = Awaited<ReturnType<typeof setupDlmmClaim>>;
 
 let s: World;
 let member: SessionUser | null;
@@ -69,7 +70,7 @@ async function signedClaim(): Promise<string> {
 }
 
 beforeEach(async () => {
-  s = await setup();
+  s = await setupDlmmClaim({ pending: FEES });
   member = { id: MEMBER, xUserId: "x_owner" };
   inNetwork = true;
   errors = [];
@@ -100,7 +101,7 @@ afterEach(() => {
       s.member.address,
       s.payer.address,
       s.mint,
-      s.pool,
+      s.accounts.pool,
     ])
       expect(line).not.toContain(named);
   }
@@ -178,8 +179,8 @@ describe("POST /api/claim-fees/prepare", () => {
     const funded = () => hold(s.chain, s.member.address, RENT);
     const cases: Array<[() => void, number, string]> = [
       [() => (s.state.allowed = false), 429, "rate_limited"],
-      [() => s.chain.accounts.delete(s.accounts.tokenState), 404, "no_token"],
-      [() => s.chain.accounts.delete(s.accounts.launchRecord), 409, "not_live"],
+      [() => s.chain.accounts.delete(s.bench.tokenState), 404, "no_token"],
+      [() => s.chain.accounts.delete(s.bench.launchRecord), 409, "not_live"],
       [() => s.owe(0n), 409, "nothing_to_claim"],
       [() => s.owe(20_000n), 409, "owner_below_rent"],
       [() => (funded(), s.owe(19_998n)), 409, "below_minimum"],
@@ -205,7 +206,7 @@ describe("POST /api/claim-fees/prepare", () => {
       ],
     ];
     for (const [change, status, code] of cases) {
-      s = await setup();
+      s = await setupDlmmClaim({ pending: FEES });
       errors.length = 0;
       change();
       const response = await handleClaimFeesPrepare(post({}), handlerDeps());
@@ -215,7 +216,7 @@ describe("POST /api/claim-fees/prepare", () => {
       };
       expect(body.error.code).toBe(code);
       // The answer names no wallet or token either.
-      for (const named of [s.member.address, s.mint, s.pool, MEMBER])
+      for (const named of [s.member.address, s.mint, s.accounts.pool, MEMBER])
         expect(body.error.message).not.toContain(named);
       expect(errors).toEqual([`[claim-fees] prepare refused: ${code}`]);
     }
@@ -436,11 +437,12 @@ describe("POST /api/claim-fees/relay", () => {
 });
 
 describe("the browser's helper against these handlers", () => {
-  /** What the member's page has read: their wallet, their token and its pool. */
+  /** What the member's page has read: their wallet, their token, its pool and the pool's accounts its DLMM Pro record names. */
   const asked = () => ({
     wallet: s.member.address,
     mint: s.mint,
-    pool: s.pool,
+    pool: s.accounts.pool,
+    dlmm: s.accounts,
   });
 
   /** `fetch` as the member's browser on Bench's page: straight into the handlers. */

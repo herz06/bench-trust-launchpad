@@ -511,6 +511,19 @@ export function asCall(damm: Ran): Call {
   };
 }
 
+/**
+ * A call as it ran, in the shape of test-bench-actions.ts's `Ran`: its
+ * instruction, the lines of its frame, and what it called, in the order the
+ * node lists them. `landed` of such parts gives what `landedCalls` gives.
+ */
+export function asRan(call: Call): Ran {
+  return {
+    instruction: call.instruction,
+    logs: logsOf([call]).logMessages,
+    inner: instructionsOf([call]).slice(1),
+  };
+}
+
 /** What a node gives for a transaction of these calls: its logs, whole, and every instruction that ran. */
 export function landedCalls(calls: readonly Call[]): {
   logMessages: string[];

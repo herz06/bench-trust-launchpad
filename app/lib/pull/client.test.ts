@@ -1,9 +1,11 @@
 /**
  * The pull in the owner's browser: the owner's wallet against what the pull
  * costs it, the passkey's approval, the transaction, the wallet's signature
- * and the one request to Bench, in that order. A software passkey stands in
- * for the browser's, a key pair for the Turnkey session, and a stub for
- * Bench's relay:
+ * and the one request to Bench, in that order. The token is one the real
+ * program launched on DLMM Pro, with its pool's accounts as its DLMM Pro
+ * record names them (anchor/programs/bench/tests/fixtures/dlmm.vectors.json).
+ * A software passkey stands in for the browser's, a key pair for the
+ * Turnkey session, and a stub for Bench's relay:
  *   bun test app/lib/pull
  */
 import { describe, expect, mock, test } from "bun:test";
@@ -26,10 +28,12 @@ import {
   type ReadonlyUint8Array,
   type SignatureBytes,
 } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
   BENCH_PROGRAM_ADDRESS,
-  parseWithdrawAllInstruction,
+  parseDlmmWithdrawAllInstruction,
 } from "../../generated/bench";
+import { dlmmPoolAccountsOf } from "../dlmm/bench-addresses";
 import {
   APPROVAL_LIFETIME,
   pullChallenge,
@@ -51,9 +55,21 @@ import { JITO_TIP_ACCOUNTS, parseTipInstruction } from "./jito";
 
 const ORIGIN = "http://localhost:3002";
 const benchPayer = address("hhMzkDtUqfmHs6ZGUZEkAcsZ2Rq6JfLMjqVgNu6D33t");
-/** TT 10 on devnet and its pool through Bench's devnet config. */
-const mint: Address = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
-const pool: Address = address("HtYzBg2aRvJK6DH51EJ45D37qCfQF8RhAT8K72rMNDkC");
+/** A token the real program launched on DLMM Pro, as the record has it. */
+const TOKEN = vectors.tokens.find((token) => token.name === "life")!;
+const mint: Address = address(TOKEN.mint);
+/** Its pool's accounts as its DLMM Pro record names them: the pull names them too. */
+const ACCOUNTS = await dlmmPoolAccountsOf({
+  pool: address(TOKEN.pool),
+  oracle: address(TOKEN.oracle),
+  reserveX: address(TOKEN.reserveX),
+  reserveY: address(TOKEN.reserveY),
+  position: address(TOKEN.position),
+  positionNftAccount: address(TOKEN.positionNftAccount),
+  tickArrayLower: address(TOKEN.floorTickArray),
+  tickArrayUpper: address(TOKEN.topTickArray),
+});
+const pool: Address = ACCOUNTS.pool;
 /**
  * The chain's clock as the page read it: 2026-11-10 12:00:00 UTC. The
  * device's clock here is 5 minutes ahead of it: by the device's clock an
@@ -134,6 +150,7 @@ function browser(
     chainTime: NOW,
     walletLamports: options.walletLamports ?? 1_000_000_000n,
     walletMinimum: WALLET_MINIMUM,
+    dlmm: ACCOUNTS,
   };
   const fetchImpl: FetchLike = async (path, init) => {
     order.push("bench");
@@ -210,8 +227,8 @@ describe("pulling in the browser", () => {
     const message = data.slice(113);
     expect(Array.from(key)).toEqual(Array.from(passkey.publicKey));
     expect(await verifyPasskeySignature(key, signature, message)).toBe(true);
-    const parsed = parseWithdrawAllInstruction(
-      pull as Parameters<typeof parseWithdrawAllInstruction>[0]
+    const parsed = parseDlmmWithdrawAllInstruction(
+      pull as Parameters<typeof parseDlmmWithdrawAllInstruction>[0]
     );
     expect(parsed.data.approval).toEqual({
       expiresAt,
@@ -220,6 +237,14 @@ describe("pulling in the browser", () => {
     expect(parsed.accounts.owner.address).toBe(owner);
     expect(parsed.accounts.mint.address).toBe(mint);
     expect(parsed.accounts.pool.address).toBe(pool);
+    // The pool's own accounts, as the token's DLMM Pro record names them.
+    expect(parsed.accounts.position.address).toBe(ACCOUNTS.position);
+    expect(parsed.accounts.tickArrayLower.address).toBe(
+      ACCOUNTS.tickArrayLower
+    );
+    expect(parsed.accounts.tickArrayUpper.address).toBe(
+      ACCOUNTS.tickArrayUpper
+    );
   });
 
   test("the expiry follows the chain's clock, whatever the device's says", async () => {
@@ -227,8 +252,8 @@ describe("pulling in the browser", () => {
       const b = browser();
       await pullLiquidity(b.input, { ...b.deps, now: () => deviceMs });
       const { instructions } = decode(b.posted[0].transaction);
-      const parsed = parseWithdrawAllInstruction(
-        instructions[1] as Parameters<typeof parseWithdrawAllInstruction>[0]
+      const parsed = parseDlmmWithdrawAllInstruction(
+        instructions[1] as Parameters<typeof parseDlmmWithdrawAllInstruction>[0]
       );
       expect(parsed.data.approval.expiresAt).toBe(NOW + 240n);
     }

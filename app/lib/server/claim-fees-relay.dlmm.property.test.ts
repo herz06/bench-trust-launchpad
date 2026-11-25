@@ -456,7 +456,13 @@ async function oneCase(
   return SURVEY ? null : report;
 }
 
-const RUNS_PER_KIND = 6;
+/**
+ * Cases of each kind of change, by default. A quarter of the owners drawn
+ * are dave, whose opened pool has nothing waiting: every claim of his is
+ * refused before it is read. Eight runs give the three others six, as many
+ * as each change has where every owner can claim.
+ */
+const RUNS_PER_KIND = 8;
 
 describe("the claim relay for a token on DLMM Pro, against what it may sign", () => {
   for (const { name: kind, arbitrary } of CHANGE_CASES) {
@@ -487,7 +493,8 @@ describe("the claim relay for a token on DLMM Pro, against what it may sign", ()
             if (wrong) throw new Error(wrong);
           }
         ),
-        propertyOptions(50)
+        // About 50 of them fall to the three owners who can claim (see RUNS_PER_KIND).
+        propertyOptions(67)
       );
     },
     PROPERTY_TIMEOUT_MS

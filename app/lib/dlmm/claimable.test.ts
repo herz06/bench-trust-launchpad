@@ -322,6 +322,21 @@ describe("what a slot is owed, by hand", () => {
       tokens: 5n,
       lamports: 3_011n,
     });
+    // The token's growth earns the same way: 2 base units a unit (0 to 2).
+    expect(pendingFees(slot, { x: 2n * Q, y: 10n * Q })).toEqual({
+      tokens: 2_005n,
+      lamports: 3_011n,
+    });
+    // Without anything pending, only what the liquidity earned.
+    expect(
+      pendingFees(
+        { ...slot, feePendingX: 0n, feePendingY: 0n },
+        {
+          x: 2n * Q,
+          y: 10n * Q,
+        }
+      )
+    ).toEqual({ tokens: 2_000n, lamports: 3_000n });
   });
 
   test("rounded down, per token", () => {
@@ -331,6 +346,23 @@ describe("what a slot is owed, by hand", () => {
       tokens: 0n,
       lamports: 1n,
     });
+    // On 10 units, a hair under a lamport in all is nothing yet; a hair
+    // over it is one.
+    const ten = slotWith({ unlockedLiquidity: 10n });
+    expect(pendingFees(ten, { x: 0n, y: Q / 10n - 1n }).lamports).toBe(0n);
+    expect(pendingFees(ten, { x: 0n, y: Q / 10n + 1n }).lamports).toBe(1n);
+    expect(pendingFees(ten, { x: Q / 10n + 1n, y: 0n }).tokens).toBe(1n);
+  });
+
+  test("without liquidity nothing is earned, only what is pending", () => {
+    const inside = { x: 1_000n * Q, y: 1_000n * Q };
+    expect(pendingFees(slotWith({}), inside)).toEqual({
+      tokens: 0n,
+      lamports: 0n,
+    });
+    expect(
+      pendingFees(slotWith({ feePendingX: 5n, feePendingY: 11n }), inside)
+    ).toEqual({ tokens: 5n, lamports: 11n });
   });
 
   test("liquidity locked for good and liquidity vesting earn like the rest; what vesting released isn't counted twice", () => {

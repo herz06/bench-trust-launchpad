@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { getBase64Encoder } from "@solana/kit";
 import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
 import { decodeDammPool, type DammPool } from "../damm-pool";
+import { MAX_SQRT_PRICE } from "../dlmm/program";
+import { poolNamed } from "../dlmm/test-pools";
 import {
   DAMM_MAX_SQRT_PRICE,
   launchTemplate,
@@ -54,6 +56,16 @@ const poolAt = (sqrtPrice: bigint, outside = 0n): DammPool =>
  * of the sqrt price: sqrtPrice = sqrtMinPrice * (1 + S / M0).
  */
 const sqrtPriceWith = (s: bigint) => (template.sqrtMinPrice * (M0 + s)) / M0;
+
+/**
+ * Prices of DLMM Pro pools, for the functions that take any pool's price:
+ * a token's starting price, the floor DLMM Pro's grid puts nearest the
+ * template's 100 SOL (the made-up pool "fresh" of Meteora's SDK,
+ * app/lib/dlmm/test-pools.ts), and the price after a buy of 100 SOL from
+ * there (made up as "after-100-sol").
+ */
+const FLOOR_PRICE = poolNamed("fresh").sqrtPrice;
+const PRICE_AFTER_100_SOL = poolNamed("after-100-sol").sqrtPrice;
 
 /** "Trusted with" for the program's launch position in `pool`: no restart owed and an empty vault, unless said otherwise. */
 const trusted = (
@@ -266,10 +278,12 @@ describe("a price at the pool's minimum", () => {
 describe("the price in SOL per whole token", () => {
   test("15 decimal places: ten significant digits at the starting price", () => {
     expect(PRICE_DECIMALS).toBe(15);
-    const price = priceSol(template.sqrtMinPrice);
-    expect(price).toBe("0.000002380952380");
+    // The floor's price, 1,273,057,583,493,198,633 in Q64.64, squared: 100
+    // SOL and a little for 21,000,000 tokens.
+    const price = priceSol(FLOOR_PRICE);
+    expect(price).toBe("0.000004762737562");
     const significant = price.replace(".", "").replace(/^0+/, "");
-    expect(significant).toBe("2380952380");
+    expect(significant).toBe("4762737562");
     expect(significant.length).toBeGreaterThanOrEqual(6);
   });
 
@@ -277,8 +291,9 @@ describe("the price in SOL per whole token", () => {
     // A sqrt price of 1 (2^64 in Q64.64): one lamport per base unit.
     expect(priceSol(1n << 64n)).toBe("0.001000000000000");
     expect(priceSol(1_000n << 64n)).toBe("1000.000000000000000");
-    // With 50 SOL in the position: four times the starting price.
-    expect(priceSol(sqrtPriceWith(50n * SOL))).toBe("0.000009523809523");
+    // After a buy of 100 SOL from the floor, 2,526,800,038,471,000,654 in
+    // Q64.64: about four times the starting price.
+    expect(priceSol(PRICE_AFTER_100_SOL)).toBe("0.000018763001128");
   });
 
   test("rounded down, never up", () => {
@@ -291,6 +306,12 @@ describe("the price in SOL per whole token", () => {
     expect(priceSol(DAMM_MAX_SQRT_PRICE)).toBe(
       "18446050713735950.759526560806235"
     );
+  });
+
+  test("written out in full up to DLMM Pro's highest price", () => {
+    // MAX_SQRT_PRICE of DLMM Pro's interface file, squared.
+    expect(MAX_SQRT_PRICE).toBe(79_226_673_515_401_279_992_447_579_055n);
+    expect(priceSol(MAX_SQRT_PRICE)).toBe("18446050711097703.529776342892403");
   });
 
   test("a negative price is refused", () => {
@@ -330,8 +351,8 @@ describe("dollars", () => {
   });
 
   test("the price in dollars at the starting price", () => {
-    // 0.00000238095... SOL at 163.42 dollars a SOL.
-    expect(priceUsd(template.sqrtMinPrice, 163.42)).toBe("0.000389095");
+    // 0.00000476273... SOL at 163.42 dollars a SOL.
+    expect(priceUsd(FLOOR_PRICE, 163.42)).toBe("0.000778327");
     expect(priceUsd(1n << 64n, 200)).toBe("0.200000");
     expect(priceUsd(0n, 163.42)).toBe("0.00000");
   });
@@ -340,7 +361,7 @@ describe("dollars", () => {
     expect(lamportsToUsd(1n, 163.42)).toBe("0.000000163420");
     expect(lamportsToUsd(1n, 0.0001)).toBe("0.000000000000100000");
     expect(lamportsToUsd(10n ** 30n, 1e6)).toBe(`1${"0".repeat(27)}`);
-    expect(priceUsd(DAMM_MAX_SQRT_PRICE, 163.42)).toBe("3014450000000000000");
+    expect(priceUsd(MAX_SQRT_PRICE, 163.42)).toBe("3014450000000000000");
     // 163.42 / 2^128 / 10^3 is 4.80248 * 10^-40.
     expect(priceUsd(1n, 163.42)).toBe(`0.${"0".repeat(39)}480248`);
 
@@ -367,9 +388,7 @@ describe("dollars", () => {
   test("only a positive, finite rate is a rate", () => {
     for (const usd of [0, -1, NaN, Infinity, -Infinity]) {
       expect(() => lamportsToUsd(SOL, usd)).toThrow("Not a SOL/USD rate");
-      expect(() => priceUsd(template.sqrtMinPrice, usd)).toThrow(
-        "Not a SOL/USD rate"
-      );
+      expect(() => priceUsd(FLOOR_PRICE, usd)).toThrow("Not a SOL/USD rate");
     }
   });
 

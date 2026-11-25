@@ -18,14 +18,10 @@ import {
   type Address,
 } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
-import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
+import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { decodeDlmmPool } from "../dlmm/accounts";
 import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
+import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import type { FinalizedAccount } from "./chain-history";
 import { readFinalizedVaults } from "./index-tokens-runtime";
 
@@ -94,9 +90,8 @@ describe("a DLMM Pro pool's two accounts, at finalized", () => {
 
   test("an account of DLMM Pro that isn't a pool, and a pool's data under another program: null, and nothing thrown", async () => {
     const [{ data, pool }] = launched;
-    const dammPool = bytes(
-      golden.vectors.find((one) => one.note === "1 SOL: sell half back")!.pool
-    );
+    /** One of the pool's tick arrays, as the run recorded it. */
+    const tickArray = bytes(vectors.launches[0].floorTickArray);
     const cases: FinalizedAccount[] = [
       // Another of DLMM Pro's accounts: a pool's bytes with another
       // discriminator.
@@ -111,15 +106,17 @@ describe("a DLMM Pro pool's two accounts, at finalized", () => {
       { owner: DLMM_PRO_PROGRAM_ADDRESS, data: data.slice(0, 700) },
       { owner: DLMM_PRO_PROGRAM_ADDRESS, data: data.slice(0, 100) },
       { owner: DLMM_PRO_PROGRAM_ADDRESS, data: new Uint8Array(0) },
-      // A DAMM v2 pool's bytes under DLMM Pro, and a DLMM Pro pool's under
-      // DAMM v2 or the Token program.
-      { owner: DLMM_PRO_PROGRAM_ADDRESS, data: dammPool },
-      { owner: DAMM_V2_PROGRAM_ADDRESS, data },
+      // A tick array's bytes under DLMM Pro, and a DLMM Pro pool's under
+      // Bench's program or the Token program.
+      { owner: DLMM_PRO_PROGRAM_ADDRESS, data: tickArray },
+      { owner: BENCH_PROGRAM_ADDRESS, data },
       { owner: TOKEN_PROGRAM_ADDRESS, data },
     ];
     for (const account of cases)
       expect(
         await readFinalizedVaults(historyWith(pool, account), pool)
       ).toBeNull();
+    // And no account at all.
+    expect(await readFinalizedVaults(historyWith(pool, null), pool)).toBeNull();
   });
 });

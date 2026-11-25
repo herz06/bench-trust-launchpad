@@ -40,6 +40,7 @@ import {
   buildClaimFeesTransaction,
   CLAIM_FEES_COMPUTE_UNIT_LIMIT,
   CLAIM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+  compileClaimFeesTransaction,
 } from "../claim-fees/transactions";
 import { DLMM_POOL_HEADER_SIZE } from "../dlmm/accounts";
 import {
@@ -67,6 +68,7 @@ import type { PullPageConfig } from "../pull/client";
 import {
   buildPullTransaction,
   buildWithdrawAllInstruction,
+  compilePullTransaction,
   PULL_COMPUTE_UNIT_LIMIT,
   PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
 } from "../pull/transactions";
@@ -218,6 +220,38 @@ describe("the pull, on the token's AMM", () => {
           { payer: PAYER, owner: OWNER, approval: APPROVAL }
         )
       ).rejects.toThrow();
+    // The transaction: exactly the pull's shape (compilePullTransaction)
+    // around DLMM Pro's own instruction and budget.
+    const signed = {
+      signature: {
+        publicKey: passkey.publicKey,
+        signature: new Uint8Array(64),
+        message: new Uint8Array(32),
+      },
+      approval: APPROVAL,
+    };
+    const context = {
+      programId: BENCH_PROGRAM_ADDRESS,
+      benchPayer: PAYER,
+      owner: OWNER,
+      lifetime: LIFETIME,
+      tip: null,
+    };
+    expect(
+      await buildPullTransactionFor({ ...context, ...DLMM_AT }, signed)
+    ).toBe(
+      compilePullTransaction(context, signed, {
+        instruction: await buildDlmmWithdrawAllInstruction({
+          payer: PAYER,
+          owner: OWNER,
+          mint: MINT,
+          accounts: ACCOUNTS,
+          approval: APPROVAL,
+        }),
+        computeUnitLimit: DLMM_PULL_COMPUTE_UNIT_LIMIT,
+        loadedAccountsDataSizeLimit: DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      })
+    );
   });
 });
 
@@ -271,6 +305,26 @@ describe("the fee claim, on the token's AMM", () => {
       await expect(
         claimFeesPlanFor({ ...DLMM_AT, dlmm }, { payer: PAYER, owner: OWNER })
       ).rejects.toThrow();
+    // The transaction: exactly the claim's shape (compileClaimFeesTransaction)
+    // around DLMM Pro's own instruction and budget.
+    const input = { benchPayer: PAYER, owner: OWNER, lifetime: LIFETIME };
+    const viaVenue = await buildClaimFeesTransactionFor({
+      ...input,
+      ...DLMM_AT,
+    });
+    const own = compileClaimFeesTransaction(input, {
+      instruction: await buildDlmmClaimFeesInstruction({
+        payer: PAYER,
+        owner: OWNER,
+        mint: MINT,
+        accounts: ACCOUNTS,
+      }),
+      computeUnitLimit: DLMM_CLAIM_FEES_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: DLMM_FEES_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+    });
+    expect(new Uint8Array(viaVenue.messageBytes)).toEqual(
+      new Uint8Array(own.messageBytes)
+    );
   });
 
   test("the owner's browser signs only the claim of the AMM it read: a DLMM Pro claim for a DLMM Pro token, and no DAMM v2 claim for it, nor the other way round", async () => {
@@ -308,6 +362,60 @@ describe("the fee claim, on the token's AMM", () => {
           tickArrayLower: ACCOUNTS.tickArrayUpper,
           tickArrayUpper: ACCOUNTS.tickArrayLower,
         },
+      })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+  });
+
+  test("the owner's browser signs only the DLMM Pro claim of the pool's accounts it read", async () => {
+    const input = { benchPayer: PAYER, owner: OWNER, lifetime: LIFETIME };
+    const wire = async (dlmm: DlmmPoolAccounts) =>
+      getBase64EncodedWireTransaction(
+        await buildClaimFeesTransactionFor({
+          ...input,
+          venue: { amm: "dlmm", mint: MINT, pool: dlmm.pool },
+          dlmm,
+        })
+      );
+    const asked = {
+      wallet: OWNER,
+      mint: MINT,
+      pool: ACCOUNTS.pool,
+      dlmm: ACCOUNTS,
+    };
+    // It answers the wallet that is to sign: the owner's.
+    expect(await checkPreparedClaim(await wire(ACCOUNTS), asked)).toBe(OWNER);
+    // Each of the pool's accounts the claim names is the one the browser
+    // read: another in any of them is refused, and so are two swapped.
+    for (const name of [
+      "reserveX",
+      "reserveY",
+      "position",
+      "positionNftAccount",
+      "tickArrayLower",
+      "tickArrayUpper",
+    ] as const) {
+      const other: DlmmPoolAccounts = { ...ACCOUNTS };
+      other[name] = SYSTEM;
+      await expect(
+        checkPreparedClaim(await wire(other), asked)
+      ).rejects.toMatchObject({ code: "wrong_transaction" });
+    }
+    await expect(
+      checkPreparedClaim(
+        await wire({
+          ...ACCOUNTS,
+          tickArrayLower: ACCOUNTS.tickArrayUpper,
+          tickArrayUpper: ACCOUNTS.tickArrayLower,
+        }),
+        asked
+      )
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+    // What the browser read is what it holds Bench to: the same claim
+    // against other accounts read is refused too.
+    await expect(
+      checkPreparedClaim(await wire(ACCOUNTS), {
+        ...asked,
+        dlmm: { ...ACCOUNTS, position: SYSTEM },
       })
     ).rejects.toMatchObject({ code: "wrong_transaction" });
   });
@@ -699,6 +807,22 @@ describe("what the owner's browser reads of a token on DLMM Pro", () => {
     expect(loaded.status).toBe("ready");
     if (loaded.status !== "ready") return;
     expect("dlmm" in loaded.input).toBe(false);
+  });
+
+  test("a pause is read only from DLMM Pro's own pool: never from another program's account at the pool's address", async () => {
+    for (const paused of [1, 2, 0x8000]) {
+      const own = await dlmmChain({ paused });
+      expect((await loadPullInput(own.pullReader, CONFIG, OWNER)).status).toBe(
+        "pool-paused"
+      );
+      // The same bytes under another program: no pause read, and the pull
+      // is ready with the pool's accounts.
+      const foreign = await dlmmChain({ paused, poolOwner: SYSTEM });
+      const loaded = await loadPullInput(foreign.pullReader, CONFIG, OWNER);
+      expect(loaded.status).toBe("ready");
+      if (loaded.status !== "ready") return;
+      expect(loaded.input.dlmm).toEqual(ACCOUNTS);
+    }
   });
 });
 

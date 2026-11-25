@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { getBase64Encoder } from "@solana/kit";
-import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
-import { decodeDammPool } from "../damm-pool";
+import { maxSellTokens, quoteSell } from "../dlmm/quote";
+import { poolNamed } from "../dlmm/test-pools";
 import {
   formatFee,
   formatTokens,
@@ -10,7 +9,6 @@ import {
   typedLamports,
   formatTokensFine,
 } from "./amounts";
-import { maxSellTokens, quoteSell } from "./quote";
 
 const SOL = 1_000_000_000n;
 
@@ -99,13 +97,12 @@ describe("lamports as a member would type them", () => {
 });
 
 describe("the tokens to sell for what a member wants to receive", () => {
-  /** A pool at an ordinary price, as the Rust test recorded it before a sale. */
-  const vector = golden.vectors.find(
-    (one) => one.note === "3.25 SOL in: the most the pool can pay for"
-  )!;
-  const pool = decodeDammPool(
-    new Uint8Array(getBase64Encoder().encode(vector.pool))
-  );
+  /**
+   * A launch's pool on DLMM Pro after a buy for 10 SOL, an ordinary price
+   * (app/lib/dlmm/test-pools.ts: the SDK's vectors). DLMM Pro's own quote
+   * is the oracle: tokensForProceeds asks it through app/lib/amm/trade.ts.
+   */
+  const pool = poolNamed("after-10-sol");
   const most = maxSellTokens(pool);
 
   test("the fewest that bring at least that much", () => {
@@ -138,12 +135,10 @@ describe("the tokens to sell for what a member wants to receive", () => {
   });
 
   test("where nobody can sell, there is no sale", () => {
-    const bottom = golden.vectors.find(
-      (one) => one.note === "at the minimum: sell 1 base units"
-    )!;
-    const empty = decodeDammPool(
-      new Uint8Array(getBase64Encoder().encode(bottom.pool))
-    );
+    // As launched, before the trusted sale's buy: the price on the floor,
+    // and no SOL in the pool to pay a sale with.
+    const empty = poolNamed("fresh");
+    expect(maxSellTokens(empty)).toBe(0n);
     expect(tokensForProceeds(empty, 1n, 10n ** 12n)).toBeNull();
   });
 });

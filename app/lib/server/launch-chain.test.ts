@@ -6,12 +6,15 @@ import {
   AccountRole,
   address,
   getAddressDecoder,
+  getAddressEncoder,
   getBase58Decoder,
   getBase58Encoder,
+  getProgramDerivedAddress,
   getU64Decoder,
   type Address,
 } from "@solana/kit";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   CLOSE_SALE_DISCRIMINATOR,
@@ -72,6 +75,15 @@ const PAYER = address("HnbaK9jQPW4SJ5iHxAZ5fkLQ6ZvdCxWo6iVd6eam6eHN");
 
 const startsWith = (data: ArrayLike<number>, prefix: ArrayLike<number>) =>
   Array.from(prefix).every((byte, i) => data[i] === byte);
+
+/** The program's account of `mint` under the text `seed` (its launch record, its vaults), derived here from the raw seeds. */
+const benchAccountOf = async (seed: string, mint: Address) =>
+  (
+    await getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [new TextEncoder().encode(seed), getAddressEncoder().encode(mint)],
+    })
+  )[0];
 
 describe("effectivePhase", () => {
   test("a close counts as open again once it's 7 days old", () => {
@@ -182,9 +194,13 @@ describe("the close, launch and payout instructions", () => {
       mint: MINT,
       pairs,
     });
-    // A payout names no address that follows from the DAMM v2 config: the
-    // three it names are the ones the launch's own list has for the mint.
-    const a = await findLaunchAddresses({ mint: MINT, dammConfig: CONFIG });
+    // Of the token's own accounts a payout names three, each from the mint
+    // alone: its launch record, its payout vault and its token vault.
+    const [launchRecord, payoutVault, tokenVault] = await Promise.all([
+      benchAccountOf("launch", MINT),
+      benchAccountOf("payout_vault", MINT),
+      benchAccountOf("token_vault", MINT),
+    ]);
     const [global] = await findGlobalPda();
     const [tokenState] = await findTokenStatePda({ owner: OWNER });
     const W = AccountRole.WRITABLE;
@@ -195,9 +211,9 @@ describe("the close, launch and payout instructions", () => {
       [global, R],
       [PAYER, W],
       [tokenState, R],
-      [a.launchRecord, W],
-      [a.payoutVault, W],
-      [a.tokenVault, W],
+      [launchRecord, W],
+      [payoutVault, W],
+      [tokenVault, W],
       [TOKEN_PROGRAM_ADDRESS, R],
       [pairs[0].ticket, W],
       [pairs[0].destination, W],
@@ -271,6 +287,8 @@ function launchRecordData(fields: {
   position?: Address;
   tokensBought?: bigint;
   restartPending?: boolean;
+  /** The AMM the record names. Default: DAMM v2 (0). */
+  amm?: number;
 }): Uint8Array {
   return Uint8Array.from(
     getLaunchRecordEncoder().encode({
@@ -286,7 +304,7 @@ function launchRecordData(fields: {
       restartPending: fields.restartPending ?? false,
       pulls: fields.restartPending ? 1 : 0,
       lastPullAt: fields.restartPending ? 1_800_001_000n : 0n,
-      amm: 0,
+      amm: fields.amm ?? 0,
       reserved: new Uint8Array(50),
     })
   );
@@ -360,6 +378,47 @@ describe("reading one token's accounts", () => {
       position: addressOf(8),
       tokensBought: 796_036_174_716n,
       unpaidTickets: 3,
+    });
+  });
+
+  test('the launch record: at ["launch", mint], from the mint alone; null until the token is live', async () => {
+    const chain = createFakeChain();
+    const record = await findLaunchRecordAddress(MINT);
+    expect(record).toBe(await benchAccountOf("launch", MINT));
+    expect(await findLaunchRecordAddress(MINT, OTHER_PROGRAM)).not.toBe(record);
+
+    expect(await readLaunchRecord(chain.reader, MINT)).toBeNull();
+    // Lamports someone sent to the address aren't a record.
+    chain.set({
+      address: record,
+      owner: address("11111111111111111111111111111111"),
+      lamports: 5_000n,
+      executable: false,
+      data: new Uint8Array(0),
+    });
+    expect(await readLaunchRecord(chain.reader, MINT)).toBeNull();
+
+    // A record as `dlmm_launch` writes it.
+    chain.set({
+      address: record,
+      owner: BENCH_PROGRAM_ADDRESS,
+      lamports: rentFor(191),
+      executable: false,
+      data: launchRecordData({
+        mint: MINT,
+        unpaidTickets: 3,
+        pool: addressOf(7),
+        position: addressOf(8),
+        amm: AMM_DLMM_PRO,
+      }),
+    });
+    expect(await readLaunchRecord(chain.reader, MINT)).toMatchObject({
+      mint: MINT,
+      pool: addressOf(7),
+      position: addressOf(8),
+      tokensBought: 796_036_174_716n,
+      unpaidTickets: 3,
+      amm: AMM_DLMM_PRO,
     });
   });
 

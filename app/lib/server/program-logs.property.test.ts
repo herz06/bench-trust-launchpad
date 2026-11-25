@@ -33,12 +33,14 @@ import {
 import { dataLine, truncated } from "../chain/test-runtime";
 import { propertyOptions, propertyTimeout } from "../property-testing";
 import { readBenchEvents } from "./program-logs";
+import { benchTransactionArb, landedOf } from "./test-bench-runtime";
+import { dlmmNames } from "./test-dlmm-actions";
 import {
-  benchTransactionArb,
-  landedOf,
+  dlmmTransactionArb,
+  landedDlmm,
   MINT,
   OTHER_MINT,
-} from "./test-bench-runtime";
+} from "./test-dlmm-runtime";
 
 /** Generated transactions take a while on a busy machine: each test gets this long. */
 const SLOW = propertyTimeout(30_000);
@@ -184,6 +186,35 @@ describe("Bench's own events (readBenchEvents)", () => {
       // So the look-alikes the first property passes over are there: in
       // one transaction in ten at least.
       expect(tried * 10 >= options.numRuns!).toBe(true);
+    },
+    SLOW
+  );
+});
+
+/** Transactions with DLMM Pro's instructions and no DAMM v2 instruction. */
+const dlmmTransactions = dlmmTransactionArb(await dlmmNames());
+
+describe("DLMM Pro's transactions (readBenchEvents)", () => {
+  test(
+    "whole logs: none of the four, whatever look-alikes other programs write; cut off: not readable, and none either",
+    () => {
+      fc.assert(
+        fc.property(dlmmTransactions, fc.nat(), (transaction, pick) => {
+          const { logMessages } = landedDlmm(transaction);
+          // DLMM Pro's instructions write their events as calls of the
+          // program to itself, never as lines of their own.
+          for (const mint of [undefined, MINT, OTHER_MINT])
+            expect(readBenchEvents(logMessages, { mint })).toEqual({
+              events: [],
+              readable: true,
+            });
+          const kept = pick % (logMessages.length + 1);
+          expect(
+            readBenchEvents(truncated(logMessages, kept), { mint: MINT })
+          ).toEqual({ events: [], readable: false });
+        }),
+        propertyOptions(300)
+      );
     },
     SLOW
   );

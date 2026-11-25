@@ -168,6 +168,52 @@ describe("a DLMM Pro pool, asked of its AMM", () => {
   test("DAMM v2's pools have no largest buy: their price rises as far as SOL is paid in", () => {
     for (const pool of RECORDED_POOLS) expect(maxBuyOn(pool)).toBeNull();
   });
+
+  test("the record holds pools of every kind the box meets, each read as DLMM Pro's", () => {
+    // Launches, trades on both sides of the arrays' boundary, a crossed
+    // floor, pulled pools.
+    expect(RECORDED.length).toBeGreaterThan(40);
+    expect(
+      RECORDED.some((pool) => pool.tickCurrent < pool.floor.tick)
+    ).toBeTrue();
+    const arrayOf = (pool: DlmmBenchPool) =>
+      tickArrayIndexOf(pool.tickCurrent, pool.tickSpacing);
+    expect(
+      RECORDED.some((pool) => arrayOf(pool) === pool.floor.tickArrayIndex)
+    ).toBeTrue();
+    expect(
+      RECORDED.some((pool) => arrayOf(pool) > pool.floor.tickArrayIndex)
+    ).toBeTrue();
+    for (const pool of ALL) {
+      expect(isDlmmPool(pool)).toBeTrue();
+      expect(pool.amm).toBe("dlmm");
+    }
+  });
+
+  test("on every pool of the vectors and the record the fee, both quotes and the most that can be sold are DLMM Pro's own", () => {
+    let bought = 0;
+    let sold = 0;
+    for (const pool of ALL) {
+      expect(feeNumeratorOn(pool)).toBe(feeNumerator(pool));
+      const most = maxSellTokens(pool);
+      expect(maxSellTokensOn(pool)).toBe(most);
+      const limit = buyLimitSqrtPrice(pool);
+      for (const amount of [...AMOUNTS, most, most + 1n]) {
+        const sale = quoteSellOn(pool, amount);
+        expect(sale).toEqual(quoteSell(pool, amount));
+        if (sale) sold += 1;
+        // A buy as DLMM Pro fills it, below the tick under the top: Bench
+        // quotes none that ends there or above it.
+        const own = quoteBuy(pool, amount);
+        const buy = quoteBuyOn(pool, amount);
+        expect(buy).toEqual(own && own.nextSqrtPrice < limit ? own : null);
+        if (buy) bought += 1;
+      }
+    }
+    // Not only pools and amounts without a quote.
+    expect(bought).toBeGreaterThan(0);
+    expect(sold).toBeGreaterThan(0);
+  });
 });
 
 describe("the price no buy on Bench reaches", () => {
@@ -326,6 +372,8 @@ describe("the largest buy", () => {
 
 describe("a DLMM Pro pool's depth", () => {
   test("its range's virtual SOL at the price, liquidity × √P / 2^64, rounded down, on every pool of the vectors and the record", () => {
+    // 100.01748882 SOL: a launch's pool as launched, on its floor.
+    expect(depthOn(poolNamed("fresh"))).toBe(100_017_488_820n);
     for (const pool of ALL) {
       expect(depthOn(pool)).toBe((pool.liquidity * pool.sqrtPrice) >> 64n);
       expect(depthOn(pool)).toBeGreaterThan(0n);

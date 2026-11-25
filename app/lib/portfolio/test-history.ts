@@ -21,6 +21,7 @@ import {
   WITHDRAW_ALL_DISCRIMINATOR,
 } from "../../generated/bench";
 import { payoutVaultsOf } from "../chain/payouts";
+import { DLMM_SIDE, dlmmSwapRan } from "../chain/test-dlmm-swaps";
 import {
   toChainTransaction,
   type ChainTransaction,
@@ -37,7 +38,7 @@ import type { HistoryEntry, TokenHistoryReader } from "./history";
 
 /**
  * A made-up chain for the portfolio's tests: token accounts, transactions
- * that move their tokens the way DAMM v2's swaps, Bench's payouts and the
+ * that move their tokens the way DLMM Pro's swaps, Bench's payouts and the
  * Token program's transfers do, each landed as a node gives it with the
  * "json" encoding (its accounts, every instruction that ran, its logs, and
  * the token balances before and after with their mints and owners), and
@@ -45,10 +46,15 @@ import type { HistoryEntry, TokenHistoryReader } from "./history";
  * node does: newest first, `before` and `until` exclusive, at most `limit`
  * entries. No network.
  *
- * The bytes are the real ones: DAMM v2's instruction and `EvtSwap2` laid
- * out by its IDL (anchor/idls/cp_amm.json), Bench's payout by the
- * generated client's discriminator, its `PaidOut` event by the generated
- * encoder, the Token program's transfers by its own tags.
+ * The bytes are the real ones: DLMM Pro's `swap` and `EvtSwap` laid out by
+ * its interface file (app/lib/chain/test-dlmm-swaps.ts), Bench's payout by
+ * the generated client's discriminator, its `PaidOut` event by the
+ * generated encoder, the Token program's transfers by its own tags.
+ *
+ * And DAMM v2's swaps (`swapRan`, `benchSwapRan`: its instruction and
+ * `EvtSwap2` laid out by its IDL, anchor/idls/cp_amm.json), for the tests
+ * of what is DAMM v2's own until DAMM v2 leaves the app; a swap of the
+ * chain is DAMM v2's only where it names DAMM v2's instruction.
  */
 
 // ---------------------------------------------------------------- names
@@ -100,6 +106,24 @@ export function poolVaultOf(mint: Address): Address {
   }
   return vault;
 }
+
+/**
+ * The pool's reserve of `mint` on DLMM Pro, where a buy's tokens come from
+ * and a sale's go: DLMM_SIDE.reserveX for MINT, another for each other
+ * mint (a token account holds one mint).
+ */
+const reserves = new Map<Address, Address>();
+export function reserveOf(mint: Address): Address {
+  if (mint === MINT) return DLMM_SIDE.reserveX;
+  let reserve = reserves.get(mint);
+  if (!reserve) {
+    reserve = addressOf(21, 100 + reserves.size);
+    reserves.set(mint, reserve);
+  }
+  return reserve;
+}
+/** The pool's reserve of MINT. */
+export const RESERVE = reserveOf(MINT);
 
 /** The trader's wrapped-SOL account: its SOL isn't the token's, so no balance of it is kept. */
 const TRADERS_SOL = addressOf(5, 5);
@@ -206,7 +230,11 @@ export type MadeSwap = {
   pool?: Address;
   /** The pool's token. Default: MINT. */
   mint?: Address;
-  /** Default: `swap2`. */
+  /**
+   * DAMM v2's instruction: given, the swap is DAMM v2's (swapRan's default
+   * is `swap2`). Without it, tradeTop and the chain's buys and sales swap
+   * on DLMM Pro.
+   */
   instruction?: "swap" | "swap2";
 };
 
@@ -513,7 +541,13 @@ export class TestChain {
   slot = 400_000_000n;
 
   constructor() {
-    // The pool's and the payout vault's tokens, from before any history read.
+    // The pool's and the payout vault's tokens, from before any history
+    // read: the pool's reserve on DLMM Pro, and its vault on DAMM v2.
+    this.tokens.set(RESERVE, {
+      mint: MINT,
+      owner: DLMM_SIDE.poolAuthority,
+      amount: 10n ** 18n,
+    });
     this.tokens.set(DAMM.tokenVault, {
       mint: MINT,
       owner: DAMM.poolAuthority,
@@ -526,7 +560,19 @@ export class TestChain {
     });
   }
 
-  /** The pool's token vault of `mint`, with tokens in it from before any history read. */
+  /** The pool's reserve of `mint` on DLMM Pro, with tokens in it from before any history read. */
+  reserve(mint: Address): Address {
+    const reserve = reserveOf(mint);
+    if (!this.tokens.has(reserve))
+      this.tokens.set(reserve, {
+        mint,
+        owner: DLMM_SIDE.poolAuthority,
+        amount: 10n ** 18n,
+      });
+    return reserve;
+  }
+
+  /** The pool's token vault of `mint` on DAMM v2, with tokens in it from before any history read. */
   vault(mint: Address): Address {
     const vault = poolVaultOf(mint);
     if (!this.tokens.has(vault))
@@ -536,6 +582,12 @@ export class TestChain {
         amount: 10n ** 18n,
       });
     return vault;
+  }
+
+  /** The pool's account of the swap's mint that the swap moves tokens out of and into. */
+  private poolAccount(swap: Omit<MadeSwap, "side">): Address {
+    const mint = swap.mint ?? MINT;
+    return swap.instruction ? this.vault(mint) : this.reserve(mint);
   }
 
   /** What `account` holds now: 0 where it isn't a token account. */
@@ -705,7 +757,7 @@ export class TestChain {
     const owner = this.tokens.get(swap.account)?.owner ?? swap.trader;
     const create = !this.tokens.has(swap.account);
     const mint = swap.mint ?? MINT;
-    const vault = this.vault(mint);
+    const vault = this.poolAccount(swap);
     return this.land({
       payer: swap.trader,
       instructions: [
@@ -733,7 +785,7 @@ export class TestChain {
     made: Partial<Made> & { close?: boolean } = {}
   ): Signature {
     const { close, ...rest } = made;
-    const vault = this.vault(swap.mint ?? MINT);
+    const vault = this.poolAccount(swap);
     return this.land({
       payer: swap.trader,
       instructions: [
@@ -833,9 +885,32 @@ export class TestChain {
   }
 }
 
-/** A swap as one of the transaction's own instructions, with what it called. */
+/**
+ * A swap as DLMM Pro runs it and the node lists it
+ * (app/lib/chain/test-dlmm-swaps.ts): the instruction, its two transfers
+ * and its event, the token moving out of or into the pool's reserve of the
+ * mint.
+ */
+export function dlmmSwapOf(made: MadeSwap): WatchInstruction[] {
+  const mint = made.mint ?? MINT;
+  return dlmmSwapRan({
+    side: made.side,
+    lamports: made.lamports,
+    tokens: made.tokens,
+    trader: made.trader,
+    account: made.account,
+    pool: made.pool ?? POOL,
+    mint,
+    reserveX: reserveOf(mint),
+  });
+}
+
+/**
+ * A swap as one of the transaction's own instructions, with what it
+ * called: DLMM Pro's, or DAMM v2's where the swap names its instruction.
+ */
 export function tradeTop(swap: MadeSwap): Top {
-  const [ran, ...called] = swapRan(swap);
+  const [ran, ...called] = swap.instruction ? swapRan(swap) : dlmmSwapOf(swap);
   return { ran, called };
 }
 

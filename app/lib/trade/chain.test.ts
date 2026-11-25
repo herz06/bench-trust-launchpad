@@ -1,12 +1,11 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import {
   getAddressEncoder,
-  getBase64Encoder,
   getProgramDerivedAddress,
   type Address,
 } from "@solana/kit";
-import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findTokenNumberPda,
@@ -18,9 +17,8 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
-import { decodeDammPool } from "../damm-pool";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
 import {
-  DAMM_V2_PROGRAM_ADDRESS,
   TOKEN_2022_PROGRAM_ADDRESS,
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
@@ -34,6 +32,7 @@ import {
   type TradeChainReader,
 } from "./chain";
 import { findReferralAccount } from "./referral";
+import { RECORDED_TRADES, recordedPoolAs } from "./test-dlmm-pools";
 
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const TREASURY = "EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR" as Address;
@@ -44,15 +43,16 @@ const TOKENS = "9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy" as Address;
 const WSOL = "NtkBENfGUWkvtd4k816B9JYbiG1Xs9NLqc2JxfDr1Ck" as Address;
 const POOL = "KQZ5a3Uqi1YGv5TQuc3iP4FPnX1qTUZUvPosQuesVPv" as Address;
 
-/** A real pool account, as the Rust test recorded it before a trade. */
-const poolBytes = new Uint8Array(
-  getBase64Encoder().encode(
-    golden.vectors.find(
-      (one) => one.note === "3.25 SOL in: the most the pool can pay for"
-    )!.pool
-  )
-);
-const MINT = decodeDammPool(poolBytes).tokenAMint;
+/**
+ * A Bench pool of DLMM Pro as the program's own test recorded it, after
+ * buys and sales and before a buy for 300 SOL (dlmm.vectors.json), under
+ * an address of this file's own (test-dlmm-pools.ts: recordedPoolAs): the
+ * pool account and the two tick arrays of its range.
+ */
+const recorded = await recordedPoolAs(RECORDED_TRADES[10], POOL);
+const MINT = recorded.mint;
+const FLOOR = recorded.floorTickArray;
+const TOP = recorded.topTickArray;
 
 function tokenAccount(fields: {
   mint: Address;
@@ -93,11 +93,14 @@ function chain(accounts: Record<string, TradeChainAccount | null>) {
   return { reader, asked };
 }
 
-const poolAccount: TradeChainAccount = {
-  owner: DAMM_V2_PROGRAM_ADDRESS,
-  lamports: 8_630_400n,
-  data: poolBytes,
-};
+const dlmm = (data: Uint8Array): TradeChainAccount => ({
+  owner: DLMM_PRO_PROGRAM_ADDRESS,
+  lamports: 7_000_000n,
+  data,
+});
+const poolAccount = dlmm(recorded.data.pool);
+const floorAccount = dlmm(recorded.data.floorTickArray);
+const topAccount = dlmm(recorded.data.topTickArray);
 const walletAccount: TradeChainAccount = {
   owner: SYSTEM_PROGRAM,
   lamports: 1_500_000_000n,
@@ -145,7 +148,7 @@ function launchRecord(
         restartPending: false,
         pulls: 0,
         lastPullAt: 0n,
-        amm: fields.amm ?? 0,
+        amm: fields.amm ?? AMM_DLMM_PRO,
         reserved: new Uint8Array(50),
       })
     ),
@@ -182,13 +185,18 @@ function tokenState(fields: { owner: Address; mint: Address }) {
   } satisfies TradeChainAccount;
 }
 
-/** The state for a chain that holds the pool, its launch record and the number's record besides `accounts`. */
+/**
+ * The state for a chain that holds the pool, the two tick arrays of its
+ * range, its launch record and the number's record besides `accounts`.
+ */
 function load(
   accounts: Record<string, TradeChainAccount | null>,
   input: Partial<Parameters<typeof loadTradeState>[1]> = {}
 ) {
   const { reader, asked } = chain({
     [POOL]: poolAccount,
+    [FLOOR]: floorAccount,
+    [TOP]: topAccount,
     [NUMBER_RECORD]: numberAccount,
     [RECORD]: recordAccount,
     ...accounts,
@@ -204,6 +212,13 @@ function load(
   });
   return { state, asked };
 }
+
+// The trade box learns which two tick arrays to read beside a DLMM Pro pool
+// from the pool account itself, on its first read of the pool, and keeps
+// them (chain.ts). Read once here, so that every test below sees a later
+// read: one request. The first read, in two: chain.dlmm.test.ts.
+if (!(await load({}, { member: null }).state))
+  throw new Error("The recorded pool doesn't read as the token's");
 
 describe("the treasury in Bench's settings", () => {
   const settings = async (treasury: Address) => {
@@ -301,9 +316,20 @@ describe("what a trade is worked out from", () => {
     );
     const loaded = await state;
     expect(asked).toEqual([
-      [POOL, NUMBER_RECORD, RECORD, WALLET, TOKENS, WSOL, OWN_STATE, referral],
+      [
+        POOL,
+        NUMBER_RECORD,
+        RECORD,
+        FLOOR,
+        TOP,
+        WALLET,
+        TOKENS,
+        WSOL,
+        OWN_STATE,
+        referral,
+      ],
     ]);
-    expect(loaded?.pool).toEqual(decodeDammPool(poolBytes));
+    expect(loaded?.pool).toEqual(recorded.read);
     expect(loaded?.member).toEqual({
       walletLamports: 1_500_000_000n,
       holding: 123_456n,
@@ -318,13 +344,13 @@ describe("what a trade is worked out from", () => {
   test("a visitor: the pool and the program's two records alone", async () => {
     const { state, asked } = load({}, { member: null });
     expect(await state).toEqual({
-      // Where the token trades, as its launch record says: on DAMM v2.
-      venue: { amm: "damm", mint: MINT, pool: POOL },
-      pool: decodeDammPool(poolBytes),
+      // Where the token trades, as its launch record says: on DLMM Pro.
+      venue: { amm: "dlmm", mint: MINT, pool: POOL },
+      pool: recorded.read,
       member: null,
       referralAccount: null,
     });
-    expect(asked).toEqual([[POOL, NUMBER_RECORD, RECORD]]);
+    expect(asked).toEqual([[POOL, NUMBER_RECORD, RECORD, FLOOR, TOP]]);
   });
 
   test("a member who has never traded: no accounts, nothing held, an empty wallet", async () => {
@@ -416,8 +442,8 @@ describe("what a trade is worked out from", () => {
       expect((await state)?.referralAccount).toBe(named ? referral : null);
       expect(asked[0]).toEqual(
         treasury
-          ? [POOL, NUMBER_RECORD, RECORD, referral]
-          : [POOL, NUMBER_RECORD, RECORD]
+          ? [POOL, NUMBER_RECORD, RECORD, FLOOR, TOP, referral]
+          : [POOL, NUMBER_RECORD, RECORD, FLOOR, TOP]
       );
     }
   });
@@ -454,12 +480,12 @@ describe("what a trade is worked out from", () => {
     expect(
       (await load({ [last]: numberAccount }, { number: 0xffff_ffff }).state)
         ?.pool
-    ).toEqual(decodeDammPool(poolBytes));
+    ).toEqual(recorded.read);
   });
 
   test("no state where the pool isn't the one Bench's program recorded for the token", async () => {
-    // A real DAMM v2 pool of the token and wrapped SOL, which anyone can
-    // create: it is the token's pool only if the launch record names it.
+    // A real pool of DLMM Pro, of the token and wrapped SOL: it is the
+    // token's pool only if the launch record names it.
     const notRecorded: Array<TradeChainAccount | null> = [
       // No launch record: the token isn't live.
       null,
@@ -480,14 +506,14 @@ describe("what a trade is worked out from", () => {
 
   test("no state where the launch record names an AMM this app has no code for", async () => {
     // The record's AMM byte decides which AMM the pool is read as
-    // (app/lib/amm/venue.ts). A real DAMM v2 pool under a record that names
-    // the program's second AMM, or a byte the program never writes, isn't
-    // traded as DAMM v2's.
-    for (const amm of [1, 2, 255])
+    // (app/lib/amm/venue.ts). A real DLMM Pro pool under a record whose
+    // byte the program never writes isn't traded.
+    for (const amm of [2, 3, 255])
       expect(await load({ [RECORD]: launchRecord({ amm }) }).state).toBeNull();
-    // Byte 0 is DAMM v2's: the state names it.
+    // Byte 1 is DLMM Pro's: the state names it.
+    expect(AMM_DLMM_PRO).toBe(1);
     expect((await load({}).state)?.venue).toEqual({
-      amm: "damm",
+      amm: "dlmm",
       mint: MINT,
       pool: POOL,
     });
@@ -496,11 +522,11 @@ describe("what a trade is worked out from", () => {
   test("no state where the pool isn't a pool as a quote needs it", async () => {
     const notThePool: Array<TradeChainAccount | null> = [
       null,
-      // Not DAMM v2's.
+      // Not DLMM Pro's.
       { ...poolAccount, owner: OTHER },
       // Not a pool account.
-      { ...poolAccount, data: poolBytes.slice(0, 500) },
-      { ...poolAccount, data: new Uint8Array(poolBytes.length) },
+      { ...poolAccount, data: poolAccount.data.slice(0, 500) },
+      { ...poolAccount, data: new Uint8Array(poolAccount.data.length) },
     ];
     for (const account of notThePool)
       expect(await load({ [POOL]: account }).state).toBeNull();

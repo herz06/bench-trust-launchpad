@@ -64,8 +64,9 @@ import {
   handleRelayRequest as handlePullKeyRelay,
   type RelayHandlerDependencies,
 } from "./relay-handler";
-import { setup as claimWorld } from "./test-claim-fees";
-import { MEMBER, setup as pullWorld } from "./test-pull";
+import { setupDlmmClaim as claimWorld } from "./test-dlmm-claim-fees";
+import { setupDlmm as pullWorld } from "./test-dlmm-pull";
+import { MEMBER } from "./test-pull";
 import {
   createFakeChain,
   deployPrograms,

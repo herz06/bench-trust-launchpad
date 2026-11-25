@@ -25,7 +25,7 @@ import { address, createNoopSigner, getBase64Encoder } from "@solana/kit";
 import fc from "fast-check";
 import record from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import { WSOL_MINT_ADDRESS } from "../launch-addresses";
-import { TOTAL_SUPPLY } from "../launch-template";
+import { presaleFee, TOTAL_SUPPLY } from "../launch-template";
 import { propertyOptions } from "../property-testing";
 import type { TradeQuote } from "../trade/quote";
 import {
@@ -90,6 +90,7 @@ import { constantOf } from "./test-interface";
 import {
   afterTrade,
   fromHex,
+  moved,
   movedPoolArb,
   owned,
   poolNamed,
@@ -934,6 +935,22 @@ describe("launches as the real program made them", () => {
       const held = positionLamports(pool);
       expect(held <= net && net - held <= 1n).toBe(true);
     });
+
+  test("a launch's own buy: the pool opened at the price quoted for the trusted sale", () => {
+    // The launch bought with the whole trusted sale from the floor, where
+    // its first step left the price: the app's quote of that buy is where
+    // the pool opened, the fee it paid and the tokens it bought.
+    for (const launch of launches) {
+      const presale = BigInt(launch.presaleLamports);
+      const opened = poolOf(launch);
+      const before = moved(opened, { sqrtPrice: opened.floor.sqrtPrice });
+      const quote = quoteBuy(before, presale)!;
+      expect(quote.nextSqrtPrice).toBe(opened.sqrtPrice);
+      expect(quote.nextSqrtPrice).toBe(BigInt(launch.after.sqrtPrice));
+      expect(quote.feeLamports).toBe(presaleFee(presale));
+      expect(quote.amountOut).toBe(BigInt(launch.tokensBought));
+    }
+  });
 
   test("the record's sales run from the smallest deposit to 10,000 SOL", () => {
     const sizes = launches.map((launch) => BigInt(launch.presaleLamports));

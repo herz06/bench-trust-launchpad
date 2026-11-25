@@ -4,7 +4,6 @@ import {
   getAddressEncoder,
   getBase58Encoder,
   getBase64Decoder,
-  getBase64Encoder,
   getCompiledTransactionMessageDecoder,
   getProgramDerivedAddress,
   getTransactionDecoder,
@@ -15,8 +14,8 @@ import {
   type Signature,
   type SignatureBytes,
 } from "@solana/kit";
-import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
 import {
+  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   findTokenNumberPda,
   findTokenStatePda,
@@ -26,48 +25,55 @@ import {
   LAUNCH_SEED,
   SalePhase,
 } from "../../generated/bench";
-import { decodeDammPool } from "../damm-pool";
+import { DLMM_PRO_PROGRAM_ADDRESS, SWAP_DISCRIMINATOR } from "../dlmm/program";
+import { quoteBuy, quoteSell } from "../dlmm/quote";
 import type {
   BlockEngineAnswer,
   BlockEngineClient,
 } from "../jito/block-engine";
 import { JITO_TIP_ACCOUNTS, parseTipInstruction } from "../jito/tip";
-import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  TOKEN_PROGRAM_ADDRESS,
-  WSOL_MINT_ADDRESS,
-} from "../launch-addresses";
+import { TOKEN_PROGRAM_ADDRESS, WSOL_MINT_ADDRESS } from "../launch-addresses";
 import { tokensForProceeds } from "./amounts";
-import type { TradeChainAccount, TradeChainReader } from "./chain";
+import {
+  loadTradeState,
+  type TradeChainAccount,
+  type TradeChainReader,
+} from "./chain";
 import { makeTrade, type TradeDeps, type TradeRequest } from "./client";
 import type { TradeProtectionConfig } from "./config";
 import { findTraderAccounts } from "./instructions";
 import type { TradeOrder } from "./plan";
 import { largeTradeFrom } from "./protection";
-import { minimumOut, quoteBuy, quoteSell } from "./quote";
+import { minimumOut } from "./quote";
 import { findReferralAccount } from "./referral";
 import { TradeRefusedError } from "./refusal";
 import { TradeSendError, type TradeNetwork } from "./send";
+import { DLMM_RECORD, recordedPoolAs } from "./test-dlmm-pools";
 
 const SOL = 1_000_000_000n;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 const TREASURY = "EvECRw36NSNsCzHbQd9Hc8537q6rc4HW7FRiweTUZqbR" as Address;
 const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
 const OTHER = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
-const POOL = "KQZ5a3Uqi1YGv5TQuc3iP4FPnX1qTUZUvPosQuesVPv" as Address;
+/** A pool address of this file's own (test-dlmm-pools.ts: recordedPoolAs). */
+const POOL = "8JEvTXJ6sD5U4n1p7GEERYMPN9ijjs9ZM4ysJ3qhgyqM" as Address;
 const BLOCKHASH = "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTKN1N" as Blockhash;
 const SIGNATURE =
   "62zh8oUZNUAEKTzC2goeSPmtmh6h9CvCZS6jjd47baKWsTGsejL4gh4BM26dQZa936xxcFYUwUunBZaaoWthmkVa" as Signature;
 const RENTS = { tokenAccount: 2_039_280n, wallet: 890_880n };
 
-/** A real pool account after a buy for 1 SOL, as the Rust test recorded it. */
-const poolBytes = new Uint8Array(
-  getBase64Encoder().encode(
-    golden.vectors.find((one) => one.note === "1 SOL: sell half back")!.pool
-  )
+/**
+ * A Bench pool of DLMM Pro right after a launch whose trusted sale bought
+ * for 7 SOL, as the program's own test recorded it (dlmm.vectors.json:
+ * launch-4), under POOL: the pool account and the two tick arrays of its
+ * range, and the pool as the trade box reads it from them.
+ */
+const recorded = await recordedPoolAs(
+  DLMM_RECORD.launches.find((launch) => launch.token === "launch-4")!,
+  POOL
 );
-const pool = decodeDammPool(poolBytes);
-const MINT = pool.tokenAMint;
+const pool = recorded.read;
+const MINT = recorded.mint;
 
 const NUMBER = 12;
 const [NUMBER_RECORD] = await findTokenNumberPda(
@@ -120,7 +126,7 @@ const launchRecord = (recorded: Address = POOL): TradeChainAccount => ({
       restartPending: false,
       pulls: 0,
       lastPullAt: 0n,
-      amm: 0,
+      amm: AMM_DLMM_PRO,
       reserved: new Uint8Array(50),
     })
   ),
@@ -161,20 +167,25 @@ function signedBy(transaction: Uint8Array) {
   );
 }
 
+const dlmm = (data: Uint8Array): TradeChainAccount => ({
+  owner: DLMM_PRO_PROGRAM_ADDRESS,
+  lamports: 7_000_000n,
+  data,
+});
+
 /**
  * The chain and the network for one trade: a member with 5 SOL and 1,000
- * tokens, the pool with its launch record, and the treasury's referral
- * account; and Jito's block engines, which take every offer (a trade is
- * offered to them only with `blockEngine` given). A test changes the
- * accounts and reads what was asked.
+ * tokens, the pool with the two tick arrays of its range and its launch
+ * record, and the treasury's referral account; and Jito's block engines,
+ * which take every offer (a trade is offered to them only with
+ * `blockEngine` given). A test changes the accounts and reads what was
+ * asked.
  */
 function world(more: Record<string, TradeChainAccount | null> = {}) {
   const accounts: Record<string, TradeChainAccount | null> = {
-    [POOL]: {
-      owner: DAMM_V2_PROGRAM_ADDRESS,
-      lamports: 8_630_400n,
-      data: poolBytes,
-    },
+    [POOL]: dlmm(recorded.data.pool),
+    [recorded.floorTickArray]: dlmm(recorded.data.floorTickArray),
+    [recorded.topTickArray]: dlmm(recorded.data.topTickArray),
     [NUMBER_RECORD]: numberRecord(),
     [RECORD]: launchRecord(),
     [WALLET]: {
@@ -289,7 +300,7 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
       data: Uint8Array.from(instruction.data ?? []),
     }));
     const swap = instructions.find(
-      (one) => one.program === DAMM_V2_PROGRAM_ADDRESS
+      (one) => one.program === DLMM_PRO_PROGRAM_ADDRESS
     )!;
     const view = new DataView(swap.data.buffer);
     return {
@@ -297,15 +308,20 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
       instructions,
       /** The instructions as the transaction names them, with each account's role. */
       built,
+      // DLMM Pro's `swap`: its discriminator, the amount in, the least it
+      // may bring, and the count of transfer-hook slices (dlmm/swap.ts).
       swap: {
         accounts: swap.accounts,
+        discriminator: swap.data.slice(0, 8),
         amountIn: view.getBigUint64(8, true),
         minimumOut: view.getBigUint64(16, true),
-        mode: swap.data[24],
+        slices: view.getUint32(24, true),
+        size: swap.data.length,
       },
     };
   };
   return {
+    reader,
     trade,
     sent,
     asked,
@@ -318,7 +334,24 @@ function world(more: Record<string, TradeChainAccount | null> = {}) {
   };
 }
 
-const BUY: TradeOrder = { side: "buy", amountIn: SOL / 2n, minimumOut: 777n };
+// The trade box learns which two tick arrays to read beside a DLMM Pro pool
+// from the pool account itself, on its first read of the pool, and keeps
+// them (chain.ts). Read once here, so that every trade below reads the
+// chain in one request. The first read, in two: chain.dlmm.test.ts.
+if (
+  !(await loadTradeState(world().reader, {
+    programId: BENCH_PROGRAM_ADDRESS,
+    number: NUMBER,
+    mint: MINT,
+    pool: POOL,
+    member: null,
+    treasury: null,
+  }))
+)
+  throw new Error("The recorded pool doesn't read as the token's");
+
+/** A buy for 1 SOL: large on this pool, where large trades go privately (about 0.8 SOL and up). */
+const BUY: TradeOrder = { side: "buy", amountIn: SOL, minimumOut: 777n };
 
 describe("a trade from the press of the button to its confirmation", () => {
   test("the chain is read once, then the trade is simulated, signed and sent: the member's own, for the order as it was", async () => {
@@ -330,6 +363,8 @@ describe("a trade from the press of the button to its confirmation", () => {
         POOL,
         NUMBER_RECORD,
         RECORD,
+        recorded.floorTickArray,
+        recorded.topTickArray,
         WALLET,
         TRADER.tokens,
         TRADER.wsol,
@@ -343,26 +378,34 @@ describe("a trade from the press of the button to its confirmation", () => {
     // The accounts if missing, the SOL wrapped, the swap, the wrapped SOL
     // unwrapped again.
     expect(instructions).toHaveLength(6);
-    // The order's amount, the whole of it or nothing. Its minimum of 777
-    // is far below what the pool gives now, so the pool's own of this
-    // moment stands in its place: 2.5% below the newest quote.
-    const least = minimumOut(quoteBuy(pool, SOL / 2n)!.amountOut);
+    expect(instructions[4].program).toBe(DLMM_PRO_PROGRAM_ADDRESS);
+    // The order's amount, the whole of it or nothing: DLMM Pro's `swap`
+    // fills all of it or fails. Its minimum of 777 is far below what the
+    // pool gives now, so the pool's own of this moment stands in its
+    // place: 2.5% below the newest quote. A Bench token has no transfer
+    // hook: no slices.
+    const least = minimumOut(quoteBuy(pool, BUY.amountIn)!.amountOut);
     expect(least).toBeGreaterThan(777n);
-    expect([swap.amountIn, swap.minimumOut, swap.mode]).toEqual([
-      SOL / 2n,
+    expect(swap.discriminator).toEqual(Uint8Array.from(SWAP_DISCRIMINATOR));
+    expect([swap.amountIn, swap.minimumOut, swap.slices, swap.size]).toEqual([
+      BUY.amountIn,
       least,
       0,
+      28,
     ]);
-    // On the token's pool, between the member's own two accounts, signed by
-    // their wallet, with the treasury's account for the referral share.
-    expect(swap.accounts[1]).toBe(POOL);
-    expect(swap.accounts.slice(2, 4)).toEqual([TRADER.wsol, TRADER.tokens]);
-    expect(swap.accounts[8]).toBe(WALLET);
-    expect(swap.accounts[11]).toBe(REFERRAL);
+    // On the token's pool, from the member's wrapped SOL into their token
+    // account, signed by their wallet, with the treasury's account for the
+    // referral share.
+    expect(swap.accounts[0]).toBe(POOL);
+    expect(swap.accounts.slice(3, 5)).toEqual([pool.reserveX, pool.reserveY]);
+    expect(swap.accounts.slice(5, 7)).toEqual([TRADER.wsol, TRADER.tokens]);
+    expect(swap.accounts[7]).toBe(REFERRAL);
+    expect(swap.accounts.slice(8, 10)).toEqual([MINT, WSOL_MINT_ADDRESS]);
+    expect(swap.accounts[11]).toBe(WALLET);
   });
 
   test("the minimum is the member's own or the pool's of this moment, whichever is higher: never lower than what they saw", async () => {
-    const now = quoteBuy(pool, SOL / 2n)!.amountOut;
+    const now = quoteBuy(pool, BUY.amountIn)!.amountOut;
     const least = minimumOut(now);
     // The price has moved against the member since their quote: their own
     // minimum stands, above what the pool gives now. (The program then
@@ -389,7 +432,7 @@ describe("a trade from the press of the button to its confirmation", () => {
   });
 
   test("the pool's own minimum is taken at the member's slippage, carried with the order; 2.5% where none is named", async () => {
-    const now = quoteBuy(pool, SOL / 2n)!.amountOut;
+    const now = quoteBuy(pool, BUY.amountIn)!.amountOut;
     for (const slippageBps of [10n, 100n, 1_000n, 2_500n]) {
       const w = world();
       await w.trade({ ...BUY, minimumOut: 1n, slippageBps });
@@ -410,11 +453,11 @@ describe("a trade from the press of the button to its confirmation", () => {
     const missing = world({ [REFERRAL]: null });
     expect(await missing.trade(BUY)).toBe(SIGNATURE);
     // An optional account that is left out is the program itself.
-    expect(missing.sent().swap.accounts[11]).toBe(DAMM_V2_PROGRAM_ADDRESS);
+    expect(missing.sent().swap.accounts[7]).toBe(DLMM_PRO_PROGRAM_ADDRESS);
 
     const unset = world();
     expect(await unset.trade(BUY, { treasury: null })).toBe(SIGNATURE);
-    expect(unset.sent().swap.accounts[11]).toBe(DAMM_V2_PROGRAM_ADDRESS);
+    expect(unset.sent().swap.accounts[7]).toBe(DLMM_PRO_PROGRAM_ADDRESS);
     expect(unset.reads[0]).not.toContain(REFERRAL);
   });
 
@@ -427,7 +470,7 @@ describe("a trade from the press of the button to its confirmation", () => {
     });
     const whole = all.sent();
     expect(whole.instructions).toHaveLength(4);
-    expect(whole.swap.accounts.slice(2, 4)).toEqual([
+    expect(whole.swap.accounts.slice(5, 7)).toEqual([
       TRADER.tokens,
       TRADER.wsol,
     ]);
@@ -512,14 +555,16 @@ describe("a trade from the press of the button to its confirmation", () => {
 
   test("a trade the program refuses in the simulation isn't signed", async () => {
     const w = world();
-    w.failWith({ InstructionError: [4, { Custom: 6002 }] });
+    // DLMM Pro's swap, the fifth instruction, refused for the price having
+    // moved past the minimum (ExceededSlippage, 6019).
+    w.failWith({ InstructionError: [4, { Custom: 6019 }] });
     const error = await w.trade(BUY).then(
       () => null,
       (thrown: unknown) => thrown
     );
     expect(error).toBeInstanceOf(TradeSendError);
     expect((error as TradeSendError).failure).toBe("refused");
-    expect((error as TradeSendError).programError).toBe(6002);
+    expect((error as TradeSendError).programError).toBe(6019);
     expect(w.asked).toEqual(["read", "blockhash", "simulate"]);
   });
 
@@ -568,7 +613,7 @@ describe("a large trade, where large trades go privately (protection.ts)", () =>
     tipLowLamports: 10_000n,
     tipHighLamports: 90_000n,
   };
-  /** The least SOL a large trade moves on this pool: about 0.38 SOL. */
+  /** The least SOL a large trade moves on this pool: about 0.8 SOL. */
   const FROM = largeTradeFrom(pool)!;
   /** The tips in a transaction, read as Jito's own reader takes them. */
   const tipsOf = (built: readonly Instruction[]) =>

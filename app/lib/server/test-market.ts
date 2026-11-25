@@ -287,6 +287,8 @@ export function writeTokenState(
     number: number;
     /** Default: live. */
     phase?: SalePhase;
+    /** Default: `addressOf(1, number)`, test token `number`'s mint. */
+    mint?: Address;
     programAddress?: Address;
   }
 ): Address {
@@ -294,7 +296,7 @@ export function writeTokenState(
   const data = Uint8Array.from(
     getTokenStateEncoder().encode({
       owner: addressOf(5, fields.number),
-      mint: addressOf(1, fields.number),
+      mint: fields.mint ?? addressOf(1, fields.number),
       number: fields.number,
       phase: fields.phase ?? SalePhase.Live,
       createdAt: 1_800_000_000n,

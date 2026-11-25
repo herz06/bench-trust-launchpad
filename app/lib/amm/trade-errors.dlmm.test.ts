@@ -148,6 +148,88 @@ describe("DLMM Pro's refusals, in the page's words", () => {
         );
       }
   });
+
+  test("the price moved, the pool can't fill it, too small, not enough in the wallet: each in its own sentence", () => {
+    expect(dlmmRefusalOf(DLMM_EXCEEDED_SLIPPAGE)).toBe(
+      "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through."
+    );
+    expect(dlmmRefusalOf(DLMM_NOT_CONSUMING_FULL_AMOUNT_IN)).toBe(
+      POOL_CANT_FILL
+    );
+    expect(POOL_CANT_FILL).toBe(
+      "The pool can't fill a trade of this size right now. Try a smaller amount."
+    );
+    expect(dlmmRefusalOf(DLMM_AMOUNT_IS_ZERO)).toBe(
+      "The amount is too small to trade."
+    );
+    expect(dlmmRefusalOf(1)).toBe(
+      "Your wallet doesn't hold enough for this trade."
+    );
+  });
+
+  test("DLMM Pro's numbers are read as DLMM Pro's: its 6019 is the price that moved, its 6020 a trade the pool can't fill", () => {
+    expect(
+      tradeErrorMessageOn(
+        new TradeSendError("refused", DLMM_EXCEEDED_SLIPPAGE),
+        "dlmm"
+      )
+    ).toStartWith("The price moved more than your slippage allows");
+    expect(
+      tradeErrorMessageOn(
+        new TradeSendError("refused", DLMM_NOT_CONSUMING_FULL_AMOUNT_IN),
+        "dlmm"
+      )
+    ).toStartWith("The pool can't fill a trade of this size right now.");
+    // DLMM Pro's own 6002, 6003, 6006 and 6015 are no refusal a member can
+    // put right: the general sentence.
+    for (const [code, name] of [
+      [6002, "InvalidAdmin"],
+      [6003, "InvalidPermission"],
+      [6006, "UnsupportedMint"],
+      [6015, "InvalidTickArray"],
+    ] as const) {
+      expect(DLMM_PRO_ERRORS.find((error) => error.code === code)?.name).toBe(
+        name
+      );
+      expect(dlmmRefusalOf(code)).toBeNull();
+      expect(
+        tradeErrorMessageOn(new TradeSendError("refused", code), "dlmm")
+      ).toBe(
+        "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
+      );
+    }
+  });
+
+  test("a token on DLMM Pro: DLMM Pro's words, for every way a trade can end and every error it can end with", () => {
+    for (const failure of FAILURES)
+      for (const programError of [
+        ...DLMM_PRO_ERRORS.map(({ code }) => code),
+        1,
+        4242,
+        null,
+      ]) {
+        const error = new TradeSendError(failure, programError, SIGNATURE);
+        expect(tradeErrorMessageOn(error, "dlmm")).toBe(
+          tradeErrorMessageWith(error, dlmmRefusalOf)
+        );
+      }
+  });
+
+  test("a trade the page refused, and an error of another kind, read as they always have on DLMM Pro", () => {
+    const refused = new TradeRefusedError(NOT_TRADED_HERE);
+    expect(tradeErrorMessageOn(refused, "dlmm")).toBe(
+      "This token can't be traded on Bench right now. Nothing was signed, and nothing was paid."
+    );
+    for (const other of [
+      new Error("fetch failed: https://rpc.example.com/?api-key=secret"),
+      "boom",
+      null,
+      undefined,
+    ])
+      expect(tradeErrorMessageOn(other, "dlmm")).toBe(
+        "The trade couldn't be made. Nothing was sent."
+      );
+  });
 });
 
 /** An attempt that the page refuses with each of its reasons: every one there is. */

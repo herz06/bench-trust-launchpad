@@ -49,8 +49,9 @@ import { rentFor } from "./test-token-chain";
  * The pull relay for a token on DLMM Pro (pull-relay.ts): the AMM, the
  * instruction and the cap come from the chain, never from what was sent,
  * and Bench's payer may end higher only by exactly what others had sent to
- * the addresses it lends rent for. DAMM v2's own tests stay in
- * pull-relay.test.ts, unchanged.
+ * the addresses it lends rent for. What the relay checks of every pull
+ * (the member, the signatures, the budget, the tip, the simulation) is in
+ * pull-relay.test.ts.
  */
 
 type DlmmSetup = Awaited<ReturnType<typeof setupDlmm>>;
@@ -404,14 +405,11 @@ describe("what the relay refuses of a DLMM Pro pull before anything is signed", 
           ),
         })
       ),
-      // An account more, or one less.
-      {
+      // An account more, read-only or writable, or one less.
+      ...[AccountRole.READONLY, AccountRole.WRITABLE].map((role) => ({
         ...pull,
-        accounts: [
-          ...accounts,
-          { address: stranger, role: AccountRole.READONLY },
-        ],
-      },
+        accounts: [...accounts, { address: stranger, role }],
+      })),
       { ...pull, accounts: accounts.slice(0, -1) },
       // The order's mint read-only, the pool read-only.
       ...["orderNftMint", "pool"].map((name) => ({
@@ -420,8 +418,26 @@ describe("what the relay refuses of a DLMM Pro pull before anything is signed", 
           i === at(name) ? { ...account, role: AccountRole.READONLY } : account
         ),
       })),
+      // The settings, which a pull only reads, named writable.
+      {
+        ...pull,
+        accounts: accounts.map((account, i) =>
+          i === at("global")
+            ? { ...account, role: AccountRole.WRITABLE }
+            : account
+        ),
+      },
       // A byte more.
       { ...pull, data: Uint8Array.from([...data, 0]) },
+      // Another instruction of the program's: its tag's last byte changed.
+      {
+        ...pull,
+        data: Uint8Array.from([
+          ...data.slice(0, 7),
+          data[7] ^ 0xff,
+          ...data.slice(8),
+        ]),
+      },
     ];
     for (const variant of variants) {
       const wire = await signAs(

@@ -24,6 +24,7 @@ import {
   parseDlmmWithdrawAllInstruction,
 } from "../../generated/bench";
 import { getDlmmSwapInstruction } from "../dlmm/swap";
+import { createAccountRan } from "../portfolio/test-history";
 import {
   DLMM_RECORD,
   RECORDED_TRADES,
@@ -389,6 +390,76 @@ describe("what a transaction holds", () => {
     expect(placedTradesOf(transaction, life.pool)).toHaveLength(1);
     expect(
       placedTradesOf(transaction, address(recordedToken("thin").pool))
+    ).toEqual([]);
+  });
+});
+
+describe("a trade with its place", () => {
+  test("a recorded buy after its account's creation: the event is the swap's fourth instruction after it", async () => {
+    // The record's buy of 0.01 SOL as the page builds it, the two
+    // transfers DLMM Pro makes between the swap and its event, and the
+    // event's recorded bytes.
+    const trade = RECORDED_TRADES.find(
+      (recorded) =>
+        recorded.token === "life" &&
+        recorded.note === "0.01 SOL" &&
+        recorded.landed
+    )!;
+    const pool = recordedBenchPool(trade);
+    const life = recordedToken("life");
+    const swap = watch(
+      await getDlmmSwapInstruction(pool, {
+        trader: createNoopSigner(WALLET),
+        side: "buy",
+        amountIn: BigInt(trade.amountIn),
+        minimumOut: 1n,
+        referralAccount: null,
+      })
+    );
+    const [, paid, got] = dlmmSwapRan({
+      side: "buy",
+      lamports: BigInt(trade.amountIn),
+      tokens: BigInt(trade.amountOut!),
+      trader: WALLET,
+      account: ACCOUNT,
+      pool: address(life.pool),
+      mint: address(life.mint),
+    });
+    const buy = landed([
+      createAccountRan(WALLET, ACCOUNT),
+      swap,
+      paid,
+      got,
+      dlmmEventRan(eventOf(trade.event!.bytes)),
+    ]);
+    const placed = placedTradesOf(buy, pool.address)!;
+    expect(placed).toHaveLength(1);
+    expect(placed[0].at).toBe(4);
+    const event = buy.instructions![placed[0].at];
+    // Anchor's tag for an event sent as an instruction.
+    expect([...event.data.slice(0, 8)]).toEqual(EVENT_TAG);
+    expect(placed.map(({ trade }) => trade)).toEqual(
+      tradesOf(buy, pool.address)!
+    );
+  });
+
+  test("a pull's own sale holds no trade, and its place counts all the same", () => {
+    const own = [
+      benchDlmmRan("dlmm_withdraw_all", TOKEN_STATE),
+      ...saleBy(TOKEN_STATE, 1n, 1n),
+    ];
+    // Someone else's buy right after it: a trade (the same signer's would
+    // be Bench's own too, as nothing of Bench's ran between).
+    const after = buyBy(STRANGER, 2n, 2n);
+    expect(
+      placedTradesOf(
+        landed([...own, ...after]),
+        POOL,
+        BENCH_PROGRAM_ADDRESS
+      )!.map(({ at }) => at)
+    ).toEqual([own.length + 3]);
+    expect(
+      placedTradesOf(landed([...own, ...saleBy(TOKEN_STATE)]), POOL)
     ).toEqual([]);
   });
 });

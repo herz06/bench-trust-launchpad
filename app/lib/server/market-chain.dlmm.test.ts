@@ -15,7 +15,6 @@ import {
 import { findDlmmPoolRecordAddress } from "../dlmm/bench-addresses";
 import { benchPoolOf, dlmmPoolOpened, dlmmPoolPaused } from "../dlmm/pool";
 import { tickArraysInBitmap } from "../dlmm/ticks";
-import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
 import { tokenMarketCapLamports } from "../market/numbers";
 import {
   readMarketSnapshot,
@@ -779,7 +778,7 @@ describe("a DLMM Pro token that can't be read is left out and counted, never gue
     });
   };
 
-  /** A good DLMM Pro token, the broken one, and a good DAMM v2 token: only the broken one goes. */
+  /** A good DLMM Pro token, the broken one, and another good one: only the broken one goes. */
   async function leftOutBy(what: string, damage: Break) {
     const chain = createFakeChain();
     const programAddress = freshProgram();
@@ -794,14 +793,15 @@ describe("a DLMM Pro token that can't be read is left out and counted, never gue
       state: RECORDED_PULLS[6],
       programAddress,
     });
-    const damm = await writeLiveToken(chain, {
+    // Right after its launch with a trusted sale of 1 SOL (launches[3]).
+    const alsoGood = await writeDlmmLiveToken(chain, {
       number: 3,
-      sol: SOL,
+      state: RECORDED_LAUNCHES[3],
       programAddress,
     });
     await damage(chain, broken);
     const snapshot = await readMarketSnapshot(
-      deps(chain, [good, broken, damm], programAddress)
+      deps(chain, [good, broken, alsoGood], programAddress)
     );
     expect([what, snapshot.tokens.map(({ number }) => number)]).toEqual([
       what,
@@ -914,10 +914,10 @@ describe("a DLMM Pro token that can't be read is left out and counted, never gue
   test("its pool, a tick array or its vault is missing, isn't DLMM Pro's or SPL Token's, or isn't the token's", async () => {
     const breaks: Record<string, Break> = {
       "no pool": (chain, token) => chain.accounts.delete(token.pool),
-      "a pool DAMM v2 owns": (chain, token) =>
+      "a pool another program owns": (chain, token) =>
         chain.set({
           ...account(chain, token.pool),
-          owner: DAMM_V2_PROGRAM_ADDRESS,
+          owner: OTHER_PROGRAM,
         }),
       "a pool shorter than a pool's header": (chain, token) => {
         const pool = account(chain, token.pool);

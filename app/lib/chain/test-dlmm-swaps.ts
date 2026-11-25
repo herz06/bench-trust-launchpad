@@ -1,7 +1,8 @@
 /**
  * DLMM Pro's swaps as a landed transaction lists them, for the tests of the
- * trades reader (dlmm-swaps.ts) and of a member's cost on DLMM Pro
- * (app/lib/portfolio/cost.dlmm.test.ts): `swap` with its accounts where
+ * trades readers (dlmm-swaps.ts, pool-swaps.ts, app/lib/server/pool-trades.ts)
+ * and of what a member's tokens cost (app/lib/portfolio: the made-up chain
+ * of test-history.ts swaps with these): `swap` with its accounts where
  * DLMM Pro's interface file has them (anchor/idls/dlmm_pro.json), its two
  * transfers, and the event it sends itself, laid out by that file's
  * `EvtSwap`. And Bench's own instructions on DLMM Pro, the two that swap
@@ -20,6 +21,7 @@ import idl from "../../../anchor/idls/dlmm_pro.json";
 import {
   BENCH_PROGRAM_ADDRESS,
   DLMM_CLAIM_FEES_DISCRIMINATOR,
+  DLMM_COLLECT_FEES_DISCRIMINATOR,
   DLMM_CREATE_POOL_DISCRIMINATOR,
   DLMM_LAUNCH_DISCRIMINATOR,
   DLMM_WITHDRAW_ALL_DISCRIMINATOR,
@@ -97,6 +99,8 @@ export type MadeDlmmEvent = {
   amountIn: bigint;
   amountOut: bigint;
   postSqrtPrice?: bigint;
+  /** Any other of the event's fields, by the interface file's names: in place of the made-up values. */
+  fields?: Record<string, unknown>;
 };
 
 /** `EvtSwap` as the instruction DLMM Pro reports it with: the tag, the event's discriminator, its fields. */
@@ -120,6 +124,7 @@ export function dlmmSwapEventData(made: MadeDlmmEvent): Uint8Array {
     partner_fee: 0n,
     fees_on_input: !made.swapForY,
     fees_on_token_x: false,
+    ...made.fields,
   };
   const out: number[] = [...EVENT_TAG, ...swapEvent.discriminator];
   for (const field of swapEventFields)
@@ -147,11 +152,18 @@ export type MadeDlmmSwap = {
   account: Address;
   pool: Address;
   mint: Address;
+  /** The pool's reserve of the token: a token account holds one mint. Default: DLMM_SIDE.reserveX. */
+  reserveX?: Address;
+  /** The price after the swap, as its event says it. Default: dlmmSwapEventData's. */
+  postSqrtPrice?: bigint;
 };
 
 /** `swap` with its accounts in the interface file's order, of `pool`, signed by `trader`. */
 export function dlmmSwapInstruction(
-  made: Pick<MadeDlmmSwap, "side" | "trader" | "account" | "pool" | "mint"> & {
+  made: Pick<
+    MadeDlmmSwap,
+    "side" | "trader" | "account" | "pool" | "mint" | "reserveX"
+  > & {
     amountIn: bigint;
   }
 ): WatchInstruction {
@@ -160,7 +172,7 @@ export function dlmmSwapInstruction(
     pool: made.pool,
     pool_authority: DLMM_SIDE.poolAuthority,
     tick_array_bitmap_extension: DLMM_PRO,
-    reserve_x: DLMM_SIDE.reserveX,
+    reserve_x: made.reserveX ?? DLMM_SIDE.reserveX,
     reserve_y: DLMM_SIDE.reserveY,
     user_token_in: buy ? TRADERS_SOL : made.account,
     user_token_out: buy ? made.account : TRADERS_SOL,
@@ -215,17 +227,18 @@ export function dlmmSwapRan(made: MadeDlmmSwap): WatchInstruction[] {
   const [paid, got] = buy
     ? [made.lamports, made.tokens]
     : [made.tokens, made.lamports];
+  const reserveX = made.reserveX ?? DLMM_SIDE.reserveX;
   return [
     dlmmSwapInstruction({ ...made, amountIn: paid }),
     transferCheckedRan(
       buy ? TRADERS_SOL : made.account,
-      buy ? DLMM_SIDE.reserveY : DLMM_SIDE.reserveX,
+      buy ? DLMM_SIDE.reserveY : reserveX,
       paid,
       made.trader,
       buy ? WSOL_MINT_ADDRESS : made.mint
     ),
     transferCheckedRan(
-      buy ? DLMM_SIDE.reserveX : DLMM_SIDE.reserveY,
+      buy ? reserveX : DLMM_SIDE.reserveY,
       buy ? made.account : TRADERS_SOL,
       got,
       DLMM_SIDE.poolAuthority,
@@ -237,6 +250,7 @@ export function dlmmSwapRan(made: MadeDlmmSwap): WatchInstruction[] {
         swapForY: !buy,
         amountIn: paid,
         amountOut: got,
+        postSqrtPrice: made.postSqrtPrice,
       })
     ),
   ];
@@ -267,6 +281,11 @@ export const BENCH_DLMM_INSTRUCTIONS = {
   dlmm_claim_fees: {
     discriminator: DLMM_CLAIM_FEES_DISCRIMINATOR,
     size: 26,
+    signerAt: null,
+  },
+  dlmm_collect_fees: {
+    discriminator: DLMM_COLLECT_FEES_DISCRIMINATOR,
+    size: 25,
     signerAt: null,
   },
 } as const;

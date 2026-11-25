@@ -28,12 +28,11 @@ import {
   getLaunchedEventEncoder,
   getPaidOutEventEncoder,
   getPulledEventEncoder,
-  getReseededEventEncoder,
   parseDlmmClaimFeesInstruction,
   parseDlmmCollectFeesInstruction,
   parseDlmmWithdrawAllInstruction,
 } from "../../generated/bench";
-import { truncated, type Call } from "../chain/test-runtime";
+import { instructionsOf, truncated, type Call } from "../chain/test-runtime";
 import {
   CLAIM_ACCOUNTS,
   COLLECT_ACCOUNTS,
@@ -121,6 +120,12 @@ const placeOf = (
   instruction: WatchInstruction
 ) => instructions.indexOf(instruction);
 
+/** Bench's payout as a call: another of its instructions, naming the token, and none of the three. */
+const payout = (mint: Address): Call => ({
+  instruction: ranOther({ mint }).instruction,
+  body: ["Program log: Instruction: Payout"],
+});
+
 /** A run's call with `extra` written or called inside its own frame, before its call to itself. */
 const withInside = (run: DlmmRan, ...extra: (string | Call)[]): Call => {
   const body = [...run.call.body];
@@ -195,28 +200,85 @@ describe("which instructions ran for a token: DLMM Pro's three", () => {
     ).toEqual([7, 5, 4]);
   });
 
+  test("the three, in the order they ran, each at its place; another token's, Bench's other instructions and its calls to itself are passed over", () => {
+    const parts = [
+      pull.call,
+      ranDlmmCollect(names, { mint: OTHER_MINT }).call,
+      payout(MINT),
+      claim.call,
+      collect.call,
+    ];
+    const { instructions } = landedCalls(parts);
+    expect(benchInstructionsFor(instructions, MINT)).toEqual([
+      "pulled",
+      "fees_claimed",
+      "fees_collected",
+    ]);
+    expect(benchInstructionsFor(instructions, OTHER_MINT)).toEqual([
+      "fees_collected",
+    ]);
+    expect(benchInstructionsFor(instructions, address(9))).toEqual([]);
+    // Each at its place, where what each instruction called is listed too.
+    const startOf = (part: number) =>
+      parts
+        .slice(0, part)
+        .reduce((sum, call) => sum + instructionsOf([call]).length, 0);
+    expect(benchInstructionsAt(instructions, MINT)).toEqual([
+      { kind: "pulled", at: startOf(0) },
+      { kind: "fees_claimed", at: startOf(3) },
+      { kind: "fees_collected", at: startOf(4) },
+    ]);
+    expect(benchInstructionsAt(instructions, OTHER_MINT)).toEqual([
+      { kind: "fees_collected", at: startOf(1) },
+    ]);
+    expect(
+      benchInstructionsAt(instructions, MINT).map(({ at }) => instructions[at])
+    ).toEqual([pull.instruction, claim.instruction, collect.instruction]);
+    // The program's four calls to itself are none of the three.
+    const selfCalls = instructions.filter(
+      (instruction) =>
+        instruction.programAddress === BENCH_PROGRAM_ADDRESS &&
+        EVENT_TAG.every((byte, i) => instruction.data[i] === byte)
+    );
+    expect(selfCalls).toHaveLength(4);
+    expect(benchInstructionsAt(selfCalls, MINT)).toEqual([]);
+  });
+
+  test("an instruction too short to be one of the three, or to name a mint, is passed over", () => {
+    const { instruction } = collect;
+    expect(
+      benchInstructionsFor(
+        [
+          { ...instruction, data: instruction.data.slice(0, 7) },
+          { ...instruction, data: new Uint8Array(0) },
+          // Its accounts up to the mint's place, which is the fifth.
+          { ...instruction, accounts: instruction.accounts.slice(0, 4) },
+        ],
+        MINT
+      )
+    ).toEqual([]);
+    expect(benchInstructionsFor([instruction], MINT)).toEqual([
+      "fees_collected",
+    ]);
+  });
+
   test("the same bytes sent to another program are not Bench's, unless that address is the program's", () => {
     const sent = { ...collect.instruction, programAddress: ATTACKER };
     expect(benchInstructionsFor([sent], MINT)).toEqual([]);
     expect(benchInstructionsFor([sent], MINT, ATTACKER)).toEqual([
       "fees_collected",
     ]);
+    expect(benchInstructionsAt([sent], MINT, ATTACKER)).toEqual([
+      { kind: "fees_collected", at: 0 },
+    ]);
   });
 });
 
 describe("one of the four events from its bytes (decodeBenchEvent)", () => {
   const events = [pull, claim, collect].map((run) => run.eventBytes);
-  const reseeded = Uint8Array.from(
-    getReseededEventEncoder().encode({
-      mint: MINT,
-      tokensSold: 4n,
-      lamports: 9n,
-      restartLiquidity: 1n,
-    })
-  );
 
   test("as the logs' reader reads the same bytes from an event line", () => {
-    for (const bytes of [...events, reseeded]) {
+    for (const bytes of events) {
       const fromLogs = readBenchEvents([
         `Program ${BENCH_PROGRAM_ADDRESS} invoke [1]`,
         eventLine(bytes),
@@ -278,6 +340,40 @@ describe("what Bench's program did: DLMM Pro's instructions", () => {
       paid: 4_245_343_629n,
       restartPending: false,
     });
+    // Bench's other instructions among them change nothing.
+    expect(
+      read(
+        landedCalls([
+          payout(MINT),
+          pull.call,
+          payout(MINT),
+          claim.call,
+          collect.call,
+        ])
+      )
+    ).toEqual(allThree);
+  });
+
+  test("a collection's amounts are its own call's event's, whatever its transfers say: they are never read for amounts", () => {
+    // Its transfers move 900 and 450; its call to itself says the
+    // collection's own amounts.
+    const odd = ranDlmmCollect(names, {
+      feesClaimed: 900n,
+      benchFees: 450n,
+      selfCall: collect.selfCall,
+    });
+    const transaction = landedCalls([odd.call]);
+    expect(collectionAmounts(transaction.instructions, 0)).toBeNull();
+    expect(read(transaction)).toEqual({
+      actions: [withEvent(collect)],
+      unreadable: false,
+    });
+    // Its logs cut off, or none: the same.
+    for (const logMessages of [truncated(transaction.logMessages, 3), null])
+      expect(read({ ...transaction, logMessages })).toEqual({
+        actions: [withEvent(collect)],
+        unreadable: false,
+      });
   });
 
   test("logs cut off anywhere, missing, or filled by somebody's program before: the same events, readable", () => {
@@ -373,6 +469,19 @@ describe("what Bench's program did: DLMM Pro's instructions", () => {
       actions: [withEvent(collect)],
       unreadable: true,
     });
+    // Logs cut off right after that line: unreadable all the same.
+    const line = transaction.logMessages.indexOf(eventLine(fake.eventBytes));
+    expect(line).toBeGreaterThan(0);
+    expect(
+      read({
+        ...transaction,
+        logMessages: truncated(transaction.logMessages, line + 1),
+      })
+    ).toEqual({ actions: [withEvent(collect)], unreadable: true });
+    // The same logs with no instruction of the token at all.
+    expect(
+      read({ logMessages: transaction.logMessages, instructions: [] })
+    ).toEqual({ actions: [], unreadable: true });
   });
 
   describe("anything else where its call to itself should be: no event, and unreadable", () => {
@@ -429,11 +538,11 @@ describe("what Bench's program did: DLMM Pro's instructions", () => {
         "another of Bench's events",
         () =>
           carrying(
-            getReseededEventEncoder().encode({
+            getPaidOutEventEncoder().encode({
               mint: MINT,
-              tokensSold: 1n,
-              lamports: 1n,
-              restartLiquidity: 1n,
+              depositor: MINT,
+              deposit: 1n,
+              tokens: 1n,
             })
           ),
       ],
@@ -518,6 +627,27 @@ describe("what Bench's program did: DLMM Pro's instructions", () => {
       actions: [],
       unreadable: false,
     });
+    // Its logs cut off, or none.
+    const { instructions } = landedCalls([stranger]);
+    for (const logMessages of [
+      [`Program ${ATTACKER} invoke [1]`, "Log truncated"],
+      null,
+    ])
+      expect(read({ logMessages, instructions })).toEqual({
+        actions: [],
+        unreadable: false,
+      });
+    // Nor do what a collection calls and its call to itself make a
+    // collection, without the collection.
+    expect(
+      read({
+        logMessages: ["Log truncated"],
+        instructions: [
+          stranger.instruction,
+          ...instructionsOf([collect.call]).slice(1),
+        ],
+      })
+    ).toEqual({ actions: [], unreadable: false });
   });
 
   test("a build of the program at another address is read as that, with its own event authority", () => {
@@ -680,6 +810,33 @@ describe("a node that gives no instructions", () => {
   });
 });
 
+describe("a node that gives no instructions, DLMM Pro's alone", () => {
+  test("whole logs of Bench's other instructions, another program's calls to itself, and DLMM Pro's own: nothing ran", () => {
+    for (const calls of [
+      [payout(MINT), payout(OTHER_MINT)],
+      [attacker([attackersSelfCall(collect.eventBytes)])],
+      // DLMM Pro's own calls to itself, inside an instruction of Bench's
+      // without its own.
+      [ranDlmmCollect(names, { mint: OTHER_MINT, selfCall: null }).call],
+    ])
+      expect(
+        read({
+          logMessages: landedCalls(calls).logMessages,
+          instructions: null,
+        })
+      ).toEqual({ actions: [], unreadable: false });
+    // Cut off, or none: nothing can be told.
+    for (const logMessages of [
+      truncated(landedCalls([payout(MINT)]).logMessages, 1),
+      null,
+    ])
+      expect(read({ logMessages, instructions: null })).toEqual({
+        actions: [],
+        unreadable: true,
+      });
+  });
+});
+
 describe("for the pull watch: the token's events, and whether they are all of what ran", () => {
   test("a DLMM Pro pull: its event, readable, whether its logs are whole, cut off or missing", () => {
     for (const logMessages of [
@@ -713,6 +870,86 @@ describe("for the pull watch: the token's events, and whether they are all of wh
         { mint: MINT }
       )
     ).toEqual({ events: [], readable: false });
+  });
+
+  test("a list missing one of its calls, or cut short, or none at all: not readable, so nothing is excused; logs cut off or missing change nothing", () => {
+    const transaction = landedCalls([
+      claim.call,
+      ranDlmmCollect(names, { mint: OTHER_MINT }).call,
+      collect.call,
+    ]);
+    const both = { events: [claim.event, collect.event], readable: true };
+    expect(benchEventsOf(transaction, { mint: MINT })).toEqual(both);
+    // DLMM Pro's events are in the list, not in the logs.
+    for (const logMessages of [truncated(transaction.logMessages, 3), null])
+      expect(
+        benchEventsOf({ ...transaction, logMessages }, { mint: MINT })
+      ).toEqual(both);
+    // The claim's call to itself left out of the list.
+    const claimsCall = transaction.instructions.indexOf(claim.selfCall!);
+    expect(claimsCall).toBeGreaterThan(0);
+    expect(
+      benchEventsOf(
+        {
+          ...transaction,
+          instructions: transaction.instructions.filter(
+            (_, at) => at !== claimsCall
+          ),
+        },
+        { mint: MINT }
+      )
+    ).toEqual({ events: [collect.event], readable: false });
+    // The list cut short inside the claim, or none at all.
+    for (const instructions of [transaction.instructions.slice(0, 2), null])
+      expect(
+        benchEventsOf({ ...transaction, instructions }, { mint: MINT })
+      ).toEqual({ events: [], readable: false });
+  });
+
+  test("without logs: DLMM Pro's instructions with their events, readable; where none of the token's ran, nothing was taken", () => {
+    const { instructions } = landedCalls([claim.call, payout(MINT)]);
+    expect(
+      benchEventsOf({ logMessages: null, instructions }, { mint: MINT })
+    ).toEqual({ events: [claim.event], readable: true });
+    // Another token's collection, Bench's other instructions, a stranger's.
+    const others = landedCalls([
+      ranDlmmCollect(names, { mint: OTHER_MINT }).call,
+      payout(MINT),
+      attacker([attackersSelfCall(collect.eventBytes)]),
+    ]);
+    expect(
+      benchEventsOf(
+        { logMessages: null, instructions: others.instructions },
+        { mint: MINT }
+      )
+    ).toEqual({ events: [], readable: true });
+    // And no instructions either: nothing can be told.
+    expect(
+      benchEventsOf({ logMessages: null, instructions: null }, { mint: MINT })
+    ).toEqual({ events: [], readable: false });
+  });
+
+  test("an event of the program's own in the logs: not readable, whatever the calls' events say", () => {
+    const fake = ranDlmmCollect(names, { feesClaimed: 2n, benchFees: 1n });
+    expect(
+      benchEventsOf(
+        landedCalls([withInside(collect, eventLine(fake.eventBytes))]),
+        { mint: MINT }
+      )
+    ).toEqual({ events: [collect.event], readable: false });
+  });
+
+  test("it reads Bench's program unless told another", () => {
+    expect(collect.instruction.programAddress).toBe(BENCH_PROGRAM_ADDRESS);
+    const run = ranDlmmCollect(otherNames);
+    const transaction = landedCalls([run.call]);
+    expect(benchEventsOf(transaction, { mint: MINT })).toEqual({
+      events: [],
+      readable: true,
+    });
+    expect(
+      benchEventsOf(transaction, { mint: MINT, programAddress: OTHER_PROGRAM })
+    ).toEqual({ events: [run.event], readable: true });
   });
 
   test("without logs, beside DAMM v2's: a DAMM v2 instruction of the token's leaves it unreadable, even a collection whose transfers add up; one of another token's doesn't", () => {

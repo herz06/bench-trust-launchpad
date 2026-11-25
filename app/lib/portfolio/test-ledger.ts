@@ -29,7 +29,7 @@ import {
  * Random histories of a member's tokens for the property tests of what
  * they cost (cost.ts, load-costs.ts, history.ts): what the member and
  * strangers do, landed on the made-up chain of test-history.ts (real bytes:
- * DAMM v2's swaps, Bench's payouts with their event, the Token program's
+ * DLMM Pro's swaps, Bench's payouts with their event, the Token program's
  * transfers), and an independent reference of what the tokens held cost,
  * worked out from the actions themselves, never from a transaction
  * (docs/docs-index.md, step 9, part 8, "Invested"):
@@ -648,7 +648,7 @@ export class Ledger {
         const { tops, moves } = this.create(account);
         const held = chain.balance(account) + step.tokens;
         const sold = this.shareOf(held, step.share);
-        const vault = chain.vault(MINT);
+        const vault = chain.reserve(MINT);
         const signature = chain.land({
           payer: WALLET,
           instructions: [
@@ -709,7 +709,7 @@ export class Ledger {
             },
             {
               kind: "move",
-              from: chain.vault(MINT),
+              from: chain.reserve(MINT),
               to: account,
               amount: step.tokens,
             },
@@ -744,7 +744,7 @@ export class Ledger {
             {
               kind: "move",
               from: account,
-              to: chain.vault(MINT),
+              to: chain.reserve(MINT),
               amount: sold,
             },
             {
@@ -786,7 +786,7 @@ export class Ledger {
             ...moves,
             {
               kind: "move",
-              from: chain.vault(MINT),
+              from: chain.reserve(MINT),
               to: account,
               amount: step.tokens,
             },
@@ -828,7 +828,7 @@ export class Ledger {
             {
               kind: "move",
               from: account,
-              to: chain.vault(MINT),
+              to: chain.reserve(MINT),
               amount: sold,
             },
             {

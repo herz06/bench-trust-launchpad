@@ -204,6 +204,36 @@ describe("the owner's token as the page shows it", () => {
         )
     ).toBe(false);
   });
+
+  test("a token on DLMM Pro carries its pool's accounts, which its claim names, whether or not it can be pulled", () => {
+    expect(myTokenOf(readyWith({ dlmm: DLMM }), NOW)).toEqual({
+      kind: "live",
+      mint: MINT,
+      pool: POOL,
+      pulls: 1,
+      restartPending: false,
+      dlmm: DLMM,
+    });
+    expect(
+      myTokenOf(
+        {
+          status: "no-pull-keys",
+          mint: MINT,
+          pool: POOL,
+          pulls: 0,
+          dlmm: DLMM,
+        },
+        NOW
+      )
+    ).toEqual({
+      kind: "live",
+      mint: MINT,
+      pool: POOL,
+      pulls: 0,
+      restartPending: false,
+      dlmm: DLMM,
+    });
+  });
 });
 
 describe("the close's control", () => {
@@ -675,6 +705,43 @@ describe("the pull's control", () => {
         prepared: true,
       })
     ).toBeNull();
+  });
+
+  test("not without a passkey, not once pulls have ended, none before the launch", () => {
+    const box = (readiness: PullReadiness) =>
+      pullBoxOf({
+        view: myTokenOf(readiness, NOW),
+        readiness,
+        loadedAt: at,
+        nowMs: at,
+        trustedLamports: 1n,
+        prepared: true,
+      });
+    // A token on DLMM Pro without a passkey: its pool's accounts come along,
+    // and there is nothing to approve a pull with.
+    expect(
+      box({
+        status: "no-pull-keys",
+        mint: MINT,
+        pool: POOL,
+        pulls: 0,
+        dlmm: DLMM,
+      })
+    ).toEqual({ kind: "no_passkey" });
+    // A pool DLMM Pro opened: pulls have ended, whatever else holds.
+    expect(
+      box({
+        status: "pool-opened",
+        mint: MINT,
+        pool: POOL,
+        pulls: 1,
+        dlmm: DLMM,
+      })
+    ).toEqual({ kind: "ended" });
+    expect(box(notLive(sale()))).toBeNull();
+    expect(box(notLive(null))).toBeNull();
+    // Ready, with the pool's accounts: offered.
+    expect(box(readyWith({ dlmm: DLMM }))).toEqual({ kind: "offer" });
   });
 });
 

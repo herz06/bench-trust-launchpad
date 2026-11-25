@@ -1,6 +1,8 @@
 /**
  * Property tests of the trade box's plan (plan.ts) and its refusals
- * (refusal.ts): over random pools (test-pools.ts), members, forms and
+ * (refusal.ts): over random Bench pools of DLMM Pro (app/lib/dlmm/test-pools.ts:
+ * the SDK's vectors, and those pools moved to every size and price), with
+ * DLMM Pro's own quote as the oracle, and random members, forms and
  * rates, what the docs promise (docs/docs-index.md, step 9, part 3: "Why a
  * trade isn't sent"):
  * - an order exists exactly where there is a quote and no refusal, and it
@@ -23,7 +25,14 @@
  */
 import { describe, expect, test } from "bun:test";
 import fc from "fast-check";
-import type { DammPool } from "../damm-pool";
+import type { DlmmBenchPool } from "../dlmm/pool";
+import {
+  largestBuyLamports,
+  maxSellTokens,
+  quoteBuy,
+  quoteSell,
+} from "../dlmm/quote";
+import { movedPoolArb, poolArb } from "../dlmm/test-pools";
 import { propertyOptions } from "../property-testing";
 import { typedLamports } from "./amounts";
 import type { TradeState } from "./chain";
@@ -43,13 +52,9 @@ import {
   MAX_SLIPPAGE_BPS,
   MIN_SLIPPAGE_BPS,
   SLIPPAGE_PRESETS_BPS,
-  maxSellTokens,
   minimumOut,
-  quoteBuy,
-  quoteSell,
 } from "./quote";
 import { tradeWords, type TradeWords } from "./refusal";
-import { movedPoolArb, poolArb } from "./test-pools";
 
 const SOL = 1_000_000_000n;
 
@@ -81,7 +86,7 @@ const slippageArb = fc.oneof(
  * pool's sandwich size.
  */
 function tipOf(
-  input: { pool: DammPool; protection: TradeProtectionConfig | null },
+  input: { pool: DlmmBenchPool; protection: TradeProtectionConfig | null },
   plan: Pick<TradePlan, "side" | "amountIn" | "quote">
 ): bigint {
   if (!input.protection || plan.amountIn === null) return 0n;
@@ -551,12 +556,21 @@ describe("the trade a form stands for (planTrade, orderOf)", () => {
             words: wordsOf(input),
           });
           expect(orderOf(plan, input.slippageBps)).toBeNull();
+          // On DLMM Pro a pool bought up to the tick below its top lets
+          // nobody buy, and the box says so before anything is typed
+          // (plan.dlmm.test.ts): weightier than what was typed, for a
+          // member's buy on such a pool alone.
+          const nobodyCanBuy =
+            input.member !== null &&
+            form.side === "buy" &&
+            largestBuyLamports(input.pool) === 0n;
           expect([
             "not_an_amount",
             "own_token",
             "nothing_held",
             "nobody_can_sell",
             "not_traded_here",
+            ...(nobodyCanBuy ? ["nobody_can_buy"] : []),
           ]).toContain(plan.refusal?.code ?? "none");
         }
       ),

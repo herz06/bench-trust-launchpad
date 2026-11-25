@@ -455,3 +455,68 @@ export async function writeDlmmSettings(
   });
   return at;
 }
+
+/** A program's settings field that isn't set: the zero address. */
+const UNSET = "11111111111111111111111111111111" as Address;
+
+/**
+ * Writes the program's settings onto `chain` as they stand while new
+ * launches go to DLMM Pro: the global settings with the starting market cap
+ * of `startingMarketCap` lamports (default: 100 SOL, the record's) and the
+ * switch on DLMM Pro, and Bench's DLMM Pro settings with the template for
+ * that market cap in pools of `tickSpacing` (default 32; `writeDlmmSettings`).
+ * 0 for settings without a template: the global settings then have none,
+ * and there are no DLMM Pro settings. The global settings' DAMM v2 config
+ * and template stay unset: nothing a token on DLMM Pro does reads them.
+ * Returns the global settings' address.
+ */
+export async function writeDlmmWorldSettings(
+  chain: FakeChain,
+  fields: {
+    startingMarketCap?: bigint;
+    tickSpacing?: number;
+    programAddress?: Address;
+  } = {}
+): Promise<Address> {
+  const programAddress = fields.programAddress ?? BENCH_PROGRAM_ADDRESS;
+  const startingMarketCap = fields.startingMarketCap ?? RECORDED_M0;
+  const [global, bump] = await findGlobalPda({ programAddress });
+  const data = Uint8Array.from(
+    getGlobalEncoder().encode({
+      admin: addressOf(6, 1),
+      passkeyOriginLen: 0,
+      passkeyOrigin: new Uint8Array(64),
+      bump,
+      benchPayer: addressOf(6, 2),
+      approvalSigner: addressOf(6, 3),
+      launchesOpen: startingMarketCap > 0n,
+      templateFrozen: false,
+      dammConfig: UNSET,
+      startingMarketCap,
+      sqrtMinPrice: 0n,
+      launchLiquidity: 0n,
+      feeSqrtPriceStepBps: 0,
+      treasury: startingMarketCap > 0n ? addressOf(6, 5) : UNSET,
+      benchFeesBump: 0,
+      // No payer and no admin wait to confirm: unset reads as the zero address.
+      pendingBenchPayer: UNSET,
+      pendingAdmin: UNSET,
+      launchAmm: AMM_DLMM_PRO,
+      reserved: new Uint8Array(16),
+    })
+  );
+  chain.set({
+    address: global,
+    owner: programAddress,
+    lamports: rentFor(data.length),
+    executable: false,
+    data,
+  });
+  if (startingMarketCap > 0n)
+    await writeDlmmSettings(chain, {
+      startingMarketCap,
+      tickSpacing: fields.tickSpacing ?? 32,
+      programAddress,
+    });
+  return global;
+}

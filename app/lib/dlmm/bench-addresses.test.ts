@@ -9,6 +9,11 @@
 import { describe, expect, test } from "bun:test";
 import { address, type Address } from "@solana/kit";
 import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
+import {
+  BENCH_PROGRAM_ADDRESS,
+  findSaleVaultPda,
+  findTokenVaultPda,
+} from "../../generated/bench";
 import { findLaunchAddresses } from "../launch-addresses";
 import {
   dlmmPoolAccountsOf,
@@ -166,6 +171,36 @@ describe("Bench's DLMM Pro addresses, held to the real program's run", () => {
     expect(accounts.bitmapExtension).toBe(address(token.bitmapExtension));
     expect(accounts.pool).toBe(address(token.pool));
     expect(accounts.tickArrayUpper).toBe(address(token.topTickArray));
+  });
+
+  test("Bench's own accounts of a launch are its program's, seeded by the mint", async () => {
+    // A mint, and its addresses as derived independently (web3.js v1) for
+    // the devnet program ID (app/lib/launch-addresses.test.ts has them too).
+    const mint = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
+    const found = await findDlmmLaunchAddresses(
+      {
+        mint,
+        owner: address(vectors.tokens[0].owner),
+        floorArrayIndex: FLOOR_ARRAY,
+        topArrayIndex: TOP_ARRAY,
+      },
+      BENCH_PROGRAM_ADDRESS
+    );
+    expect(found.launchRecord).toBe(
+      address("AXPd3qn2DegELmqkPdxYG39y9jdqXLzQt4mLiHMyZrzR")
+    );
+    expect(found.payoutVault).toBe(
+      address("3VSpPQdfwvN7327XVGqaS7BweLSMGrgYzvA4MBDEiKgP")
+    );
+    expect(found.launchPayer).toBe(
+      address("35LxExJA4czEoewZfyq7pSuoP8m7rLjzvgFkWDJvd4kf")
+    );
+    expect(found.launchWsol).toBe(
+      address("2iN99soW5woN5qH1p11v2ZfwAkJKqiqCNXvS637nJ52j")
+    );
+    // The same addresses the generated client derives.
+    expect(found.tokenVault).toBe((await findTokenVaultPda({ mint }))[0]);
+    expect(found.saleVault).toBe((await findSaleVaultPda({ mint }))[0]);
   });
 
   test("the accounts both launches share are the DAMM v2 launch's own", async () => {

@@ -8,12 +8,11 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   getAddressDecoder,
-  getAddressEncoder,
   getBase58Decoder,
   type Address,
   type Signature,
 } from "@solana/kit";
-import { DAMM_V2_PROGRAM_ADDRESS } from "../launch-addresses";
+import { dlmmSwapRan } from "../chain/test-dlmm-swaps";
 import {
   createPoolTrades,
   TRADES_GIVE_UP_MS,
@@ -59,36 +58,22 @@ const POOL = addressOf(10, 1);
 const TOKEN = { mint: addressOf(9, 1), pool: POOL };
 const TRADER = addressOf(6, 1);
 const OTHER_PROGRAM = addressOf(5, 1);
-/** Anchor's tag for an event sent as an instruction, and DAMM v2's `EvtSwap2`; `swap2`. */
-const EVENT = [
-  228, 69, 165, 46, 81, 203, 154, 29, 189, 66, 51, 168, 38, 80, 117, 153,
-];
-const SWAP2 = [65, 75, 63, 76, 235, 91, 91, 136];
 
-/** A buy of `lamports` on the pool as DAMM v2 runs it: the swap, then its event. */
+/**
+ * A buy of `lamports` on the pool, for three times as many tokens, as DLMM
+ * Pro runs it and the node lists it (app/lib/chain/test-dlmm-swaps.ts): the
+ * swap, its two transfers, then its event.
+ */
 function buyRan(lamports: bigint): WatchInstruction[] {
-  const accounts = Array.from({ length: 14 }, (_, at) => addressOf(7, at));
-  accounts[1] = POOL;
-  accounts[8] = TRADER;
-  const event = new Uint8Array(196);
-  event.set(EVENT, 0);
-  event.set(getAddressEncoder().encode(POOL), 16);
-  event[48] = 1;
-  const view = new DataView(event.buffer);
-  view.setBigUint64(68, lamports, true);
-  view.setBigUint64(92, lamports * 3n, true);
-  return [
-    {
-      programAddress: DAMM_V2_PROGRAM_ADDRESS,
-      accounts,
-      data: Uint8Array.from([...SWAP2, ...new Array(17).fill(0)]),
-    },
-    {
-      programAddress: DAMM_V2_PROGRAM_ADDRESS,
-      accounts: [addressOf(7, 2)],
-      data: event,
-    },
-  ];
+  return dlmmSwapRan({
+    side: "buy",
+    lamports,
+    tokens: lamports * 3n,
+    trader: TRADER,
+    account: addressOf(7, 1),
+    pool: POOL,
+    mint: TOKEN.mint,
+  });
 }
 
 const START = 1_794_400_000;

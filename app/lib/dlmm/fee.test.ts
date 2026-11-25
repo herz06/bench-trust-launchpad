@@ -23,8 +23,9 @@ import {
   splitFee,
   type MarketCapScheduler,
 } from "./fee";
+import { isqrt, TOTAL_SUPPLY } from "../launch-template";
 import { FEE_DENOMINATOR, MAX_SQRT_PRICE, MIN_SQRT_PRICE } from "./program";
-import { VECTORS, fromHex, toHex } from "./test-pools";
+import { VECTORS, fromHex, poolNamed, toHex } from "./test-pools";
 
 const U64_MAX = (1n << 64n) - 1n;
 
@@ -241,6 +242,61 @@ describe("the fee at a price", () => {
     expect(at(start + 500n * step)).toBe(3_600_000n);
     expect((at(start) * 10_000n) / FEE_DENOMINATOR).toBe(150n);
     expect((at(start + 19n * step) * 10_000n) / FEE_DENOMINATOR).toBe(36n);
+  });
+
+  test("the tiers of docs/fee-schedule.md by market cap: from the start's 100.017 SOL, a step of 15,968, each within 0.07% of the table's", () => {
+    const SOL = 1_000_000_000n;
+    // A launch's pool at tick spacing 32 starts at 100.017488818 SOL of
+    // market cap (section 6), and its schedule's step is 15,968.
+    const start = 100_017_488_818n;
+    const fresh = poolNamed("fresh");
+    expect(fresh.fee.sqrtPriceStepBps).toBe(15_968);
+    /** The fee at a market cap in lamports: the sqrt price of a base unit's price, in 64.64. */
+    const at = (lamports: bigint) =>
+      schedulerFeeNumerator(
+        fresh.fee,
+        fresh.floor.sqrtPrice,
+        isqrt((lamports << 128n) / TOTAL_SUPPLY)
+      );
+    expect(at(start)).toBe(15_000_000n);
+    // Section 1's table, from market cap in SOL: DAMM v2's boundaries at
+    // 100 SOL rounded down. DLMM Pro's lie at start × (1 + k × 1.5968)².
+    const table = [
+      674n,
+      1_759n,
+      3_354n,
+      5_458n,
+      8_073n,
+      11_198n,
+      14_833n,
+      18_978n,
+      23_633n,
+      28_798n,
+      34_473n,
+      40_659n,
+      47_354n,
+      54_560n,
+      62_275n,
+      70_501n,
+      79_237n,
+      88_482n,
+      98_238n,
+    ];
+    for (const [i, from] of table.entries()) {
+      const k = BigInt(i + 1);
+      const boundary = (start * (10_000n + 15_968n * k) ** 2n) / 10_000n ** 2n;
+      const off =
+        boundary > from * SOL ? boundary - from * SOL : from * SOL - boundary;
+      expect(off * 10_000n <= from * SOL * 7n).toBe(true);
+      // A SOL below, the tier before; a SOL above, the tier.
+      expect(at(boundary - SOL)).toBe(15_000_000n - (k - 1n) * 600_000n);
+      expect(at(boundary + SOL)).toBe(15_000_000n - k * 600_000n);
+    }
+    // The floor from 98,232 SOL on.
+    expect(
+      (start * (10_000n + 15_968n * 19n) ** 2n) / 10_000n ** 2n / SOL
+    ).toBe(98_231n);
+    expect(at(1_000_000n * SOL)).toBe(3_600_000n);
   });
 
   test("the fee never rises with the price, and stays between the cliff and the last step", () => {

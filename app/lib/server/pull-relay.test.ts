@@ -22,13 +22,20 @@ import {
   type Instruction,
   type SignatureBytes,
 } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import {
   BENCH_PROGRAM_ADDRESS,
   getTokenStateDecoder,
   getTokenStateEncoder,
   SalePhase,
 } from "../../generated/bench";
-import { findLaunchAddresses } from "../launch-addresses";
+import { buildPullTransactionFor } from "../amm/pull";
+import { findDlmmTokenAccounts } from "../dlmm/bench-addresses";
+import {
+  buildDlmmWithdrawAllInstruction,
+  DLMM_PULL_COMPUTE_UNIT_LIMIT,
+  DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+} from "../dlmm/pull";
 import { getSecp256r1Instruction } from "../pull-keys/encoding";
 import { findPullAccounts } from "../pull/accounts";
 import { getTipInstruction, MAX_TIP_LAMPORTS } from "../pull/jito";
@@ -42,15 +49,15 @@ import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import { SECP256R1_PROGRAM_ADDRESS } from "./pull-key-relay";
 import {
   checkPullTransaction,
-  MAX_PULL_COMPUTE_UNIT_LIMIT,
+  MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT,
   PullError,
   type PullErrorCode,
 } from "./pull-relay";
+import { liveDlmmToken, recordedAccounts, setupDlmm } from "./test-dlmm-pull";
 import {
   accountsOf,
   APPROVAL,
   BLOCKHASH,
-  CONFIG,
   decode,
   LIFETIME,
   liveToken,
@@ -62,6 +69,17 @@ import {
   TIP,
 } from "./test-pull";
 import { rentFor } from "./test-token-chain";
+
+/**
+ * The pull relay (pull-relay.ts) for a member whose live token is on DLMM
+ * Pro (test-dlmm-pull.ts: setupDlmm). The five tests that still build a
+ * DAMM v2 token (test-pull.ts: setup) are DAMM v2's own: each has its DLMM
+ * Pro twin here or in pull-relay.dlmm.test.ts.
+ */
+type DlmmSetup = Awaited<ReturnType<typeof setupDlmm>>;
+
+/** A second token the real program recorded: another member's, on another pool. */
+const OTHER_TOKEN = vectors.tokens[1];
 
 /** A version 1 message's budget, or none. */
 type Config = Parameters<typeof setTransactionMessageConfig>[0] | null;
@@ -100,6 +118,38 @@ function handBuilt(
   );
 }
 
+/** The same, with DLMM Pro's budget unless `options.config` says otherwise. */
+function dlmmHandBuilt(
+  feePayer: Address,
+  instructions: readonly Instruction[],
+  options: {
+    version?: 0 | 1;
+    config?: Config;
+  } = {}
+): string {
+  return handBuilt(feePayer, instructions, {
+    ...options,
+    config:
+      options.config === undefined
+        ? {
+            computeUnitLimit: DLMM_PULL_COMPUTE_UNIT_LIMIT,
+            loadedAccountsDataSizeLimit:
+              DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          }
+        : options.config,
+  });
+}
+
+/** The member's `dlmm_withdraw_all`, as Bench's builder makes it. */
+const dlmmPull = (s: DlmmSetup) =>
+  buildDlmmWithdrawAllInstruction({
+    payer: s.payer.address,
+    owner: s.member.address,
+    mint: s.mint,
+    accounts: s.accounts,
+    approval: APPROVAL.approval,
+  });
+
 async function refused(
   attempt: Promise<unknown>,
   code: PullErrorCode,
@@ -134,7 +184,7 @@ afterEach(() => {
 
 describe("relaying a pull", () => {
   test("checked, simulated as the member sent it, then signed by bench_payer and submitted", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const wire = await s.pull();
     const result = await s.relay(wire);
 
@@ -173,7 +223,7 @@ describe("relaying a pull", () => {
   });
 
   test("what became of it is passed on", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     s.state.outcome = { status: "landed-with-error" };
     const failed = await s.relay(await s.pull());
     expect(failed).toEqual({
@@ -192,7 +242,7 @@ describe("relaying a pull", () => {
   });
 
   test("a pull that was never handed over is an error, and says nothing happened", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     for (const [reason, message] of [
       ["no-trusted-leader", "No validator Bench trusts"],
       ["refused", "wasn't accepted"],
@@ -214,13 +264,16 @@ describe("relaying a pull", () => {
 
 describe("what the relay refuses before anything is signed", () => {
   /** After a refusal: bench_payer signed nothing and nothing was handed over. */
-  const untouched = (s: Awaited<ReturnType<typeof setup>>) => {
+  const untouched = (s: {
+    payer: { signed: unknown[] };
+    submissions: unknown[];
+  }) => {
     expect(s.payer.signed).toHaveLength(0);
     expect(s.submissions).toHaveLength(0);
   };
 
   test("too many requests, before anything is read", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     s.state.allowed = false;
     await refused(s.relay(await s.pull()), "rate_limited");
     expect(s.chain.reads).toHaveLength(0);
@@ -228,7 +281,7 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a member without a wallet", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     await refused(
       s.relay(await s.pull(), "00000000-0000-4000-8000-000000000000"),
       "no_wallet"
@@ -237,7 +290,7 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("something that isn't a transaction", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     await refused(s.relay("not base64 !!"), "bad_transaction");
     await refused(s.relay("AAAA"), "bad_transaction");
     untouched(s);
@@ -284,8 +337,53 @@ describe("what the relay refuses before anything is signed", () => {
     untouched(s);
   });
 
+  test("a wallet without a token, or with one that hasn't launched; on DLMM Pro a restart flag in the record stops nothing", async () => {
+    const s = await setupDlmm();
+    const wire = await s.pull();
+    const a = await findDlmmTokenAccounts({
+      owner: s.member.address,
+      mint: s.mint,
+    });
+
+    const record = s.chain.accounts.get(a.launchRecord)!;
+    const state = s.chain.accounts.get(a.tokenState)!;
+    s.chain.accounts.delete(a.tokenState);
+    await refused(s.relay(wire), "no_token");
+
+    for (const phase of [SalePhase.Open, SalePhase.Closed]) {
+      s.chain.set({
+        ...state,
+        data: Uint8Array.from(
+          getTokenStateEncoder().encode({
+            ...getTokenStateDecoder().decode(state.data),
+            phase,
+          })
+        ),
+      });
+      await refused(s.relay(wire), "not_live");
+    }
+
+    // Live, but its record is missing: not something a launch leaves.
+    s.chain.set(state);
+    s.chain.accounts.delete(a.launchRecord);
+    await refused(s.relay(wire), "not_live");
+    expect(s.simulated).toHaveLength(0);
+    untouched(s);
+
+    // DLMM Pro never owes a restart (a pull puts the unsold tokens back in
+    // its own transaction), so the flag refuses nothing: the same pull goes
+    // through.
+    s.chain.set(record);
+    await liveDlmmToken(s.chain, s.member.address, s.mint, {
+      restartPending: true,
+    });
+    expect((await s.relay(wire)).status).toBe("landed");
+    expect(s.simulated).toHaveLength(1);
+    expect(s.payer.signed).toHaveLength(1);
+  });
+
   test("a chain that can't be read", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const wire = await s.pull();
     s.chain.failReads = true;
     const error = await refused(s.relay(wire), "send_failed");
@@ -294,18 +392,20 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a pull for another wallet's token, even signed by that wallet", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const other = await newKeys();
     const otherMint = (await newKeys()).address;
-    const { pool } = await findLaunchAddresses({
-      mint: otherMint,
-      dammConfig: CONFIG,
-    });
-    await liveToken(s.chain, other.address, otherMint, pool);
+    await liveDlmmToken(s.chain, other.address, otherMint, {}, OTHER_TOKEN);
+    const otherAccounts = await recordedAccounts(OTHER_TOKEN);
     const theirs = await signAs(
       other,
-      await buildPullTransaction(
-        { ...s.context, owner: other.address, mint: otherMint, pool },
+      await buildPullTransactionFor(
+        {
+          ...s.context,
+          owner: other.address,
+          venue: { amm: "dlmm", mint: otherMint, pool: otherAccounts.pool },
+          dlmm: otherAccounts,
+        },
         APPROVAL
       )
     );
@@ -314,19 +414,19 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("the member's wallet with another token's accounts, or another pool", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const otherMint = (await newKeys()).address;
-    const other = await findLaunchAddresses({
-      mint: otherMint,
-      dammConfig: CONFIG,
-    });
-    for (const change of [
-      { mint: otherMint, pool: other.pool },
-      { pool: other.pool },
+    const other = await recordedAccounts(OTHER_TOKEN);
+    for (const venue of [
+      { amm: "dlmm" as const, mint: otherMint, pool: other.pool },
+      { ...s.context.venue, pool: other.pool },
     ]) {
       const wire = await signAs(
         s.member,
-        await buildPullTransaction({ ...s.context, ...change }, APPROVAL)
+        await buildPullTransactionFor(
+          { ...s.context, venue, dlmm: other },
+          APPROVAL
+        )
       );
       await refused(s.relay(wire), "bad_transaction", "member's token");
     }
@@ -334,42 +434,30 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a legacy or version 0 transaction", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const instructions = [
       getSecp256r1Instruction(APPROVAL.signature),
-      await buildWithdrawAllInstruction({
-        payer: s.payer.address,
-        owner: s.member.address,
-        mint: s.mint,
-        pool: s.pool,
-        approval: APPROVAL.approval,
-      }),
+      await dlmmPull(s),
     ];
     const v0 = await signAs(
       s.member,
-      handBuilt(s.member.address, instructions, { version: 0 })
+      dlmmHandBuilt(s.member.address, instructions, { version: 0 })
     );
     await refused(s.relay(v0), "bad_transaction", "version 1");
     untouched(s);
   });
 
   test("another fee payer than the token's owner: bench_payer, as before step 10, or anyone else", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const instructions = [
       getSecp256r1Instruction(APPROVAL.signature),
-      await buildWithdrawAllInstruction({
-        payer: s.payer.address,
-        owner: s.member.address,
-        mint: s.mint,
-        pool: s.pool,
-        approval: APPROVAL.approval,
-      }),
+      await dlmmPull(s),
     ];
     const stranger = await newKeys();
     for (const feePayer of [s.payer.address, stranger.address]) {
       const wire = await signAs(
         stranger,
-        await signAs(s.member, handBuilt(feePayer, instructions))
+        await signAs(s.member, dlmmHandBuilt(feePayer, instructions))
       );
       await refused(s.relay(wire), "bad_transaction", "fee payer");
     }
@@ -377,12 +465,11 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("the fee payer is the owner as the chain names the token's: a state that names another owner leaves no fee payer that passes", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const wire = await s.pull();
-    const a = await findPullAccounts({
+    const a = await findDlmmTokenAccounts({
       owner: s.member.address,
       mint: s.mint,
-      pool: s.pool,
     });
     const state = s.chain.accounts.get(a.tokenState)!;
     s.chain.set({
@@ -399,31 +486,29 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a budget that is missing, over the caps, with a larger heap or any priority fee", async () => {
-    const s = await setup();
+    // DLMM Pro's pull takes up to 600,000 compute units (the program's
+    // tests measured it near 330,000 with every call it can make).
+    expect(MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT).toBe(600_000);
+    const s = await setupDlmm();
     const instructions = [
       getSecp256r1Instruction(APPROVAL.signature),
-      await buildWithdrawAllInstruction({
-        payer: s.payer.address,
-        owner: s.member.address,
-        mint: s.mint,
-        pool: s.pool,
-        approval: APPROVAL.approval,
-      }),
+      await dlmmPull(s),
     ];
     const good = {
-      computeUnitLimit: PULL_COMPUTE_UNIT_LIMIT,
-      loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+      computeUnitLimit: DLMM_PULL_COMPUTE_UNIT_LIMIT,
+      loadedAccountsDataSizeLimit: DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
     };
     for (const [config, message] of [
       [null, "compute unit limit"],
       [
-        { ...good, computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT + 1 },
-        "compute unit limit",
+        { ...good, computeUnitLimit: MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT + 1 },
+        "at most 600000",
       ],
       [
         {
           ...good,
-          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + 1,
+          loadedAccountsDataSizeLimit:
+            DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT + 1,
         },
         "loaded accounts data size",
       ],
@@ -435,35 +520,39 @@ describe("what the relay refuses before anything is signed", () => {
     ] as const) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.member.address, instructions, { config: config as Config })
+        dlmmHandBuilt(s.member.address, instructions, {
+          config: config as Config,
+        })
       );
       await refused(s.relay(wire), "bad_transaction", message);
     }
+    untouched(s);
 
-    // The largest budget the relay takes, with no priority fee.
-    const most = await signAs(
-      s.member,
-      handBuilt(s.member.address, instructions, {
-        config: {
-          computeUnitLimit: MAX_PULL_COMPUTE_UNIT_LIMIT,
-          loadedAccountsDataSizeLimit: PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
-        },
-      })
-    );
-    expect((await s.relay(most)).status).toBe("landed");
-    expect(s.submissions).toHaveLength(1);
+    // The largest budget the relay takes, with no priority fee, and one
+    // below it: both go through.
+    for (const computeUnitLimit of [
+      MAX_DLMM_PULL_COMPUTE_UNIT_LIMIT,
+      500_000,
+    ]) {
+      const wire = await signAs(
+        s.member,
+        dlmmHandBuilt(s.member.address, instructions, {
+          config: {
+            computeUnitLimit,
+            loadedAccountsDataSizeLimit:
+              DLMM_PULL_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
+          },
+        })
+      );
+      expect((await s.relay(wire)).status).toBe("landed");
+    }
+    expect(s.submissions).toHaveLength(2);
   });
 
   test("anything riding along: a further instruction, before, between or after", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const check = getSecp256r1Instruction(APPROVAL.signature);
-    const pull = await buildWithdrawAllInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-      approval: APPROVAL.approval,
-    });
+    const pull = await dlmmPull(s);
     // bench_payer's SOL to the member: what a relay must never sign.
     const drain: Instruction = {
       programAddress: SYSTEM_PROGRAM,
@@ -485,7 +574,7 @@ describe("what the relay refuses before anything is signed", () => {
     ]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.member.address, instructions)
+        dlmmHandBuilt(s.member.address, instructions)
       );
       await refused(s.relay(wire), "bad_transaction");
     }
@@ -493,15 +582,9 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a passkey check with accounts, or with more than one signature", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const check = getSecp256r1Instruction(APPROVAL.signature);
-    const pull = await buildWithdrawAllInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-      approval: APPROVAL.approval,
-    });
+    const pull = await dlmmPull(s);
     const withAccount: Instruction = {
       ...check,
       accounts: [{ address: s.member.address, role: AccountRole.READONLY }],
@@ -515,7 +598,7 @@ describe("what the relay refuses before anything is signed", () => {
     for (const bad of [withAccount, twoSignatures, empty]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.member.address, [bad, pull])
+        dlmmHandBuilt(s.member.address, [bad, pull])
       );
       await refused(s.relay(wire), "bad_transaction", "passkey check");
     }
@@ -574,38 +657,32 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a tip where pulls don't go through Jito, and none where they do", async () => {
-    const plain = await setup();
+    const plain = await setupDlmm();
     const withTip = await signAs(
       plain.member,
-      await buildPullTransaction({ ...plain.context, tip: TIP }, APPROVAL)
+      await buildPullTransactionFor({ ...plain.context, tip: TIP }, APPROVAL)
     );
     await refused(plain.relay(withTip), "bad_transaction", "exactly");
     untouched(plain);
 
-    const jito = await setup({ tip: true });
+    const jito = await setupDlmm({ tip: true });
     const withoutTip = await signAs(
       jito.member,
-      await buildPullTransaction({ ...jito.context, tip: null }, APPROVAL)
+      await buildPullTransactionFor({ ...jito.context, tip: null }, APPROVAL)
     );
     await refused(jito.relay(withoutTip), "bad_transaction", "and the tip");
     untouched(jito);
   });
 
   test("a tip that isn't the owner's to Jito, within the limits, after the pull", async () => {
-    const s = await setup({ tip: true });
+    const s = await setupDlmm({ tip: true });
     const check = getSecp256r1Instruction(APPROVAL.signature);
-    const pull = await buildWithdrawAllInstruction({
-      payer: s.payer.address,
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-      approval: APPROVAL.approval,
-    });
+    const pull = await dlmmPull(s);
     const tip = getTipInstruction({ payer: s.member.address, ...TIP });
     // The owner's own tip, as their page builds it, is taken.
     const good = await signAs(
       s.member,
-      handBuilt(s.member.address, [check, pull, tip])
+      dlmmHandBuilt(s.member.address, [check, pull, tip])
     );
     expect((await s.relay(good)).status).toBe("landed");
     s.payer.signed.length = 0;
@@ -641,18 +718,18 @@ describe("what the relay refuses before anything is signed", () => {
     for (const bad of [tooMuch, toTheMember, withoutMarker, fromBenchPayer]) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.member.address, [check, pull, bad])
+        dlmmHandBuilt(s.member.address, [check, pull, bad])
       );
       await refused(s.relay(wire), "bad_transaction", "tip");
     }
     // The tip only after the pull, which pays the owner first.
     for (const [instructions, message] of [
-      [[check, tip, pull], "withdraw_all"],
+      [[check, tip, pull], "dlmm_withdraw_all"],
       [[tip, check, pull], "passkey check"],
     ] as const) {
       const wire = await signAs(
         s.member,
-        handBuilt(s.member.address, instructions)
+        dlmmHandBuilt(s.member.address, instructions)
       );
       await refused(s.relay(wire), "bad_transaction", message);
     }
@@ -660,8 +737,8 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a missing or invalid member signature, another signer's, or a filled bench_payer slot", async () => {
-    const s = await setup();
-    const unsigned = await buildPullTransaction(s.context, APPROVAL);
+    const s = await setupDlmm();
+    const unsigned = await buildPullTransactionFor(s.context, APPROVAL);
     await refused(s.relay(unsigned), "bad_transaction", "signature");
 
     const stranger = await newKeys();
@@ -692,7 +769,7 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("a pull that fails in simulation: the program's logs go back, and bench_payer never signs", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     s.state.simulation = {
       err: { InstructionError: [1, { Custom: 6009 }] },
       logs: [
@@ -707,7 +784,7 @@ describe("what the relay refuses before anything is signed", () => {
   });
 
   test("an RPC that doesn't answer the simulation: nothing of its error leaves", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     s.state.simulateThrows = true;
     const error = await refused(s.relay(await s.pull()), "send_failed");
     expect(error.message).not.toContain("secret-test-key");
@@ -718,35 +795,33 @@ describe("what the relay refuses before anything is signed", () => {
 
 describe("what the simulation must show of bench_payer: it ends where it began", () => {
   /** After a refusal past the simulation: bench_payer signed nothing and nothing was handed over. */
-  const unsigned = (s: Awaited<ReturnType<typeof setup>>) => {
+  const unsigned = (s: DlmmSetup) => {
     expect(s.simulated).toHaveLength(1);
     expect(s.payer.signed).toHaveLength(0);
     expect(s.submissions).toHaveLength(0);
   };
   /** The token's wrapped-SOL address, holding `lamports` someone sent there. */
-  async function gift(s: Awaited<ReturnType<typeof setup>>, lamports: bigint) {
-    const { pullWsol } = await findPullAccounts({
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-    });
-    s.chain.set({
-      address: pullWsol,
-      owner: SYSTEM_PROGRAM,
-      lamports,
-      executable: false,
-      data: new Uint8Array(),
-    });
+  function gift(s: DlmmSetup, lamports: bigint) {
+    s.gift(s.pullWsol, lamports);
   }
   /** The rent of the pull's wrapped-SOL account, which bench_payer lends. */
   const LENT = rentFor(165);
+  /**
+   * Whether the node gives every account's balances with the simulation
+   * (Agave), or, as Surfpool, neither those nor the watched accounts after
+   * it: then the relay reads what it needs itself.
+   */
+  function withBalances(s: DlmmSetup, nodeBalances: boolean) {
+    s.state.nodeBalances = nodeBalances;
+    s.state.watchedKnown = nodeBalances;
+  }
 
   /**
    * The same pull relayed again with the simulation moving bench_payer's
    * lamports by `moves`: whether Bench signed and handed it over this time.
    */
   async function relayedWith(
-    s: Awaited<ReturnType<typeof setup>>,
+    s: DlmmSetup,
     wire: string,
     moves: bigint
   ): Promise<boolean> {
@@ -775,8 +850,8 @@ describe("what the simulation must show of bench_payer: it ends where it began",
 
   for (const nodeBalances of [true, false])
     test(`${nodeBalances ? "with the node's balances" : "without them, as on Surfpool"}: a pull that would leave bench_payer with a lamport less, or more, is refused before it signs`, async () => {
-      const s = await setup({ tip: true });
-      s.state.nodeBalances = nodeBalances;
+      const s = await setupDlmm({ tip: true });
+      withBalances(s, nodeBalances);
       const wire = await s.pull();
       for (const moves of [-1n, 1n, -15_000n, -100_000n, -LENT, LENT])
         expect(await relayedWith(s, wire, moves)).toBe(false);
@@ -786,8 +861,8 @@ describe("what the simulation must show of bench_payer: it ends where it began",
 
   test("lamports someone sent to the wrapped-SOL address: bench_payer lends that much less and gets the whole rent back, so it may end higher by them, the rent at most, and by nothing else", async () => {
     for (const nodeBalances of [true, false]) {
-      const s = await setup();
-      s.state.nodeBalances = nodeBalances;
+      const s = await setupDlmm();
+      withBalances(s, nodeBalances);
       const wire = await s.pull();
       for (const [lying, spared] of [
         // A wallet's minimum: what a plain transfer can leave there.
@@ -796,7 +871,7 @@ describe("what the simulation must show of bench_payer: it ends where it began",
         [LENT, LENT],
         [LENT + 5_000_000n, LENT],
       ] as const) {
-        await gift(s, lying);
+        gift(s, lying);
         expect(await relayedWith(s, wire, spared)).toBe(true);
         for (const moves of [0n, spared - 1n, spared + 1n])
           expect(await relayedWith(s, wire, moves)).toBe(false);
@@ -820,24 +895,26 @@ describe("what the simulation must show of bench_payer: it ends where it began",
   });
 
   test("without them, bench_payer and the wrapped-SOL address are read just after the simulation, in one request", async () => {
-    const s = await setup();
-    s.state.nodeBalances = false;
-    const { pullWsol } = await findPullAccounts({
-      owner: s.member.address,
-      mint: s.mint,
-      pool: s.pool,
-    });
+    const s = await setupDlmm();
+    withBalances(s, false);
     expect((await s.relay(await s.pull())).status).toBe("landed");
-    expect(s.chain.requests).toContainEqual([s.payer.address, pullWsol]);
+    // With the temporary order's three accounts, whose rent it lends too.
+    expect(s.chain.requests).toContainEqual([
+      s.payer.address,
+      s.pullWsol,
+      s.order.orderNftMint,
+      s.order.orderNftAccount,
+      s.order.limitOrder,
+    ]);
 
     // What bench_payer holds now isn't what it held when the simulation
     // ran (another of Bench's transactions landed in between): refused.
-    const raced = await setup();
-    raced.state.nodeBalances = false;
+    const raced = await setupDlmm();
+    withBalances(raced, false);
     const wire = await raced.pull();
     const simulate = raced.deps.rpc.simulate;
-    raced.deps.rpc.simulate = async (transaction, benchPayer) => {
-      const answer = await simulate(transaction, benchPayer);
+    raced.deps.rpc.simulate = async (transaction, benchPayer, watch) => {
+      const answer = await simulate(transaction, benchPayer, watch);
       raced.chain.set({
         address: raced.payer.address,
         owner: SYSTEM_PROGRAM,
@@ -852,10 +929,10 @@ describe("what the simulation must show of bench_payer: it ends where it began",
   });
 
   test("balances that don't match the message's accounts are passed over for the read", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const simulate = s.deps.rpc.simulate;
-    s.deps.rpc.simulate = async (transaction, benchPayer) => {
-      const answer = await simulate(transaction, benchPayer);
+    s.deps.rpc.simulate = async (transaction, benchPayer, watch) => {
+      const answer = await simulate(transaction, benchPayer, watch);
       return {
         ...answer,
         // One account short, as a node that lists them otherwise might.
@@ -870,8 +947,8 @@ describe("what the simulation must show of bench_payer: it ends where it began",
   });
 
   test("a node that says nothing of bench_payer after, or a chain that can't be read then: nothing is signed, and nothing of the RPC's error leaves", async () => {
-    const silent = await setup();
-    silent.state.nodeBalances = false;
+    const silent = await setupDlmm();
+    withBalances(silent, false);
     silent.state.payerAfterKnown = false;
     const error = await refused(
       silent.relay(await silent.pull()),
@@ -881,12 +958,12 @@ describe("what the simulation must show of bench_payer: it ends where it began",
     expect(error.status).toBe(502);
     unsigned(silent);
 
-    const down = await setup();
-    down.state.nodeBalances = false;
+    const down = await setupDlmm();
+    withBalances(down, false);
     const wire = await down.pull();
     const simulate = down.deps.rpc.simulate;
-    down.deps.rpc.simulate = async (transaction, benchPayer) => {
-      const answer = await simulate(transaction, benchPayer);
+    down.deps.rpc.simulate = async (transaction, benchPayer, watch) => {
+      const answer = await simulate(transaction, benchPayer, watch);
       down.chain.failReads = true;
       return answer;
     };
@@ -899,8 +976,8 @@ describe("what the simulation must show of bench_payer: it ends where it began",
     unsigned(down);
 
     // Without bench_payer's account at all, nothing tells what it held.
-    const gone = await setup();
-    gone.state.nodeBalances = false;
+    const gone = await setupDlmm();
+    withBalances(gone, false);
     gone.chain.accounts.delete(gone.payer.address);
     await refused(
       gone.relay(await gone.pull()),
@@ -913,22 +990,23 @@ describe("what the simulation must show of bench_payer: it ends where it began",
 
 describe("checkPullTransaction", () => {
   test("returns the pull's blockhash and its accounts", async () => {
-    const s = await setup({ tip: true });
+    const s = await setupDlmm({ tip: true });
     const wire = await s.pull();
     const { blockhash, accounts } = await checkPullTransaction(decode(wire), {
       benchPayer: s.payer.address,
       owner: s.member.address,
       wallet: s.member.address,
       mint: s.mint,
-      pool: s.pool,
+      pool: s.accounts.pool,
       tip: true,
+      dlmm: s.accounts,
     });
     expect(blockhash).toBe(BLOCKHASH);
     expect(accounts).toEqual(accountsOf(wire));
   });
 
   test("takes every client-data format the program takes", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     for (const clientData of [
       { __kind: "Standard" },
       { __kind: "ChromeExtra" },
@@ -936,7 +1014,7 @@ describe("checkPullTransaction", () => {
     ] as const) {
       const wire = await signAs(
         s.member,
-        await buildPullTransaction(s.context, {
+        await buildPullTransactionFor(s.context, {
           ...APPROVAL,
           approval: { ...APPROVAL.approval, clientData },
         })
@@ -947,18 +1025,20 @@ describe("checkPullTransaction", () => {
   });
 
   test("for another program address, Bench's accounts move with it", async () => {
-    const s = await setup();
+    const s = await setupDlmm();
     const transaction = decode(await s.pull());
     const expected = {
       benchPayer: s.payer.address,
       owner: s.member.address,
       wallet: s.member.address,
       mint: s.mint,
-      pool: s.pool,
+      pool: s.accounts.pool,
       tip: false,
+      dlmm: s.accounts,
     };
     await checkPullTransaction(transaction, expected);
-    expect(
+    // Awaited: a rejection that isn't waited for proves nothing.
+    await expect(
       checkPullTransaction(
         transaction,
         expected,
@@ -970,7 +1050,11 @@ describe("checkPullTransaction", () => {
 
 describe("what step 10's fuzzing added: refused before anything is signed", () => {
   /** After a refusal: bench_payer signed nothing, nothing was simulated or handed over. */
-  const untouched = (s: Awaited<ReturnType<typeof setup>>) => {
+  const untouched = (s: {
+    payer: { signed: unknown[] };
+    simulated: unknown[];
+    submissions: unknown[];
+  }) => {
     expect(s.payer.signed).toHaveLength(0);
     expect(s.simulated).toHaveLength(0);
     expect(s.submissions).toHaveLength(0);
@@ -981,6 +1065,18 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
     edit: (tx: V1) => V1
   ) {
     const unsigned = await buildPullTransaction(s.context, APPROVAL);
+    const parsed = parseV1(
+      Uint8Array.from(getBase64Encoder().encode(unsigned))
+    );
+    if (!parsed.ok) throw new Error(parsed.why);
+    return signAs(
+      s.member,
+      getBase64Decoder().decode(encodeV1(edit(parsed.tx)))
+    );
+  }
+  /** The same for the member's DLMM Pro pull. */
+  async function rewrittenDlmm(s: DlmmSetup, edit: (tx: V1) => V1) {
+    const unsigned = await buildPullTransactionFor(s.context, APPROVAL);
     const parsed = parseV1(
       Uint8Array.from(getBase64Encoder().encode(unsigned))
     );
@@ -1015,7 +1111,7 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
   }
 
   test("bytes appended to the wire", async () => {
-    const s = await setup({ tip: true });
+    const s = await setupDlmm({ tip: true });
     const wire = await s.pull();
     for (const extra of [[0], [1, 2, 3], new Array(64).fill(7)]) {
       const appended = getBase64Decoder().decode(
@@ -1028,9 +1124,9 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
 
   test("config mask bits no setting has", async () => {
     for (const tip of [false, true]) {
-      const s = await setup({ tip });
+      const s = await setupDlmm({ tip });
       for (const bit of [5, 12, 31]) {
-        const wire = await rewritten(s, (tx) => ({
+        const wire = await rewrittenDlmm(s, (tx) => ({
           ...tx,
           configMask: (tx.configMask | (1 << bit)) >>> 0,
         }));
@@ -1041,8 +1137,8 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
   });
 
   test("an extra signer: the passkey program's account signing", async () => {
-    const s = await setup();
-    const wire = await rewritten(s, (tx) => {
+    const s = await setupDlmm();
+    const wire = await rewrittenDlmm(s, (tx) => {
       const moved = movedAfterSigners(
         tx,
         indexOf(tx, SECP256R1_PROGRAM_ADDRESS)
@@ -1064,9 +1160,17 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
   });
 
   test("a program's account marked writable, which no instruction's roles show", async () => {
-    for (const program of [SECP256R1_PROGRAM_ADDRESS, BENCH_PROGRAM_ADDRESS]) {
-      const s = await setup({ tip: true });
-      const wire = await rewritten(s, (tx) => {
+    // The passkey program is no instruction's account: the writable check
+    // refuses it. Bench's program is also dlmm_withdraw_all's last account
+    // (read-only, for the call to itself that carries its event), so there
+    // the pull's own roles no longer match what Bench builds, which is
+    // checked first.
+    for (const [program, message] of [
+      [SECP256R1_PROGRAM_ADDRESS, "writable"],
+      [BENCH_PROGRAM_ADDRESS, "isn't the one for the member's token"],
+    ] as const) {
+      const s = await setupDlmm({ tip: true });
+      const wire = await rewrittenDlmm(s, (tx) => {
         // First after the signers: a writable non-signer.
         const moved = movedAfterSigners(tx, indexOf(tx, program));
         return {
@@ -1077,7 +1181,7 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
           },
         };
       });
-      await refused(s.relay(wire), "bad_transaction", "writable");
+      await refused(s.relay(wire), "bad_transaction", message);
       untouched(s);
     }
   });
@@ -1096,6 +1200,28 @@ describe("what step 10's fuzzing added: refused before anything is signed", () =
       ),
     }));
     await refused(s.relay(wire), "bad_transaction", "doesn't have");
+    untouched(s);
+  });
+
+  test("an index past the accounts in dlmm_withdraw_all: 400, not a crash the route answers 502", async () => {
+    const s = await setupDlmm();
+    const wire = await rewrittenDlmm(s, (tx) => ({
+      ...tx,
+      instructions: tx.instructions.map((ix, i) =>
+        i === 1
+          ? {
+              ...ix,
+              accounts: [...ix.accounts.slice(0, -1), tx.accounts.length],
+            }
+          : ix
+      ),
+    }));
+    const error = await refused(
+      s.relay(wire),
+      "bad_transaction",
+      "doesn't have"
+    );
+    expect(error.status).toBe(400);
     untouched(s);
   });
 });

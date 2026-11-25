@@ -359,6 +359,24 @@ describe("the scripts' small helpers", () => {
     );
   });
 
+  test("a trade's slippage on DLMM Pro: its program's own error, and the page's words for it", () => {
+    expect(slippageErrorOn("dlmm")).toEqual({
+      code: 6019,
+      name: "DLMM Pro's ExceededSlippage",
+    });
+    // DLMM Pro's 6019 is the price that moved.
+    const refused = new TradeSendError("refused", 6019, null);
+    expect(tradeErrorMessageOn(refused, "dlmm")).toBe(
+      "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through. Nothing was signed, and nothing was paid."
+    );
+    // DLMM Pro's own 6002 is "Invalid admin": no refusal a member can put right.
+    expect(
+      tradeErrorMessageOn(new TradeSendError("refused", 6002, null), "dlmm")
+    ).toBe(
+      "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
+    );
+  });
+
   test("named checks, SOL to the lamport, a token account's amount", () => {
     expect(
       failedNames([check("a", true), check("b", false), check("c", false)])

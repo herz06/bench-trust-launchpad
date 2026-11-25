@@ -1,28 +1,44 @@
 import { describe, expect, test } from "bun:test";
 import type { Signature } from "@solana/kit";
-import { tradeErrorMessage, tradeMayBeRetried } from "./errors";
+import {
+  DLMM_AMOUNT_IS_ZERO,
+  DLMM_EXCEEDED_SLIPPAGE,
+  DLMM_NOT_CONSUMING_FULL_AMOUNT_IN,
+} from "../dlmm/program";
+import {
+  dlmmRefusalOf,
+  tradeErrorMessage,
+  tradeErrorMessageWith,
+  tradeMayBeRetried,
+} from "./errors";
 import { NOT_TRADED_HERE, TradeRefusedError } from "./refusal";
 import { TradeSendError } from "./send";
 
 const SIGNATURE = "sig" as Signature;
 
+/** What a member is told about a trade on a token whose pool is on DLMM Pro: its refusals read as DLMM Pro's. */
+const onDlmmPro = (error: unknown) =>
+  tradeErrorMessageWith(error, dlmmRefusalOf);
+
 describe("what a member is told when a trade didn't go through", () => {
   test("the price moved more than the member's slippage: said so, that a retry or more slippage may get it through, and what it cost", () => {
     const moved =
       "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through.";
-    expect(tradeErrorMessage(new TradeSendError("refused", 6002))).toBe(
+    // DLMM Pro's own error for it: ExceededSlippage, 6019.
+    expect(DLMM_EXCEEDED_SLIPPAGE).toBe(6019);
+    expect(onDlmmPro(new TradeSendError("refused", 6019))).toBe(
       `${moved} Nothing was signed, and nothing was paid.`
     );
-    expect(tradeErrorMessage(new TradeSendError("not_sent", 6002))).toBe(
+    expect(onDlmmPro(new TradeSendError("not_sent", 6019))).toBe(
       `${moved} Nothing was traded.`
     );
-    expect(
-      tradeErrorMessage(new TradeSendError("failed", 6002, SIGNATURE))
-    ).toBe(`${moved} Only the network fee was paid.`);
+    expect(onDlmmPro(new TradeSendError("failed", 6019, SIGNATURE))).toBe(
+      `${moved} Only the network fee was paid.`
+    );
     // A trade that ended that way may be tried again from the pop-up.
-    expect(tradeMayBeRetried(new TradeSendError("refused", 6002))).toBe(true);
+    expect(tradeMayBeRetried(new TradeSendError("refused", 6019))).toBe(true);
     // No slippage figure of its own: the member's may be any.
-    expect(tradeErrorMessage(new TradeSendError("refused", 6002))).not.toMatch(
+    expect(onDlmmPro(new TradeSendError("refused", 6019))).not.toMatch(
       /[0-9]%/
     );
   });
@@ -42,8 +58,31 @@ describe("what a member is told when a trade didn't go through", () => {
     );
   });
 
+  test("DLMM Pro's other refusals, and not enough in the wallet", () => {
+    const told = (code: number) =>
+      onDlmmPro(new TradeSendError("refused", code));
+    // A trade DLMM Pro can't take whole: NotConsumingFullAmountIn, 6020.
+    expect(DLMM_NOT_CONSUMING_FULL_AMOUNT_IN).toBe(6020);
+    expect(told(6020)).toBe(
+      "The pool can't fill a trade of this size right now. Try a smaller amount. Nothing was signed, and nothing was paid."
+    );
+    // Too small to trade: AmountIsZero, 6039.
+    expect(DLMM_AMOUNT_IS_ZERO).toBe(6039);
+    expect(told(6039)).toBe(
+      "The amount is too small to trade. Nothing was signed, and nothing was paid."
+    );
+    // The token programs' "not enough".
+    expect(told(1)).toBe(
+      "Your wallet doesn't hold enough for this trade. Nothing was signed, and nothing was paid."
+    );
+    // A refusal this page doesn't know is still a refusal.
+    expect(told(4242)).toBe(
+      "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
+    );
+  });
+
   test("a trade that couldn't be checked isn't said to fail", () => {
-    const told = tradeErrorMessage(new TradeSendError("unchecked"));
+    const told = onDlmmPro(new TradeSendError("unchecked"));
     expect(told).toBe(
       "The network couldn't be reached to check this trade, so it wasn't sent. Nothing was signed, and nothing was paid."
     );
@@ -52,23 +91,21 @@ describe("what a member is told when a trade didn't go through", () => {
   });
 
   test("every way a trade can end says whether anything was paid", () => {
-    expect(tradeErrorMessage(new TradeSendError("not_signed"))).toContain(
+    expect(onDlmmPro(new TradeSendError("not_signed"))).toContain(
       "Nothing was sent."
     );
-    expect(tradeErrorMessage(new TradeSendError("not_sent"))).toBe(
+    expect(onDlmmPro(new TradeSendError("not_sent"))).toBe(
       "The network didn't take the trade. Nothing was traded."
     );
-    expect(
-      tradeErrorMessage(new TradeSendError("failed", null, SIGNATURE))
-    ).toBe(
+    expect(onDlmmPro(new TradeSendError("failed", null, SIGNATURE))).toBe(
       "The trade was refused on the chain. Only the network fee was paid."
     );
-    expect(
-      tradeErrorMessage(new TradeSendError("expired", null, SIGNATURE))
-    ).toContain("Nothing was traded.");
-    expect(
-      tradeErrorMessage(new TradeSendError("unknown", null, SIGNATURE))
-    ).toContain("it may still land");
+    expect(onDlmmPro(new TradeSendError("expired", null, SIGNATURE))).toContain(
+      "Nothing was traded."
+    );
+    expect(onDlmmPro(new TradeSendError("unknown", null, SIGNATURE))).toContain(
+      "it may still land"
+    );
   });
 
   test("a trade the page refused says why, and that nothing was signed", () => {

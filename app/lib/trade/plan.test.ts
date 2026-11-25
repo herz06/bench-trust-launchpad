@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { getBase64Encoder } from "@solana/kit";
 import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
 import { decodeDammPool, type DammPool } from "../damm-pool";
+import { maxSellTokens, quoteBuy, quoteSell } from "../dlmm/quote";
+import { poolNamed } from "../dlmm/test-pools";
 import { tokensForProceeds } from "./amounts";
 import type { TradeState } from "./chain";
 import type { TradeProtectionConfig } from "./config";
@@ -18,10 +20,7 @@ import {
   MAX_SLIPPAGE_BPS,
   MIN_SLIPPAGE_BPS,
   SLIPPAGE_PRESETS_BPS,
-  maxSellTokens,
   minimumOut,
-  quoteBuy,
-  quoteSell,
 } from "./quote";
 
 const SOL = 1_000_000_000n;
@@ -32,15 +31,27 @@ const EXACT = {
   atMost: (lamports: bigint) => `${lamports} lamports`,
 };
 
-/** A real pool account, as the Rust test recorded it before the trade with that note. */
+/**
+ * A launch's pool on DLMM Pro as launched, the price on its floor: it holds
+ * no SOL, so nobody can sell (app/lib/dlmm/test-pools.ts: the SDK's
+ * vectors). DLMM Pro's own quote is the oracle here: the plan asks it
+ * through app/lib/amm/trade.ts.
+ */
+const ON_THE_FLOOR = poolNamed("fresh");
+/** The same pool after a buy for 1 SOL. */
+const AFTER_A_BUY = poolNamed("after-1-sol");
+
+/**
+ * DAMM v2's case alone: a pool whose fee Bench can't quote. A DLMM Pro pool
+ * can't be one: such a pool never reads as a Bench pool there
+ * (app/lib/dlmm/pool.ts: benchPoolOf).
+ */
 function poolBefore(note: string): DammPool {
   const vector = golden.vectors.find((one) => one.note === note);
   if (!vector) throw new Error(`No vector "${note}"`);
   return decodeDammPool(new Uint8Array(getBase64Encoder().encode(vector.pool)));
 }
-/** A pool at its lowest price: it holds no SOL, so nobody can sell. */
-const AT_MINIMUM = poolBefore("at the minimum: sell 1000000 base units");
-/** The same pool after a buy for 1 SOL. */
+/** A DAMM v2 pool of the 50 SOL template after a buy for 1 SOL, as the Rust test recorded it. */
 const TRADED = poolBefore("1 SOL: sell half back");
 
 type Member = NonNullable<TradeState["member"]>;
@@ -63,7 +74,7 @@ const plan = (
   more: Partial<Parameters<typeof planTrade>[0]> & { form: TradeForm }
 ) =>
   planTrade({
-    pool: TRADED,
+    pool: AFTER_A_BUY,
     member: member(),
     ownToken: false,
     solUsd: 200,
@@ -74,8 +85,8 @@ const plan = (
 
 describe("the trade a form stands for", () => {
   test("the pools these tests trade on are what they are taken for", () => {
-    expect(maxSellTokens(AT_MINIMUM)).toBe(0n);
-    expect(maxSellTokens(TRADED)).toBeGreaterThan(0n);
+    expect(maxSellTokens(ON_THE_FLOOR)).toBe(0n);
+    expect(maxSellTokens(AFTER_A_BUY)).toBeGreaterThan(0n);
   });
 
   test("a buy pays what was typed: dollars at the rate, or SOL without one", () => {
@@ -83,7 +94,7 @@ describe("the trade a form stands for", () => {
     const dollars = plan({ form: form({ text: "100" }) });
     expect(dollars.side).toBe("buy");
     expect(dollars.amountIn).toBe(SOL / 2n);
-    expect(dollars.quote).toEqual(quoteBuy(TRADED, SOL / 2n));
+    expect(dollars.quote).toEqual(quoteBuy(AFTER_A_BUY, SOL / 2n));
     expect(dollars.quote?.amountOut).toBeGreaterThan(0n);
     expect(dollars.refusal).toBeNull();
 
@@ -198,34 +209,36 @@ describe("the trade a form stands for", () => {
   });
 
   test("a sale is typed as what it should bring, and sells the fewest tokens that bring it", () => {
-    const holding = maxSellTokens(TRADED);
+    const holding = maxSellTokens(AFTER_A_BUY);
     // $20 at $200 a SOL: a tenth of a SOL.
     const sale = plan({
       form: form({ side: "sell", text: "20" }),
       member: member({ holding, hasTokenAccount: true }),
     });
     expect(sale.side).toBe("sell");
-    expect(sale.amountIn).toBe(tokensForProceeds(TRADED, SOL / 10n, holding));
+    expect(sale.amountIn).toBe(
+      tokensForProceeds(AFTER_A_BUY, SOL / 10n, holding)
+    );
     expect(sale.amountIn).toBeGreaterThan(0n);
     expect(sale.amountIn).toBeLessThan(holding);
-    expect(sale.quote).toEqual(quoteSell(TRADED, sale.amountIn!));
+    expect(sale.quote).toEqual(quoteSell(AFTER_A_BUY, sale.amountIn!));
     expect(sale.quote!.amountOut).toBeGreaterThanOrEqual(SOL / 10n);
     // One base unit less would bring less than was typed.
-    expect(quoteSell(TRADED, sale.amountIn! - 1n)!.amountOut).toBeLessThan(
+    expect(quoteSell(AFTER_A_BUY, sale.amountIn! - 1n)!.amountOut).toBeLessThan(
       SOL / 10n
     );
     expect(sale.refusal).toBeNull();
   });
 
   test("Max sells all the member holds, or as much of it as the pool can pay for", () => {
-    const most = maxSellTokens(TRADED);
+    const most = maxSellTokens(AFTER_A_BUY);
     // All of it; what is typed beside it doesn't count.
     const all = plan({
       form: form({ side: "sell", text: "0.01", sellAll: true }),
       member: member({ holding: 1_000_000n, hasTokenAccount: true }),
     });
     expect(all.amountIn).toBe(1_000_000n);
-    expect(all.quote).toEqual(quoteSell(TRADED, 1_000_000n));
+    expect(all.quote).toEqual(quoteSell(AFTER_A_BUY, 1_000_000n));
     expect(all.refusal).toBeNull();
     // More than the pool can pay for: what it can.
     const capped = plan({
@@ -233,13 +246,13 @@ describe("the trade a form stands for", () => {
       member: member({ holding: most * 3n, hasTokenAccount: true }),
     });
     expect(capped.amountIn).toBe(most);
-    expect(capped.quote).toEqual(quoteSell(TRADED, most));
+    expect(capped.quote).toEqual(quoteSell(AFTER_A_BUY, most));
     expect(capped.refusal).toBeNull();
   });
 
   test("a sale typed for more than the member's tokens bring says what they bring", () => {
     const holding = 1_000_000_000n;
-    const brings = quoteSell(TRADED, holding)!.amountOut;
+    const brings = quoteSell(AFTER_A_BUY, holding)!.amountOut;
     const sale = plan({
       form: form({ side: "sell", text: "5000" }),
       member: member({ holding, hasTokenAccount: true }),
@@ -259,12 +272,12 @@ describe("the trade a form stands for", () => {
       form({ side: "sell", sellAll: true }),
       form({ side: "sell" }),
     ]) {
-      const sale = plan({ form: one, pool: AT_MINIMUM, member: holder });
+      const sale = plan({ form: one, pool: ON_THE_FLOOR, member: holder });
       expect(sale.amountIn).toBeNull();
       expect(sale.refusal?.code).toBe("nobody_can_sell");
     }
     expect(
-      plan({ form: form({ text: "100" }), pool: AT_MINIMUM }).refusal
+      plan({ form: form({ text: "100" }), pool: ON_THE_FLOOR }).refusal
     ).toBeNull();
   });
 
@@ -286,7 +299,7 @@ describe("the trade a form stands for", () => {
 
   test("a visitor sees a buy's quote, and nothing that is a member's own", () => {
     const buy = plan({ form: form({ text: "100" }), member: null });
-    expect(buy.quote).toEqual(quoteBuy(TRADED, SOL / 2n));
+    expect(buy.quote).toEqual(quoteBuy(AFTER_A_BUY, SOL / 2n));
     expect(buy.refusal).toBeNull();
     const sale = plan({
       form: form({ side: "sell", text: "20" }),
@@ -387,14 +400,14 @@ describe("a large trade's tip, where large trades go privately", () => {
   /** A member with both accounts: a buy needs only the fee besides its amount. */
   const ready = (walletLamports: bigint) =>
     member({ walletLamports, hasTokenAccount: true, hasWsolAccount: true });
-  const from = largeTradeFrom(TRADED)!;
+  const from = largeTradeFrom(AFTER_A_BUY)!;
 
   test("counts as network fee at the band's high end, for a large trade only", () => {
     const check = (amountIn: bigint, walletLamports: bigint) =>
       checkTrade({
         side: "buy",
         amountIn,
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         member: ready(walletLamports),
         ownToken: false,
         rents: RENTS,
@@ -414,7 +427,7 @@ describe("a large trade's tip, where large trades go privately", () => {
       checkTrade({
         side: "buy",
         amountIn: from,
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         member: ready(from + FEE),
         ownToken: false,
         rents: RENTS,
@@ -424,12 +437,12 @@ describe("a large trade's tip, where large trades go privately", () => {
   });
 
   test("a sale by what it brings: a large one needs the fee and the tip in the wallet", () => {
-    const tokens = tokensForProceeds(TRADED, from, 10n ** 18n)!;
+    const tokens = tokensForProceeds(AFTER_A_BUY, from, 10n ** 18n)!;
     const sale = (amountIn: bigint, walletLamports: bigint) =>
       checkTrade({
         side: "sell",
         amountIn,
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         member: { ...ready(walletLamports), holding: tokens },
         ownToken: false,
         // No wallet minimum here, so that the fee and the tip are all it needs.
@@ -446,7 +459,7 @@ describe("a large trade's tip, where large trades go privately", () => {
   test("Max puts the most the tip can be aside for a large buy, and the plan pays exactly that", () => {
     const wallet = ready(10n * SOL);
     const most = maxBuyLamports(wallet, RENTS, {
-      pool: TRADED,
+      pool: AFTER_A_BUY,
       protection: BAND,
     })!;
     expect(most).toBe(10n * SOL - FEE - 90_000n);
@@ -462,7 +475,7 @@ describe("a large trade's tip, where large trades go privately", () => {
       checkTrade({
         side: "buy",
         amountIn: most + 1n,
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         member: wallet,
         ownToken: false,
         rents: RENTS,
@@ -477,7 +490,7 @@ describe("a large trade's tip, where large trades go privately", () => {
     for (const short of [1n, 45_000n, 90_000n]) {
       const wallet = ready(from + FEE + 90_000n - short);
       const most = maxBuyLamports(wallet, RENTS, {
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         protection: BAND,
       });
       expect(most).toBe(from - 1n);
@@ -485,7 +498,7 @@ describe("a large trade's tip, where large trades go privately", () => {
         checkTrade({
           side: "buy",
           amountIn: most!,
-          pool: TRADED,
+          pool: AFTER_A_BUY,
           member: wallet,
           ownToken: false,
           rents: RENTS,
@@ -497,14 +510,14 @@ describe("a large trade's tip, where large trades go privately", () => {
     // With exactly enough for it, the large buy.
     expect(
       maxBuyLamports(ready(from + FEE + 90_000n), RENTS, {
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         protection: BAND,
       })
     ).toBe(from);
     // A small wallet's buy is small: nothing put aside.
     expect(
       maxBuyLamports(ready(SOL / 10n), RENTS, {
-        pool: TRADED,
+        pool: AFTER_A_BUY,
         protection: BAND,
       })
     ).toBe(SOL / 10n - FEE);
@@ -513,7 +526,7 @@ describe("a large trade's tip, where large trades go privately", () => {
 
 describe("the same check on a set amount, as it runs before a trade is built", () => {
   const setting = {
-    pool: TRADED,
+    pool: AFTER_A_BUY,
     member: member({ holding: 1_000_000_000n, hasTokenAccount: true }),
     ownToken: false,
     rents: RENTS,
@@ -522,10 +535,10 @@ describe("the same check on a set amount, as it runs before a trade is built", (
 
   test("the amount is taken as it is, not worked out again", () => {
     const buy = checkTrade({ ...setting, side: "buy", amountIn: 123_456_789n });
-    expect(buy.quote).toEqual(quoteBuy(TRADED, 123_456_789n));
+    expect(buy.quote).toEqual(quoteBuy(AFTER_A_BUY, 123_456_789n));
     expect(buy.refusal).toBeNull();
     const sale = checkTrade({ ...setting, side: "sell", amountIn: 777_777n });
-    expect(sale.quote).toEqual(quoteSell(TRADED, 777_777n));
+    expect(sale.quote).toEqual(quoteSell(AFTER_A_BUY, 777_777n));
     expect(sale.refusal).toBeNull();
   });
 
@@ -544,7 +557,7 @@ describe("the same check on a set amount, as it runs before a trade is built", (
         ...setting,
         side: "sell",
         amountIn: 777_777n,
-        pool: AT_MINIMUM,
+        pool: ON_THE_FLOOR,
       }).refusal?.code
     ).toBe("nobody_can_sell");
     expect(
@@ -587,14 +600,14 @@ describe("Max for a buy: all the wallet can pay", () => {
       form: form({ text: "abc", buyAll: true }),
     });
     expect(all.amountIn).toBe(most);
-    expect(all.quote).toEqual(quoteBuy(TRADED, most));
+    expect(all.quote).toEqual(quoteBuy(AFTER_A_BUY, most));
     expect(all.refusal).toBeNull();
     expect(orderOf(all, DEFAULT_SLIPPAGE_BPS)?.amountIn).toBe(most);
     // A lamport more is refused for want of SOL: Max is the most there is.
     const over = checkTrade({
       side: "buy",
       amountIn: most + 1n,
-      pool: TRADED,
+      pool: AFTER_A_BUY,
       member: wallet,
       ownToken: false,
       rents: RENTS,

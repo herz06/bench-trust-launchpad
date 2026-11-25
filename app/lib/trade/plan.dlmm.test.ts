@@ -226,4 +226,28 @@ describe("the largest buy a DLMM Pro pool fills, in the plan", () => {
       );
     }
   });
+
+  test("a launch's pool: Max is the wallet's, and no wallet's buy reaches the pool's line", () => {
+    // A launch's pool holds the unsold supply in its range up to the top of
+    // the grid: no wallet can buy it up to the tick below the top, so the
+    // wallet decides, as launched, after buys, and after a pull.
+    const rich = ready(400_000n * SOL);
+    for (const name of [
+      "fresh",
+      "after-1-sol",
+      "after-1000-sol",
+      "after-a-pull",
+    ]) {
+      const pool = poolNamed(name);
+      expect(maxBuyOn(pool)).toBe(U64_MAX);
+      expect(maxBuyLamports(rich, RENTS, { pool, protection: null })).toBe(
+        400_000n * SOL - FEE
+      );
+      // A million SOL is quoted, and nothing stands against it.
+      const large = check(pool, 10n ** 15n, 10n ** 16n);
+      expect(large.refusal).toBeNull();
+      expect(large.quote).toEqual(quoteBuyOn(pool, 10n ** 15n));
+      expect(large.quote?.amountOut).toBeGreaterThan(0n);
+    }
+  });
 });

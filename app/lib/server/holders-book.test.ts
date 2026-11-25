@@ -30,6 +30,11 @@ import dlmmIdl from "../../../anchor/idls/dlmm_pro.json";
 import dlmmRecord from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import { findTokenVaultPda } from "../../generated/bench";
 import {
+  findDlmmLaunchAddresses,
+  findDlmmTokenAccounts,
+} from "../dlmm/bench-addresses";
+import { tickArrayIndexOf } from "../dlmm/ticks";
+import {
   findLaunchAddresses,
   TOKEN_2022_PROGRAM_ADDRESS,
 } from "../launch-addresses";
@@ -378,6 +383,31 @@ describe("the token's own accounts", () => {
         pool: launch.pool,
       });
       expect([own[0], own[2]]).toEqual([pull.tokenVault, pull.dammTokenAVault]);
+    }
+  });
+
+  test("Bench's two and DLMM Pro's reserve are the addresses DLMM Pro's launch and pull name, for any mint", async () => {
+    // The template of the record's launches: the floor's and the top's
+    // tick arrays follow from it.
+    const { floorTick, topTick, tickSpacing } = dlmmRecord.template;
+    for (const mint of [TT10, addressOf(1, 31), addressOf(1, 4_000)]) {
+      const launch = await findDlmmLaunchAddresses({
+        mint,
+        owner: wallet(1),
+        floorArrayIndex: tickArrayIndexOf(floorTick, tickSpacing),
+        topArrayIndex: tickArrayIndexOf(topTick, tickSpacing),
+      });
+      const own = await findOwnTokenAccounts({ mint, pool: launch.pool });
+      // Bench's two first, DLMM Pro's reserve of the token last.
+      expect([own[0], own[1], own[5]]).toEqual([
+        launch.tokenVault,
+        launch.payoutVault,
+        launch.reserveX,
+      ]);
+      // Six accounts, and none of them the pool's wrapped-SOL reserve.
+      expect(new Set([...own, launch.reserveY]).size).toBe(7);
+      const pull = await findDlmmTokenAccounts({ owner: wallet(1), mint });
+      expect(own[0]).toBe(pull.tokenVault);
     }
   });
 

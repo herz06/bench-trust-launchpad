@@ -1,15 +1,18 @@
 /**
  * When a trade goes privately, and the tip it then carries (protection.ts),
- * on pool accounts the program's own test recorded
- * (anchor/programs/bench/tests/fixtures/quote.vectors.json). That a bot's
- * wrap loses below the line and can win well above it:
- * protection.property.test.ts. No network:
+ * on Bench pools of DLMM Pro as Meteora's SDK works them out
+ * (app/lib/dlmm/test-pools.ts: the SDK's vectors). That a bot's wrap loses
+ * below the line and can win well above it:
+ * protection.dlmm.property.test.ts. No network:
  *   bun test --conditions=react-server app/lib/trade/protection.test.ts
  */
 import { describe, expect, test } from "bun:test";
 import { getBase64Encoder } from "@solana/kit";
 import golden from "../../../anchor/programs/bench/tests/fixtures/quote.vectors.json";
+import { quoteBuyOn, quoteSellOn, type TradePool } from "../amm/trade";
 import { decodeDammPool, type DammPool } from "../damm-pool";
+import type { DlmmBenchPool } from "../dlmm/pool";
+import { poolNamed } from "../dlmm/test-pools";
 import {
   JITO_TIP_ACCOUNTS,
   TRADE_MAX_TIP_LAMPORTS,
@@ -23,11 +26,25 @@ import {
   sandwichSize,
   tipToCount,
 } from "./protection";
-import { quoteBuy, quoteSell } from "./quote";
+import { quoteBuy } from "./quote";
 
 const U64_MAX = (1n << 64n) - 1n;
 
-/** A real pool account, as the Rust test recorded it before the trade with that note. */
+/** A launch's pool as launched, the price on its floor: 100.0175 SOL deep, at the 1.5% fee. */
+const LAUNCHED = poolNamed("fresh");
+/** The same pool after a buy for 1 SOL: someone can sell into it. */
+const TRADED = poolNamed("after-1-sol");
+/** The pool at the last price before the fee schedule's first step, and at its first, where the fee is 1.44%. */
+const BELOW_STEP = poolNamed("below-fee-step-1");
+const AT_STEP = poolNamed("fee-step-1");
+/** From the schedule's last step on, at the 0.36% floor. */
+const FLOOR = poolNamed("fee-step-19");
+
+/**
+ * DAMM v2's case alone, which a DLMM Pro pool can't be: a pool whose fee
+ * Bench doesn't quote. On DLMM Pro such a pool never reads as a Bench pool
+ * (app/lib/dlmm/pool.ts: benchPoolOf), so nothing is ever asked of it here.
+ */
 function poolBefore(note: string): DammPool {
   const vector = golden.vectors.find((one) => one.note === note);
   if (!vector) throw new Error(`No vector "${note}"`);
@@ -35,13 +52,6 @@ function poolBefore(note: string): DammPool {
 }
 /** A launch of the 50 SOL template at its opening price: 50 SOL deep, at the 1.5% fee. */
 const OPENING = poolBefore("buy for 0.001 SOL");
-/** The same pool after a buy for 1 SOL: someone can sell into it. */
-const TRADED = poolBefore("1 SOL: sell half back");
-/** The same pool just below the fee schedule's first step, and on it, where the fee is 1.44%. */
-const BELOW_STEP = poolBefore("just below step 1: buy for 0.01 SOL");
-const AT_STEP = poolBefore("at step 1: buy for 0.01 SOL");
-/** Past the schedule's last step, at the 0.36% floor. */
-const FLOOR = poolBefore("from the last step: buy for 5,000 SOL");
 /** A pool whose fee Bench can't quote: one with DAMM v2's dynamic fee. */
 const NOT_BENCH = { ...OPENING, dynamicFee: true };
 
@@ -51,28 +61,36 @@ const BAND: TradeProtectionConfig = {
   tipHighLamports: 90_000n,
 };
 
-/** The pool's virtual SOL at its price, in lamports. */
-const depthOf = (pool: DammPool) => (pool.liquidity * pool.sqrtPrice) >> 128n;
+/**
+ * The pool's virtual SOL at its price, in lamports: its range's liquidity
+ * times the square root of its price, which DLMM Pro keeps in 64.64 fixed
+ * point.
+ */
+const depthOf = (pool: DlmmBenchPool) =>
+  (pool.liquidity * pool.sqrtPrice) >> 64n;
 
 describe("the size at which wrapping a trade pays a bot (sandwichSize)", () => {
   test("the fee the pool charges now, times its depth: its virtual SOL at the price", () => {
-    // 1.5% of 50.000985 SOL.
-    expect(depthOf(OPENING)).toBe(50_000_985_000n);
-    expect(sandwichSize(OPENING)).toBe(750_014_775n);
-    // 1.5% of 164.015 SOL, and 1.44% of the same depth a price unit higher.
-    expect(depthOf(BELOW_STEP)).toBe(164_015_000_001n);
-    expect(sandwichSize(BELOW_STEP)).toBe(2_460_225_000n);
-    expect(depthOf(AT_STEP)).toBe(164_015_000_002n);
-    expect(sandwichSize(AT_STEP)).toBe(2_361_816_000n);
-    // 0.36% of 2,216.285 SOL.
-    expect(depthOf(FLOOR)).toBe(2_216_285_000_025n);
-    expect(sandwichSize(FLOOR)).toBe(7_978_626_000n);
+    // 1.5% of 100.01748882 SOL.
+    expect(depthOf(LAUNCHED)).toBe(100_017_488_820n);
+    expect(sandwichSize(LAUNCHED)).toBe(1_500_262_332n);
+    // 1.5% of 259.725 SOL, and 1.44% of the same depth a price unit higher.
+    expect(depthOf(BELOW_STEP)).toBe(259_725_414_968n);
+    expect(sandwichSize(BELOW_STEP)).toBe(3_895_881_224n);
+    expect(AT_STEP.sqrtPrice).toBe(BELOW_STEP.sqrtPrice + 1n);
+    expect(depthOf(AT_STEP)).toBe(259_725_414_968n);
+    expect(sandwichSize(AT_STEP)).toBe(3_740_045_975n);
+    // 0.36% of 3,134.468 SOL.
+    expect(depthOf(FLOOR)).toBe(3_134_468_085_632n);
+    expect(sandwichSize(FLOOR)).toBe(11_284_085_108n);
   });
 
   test("half of it, rounded up, is the least a trade that goes privately moves", () => {
-    expect(largeTradeFrom(OPENING)).toBe(375_007_388n);
-    expect(largeTradeFrom(BELOW_STEP)).toBe(1_230_112_500n);
-    expect(largeTradeFrom(FLOOR)).toBe(3_989_313_000n);
+    expect(largeTradeFrom(LAUNCHED)).toBe(750_131_166n);
+    expect(largeTradeFrom(BELOW_STEP)).toBe(1_947_940_612n);
+    expect(largeTradeFrom(FLOOR)).toBe(5_642_042_554n);
+    // Half of 3,740,045,975 is 1,870,022,987.5: rounded up.
+    expect(largeTradeFrom(AT_STEP)).toBe(1_870_022_988n);
   });
 
   test("a pool whose fee Bench doesn't quote has none, and nothing on it goes privately", () => {
@@ -90,22 +108,22 @@ describe("the size at which wrapping a trade pays a bot (sandwichSize)", () => {
 
 describe("which trades go privately (protectionFor)", () => {
   test("a buy of at least half the size, where the cluster has a band; a lamport less goes the normal way", () => {
-    const from = largeTradeFrom(OPENING)!;
-    const large = quoteBuy(OPENING, from)!;
-    const small = quoteBuy(OPENING, from - 1n)!;
+    const from = largeTradeFrom(LAUNCHED)!;
+    const large = quoteBuyOn(LAUNCHED, from)!;
+    const small = quoteBuyOn(LAUNCHED, from - 1n)!;
     expect(
-      protectionFor({ pool: OPENING, side: "buy", quote: large, config: BAND })
+      protectionFor({ pool: LAUNCHED, side: "buy", quote: large, config: BAND })
     ).not.toBeNull();
     expect(
-      protectionFor({ pool: OPENING, side: "buy", quote: small, config: BAND })
+      protectionFor({ pool: LAUNCHED, side: "buy", quote: small, config: BAND })
     ).toBeNull();
   });
 
   test("a sale by the SOL it brings, not by the tokens it sells", () => {
     const from = largeTradeFrom(TRADED)!;
     const tokens = tokensForProceeds(TRADED, from, U64_MAX)!;
-    const large = quoteSell(TRADED, tokens)!;
-    const small = quoteSell(TRADED, tokens - 1n)!;
+    const large = quoteSellOn(TRADED, tokens)!;
+    const small = quoteSellOn(TRADED, tokens - 1n)!;
     expect(large.amountOut).toBeGreaterThanOrEqual(from);
     expect(small.amountOut).toBeLessThan(from);
     // Its tokens are counted in base units, far more than the line in
@@ -120,9 +138,9 @@ describe("which trades go privately (protectionFor)", () => {
   });
 
   test("the line follows the pool: its depth and the fee it charges now", () => {
-    // On the first step the fee is lower, and so is the line: 1.2 SOL is
+    // On the first step the fee is lower, and so is the line: 1.9 SOL is
     // large there, and not a price unit below it.
-    const quote = (pool: DammPool) => quoteBuy(pool, 1_200_000_000n)!;
+    const quote = (pool: TradePool) => quoteBuyOn(pool, 1_900_000_000n)!;
     expect(
       protectionFor({
         pool: AT_STEP,
@@ -142,27 +160,27 @@ describe("which trades go privately (protectionFor)", () => {
   });
 
   test("without a band every trade goes the normal way, however large", () => {
-    const quote = quoteBuy(OPENING, 1_000n * 1_000_000_000n)!;
+    const quote = quoteBuyOn(LAUNCHED, 1_000n * 1_000_000_000n)!;
     expect(
-      protectionFor({ pool: OPENING, side: "buy", quote, config: null })
+      protectionFor({ pool: LAUNCHED, side: "buy", quote, config: null })
     ).toBeNull();
     expect(
-      tipToCount({ pool: OPENING, lamports: quote.amountIn, config: null })
+      tipToCount({ pool: LAUNCHED, lamports: quote.amountIn, config: null })
     ).toBe(0n);
   });
 
   test("a band outside the page's limits sends trades the normal way: a member never tips more than the limit", () => {
-    const quote = quoteBuy(OPENING, 1_000n * 1_000_000_000n)!;
+    const quote = quoteBuyOn(LAUNCHED, 1_000n * 1_000_000_000n)!;
     for (const config of [
       { tipLowLamports: TRADE_MIN_TIP_LAMPORTS - 1n, tipHighLamports: 90_000n },
       { tipLowLamports: 10_000n, tipHighLamports: TRADE_MAX_TIP_LAMPORTS + 1n },
       { tipLowLamports: 90_000n, tipHighLamports: 10_000n },
     ]) {
       expect(
-        protectionFor({ pool: OPENING, side: "buy", quote, config })
+        protectionFor({ pool: LAUNCHED, side: "buy", quote, config })
       ).toBeNull();
       expect(
-        tipToCount({ pool: OPENING, lamports: quote.amountIn, config })
+        tipToCount({ pool: LAUNCHED, lamports: quote.amountIn, config })
       ).toBe(0n);
     }
     // The limits themselves are within.
@@ -171,15 +189,15 @@ describe("which trades go privately (protectionFor)", () => {
       tipHighLamports: TRADE_MAX_TIP_LAMPORTS,
     };
     expect(
-      protectionFor({ pool: OPENING, side: "buy", quote, config: widest })
+      protectionFor({ pool: LAUNCHED, side: "buy", quote, config: widest })
     ).not.toBeNull();
   });
 });
 
 describe("the tip a private trade carries", () => {
-  const quote = quoteBuy(OPENING, 1_000_000_000n)!;
+  const quote = quoteBuyOn(LAUNCHED, 1_000_000_000n)!;
   const drawn = (random: () => number, config = BAND) =>
-    protectionFor({ pool: OPENING, side: "buy", quote, config, random });
+    protectionFor({ pool: LAUNCHED, side: "buy", quote, config, random });
 
   test("an amount at random within the band, both ends included, to one of Jito's eight accounts at random", () => {
     expect(drawn(() => 0)).toEqual({
@@ -236,25 +254,25 @@ describe("the tip a private trade carries", () => {
 
 describe("what the page counts before the press (tipToCount)", () => {
   test("the band's high end for a trade that would go privately, nothing for one that wouldn't", () => {
-    const from = largeTradeFrom(OPENING)!;
-    expect(tipToCount({ pool: OPENING, lamports: from, config: BAND })).toBe(
+    const from = largeTradeFrom(LAUNCHED)!;
+    expect(tipToCount({ pool: LAUNCHED, lamports: from, config: BAND })).toBe(
       90_000n
     );
     expect(
-      tipToCount({ pool: OPENING, lamports: from - 1n, config: BAND })
+      tipToCount({ pool: LAUNCHED, lamports: from - 1n, config: BAND })
     ).toBe(0n);
   });
 
   test("never less than the tip drawn at the press", () => {
-    const quote = quoteBuy(OPENING, 1_000_000_000n)!;
+    const quote = quoteBuyOn(LAUNCHED, 1_000_000_000n)!;
     const counted = tipToCount({
-      pool: OPENING,
+      pool: LAUNCHED,
       lamports: quote.amountIn,
       config: BAND,
     });
     for (let i = 0; i <= 100; i++) {
       const tip = protectionFor({
-        pool: OPENING,
+        pool: LAUNCHED,
         side: "buy",
         quote,
         config: BAND,

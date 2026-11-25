@@ -816,6 +816,39 @@ describe("checkPull: what Bench's own events account for", () => {
     ]);
   });
 
+  test("a claim and a collection take exactly what their events say: no outflow", async () => {
+    const { w } = launched();
+    const claim = w.add(9_900n, {
+      sol: -60_011n,
+      events: [claimed(60_011n)],
+      feePayer: BENCH_PAYER,
+    });
+    const collection = w.add(9_910n, {
+      sol: -120_010n,
+      events: [collected(120_010n)],
+    });
+    const pull = w.pull(PULL_SLOT);
+    expect(await checkPull(w.deps, pull)).toEqual({
+      checked: checkOf(pull, []),
+    });
+    // The events were asked for with each transaction and the pull's token.
+    expect(w.calls.benchEvents).toEqual(
+      [claim, collection].map((transaction) => ({ transaction, mint: MINT }))
+    );
+  });
+
+  test("a claim and a collection in one transaction add up", async () => {
+    const { w } = launched();
+    const both = w.add(9_900n, {
+      sol: -(60_011n + 120_010n + 1n),
+      events: [claimed(60_011n), collected(120_010n)],
+    });
+    const pull = w.pull(PULL_SLOT);
+    expect((await checked(w, pull)).outflows).toEqual([
+      outflowOf(w, both, 1n, 0n),
+    ]);
+  });
+
   test("events that account for more than left the vault leave no outflow", async () => {
     const { w } = launched();
     // A collection and a buy: the vault lost less than the fees.
@@ -3643,6 +3676,17 @@ describe("checkPull with Bench's own reader (program-actions.ts): transactions t
             ]
       );
     }
+  });
+
+  test("neither logs nor instructions: nothing is excused, the outflow counts in full", async () => {
+    const { w } = launched();
+    const bare = w.add(9_950n, { sol: -30_000n });
+    bare.logMessages = null;
+    bare.instructions = null;
+    const pull = w.pull(PULL_SLOT);
+    expect(
+      (await checked({ ...w, deps: withReader(w) }, pull)).outflows
+    ).toEqual([outflowOf(w, bare, 30_000n, 0n)]);
   });
 
   test("without logs, a DLMM Pro collection beside a DAMM v2 one of the same token excuses nothing; neither logs nor instructions, nothing either", async () => {

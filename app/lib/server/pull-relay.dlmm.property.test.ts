@@ -470,25 +470,102 @@ const clientData: fc.Arbitrary<ClientDataArgs> = fc.oneof(
   { weight: 1, arbitrary: raw(fc.integer({ min: 2_700, max: 3_100 })) }
 );
 
-/** What may vary: whose pull, whether pulls go through Jito, the tip, the approval and the passkey check, the budget, the blockhash. */
-const pullOfTheirs = fc.record({
-  owner: fc.constantFrom<Name>("alice", "bob"),
-  tip: fc.boolean(),
-  tipAccount: fc.constantFrom(...JITO_TIP_ACCOUNTS),
-  tipLamports: fc.bigInt({ min: MIN_TIP, max: MAX_TIP }),
-  expiresAt: fc.bigInt({ min: -(2n ** 63n), max: 2n ** 63n - 1n }),
-  clientData,
-  signature: bytes(64),
-  key: bytes(33),
-  message: fc.uint8Array({ minLength: 37, maxLength: 120 }),
-  // Now and then one between DAMM v2's cap and DLMM Pro's.
-  computeUnitLimit: fc.oneof(
-    { weight: 3, arbitrary: fc.integer({ min: 1, max: CU_CAP }) },
-    { weight: 1, arbitrary: fc.integer({ min: 400_001, max: CU_CAP }) }
-  ),
-  loaded: fc.integer({ min: 1, max: LOADED_CAP }),
-  blockhash: bytes(32),
-});
+/** What an owner may get wrong about the tip, one thing at a time: each is checked by itself. */
+const ODD = [
+  "a tip where pulls don't take one, or none where they do",
+  "a tip from Bench's payer",
+  "a tip to the marker's account",
+  "a tip to an account that isn't Jito's",
+  "a tip below the minimum",
+  "a tip over the maximum",
+  "another marker",
+  "another System instruction",
+  "a tip with a byte more",
+] as const;
+type Odd = (typeof ODD)[number] | "nothing";
+
+/**
+ * What may vary: whose pull, whether pulls go through Jito (`tip`, the
+ * relay's side), the approval and the passkey check, the budget, the
+ * blockhash, and with `odd` one thing about the tip that isn't as the
+ * owner's browser makes it.
+ */
+function pulls(oddOnes: fc.Arbitrary<Odd>) {
+  return fc
+    .record({
+      odd: oddOnes,
+      owner: fc.constantFrom<Name>("alice", "bob"),
+      tip: fc.boolean(),
+      jitoAccount: fc.constantFrom(...JITO_TIP_ACCOUNTS),
+      lamports: fc.bigInt({ min: MIN_TIP, max: MAX_TIP }),
+      below: fc.bigInt({ min: 0n, max: MIN_TIP - 1n }),
+      above: fc.bigInt({ min: MAX_TIP + 1n, max: 10n ** 12n }),
+      kind: fc.constantFrom(0, 3, 4, 11),
+      extra: fc.uint8Array({ minLength: 1, maxLength: 4 }),
+      expiresAt: fc.bigInt({ min: -(2n ** 63n), max: 2n ** 63n - 1n }),
+      clientData,
+      signature: bytes(64),
+      key: bytes(33),
+      message: fc.uint8Array({ minLength: 37, maxLength: 120 }),
+      // Now and then one between DAMM v2's cap and DLMM Pro's.
+      computeUnitLimit: fc.oneof(
+        { weight: 3, arbitrary: fc.integer({ min: 1, max: CU_CAP }) },
+        { weight: 1, arbitrary: fc.integer({ min: 400_001, max: CU_CAP }) }
+      ),
+      loaded: fc.integer({ min: 1, max: LOADED_CAP }),
+      blockhash: bytes(32),
+    })
+    .map(
+      ({ odd, jitoAccount, lamports, below, above, kind, extra, ...usual }) => {
+        const tip = odd === "nothing" ? usual.tip : true;
+        return {
+          ...usual,
+          odd,
+          // A tip that is wrong is only looked at where pulls take one.
+          tip:
+            odd === "a tip where pulls don't take one, or none where they do"
+              ? usual.tip
+              : tip,
+          carriesTip: (odd ===
+          "a tip where pulls don't take one, or none where they do"
+            ? "the other way"
+            : "as the relay expects") as
+            "the other way" | "as the relay expects",
+          tipFrom: (odd === "a tip from Bench's payer" ? "payer" : "owner") as
+            "payer" | "owner",
+          tipAccount:
+            odd === "a tip to the marker's account"
+              ? JITO_DONT_FRONT_ADDRESS
+              : odd === "a tip to an account that isn't Jito's"
+                ? // Any other account: kit won't write a program it calls as writable.
+                  address("Stake11111111111111111111111111111111111111")
+                : jitoAccount,
+          tipLamports:
+            odd === "a tip below the minimum"
+              ? below
+              : odd === "a tip over the maximum"
+                ? above
+                : lamports,
+          tipMarker:
+            odd === "another marker"
+              ? JITO_TIP_ACCOUNTS[3]
+              : JITO_DONT_FRONT_ADDRESS,
+          tipKind: odd === "another System instruction" ? kind : 2,
+          tipExtra: odd === "a tip with a byte more" ? extra : new Uint8Array(),
+        };
+      }
+    );
+}
+
+/** Mostly the pull the owner's browser builds, so that the change decides. */
+const pullOfTheirs = pulls(
+  fc.oneof(
+    { weight: 12, arbitrary: fc.constant<Odd>("nothing") },
+    { weight: 1, arbitrary: fc.constantFrom<Odd>(...ODD) }
+  )
+);
+/** The pull exactly as the owner's browser builds it. */
+const ownPull = pulls(fc.constant<Odd>("nothing"));
 type PullOfTheirs =
   typeof pullOfTheirs extends fc.Arbitrary<infer T> ? T : never;
 
@@ -519,20 +596,27 @@ async function build(input: PullOfTheirs): Promise<Uint8Array> {
       }),
     },
   ];
-  if (input.tip) {
-    const data = new Uint8Array(12);
+  const carries =
+    input.carriesTip === "as the relay expects" ? input.tip : !input.tip;
+  if (carries) {
+    // The tip as jito.ts builds it, but for what the owner chose.
+    const data = new Uint8Array(12 + input.tipExtra.length);
     const view = new DataView(data.buffer);
-    view.setUint32(0, 2, true);
-    view.setBigUint64(4, input.tipLamports, true);
+    view.setUint32(0, input.tipKind, true);
+    view.setBigUint64(4, input.tipLamports & (2n ** 64n - 1n), true);
+    data.set(input.tipExtra, 12);
     instructions.push({
       programAddress: SYSTEM,
       accounts: [
         {
-          address: keys[input.owner].address,
+          address:
+            input.tipFrom === "payer"
+              ? payerKey.address
+              : keys[input.owner].address,
           role: AccountRole.WRITABLE_SIGNER,
         },
         { address: input.tipAccount, role: AccountRole.WRITABLE },
-        { address: JITO_DONT_FRONT_ADDRESS, role: AccountRole.READONLY },
+        { address: input.tipMarker, role: AccountRole.READONLY },
       ],
       data,
     });
@@ -611,7 +695,7 @@ async function oneCase(
         )
       : null);
   if (!wrong) return null;
-  const report = `${wrong}: ${input.owner} tip=${input.tip} ${describeChange(change)} signAgain=${signAgain} → statement: ${verdict.allowed ? "allowed" : `refused (${verdict.why})`}; relay: ${describeOutcome(outcome)}`;
+  const report = `${wrong}: ${input.owner} tip=${input.tip} (${input.odd}) ${describeChange(change)} signAgain=${signAgain} → statement: ${verdict.allowed ? "allowed" : `refused (${verdict.why})`}; relay: ${describeOutcome(outcome)}`;
   survey.note(
     `${wrong} | ${change.kind} | ${verdict.why} | ${outcome.kind === "refused" ? outcome.code : outcome.kind}`,
     report
@@ -619,8 +703,8 @@ async function oneCase(
   return SURVEY ? null : report;
 }
 
-/** Cases of each kind of change, by default. */
-const RUNS_PER_KIND = 10;
+/** Cases of each kind of change, by default: 48 cases of change, 576 in all (a pull's addresses take a while to work out). */
+const RUNS_PER_KIND = 12;
 
 describe("the pull relay for a token on DLMM Pro, against what it may sign", () => {
   for (const { name: kind, arbitrary } of CHANGE_CASES) {
@@ -645,13 +729,15 @@ describe("the pull relay for a token on DLMM Pro, against what it may sign", () 
       await fc.assert(
         fc.asyncProperty(
           pullOfTheirs,
+          // Any change, and often one in the signatures alone, which leaves
+          // the message as it was: then only the signature check refuses.
           changeArbitrary({ signatureSlot: 30 }),
           async (input, change) => {
             const wrong = await oneCase(input, change, false);
             if (wrong) throw new Error(wrong);
           }
         ),
-        propertyOptions(60)
+        propertyOptions(100)
       );
     },
     PROPERTY_TIMEOUT_MS
@@ -661,7 +747,7 @@ describe("the pull relay for a token on DLMM Pro, against what it may sign", () 
     "the owner's own pull, with or without the tip, is relayed, within DLMM Pro's cap (the statement's own check)",
     async () => {
       await fc.assert(
-        fc.asyncProperty(pullOfTheirs, async (input) => {
+        fc.asyncProperty(ownPull, async (input) => {
           const wire = await build(input);
           const verdict = await allowed(wire, input.owner, input.tip);
           const { deps } = bench(input.owner, input.tip);
@@ -694,7 +780,7 @@ describe("the pull relay for a token on DLMM Pro, against what it may sign", () 
       );
       await fc.assert(
         fc.asyncProperty(
-          pullOfTheirs,
+          ownPull,
           fc.record({
             node: fc.constantFrom(
               "balances" as const,
@@ -718,7 +804,14 @@ describe("the pull relay for a token on DLMM Pro, against what it may sign", () 
               },
               {
                 weight: 1,
-                arbitrary: fc.constantFrom(-1n, 1n, WSOL_RENT, -WSOL_RENT),
+                arbitrary: fc.constantFrom(
+                  -1n,
+                  1n,
+                  -15_000n,
+                  -100_000n,
+                  WSOL_RENT,
+                  -WSOL_RENT
+                ),
               }
             ),
           }),
@@ -801,4 +894,20 @@ describe("the pull relay for a token on DLMM Pro, against what it may sign", () 
     },
     PROPERTY_TIMEOUT_MS
   );
+
+  for (const odd of ODD) {
+    test(
+      `an owner's pull with ${odd}, unchanged: relayed exactly when the statement allows`,
+      async () => {
+        await fc.assert(
+          fc.asyncProperty(pulls(fc.constant(odd)), async (input) => {
+            const wrong = await oneCase(input, { kind: "none" }, true);
+            if (wrong) throw new Error(wrong);
+          }),
+          propertyOptions(8)
+        );
+      },
+      PROPERTY_TIMEOUT_MS
+    );
+  }
 });

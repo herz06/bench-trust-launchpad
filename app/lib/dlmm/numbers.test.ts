@@ -125,6 +125,22 @@ describe("nobody can sell", () => {
     for (const { pool } of BENCH_STATES)
       expect(nobodyCanSell(pool)).toBe(maxSellTokens(pool) === 0n);
   });
+
+  test("the floor is the pool's own, whatever the template says now", () => {
+    // A pool made in pools of tick spacing 64 sits on its own floor, below
+    // the one tick spacing 32 puts nearest the same 100 SOL.
+    const at64 = poolNamed("fresh", 64);
+    const at32 = poolNamed("fresh");
+    expect(at64.floor.sqrtPrice < at32.floor.sqrtPrice).toBe(true);
+    expect(onTheFloor(at64)).toBe(true);
+    expect(nobodyCanSell(at64)).toBe(true);
+    // At the other one's floor it is above its own, and the other one, at
+    // this one's floor, below its own: on it.
+    expect(onTheFloor({ ...at64, sqrtPrice: at32.floor.sqrtPrice })).toBe(
+      false
+    );
+    expect(onTheFloor({ ...at32, sqrtPrice: at64.floor.sqrtPrice })).toBe(true);
+  });
 });
 
 describe("the price and the market cap need nothing of DLMM Pro's", () => {

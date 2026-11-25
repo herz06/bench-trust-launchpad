@@ -29,18 +29,20 @@ describe("a token's venue, from its launch record", () => {
   });
 
   test("whatever else the record holds changes nothing, and none of it is carried along", () => {
-    // More of a launch record than the venue reads: a pull that left its
-    // restart owed, say.
+    // More of a launch record than the venue reads: two pulls, the last
+    // one's time, and what the launch bought, say.
     const record = {
       mint: MINT,
       pool: POOL,
-      amm: AMM_DAMM_V2,
+      amm: AMM_DLMM_PRO,
       position: POSITION,
-      restartPending: true,
       pulls: 2,
+      lastPullAt: 1_800_000_900n,
+      tokensBought: 204_796_933_639n,
     };
     const venue: TokenVenue = venueOf(record);
-    expect(venue).toEqual({ amm: "damm", mint: MINT, pool: POOL });
+    expect(venue).toEqual({ amm: "dlmm", mint: MINT, pool: POOL });
+    expect(Object.keys(venue).sort()).toEqual(["amm", "mint", "pool"]);
   });
 
   test("DLMM Pro for 1: the record's mint and pool, nothing more", () => {

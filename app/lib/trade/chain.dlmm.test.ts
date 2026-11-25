@@ -518,6 +518,37 @@ describe("what a trade on DLMM Pro is worked out from", () => {
     ).toBeNull();
   });
 
+  test("no state where the launch record names another pool, another token or an AMM byte the program never writes", async () => {
+    const at = launched("launch-4");
+    const other = launched("launch-5");
+    const wrong: Array<{ pool?: Address; amm?: number; mint?: Address }> = [
+      // Another pool, a real Bench pool of DLMM Pro among them.
+      { pool: OTHER },
+      { pool: other.pool },
+      // An AMM this app has no code for.
+      { amm: 2 },
+      { amm: 255 },
+      // Another token's record.
+      { mint: other.mint },
+    ];
+    for (const fields of wrong) {
+      const { world, number, launch } = await worldOf(at, {}, fields);
+      const { reader, asked } = chain(world);
+      expect(await loadTradeState(reader, inputOf(at))).toBeNull();
+      // Refused on the first request: the tick arrays aren't asked for.
+      expect(asked).toHaveLength(1);
+      expect(asked[0].slice(0, 3)).toEqual([at.pool, number, launch]);
+    }
+    // A route that names another token's number, or a number with no token.
+    const { world } = await worldOf(at);
+    expect(
+      await loadTradeState(
+        chain(world).reader,
+        inputOf(at, { number: NUMBER + 1 })
+      )
+    ).toBeNull();
+  });
+
   test("the recorded empty pool, that a pull left with nothing in it: no state, today's request and the one with the tick arrays, and later one", async () => {
     const at = poolAt(record.pulls[10]);
     expect(record.pulls[10].note).toBe("an empty pool");

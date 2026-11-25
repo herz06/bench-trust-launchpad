@@ -8,13 +8,16 @@ import {
   type Address,
   type Blockhash,
 } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/dlmm.vectors.json";
 import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
+import { buildClaimFeesTransactionFor } from "../amm/fees";
 import {
-  DAMM_V2_PROGRAM_ADDRESS,
-  findLaunchAddresses,
-} from "../launch-addresses";
+  dlmmPoolAccountsOf,
+  type DlmmPoolAccounts,
+} from "../dlmm/bench-addresses";
+import { DLMM_PRO_PROGRAM_ADDRESS } from "../dlmm/program";
+import { CLAIM_ACCOUNTS, expectedAccounts } from "../dlmm/test-instructions";
 import { propertyOptions } from "../property-testing";
-import { findPullAccounts } from "../pull/accounts";
 import { harms, memberView, type Asked } from "../testing/member-harm";
 import {
   anchorDiscriminator,
@@ -33,7 +36,6 @@ import {
 } from "../testing/relay-mutations";
 import { addressAt, sameBytes } from "../testing/v1-wire";
 import { checkPreparedClaim, ClaimFeesRequestError } from "./client";
-import { buildClaimFeesTransaction } from "./transactions";
 
 /**
  * The browser's check of a claim Bench prepared (`checkPreparedClaim`),
@@ -42,19 +44,24 @@ import { buildClaimFeesTransaction } from "./transactions";
  * is asked whenever signing it could harm the member
  * (testing/member-harm.ts), and every refusal is the check's own.
  *
- * `claim_fees` leaves one slot to Bench, its first: whoever pays. It signs
- * and lends the wrapped-SOL account's rent, so it may be any address but the
- * member's (the program doesn't ask who pays).
+ * The token is one the real program launched on DLMM Pro, with its pool's
+ * accounts as its DLMM Pro record names them
+ * (anchor/programs/bench/tests/fixtures/dlmm.vectors.json). The claim asked
+ * for is `dlmm_claim_fees`, its accounts in the order of the program's
+ * account struct and derived from raw seeds (app/lib/dlmm/test-instructions.ts),
+ * independent of the app's builders. It leaves one slot to Bench, its
+ * first: whoever pays. It signs and lends the wrapped-SOL account's rent, so
+ * it may be any address but the member's (the program doesn't ask who
+ * pays).
  */
 
 const SYSTEM = address("11111111111111111111111111111111");
 const TOKEN_PROGRAM = address("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
-const WSOL = address("So11111111111111111111111111111111111111112");
-const CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
+const RECORDED = vectors.tokens.find((token) => token.name === "life")!;
 
 let payer: Address;
 let wallet: Address;
-let token: { mint: Address; pool: Address };
+let token: { mint: Address; pool: Address; dlmm: DlmmPoolAccounts };
 let claim: Asked;
 let context: ChangeContext;
 
@@ -62,35 +69,27 @@ beforeAll(async () => {
   payer = (await testKey(1)).address;
   wallet = (await testKey(2)).address;
   const otherWallet = (await testKey(3)).address;
-  const mint = (await testKey(41)).address;
-  const { pool } = await findLaunchAddresses({ mint, dammConfig: CONFIG });
-  token = { mint, pool };
-  const a = await findPullAccounts({ owner: wallet, mint, pool });
+  const mint = address(RECORDED.mint);
+  const dlmm = await dlmmPoolAccountsOf({
+    pool: address(RECORDED.pool),
+    oracle: address(RECORDED.oracle),
+    reserveX: address(RECORDED.reserveX),
+    reserveY: address(RECORDED.reserveY),
+    position: address(RECORDED.position),
+    positionNftAccount: address(RECORDED.positionNftAccount),
+    tickArrayLower: address(RECORDED.floorTickArray),
+    tickArrayUpper: address(RECORDED.topTickArray),
+  });
+  token = { mint, pool: dlmm.pool, dlmm };
+  const named = await expectedAccounts(
+    RECORDED,
+    { payer, owner: wallet },
+    BENCH_PROGRAM_ADDRESS
+  );
   claim = {
     program: BENCH_PROGRAM_ADDRESS,
-    data: anchorDiscriminator("claim_fees"),
-    accounts: [
-      payer,
-      wallet,
-      a.tokenState,
-      a.launchRecord,
-      mint,
-      WSOL,
-      a.tokenVault,
-      a.saleVault,
-      a.pullWsol,
-      a.benchFees,
-      a.poolAuthority,
-      pool,
-      a.position,
-      a.positionNftAccount,
-      a.dammTokenAVault,
-      a.dammTokenBVault,
-      TOKEN_PROGRAM,
-      SYSTEM,
-      a.dammEventAuthority,
-      DAMM_V2_PROGRAM_ADDRESS,
-    ],
+    data: anchorDiscriminator("dlmm_claim_fees"),
+    accounts: CLAIM_ACCOUNTS.map(([name]) => named[name]),
     free: [],
     notMember: [0],
   };
@@ -101,13 +100,14 @@ beforeAll(async () => {
     address(SECP256R1_PROGRAM),
     address(ED25519_PROGRAM),
     TOKEN_PROGRAM,
-    DAMM_V2_PROGRAM_ADDRESS,
+    DLMM_PRO_PROGRAM_ADDRESS,
   ];
   context = {
     payer,
     member: wallet,
     caps: {
-      computeUnitLimit: 120_000,
+      // DLMM Pro's claim states 150,000 compute units (app/lib/dlmm/claim.ts).
+      computeUnitLimit: 150_000,
       loadedAccountsDataSizeLimit: 8 * 1024 * 1024,
       priorityFee: 20_000,
       heapSize: 256 * 1024,
@@ -119,10 +119,12 @@ beforeAll(async () => {
         otherWallet,
         otherMint,
         mint,
-        pool,
-        a.position,
-        a.saleVault,
-        a.tokenState,
+        dlmm.pool,
+        dlmm.position,
+        dlmm.tickArrayLower,
+        dlmm.tickArrayUpper,
+        named.saleVault,
+        named.tokenState,
         ...programs,
       ],
       programs,
@@ -142,10 +144,11 @@ async function prepare(input: PreparedClaim): Promise<Uint8Array> {
   template ??= Uint8Array.from(
     getBase64Encoder().encode(
       getBase64EncodedWireTransaction(
-        await buildClaimFeesTransaction({
+        await buildClaimFeesTransactionFor({
           benchPayer: payer,
           owner: wallet,
-          ...token,
+          venue: { amm: "dlmm", mint: token.mint, pool: token.pool },
+          dlmm: token.dlmm,
           lifetime: {
             blockhash: addressAt(new Uint8Array(32)) as string as Blockhash,
             lastValidBlockHeight: 1_000n,

@@ -54,8 +54,9 @@ import { testBlockhash } from "./test-token-chain";
  * prepares `dlmm_claim_fees` from the token's DLMM Pro record, rebuilds it
  * byte for byte before its payer signs, relays the claim of what waits in
  * the token's SOL vault once DLMM Pro opened the pool, and refuses such a
- * pool with its own reason only where nothing waits. DAMM v2's own tests
- * stay in claim-fees-relay.test.ts.
+ * pool with its own reason only where nothing waits. What the relay checks
+ * of every claim (the member, the signatures, the budget, what it pays,
+ * the simulation, the landing) is in claim-fees-relay.test.ts.
  */
 
 type World = Awaited<ReturnType<typeof setupDlmmClaim>>;

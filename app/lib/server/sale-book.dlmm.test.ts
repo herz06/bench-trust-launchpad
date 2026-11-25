@@ -19,6 +19,7 @@ import {
   RECORDED_M0,
   setLaunchAmm,
   writeDlmmSettings,
+  writeDlmmWorldSettings,
 } from "./test-dlmm-market";
 import { SOL, writeSettings } from "./test-market";
 import { createFakeChain, type FakeChain } from "./test-token-chain";
@@ -130,12 +131,8 @@ describe("the launch template, while new launches go to DLMM Pro", () => {
 
   test("while it says DLMM Pro, on settings ready for today's starting market cap: the tick spacing too, from a second request", async () => {
     const w = await world();
-    await writeSettings(w.chain, { startingMarketCap: M0 });
-    await setLaunchAmm(w.chain, AMM_DLMM_PRO);
-    await writeDlmmSettings(w.chain, {
-      startingMarketCap: M0,
-      tickSpacing: 32,
-    });
+    // The switch on DLMM Pro, and its settings ready at tick spacing 32.
+    await writeDlmmWorldSettings(w.chain, { startingMarketCap: M0 });
     // The template is all the settings hold, and all a launch asks of them:
     // 143 bytes, with no address of a config of Meteora's among them.
     expect(w.chain.accounts.get(w.dlmmSettings)?.data).toHaveLength(143);
@@ -247,12 +244,7 @@ describe("the book's template", () => {
 
   test("over the RPC on the chain: the template with DLMM Pro's tick spacing; a node that can't be reached, none", async () => {
     const w = await world();
-    await writeSettings(w.chain, { startingMarketCap: M0 });
-    await setLaunchAmm(w.chain, AMM_DLMM_PRO);
-    await writeDlmmSettings(w.chain, {
-      startingMarketCap: M0,
-      tickSpacing: 32,
-    });
+    await writeDlmmWorldSettings(w.chain, { startingMarketCap: M0 });
     expect(await createSaleBook({ rpc: w.rpc }).template()).toStrictEqual({
       startingMarketCap: M0,
       dlmmTickSpacing: 32,

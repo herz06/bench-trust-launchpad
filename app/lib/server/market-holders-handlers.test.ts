@@ -28,7 +28,8 @@ import {
   createTokenHolders,
   holdersMark,
 } from "./market-runtime";
-import { addressOf, sqrtPriceWith, SOL } from "./test-market";
+import { RECORDED_PULLS } from "./test-dlmm-market";
+import { addressOf, SOL } from "./test-market";
 
 /**
  * GET /api/market/tokens/<number>/holders with its dependencies injected:
@@ -51,7 +52,8 @@ const TOKEN: TokenMarket = {
   number: 12,
   mint: MINT,
   pool: POOL,
-  sqrtPrice: sqrtPriceWith(10n * SOL),
+  // A pool's price after a buy of 100 SOL, as the record kept it.
+  sqrtPrice: BigInt(RECORDED_PULLS[6].before.sqrtPrice),
   feesTaken: 0n,
   marketCapLamports: 60n * SOL,
   trustedWithLamports: 10n * SOL,
