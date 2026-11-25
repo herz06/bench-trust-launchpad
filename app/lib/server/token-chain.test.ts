@@ -32,6 +32,7 @@ import {
   METAPLEX_CREATE_FEE_LAMPORTS,
   readChainState,
   TOKEN_METADATA_PROGRAM_ADDRESS,
+  tokenNumbersTaken,
   verifyToken,
 } from "./token-chain";
 import {
@@ -126,6 +127,64 @@ describe("where a member's token stands", () => {
     expect(await readChainState(chain.reader, { wallet, number: 9 })).toEqual({
       kind: "none",
     });
+  });
+});
+
+describe("which token numbers are taken (prepare-files)", () => {
+  test("a number's record decides: a token there, nothing or a plain account is free", async () => {
+    const chain = createFakeChain();
+    for (const number of [3, 150]) {
+      const owner = (await generateKeyPairSigner()).address;
+      await writeToken(chain, {
+        owner,
+        mint: (await generateKeyPairSigner()).address,
+        number,
+        uri: `https://arweave.net/${"a".repeat(43)}`,
+      });
+    }
+    // Lamports someone sent to a free number's future record don't make it taken.
+    const free = await tokenAccounts({
+      owner: (await generateKeyPairSigner()).address,
+      mint: (await generateKeyPairSigner()).address,
+      number: 7,
+    });
+    chain.set({
+      address: free.record,
+      owner: SYSTEM_PROGRAM,
+      lamports: 1_000_000n,
+      executable: false,
+      data: new Uint8Array(0),
+    });
+    chain.reads.length = 0;
+    const numbers = Array.from({ length: 201 }, (_, i) => i + 1);
+    expect(await tokenNumbersTaken(chain.reader, numbers)).toEqual(
+      new Set([3, 150])
+    );
+    // Number records only, never a wallet's token state: 100 to a request.
+    expect(chain.requests.map((request) => request.length)).toEqual([
+      100, 100, 1,
+    ]);
+    const records = await Promise.all(
+      [1, 150, 201].map(
+        async (number) =>
+          (
+            await tokenAccounts({
+              owner: (await generateKeyPairSigner()).address,
+              mint: (await generateKeyPairSigner()).address,
+              number,
+            })
+          ).record
+      )
+    );
+    expect(chain.requests[0][0]).toBe(records[0]);
+    expect(chain.requests[1][49]).toBe(records[1]);
+    expect(chain.requests[2][0]).toBe(records[2]);
+  });
+
+  test("no numbers, no request", async () => {
+    const chain = createFakeChain();
+    expect(await tokenNumbersTaken(chain.reader, [])).toEqual(new Set());
+    expect(chain.requests).toEqual([]);
   });
 });
 

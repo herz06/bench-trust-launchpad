@@ -13,11 +13,13 @@ import {
   jobOperations,
   LAMPORTS_PER_SOL,
   MAX_CONCURRENCY,
-  parseOpenTokensArguments,
-  parseSol,
-  runOpenTokensJob,
   type OpenTokensJobDependencies,
   type OpenTokensJobOptions,
+  parseOpenTokensArguments,
+  parseSol,
+  PREPARE_CONCURRENCY,
+  runOpenTokensJob,
+  runPrepareTokenFiles,
 } from "./open-tokens-job";
 import { createFakePermanentStorage } from "./permanent-storage-fake.dev";
 import {
@@ -504,6 +506,20 @@ describe("the command line", () => {
     expect(parseOpenTokensArguments(["--run", "-h"])).toEqual({ help: true });
   });
 
+  test("--prepare-files, with an optional --concurrency (default 4)", () => {
+    expect(parseOpenTokensArguments(["--prepare-files"])).toEqual({
+      help: false,
+      options: { mode: "prepare-files", concurrency: PREPARE_CONCURRENCY },
+    });
+    expect(PREPARE_CONCURRENCY).toBe(4);
+    expect(
+      parseOpenTokensArguments(["--prepare-files", "--concurrency", "8"])
+    ).toEqual({
+      help: false,
+      options: { mode: "prepare-files", concurrency: 8 },
+    });
+  });
+
   test("refuses anything else", () => {
     for (const args of [
       [],
@@ -520,6 +536,12 @@ describe("the command line", () => {
       ["--run", "--max-sol", "1", "--concurrency", String(MAX_CONCURRENCY + 1)],
       ["--run", "--max-sol", "1", "--concurrency", "2.5"],
       ["--run", "--max-sol", "1", "--yes"],
+      ["--prepare-files", "--run", "--max-sol", "1"],
+      ["--prepare-files", "--dry-run"],
+      // Preparing files sends nothing, so it has no budget to take.
+      ["--prepare-files", "--max-sol", "1"],
+      ["--prepare-files", "--concurrency", "0"],
+      ["--prepare-files", "--concurrency", String(MAX_CONCURRENCY + 1)],
     ]) {
       expect(() => parseOpenTokensArguments(args)).toThrow();
     }
@@ -534,5 +556,103 @@ describe("the command line", () => {
     expect(formatSol(1n)).toBe("0.000000001");
     expect(formatSol(0n)).toBe("0");
     expect(formatSol(-5_000n)).toBe("-0.000005");
+  });
+});
+
+describe("--prepare-files", () => {
+  /** The job's parts, as numbers only: who finished, whose token is open, what each upload does. */
+  function parts(
+    finished: number[],
+    open: number[],
+    outcomes: Record<number, "uploaded" | "already-stored" | Error> = {}
+  ) {
+    const printed: string[] = [];
+    const prepared: number[] = [];
+    let running = 0;
+    let most = 0;
+    return {
+      printed,
+      prepared,
+      most: () => most,
+      deps: {
+        finishedMemberNumbers: async () => finished,
+        numbersWithToken: async (numbers: readonly number[]) =>
+          new Set(numbers.filter((number) => open.includes(number))),
+        prepare: async (number: number) => {
+          running++;
+          most = Math.max(most, running);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          running--;
+          prepared.push(number);
+          const outcome = outcomes[number] ?? "uploaded";
+          if (outcome instanceof Error) throw outcome;
+          return outcome;
+        },
+        print: (line: string) => printed.push(line),
+      },
+    };
+  }
+
+  test("uploads the file of every finished member without a token, and counts", async () => {
+    const p = parts([3, 5, 8, 13, 21], [5, 21], { 8: "already-stored" });
+    const report = await runPrepareTokenFiles(
+      { mode: "prepare-files", concurrency: 2 },
+      p.deps
+    );
+    expect(p.prepared.sort((a, b) => a - b)).toEqual([3, 8, 13]);
+    expect(report).toEqual({
+      ok: true,
+      finished: 5,
+      withToken: 2,
+      uploaded: 2,
+      alreadyStored: 1,
+      failed: 0,
+    });
+    expect(p.printed).toEqual([
+      "[open-tokens] members who finished signing up: 5 (token open 2, without a token 3)",
+      "[open-tokens] files: uploaded 2, already kept 1, failed 0",
+    ]);
+  });
+
+  test("a failed upload is counted and named nowhere; the others go on", async () => {
+    const p = parts([1, 2, 3], [], {
+      2: new Error("Turbo refused 2: https://arweave.net/x"),
+    });
+    const report = await runPrepareTokenFiles(
+      { mode: "prepare-files", concurrency: 1 },
+      p.deps
+    );
+    expect(report).toMatchObject({ ok: false, uploaded: 2, failed: 1 });
+    expect(p.prepared).toEqual([1, 2, 3]);
+    for (const line of p.printed) {
+      expect(line).not.toContain("arweave");
+      expect(line).not.toMatch(/\b2\b.*refused/);
+    }
+  });
+
+  test("runs at most `concurrency` uploads at a time, and at most the job's limit", async () => {
+    const numbers = Array.from({ length: 20 }, (_, i) => i + 1);
+    const two = parts(numbers, []);
+    await runPrepareTokenFiles(
+      { mode: "prepare-files", concurrency: 2 },
+      two.deps
+    );
+    expect(two.most()).toBe(2);
+    const many = parts(numbers, []);
+    await runPrepareTokenFiles(
+      { mode: "prepare-files", concurrency: 99 },
+      many.deps
+    );
+    expect(many.most()).toBe(MAX_CONCURRENCY);
+  });
+
+  test("nobody without a token: nothing uploaded", async () => {
+    const p = parts([4, 9], [4, 9]);
+    const report = await runPrepareTokenFiles(
+      { mode: "prepare-files", concurrency: 4 },
+      p.deps
+    );
+    expect(p.prepared).toEqual([]);
+    expect(report).toMatchObject({ ok: true, withToken: 2, uploaded: 0 });
   });
 });

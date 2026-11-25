@@ -4,6 +4,7 @@ import {
   checkTokenPreflight,
   estimateTokenCreationLamports,
 } from "./token-chain";
+import type { PrepareOutcome } from "./token-files";
 import {
   checkMemberForOpening,
   openToken,
@@ -29,14 +30,25 @@ import {
  *   `maxLamports`. Idempotent: tokens that exist are read back and skipped,
  *   so a second run continues where one stopped.
  *
+ * - **Prepare files** (`runPrepareTokenFiles`): uploads the metadata file of
+ *   every member who has finished signing up and has no token yet, unless it
+ *   is kept already (token-files.ts), a few at a time, and waits until each
+ *   reads back. Sends nothing on-chain and costs nothing. Run before the
+ *   go-live run, it spares that run the minutes arweave.net takes to serve a
+ *   new file; it also covers members who finished signing up before files
+ *   went up at sign-up.
+ *
  * Output is counts and amounts; a failure names the member's internal id and
  * the failure's kind, never a wallet, mint, URI or signature (§4, Hidden
- * wallets).
+ * wallets). Preparing files names no member and no number at all.
  */
 
 export const LAMPORTS_PER_SOL = 1_000_000_000n;
 /** More would only crowd the RPC and Turnkey's shared rate. */
 export const MAX_CONCURRENCY = 8;
+
+/** Files uploaded at a time by `--prepare-files` unless `--concurrency` says otherwise: each mostly waits for the gateway. */
+export const PREPARE_CONCURRENCY = 4;
 
 export type OpenTokensJobOptions =
   | { mode: "dry-run" }
@@ -329,6 +341,81 @@ export async function runOpenTokensJob(
   return report;
 }
 
+// ---------------------------------------------------------------- files ahead
+
+export type PrepareTokenFilesOptions = {
+  mode: "prepare-files";
+  concurrency: number;
+};
+
+export type PrepareTokenFilesDependencies = {
+  /** Members who have finished signing up, by token number: numbers only (token-members.ts). */
+  finishedMemberNumbers(): Promise<number[]>;
+  /** Which of these numbers have their token on-chain (token-chain.ts: tokenNumbersTaken). */
+  numbersWithToken(numbers: readonly number[]): Promise<ReadonlySet<number>>;
+  /** Uploads one number's file unless it is kept already (token-files.ts: prepareTokenFile). */
+  prepare(number: number): Promise<PrepareOutcome>;
+  /** One line of output. */
+  print(line: string): void;
+};
+
+export type PrepareTokenFilesReport = {
+  /** Every file is kept: uploaded now or already. */
+  ok: boolean;
+  /** Members who have finished signing up. */
+  finished: number;
+  /** Of those, the ones whose token exists: no file needed. */
+  withToken: number;
+  uploaded: number;
+  alreadyStored: number;
+  failed: number;
+};
+
+/** Uploads the files of every finished member without a token (see above). Counts only. */
+export async function runPrepareTokenFiles(
+  options: PrepareTokenFilesOptions,
+  deps: PrepareTokenFilesDependencies
+): Promise<PrepareTokenFilesReport> {
+  const numbers = await deps.finishedMemberNumbers();
+  const withToken = await deps.numbersWithToken(numbers);
+  const todo = numbers.filter((number) => !withToken.has(number));
+  deps.print(
+    `[open-tokens] members who finished signing up: ${numbers.length} (token open ${numbers.length - todo.length}, without a token ${todo.length})`
+  );
+  let uploaded = 0;
+  let alreadyStored = 0;
+  let failed = 0;
+  let next = 0;
+  const worker = async () => {
+    while (next < todo.length) {
+      const number = todo[next++];
+      try {
+        if ((await deps.prepare(number)) === "uploaded") uploaded++;
+        else alreadyStored++;
+      } catch {
+        // Counted, never named: the next run uploads it.
+        failed++;
+      }
+    }
+  };
+  const concurrency = Math.min(
+    Math.max(1, options.concurrency),
+    MAX_CONCURRENCY
+  );
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  deps.print(
+    `[open-tokens] files: uploaded ${uploaded}, already kept ${alreadyStored}, failed ${failed}`
+  );
+  return {
+    ok: failed === 0,
+    finished: numbers.length,
+    withToken: numbers.length - todo.length,
+    uploaded,
+    alreadyStored,
+    failed,
+  };
+}
+
 // ---------------------------------------------------------------- the command line
 
 export const OPEN_TOKENS_USAGE = `Opens the tokens of every member with a connection, in token-number order:
@@ -336,11 +423,17 @@ the go-live job, and the catch-up run after it.
 
   npm run open-tokens -- --dry-run
   npm run open-tokens -- --run --max-sol <SOL> [--concurrency <n>]
+  npm run open-tokens -- --prepare-files [--concurrency <n>]
 
   --dry-run          every check and one simulated creation; uploads and sends nothing
   --run              checks everyone first and stops on any failure, then creates the tokens
   --max-sol <SOL>    the most bench_payer may spend (required with --run)
-  --concurrency <n>  creations at a time, 1 to ${MAX_CONCURRENCY} (default 1)
+  --prepare-files    uploads the metadata file of every member who finished signing up and
+                     has no token, unless it is kept already, and waits until each reads
+                     back: before go-live, so that run doesn't wait for arweave.net.
+                     Sends nothing on-chain
+  --concurrency <n>  creations or uploads at a time, 1 to ${MAX_CONCURRENCY} (default 1 with --run,
+                     ${PREPARE_CONCURRENCY} with --prepare-files)
 
 Output is counts only; a failure names the member's internal id.`;
 
@@ -363,10 +456,13 @@ export function parseSol(text: string): bigint {
 }
 
 /** The command line's options; throws UsageError for anything else. */
-export function parseOpenTokensArguments(
-  args: readonly string[]
-): { help: true } | { help: false; options: OpenTokensJobOptions } {
-  let mode: "dry-run" | "run" | undefined;
+export function parseOpenTokensArguments(args: readonly string[]):
+  | { help: true }
+  | {
+      help: false;
+      options: OpenTokensJobOptions | PrepareTokenFilesOptions;
+    } {
+  let mode: "dry-run" | "run" | "prepare-files" | undefined;
   let maxSol: string | undefined;
   let concurrency: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -382,10 +478,13 @@ export function parseOpenTokensArguments(
       case "-h":
         return { help: true };
       case "--dry-run":
-      case "--run": {
-        const chosen = flag === "--dry-run" ? "dry-run" : "run";
+      case "--run":
+      case "--prepare-files": {
+        const chosen = flag.slice(2) as "dry-run" | "run" | "prepare-files";
         if (mode && mode !== chosen)
-          throw new UsageError("Choose --dry-run or --run, not both");
+          throw new UsageError(
+            "Choose one of --dry-run, --run and --prepare-files"
+          );
         mode = chosen;
         break;
       }
@@ -399,21 +498,34 @@ export function parseOpenTokensArguments(
         throw new UsageError(`Unknown argument: ${args[i]}`);
     }
   }
-  if (!mode) throw new UsageError("Choose --dry-run or --run");
+  if (!mode)
+    throw new UsageError("Choose one of --dry-run, --run and --prepare-files");
   if (mode === "dry-run") {
     if (maxSol !== undefined || concurrency !== undefined)
       throw new UsageError("--max-sol and --concurrency go with --run");
     return { help: false, options: { mode } };
   }
-  if (maxSol === undefined) throw new UsageError("--run needs --max-sol");
-  let parallel = 1;
-  if (concurrency !== undefined) {
+  const parallelism = (fallback: number) => {
+    if (concurrency === undefined) return fallback;
     if (!/^\d+$/.test(concurrency))
       throw new UsageError(`Not a number: ${concurrency}`);
-    parallel = Number(concurrency);
+    const parallel = Number(concurrency);
     if (parallel < 1 || parallel > MAX_CONCURRENCY)
       throw new UsageError(`--concurrency must be 1 to ${MAX_CONCURRENCY}`);
+    return parallel;
+  };
+  if (mode === "prepare-files") {
+    if (maxSol !== undefined)
+      throw new UsageError(
+        "--max-sol goes with --run: preparing files sends nothing"
+      );
+    return {
+      help: false,
+      options: { mode, concurrency: parallelism(PREPARE_CONCURRENCY) },
+    };
   }
+  if (maxSol === undefined) throw new UsageError("--run needs --max-sol");
+  const parallel = parallelism(1);
   return {
     help: false,
     options: { mode, maxLamports: parseSol(maxSol), concurrency: parallel },

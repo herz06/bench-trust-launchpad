@@ -45,6 +45,7 @@ import {
 } from "./onboarding-handlers";
 import { onboardingDependencies } from "./onboarding-runtime";
 import { findSessionUser, insertSession } from "./session";
+import { TokenFilesNotConfiguredError } from "./token-opening-runtime";
 import { TEST_APP_ORIGIN } from "./test-env";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -2565,6 +2566,78 @@ run("signing up: the terms, a handle and a confirmed email", () => {
       // Four codes of a million: all alike once in a million million million runs.
       expect(codes).toHaveLength(4);
       expect(new Set(codes).size).toBeGreaterThan(1);
+    });
+  });
+
+  describe("finishing sign-up puts the member's token file up ahead", () => {
+    /** The runtime's dependencies with a test's `after` and file upload, and what they were asked. */
+    function routes(prepare: (memberId: string) => Promise<unknown>) {
+      const tasks: Array<() => Promise<void>> = [];
+      const deps = onboardingDependencies({
+        database: appDb,
+        after: (task) => tasks.push(task),
+        prepareTokenFile: prepare,
+      });
+      return { deps, tasks };
+    }
+
+    test("after the answer, once: the file of the member who finished", async () => {
+      const prepared: string[] = [];
+      const { deps, tasks } = routes(async (id) => {
+        prepared.push(id);
+      });
+      const member = await started("filer_1", new Date());
+      await deps.confirmSignUp(member.id, "482913");
+      // Nothing yet: it runs once the answer is out.
+      expect(prepared).toEqual([]);
+      expect(tasks).toHaveLength(1);
+      await tasks[0]();
+      expect(prepared).toEqual([member.id]);
+    });
+
+    test("a refused code finishes nothing, and puts nothing up", async () => {
+      const { deps, tasks } = routes(async () => {
+        throw new Error("never asked");
+      });
+      const member = await started("filer_2", new Date());
+      const refused = await deps.confirmSignUp(member.id, "000000").then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(refused).toBeInstanceOf(OnboardingError);
+      expect(tasks).toEqual([]);
+    });
+
+    test("a file that can't go up never fails the sign-up, and its log line names only the kind", async () => {
+      const logged = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const member = await started("filer_3", new Date());
+        const failing = routes(async () => {
+          throw new TokenFilesNotConfiguredError();
+        });
+        await failing.deps.confirmSignUp(member.id, "482913");
+        await failing.tasks[0]();
+        const other = await started("filer_4", new Date());
+        const broken = routes(async (id) => {
+          throw new Error(`upload of ${id} failed at https://arweave.net/x`);
+        });
+        await broken.deps.confirmSignUp(other.id, "482913");
+        await broken.tasks[0]();
+        expect(logged.mock.calls).toEqual([
+          ["[onboarding] token file not prepared: not_configured"],
+          ["[onboarding] token file not prepared: error"],
+        ]);
+        // Both finished signing up all the same.
+        for (const each of [member, other]) {
+          const [row] = await ownerDb
+            .select({ onboardedAt: users.onboardedAt })
+            .from(users)
+            .where(eq(users.id, each.id));
+          expect(row.onboardedAt).not.toBeNull();
+        }
+      } finally {
+        logged.mockRestore();
+      }
     });
   });
 });

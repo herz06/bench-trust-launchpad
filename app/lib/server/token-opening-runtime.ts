@@ -10,8 +10,18 @@ import {
   type VerifyOptions,
 } from "./permanent-storage";
 import { createAccountReader } from "./token-chain";
-import { requireTokenImage } from "./token-metadata";
-import { loadMemberForOpening, memberHasConnection } from "./token-members";
+import {
+  prepareTokenFile,
+  type PrepareOutcome,
+  type TokenFileDependencies,
+} from "./token-files";
+import { requireTokenImage, type TokenImage } from "./token-metadata";
+import {
+  databaseTokenFiles,
+  loadMemberForOpening,
+  memberHasConnection,
+  memberTokenNumber,
+} from "./token-members";
 import type { OpeningDependencies } from "./token-opening";
 import { turnkeyServer } from "./turnkey-server";
 import { createTurnkeyThrottle } from "./turnkey-throttle";
@@ -37,6 +47,8 @@ import type { WalletDetails } from "./wallet-crypto";
  *   turnkey-server.ts does (scripts/check-production-build.mjs checks).
  * - The image is the cluster's (requireTokenImage): none is set for mainnet
  *   until the final image, so nothing can be created there before it.
+ * - Token files uploaded ahead (token-files.ts) are kept in the database
+ *   (`token_files`); the opener uses one only once it reads back exactly.
  */
 
 export type OpeningRuntimeOptions = {
@@ -134,8 +146,54 @@ export async function createOpeningDependencies(
     checkWithTurnkey,
     storage,
     image: requireTokenImage(serverEnv.SOLANA_CLUSTER, storage.kind),
+    files: databaseTokenFiles(database),
     accounts: createAccountReader(rpcUrl),
     sender: { rpc: createSenderRpc(rpcUrl), benchPayer: payer },
     uploadVerify: UPLOAD_READ_BACK,
   };
+}
+
+/** Thrown where token files can't be uploaded on this server: a setting is missing (the uploader key, say, or mainnet's final image). */
+export class TokenFilesNotConfiguredError extends Error {
+  constructor() {
+    super("Token files can't be uploaded on this server");
+    this.name = "TokenFilesNotConfiguredError";
+  }
+}
+
+/** What uploading token files ahead runs on (token-files.ts), from the server's settings. */
+export async function createTokenFileDependencies(
+  options: { database?: Database; benchPayer?: MessageSigner } = {}
+): Promise<TokenFileDependencies> {
+  let storage: PermanentStorage;
+  let image: TokenImage;
+  try {
+    // Only its address: the uploader key must be another one.
+    const payer = options.benchPayer ?? (await benchPayer());
+    storage = await permanentStorage(payer.address);
+    image = requireTokenImage(serverEnv.SOLANA_CLUSTER, storage.kind);
+  } catch {
+    throw new TokenFilesNotConfiguredError();
+  }
+  return {
+    storage,
+    image,
+    files: databaseTokenFiles(options.database ?? db),
+    uploadVerify: UPLOAD_READ_BACK,
+  };
+}
+
+/**
+ * Uploads a member's token file ahead of their token: when they finish
+ * signing up (onboarding-runtime.ts), so that their first connection opens
+ * it in seconds. Takes as long as the upload's read-back: run it after the
+ * answer. Throws TokenFilesNotConfiguredError where files can't be uploaded.
+ */
+export async function prepareMemberTokenFile(
+  memberId: string,
+  options: { database?: Database; benchPayer?: MessageSigner } = {}
+): Promise<PrepareOutcome | "no-member"> {
+  const number = await memberTokenNumber(memberId, options.database ?? db);
+  if (number === null) return "no-member";
+  return prepareTokenFile(number, await createTokenFileDependencies(options));
 }

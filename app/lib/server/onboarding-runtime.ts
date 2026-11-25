@@ -1,4 +1,5 @@
 import "server-only";
+import { after } from "next/server";
 import { allowCodeMail } from "./code-mail-limit";
 import { db, type Database } from "./db";
 import {
@@ -16,6 +17,10 @@ import { serverMailer } from "./outside-runtime";
 import { createRateLimiter } from "./rate-limit";
 import { isSameOrigin } from "./same-origin";
 import { getSessionUser } from "./session";
+import {
+  prepareMemberTokenFile,
+  TokenFilesNotConfiguredError,
+} from "./token-opening-runtime";
 
 /**
  * The sign-up routes' dependencies for this server: the member from their
@@ -25,6 +30,11 @@ import { getSessionUser } from "./session";
  *
  * Of the session's member only the id is taken: nothing else of their row,
  * and nothing of a wallet, goes any further from here.
+ *
+ * Once a member finishes signing up, their token's metadata file goes up in
+ * the background (Next's `after`; token-files.ts), so that their first
+ * connection opens their token in seconds. Nothing of it can fail the
+ * sign-up, and its log line names nothing but the kind of failure.
  */
 
 const MINUTE = 60_000;
@@ -81,16 +91,34 @@ const now = () => new Date();
  * The sign-up routes' dependencies for this server (see above). The route
  * files pass nothing. A test passes its own database, and its own way to
  * the session's member in place of the request's cookie, and so runs these
- * very dependencies.
+ * very dependencies; and its own `after` and file upload in place of Next's
+ * and Arweave.
  */
 export function onboardingDependencies(
   on: {
     database?: Database;
     sessionUser?: () => Promise<{ id: string } | null>;
+    after?: (task: () => Promise<void>) => void;
+    prepareTokenFile?: (memberId: string) => Promise<unknown>;
   } = {}
 ): OnboardingHandlerDependencies {
   const database = on.database ?? db;
   const sessionUser = on.sessionUser ?? getSessionUser;
+  const later =
+    on.after ??
+    ((task: () => Promise<void>) => {
+      try {
+        after(task);
+      } catch {
+        // Outside a request (a script, or a test of the routes' own
+        // dependencies) there's no answer to run it after. Nothing is lost:
+        // the opener uploads a missing file itself, and the go-live job's
+        // --prepare-files puts up any that are missing.
+      }
+    });
+  const prepareFile =
+    on.prepareTokenFile ??
+    ((memberId: string) => prepareMemberTokenFile(memberId, { database }));
   return {
     sameOrigin: isSameOrigin,
     memberId: async () => (await sessionUser())?.id ?? null,
@@ -112,7 +140,20 @@ export function onboardingDependencies(
         },
         database
       ),
-    confirmSignUp: (memberId, code) =>
-      confirmSignUp(memberId, code, { now }, database),
+    async confirmSignUp(memberId, code) {
+      await confirmSignUp(memberId, code, { now }, database);
+      // Signed up: their token's file goes up now, after the answer.
+      later(async () => {
+        try {
+          await prepareFile(memberId);
+        } catch (error) {
+          console.error(
+            error instanceof TokenFilesNotConfiguredError
+              ? "[onboarding] token file not prepared: not_configured"
+              : "[onboarding] token file not prepared: error"
+          );
+        }
+      });
+    },
   };
 }

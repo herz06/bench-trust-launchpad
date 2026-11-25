@@ -23,8 +23,11 @@ import {
 import {
   connectedMemberIds,
   countMembersWithoutWallet,
+  databaseTokenFiles,
+  finishedMemberNumbers,
   loadMemberForOpening,
   memberHasConnection,
+  memberTokenNumber,
 } from "./token-members";
 
 const ADMIN_URL = process.env.TEST_DATABASE_URL;
@@ -195,6 +198,66 @@ run("opening tokens: the database side", () => {
       .set({ walletCiphertext: "" })
       .where(eq(users.id, ids.swapped));
     expect(await countMembersWithoutWallet(database)).toBe(2);
+  });
+
+  test("finished members' numbers: only those who finished signing up, in token-number order", async () => {
+    // kiko, lena and jonas finish, out of token-number order; mira and aria haven't.
+    for (const handle of ["kiko", "lena", "jonas"])
+      await database
+        .update(users)
+        .set({ onboardedAt: new Date() })
+        .where(eq(users.id, ids[handle]));
+    try {
+      expect(await finishedMemberNumbers(database)).toEqual(
+        [numbers.lena, numbers.jonas, numbers.kiko].sort((a, b) => a - b)
+      );
+    } finally {
+      await database
+        .update(users)
+        .set({ onboardedAt: null })
+        .where(raw`${users.xHandle} in ('kiko', 'lena', 'jonas')`);
+    }
+  });
+
+  test("a member's token number: their row's number alone; none for an unknown or malformed id", async () => {
+    expect(await memberTokenNumber(ids.mira, database)).toBe(numbers.mira);
+    expect(await memberTokenNumber(ids.aria, database)).toBe(numbers.aria);
+    for (const id of [
+      "00000000-0000-4000-8000-000000000000",
+      "",
+      "not-a-uuid",
+      `${ids.lena}x`,
+    ])
+      expect(await memberTokenNumber(id, database)).toBeNull();
+  });
+
+  test("token files: kept by number, replaced, read back as kept", async () => {
+    const files = databaseTokenFiles(database);
+    const first = {
+      uri: `https://arweave.net/${"a".repeat(43)}`,
+      contentSha256: "a".repeat(64),
+      storageKind: "arweave" as const,
+    };
+    const second = {
+      uri: `https://arweave.net/${"b".repeat(43)}`,
+      contentSha256: "b".repeat(64),
+      storageKind: "fake" as const,
+    };
+    expect(await files.find(55)).toBeNull();
+    await files.save(55, first, new Date("2026-11-25T19:00:00Z"));
+    expect(await files.find(55)).toEqual(first);
+    await files.save(55, second, new Date("2026-11-25T19:05:00Z"));
+    expect(await files.find(55)).toEqual(second);
+    expect(await files.find(56)).toBeNull();
+    const [row] =
+      await sql`select count(*)::int as total, extract(epoch from max(uploaded_at))::int as at from token_files`;
+    expect(row.total).toBe(1);
+    expect(row.at).toBe(Date.parse("2026-11-25T19:05:00Z") / 1000);
+    // The table refuses what the program wouldn't take, and says so.
+    await expect(
+      files.save(57, { ...first, uri: "https://bench.markets/x" }, new Date())
+    ).rejects.toThrow();
+    await sql`truncate table token_files`;
   });
 
   test("dev trigger: creates missing fake members, accepts a pending invite, connects once", async () => {

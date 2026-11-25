@@ -13,6 +13,7 @@ export {
   tokenEventCursors,
   tokenEvents,
   tokenHolderReads,
+  tokenFiles,
   tokenHolders,
   users,
   walletClaims,

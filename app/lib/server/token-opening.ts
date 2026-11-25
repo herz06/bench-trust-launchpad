@@ -28,6 +28,7 @@ import {
   type AccountReader,
   type ChainState,
 } from "./token-chain";
+import { tokenFileFor, type TokenFileStore } from "./token-files";
 import {
   buildTokenMetadataJson,
   JSON_CONTENT_TYPE,
@@ -48,6 +49,9 @@ import type { WalletDetails } from "./wallet-crypto";
  * - Turnkey confirms the wallet is this member's before anything is sent.
  * - The chain allows one token per wallet and per number; the program builds
  *   the name from the number. A second attempt fails harmlessly.
+ * - The metadata file is the one uploaded ahead for the number when there is
+ *   one (token-files.ts), read back from the gateway and compared byte for
+ *   byte now, like a new upload: a stored link is never taken on trust.
  * - After sending, the token is read back from the chain (owner wallet,
  *   number, everything else) before it counts as opened.
  * - Any failed check stops this creation before anything else is sent.
@@ -84,12 +88,16 @@ export type OpeningDependencies = {
   storage: PermanentStorage;
   /** requireTokenImage(cluster, storage.kind), resolved by the wiring. */
   image: TokenImage;
+  /** Token files uploaded ahead (token-files.ts). Without it, every opening uploads its file and waits for it. */
+  files?: TokenFileStore;
   accounts: AccountReader;
   sender: SendDependencies;
   programAddress?: Address;
   /** Tests inject these. */
   grindMint?: () => Promise<KeyPairSigner>;
   uploadVerify?: VerifyOptions;
+  /** How long a stored file may take to read back (token-files.ts: STORED_FILE_READ). */
+  storedFileRead?: VerifyOptions;
   send?: SendOptions;
 };
 
@@ -268,15 +276,25 @@ export async function openToken(
   const { member, wallet } = checked;
   const number = member.tokenNumber;
 
-  // 5. The metadata JSON on permanent storage, read back byte for byte.
+  // 5. The metadata JSON on permanent storage, read back byte for byte now:
+  //    the file uploaded ahead for this number when it serves exactly this
+  //    file (token-files.ts), else a new upload.
   let uri: string;
   try {
-    ({ uri } = await uploadAndVerify(
-      deps.storage,
-      buildTokenMetadataJson(number, deps.image.uri),
-      JSON_CONTENT_TYPE,
-      deps.uploadVerify
-    ));
+    ({ uri } = deps.files
+      ? await tokenFileFor(number, {
+          storage: deps.storage,
+          image: deps.image,
+          files: deps.files,
+          uploadVerify: deps.uploadVerify,
+          storedRead: deps.storedFileRead,
+        })
+      : await uploadAndVerify(
+          deps.storage,
+          buildTokenMetadataJson(number, deps.image.uri),
+          JSON_CONTENT_TYPE,
+          deps.uploadVerify
+        ));
   } catch (cause) {
     return failed("upload-failed", cause);
   }

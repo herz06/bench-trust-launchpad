@@ -10,6 +10,9 @@ import { fakeTurnkeyWalletDetails, fakeXUserId } from "./fake-turnkey.dev";
 import { FAKE_STORAGE_IMAGE } from "./token-metadata";
 import {
   createOpeningDependencies,
+  createTokenFileDependencies,
+  prepareMemberTokenFile,
+  TokenFilesNotConfiguredError,
   UPLOAD_READ_BACK,
 } from "./token-opening-runtime";
 import { WalletMismatchError } from "./turnkey-wallet";
@@ -40,6 +43,35 @@ describe("opening tokens' dependencies from the settings", () => {
     // One fake storage per process: what one part uploads, another reads.
     const again = await createOpeningDependencies({ benchPayer: payer });
     expect(again.storage).toBe(deps.storage);
+  });
+
+  test("token files uploaded ahead: the opener keeps them in the database, on the same storage", async () => {
+    const payer = await testPayer();
+    const opening = await createOpeningDependencies({ benchPayer: payer });
+    expect(typeof opening.files?.find).toBe("function");
+    expect(typeof opening.files?.save).toBe("function");
+    const files = await createTokenFileDependencies({ benchPayer: payer });
+    // The opener's own storage and image, so a file put up ahead is the one it reads back.
+    expect(files.storage).toBe(opening.storage);
+    expect(files.image).toEqual(opening.image);
+    expect(files.uploadVerify).toEqual(UPLOAD_READ_BACK);
+  });
+
+  test("token files without Bench's payer key: not configured, and nothing named", async () => {
+    // test-env.ts sets no payer key: the uploader key can't be checked against it.
+    const error = await createTokenFileDependencies().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(TokenFilesNotConfiguredError);
+    expect((error as Error).message).toBe(
+      "Token files can't be uploaded on this server"
+    );
+  });
+
+  test("a member's file: no member for a malformed id, without a query", async () => {
+    expect(
+      await prepareMemberTokenFile("not-a-member", {
+        benchPayer: await testPayer(),
+      })
+    ).toBe("no-member");
   });
 
   test("members come from the database: a malformed id is no member, without a query", async () => {

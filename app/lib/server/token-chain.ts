@@ -250,6 +250,44 @@ export async function readChainState(
     : { kind: "none" };
 }
 
+/** Token number records a request reads at the most (getMultipleAccounts' limit). */
+const ACCOUNTS_PER_REQUEST = 100;
+
+/**
+ * Which of `numbers` have their token: the number's record exists. Number
+ * records only, 100 to a request, never a wallet (the go-live job's
+ * `--prepare-files`, open-tokens-job.ts).
+ */
+export async function tokenNumbersTaken(
+  reader: AccountReader,
+  numbers: readonly number[],
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): Promise<Set<number>> {
+  const taken = new Set<number>();
+  for (let start = 0; start < numbers.length; start += ACCOUNTS_PER_REQUEST) {
+    const chunk = numbers.slice(start, start + ACCOUNTS_PER_REQUEST);
+    const records = await Promise.all(
+      chunk.map(
+        async (number) =>
+          (await findTokenNumberPda({ number }, { programAddress }))[0]
+      )
+    );
+    const accounts = await reader.getAccounts(records);
+    chunk.forEach((number, i) => {
+      if (
+        isProgramAccount(
+          accounts[i] ?? null,
+          programAddress,
+          getTokenNumberSize(),
+          TOKEN_NUMBER_DISCRIMINATOR
+        )
+      )
+        taken.add(number);
+    });
+  }
+  return taken;
+}
+
 /** The create_token instruction (generated client); `mint` signs. */
 export async function buildCreateTokenInstruction(
   input: {

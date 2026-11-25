@@ -572,3 +572,32 @@ export const recoveryCodeEvents = pgTable(
     index("recovery_code_events_user_at_index").on(table.userId, table.at),
   ],
 );
+
+/**
+ * Phase 2: each token number's metadata file, uploaded ahead of its token (when its member finishes
+ * signing up, or by `open-tokens --prepare-files`), so a token opens at its first connection without
+ * waiting minutes for arweave.net (app/lib/server/token-files.ts; docs/creator-withdrawal-model.md,
+ * Token metadata). A row is never trusted: before any token links the file, the opener reads it back
+ * from arweave.net and compares it byte for byte with the file it builds itself. The number alone,
+ * which is public on-chain once its token exists: no member, wallet or lookup hash.
+ */
+export const tokenFiles = pgTable(
+  "token_files",
+  {
+    /** The token number the file is for (`users.token_number`). */
+    tokenNumber: integer("token_number").primaryKey(),
+    /** `https://arweave.net/<43-character id>`, the only form `create_token` accepts. */
+    uri: text().notNull(),
+    /** SHA-256 of the file's bytes, hex: a file for another image or text is told apart without a read. */
+    contentSha256: text("content_sha256").notNull(),
+    /** Where it was uploaded: Arweave, or the fake storage of local chains and tests. */
+    storageKind: text("storage_kind").notNull(),
+    uploadedAt: timestamp("uploaded_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    check("token_files_number", sql`${table.tokenNumber} between 1 and 99999999`),
+    check("token_files_uri", sql`${table.uri} ~ '^https://arweave\\.net/[A-Za-z0-9_-]{43}$'`),
+    check("token_files_sha256", sql`${table.contentSha256} ~ '^[0-9a-f]{64}$'`),
+    check("token_files_storage_kind", sql`${table.storageKind} in ('arweave', 'fake')`),
+  ],
+);

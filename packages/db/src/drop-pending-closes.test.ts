@@ -101,6 +101,7 @@ run("after migration 0013", () => {
       ["terms_acceptances", "INSERT,SELECT"],
       ["token_event_cursors", "INSERT,SELECT,UPDATE"],
       ["token_events", "INSERT,SELECT"],
+      ["token_files", "INSERT,SELECT,UPDATE"],
       ["token_holder_reads", "INSERT,SELECT,UPDATE"],
       ["token_holders", "DELETE,INSERT,SELECT"],
       ["users", "INSERT,SELECT,UPDATE"],

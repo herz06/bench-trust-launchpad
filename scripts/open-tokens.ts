@@ -5,12 +5,18 @@
  *
  *   npm run open-tokens -- --dry-run
  *   npm run open-tokens -- --run --max-sol 0.5
+ *   npm run open-tokens -- --prepare-files
+ *
+ * `--prepare-files` uploads, ahead of their tokens, the metadata files of the
+ * members who finished signing up and have no token (token-files.ts), and
+ * sends nothing on-chain: before the go-live run, so that it doesn't wait for
+ * arweave.net.
  *
  * Runs under node (the Turbo upload worker needs a node binary), with the
  * server's settings from the environment or .env.local. Prints counts only;
  * a failure names the member's internal id. Exit code 0 when everything
- * checked out (dry run) or every token is open (run), 1 otherwise, 2 for a
- * usage error.
+ * checked out (dry run), every token is open (run) or every file is kept
+ * (prepare-files), 1 otherwise, 2 for a usage error.
  */
 import { serverEnv } from "../app/lib/server/env";
 import {
@@ -18,13 +24,23 @@ import {
   OPEN_TOKENS_USAGE,
   parseOpenTokensArguments,
   runOpenTokensJob,
+  runPrepareTokenFiles,
   UsageError,
 } from "../app/lib/server/open-tokens-job";
 import {
+  createAccountReader,
+  tokenNumbersTaken,
+} from "../app/lib/server/token-chain";
+import { prepareTokenFile } from "../app/lib/server/token-files";
+import {
   connectedMemberIds,
   countMembersWithoutWallet,
+  finishedMemberNumbers,
 } from "../app/lib/server/token-members";
-import { createOpeningDependencies } from "../app/lib/server/token-opening-runtime";
+import {
+  createOpeningDependencies,
+  createTokenFileDependencies,
+} from "../app/lib/server/token-opening-runtime";
 
 /** An error's text without the server's RPC URL or any API key in it. */
 function redacted(error: unknown): string {
@@ -54,14 +70,26 @@ if (parsed.help) {
 
 let code = 1;
 try {
-  const opening = await createOpeningDependencies();
-  const report = await runOpenTokensJob(parsed.options, {
-    ...jobOperations(opening),
-    connectedMemberIds: () => connectedMemberIds(),
-    countMembersWithoutWallet: () => countMembersWithoutWallet(),
-    print: (line) => console.log(line),
-  });
-  code = report.ok ? 0 : 1;
+  if (parsed.options.mode === "prepare-files") {
+    const files = await createTokenFileDependencies();
+    const accounts = createAccountReader(serverEnv.SOLANA_RPC_URL);
+    const report = await runPrepareTokenFiles(parsed.options, {
+      finishedMemberNumbers: () => finishedMemberNumbers(),
+      numbersWithToken: (numbers) => tokenNumbersTaken(accounts, numbers),
+      prepare: (number) => prepareTokenFile(number, files),
+      print: (line) => console.log(line),
+    });
+    code = report.ok ? 0 : 1;
+  } else {
+    const opening = await createOpeningDependencies();
+    const report = await runOpenTokensJob(parsed.options, {
+      ...jobOperations(opening),
+      connectedMemberIds: () => connectedMemberIds(),
+      countMembersWithoutWallet: () => countMembersWithoutWallet(),
+      print: (line) => console.log(line),
+    });
+    code = report.ok ? 0 : 1;
+  }
 } catch (error) {
   console.error(`[open-tokens] stopped: ${redacted(error)}`);
 }
