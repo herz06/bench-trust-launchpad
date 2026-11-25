@@ -19,6 +19,7 @@ const production = {
   TURNKEY_API_PRIVATE_KEY: "private-key",
   TURNKEY_X_OAUTH2_CREDENTIAL_ID: "credential-id",
   TURNKEY_X_CLIENT_ID: "client-id",
+  TURNKEY_SESSION_PROFILE_ID: "profile-id",
   BIRDEYE_API_KEY: "birdeye-secret-key",
   RESEND_API_KEY: "resend-secret-key",
   MAIL_FROM: "Bench <hello@bench.markets>",
@@ -26,6 +27,28 @@ const production = {
 };
 
 describe("server settings", () => {
+  test("a passkey's origin is Bench's own, and its RP ID is the app's host or a domain it ends in", () => {
+    expect(() =>
+      parseServerEnv({ ...production, PASSKEY_ORIGIN: "https://evil.example" })
+    ).toThrow(/PASSKEY_ORIGIN/);
+    expect(() =>
+      parseServerEnv({ ...production, PASSKEY_RP_ID: "example.com" })
+    ).toThrow(/PASSKEY_RP_ID/);
+    expect(() =>
+      parseServerEnv({ ...production, PASSKEY_RP_ID: "markets" })
+    ).not.toThrow();
+    expect(() =>
+      parseServerEnv({
+        ...production,
+        APP_URL: "https://app.bench.markets",
+        PASSKEY_ORIGIN: "https://app.bench.markets",
+      })
+    ).not.toThrow();
+    expect(() =>
+      parseServerEnv({ ...base, PASSKEY_ORIGIN: "http://localhost:3003" })
+    ).toThrow(/PASSKEY_ORIGIN/);
+  });
+
   test("dev mocks are refused in production", () => {
     expect(() =>
       parseServerEnv({ ...production, BENCH_DEV_MOCKS: "1" })
@@ -45,6 +68,7 @@ describe("server settings", () => {
       "TURNKEY_API_PRIVATE_KEY",
       "TURNKEY_X_OAUTH2_CREDENTIAL_ID",
       "TURNKEY_X_CLIENT_ID",
+      "TURNKEY_SESSION_PROFILE_ID",
       "BIRDEYE_API_KEY",
       "RESEND_API_KEY",
       "MAIL_FROM",

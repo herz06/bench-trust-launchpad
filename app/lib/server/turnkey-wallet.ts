@@ -27,6 +27,7 @@ export type WalletClient = Pick<
   TurnkeyApi,
   | "getSubOrgIds"
   | "createSubOrganization"
+  | "getUsers"
   | "getWallets"
   | "createWallet"
   | "getWalletAccounts"
@@ -45,6 +46,61 @@ export class WalletMismatchError extends Error {
     super(message);
     this.name = "WalletMismatchError";
   }
+}
+
+/**
+ * Thrown when the member's Turnkey organization holds a way in that Bench
+ * didn't make. Answered as a wallet mismatch: the sign-in stops, and so does
+ * the go-live job for that member.
+ */
+export class TurnkeyDriftError extends WalletMismatchError {
+  constructor(message: string) {
+    super(message);
+    this.name = "TurnkeyDriftError";
+  }
+}
+
+type UserRecord = {
+  authenticators?: readonly unknown[];
+  oauthProviders?: readonly unknown[];
+  apiKeys?: readonly { expirationSeconds?: string | null }[];
+  mfaPolicies?: readonly unknown[];
+};
+
+/**
+ * Nothing in the member's Turnkey organization but what Bench puts there
+ * (docs/connections-and-approvals.md, Wallet authority): one user, one X
+ * login, no passkey or other authenticator in Turnkey, no MFA policy, and
+ * only API keys that expire, which are the signing sessions. Anything else
+ * could act for the wallet without Bench's passkey check. Bench's sessions
+ * are signing-only, so none can add such a thing; this catches what came
+ * another way. [VERIFY] the field names against a real organization's
+ * `getUsers` before go-live.
+ */
+export function assertOnlyBenchCredentials(
+  users: readonly UserRecord[] | undefined
+): void {
+  const list = users ?? [];
+  if (list.length !== 1)
+    throw new TurnkeyDriftError("The sub-organization has more than one user");
+  const [user] = list;
+  if ((user.authenticators ?? []).length > 0)
+    throw new TurnkeyDriftError(
+      "The sub-organization's user has an authenticator"
+    );
+  if ((user.oauthProviders ?? []).length !== 1)
+    throw new TurnkeyDriftError(
+      "The sub-organization's user has another login"
+    );
+  if ((user.mfaPolicies ?? []).length > 0)
+    throw new TurnkeyDriftError(
+      "The sub-organization's user has an MFA policy"
+    );
+  for (const key of user.apiKeys ?? [])
+    if (!key.expirationSeconds)
+      throw new TurnkeyDriftError(
+        "The sub-organization's user has an API key that never expires"
+      );
 }
 
 /**
@@ -236,6 +292,10 @@ export async function checkTurnkeyWallet(
       "The Turnkey wallet's Solana account isn't the member's"
     );
   }
+  assertOnlyBenchCredentials(
+    (await client.getUsers({ organizationId })).users as
+      UserRecord[] | undefined
+  );
 }
 
 /** How Turnkey records an X login's subject: `x:<numeric X user id>` (§4.2). */
@@ -309,6 +369,7 @@ export async function checkWalletWithTurnkey(
       "The sub-organization's X login isn't the member's"
     );
   }
+  assertOnlyBenchCredentials(users as UserRecord[] | undefined);
 
   const accounts = await allPages(
     async (after) =>

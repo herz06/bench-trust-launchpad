@@ -1,5 +1,6 @@
 import "server-only";
 import { z } from "zod";
+import { serverEnv } from "./env";
 import type { TurnkeyServer } from "./turnkey-server";
 
 /**
@@ -22,6 +23,8 @@ const claimsSchema = z.object({
   session_type: z.string().min(1),
   user_id: z.string().min(1),
   organization_id: z.string().min(1),
+  /** Set when the session was made under a session profile (Turnkey's "scoped" sessions). */
+  session_profile_id: z.string().min(1).optional(),
 });
 export type SessionClaims = z.infer<typeof claimsSchema>;
 
@@ -49,7 +52,12 @@ function decodeClaims(token: string): SessionClaims {
 export async function verifyBrowserSession(
   turnkey: Pick<TurnkeyServer, "verifySessionSignature">,
   token: string,
-  expected: { organizationId: string; publicKey: string },
+  expected: {
+    organizationId: string;
+    publicKey: string;
+    /** The profile it must be made under: Bench's signing-only one, where one is set. */
+    sessionProfileId?: string;
+  },
   now = Date.now()
 ): Promise<SessionClaims> {
   let valid = false;
@@ -65,8 +73,13 @@ export async function verifyBrowserSession(
     throw new SessionTokenError("The session is for another organization");
   if (claims.public_key !== expected.publicKey)
     throw new SessionTokenError("The session is for another key");
-  if (claims.session_type !== READ_WRITE_SESSION)
+  if (expected.sessionProfileId) {
+    // Bench's signing-only sessions: anything else could do more than sign.
+    if (claims.session_profile_id !== expected.sessionProfileId)
+      throw new SessionTokenError("The session isn't limited to signing");
+  } else if (claims.session_type !== READ_WRITE_SESSION) {
     throw new SessionTokenError("The session can't sign");
+  }
   if (claims.exp * 1000 <= now)
     throw new SessionTokenError("The session has expired");
   return claims;
@@ -89,19 +102,27 @@ export async function createBrowserSession(
   const expirationSeconds = Math.floor((args.expiresAt.getTime() - now) / 1000);
   if (expirationSeconds <= 0)
     throw new Error("The session would already have expired");
+  const sessionProfileId = serverEnv.TURNKEY_SESSION_PROFILE_ID || undefined;
   const result = await turnkey.api.oauthLogin({
     organizationId: args.organizationId,
     oidcToken: args.oidcToken,
     publicKey: args.publicKey,
     expirationSeconds: String(expirationSeconds),
     invalidateExisting: INVALIDATE_OTHER_SESSIONS,
+    // Signing only (decided 2026-11-25): such a session can't mint
+    // sessions, add keys or export the wallet's key.
+    ...(sessionProfileId ? { sessionProfileId } : {}),
   });
   if (!result.session)
     throw new SessionTokenError("Turnkey returned no session");
   const claims = await verifyBrowserSession(
     turnkey,
     result.session,
-    { organizationId: args.organizationId, publicKey: args.publicKey },
+    {
+      organizationId: args.organizationId,
+      publicKey: args.publicKey,
+      sessionProfileId,
+    },
     now
   );
   return { sessionJwt: result.session, expiresAt: new Date(claims.exp * 1000) };

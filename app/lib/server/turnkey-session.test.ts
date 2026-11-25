@@ -10,6 +10,7 @@ import {
   SessionTokenError,
   verifyBrowserSession,
 } from "./turnkey-session";
+import { FAKE_SESSION_PROFILE_ID } from "./env";
 import type { TurnkeyServer } from "./turnkey-server";
 
 const organizationId = "sub-org-1";
@@ -40,7 +41,13 @@ describe("the browser's Turnkey session", () => {
       api: {
         oauthLogin: async (input: unknown) => {
           calls.push(input);
-          return { session: token(goodClaims) };
+          return {
+            session: token({
+              ...goodClaims,
+              session_type: "bench-signing",
+              session_profile_id: FAKE_SESSION_PROFILE_ID,
+            }),
+          };
         },
       },
     } as unknown as TurnkeyServer;
@@ -61,9 +68,33 @@ describe("the browser's Turnkey session", () => {
         publicKey,
         expirationSeconds: "3600",
         invalidateExisting: true,
+        // Signing only (decided 2026-11-25): the test settings name the fake's profile.
+        sessionProfileId: FAKE_SESSION_PROFILE_ID,
       },
     ]);
     expect(result.expiresAt).toEqual(new Date(goodClaims.exp * 1000));
+  });
+
+  test("a session that isn't limited to signing, or is under another profile, is refused", async () => {
+    const expected = {
+      organizationId,
+      publicKey,
+      sessionProfileId: FAKE_SESSION_PROFILE_ID,
+    };
+    for (const claims of [
+      goodClaims,
+      { ...goodClaims, session_profile_id: "another-profile" },
+    ]) {
+      await expect(
+        verifyBrowserSession(trusting, token(claims), expected, now)
+      ).rejects.toThrow(SessionTokenError);
+    }
+    await verifyBrowserSession(
+      trusting,
+      token({ ...goodClaims, session_profile_id: FAKE_SESSION_PROFILE_ID }),
+      expected,
+      now
+    );
   });
 
   test("the token's signature, organization, key, type and expiry must all check out", async () => {

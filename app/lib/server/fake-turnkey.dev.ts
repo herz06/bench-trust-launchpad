@@ -28,11 +28,13 @@ import {
   type KeyPairSigner,
 } from "@solana/kit";
 import {
+  FAKE_SESSION_PROFILE_ID,
   FAKE_TURNKEY_ORGANIZATION_ID,
   FAKE_X_CLIENT_ID,
   FAKE_X_CREDENTIAL_ID,
   serverEnv,
 } from "./env";
+import { SESSION_PROFILE_NAME, SESSION_PROFILE_SCOPE } from "./session-profile";
 import type { TurnkeyApi, TurnkeyServer, XProfile } from "./turnkey-server";
 import {
   sealWallet,
@@ -164,6 +166,10 @@ type FakeSession = {
   userId: string;
   xUserId: string;
   expiresAt: number;
+  /** The session profile it was made under: the signing-only one, or none (read-write). */
+  sessionProfileId?: string;
+  /** Its id as an API key of the user, for listing and deleting it. */
+  apiKeyId?: string;
 };
 type FakeState = {
   /** Session keys `oauthLogin` registered, by compressed public key. */
@@ -241,6 +247,13 @@ function loadSessionsInto(target: FakeState, file: string) {
       userId: session.userId,
       xUserId: session.xUserId,
       expiresAt: session.expiresAt,
+      // A saved scoped session stays scoped after a restart.
+      ...(typeof session.sessionProfileId === "string"
+        ? { sessionProfileId: session.sessionProfileId }
+        : {}),
+      ...(typeof session.apiKeyId === "string"
+        ? { apiKeyId: session.apiKeyId }
+        : {}),
     });
     target.organizations.set(session.organizationId, session.xUserId);
   }
@@ -588,7 +601,8 @@ const fakeApi = {
           userId: userIdFor(xUserId),
           userName: "Bench member",
           authenticators: [],
-          apiKeys: [],
+          // The signing sessions: API keys that expire.
+          apiKeys: apiKeysOf(userIdFor(xUserId)),
           userTags: [],
           oauthProviders: [
             {
@@ -677,23 +691,71 @@ const fakeApi = {
         if (session.userId === userId) state.sessions.delete(key);
     }
     const expiresAt = Date.now() + seconds * 1000;
+    // A session profile scopes the session: the fake knows Bench's signing-only one.
+    const sessionProfileId = input.sessionProfileId || undefined;
+    if (sessionProfileId && sessionProfileId !== FAKE_SESSION_PROFILE_ID)
+      throw new FakeTurnkeyError(5, "Unknown session profile");
     state.sessions.set(input.publicKey, {
       organizationId: input.organizationId,
       userId,
       xUserId: claims.sub,
       expiresAt,
+      sessionProfileId,
+      apiKeyId: createHash("sha256")
+        .update(`api-key:${input.publicKey}`)
+        .digest("hex")
+        .slice(0, 32),
     });
     if (SESSIONS_FILE) saveSessions(SESSIONS_FILE);
     const session = signSessionToken({
       exp: Math.floor(expiresAt / 1000),
       public_key: input.publicKey,
-      session_type: READ_WRITE,
+      // Turnkey names a scoped session by its profile's name.
+      session_type: sessionProfileId ? FAKE_SESSION_PROFILE_NAME : READ_WRITE,
       user_id: userId,
       organization_id: input.organizationId,
+      ...(sessionProfileId
+        ? {
+            session_profile_id: sessionProfileId,
+            scope: FAKE_SESSION_PROFILE_SCOPE,
+          }
+        : {}),
     });
     return { session } as unknown as Output<"oauthLogin">;
   },
 };
+
+/** The fake session profile: Bench's own, under the fake's id (env.ts: FAKE_SESSION_PROFILE_ID). */
+const FAKE_SESSION_PROFILE_NAME = SESSION_PROFILE_NAME;
+const FAKE_SESSION_PROFILE_SCOPE = SESSION_PROFILE_SCOPE;
+/** What a signing-only session may ask the fake: reads, signing, and deleting its key. */
+const SCOPED_PATHS = new Set([
+  "public/v1/query/list_wallets",
+  "public/v1/query/list_wallet_accounts",
+  "public/v1/query/list_api_keys",
+  "public/v1/query/get_api_keys",
+  "public/v1/submit/sign_transaction",
+  "public/v1/submit/delete_api_keys",
+]);
+
+/** A user's live session keys, as Turnkey lists API keys: each expires. */
+function apiKeysOf(userId: string) {
+  const now = Date.now();
+  return [...state.sessions.entries()]
+    .filter(
+      ([, session]) => session.userId === userId && session.expiresAt > now
+    )
+    .map(([publicKey, session]) => ({
+      apiKeyId: session.apiKeyId ?? publicKey.slice(0, 32),
+      apiKeyName: "session",
+      credential: { publicKey, type: "CREDENTIAL_TYPE_LOGIN" },
+      expirationSeconds: String(
+        Math.max(1, Math.floor((session.expiresAt - now) / 1000))
+      ),
+      createdAt: timestamp(),
+      updatedAt: timestamp(),
+    }));
+}
 
 /** The fake organization as Bench's server sees it. */
 export function fakeTurnkeyServer(): TurnkeyServer {
@@ -805,6 +867,13 @@ export async function handleFakeTurnkeyRequest(
     }
     if (parsed.organizationId !== session.organizationId)
       throw new FakeTurnkeyError(7, "The session is for another organization");
+    // A signing-only session (Bench's profile): reads, signing and deleting
+    // its own key, nothing else, as the profile's scope says.
+    if (session.sessionProfileId && !SCOPED_PATHS.has(path))
+      throw new FakeTurnkeyError(
+        7,
+        "The session's profile doesn't allow this activity"
+      );
     switch (path) {
       case "public/v1/query/list_wallets":
         return Response.json({ wallets: [walletRecord(session.xUserId)] });
@@ -822,6 +891,29 @@ export async function handleFakeTurnkeyRequest(
       }
       case "public/v1/submit/sign_transaction":
         return Response.json(await signTransaction(session, parsed));
+      case "public/v1/query/list_api_keys":
+      case "public/v1/query/get_api_keys":
+        return Response.json({ apiKeys: apiKeysOf(session.userId) });
+      case "public/v1/submit/delete_api_keys": {
+        const ids = (parsed.parameters as { apiKeyIds?: unknown })?.apiKeyIds;
+        if (!Array.isArray(ids))
+          throw new FakeTurnkeyError(3, "No API keys named");
+        for (const [key, other] of state.sessions)
+          if (other.userId === session.userId && ids.includes(other.apiKeyId))
+            state.sessions.delete(key);
+        if (SESSIONS_FILE) saveSessions(SESSIONS_FILE);
+        return Response.json({
+          activity: {
+            id: randomUUID(),
+            organizationId: session.organizationId,
+            status: "ACTIVITY_STATUS_COMPLETED",
+            type: "ACTIVITY_TYPE_DELETE_API_KEYS",
+            result: { deleteApiKeysResult: { apiKeyIds: ids } },
+            createdAt: timestamp(),
+            updatedAt: timestamp(),
+          },
+        });
+      }
       default:
         throw new FakeTurnkeyError(
           12,
