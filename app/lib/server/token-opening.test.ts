@@ -1,5 +1,6 @@
 import "./test-env";
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   generateKeyPairSigner,
   offCurveAddress,
@@ -10,6 +11,11 @@ import { BENCH_PROGRAM_ADDRESS } from "../../generated/bench";
 import { grindMint } from "./mint-grinding";
 import { createFakePermanentStorage } from "./permanent-storage-fake.dev";
 import { verifyToken } from "./token-chain";
+import {
+  prepareTokenFile,
+  type StoredTokenFile,
+  type TokenFileStore,
+} from "./token-files";
 import {
   buildTokenMetadataJson,
   FAKE_STORAGE_IMAGE,
@@ -491,5 +497,108 @@ describe("the dry run's one simulated creation", () => {
       ok: false,
       unitsConsumed: 1_000n,
     });
+  });
+});
+
+describe("with files uploaded ahead (token-files.ts)", () => {
+  /** token_files as a map. */
+  function keptFiles(): TokenFileStore & {
+    rows: Map<number, StoredTokenFile>;
+  } {
+    const rows = new Map<number, StoredTokenFile>();
+    return {
+      rows,
+      find: async (number) => rows.get(number) ?? null,
+      save: async (number, file) => {
+        rows.set(number, { ...file });
+      },
+    };
+  }
+
+  test("a file kept ahead: nothing uploaded at opening, and the token links exactly that file", async () => {
+    const w = await world();
+    const alice = await w.addMember("alice", 31);
+    const files = keptFiles();
+    w.deps.files = files;
+    await prepareTokenFile(31, {
+      storage: w.storage,
+      image: FAKE_STORAGE_IMAGE,
+      files,
+    });
+    const kept = files.rows.get(31)!.uri;
+    expect(w.storage.uploads).toHaveLength(1);
+
+    expect(await openToken("alice", w.deps)).toEqual({ status: "opened" });
+    // No second upload: the kept file was read back and used.
+    expect(w.storage.uploads).toHaveLength(1);
+    expect(w.rpc.landed).toHaveLength(1);
+    expect(w.rpc.landed[0].uri).toBe(kept);
+    expect(
+      await verifyToken(w.chain.reader, {
+        wallet: alice.wallet,
+        number: 31,
+        uri: kept,
+      })
+    ).toEqual({ ok: true, mint: w.rpc.landed[0].mint });
+  });
+
+  test("a kept link that serves another number's file is never linked: a new upload of the right one", async () => {
+    const w = await world();
+    const alice = await w.addMember("alice", 31);
+    const files = keptFiles();
+    w.deps.files = files;
+    await prepareTokenFile(32, {
+      storage: w.storage,
+      image: FAKE_STORAGE_IMAGE,
+      files,
+    });
+    // 31's row with 31's hash but 32's link: someone wrote the table, or a bug did.
+    files.rows.set(31, {
+      ...files.rows.get(32)!,
+      contentSha256: createHash("sha256")
+        .update(buildTokenMetadataJson(31, FAKE_STORAGE_IMAGE.uri))
+        .digest("hex"),
+    });
+    expect(await openToken("alice", w.deps)).toEqual({ status: "opened" });
+    const sent = w.rpc.landed[0];
+    expect(sent.uri).not.toBe(files.rows.get(32)!.uri);
+    expect(w.storage.uploads.at(-1)!.bytes).toEqual(
+      buildTokenMetadataJson(31, FAKE_STORAGE_IMAGE.uri)
+    );
+    expect(
+      await verifyToken(w.chain.reader, {
+        wallet: alice.wallet,
+        number: 31,
+        uri: sent.uri,
+      })
+    ).toEqual({ ok: true, mint: sent.mint });
+    // The right link is kept now.
+    expect(files.rows.get(31)!.uri).toBe(sent.uri);
+  });
+
+  test("checks still come first: a number taken by another wallet uploads and reads nothing", async () => {
+    const w = await world();
+    await w.addMember("alice", 31);
+    const files = keptFiles();
+    let asked = 0;
+    w.deps.files = {
+      find: async (number) => {
+        asked++;
+        return files.find(number);
+      },
+      save: files.save,
+    };
+    await writeToken(w.chain, {
+      owner: (await generateKeyPairSigner()).address,
+      mint: (await generateKeyPairSigner()).address,
+      number: 31,
+      uri: OTHER_URI,
+    });
+    expect(await openToken("alice", w.deps)).toMatchObject({
+      status: "failed",
+      kind: "number-taken",
+    });
+    expect(asked).toBe(0);
+    expect(w.storage.uploads).toHaveLength(0);
   });
 });

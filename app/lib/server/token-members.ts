@@ -1,7 +1,17 @@
 import "server-only";
-import { connections, users } from "@bench-network/db";
-import { asc, count, eq, exists, isNull, or } from "drizzle-orm";
+import { connections, tokenFiles, users } from "@bench-network/db";
+import {
+  asc,
+  count,
+  eq,
+  exists,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 import { db, type Database } from "./db";
+import type { StoredTokenFile, TokenFileStore } from "./token-files";
 import type { LoadMemberResult } from "./token-opening";
 import { openWallet } from "./wallet-crypto";
 
@@ -16,6 +26,9 @@ import { openWallet } from "./wallet-crypto";
  * - `connectedMemberIds` lists ids only, in token-number order: the go-live
  *   job creates tokens in that order, so creation times say nothing about who
  *   is who.
+ * - Token files uploaded ahead (token-files.ts) are kept by number alone
+ *   (`databaseTokenFiles`); `memberTokenNumber` and `finishedMemberNumbers`
+ *   give numbers, never wallets.
  *
  * Callers keep what `loadMemberForOpening` returns in memory: never logged,
  * stored next to the member, or sent to a browser.
@@ -111,4 +124,75 @@ export async function countMembersWithoutWallet(
     .from(users)
     .where(or(isNull(users.walletCiphertext), eq(users.walletCiphertext, "")));
   return Number(row?.count ?? 0);
+}
+
+/**
+ * Every member who has finished signing up, by token number: numbers only.
+ * `open-tokens --prepare-files` uploads the files of those whose token
+ * doesn't exist yet (open-tokens-job.ts).
+ */
+export async function finishedMemberNumbers(
+  database: Database = db
+): Promise<number[]> {
+  const rows = await database
+    .select({ tokenNumber: users.tokenNumber })
+    .from(users)
+    .where(isNotNull(users.onboardedAt))
+    .orderBy(asc(users.tokenNumber));
+  return rows.map((row) => row.tokenNumber);
+}
+
+/** A member's token number (users.token_number), or null for no such member: their row's number alone. */
+export async function memberTokenNumber(
+  memberId: string,
+  database: Database = db
+): Promise<number | null> {
+  if (!MEMBER_ID.test(memberId)) return null;
+  const [row] = await database
+    .select({ tokenNumber: users.tokenNumber })
+    .from(users)
+    .where(eq(users.id, memberId))
+    .limit(1);
+  return row?.tokenNumber ?? null;
+}
+
+/** `token_files` (migration 0015) as token-files.ts keeps links: read, inserted and replaced, never deleted. */
+export function databaseTokenFiles(database: Database = db): TokenFileStore {
+  return {
+    async find(number) {
+      const [row] = await database
+        .select({
+          uri: tokenFiles.uri,
+          contentSha256: tokenFiles.contentSha256,
+          storageKind: tokenFiles.storageKind,
+        })
+        .from(tokenFiles)
+        .where(eq(tokenFiles.tokenNumber, number))
+        .limit(1);
+      if (!row) return null;
+      // The table's CHECK allows no other kind; anything else isn't a file of ours.
+      if (row.storageKind !== "arweave" && row.storageKind !== "fake")
+        return null;
+      const file: StoredTokenFile = {
+        uri: row.uri,
+        contentSha256: row.contentSha256,
+        storageKind: row.storageKind,
+      };
+      return file;
+    },
+    async save(number, file, uploadedAt) {
+      await database
+        .insert(tokenFiles)
+        .values({ tokenNumber: number, ...file, uploadedAt })
+        .onConflictDoUpdate({
+          target: tokenFiles.tokenNumber,
+          set: {
+            uri: sql`excluded.uri`,
+            contentSha256: sql`excluded.content_sha256`,
+            storageKind: sql`excluded.storage_kind`,
+            uploadedAt: sql`excluded.uploaded_at`,
+          },
+        });
+    },
+  };
 }
