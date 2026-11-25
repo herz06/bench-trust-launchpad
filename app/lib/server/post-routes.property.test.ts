@@ -26,11 +26,7 @@ import {
   handleStartEmailChange,
   type SettingsHandlerDependencies,
 } from "./account-settings-handlers";
-import {
-  handleLogout,
-  handleXSignIn,
-  type SignInDependencies,
-} from "./auth-handlers";
+import { handleLogout } from "./auth-handlers";
 import type { MessageSigner } from "./bench-payer";
 import {
   handleClaimFeesPrepare,
@@ -508,77 +504,7 @@ const tally = new Map<string, number>();
 
 // ---------------------------------------------------------------- the sign-in routes
 
-describe("POST /api/auth/x and /api/auth/logout", () => {
-  test(
-    "auth/x: junk is a 400 and never reaches the X/Turnkey sign-in",
-    async () => {
-      const touches = untouched();
-      const deps: SignInDependencies = {
-        sameOrigin: () => true,
-        configured: true,
-        signIn: async () => {
-          touches.signed += 1;
-          return {
-            userId: ME,
-            sessionJwt: "jwt",
-            expiresAt: new Date(2_000_000_000_000),
-          };
-        },
-        createSession: async () => {
-          touches.sent += 1;
-        },
-      };
-      await fc.assert(
-        fc.asyncProperty(
-          bodies({
-            code: fc.string({ minLength: 1, maxLength: 60 }),
-            codeVerifier: fc.oneof(
-              fc
-                .array(
-                  fc.constantFrom(
-                    ..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-                  ),
-                  { minLength: 43, maxLength: 128 }
-                )
-                .map((characters) => characters.join("")),
-              fc.string({ maxLength: 140 })
-            ),
-            publicKey: fc.oneof(
-              fc
-                .tuple(
-                  fc.constantFrom("02", "03"),
-                  fc.array(fc.constantFrom(..."0123456789abcdef"), {
-                    minLength: 64,
-                    maxLength: 64,
-                  })
-                )
-                .map(([prefix, hex]) => prefix + hex.join("")),
-              fc.string({ maxLength: 70 })
-            ),
-          }),
-          (sent) =>
-            holds({
-              sent,
-              call: (request) => handleXSignIn(request, deps),
-              path: "/api/auth/x",
-              touches,
-              // The sign-in's schema: these three, extra keys ignored.
-              documented: (body) =>
-                isObject(body) &&
-                isText(body.code, 1, 2048) &&
-                typeof body.codeVerifier === "string" &&
-                /^[A-Za-z0-9\-._~]{43,128}$/.test(body.codeVerifier) &&
-                typeof body.publicKey === "string" &&
-                /^0[23][0-9a-f]{64}$/.test(body.publicKey),
-              allowedTouches: () => ({ signed: 1, sent: 1 }),
-            })
-        ),
-        propertyOptions(250)
-      );
-    },
-    TIMEOUT_MS
-  );
-
+describe("POST /api/auth/logout", () => {
   test(
     "auth/logout reads no body: any same-origin POST signs out, as documented",
     async () => {

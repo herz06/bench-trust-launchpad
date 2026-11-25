@@ -5,7 +5,7 @@ import { TERMS, TERMS_ARE_A_DRAFT, TERMS_VERSION } from "./terms";
 describe("Bench's terms, as a member accepts them", () => {
   test("are a draft, and say so", () => {
     expect(TERMS_ARE_A_DRAFT).toBe(true);
-    expect(TERMS_VERSION).toBe("draft-2026-11-11");
+    expect(TERMS_VERSION).toBe("draft-2026-11-25");
   });
 
   test("say that a member's trusted sale opens at their first connection", () => {
@@ -48,8 +48,8 @@ describe("Bench's terms, as a member accepts them", () => {
       .update(JSON.stringify(TERMS))
       .digest("hex");
     expect({ version: TERMS_VERSION, text }).toEqual({
-      version: "draft-2026-11-11",
-      text: "d9eb49fccbb23825cef6914828481bcaf9b3f9b9a202f14bcb3c31e9fea7736e",
+      version: "draft-2026-11-25",
+      text: "24ece9f38fedd6de3cc9a9e68612fbea46bf4e50b2e0f2546b568508de84bae6",
     });
   });
 });

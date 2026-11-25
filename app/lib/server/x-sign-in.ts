@@ -82,29 +82,3 @@ export async function openSignInSession(
     .where(eq(users.id, input.userId));
   return session;
 }
-
-/**
- * Both halves at once, without a passkey: the sign-in as it was before a
- * passkey was asked for at sign-in. Only the old one-step route uses it,
- * until the switch to the passkey's step.
- */
-export async function signInWithXAndTurnkey(
-  turnkey: TurnkeyServer,
-  input: { code: string; codeVerifier: string; publicKey: string },
-  {
-    database = db,
-    now = Date.now(),
-  }: { database?: Database; now?: number } = {}
-): Promise<{ userId: string; sessionJwt: string; expiresAt: Date }> {
-  const start = await beginXSignIn(turnkey, input, { database });
-  const session = await openSignInSession(
-    turnkey,
-    {
-      userId: start.userId,
-      oidcToken: start.oidcToken,
-      publicKey: input.publicKey,
-    },
-    { database, now }
-  );
-  return { userId: start.userId, ...session };
-}
