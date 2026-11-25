@@ -306,6 +306,40 @@ describe("sign-in", () => {
   });
 });
 
+describe("the stop page", () => {
+  test("has a cap in all: over it, neither of its routes does anything, whichever browser asks", async () => {
+    const asked: string[] = [];
+    const { deps, calls } = fakes({
+      allow: (key, route) => {
+        asked.push(`${route} ${key}`);
+        return !(key === "all" && route === "stopPage");
+      },
+    });
+    const options = await handleStopOptions(
+      post("/api/passkey-stop/options", {}),
+      deps
+    );
+    const stop = await handleStop(
+      post("/api/passkey-stop", { assertion: ASSERTION }),
+      deps
+    );
+    expect([options.status, stop.status]).toEqual([429, 429]);
+    expect(calls).toEqual([]);
+    // Each counted the browser too, and asked the cap in all.
+    expect(asked).toEqual([
+      "stopPage 203.0.113.7",
+      "stopPage all",
+      "stopPage 203.0.113.7",
+      "stopPage all",
+    ]);
+    // The cap is the stop page's own: a sign-in goes on.
+    expect(
+      (await handleSignInPasskey(post("/api/auth/passkey", POSTS[1][2]), deps))
+        .status
+    ).toBe(200);
+  });
+});
+
 describe("Settings", () => {
   test("signed out, nothing is read or done", async () => {
     const { deps, calls } = fakes({ member: async () => null });
