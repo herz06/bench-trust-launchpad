@@ -372,7 +372,7 @@ function MyTokenSection({
     []
   );
   const toast = useToast();
-  const { market } = useMarketToken(
+  const { market, mutate: refreshMarket } = useMarketToken(
     view.kind === "none" ? null : me.tokenNumber
   );
   const solUsd = market?.solUsd?.usd ?? null;
@@ -410,6 +410,7 @@ function MyTokenSection({
     trustedLamports: marketToken
       ? BigInt(marketToken.trustedWith.lamports)
       : null,
+    marketPulls: marketToken ? marketToken.pulls : null,
     prepared,
   });
   const publish = publishBoxOf(me.published, live?.pulls ?? 0);
@@ -551,11 +552,13 @@ function MyTokenSection({
         () => {}
       )
       .finally(() => {
-        // The site reads again only once the pull has ended.
+        // The site reads again only once the pull has ended: the chain's pull
+        // count, then the market's "trusted with", which a pull empties.
         pullingRef.current = false;
         setPulling(false);
         setQuiet(false);
         void refresh();
+        void refreshMarket();
         void refreshHoldings();
       });
   }
