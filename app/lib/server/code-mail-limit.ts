@@ -70,11 +70,11 @@ const count = createCodeMailLimit();
  * Whether one more mail with a code may go to `address` now. Asking
  * counts. A mail that is held back is logged as a fixed line under the
  * caller's own word (`[onboarding]` for the sign-up, `[settings]` for a
- * change of address), naming the count and nothing else.
+ * change of address, `[sign-in]` for a lost passkey's code), naming the count and nothing else.
  */
 export function allowCodeMail(
   address: string,
-  caller: "onboarding" | "settings"
+  caller: "onboarding" | "settings" | "sign-in"
 ): boolean {
   const verdict = count(address);
   if (verdict === "ok") return true;

@@ -325,3 +325,209 @@ export function passkeyReplacementMail(input: {
 </html>`;
   return { to, subject, text, html };
 }
+
+// ---------------------------------------------------------------- sign-in passkeys
+
+/** Bench's signed-out page that stops a waiting replacement, under Bench's address. */
+function stopPageUrl(appUrl: string): string {
+  return `${appUrl.endsWith("/") ? appUrl.slice(0, -1) : appUrl}/passkey/stop`;
+}
+
+/** A moment as the mails write it: in UTC, with the date and the time. */
+export function mailTime(at: Date): string {
+  return `${at.toLocaleString("en-US", {
+    timeZone: "UTC",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })} UTC`;
+}
+
+/** A plain notice: a heading, its paragraphs, a button and a footer line. */
+function noticeMail(input: {
+  to: string;
+  subject: string;
+  preview: string;
+  heading: string;
+  paragraphs: string[];
+  button: { label: string; href: string } | null;
+  footer: string;
+}): Mail {
+  const text = [
+    ...input.paragraphs.flatMap((paragraph) => [paragraph, ""]),
+    ...(input.button
+      ? [`${input.button.label}: ${input.button.href}`, ""]
+      : []),
+    input.footer,
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="${PAGE_STYLE}">
+    <!-- What an inbox shows beside the subject; hidden in the mail itself. -->
+    <div style="display:none;max-height:0;overflow:hidden;opacity:0">${escapeHtml(input.preview)}</div>
+    <div style="max-width:480px;margin:0 auto;padding:40px 24px">
+      <div style="${CARD_STYLE}">
+        <h1 style="margin:0 0 16px;font-size:22px;font-weight:500;letter-spacing:-0.02em">${escapeHtml(input.heading)}</h1>
+${input.paragraphs
+  .map(
+    (paragraph, index) =>
+      `        <p style="margin:0 0 ${index === input.paragraphs.length - 1 && !input.button ? 0 : 12}px;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">${escapeHtml(paragraph)}</p>`
+  )
+  .join("\n")}${
+    input.button
+      ? `
+        <a href="${escapeHtml(input.button.href)}" style="display:inline-block;margin-top:12px;background:#002B2F;color:#ffffff;text-decoration:none;font-size:14px;font-weight:500;padding:12px 20px;border-radius:999px">${escapeHtml(input.button.label)}</a>`
+      : ""
+  }
+      </div>
+      <p style="${FOOTER_STYLE}">${escapeHtml(input.footer)}</p>
+    </div>
+  </body>
+</html>`;
+  return { to: input.to, subject: input.subject, text, html };
+}
+
+/** The sentence every passkey mail ends its warning with: what the stop page never asks. */
+const NEVER_ASKS =
+  "Bench never asks for your X login or a code on that page, and never in a mail.";
+
+/**
+ * The six-digit code that lets a member who lost every passkey ask for a new
+ * one. Unlike the sign-up's code, the code isn't in the subject: an inbox
+ * that shows subjects on a locked screen shows nothing. It says what the
+ * code does, that it expires in 10 minutes, and that a new passkey made with
+ * it works only 7 days later.
+ */
+export function recoveryCodeMail(input: { to: string; code: string }): Mail {
+  const { to, code } = input;
+  const subject = "Your Bench code to replace a lost passkey";
+  const text = [
+    `Your code is ${code}.`,
+    "",
+    "Enter it on Bench to make a new passkey because you lost yours. It expires in 10 minutes. A new passkey made with it works only 7 days later, and until then any passkey you still have keeps working.",
+    "",
+    "If you didn't ask for this code, someone who holds your X account may be trying to replace your passkey. Don't give the code to anyone.",
+  ].join("\n");
+  const html = `<!DOCTYPE html>
+<html>
+  <body style="${PAGE_STYLE}">
+    <div style="max-width:480px;margin:0 auto;padding:40px 24px">
+      <div style="${CARD_STYLE};text-align:center">
+        <p style="margin:0 0 6px;font-size:13px;color:rgba(0,43,47,0.55)">Replace a lost passkey</p>
+        <h1 style="margin:0 0 20px;font-size:22px;font-weight:500;letter-spacing:-0.02em">Your Bench code</h1>
+        <p style="margin:0 0 20px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:34px;font-weight:600;letter-spacing:8px">${escapeHtml(code)}</p>
+        <p style="margin:0;font-size:14px;line-height:22px;color:rgba(0,43,47,0.65)">Enter it on Bench to make a new passkey because you lost yours. It expires in 10 minutes. A new passkey made with it works only 7 days later, and until then any passkey you still have keeps working.</p>
+      </div>
+      <p style="${FOOTER_STYLE}">If you didn&#39;t ask for this code, someone who holds your X account may be trying to replace your passkey. Don&#39;t give the code to anyone.</p>
+    </div>
+  </body>
+</html>`;
+  return { to, subject, text, html };
+}
+
+/**
+ * Tells a member that a new passkey was asked for, because every passkey was
+ * said to be lost: when it starts to work and replaces theirs, and that any
+ * passkey they still have stops it on the stop page. Sent each time one is
+ * asked for. Names nobody and holds no key.
+ */
+export function passkeyRequestedMail(input: {
+  to: string;
+  appUrl: string;
+  activatesAt: Date;
+}): Mail {
+  const when = mailTime(input.activatesAt);
+  return noticeMail({
+    to: input.to,
+    subject: "A new passkey was requested for your Bench account",
+    preview: `It works from ${when} unless you stop it.`,
+    heading: "A new passkey was requested",
+    paragraphs: [
+      `Someone signed in to Bench with your X account, confirmed a code sent to this address and made a new passkey, saying every passkey was lost. It works from ${when} and then replaces your passkeys. Until then, every passkey you have keeps working.`,
+      `If that wasn't you, stop it now with any passkey you still have. ${NEVER_ASKS}`,
+    ],
+    button: { label: "Stop it", href: stopPageUrl(input.appUrl) },
+    footer: "If you asked for it yourself, there is nothing you need to do.",
+  });
+}
+
+/** Tells a member that the waiting new passkey was stopped and won't work. */
+export function passkeyStoppedMail(input: {
+  to: string;
+  requestedAt: Date;
+}): Mail {
+  return noticeMail({
+    to: input.to,
+    subject: "The new passkey for your Bench account was stopped",
+    preview: "It won't work. Your passkeys stay as they are.",
+    heading: "The new passkey was stopped",
+    paragraphs: [
+      `The new passkey requested on ${mailTime(input.requestedAt)} was stopped with one of your passkeys. It won't work, and your passkeys stay as they are.`,
+    ],
+    button: null,
+    footer:
+      "If you didn't stop it, sign in to Bench and look at your passkeys in Settings.",
+  });
+}
+
+/** Tells a member that a passkey was added to their account (or their first one set up). */
+export function passkeyAddedMail(input: {
+  to: string;
+  appUrl: string;
+  first: boolean;
+}): Mail {
+  return noticeMail({
+    to: input.to,
+    subject: input.first
+      ? "A passkey was set up for your Bench account"
+      : "A passkey was added to your Bench account",
+    preview: "Each new sign-in on Bench now asks for one of your passkeys.",
+    heading: input.first ? "Your passkey is set up" : "A passkey was added",
+    paragraphs: [
+      input.first
+        ? "A passkey was set up for your Bench account. From now on, each new sign-in on Bench asks for X and one of your passkeys."
+        : "A passkey was added to your Bench account. It works at once, like your other passkeys.",
+      "If that wasn't you, sign in to Bench and look at your passkeys in Settings.",
+    ],
+    button: { label: "Open Settings", href: settingsUrl(input.appUrl) },
+    footer: "If it was you, there is nothing you need to do.",
+  });
+}
+
+/** Tells a member that one of their passkeys was removed. */
+export function passkeyRemovedMail(input: {
+  to: string;
+  appUrl: string;
+}): Mail {
+  return noticeMail({
+    to: input.to,
+    subject: "A passkey was removed from your Bench account",
+    preview: "It no longer signs in.",
+    heading: "A passkey was removed",
+    paragraphs: [
+      "One of your passkeys was removed from your Bench account and no longer signs in. Your other passkeys keep working.",
+      "If that wasn't you, sign in to Bench and look at your passkeys in Settings.",
+    ],
+    button: { label: "Open Settings", href: settingsUrl(input.appUrl) },
+    footer: "If it was you, there is nothing you need to do.",
+  });
+}
+
+/** Tells a member that replacing a lost passkey is paused after too many wrong codes. */
+export function recoveryPausedMail(input: { to: string }): Mail {
+  return noticeMail({
+    to: input.to,
+    subject: "Replacing a passkey on your Bench account is paused",
+    preview: "Too many wrong codes were entered.",
+    heading: "Too many wrong codes",
+    paragraphs: [
+      "Too many wrong codes were entered to replace a lost passkey on your Bench account, so asking for a new passkey is paused for a day. Your passkeys stay as they are.",
+      "If that wasn't you, someone who holds your X account may be trying to replace your passkey. Don't give a code from Bench to anyone.",
+    ],
+    button: null,
+    footer: "If it was you, wait a day and ask for a new code.",
+  });
+}

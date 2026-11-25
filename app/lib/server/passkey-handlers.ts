@@ -1,0 +1,481 @@
+import "server-only";
+import { z } from "zod";
+import {
+  addPasskeyRequestSchema,
+  passkeyOptionsRequestSchema,
+  recoveryConfirmRequestSchema,
+  recoveryPasskeyRequestSchema,
+  removePasskeyRequestSchema,
+  signInCreateRequestSchema,
+  signInPasskeyRequestSchema,
+  stopFromSettingsRequestSchema,
+  stopRequestSchema,
+  type PasskeyErrorCode,
+  type PasskeyList,
+  type PasskeyOptions,
+  type ReplacementRequested,
+  type SignInStep,
+  type StopOptions,
+  type StopResult,
+} from "../passkeys/wire";
+import { PasskeyFlowError, type StartedStep } from "./passkey-flows";
+import type { SignedInMember } from "./passkey-flows";
+import { WalletMismatchError } from "./turnkey-wallet";
+import type { XSignInStart } from "./x-sign-in";
+import { codeVerifierSchema, sessionPublicKeySchema } from "./x-oauth";
+
+/**
+ * The passkey routes (the route files pass the real dependencies,
+ * passkey-runtime.ts; tests pass their own). What each does is in
+ * passkey-flows.ts; here: who may ask, what a body must be, and what the
+ * answer says.
+ *
+ *   POST /api/auth/x                 { code, codeVerifier, publicKey }: X, then the step
+ *   GET  /api/auth/pending           the step again (a reload)
+ *   POST /api/auth/passkey           { assertion, publicKey }: sign in with a passkey
+ *   POST /api/auth/passkey/create    { attestation, publicKey }: a first passkey
+ *   POST /api/auth/recovery/code     {}: a code for a lost passkey
+ *   POST /api/auth/recovery/confirm  { code }
+ *   POST /api/auth/recovery/passkey  { attestation }: the new passkey, waiting 7 days
+ *   POST /api/passkey-stop/options   {}: the signed-out stop page's challenge
+ *   POST /api/passkey-stop           { assertion }: stop a waiting replacement
+ *   GET  /api/passkeys               the member's passkeys (Settings)
+ *   POST /api/passkeys/options       { purpose, ... }: a challenge for a change
+ *   POST /api/passkeys/add           { attestation, approval }
+ *   POST /api/passkeys/remove        { passkeyId, approval }
+ *   POST /api/passkeys/stop          { approval }
+ *
+ * - **The POSTs come from Bench's own pages:** a request without Bench's
+ *   origin is refused before anything is read.
+ * - **The sign-in step is the cookie's,** never the body's: the step routes
+ *   read nothing else to find it, and the cookie is cleared when a step ends.
+ * - **Settings is the signed-in member's own:** who that is comes from the
+ *   session. A session is all it takes, as for the pull keys' relay: a
+ *   member must be able to stop a hostile replacement whatever else waits.
+ * - **Each route has its limit,** per browser address for the steps and the
+ *   stop page, per member in Settings, and in all for X sign-ins (Turnkey's
+ *   requests are few). A refused request has counted.
+ * - Every answer is `private, no-store`. Errors answer
+ *   `{ error: { code, message } }`; logs carry a route's name and a
+ *   refusal's code, never a member, an address, a key or a code.
+ */
+
+export type PasskeyRoute =
+  "signInX" | "step" | "recovery" | "stopPage" | "settings" | "settingsChange";
+
+export type PasskeyRouteDependencies = {
+  sameOrigin(request: Request): boolean;
+  /** Whether sign-in with X is set up on this server. */
+  configured: boolean;
+  /** Whether this browser (by address) or member may ask this once more now. Asking counts. */
+  allow(key: string, route: PasskeyRoute): boolean;
+  /** The browser's address, as the proxy in front of Bench gives it. */
+  clientOf(request: Request): string;
+  stepToken(): Promise<string | undefined>;
+  setStepToken(token: string, expires: Date): Promise<void>;
+  clearStepToken(): Promise<void>;
+  /** The signed-in member; null if nobody is signed in. */
+  member(): Promise<{ id: string } | null>;
+  /** The hash of the Bench session the request came with, to keep it when others end. */
+  currentSessionId(): Promise<string | null>;
+  /** A new Bench session (cookie) for the member; their other sessions end. */
+  createSession(userId: string, expiresAt: Date): Promise<void>;
+  beginXSignIn(input: {
+    code: string;
+    codeVerifier: string;
+    publicKey: string;
+  }): Promise<XSignInStart>;
+  startStep(start: XSignInStart, publicKey: string): Promise<StartedStep>;
+  currentStep(token: string | undefined): Promise<SignInStep>;
+  signIn(
+    token: string | undefined,
+    input: z.infer<typeof signInPasskeyRequestSchema>
+  ): Promise<SignedInMember>;
+  signInFirst(
+    token: string | undefined,
+    input: z.infer<typeof signInCreateRequestSchema>
+  ): Promise<SignedInMember>;
+  requestCode(token: string | undefined): Promise<SignInStep>;
+  confirmCode(token: string | undefined, code: string): Promise<SignInStep>;
+  finishRecovery(
+    token: string | undefined,
+    input: z.infer<typeof recoveryPasskeyRequestSchema>
+  ): Promise<ReplacementRequested>;
+  stopOptions(): Promise<StopOptions>;
+  stopFromPage(input: z.infer<typeof stopRequestSchema>): Promise<StopResult>;
+  list(userId: string): Promise<PasskeyList>;
+  options(
+    userId: string,
+    request: z.infer<typeof passkeyOptionsRequestSchema>
+  ): Promise<PasskeyOptions>;
+  add(
+    userId: string,
+    input: z.infer<typeof addPasskeyRequestSchema>
+  ): Promise<PasskeyList>;
+  remove(
+    userId: string,
+    input: z.infer<typeof removePasskeyRequestSchema> & {
+      keepSessionId: string | null;
+    }
+  ): Promise<PasskeyList>;
+  stop(
+    userId: string,
+    input: z.infer<typeof stopFromSettingsRequestSchema>
+  ): Promise<PasskeyList>;
+};
+
+const HEADERS = { "cache-control": "private, no-store" };
+
+function answer(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: HEADERS });
+}
+
+function refusal(
+  code: PasskeyErrorCode,
+  message: string,
+  status: number,
+  retryAfterSeconds?: number
+): Response {
+  return answer(
+    {
+      error: {
+        code,
+        message,
+        ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+      },
+    },
+    status
+  );
+}
+
+const forbidden = () =>
+  refusal("forbidden", "Use Bench's own page for this", 403);
+const rateLimited = () =>
+  refusal(
+    "rate_limited",
+    "Too many requests. Wait a little and try again.",
+    429
+  );
+const badRequest = () =>
+  refusal("bad_request", "That request isn't one Bench takes here", 400);
+const signedOut = () => refusal("signed_out", "Sign in first", 401);
+
+/** What a route's body is under its schema, or null. */
+async function bodyOf<T>(
+  request: Request,
+  schema: z.ZodType<T>
+): Promise<T | null> {
+  const parsed = schema.safeParse(await request.json().catch(() => undefined));
+  return parsed.success ? parsed.data : null;
+}
+
+/** A flow's refusal as its answer; anything else as a fixed one, logged by kind. */
+function failure(route: string, error: unknown): Response {
+  if (error instanceof PasskeyFlowError) {
+    console.error(`[passkeys] ${route} refused: ${error.code}`);
+    return refusal(
+      error.code,
+      error.message,
+      error.status,
+      error.retryAfterSeconds
+    );
+  }
+  if (error instanceof WalletMismatchError) {
+    console.error(`[passkeys] ${route} refused: wallet mismatch`);
+    return refusal(
+      "wallet_mismatch",
+      "Your wallet couldn't be confirmed. Please contact Bench.",
+      409
+    );
+  }
+  console.error(
+    `[passkeys] ${route} failed`,
+    error instanceof Error ? error.name : "unknown error"
+  );
+  return refusal(
+    "sign_in_failed",
+    "That didn't work. Sign in with X again.",
+    400
+  );
+}
+
+// ---------------------------------------------------------------- sign-in
+
+const signInXSchema = z.object({
+  code: z.string().min(1).max(2048),
+  codeVerifier: codeVerifierSchema,
+  publicKey: sessionPublicKeySchema,
+});
+
+/** POST /api/auth/x: X's code; answers the passkey's step and sets its cookie. No session yet. */
+export async function handleSignInX(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.configured)
+    return refusal(
+      "not_configured",
+      "Sign-in with X isn't configured on this server",
+      503
+    );
+  if (
+    !deps.allow(deps.clientOf(request), "signInX") ||
+    !deps.allow("all", "signInX")
+  )
+    return rateLimited();
+  const body = await bodyOf(request, signInXSchema);
+  if (!body) return badRequest();
+  try {
+    const start = await deps.beginXSignIn(body);
+    const started = await deps.startStep(start, body.publicKey);
+    await deps.setStepToken(started.token, started.expiresAt);
+    return answer(started.step);
+  } catch (error) {
+    return failure("sign-in", error);
+  }
+}
+
+/** GET /api/auth/pending: the step the cookie names, again. */
+export async function handlePendingStep(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.allow(deps.clientOf(request), "step")) return rateLimited();
+  try {
+    return answer(await deps.currentStep(await deps.stepToken()));
+  } catch (error) {
+    return failure("step", error);
+  }
+}
+
+async function signedIn(
+  deps: PasskeyRouteDependencies,
+  result: SignedInMember
+): Promise<Response> {
+  await deps.createSession(result.userId, new Date(result.expiresAt));
+  await deps.clearStepToken();
+  return answer({
+    sessionJwt: result.sessionJwt,
+    expiresAt: result.expiresAt,
+    replacement: result.replacement,
+  });
+}
+
+/** POST /api/auth/passkey: the step's passkey answer; the sessions open. */
+export async function handleSignInPasskey(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "step")) return rateLimited();
+  const body = await bodyOf(request, signInPasskeyRequestSchema);
+  if (!body) return badRequest();
+  try {
+    return await signedIn(
+      deps,
+      await deps.signIn(await deps.stepToken(), body)
+    );
+  } catch (error) {
+    return failure("passkey", error);
+  }
+}
+
+/** POST /api/auth/passkey/create: a first passkey; the sessions open. */
+export async function handleSignInCreate(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "step")) return rateLimited();
+  const body = await bodyOf(request, signInCreateRequestSchema);
+  if (!body) return badRequest();
+  try {
+    return await signedIn(
+      deps,
+      await deps.signInFirst(await deps.stepToken(), body)
+    );
+  } catch (error) {
+    return failure("first passkey", error);
+  }
+}
+
+// ---------------------------------------------------------------- a lost passkey
+
+/** POST /api/auth/recovery/code: a code to the confirmed address. */
+export async function handleRecoveryCode(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "recovery")) return rateLimited();
+  if (!(await bodyOf(request, z.object({}).strict()))) return badRequest();
+  try {
+    return answer(await deps.requestCode(await deps.stepToken()));
+  } catch (error) {
+    return failure("recovery code", error);
+  }
+}
+
+/** POST /api/auth/recovery/confirm: the code; answers the new passkey's options. */
+export async function handleRecoveryConfirm(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "recovery")) return rateLimited();
+  const body = await bodyOf(request, recoveryConfirmRequestSchema);
+  if (!body) return badRequest();
+  try {
+    return answer(await deps.confirmCode(await deps.stepToken(), body.code));
+  } catch (error) {
+    return failure("recovery confirm", error);
+  }
+}
+
+/** POST /api/auth/recovery/passkey: the new passkey, which waits. The step ends; no session. */
+export async function handleRecoveryPasskey(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "recovery")) return rateLimited();
+  const body = await bodyOf(request, recoveryPasskeyRequestSchema);
+  if (!body) return badRequest();
+  try {
+    const requested = await deps.finishRecovery(await deps.stepToken(), body);
+    await deps.clearStepToken();
+    return answer(requested);
+  } catch (error) {
+    return failure("recovery passkey", error);
+  }
+}
+
+// ---------------------------------------------------------------- the stop page
+
+/** POST /api/passkey-stop/options: a challenge for the signed-out stop page. */
+export async function handleStopOptions(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
+  if (!(await bodyOf(request, z.object({}).strict()))) return badRequest();
+  try {
+    return answer(await deps.stopOptions());
+  } catch (error) {
+    return failure("stop options", error);
+  }
+}
+
+/** POST /api/passkey-stop: any usable passkey of the member stops their waiting replacement. */
+export async function handleStop(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  if (!deps.allow(deps.clientOf(request), "stopPage")) return rateLimited();
+  const body = await bodyOf(request, stopRequestSchema);
+  if (!body) return badRequest();
+  try {
+    return answer(await deps.stopFromPage(body));
+  } catch (error) {
+    return failure("stop", error);
+  }
+}
+
+// ---------------------------------------------------------------- Settings
+
+/** GET /api/passkeys: the signed-in member's passkeys. */
+export async function handlePasskeyList(
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  const member = await deps.member();
+  if (!member) return signedOut();
+  if (!deps.allow(member.id, "settings")) return rateLimited();
+  try {
+    return answer(await deps.list(member.id));
+  } catch (error) {
+    return failure("list", error);
+  }
+}
+
+async function settingsChange<T>(
+  request: Request,
+  deps: PasskeyRouteDependencies,
+  schema: z.ZodType<T>,
+  route: string,
+  run: (memberId: string, body: T) => Promise<unknown>
+): Promise<Response> {
+  if (!deps.sameOrigin(request)) return forbidden();
+  const member = await deps.member();
+  if (!member) return signedOut();
+  if (!deps.allow(member.id, "settingsChange")) return rateLimited();
+  const body = await bodyOf(request, schema);
+  if (!body) return badRequest();
+  try {
+    return answer(await run(member.id, body));
+  } catch (error) {
+    return failure(route, error);
+  }
+}
+
+/** POST /api/passkeys/options: a challenge for an add, a remove, a stop or an email change. */
+export function handlePasskeyOptions(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  return settingsChange(
+    request,
+    deps,
+    passkeyOptionsRequestSchema,
+    "options",
+    (memberId, body) => deps.options(memberId, body)
+  );
+}
+
+/** POST /api/passkeys/add: a new passkey, approved by a usable one. */
+export function handleAddPasskey(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  return settingsChange(
+    request,
+    deps,
+    addPasskeyRequestSchema,
+    "add",
+    (memberId, body) => deps.add(memberId, body)
+  );
+}
+
+/** POST /api/passkeys/remove: a usable passkey removed (never the last); other sessions end. */
+export function handleRemovePasskey(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  return settingsChange(
+    request,
+    deps,
+    removePasskeyRequestSchema,
+    "remove",
+    async (memberId, body) =>
+      deps.remove(memberId, {
+        ...body,
+        keepSessionId: await deps.currentSessionId(),
+      })
+  );
+}
+
+/** POST /api/passkeys/stop: a waiting replacement stopped from Settings. */
+export function handleStopFromSettings(
+  request: Request,
+  deps: PasskeyRouteDependencies
+): Promise<Response> {
+  return settingsChange(
+    request,
+    deps,
+    stopFromSettingsRequestSchema,
+    "stop from settings",
+    (memberId, body) => deps.stop(memberId, body)
+  );
+}

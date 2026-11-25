@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import { sessions, users } from "@bench-network/db";
-import { and, eq, gt, lt } from "drizzle-orm";
+import { and, eq, gt, lt, ne } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { db, type Database } from "./db";
 import { serverEnv } from "./env";
@@ -83,14 +83,30 @@ export async function deleteSession(
 
 /**
  * Creates a session and sets the cookie. Only call from a Route Handler or
- * Server Function. Defaults to phase 1's 30 days.
+ * Server Function. Defaults to phase 1's 30 days. With `endOthers`, the
+ * member's other Bench sessions end: a sign-in with a passkey leaves one
+ * device signed in, as the signing session does (turnkey-session.ts).
  */
 export async function createSession(
   userId: string,
-  expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000)
+  expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000),
+  options: { endOthers?: boolean; database?: Database } = {}
 ) {
-  const token = await insertSession(userId, expiresAt);
+  const database = options.database ?? db;
+  const token = await insertSession(userId, expiresAt, database);
+  if (options.endOthers)
+    await database
+      .delete(sessions)
+      .where(
+        and(eq(sessions.userId, userId), ne(sessions.id, hashToken(token)))
+      );
   (await cookies()).set(sessionCookieName(), token, cookieOptions(expiresAt));
+}
+
+/** The hash of the session the request came with (the `sessions` row's id), or null. */
+export async function currentSessionId(): Promise<string | null> {
+  const token = (await cookies()).get(sessionCookieName())?.value;
+  return token && token.length <= 200 ? hashToken(token) : null;
 }
 
 /** Reads the signed-in member from the session cookie, or null. Safe in Server Components. */
