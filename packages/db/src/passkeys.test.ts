@@ -604,9 +604,18 @@ run("passkeys, sign-in steps, challenges and code counts", () => {
       await failure(() => app`delete from passkeys where id = ${id}`)
     ).toBe(NO_PRIVILEGE);
     // A member with a passkey can't be deleted either (members are anonymized, never deleted).
-    expect(
-      await failure(() => owner`delete from users where id = ${member}`)
-    ).toBe(RESTRICT_VIOLATION);
+    // An ON DELETE RESTRICT violation is foreign_key_violation (23503) up to Postgres 17 and
+    // restrict_violation (23001) from Postgres 18, so it is told apart by its constraint.
+    let refused: { code?: string; message?: string } | null = null;
+    try {
+      await owner`delete from users where id = ${member}`;
+    } catch (error) {
+      refused = error as { code?: string; message?: string };
+    }
+    expect(["23503", "23001"]).toContain(refused?.code ?? "");
+    expect(refused?.message).toContain(
+      'foreign key constraint "passkeys_user_id_users_id_fk"'
+    );
   });
 
   // ---- the sign-in step ------------------------------------------------------------------------
