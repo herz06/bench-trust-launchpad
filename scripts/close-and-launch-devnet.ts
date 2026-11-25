@@ -136,7 +136,6 @@ import {
   type TransactionSigner,
 } from "@solana/kit";
 import {
-  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   fetchGlobal,
   fetchMaybeDlmmSettings,
@@ -458,16 +457,7 @@ async function readGlobal(): Promise<Global> {
   return (await fetchGlobal(rpc, address, confirmed)).data;
 }
 
-/** Whether the global settings hold a template: a starting market cap. */
-const templateSet = (global: Global) => global.startingMarketCap > 0n;
-
-/**
- * Whether new launches go to DLMM Pro, as the switch the program still
- * keeps says (`set_launch_amm`): nothing launches until they do.
- */
-const launchesGoToDlmm = (global: Global) => global.launchAmm === AMM_DLMM_PRO;
-
-/** Bench's DLMM Pro settings (`["dlmm_settings"]`), or null until the admin set some. */
+/** Bench's DLMM Pro settings (`["dlmm_settings"]`: the template), or null until the admin set some. */
 async function readDlmmSettings(): Promise<DlmmSettings | null> {
   const [address] = await findDlmmSettingsPda();
   const found = await fetchMaybeDlmmSettings(rpc, address, confirmed);
@@ -475,16 +465,16 @@ async function readDlmmSettings(): Promise<DlmmSettings | null> {
 }
 
 /**
- * The DLMM Pro settings in one line, with whether a DLMM Pro launch could
- * run on them today. They are the template alone: a token's pool is a
- * launch pool, which DLMM Pro creates without a config.
+ * The DLMM Pro settings in one line, with whether a launch could run on
+ * them. They are the template alone: a token's pool is a launch pool, which
+ * DLMM Pro creates without a config.
  */
 function dlmmSettingsLine(settings: DlmmSettings | null, global: Global) {
   if (!settings) return "DLMM Pro settings: none";
-  return `DLMM Pro settings (${dlmmSettingsReadiness(settings, global.startingMarketCap)}): template ${
+  return `DLMM Pro settings (${dlmmSettingsReadiness(settings)}): template ${
     settings.startingMarketCap === 0n
       ? "not set"
-      : `for M0 ${formatSol(settings.startingMarketCap)} SOL, tick spacing ${settings.tickSpacing}, floor tick ${settings.floorTick}, a pull's order ${formatSol(settings.orderLamports)} SOL`
+      : `for M0 ${formatSol(settings.startingMarketCap)} SOL${global.templateFrozen ? " (frozen)" : ""}, tick spacing ${settings.tickSpacing}, floor tick ${settings.floorTick}, a pull's order ${formatSol(settings.orderLamports)} SOL`
   }`;
 }
 
@@ -526,18 +516,7 @@ const now = () => BigInt(Math.floor(Date.now() / 1000));
 
 async function survey() {
   const global = await readGlobal();
-  say(
-    `launches ${global.launchesOpen ? "open" : "NOT open"}; template ${
-      templateSet(global)
-        ? `M0 ${formatSol(global.startingMarketCap)} SOL${global.templateFrozen ? " (frozen)" : ""}`
-        : "not set"
-    }`
-  );
-  say(
-    launchesGoToDlmm(global)
-      ? "new launches go to DLMM Pro"
-      : "new launches DON'T go to DLMM Pro: nothing launches until they do (scripts/set-launch-amm.ts)"
-  );
+  say(`launches ${global.launchesOpen ? "open" : "NOT open"}`);
   say(dlmmSettingsLine(await readDlmmSettings(), global));
   say(
     `Bench's payer ${payer.address}: ${formatSol(await balance(payer.address))} SOL`
@@ -949,11 +928,14 @@ async function closeSale(owner: GeneratedMember) {
   const token = await tokenOf(owner);
   if (!token) return check(`${owner.handle} has a token`, false);
   const global = await readGlobal();
-  if (!global.launchesOpen || !templateSet(global))
+  if (
+    !global.launchesOpen ||
+    dlmmSettingsReadiness(await readDlmmSettings()) !== "ready"
+  )
     return check(
       "launches are open and the template is set",
       false,
-      "run the admin scripts first (set-template, set-dlmm-template, set-launch-amm, open-launches)"
+      "run the admin scripts first (set-dlmm-template, open-launches)"
     );
   if (!(await ensurePullKey(owner, token.wallet, global))) return;
   const presale = token.state.presaleTotal;
@@ -1160,10 +1142,9 @@ async function dlmmLaunchAccounts(
 /**
  * `--launch`: the pull key and the close, the launcher's DLMM Pro launch,
  * the script's own read-back of it, then the payouts. Before anything is
- * sent, the close included: launches open and going to DLMM Pro, and
- * Bench's DLMM Pro settings ready for today's starting market cap, unless
- * the token's pool exists already (its second step takes everything from
- * the token's record).
+ * sent, the close included: launches open, and Bench's DLMM Pro settings
+ * holding a template, unless the token's pool exists already (its second
+ * step takes everything from the token's record).
  */
 async function launchSaleOnDlmm(
   owner: GeneratedMember,
@@ -1173,11 +1154,11 @@ async function launchSaleOnDlmm(
   const { wallet, statePda } = token;
   const mint = token.state.mint;
   const reader = createAccountReader(rpcUrl);
-  if (!global.launchesOpen || !templateSet(global) || !launchesGoToDlmm(global))
+  if (!global.launchesOpen)
     return check(
-      "launches are open, the template is set and new launches go to DLMM Pro",
+      "launches are open",
       false,
-      "run the admin scripts first (set-template, set-dlmm-template, set-launch-amm, open-launches)"
+      "run the admin scripts first (set-dlmm-template, open-launches)"
     );
   const settings = await readDlmmSettings();
   if (await readDlmmPoolRecord(reader, mint))
@@ -1185,7 +1166,7 @@ async function launchSaleOnDlmm(
       "the token's pool was created earlier (its DLMM Pro record exists): the second step goes alone, on the template the pool was created with"
     );
   else {
-    const ready = dlmmSettingsChecks(settings, global.startingMarketCap);
+    const ready = dlmmSettingsChecks(settings);
     report(ready);
     if (ready.some(({ ok }) => !ok)) return;
   }

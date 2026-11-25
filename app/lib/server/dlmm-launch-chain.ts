@@ -14,7 +14,7 @@ import {
   BENCH_PROGRAM_ADDRESS,
   findTokenStatePda,
   getDlmmCreatePoolInstructionAsync,
-  getDlmmLaunchInstructionAsync,
+  getDlmmLaunchInstruction,
   LAUNCH_PAYER_SEED,
   LAUNCH_SEED,
   LAUNCH_WSOL_SEED,
@@ -292,7 +292,7 @@ export async function buildDlmmLaunchInstruction(
     findBenchEventAuthorityAddress(programAddress),
   ]);
   const { pool } = input;
-  return await getDlmmLaunchInstructionAsync(
+  return getDlmmLaunchInstruction(
     {
       payer: createNoopSigner(input.payer),
       tokenState,

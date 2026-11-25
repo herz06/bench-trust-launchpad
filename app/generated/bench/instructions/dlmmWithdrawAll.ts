@@ -365,23 +365,26 @@ export type DlmmWithdrawAllAsyncInput<
   tickArrayLower: TAccountTickArrayLower;
   tickArrayUpper: TAccountTickArrayUpper;
   /**
-   * passed on only if the pool says it has one, and checked then
+   * The pool's tick array bitmap extension, which may not exist: passed
+   * on only if the pool says it has one, and checked then
    * (`layout::bitmap_extension_of`).
    */
   bitmapExtension: TAccountBitmapExtension;
   /**
-   * Pro creates it inside the pull and closes it again, signed for by
-   * seeds.
+   * The mint of the temporary order's NFT, a program address: DLMM Pro
+   * creates it inside the pull and closes it again, signed for by seeds.
    */
   orderNftMint: TAccountOrderNftMint;
   /**
-   * DLMM Pro creates and closes inside the pull. The instruction takes
-   * only the address DLMM Pro derives for it (`layout::order_addresses`).
+   * The account that holds that NFT for the token state, which DLMM Pro
+   * creates and closes inside the pull. The instruction takes only the
+   * address DLMM Pro derives for it (`layout::order_addresses`).
    */
   orderNftAccount: TAccountOrderNftAccount;
   /**
-   * the pull. The instruction takes only the address DLMM Pro derives
-   * for it from the NFT's mint (`layout::order_addresses`).
+   * The temporary order, which DLMM Pro creates and closes inside the
+   * pull. The instruction takes only the address DLMM Pro derives for it
+   * from the NFT's mint (`layout::order_addresses`).
    */
   limitOrder: TAccountLimitOrder;
   poolAuthority?: TAccountPoolAuthority;
@@ -1165,23 +1168,26 @@ export type DlmmWithdrawAllInput<
   tickArrayLower: TAccountTickArrayLower;
   tickArrayUpper: TAccountTickArrayUpper;
   /**
-   * passed on only if the pool says it has one, and checked then
+   * The pool's tick array bitmap extension, which may not exist: passed
+   * on only if the pool says it has one, and checked then
    * (`layout::bitmap_extension_of`).
    */
   bitmapExtension: TAccountBitmapExtension;
   /**
-   * Pro creates it inside the pull and closes it again, signed for by
-   * seeds.
+   * The mint of the temporary order's NFT, a program address: DLMM Pro
+   * creates it inside the pull and closes it again, signed for by seeds.
    */
   orderNftMint: TAccountOrderNftMint;
   /**
-   * DLMM Pro creates and closes inside the pull. The instruction takes
-   * only the address DLMM Pro derives for it (`layout::order_addresses`).
+   * The account that holds that NFT for the token state, which DLMM Pro
+   * creates and closes inside the pull. The instruction takes only the
+   * address DLMM Pro derives for it (`layout::order_addresses`).
    */
   orderNftAccount: TAccountOrderNftAccount;
   /**
-   * the pull. The instruction takes only the address DLMM Pro derives
-   * for it from the NFT's mint (`layout::order_addresses`).
+   * The temporary order, which DLMM Pro creates and closes inside the
+   * pull. The instruction takes only the address DLMM Pro derives for it
+   * from the NFT's mint (`layout::order_addresses`).
    */
   limitOrder: TAccountLimitOrder;
   poolAuthority?: TAccountPoolAuthority;
@@ -1888,23 +1894,26 @@ export type ParsedDlmmWithdrawAllInstruction<
     tickArrayLower: TAccountMetas[19];
     tickArrayUpper: TAccountMetas[20];
     /**
-     * passed on only if the pool says it has one, and checked then
+     * The pool's tick array bitmap extension, which may not exist: passed
+     * on only if the pool says it has one, and checked then
      * (`layout::bitmap_extension_of`).
      */
     bitmapExtension: TAccountMetas[21];
     /**
-     * Pro creates it inside the pull and closes it again, signed for by
-     * seeds.
+     * The mint of the temporary order's NFT, a program address: DLMM Pro
+     * creates it inside the pull and closes it again, signed for by seeds.
      */
     orderNftMint: TAccountMetas[22];
     /**
-     * DLMM Pro creates and closes inside the pull. The instruction takes
-     * only the address DLMM Pro derives for it (`layout::order_addresses`).
+     * The account that holds that NFT for the token state, which DLMM Pro
+     * creates and closes inside the pull. The instruction takes only the
+     * address DLMM Pro derives for it (`layout::order_addresses`).
      */
     orderNftAccount: TAccountMetas[23];
     /**
-     * the pull. The instruction takes only the address DLMM Pro derives
-     * for it from the NFT's mint (`layout::order_addresses`).
+     * The temporary order, which DLMM Pro creates and closes inside the
+     * pull. The instruction takes only the address DLMM Pro derives for it
+     * from the NFT's mint (`layout::order_addresses`).
      */
     limitOrder: TAccountMetas[24];
     poolAuthority: TAccountMetas[25];

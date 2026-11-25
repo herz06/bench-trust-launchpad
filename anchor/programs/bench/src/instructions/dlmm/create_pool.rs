@@ -3,8 +3,8 @@
 //! 3): the token's launch pool, empty and closed to everyone but the token
 //! state, with the program's empty position from the floor to the top. For
 //! anyone who pays the fee, with no parameter that changes the outcome: the
-//! program builds every parameter of the pool itself from Bench's DLMM Pro
-//! settings.
+//! program builds every parameter of the pool itself from the template
+//! (`set_dlmm_template`).
 //!
 //! A launch pool needs no config of Meteora's (decided 2026-11-24). A token
 //! pair has one, at an address that follows from the two mints, and DLMM Pro
@@ -19,7 +19,7 @@
 //! add liquidity or place an order there, and DLMM Pro refuses a swap into a
 //! pool without liquidity.
 //!
-//! How DLMM Pro's calls are fed, as in DAMM v2's launch:
+//! How DLMM Pro's calls are fed:
 //! - `launch_payer`, a program address without data, pays the rent of DLMM
 //!   Pro's accounts and is the payer DLMM Pro wants to see holding both
 //!   tokens. The fee payer lends it `rent_budget` lamports and gets back
@@ -55,12 +55,11 @@ use crate::dlmm_pro::{
 };
 use crate::error::BenchError;
 use crate::events::DlmmPoolCreated;
-use crate::state::{DlmmPool, DlmmSettings, Global, SalePhase, TokenState};
+use crate::state::{DlmmPool, DlmmSettings, SalePhase, TokenState};
 use crate::{
-    AMM_DLMM_PRO, ASSOCIATED_TOKEN_PROGRAM, DLMM_LAUNCH_POOL_SEED, DLMM_ORDER_NFT_MINT_SEED,
-    DLMM_POOL_SEED, DLMM_POSITION_NFT_MINT_SEED, DLMM_SETTINGS_SEED, GLOBAL_SEED,
-    LAUNCH_PAYER_SEED, LAUNCH_TOKENS_SEED, LAUNCH_WSOL_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED,
-    WSOL_MINT,
+    ASSOCIATED_TOKEN_PROGRAM, DLMM_LAUNCH_POOL_SEED, DLMM_ORDER_NFT_MINT_SEED, DLMM_POOL_SEED,
+    DLMM_POSITION_NFT_MINT_SEED, DLMM_SETTINGS_SEED, LAUNCH_PAYER_SEED, LAUNCH_TOKENS_SEED,
+    LAUNCH_WSOL_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 /// The parameters of a Bench pool on DLMM Pro, every one of them:
@@ -121,17 +120,13 @@ pub fn handle_dlmm_create_pool(ctx: Context<DlmmCreatePool>, rent_budget: u64) -
     let now = Clock::get()?.unix_timestamp;
     let a = &mut *ctx.accounts;
 
-    // New launches go to DLMM Pro, the sale is closed and its close hasn't
-    // lapsed, and the DLMM Pro settings are in place for the starting market
-    // cap the global settings hold now.
-    require!(a.global.launch_amm == AMM_DLMM_PRO, BenchError::WrongLaunchAmm);
+    // The sale is closed, with deposits in it, and its close hasn't lapsed;
+    // and the template is set. (A sale closes only once launches are open,
+    // and they open only once the template is set: `close_sale`,
+    // `open_launches`.)
     require!(a.token_state.phase == SalePhase::Closed, BenchError::SaleNotClosed);
     require!(!a.token_state.close_lapsed(now), BenchError::CloseLapsed);
-    require!(a.dlmm_settings.has_template(), BenchError::DlmmSettingsNotSet);
-    require!(
-        a.dlmm_settings.starting_market_cap == a.global.starting_market_cap,
-        BenchError::DlmmTemplateStale
-    );
+    require!(a.dlmm_settings.has_template(), BenchError::LaunchSettingsNotSet);
     require!(a.token_state.presale_total > 0, BenchError::EmptySale);
 
     let mint = a.token_state.mint;
@@ -406,8 +401,7 @@ pub struct DlmmCreatePool<'info> {
     /// Pro's accounts. Anyone; Bench's payer in practice.
     #[account(mut)]
     pub payer: Signer<'info>,
-    #[account(seeds = [GLOBAL_SEED], bump = global.bump)]
-    pub global: Box<Account<'info, Global>>,
+    /// The template the pool is created with.
     #[account(seeds = [DLMM_SETTINGS_SEED], bump = dlmm_settings.bump)]
     pub dlmm_settings: Box<Account<'info, DlmmSettings>>,
     #[account(
@@ -469,8 +463,9 @@ pub struct DlmmCreatePool<'info> {
         token::token_program = token_program
     )]
     pub launch_wsol: Box<Account<'info, TokenAccount>>,
-    /// CHECK: the position NFT's mint, a program address: created by DLMM
-    /// Pro, signed for by seeds.
+    /// The position NFT's mint, a program address: created by DLMM Pro,
+    /// signed for by seeds.
+    /// CHECK: its address is held to its seeds.
     #[account(
         mut,
         seeds = [DLMM_POSITION_NFT_MINT_SEED, token_state.mint.as_ref()],
@@ -483,10 +478,11 @@ pub struct DlmmCreatePool<'info> {
     /// CHECK: created by DLMM Pro; read back by the instruction.
     #[account(mut)]
     pub position: UncheckedAccount<'info>,
-    /// CHECK: the pair's launch pool, at the address DLMM Pro gives it (its
-    /// seed, then the larger mint, then the smaller: a Bench mint sorts before
+    /// The pair's launch pool, at the address DLMM Pro gives it (its seed,
+    /// then the larger mint, then the smaller: a Bench mint sorts before
     /// wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
     /// back by the instruction.
+    /// CHECK: its address is held to its seeds under DLMM Pro.
     #[account(
         mut,
         seeds = [DLMM_LAUNCH_POOL_SEED, WSOL_MINT.as_ref(), token_state.mint.as_ref()],

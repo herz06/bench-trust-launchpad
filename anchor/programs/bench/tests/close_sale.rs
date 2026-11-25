@@ -546,8 +546,12 @@ fn the_settings_the_close_and_the_launch_work_together() {
 
     // Launches aren't open: nothing is even set.
     fails_bench(close(&mut pad), 0, BenchError::LaunchesNotOpen);
-    ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
-    ok(pad.env.send(&[set_template_ix(&a, M0_100, SQRT_MIN_PRICE_100, FEE_STEP_100)], &[&admin]));
+    // The template. The program worked out the rest of it itself: the SDK's
+    // numbers. Launches still aren't open.
+    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
+    let settings = pad.dlmm_settings().unwrap();
+    assert_eq!((settings.floor_sqrt_price, settings.top_tick), (FLOOR_SQRT_PRICE, TOP_TICK));
+    assert_eq!((settings.target_increase_bps, settings.order_sale_tokens), (TARGET_BPS, ORDER_SALE_TOKENS));
     fails_bench(close(&mut pad), 0, BenchError::LaunchesNotOpen);
     // Depositors come and go meanwhile.
     ok(pad.withdraw(&wallet));
@@ -559,15 +563,8 @@ fn the_settings_the_close_and_the_launch_work_together() {
     ok(pad.env.send(&[open_launches_ix(&a)], &[&admin]));
     assert!(pad.env.global().launches_open);
 
-    // New launches go to DLMM Pro once its template is set. The program
-    // worked out the rest of the template itself: the SDK's numbers.
+    // Every launch goes to DLMM Pro.
     load_dlmm_program(&mut pad.env);
-    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
-    ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
-    let settings = pad.dlmm_settings().unwrap();
-    assert_eq!((settings.floor_sqrt_price, settings.top_tick), (FLOOR_SQRT_PRICE, TOP_TICK));
-    assert_eq!((settings.target_increase_bps, settings.order_sale_tokens), (TARGET_BPS, ORDER_SALE_TOKENS));
-
     ok(close(&mut pad));
     assert_eq!(pad.state().phase, SalePhase::Closed);
     let payer = pad.env.payer.insecure_clone();

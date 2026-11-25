@@ -5,6 +5,7 @@ import type {
   Blockhash,
   Signature,
 } from "@solana/kit";
+import { BENCH_ERROR__DLMM_NOT_ON_FLOOR } from "../../generated/bench";
 import type { LeaderFilter } from "./leader-filter";
 import {
   BUSY_RETRY_MS,
@@ -134,7 +135,10 @@ describe("the plain path", () => {
 
   test("a pull that landed with an error is said to have", async () => {
     const w = world();
-    w.state.err = { InstructionError: [1, { Custom: 6062 }] };
+    // The program's refusal of a pull whose sale didn't end on the floor.
+    w.state.err = {
+      InstructionError: [1, { Custom: BENCH_ERROR__DLMM_NOT_ON_FLOOR }],
+    };
     w.state.onSend = () => {
       w.state.landsAt ??= w.clock.now() + 500;
     };

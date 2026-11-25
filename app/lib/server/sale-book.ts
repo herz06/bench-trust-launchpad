@@ -1,7 +1,6 @@
 import "server-only";
 import { createSolanaRpc, getBase64Encoder, type Address } from "@solana/kit";
 import {
-  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   findTokenStatePda,
   getTokenStateDecoder,
@@ -14,7 +13,6 @@ import type { PacedSender } from "./chain-history";
 import {
   listUnpaidTickets,
   readDlmmSettings,
-  readLaunchConfiguration,
   TOKEN_STATE_PHASE_OFFSET,
 } from "./launch-chain";
 import type { AccountReader, ChainAccount } from "./token-chain";
@@ -39,11 +37,10 @@ import { within } from "./within";
  *   hold the same in the order of their addresses. One search through the
  *   program's accounts, which the node bills dearly, and a read per hundred
  *   tickets. Of one token the 100 largest are kept, with the count of all.
- * - **The launch template,** at most once a minute: its starting market
- *   cap from the program's global settings in one request and, while those
- *   hold one, Bench's DLMM Pro settings (`["dlmm_settings"]`) in a second.
- *   A sale launches on DLMM Pro's curve, in pools of their tick spacing
- *   (`SaleTemplate`).
+ * - **The launch template,** at most once a minute: Bench's DLMM Pro
+ *   settings (`["dlmm_settings"]`) in one request, which hold the starting
+ *   market cap and the tick spacing. A sale launches on DLMM Pro's curve,
+ *   in pools of that spacing (`SaleTemplate`).
  *
  * Wallets and amounts, and never a member: nothing here knows who is behind
  * a wallet, and nothing here is told (docs/docs-index.md, step 9: the two
@@ -87,11 +84,10 @@ import { within } from "./within";
  *   participants requests wait in that line than tokens are kept, one per
  *   token.
  * - **The starting market cap** changes only when the admin sets the
- *   template, and never once that is frozen; where new launches go, only
- *   when the admin moves the switch. One read at a time, at most once a
- *   minute, 10 seconds for it; if a read fails, its last reading is served
- *   for up to ten minutes, and with none to serve it is tried again five
- *   seconds later.
+ *   template, and never once that is frozen. One read at a time, at most
+ *   once a minute, 10 seconds for it; if a read fails, its last reading is
+ *   served for up to ten minutes, and with none to serve it is tried again
+ *   five seconds later.
  *
  * A read that fails is logged as one fixed line, once per failed read, and
  * never with what it threw: the error's text can carry the RPC URL's API
@@ -139,13 +135,11 @@ export type SaleParticipantsRead = Read & {
 export type BookedSale = { number: number; mint: Address; owner: Address };
 
 /**
- * The launch template as the program's settings have it: its starting
+ * The launch template as Bench's DLMM Pro settings have it: its starting
  * market cap, in lamports, and DLMM Pro's tick spacing. A sale opens on
  * DLMM Pro's curve, in pools of that spacing (app/lib/market/sale.ts:
  * projectedOpening, saleStartingMarketCap). The starting market cap is
- * null while nothing can launch: the settings have no template, the switch
- * the program still keeps doesn't send new launches to DLMM Pro, or Bench's
- * DLMM Pro settings aren't ready for this starting market cap (the
+ * null while nothing can launch: the settings hold no template (the
  * program's own condition for a launch: app/lib/dlmm/bench-settings.ts,
  * dlmmSettingsReadiness).
  */
@@ -321,7 +315,7 @@ export type SaleReading = {
 export type SaleRpc = {
   /** The tickets of `mint`'s trusted sale that hold a deposit. */
   tickets(mint: Address, reading: SaleReading): Promise<readonly SaleTicket[]>;
-  /** The launch template (`SaleTemplate`), from the program's settings and Bench's DLMM Pro settings. */
+  /** The launch template (`SaleTemplate`), from Bench's DLMM Pro settings. */
   launchTemplate(): Promise<SaleTemplate>;
 };
 
@@ -408,27 +402,14 @@ export function createSaleRpc(
           : send(request)
       ),
     async launchTemplate() {
-      const configuration = await readLaunchConfiguration(
-        reader,
-        programAddress
-      );
-      // 0 while the admin hasn't set a template.
-      const startingMarketCap =
-        configuration && configuration.settings.startingMarketCap > 0n
-          ? configuration.settings.startingMarketCap
-          : null;
-      // No template, or a switch that doesn't send new launches to DLMM
-      // Pro: nothing can launch, and one request is all it takes.
-      if (
-        startingMarketCap === null ||
-        configuration?.launchAmm !== AMM_DLMM_PRO
-      )
-        return { startingMarketCap: null };
       const dlmm = await readDlmmSettings(reader, programAddress);
-      // A launch runs only on settings that are ready for this starting
-      // market cap. Until they are, no launch runs at all.
-      return dlmm && dlmmSettingsReadiness(dlmm, startingMarketCap) === "ready"
-        ? { startingMarketCap, dlmmTickSpacing: dlmm.tickSpacing }
+      // A launch runs only on settings that hold a template. Until they do,
+      // no launch runs at all.
+      return dlmm && dlmmSettingsReadiness(dlmm) === "ready"
+        ? {
+            startingMarketCap: dlmm.startingMarketCap,
+            dlmmTickSpacing: dlmm.tickSpacing,
+          }
         : { startingMarketCap: null };
     },
     accounts: (addresses) => reader.getAccounts(addresses),

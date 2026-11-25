@@ -82,14 +82,6 @@ pub fn cpi_probe_bytes() -> Vec<u8> {
 /// Its address in the tests.
 pub const CPI_PROBE: Pubkey = cpi_probe::ID;
 
-/// The test-only stand-in for DAMM v2 (`programs/damm_stand_in`), built with
-/// the workspace and loaded at DAMM v2's address once a token is live. Read
-/// when a test runs, like the probe.
-pub fn damm_stand_in_bytes() -> Vec<u8> {
-    std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/deploy/damm_stand_in.so"))
-        .expect("anchor/target/deploy/damm_stand_in.so is missing: run `anchor build` first")
-}
-
 /// The test-only stand-in for DLMM Pro (`programs/dlmm_stand_in`), built with
 /// the workspace and loaded at DLMM Pro's address once a token's pool exists.
 /// Read when a test runs, like the probe.
@@ -1181,8 +1173,21 @@ pub fn fails_on_account(result: TxResult, index: u8, code: anchor_lang::error::E
     assert!(logs.contains(&said), "expected the error on `{account}`; logs:\n{logs}");
 }
 
-/// DAMM v2's error 6015, `PriceRangeViolation`: a trade past the pool's range.
-pub const DAMM_PRICE_RANGE_VIOLATION: u32 = 6015;
+/// `None` if the transaction failed in instruction `index` with Bench's
+/// `error`; otherwise what happened instead. For tests that try many cases
+/// and report every one that went otherwise, not just the first.
+pub fn refused_otherwise(result: TxResult, index: u8, error: bench::BenchError) -> Option<String> {
+    match result {
+        Ok(_) => Some("accepted".to_string()),
+        Err(failed)
+            if failed.err
+                == TransactionError::InstructionError(index, InstructionError::Custom(bench_code(error))) =>
+        {
+            None
+        }
+        Err(failed) => Some(format!("{:?}", failed.err)),
+    }
+}
 
 /// The transaction failed in instruction `index` (any error), e.g. in the precompile.
 #[track_caller]

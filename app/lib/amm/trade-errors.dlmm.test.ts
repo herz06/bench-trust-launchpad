@@ -60,10 +60,7 @@ describe("DLMM Pro's refusals, in the page's words", () => {
     expect(dlmmRefusalOf(DLMM_LIQUIDITY_IS_ZERO)).toBeNull();
     expect(dlmmRefusalOf(DLMM_INVALID_ACTIVATION_ACCESS)).toBeNull();
     expect(
-      tradeErrorMessageOn(
-        new TradeSendError("refused", DLMM_LIQUIDITY_IS_ZERO),
-        "dlmm"
-      )
+      tradeErrorMessageOn(new TradeSendError("refused", DLMM_LIQUIDITY_IS_ZERO))
     ).toBe(
       "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
     );
@@ -91,15 +88,11 @@ describe("DLMM Pro's refusals, in the page's words", () => {
 
   test("DLMM Pro's numbers are read as DLMM Pro's: its 6019 is the price that moved, its 6020 a trade the pool can't fill", () => {
     expect(
-      tradeErrorMessageOn(
-        new TradeSendError("refused", DLMM_EXCEEDED_SLIPPAGE),
-        "dlmm"
-      )
+      tradeErrorMessageOn(new TradeSendError("refused", DLMM_EXCEEDED_SLIPPAGE))
     ).toStartWith("The price moved more than your slippage allows");
     expect(
       tradeErrorMessageOn(
-        new TradeSendError("refused", DLMM_NOT_CONSUMING_FULL_AMOUNT_IN),
-        "dlmm"
+        new TradeSendError("refused", DLMM_NOT_CONSUMING_FULL_AMOUNT_IN)
       )
     ).toStartWith("The pool can't fill a trade of this size right now.");
     // DLMM Pro's own 6002, 6003, 6006 and 6015 are no refusal a member can
@@ -114,9 +107,7 @@ describe("DLMM Pro's refusals, in the page's words", () => {
         name
       );
       expect(dlmmRefusalOf(code)).toBeNull();
-      expect(
-        tradeErrorMessageOn(new TradeSendError("refused", code), "dlmm")
-      ).toBe(
+      expect(tradeErrorMessageOn(new TradeSendError("refused", code))).toBe(
         "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
       );
     }
@@ -131,7 +122,7 @@ describe("DLMM Pro's refusals, in the page's words", () => {
         null,
       ]) {
         const error = new TradeSendError(failure, programError, SIGNATURE);
-        expect(tradeErrorMessageOn(error, "dlmm")).toBe(
+        expect(tradeErrorMessageOn(error)).toBe(
           tradeErrorMessageWith(error, dlmmRefusalOf)
         );
       }
@@ -139,7 +130,7 @@ describe("DLMM Pro's refusals, in the page's words", () => {
 
   test("a trade the page refused, and an error of another kind, read as they always have on DLMM Pro", () => {
     const refused = new TradeRefusedError(NOT_TRADED_HERE);
-    expect(tradeErrorMessageOn(refused, "dlmm")).toBe(
+    expect(tradeErrorMessageOn(refused)).toBe(
       "This token can't be traded on Bench right now. Nothing was signed, and nothing was paid."
     );
     for (const other of [
@@ -148,7 +139,7 @@ describe("DLMM Pro's refusals, in the page's words", () => {
       null,
       undefined,
     ])
-      expect(tradeErrorMessageOn(other, "dlmm")).toBe(
+      expect(tradeErrorMessageOn(other)).toBe(
         "The trade couldn't be made. Nothing was sent."
       );
   });
@@ -244,9 +235,9 @@ describe("nothing a member reads names an AMM", () => {
     for (const list of Object.values(refusals))
       for (const refusal of list) {
         expect(refusal.message).not.toMatch(AMM_WORDS);
-        expect(
-          tradeErrorMessageOn(new TradeRefusedError(refusal), "dlmm")
-        ).not.toMatch(AMM_WORDS);
+        expect(tradeErrorMessageOn(new TradeRefusedError(refusal))).not.toMatch(
+          AMM_WORDS
+        );
       }
   });
 
@@ -259,8 +250,7 @@ describe("nothing a member reads names an AMM", () => {
       for (const programError of [...codes, 1, null])
         for (const signature of [undefined, SIGNATURE]) {
           const told = tradeErrorMessageOn(
-            new TradeSendError(failure, programError, signature),
-            "dlmm"
+            new TradeSendError(failure, programError, signature)
           );
           expect(told).not.toMatch(AMM_WORDS);
           said += 1;
@@ -272,6 +262,6 @@ describe("nothing a member reads names an AMM", () => {
       "Meteora",
       null,
     ])
-      expect(tradeErrorMessageOn(other, "dlmm")).not.toMatch(AMM_WORDS);
+      expect(tradeErrorMessageOn(other)).not.toMatch(AMM_WORDS);
   });
 });

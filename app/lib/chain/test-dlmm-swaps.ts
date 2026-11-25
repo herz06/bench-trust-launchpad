@@ -270,8 +270,8 @@ export const BENCH_DLMM_INSTRUCTIONS = {
   },
   dlmm_launch: {
     discriminator: DLMM_LAUNCH_DISCRIMINATOR,
-    size: 29,
-    signerAt: 10,
+    size: 28,
+    signerAt: 9,
   },
   dlmm_withdraw_all: {
     discriminator: DLMM_WITHDRAW_ALL_DISCRIMINATOR,
@@ -309,6 +309,26 @@ export function benchDlmmRan(
     programAddress: programId,
     accounts,
     data: Uint8Array.from(discriminator),
+  };
+}
+
+/**
+ * `dlmm_launch` as the previous build sent it: one account more, the
+ * global settings at 1, so `signer` is one place further
+ * (app/lib/dlmm/launch-steps.ts).
+ */
+export function previousBenchLaunchRan(
+  signer: Address,
+  programId: Address = BENCH_PROGRAM_ADDRESS
+): WatchInstruction {
+  const today = benchDlmmRan("dlmm_launch", signer, programId);
+  return {
+    ...today,
+    accounts: [
+      today.accounts[0],
+      dlmmAddressOf(24, 99),
+      ...today.accounts.slice(1),
+    ],
   };
 }
 

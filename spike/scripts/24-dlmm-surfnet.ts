@@ -501,7 +501,6 @@ const anchorDiscriminator = (namespace: string, name: string): Buffer =>
 const BENCH_ACCOUNTS = {
   dlmm_create_pool: [
     "payer",
-    "global",
     "dlmm_settings",
     "token_state",
     "dlmm_pool",
@@ -532,7 +531,6 @@ const BENCH_ACCOUNTS = {
   ],
   dlmm_launch: [
     "payer",
-    "global",
     "token_state",
     "dlmm_pool",
     "launch_record",
@@ -657,6 +655,33 @@ const BENCH_ACCOUNTS = {
 } as const;
 type BenchDlmm = keyof typeof BENCH_ACCOUNTS;
 const BENCH_DLMM = Object.keys(BENCH_ACCOUNTS) as BenchDlmm[];
+/**
+ * The two launch steps as step 12's first release took them (devnet from
+ * 2026-11-24, 21:03 UTC, until the second release's upgrade): the global
+ * settings second, every account after them one place later. Devnet's
+ * history keeps the launches made then (TT 35 and TT 36 among them), and a
+ * surfnet that forks devnet answers with them; the app reads both layouts
+ * too (app/lib/dlmm/launch-steps.ts).
+ */
+const RELEASE_A_ACCOUNTS: Partial<Record<BenchDlmm, readonly string[]>> = {
+  dlmm_create_pool: [
+    BENCH_ACCOUNTS.dlmm_create_pool[0],
+    "global",
+    ...BENCH_ACCOUNTS.dlmm_create_pool.slice(1),
+  ],
+  dlmm_launch: [
+    BENCH_ACCOUNTS.dlmm_launch[0],
+    "global",
+    ...BENCH_ACCOUNTS.dlmm_launch.slice(1),
+  ],
+};
+/** The accounts a step of Bench's names, in the order of the build that ran it. */
+function layoutOf(step: Step, name: BenchDlmm): readonly string[] {
+  const old = RELEASE_A_ACCOUNTS[name];
+  return old && step.accounts.length === old.length
+    ? old
+    : BENCH_ACCOUNTS[name];
+}
 const BENCH_BY_DISCRIMINATOR = new Map(
   BENCH_DLMM.map((name) => [
     anchorDiscriminator("global", name).toString("hex"),
@@ -746,7 +771,7 @@ function holdToTheGeneratedClient(): void {
 
 /** Where an instruction of Bench's names one of its accounts. */
 function benchAccount(step: Step, name: BenchDlmm, account: string): string {
-  const slot = (BENCH_ACCOUNTS[name] as readonly string[]).indexOf(account);
+  const slot = layoutOf(step, name).indexOf(account);
   if (slot < 0) throw new Error(`${name} has no account ${account}`);
   return step.accounts[slot];
 }
@@ -2285,6 +2310,8 @@ const SEEN = {
   variants: new Map<string, number>(),
   comparedApart: new Map<string, number>(),
   builtFromChain: 0,
+  /** Launch steps read in the first release's layout (devnet's history). */
+  releaseALaunchSteps: 0,
 };
 const bump = (map: Map<string, number>, key: string) =>
   map.set(key, (map.get(key) ?? 0) + 1);
@@ -2358,7 +2385,9 @@ async function callsPart(chain: Chain): Promise<void> {
       if (!name) continue;
       SEEN.instructions[name]++;
       const at = `Bench's transaction ${t + 1} (${short(listed.signature)}), ${name} at #${step.index}`;
-      const accountCount = BENCH_ACCOUNTS[name].length;
+      const layout = layoutOf(step, name);
+      if (layout !== BENCH_ACCOUNTS[name]) SEEN.releaseALaunchSteps++;
+      const accountCount = layout.length;
       if (step.accounts.length !== accountCount) {
         check(
           tokensGroup,
@@ -3427,6 +3456,7 @@ function printAndWrite(chain: Chain, programSha256: string): void {
     transactions: SEEN.transactions,
     failedTransactions: SEEN.failedTransactions,
     instructions: SEEN.instructions,
+    releaseALaunchSteps: SEEN.releaseALaunchSteps,
     calls: SEEN.calls,
     pools: chain.tokens.length,
     poolTransactions: chain.tokens.reduce(

@@ -607,7 +607,7 @@ async function liveTokenOf(member: GeneratedMember) {
     number: state.data.number,
     record: record.data,
     ref: { mint, pool } satisfies PoolRef,
-    accounts: await findPullAccounts({ owner: wallet, mint, pool }),
+    accounts: await findPullAccounts({ owner: wallet, mint }),
     venue,
     /** The token's DLMM Pro record and the pool's accounts it names. */
     dlmm: live.dlmm,
@@ -933,12 +933,12 @@ async function claimAs(
   });
 }
 
-/** What the owner's page has read for a claim: their wallet, their token and its pool, and on DLMM Pro the pool's accounts its record names. */
+/** What the owner's page has read for a claim: their wallet, their token and its pool, and the pool's accounts its DLMM Pro record names. */
 const askedClaimOf = (token: LiveToken) => ({
   wallet: token.wallet,
   mint: token.mint,
   pool: token.ref.pool,
-  ...(token.dlmm ? { dlmm: token.dlmm.accounts } : {}),
+  dlmm: token.dlmm.accounts,
 });
 
 /** What the owner's page shows before they claim, read from the browser's RPC. */
@@ -950,7 +950,7 @@ async function shownTo(token: LiveToken) {
       owner: token.wallet,
       mint: token.mint,
       pool: token.ref.pool,
-      dlmm: token.dlmm?.accounts ?? null,
+      dlmm: token.dlmm.accounts,
     }
   );
 }

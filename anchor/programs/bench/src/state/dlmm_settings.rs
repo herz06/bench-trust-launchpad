@@ -1,22 +1,23 @@
 use anchor_lang::prelude::*;
 
-/// Bench's settings for Meteora DLMM Pro (`["dlmm_settings"]`;
-/// `docs/dlmm-pro.md`, section 2, item 1): the DLMM Pro template. An account
-/// of its own, beside the global settings. Created by `set_dlmm_template`.
-/// It names no config of Meteora's: Bench's pools on DLMM Pro are launch
-/// pools, one per token and wrapped SOL, which need none
-/// (`dlmm_create_pool`).
+/// The template (`["dlmm_settings"]`; `docs/creator-withdrawal-model.md`,
+/// Template; `docs/dlmm-pro.md`, section 2, item 1): what every new token's
+/// pool on Meteora DLMM Pro is created with. An account of its own, beside
+/// the global settings, created by `set_dlmm_template`. It names no config
+/// of Meteora's: Bench's pools are launch pools, one per token and wrapped
+/// SOL, which need none (`dlmm_create_pool`).
 ///
-/// The admin passes the template's four free values (the tick spacing, the
-/// floor tick, the fee step, the size of the pull's temporary order). The
-/// program checks them against the starting market cap in the global settings
-/// and works out everything else here itself, so these settings can't
-/// disagree with each other or with DLMM Pro's price grid.
+/// The admin passes the starting market cap, the tick spacing, the size of
+/// the pull's temporary order, and what follows from them (the exact
+/// starting price, the floor tick, the fee step). The program checks each
+/// against the starting market cap and works out everything else here
+/// itself, so the template can't disagree with itself or with DLMM Pro's
+/// price grid.
 #[account]
 pub struct DlmmSettings {
-    /// The starting market cap M0 (`Global.starting_market_cap`, lamports)
-    /// the template below was checked against. 0 until `set_dlmm_template`. A
-    /// launch refuses a template whose M0 is no longer the settings'.
+    /// The starting market cap M0, in lamports: what the whole supply is
+    /// worth at the price the template was checked against. Above 0 in every
+    /// template the program accepts.
     pub starting_market_cap: u64,
     /// DLMM Pro's tick spacing: ranges begin and end on its multiples.
     pub tick_spacing: u16,
@@ -34,8 +35,8 @@ pub struct DlmmSettings {
     /// tick's price over the floor's, so only buying the range empty gets
     /// there.
     pub target_increase_bps: u64,
-    /// The fee scheduler's step (`docs/fee-schedule.md`, section 6), by the
-    /// rule DAMM v2's step follows, from the floor's own market cap.
+    /// The fee scheduler's step (`docs/fee-schedule.md`, section 6), from
+    /// the floor's own market cap (`fee_schedule::is_fee_step`).
     pub fee_sqrt_price_step_bps: u32,
     /// Lamports of the buy order a pull places at the floor for the length
     /// of its transaction.
@@ -56,7 +57,8 @@ impl DlmmSettings {
     /// 143 bytes.
     pub const SPACE: usize = 8 + 8 + 2 + 4 + 4 + 16 + 8 + 4 + 8 + 8 + 4 + 4 + 1 + 64;
 
-    /// Whether the admin has set the DLMM Pro template.
+    /// Whether the account holds a template. Always, today: the instruction
+    /// that creates the account writes one.
     pub fn has_template(&self) -> bool {
         self.starting_market_cap != 0 && self.floor_sqrt_price != 0
     }

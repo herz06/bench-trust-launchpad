@@ -44,12 +44,9 @@ export type PullAccounts = {
   benchFees: Address;
 };
 
-/**
- * Bench's accounts for `owner`'s token `mint`. A `pool` given with them
- * changes nothing: none of these follow from it.
- */
+/** Bench's accounts for `owner`'s token `mint`: each follows from the two. */
 export async function findPullAccounts(
-  input: { owner: Address; mint: Address; pool?: Address },
+  input: { owner: Address; mint: Address },
   config: { programAddress?: Address } = {}
 ): Promise<PullAccounts> {
   const programAddress = config.programAddress ?? BENCH_PROGRAM_ADDRESS;

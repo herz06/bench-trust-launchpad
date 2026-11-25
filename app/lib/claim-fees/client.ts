@@ -6,7 +6,7 @@
  * signing session, app/lib/turnkey), and Bench's relay checks it again, adds
  * bench_payer's signature, sends and confirms it.
  *
- *   claimFees({ wallet, mint, pool }) → { status: "claimed", signature, payout: { owner, bench } }
+ *   claimFees({ wallet, mint, pool, dlmm }) → { status: "claimed", signature, payout: { owner, bench } }
  *
  * `payout` is what prepare answered, in lamports: what the claim pays into
  * the member's wallet, and Bench's half of the fees it takes out of the
@@ -80,12 +80,9 @@ export type AskedClaim = {
   pool: Address;
   /**
    * The pool's accounts as the token's DLMM Pro record names them, read by
-   * this browser from the chain. Without them no claim is signed: this
-   * browser can't build the same claim to hold Bench's to. (Optional only
-   * because the end-to-end tests, tests/dlmm-e2e, ask for a claim of a
-   * token that has none.)
+   * this browser from the chain: the claim it builds to hold Bench's to.
    */
-  dlmm?: DlmmPoolAccounts;
+  dlmm: DlmmPoolAccounts;
 };
 
 /** Bench refused or failed a request: the server's code and message. */
@@ -221,7 +218,6 @@ export async function checkPreparedClaim(
   const signer = signerOf(wire);
   if (signer !== asked.wallet)
     throw wrong("it would be signed by another wallet");
-  if (!asked.dlmm) throw wrong("your browser can't build the same claim");
   let expected;
   try {
     expected = await buildClaimFeesTransactionFor(

@@ -581,7 +581,7 @@ describe("POST /api/close-sale/relay", () => {
         rpc: {
           ...deps.rpc,
           simulate: async () => ({
-            err: { InstructionError: [1, { Custom: 6053 }] },
+            err: { InstructionError: [1, { Custom: 6054 }] },
             logs: ["Program log: refused"],
           }),
         },

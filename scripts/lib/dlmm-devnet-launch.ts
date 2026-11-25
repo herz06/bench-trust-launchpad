@@ -20,7 +20,7 @@
  * with, from its DLMM Pro record (floor tick and tick spacing): a pool keeps
  * it whatever the settings say later. Where this run created the pool, the
  * record must also hold the template in Bench's DLMM Pro settings, and that
- * template must be the one today's starting market cap gives. With M0 = 100
+ * template must be the one its own starting market cap gives. With M0 = 100
  * SOL and tick spacing 32: floor tick -53,472, top tick 443,616, a start at
  * 100,017,488,818 lamports of market cap, fee step 15,968.
  *
@@ -134,27 +134,22 @@ const READINESS: Record<DlmmSettingsReadiness, string> = {
     "there are no DLMM Pro settings yet: the admin sets the template first (scripts/set-dlmm-template.ts)",
   "no-template":
     "no DLMM Pro template is set: the admin sets it first (scripts/set-dlmm-template.ts)",
-  stale:
-    "the DLMM Pro template was set for another starting market cap than today's: the admin sets it again (scripts/set-dlmm-template.ts)",
 };
 
 /**
- * Bench's DLMM Pro settings against the template today's starting market
- * cap `startingMarketCap` (the global settings' M0) gives at the settings'
- * tick spacing and order (app/lib/dlmm/bench-settings.ts:
+ * Bench's DLMM Pro settings against the template their own starting market
+ * cap gives at their tick spacing and order (app/lib/dlmm/bench-settings.ts:
  * dlmmTemplateArguments): what the program checked when the admin set it.
  */
-export function dlmmSettingsChecks(
-  settings: DlmmSettings | null,
-  startingMarketCap: bigint
-): Check[] {
-  const readiness = dlmmSettingsReadiness(settings, startingMarketCap);
+export function dlmmSettingsChecks(settings: DlmmSettings | null): Check[] {
+  const readiness = dlmmSettingsReadiness(settings);
   const ready = check(
-    "Bench's DLMM Pro settings are ready for today's starting market cap",
+    "Bench's DLMM Pro settings hold a template",
     readiness === "ready",
     READINESS[readiness]
   );
   if (!settings || readiness !== "ready") return [ready];
+  const { startingMarketCap } = settings;
   let made: ReturnType<typeof dlmmTemplateArguments>;
   try {
     made = dlmmTemplateArguments({

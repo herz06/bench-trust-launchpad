@@ -1071,12 +1071,12 @@ describe("the requests, on an RPC URL", () => {
     return { chain, fake, sent, rpc: createSaleRpc(SECRET_RPC_URL, send) };
   }
 
-  test("the template: one request for the program's settings, and a second for Bench's DLMM Pro settings where those hold a template", async () => {
+  test("the template: one request, for Bench's DLMM Pro settings", async () => {
     const { chain, fake, sent, rpc } = await node();
     // No settings at all.
     expect(await rpc.launchTemplate()).toEqual({ startingMarketCap: null });
-    // Settings that send launches to DLMM Pro, without a template, then
-    // with the record's 100 SOL, then with 0.5 SOL.
+    // Settings without a template, then with the record's 100 SOL, then
+    // with 0.5 SOL.
     const settings = await writeDlmmWorldSettings(chain, {
       startingMarketCap: 0n,
     });
@@ -1097,15 +1097,15 @@ describe("the requests, on an RPC URL", () => {
       method: "getAccountInfo",
       params: [address, { encoding: "base64", commitment: "confirmed" }],
     });
+    // The global settings aren't asked: the template is all in Bench's
+    // DLMM Pro settings.
     expect(fake.calls).toEqual([
-      read(settings),
-      read(settings),
-      read(settings),
       read(dlmmSettings),
-      read(settings),
+      read(dlmmSettings),
+      read(dlmmSettings),
       read(dlmmSettings),
     ]);
-    expect(sent.count).toBe(6);
+    expect(sent.count).toBe(4);
     // Through the book: a template of none, or the template, with the
     // tick spacing of Bench's DLMM Pro settings.
     const book = createSaleBook({ rpc });

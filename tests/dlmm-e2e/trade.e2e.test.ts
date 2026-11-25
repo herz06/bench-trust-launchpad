@@ -1731,8 +1731,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: trades", () => {
       expect(code).toBe(EXCEEDED_SLIPPAGE.code);
       expect(
         tradeErrorMessageOn(
-          new TradeSendError("failed", code, refused.signature),
-          "dlmm"
+          new TradeSendError("failed", code, refused.signature)
         )
       ).toBe(
         "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through. Only the network fee was paid."

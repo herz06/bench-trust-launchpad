@@ -2,7 +2,8 @@
 //! trusted sale, rules 1–5).
 //!
 //! One small instruction, signed by the owner once: it only touches the token
-//! state. The close freezes the amount; `launch` follows, sent by anyone.
+//! state. The close freezes the amount; the launch follows, sent by anyone
+//! (`dlmm_create_pool`, then `dlmm_launch`).
 
 use anchor_lang::prelude::*;
 

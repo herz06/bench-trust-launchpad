@@ -1,16 +1,24 @@
-//! The launch settings: Bench's DAMM v2 config, the template (the starting
-//! market cap M0 and what follows from it) and the two one-way switches
-//! (`docs/creator-withdrawal-model.md`, Template and Closing the trusted sale,
-//! rule 6; `docs/fee-schedule.md`).
+//! The launch settings: the template (`set_dlmm_template`: the starting
+//! market cap M0 with its exact starting price, and what follows from it on
+//! DLMM Pro's grid) and the two one-way switches, `freeze_template` and
+//! `open_launches` (`docs/creator-withdrawal-model.md`, Template and Closing
+//! the trusted sale, rule 6; `docs/fee-schedule.md`).
 //!
-//! The template's numbers are Python's (`isqrt` and plain integers), computed
+//! The starting prices are Python's (`isqrt` and plain integers), computed
 //! apart from the program, so the tests check the program against the
-//! formulas, not against itself. For 50 SOL they are also the SDK's.
+//! formula, not against itself. The floor ticks and the floors' fee steps
+//! at tick spacing 32 are the app's arithmetic
+//! (`app/lib/dlmm/launch-template.ts`, which its tests hold to Meteora's
+//! SDK); for 1, 50, 1,000 and 10,000 SOL they are also the SDK's own
+//! (`fixtures/dlmm_math.vectors.json`). The grid itself is
+//! `dlmm_settings.rs`'s.
 
 mod common;
 
+use anchor_lang::error::ErrorCode;
 use anchor_lang::AccountDeserialize;
-use bench::{BenchError, DammConfigSet, Global, LaunchesOpened, TemplateFrozen, TemplateSet};
+use bench::{BenchError, DlmmSettings, DlmmTemplateSet, Global, LaunchesOpened, TemplateFrozen};
+use common::dlmm::*;
 use common::launchpad::*;
 use common::*;
 use solana_sdk::{
@@ -20,30 +28,38 @@ use solana_sdk::{
     signature::{Keypair, Signer},
 };
 
-/// (M0 in lamports, sqrt_min_price, fee step, launch liquidity).
-type Template = (u64, u128, u32, u128);
+/// A starting market cap M0 in lamports, its exact starting price
+/// `floor(sqrt(M0 * 2^128 / supply))` (Python), and at tick spacing 32 the
+/// floor tick, the floor's own price and the floor's fee step.
+#[derive(Clone, Copy, Debug)]
+struct Template {
+    m0: u64,
+    price: u128,
+    floor_tick: i32,
+    floor_price: u128,
+    step: u32,
+}
 
-const SOL_1: Template =
-    (1_000_000_000, 127_294_627_672_696_395, 164_438, 2_673_187_181_130_919_343_016_006_900_862);
-const SOL_5: Template =
-    (5_000_000_000, 284_639_440_646_674_991, 73_248, 5_977_428_253_601_650_051_080_077_154_550);
+const fn template(m0: u64, price: u128, floor_tick: i32, floor_price: u128, step: u32) -> Template {
+    Template { m0, price, floor_tick, floor_price, step }
+}
+
+const SOL_1: Template = template(1_000_000_000, 127_294_627_672_696_395, -99_520, 127_343_981_952_414_608, 164_374);
+const SOL_5: Template = template(5_000_000_000, 284_639_440_646_674_991, -83_424, 284_761_420_041_059_447, 73_216);
 const SOL_49_999999999: Template =
-    (49_999_999_999, 900_108_944_350_802_587, 22_803, 18_902_287_831_581_606_727_798_144_793_747);
-/// The template of `docs/creator-withdrawal-model.md`.
-const SOL_50: Template = (M0, SQRT_MIN_PRICE, FEE_STEP_BPS, LAUNCH_LIQUIDITY);
+    template(49_999_999_999, 900_108_944_350_802_587, -60_416, 899_639_556_976_228_346, 22_815);
+const SOL_50: Template = template(50_000_000_000, 900_108_944_359_803_676, -60_416, 899_639_556_976_228_346, 22_815);
 const SOL_50_000000001: Template =
-    (50_000_000_001, 900_108_944_368_804_766, 22_803, 18_902_287_831_959_652_486_806_734_889_833);
+    template(50_000_000_001, 900_108_944_368_804_766, -60_416, 899_639_556_976_228_346, 22_815);
 const SOL_1000: Template =
-    (1_000_000_000_000, 4_025_409_573_488_193_887, 4_690, 84_533_601_047_547_119_643_218_226_092_629);
+    template(1_000_000_000_000, 4_025_409_573_488_193_887, -30_432, 4_028_378_577_348_861_298, 4_686);
 const SOL_10000: Template =
-    (10_000_000_000_000, 12_729_462_767_269_639_577, 1_123, 267_318_718_155_612_911_283_900_914_974_821);
+    template(10_000_000_000_000, 12_729_462_767_269_639_577, -7_424, 12_726_754_621_943_186_941, 1_123);
 const SOL_97000: Template =
-    (97_000_000_000_000, 39_645_686_483_273_928_714, 3, 832_559_416_565_372_160_754_479_942_420_621);
-const SOL_0_001: Template =
-    (1_000_000, 4_025_409_573_488_193, 5_216_110, 84_533_601_043_256_348_048_016_000_216);
-const LAMPORTS_2: Template = (2, 5_692_788_812_933, 3_688_718_519, 119_548_565_071_593_008_590_096_031);
+    template(97_000_000_000_000, 39_645_686_483_273_928_714, 15_296, 39_632_506_173_062_525_550, 3);
+const SOL_0_001: Template = template(1_000_000, 4_025_409_573_488_193, -168_608, 4_025_562_500_674_706, 5_215_914);
 
-const TEMPLATES: [Template; 10] = [
+const TEMPLATES: [Template; 9] = [
     SOL_1,
     SOL_5,
     SOL_49_999999999,
@@ -53,7 +69,6 @@ const TEMPLATES: [Template; 10] = [
     SOL_10000,
     SOL_97000,
     SOL_0_001,
-    LAMPORTS_2,
 ];
 
 /// Where the step-5 settings start in `Global`: after the discriminator, the
@@ -61,18 +76,20 @@ const TEMPLATES: [Template; 10] = [
 /// approval signer. Before step 5 these 192 bytes were reserved, all zero.
 const STEP_5_SETTINGS_OFFSET: usize = 8 + 32 + 1 + 64 + 1 + 32 + 32;
 const GLOBAL_SPACE: usize = 362;
+/// Anchor's error for an account that doesn't exist yet.
+const ACCOUNT_NOT_INITIALIZED: u32 = 3012;
 
-/// `set_template` with `template`'s three arguments; the liquidity is the
-/// program's to compute.
-fn template_ix(admin: &Pubkey, (m0, sqrt_min_price, step, _): Template) -> Instruction {
-    set_template_ix(admin, m0, sqrt_min_price, step)
+/// `set_dlmm_template` for `t` at tick spacing 32, with the tests' order.
+fn template_ix(admin: &Pubkey, t: Template) -> Instruction {
+    set_dlmm_template_ix(admin, t.m0, t.price, 32, t.floor_tick, t.step, ORDER_LAMPORTS)
 }
 
 /// The program with its global settings as `initialize_global` leaves them,
-/// DAMM v2 loaded and Bench's config account in place: no launch setting yet.
+/// and DLMM Pro loaded: no launch setting yet.
 fn unset() -> Env {
     let mut env = Env::tokens();
-    load_damm(&mut env);
+    add_native_mint(&mut env);
+    load_dlmm_program(&mut env);
     env
 }
 
@@ -80,14 +97,9 @@ fn admin(env: &Env) -> Keypair {
     env.admin.insecure_clone()
 }
 
-fn set_config(env: &mut Env) -> TxResult {
+fn set_template(env: &mut Env, t: Template) -> TxResult {
     let admin = admin(env);
-    env.send(&[set_damm_config_ix(&admin.pubkey(), &CONFIG)], &[&admin])
-}
-
-fn set_template(env: &mut Env, template: Template) -> TxResult {
-    let admin = admin(env);
-    env.send(&[template_ix(&admin.pubkey(), template)], &[&admin])
+    env.send(&[template_ix(&admin.pubkey(), t)], &[&admin])
 }
 
 fn freeze(env: &mut Env) -> TxResult {
@@ -106,14 +118,23 @@ fn set_treasury(env: &mut Env) -> TxResult {
     env.send(&[set_treasury_ix(&admin.pubkey(), &Pubkey::new_unique())], &[&admin])
 }
 
-/// What `Global` holds of `template`.
-fn stored(global: &Global) -> Template {
-    (
-        global.starting_market_cap,
-        global.sqrt_min_price,
-        global.fee_sqrt_price_step_bps,
-        global.launch_liquidity,
-    )
+/// The template account, if it exists.
+fn settings(env: &Env) -> Option<DlmmSettings> {
+    let account = env.svm.get_account(&dlmm_settings_pda())?;
+    if account.data.is_empty() || account.owner != PROGRAM_ID {
+        return None;
+    }
+    Some(DlmmSettings::try_deserialize(&mut account.data.as_slice()).unwrap())
+}
+
+/// What the template account holds of `t`: M0, the floor tick, its price and
+/// its step.
+fn stored(env: &Env) -> Option<(u64, i32, u128, u32)> {
+    settings(env).map(|s| (s.starting_market_cap, s.floor_tick, s.floor_sqrt_price, s.fee_sqrt_price_step_bps))
+}
+
+fn expected(t: Template) -> Option<(u64, i32, u128, u32)> {
+    Some((t.m0, t.floor_tick, t.floor_price, t.step))
 }
 
 /// Places `data` at a fresh address, owned by `owner`.
@@ -134,12 +155,9 @@ fn a_fresh_global_has_no_launch_settings() {
     let global = env.global();
     assert!(!global.launches_open);
     assert!(!global.template_frozen);
-    assert_eq!(global.damm_config, Pubkey::default());
-    assert!(!global.has_damm_config());
-    assert!(!global.has_template());
-    assert_eq!(stored(&global), (0, 0, 0, 0));
+    assert!(settings(&env).is_none());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.launch_amm, 0);
+    assert_eq!((global.retired, global.retired_switch), ([0u8; 76], 0));
     assert_eq!(global.reserved, [0u8; 16]);
 }
 
@@ -177,27 +195,24 @@ fn a_global_from_before_step_5_reads_as_unset_unfrozen_and_closed() {
     assert_eq!(global.bench_payer, env.payer.pubkey());
     assert!(!global.launches_open);
     assert!(!global.template_frozen);
-    assert!(!global.has_damm_config());
-    assert!(!global.has_template());
-    assert_eq!(stored(&global), (0, 0, 0, 0));
+    assert!(!global.has_treasury());
 
-    // Nothing is set, so nothing can be frozen or opened yet.
-    fails_bench(freeze(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    ok(set_config(&mut env));
+    // Nothing is set, so nothing can be frozen or opened yet: there is no
+    // template account for either switch to read.
+    fails_on_account(freeze(&mut env), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
+    fails_on_account(open(&mut env), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
     ok(set_template(&mut env, SOL_50));
     ok(set_treasury(&mut env));
     ok(open(&mut env));
     let global = env.global();
     assert!(global.launches_open);
-    assert_eq!(global.damm_config, CONFIG);
-    assert_eq!(stored(&global), SOL_50);
+    assert_eq!(stored(&env), expected(SOL_50));
     // The older settings are untouched.
     assert_eq!(global.admin, admin.pubkey());
     assert_eq!(global.origin(), ORIGIN.as_bytes());
     assert_eq!(global.bench_payer, env.payer.pubkey());
     assert!(!global.has_pending_bench_payer());
-    assert_eq!(global.launch_amm, 0);
+    assert_eq!((global.retired, global.retired_switch), ([0u8; 76], 0));
     assert_eq!(global.reserved, [0u8; 16]);
 }
 
@@ -207,14 +222,12 @@ fn a_global_from_before_step_5_reads_as_unset_unfrozen_and_closed() {
 fn only_the_admin_changes_the_launch_settings() {
     let mut env = unset();
     let stranger = Keypair::new();
+    env.svm.airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL).unwrap();
     let s = stranger.pubkey();
-    fails_bench(env.send(&[set_damm_config_ix(&s, &CONFIG)], &[&stranger]), 0, BenchError::NotAdmin);
     fails_bench(env.send(&[template_ix(&s, SOL_50)], &[&stranger]), 0, BenchError::NotAdmin);
-    fails_bench(env.send(&[freeze_template_ix(&s)], &[&stranger]), 0, BenchError::NotAdmin);
-    fails_bench(env.send(&[open_launches_ix(&s)], &[&stranger]), 0, BenchError::NotAdmin);
+    assert!(settings(&env).is_none());
 
     // Not even with everything in place.
-    ok(set_config(&mut env));
     ok(set_template(&mut env, SOL_50));
     fails_bench(env.send(&[freeze_template_ix(&s)], &[&stranger]), 0, BenchError::NotAdmin);
     fails_bench(env.send(&[open_launches_ix(&s)], &[&stranger]), 0, BenchError::NotAdmin);
@@ -223,146 +236,92 @@ fn only_the_admin_changes_the_launch_settings() {
     // Bench's payer isn't the admin either.
     let payer = env.payer.insecure_clone();
     fails_bench(env.send(&[open_launches_ix(&payer.pubkey())], &[]), 0, BenchError::NotAdmin);
+    fails_bench(env.send(&[freeze_template_ix(&payer.pubkey())], &[]), 0, BenchError::NotAdmin);
 
     let global = env.global();
     assert!(!global.launches_open);
     assert!(!global.template_frozen);
-    assert_eq!(stored(&global), SOL_50);
+    assert_eq!(stored(&env), expected(SOL_50));
 
     // The admin's signature is needed, not just its address.
     let admin = admin(&env);
     let ix = unsigned(open_launches_ix(&admin.pubkey()), &admin.pubkey());
-    fails_with(
-        env.send(&[ix], &[]),
-        0,
-        anchor_code(anchor_lang::error::ErrorCode::AccountNotSigner),
-    );
+    fails_with(env.send(&[ix], &[]), 0, anchor_code(ErrorCode::AccountNotSigner));
     assert!(!env.global().launches_open);
 }
 
-// ------------------------------------------------------------------ the config
-
+/// Before any template, the switches have no template account to read, and
+/// Anchor refuses that before the program's own code runs: the admin check
+/// included, so a stranger gets the same error as the admin.
 #[test]
-fn the_damm_config_is_bench_s_dedicated_config() {
+fn before_any_template_both_switches_fail_on_the_missing_account_for_anyone() {
     let mut env = unset();
-    let meta = ok(set_config(&mut env));
-    logged(&meta.logs, &DammConfigSet { damm_config: CONFIG });
-    let global = env.global();
-    assert_eq!(global.damm_config, CONFIG);
-    assert!(global.has_damm_config());
-    // Nothing else moved.
-    assert!(!global.launches_open);
-    assert!(!global.has_template());
-    println!("set_damm_config: {} compute units", meta.compute_units_consumed);
-
-    // Another config with the same authority (as the mainnet one will be) can replace it.
-    let other = place(&mut env, &CP_AMM, config_bytes().to_vec());
+    assert_eq!(anchor_code(ErrorCode::AccountNotInitialized), ACCOUNT_NOT_INITIALIZED);
     let admin = admin(&env);
-    let meta = ok(env.send(&[set_damm_config_ix(&admin.pubkey(), &other)], &[&admin]));
-    logged(&meta.logs, &DammConfigSet { damm_config: other });
-    assert_eq!(env.global().damm_config, other);
+    let stranger = Keypair::new();
+    env.svm.airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    ok(set_treasury(&mut env));
+    for (who, signer) in [("the admin", &admin), ("a stranger", &stranger)] {
+        let key = signer.pubkey();
+        for (name, ix) in [("freeze_template", freeze_template_ix(&key)), ("open_launches", open_launches_ix(&key))] {
+            let result = env.send(&[ix], &[signer]);
+            let failed = result.as_ref().expect_err(name);
+            assert_eq!(
+                failed.err,
+                solana_sdk::transaction::TransactionError::InstructionError(
+                    0,
+                    solana_sdk::instruction::InstructionError::Custom(ACCOUNT_NOT_INITIALIZED)
+                ),
+                "{who}, {name}"
+            );
+            fails_on_account(result, 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
+        }
+    }
+    let global = env.global();
+    assert!(!global.launches_open);
+    assert!(!global.template_frozen);
+
+    // SOL someone sent to the template's address beforehand makes it an
+    // account of the System Program's: the switches then fail on its owner
+    // (3007), and it doesn't stop the admin from setting the template.
+    env.send_lamports(&dlmm_settings_pda(), 5_000_000);
+    fails_with(freeze(&mut env), 0, anchor_code(ErrorCode::AccountOwnedByWrongProgram));
+    fails_with(open(&mut env), 0, anchor_code(ErrorCode::AccountOwnedByWrongProgram));
+    ok(set_template(&mut env, SOL_50));
+    assert_eq!(stored(&env), expected(SOL_50));
+    ok(open(&mut env));
+    ok(freeze(&mut env));
 }
 
+/// The template the switches read is the program's own account at its own
+/// address: nothing passed in its place is taken.
 #[test]
-fn the_damm_config_must_be_damm_v2_s_and_name_our_pda() {
+fn the_switches_read_only_the_program_s_own_template() {
     let mut env = unset();
+    ok(set_template(&mut env, SOL_50));
+    ok(set_treasury(&mut env));
     let admin = admin(&env);
     let a = admin.pubkey();
-    let good = config_bytes().to_vec();
-    let pool_creator = pda(&[b"damm_pool_creator"], &PROGRAM_ID);
-    assert_eq!(&good[40..72], pool_creator.as_ref(), "the fixture names Bench's PDA");
-
-    // The right bytes under another owner: the System Program, the Token
-    // program, Bench's own program.
-    for owner in [SYSTEM_PROGRAM_ID, TOKEN_PROGRAM_ID, PROGRAM_ID] {
-        let fake = place(&mut env, &owner, good.clone());
-        fails_bench(
-            env.send(&[set_damm_config_ix(&a, &fake)], &[&admin]),
-            0,
-            BenchError::InvalidDammConfig,
-        );
+    let template = env.svm.get_account(&dlmm_settings_pda()).unwrap();
+    // A copy of it at another address, the program's: the seeds refuse it.
+    let copy = place(&mut env, &PROGRAM_ID, template.data.clone());
+    // The same bytes under another owner.
+    let foreign = place(&mut env, &SYSTEM_PROGRAM_ID, template.data.clone());
+    for (ix, position) in [(freeze_template_ix(&a), 2), (open_launches_ix(&a), 2)] {
+        let mut with_copy = ix.clone();
+        with_copy.accounts[position].pubkey = copy;
+        fails_on_account(env.send(&[with_copy], &[&admin]), 0, ErrorCode::ConstraintSeeds, "dlmm_settings");
+        let mut with_foreign = ix.clone();
+        with_foreign.accounts[position].pubkey = foreign;
+        fails_with(env.send(&[with_foreign], &[&admin]), 0, anchor_code(ErrorCode::AccountOwnedByWrongProgram));
+        // Another of the program's accounts: the settings themselves.
+        let mut with_global = ix;
+        with_global.accounts[position].pubkey = global_pda();
+        fails_with(env.send(&[with_global], &[&admin]), 0, anchor_code(ErrorCode::AccountDiscriminatorMismatch));
     }
-
-    // An address nothing lives at.
-    fails_bench(
-        env.send(&[set_damm_config_ix(&a, &Pubkey::new_unique())], &[&admin]),
-        0,
-        BenchError::InvalidDammConfig,
-    );
-
-    // A DAMM v2 config with another pool creator authority: someone else's
-    // key, the all-zero key, and our PDA off by one byte.
-    let mut others = vec![Pubkey::new_unique().to_bytes(), [0u8; 32], pool_creator.to_bytes()];
-    others[2][31] ^= 1;
-    for authority in others {
-        let mut data = good.clone();
-        data[40..72].copy_from_slice(&authority);
-        let foreign = place(&mut env, &CP_AMM, data);
-        fails_bench(
-            env.send(&[set_damm_config_ix(&a, &foreign)], &[&admin]),
-            0,
-            BenchError::InvalidDammConfig,
-        );
-    }
-
-    // Our PDA in the vault-config-key slot (bytes 8..40) instead doesn't count.
-    let mut data = good.clone();
-    data[8..40].copy_from_slice(pool_creator.as_ref());
-    data[40..72].copy_from_slice(Pubkey::new_unique().as_ref());
-    let shifted = place(&mut env, &CP_AMM, data);
-    fails_bench(
-        env.send(&[set_damm_config_ix(&a, &shifted)], &[&admin]),
-        0,
-        BenchError::InvalidDammConfig,
-    );
-
-    // A DAMM v2 account of another kind (not the config's discriminator),
-    // even with our PDA in the same place.
-    let mut data = good.clone();
-    data[0] ^= 0xff;
-    let other_kind = place(&mut env, &CP_AMM, data);
-    fails_bench(
-        env.send(&[set_damm_config_ix(&a, &other_kind)], &[&admin]),
-        0,
-        BenchError::InvalidDammConfig,
-    );
-
-    // Bench's config, but of the static kind (byte 202): the launch creates
-    // its pool with dynamic settings, which DAMM v2 refuses through a static
-    // config (`launch.rs`, `damm_v2_takes_only_a_dynamic_config`).
-    for kind in [0, 2, 255] {
-        let mut data = good.clone();
-        assert_eq!(data[202], 1, "the fixture is a dynamic config");
-        data[202] = kind;
-        let other_kind = place(&mut env, &CP_AMM, data);
-        fails_bench(
-            env.send(&[set_damm_config_ix(&a, &other_kind)], &[&admin]),
-            0,
-            BenchError::InvalidDammConfig,
-        );
-    }
-
-    // DAMM v2 accounts too short to say all that, down to no data.
-    for len in [202, 71, 40, 8, 0] {
-        let short = place(&mut env, &CP_AMM, good[..len].to_vec());
-        fails_bench(
-            env.send(&[set_damm_config_ix(&a, &short)], &[&admin]),
-            0,
-            BenchError::InvalidDammConfig,
-        );
-    }
-
-    // The DAMM v2 program itself isn't a config.
-    fails_bench(
-        env.send(&[set_damm_config_ix(&a, &CP_AMM)], &[&admin]),
-        0,
-        BenchError::InvalidDammConfig,
-    );
-
-    // Nothing was set by any of these; the real config still is accepted.
-    assert!(!env.global().has_damm_config());
-    ok(set_config(&mut env));
-    assert_eq!(env.global().damm_config, CONFIG);
+    let global = env.global();
+    assert!(!global.launches_open);
+    assert!(!global.template_frozen);
 }
 
 // ------------------------------------------------------------------ the template
@@ -370,114 +329,189 @@ fn the_damm_config_must_be_damm_v2_s_and_name_our_pda() {
 #[test]
 fn the_template_follows_from_the_starting_market_cap() {
     let mut env = unset();
-    for template in TEMPLATES {
-        let (m0, sqrt_min_price, step, liquidity) = template;
-        let meta = ok(set_template(&mut env, template));
-        let global = env.global();
-        assert_eq!(stored(&global), template, "M0 {m0}");
-        assert!(global.has_template());
+    for t in TEMPLATES {
+        let meta = ok(set_template(&mut env, t));
+        assert_eq!(stored(&env), expected(t), "M0 {}", t.m0);
+        let s = settings(&env).unwrap();
+        assert!(s.has_template());
+        assert_eq!((s.tick_spacing, s.order_lamports), (32, ORDER_LAMPORTS));
         logged(
             &meta.logs,
-            &TemplateSet {
-                starting_market_cap: m0,
-                sqrt_min_price,
-                launch_liquidity: liquidity,
-                fee_sqrt_price_step_bps: step,
+            &DlmmTemplateSet {
+                starting_market_cap: t.m0,
+                tick_spacing: 32,
+                floor_tick: t.floor_tick,
+                top_tick: s.top_tick,
+                floor_sqrt_price: t.floor_price,
+                target_increase_bps: s.target_increase_bps,
+                fee_sqrt_price_step_bps: t.step,
+                order_lamports: ORDER_LAMPORTS,
+                order_sale_tokens: s.order_sale_tokens,
             },
         );
-        println!("set_template, M0 {m0} lamports: {} compute units", meta.compute_units_consumed);
+        // The starting price is checked, not kept: the account holds it
+        // nowhere.
+        let account = env.svm.get_account(&dlmm_settings_pda()).unwrap();
+        assert!(!account.data.windows(16).any(|bytes| bytes == t.price.to_le_bytes()), "M0 {}", t.m0);
+        println!("set_dlmm_template, M0 {} lamports: {} compute units", t.m0, meta.compute_units_consumed);
     }
-    // The docs' template: 50 SOL, with the SDK's numbers.
-    assert_eq!(SOL_50.0, 50 * LAMPORTS_PER_SOL);
-    assert_eq!(SOL_50.1, 900_108_944_359_803_676);
-    assert_eq!(SOL_50.2, 22_803);
-    assert_eq!(SOL_50.3, 18_902_287_831_770_629_596_802_439_841_552);
+    // The docs' 50 SOL, with the SDK's numbers.
+    assert_eq!(SOL_50.m0, 50 * LAMPORTS_PER_SOL);
+    assert_eq!(SOL_50.price, 900_108_944_359_803_676);
     // Setting it changes nothing else.
     let global = env.global();
     assert!(!global.launches_open);
     assert!(!global.template_frozen);
-    assert!(!global.has_damm_config());
+
+    // The old template took 2 lamports; on DLMM Pro's grid that is no
+    // template: its floor at tick spacing 32, tick -299,840, is worth one
+    // lamport, and the step for a lamport doesn't fit 32 bits (the app's
+    // arithmetic). M0's own step (3,688,718,519) would.
+    let two = template(2, 5_692_788_812_933, -299_840, 5_692_491_296_075, 0);
+    let admin = admin(&env);
+    for step in [1, 3_688_718_519, u32::MAX] {
+        let ix = set_dlmm_template_ix(&admin.pubkey(), two.m0, two.price, 32, two.floor_tick, step, ORDER_LAMPORTS);
+        fails_bench(env.send(&[ix], &[&admin]), 0, BenchError::InvalidDlmmTemplate);
+    }
+    assert_eq!(stored(&env), expected(SOL_0_001));
 }
 
 #[test]
 fn a_starting_price_or_fee_step_that_doesn_t_follow_is_refused() {
     let mut env = unset();
-    for (m0, sqrt_min_price, step, liquidity) in TEMPLATES {
-        let wrong = [
+    let admin = admin(&env);
+    let a = admin.pubkey();
+    let send = |env: &mut Env, m0: u64, price: u128, floor_tick: i32, step: u32| {
+        let ix = set_dlmm_template_ix(&a, m0, price, 32, floor_tick, step, ORDER_LAMPORTS);
+        env.send(&[ix], &[&admin])
+    };
+    let mut otherwise = Vec::new();
+    for t in TEMPLATES {
+        let Template { m0, price, floor_tick, floor_price, step } = t;
+        for (what, m0, price, step) in [
             // The starting price one above and one below.
-            (m0, sqrt_min_price + 1, step, liquidity),
-            (m0, sqrt_min_price - 1, step, liquidity),
+            ("the price one above", m0, price + 1, step),
+            ("the price one below", m0, price - 1, step),
+            // The floor's price, a tick's, in its place.
+            ("the floor's price", m0, floor_price, step),
             // The fee step one above and one below.
-            (m0, sqrt_min_price, step + 1, liquidity),
-            (m0, sqrt_min_price, step - 1, liquidity),
+            ("the step one above", m0, price, step + 1),
+            ("the step one below", m0, price, step - 1),
             // No starting market cap.
-            (0, sqrt_min_price, step, liquidity),
-            // The numbers of a market cap one lamport higher or lower. (The
-            // step alone often still fits: it changes far more slowly.)
-            (m0 + 1, sqrt_min_price, step, liquidity),
-            (m0 - 1, sqrt_min_price, step, liquidity),
-        ];
-        for template in wrong {
-            fails_bench(set_template(&mut env, template), 0, BenchError::InvalidTemplate);
+            ("no M0", 0, price, step),
+            ("no M0 and no price", 0, 0, step),
+            // The numbers of a market cap one lamport higher or lower.
+            ("M0 one lamport higher", m0 + 1, price, step),
+            ("M0 one lamport lower", m0 - 1, price, step),
+        ] {
+            let result = send(&mut env, m0, price, floor_tick, step);
+            if let Some(how) = refused_otherwise(result, 0, BenchError::InvalidDlmmTemplate) {
+                otherwise.push(format!("M0 {}: {what}: {how}", t.m0));
+            }
         }
     }
+    assert!(otherwise.is_empty(), "not refused with InvalidDlmmTemplate:\n{}", otherwise.join("\n"));
     // Zero and absurd values.
-    let (m0, sqrt_min_price, step, liquidity) = SOL_50;
-    for template in [
-        (0, 0, 0, liquidity),
-        (m0, 0, step, liquidity),
-        (m0, u128::MAX, step, liquidity),
-        (m0, 1 << 74, step, liquidity),
-        (m0, sqrt_min_price, 0, liquidity),
-        (m0, sqrt_min_price, u32::MAX, liquidity),
-        (u64::MAX, sqrt_min_price, step, liquidity),
+    let Template { m0, price, floor_tick, step, .. } = SOL_50;
+    for (m0, price, step) in [
+        (0, 0, 0),
+        (m0, 0, step),
+        (m0, u128::MAX, step),
+        (m0, 1 << 74, step),
+        (m0, price, 0),
+        (m0, price, u32::MAX),
+        (u64::MAX, price, step),
         // Another market cap's numbers.
-        (m0, SOL_1000.1, SOL_1000.2, liquidity),
-        (m0, sqrt_min_price, SOL_1000.2, liquidity),
-        (m0, SOL_1000.1, step, liquidity),
+        (m0, SOL_1000.price, SOL_1000.step),
+        (m0, price, SOL_1000.step),
+        (m0, SOL_1000.price, step),
     ] {
-        fails_bench(set_template(&mut env, template), 0, BenchError::InvalidTemplate);
+        fails_bench(send(&mut env, m0, price, floor_tick, step), 0, BenchError::InvalidDlmmTemplate);
     }
-    assert!(!env.global().has_template());
-    assert_eq!(stored(&env.global()), (0, 0, 0, 0));
+    assert!(settings(&env).is_none());
+    // Each template above is accepted with its own numbers.
+    for t in TEMPLATES {
+        ok(send(&mut env, t.m0, t.price, t.floor_tick, t.step));
+    }
 }
 
-/// The fee reaches its floor at a market cap of 98,240 SOL, so a template
-/// can't start there: from 97,867.749250275 SOL on the step would be 0, and
-/// above 98,240 SOL no step fits (Python).
+/// The fee reaches its floor at a market cap of 98,240 SOL, and M0 itself
+/// must leave the schedule room to fall: a step of 1 or more must exist for
+/// it, which holds up to 97,867.749250274 SOL (Python). The floor's step
+/// alone isn't enough: at tick spacing 256 and 128 every M0 from there to
+/// about 98,800 SOL has the floor of tick 15,360 (97,557.86 SOL), whose step
+/// is 1, and only M0's own check refuses them (the review's case). At tick
+/// spacing 32 the largest M0 has no template at all: its floor rounds up,
+/// above the limit. (The floors and steps are the app's arithmetic.)
 #[test]
 fn the_starting_market_cap_stays_below_the_fee_floor_s() {
-    let mut env = unset();
-    // The last market cap with a step of 1.
-    let last: Template =
-        (97_867_749_250_274, 39_822_624_199_070_401_032, 1, 836_275_108_600_825_104_131_058_572_154_500);
-    ok(set_template(&mut env, last));
-    assert_eq!(stored(&env.global()), last);
+    const LAST: u64 = 97_867_749_250_274;
+    const LAST_PRICE: u128 = 39_822_624_199_070_401_032;
+    const NEXT_PRICE: u128 = 39_822_624_199_070_604_483;
+    const SOL_98000: u64 = 98_000_000_000_000;
+    const PRICE_98000: u128 = 39_849_521_690_534_498_762;
+    const FLOOR: i32 = 15_360;
+    const FLOOR_PRICE: u128 = 39_759_526_966_766_772_979;
+    // Python's limit: (10,000 + 19)^2 * M0 <= 98,240 SOL * 10^8.
+    assert_eq!(fee_step_for(LAST), 1);
+    assert_eq!(fee_step_for(LAST + 1), 0);
+    assert_eq!(fee_step_for(SOL_98000), 0);
 
-    // One lamport more: the step would be 0.
-    let next = (97_867_749_250_275, 39_822_624_199_070_604_483, 0, 0);
-    fails_bench(set_template(&mut env, next), 0, BenchError::InvalidTemplate);
-    fails_bench(set_template(&mut env, (next.0, next.1, 1, 0)), 0, BenchError::InvalidTemplate);
-    // The floor's market cap itself, and beyond.
-    let floor = (98_240_000_000_000, 39_898_287_185_048_668_363, 0, 0);
-    fails_bench(set_template(&mut env, floor), 0, BenchError::InvalidTemplate);
-    fails_bench(set_template(&mut env, (floor.0, floor.1, 1, 0)), 0, BenchError::InvalidTemplate);
-    let beyond = (98_240_000_000_001, 39_898_287_185_048_871_428, 0, 0);
-    fails_bench(set_template(&mut env, beyond), 0, BenchError::InvalidTemplate);
-    assert_eq!(stored(&env.global()), last);
+    let mut env = unset();
+    let admin = admin(&env);
+    let a = admin.pubkey();
+    for spacing in [256u16, 128] {
+        // The largest M0 with a step of its own: accepted, on the floor at
+        // tick 15,360 with a step of 1.
+        let ix = set_dlmm_template_ix(&a, LAST, LAST_PRICE, spacing, FLOOR, 1, ORDER_LAMPORTS);
+        ok(env.send(&[ix], &[&admin]));
+        let s = settings(&env).unwrap();
+        assert_eq!((s.starting_market_cap, s.tick_spacing), (LAST, spacing));
+        assert_eq!((s.floor_tick, s.floor_sqrt_price, s.fee_sqrt_price_step_bps), (FLOOR, FLOOR_PRICE, 1));
+        let before = env.svm.get_account(&dlmm_settings_pda()).unwrap();
+
+        // One lamport more, and 98,000 SOL: the same floor and the same step,
+        // which the floor's check takes, and refused all the same.
+        for (m0, price) in [(LAST + 1, NEXT_PRICE), (SOL_98000, PRICE_98000)] {
+            for step in [1, 0, 2] {
+                let ix = set_dlmm_template_ix(&a, m0, price, spacing, FLOOR, step, ORDER_LAMPORTS);
+                fails_bench(env.send(&[ix], &[&admin]), 0, BenchError::InvalidDlmmTemplate);
+            }
+        }
+        assert_eq!(env.svm.get_account(&dlmm_settings_pda()).unwrap(), before);
+    }
+
+    // At tick spacing 32 the largest M0's floor is tick 15,392, above the
+    // limit: no step there either.
+    for step in [0, 1] {
+        let ix = set_dlmm_template_ix(&a, LAST, LAST_PRICE, 32, 15_392, step, ORDER_LAMPORTS);
+        fails_bench(env.send(&[ix], &[&admin]), 0, BenchError::InvalidDlmmTemplate);
+    }
+    // The fee floor's own market cap, and beyond.
+    let beyond = [
+        (98_240_000_000_000, 39_898_287_185_048_668_363),
+        (98_240_000_000_001, 39_898_287_185_048_871_428),
+    ];
+    for (m0, price) in beyond {
+        for spacing in [256u16, 32] {
+            let ix = set_dlmm_template_ix(&a, m0, price, spacing, FLOOR, 1, ORDER_LAMPORTS);
+            fails_bench(env.send(&[ix], &[&admin]), 0, BenchError::InvalidDlmmTemplate);
+        }
+    }
+    assert_eq!(settings(&env).unwrap().starting_market_cap, LAST);
 }
 
 #[test]
 fn the_template_can_change_until_it_s_frozen_and_never_after() {
     let mut env = unset();
     ok(set_template(&mut env, SOL_50));
-    assert_eq!(stored(&env.global()), SOL_50);
+    assert_eq!(stored(&env), expected(SOL_50));
     // Calibration during the closed beta: another M0, and back.
     ok(set_template(&mut env, SOL_1000));
-    assert_eq!(stored(&env.global()), SOL_1000);
+    assert_eq!(stored(&env), expected(SOL_1000));
     ok(set_template(&mut env, SOL_5));
     ok(set_template(&mut env, SOL_50));
-    assert_eq!(stored(&env.global()), SOL_50);
+    assert_eq!(stored(&env), expected(SOL_50));
     assert!(!env.global().template_frozen);
 
     let meta = ok(freeze(&mut env));
@@ -485,38 +519,44 @@ fn the_template_can_change_until_it_s_frozen_and_never_after() {
     println!("freeze_template: {} compute units", meta.compute_units_consumed);
     let global = env.global();
     assert!(global.template_frozen);
-    assert_eq!(stored(&global), SOL_50);
+    assert_eq!(stored(&env), expected(SOL_50));
+    let frozen = env.svm.get_account(&dlmm_settings_pda()).unwrap();
 
     // Frozen: not another M0, not even the same numbers again, and no second freeze.
     fails_bench(set_template(&mut env, SOL_1000), 0, BenchError::TemplateIsFrozen);
     fails_bench(set_template(&mut env, SOL_50), 0, BenchError::TemplateIsFrozen);
     fails_bench(freeze(&mut env), 0, BenchError::TemplateIsFrozen);
     // A frozen template is refused before its numbers are even looked at.
+    let admin = admin(&env);
     fails_bench(
-        set_template(&mut env, (0, 0, 0, 0)),
+        env.send(&[set_dlmm_template_ix(&admin.pubkey(), 0, 0, 0, 0, 0, 0)], &[&admin]),
         0,
         BenchError::TemplateIsFrozen,
     );
-    let global = env.global();
-    assert!(global.template_frozen);
-    assert_eq!(stored(&global), SOL_50);
-
-    // The config isn't part of the template: it can still be set.
-    ok(set_config(&mut env));
-    assert_eq!(env.global().damm_config, CONFIG);
     assert!(env.global().template_frozen);
+    assert_eq!(env.svm.get_account(&dlmm_settings_pda()).unwrap(), frozen);
 }
 
 #[test]
 fn freezing_needs_a_template() {
     let mut env = unset();
-    fails_bench(freeze(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    assert!(!env.global().template_frozen);
-    // The config alone isn't one.
-    ok(set_config(&mut env));
-    fails_bench(freeze(&mut env), 0, BenchError::LaunchSettingsNotSet);
+    fails_on_account(freeze(&mut env), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
     assert!(!env.global().template_frozen);
     ok(set_template(&mut env, SOL_50));
+    // An account that holds no template: no instruction leads there (only
+    // `set_dlmm_template` creates the account, and it writes one), so the
+    // test writes it.
+    let account = env.svm.get_account(&dlmm_settings_pda()).unwrap();
+    let mut empty = account.clone();
+    let mut value = DlmmSettings::try_deserialize(&mut account.data.as_slice()).unwrap();
+    value.starting_market_cap = 0;
+    empty.data.clear();
+    anchor_lang::AccountSerialize::try_serialize(&value, &mut empty.data).unwrap();
+    env.svm.set_account(dlmm_settings_pda(), empty).unwrap();
+    fails_bench(freeze(&mut env), 0, BenchError::LaunchSettingsNotSet);
+    ok(set_treasury(&mut env));
+    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
+    env.svm.set_account(dlmm_settings_pda(), account).unwrap();
     ok(freeze(&mut env));
     assert!(env.global().template_frozen);
 }
@@ -524,35 +564,25 @@ fn freezing_needs_a_template() {
 // ------------------------------------------------------------------ the launch switch
 
 #[test]
-fn launches_open_once_the_config_the_template_and_the_treasury_are_set() {
-    // Nothing set.
+fn launches_open_once_the_template_and_the_treasury_are_set() {
+    // Nothing set: no template account.
     let mut env = unset();
-    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    // The config alone.
-    ok(set_config(&mut env));
-    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    assert!(!env.global().launches_open);
-
-    // The template alone.
-    let mut env = unset();
-    ok(set_template(&mut env, SOL_50));
-    fails_bench(open(&mut env), 0, BenchError::LaunchSettingsNotSet);
-    assert!(!env.global().launches_open);
+    fails_on_account(open(&mut env), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
 
     // The treasury alone.
     let mut alone = unset();
     ok(set_treasury(&mut alone));
-    fails_bench(open(&mut alone), 0, BenchError::LaunchSettingsNotSet);
+    fails_on_account(open(&mut alone), 0, ErrorCode::AccountNotInitialized, "dlmm_settings");
     assert!(!alone.global().launches_open);
 
-    // The config and the template, but no treasury: the account Bench's half
-    // of the fees collects in wouldn't exist when the first token goes live.
-    ok(set_config(&mut env));
+    // The template, but no treasury: the account Bench's half of the fees
+    // collects in wouldn't exist when the first token goes live.
+    ok(set_template(&mut env, SOL_50));
     fails_bench(open(&mut env), 0, BenchError::TreasuryNotSet);
     assert!(!env.global().launches_open);
     assert_eq!(env.balance(&bench_fees_pda()), 0);
 
-    // All three: open, whether or not the template is frozen yet.
+    // Both: open, whether or not the template is frozen yet.
     ok(set_treasury(&mut env));
     assert_eq!(env.balance(&bench_fees_pda()), env.rent_exempt(0));
     let meta = ok(open(&mut env));
@@ -561,14 +591,12 @@ fn launches_open_once_the_config_the_template_and_the_treasury_are_set() {
     let global = env.global();
     assert!(global.launches_open);
     assert!(!global.template_frozen);
-    assert_eq!(global.damm_config, CONFIG);
-    assert_eq!(stored(&global), SOL_50);
+    assert_eq!(stored(&env), expected(SOL_50));
 }
 
 #[test]
 fn launches_can_t_be_closed_again() {
     let mut env = unset();
-    ok(set_config(&mut env));
     ok(set_template(&mut env, SOL_50));
     ok(set_treasury(&mut env));
     ok(open(&mut env));
@@ -583,8 +611,6 @@ fn launches_can_t_be_closed_again() {
     let a = admin.pubkey();
     ok(set_template(&mut env, SOL_1000));
     assert!(env.global().launches_open);
-    ok(set_config(&mut env));
-    assert!(env.global().launches_open);
     ok(freeze(&mut env));
     assert!(env.global().launches_open);
     let payer_key = Keypair::new();
@@ -593,19 +619,21 @@ fn launches_can_t_be_closed_again() {
     ok(env.send(&[accept_bench_payer_ix(&payer)], &[&payer_key]));
     ok(env.send(&[set_approval_signer_ix(&a, &Keypair::new().pubkey())], &[&admin]));
     ok(env.send(&[set_origin_ix(&a, b"https://bench.markets")], &[&admin]));
+    ok(set_treasury(&mut env));
     let global = env.global();
     assert!(global.launches_open);
     assert!(global.template_frozen);
-    assert_eq!(stored(&global), SOL_1000);
+    assert_eq!(stored(&env), expected(SOL_1000));
     assert_eq!(global.bench_payer, payer);
     fails_bench(open(&mut env), 0, BenchError::LaunchesAlreadyOpen);
 
     // The account's bytes say the same: the two switches are single 1 bytes
-    // right after the approval signer.
+    // right after the approval signer, and the retired bytes after them are
+    // still zero.
     let account = env.svm.get_account(&global_pda()).unwrap();
     assert_eq!(account.data[STEP_5_SETTINGS_OFFSET], 1, "launches_open");
     assert_eq!(account.data[STEP_5_SETTINGS_OFFSET + 1], 1, "template_frozen");
-    assert_eq!(&account.data[STEP_5_SETTINGS_OFFSET + 2..STEP_5_SETTINGS_OFFSET + 34], CONFIG.as_ref());
+    assert_eq!(&account.data[STEP_5_SETTINGS_OFFSET + 2..STEP_5_SETTINGS_OFFSET + 78], [0u8; 76].as_slice());
     let global = Global::try_deserialize(&mut account.data.as_slice()).unwrap();
     assert!(global.launches_open);
 }

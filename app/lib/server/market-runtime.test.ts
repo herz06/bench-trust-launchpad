@@ -843,12 +843,11 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // Nothing of the owner's wallet, or of the node, is in the answer.
       expect(selling31).not.toContain(selling.owner);
       expect(selling31).not.toContain("api-key");
-      // Four requests for it: every listed sale's token state in one, the
-      // program's settings and, since they send launches to DLMM Pro,
-      // Bench's DLMM Pro settings, and the owner's token state for whoever
-      // tells whose wallet that is. No holders: it has none yet.
+      // Three requests for it: every listed sale's token state in one,
+      // Bench's DLMM Pro settings, which hold the template, and the owner's
+      // token state for whoever tells whose wallet that is. No holders: it
+      // has none yet.
       expect(methods(node.calls).slice(8).sort()).toEqual([
-        "getAccountInfo",
         "getAccountInfo",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -858,14 +857,14 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // Asked again within its five seconds, by however many: nothing is read.
       for (let i = 0; i < 20; i++)
         expect((await tokenRoute("31")).status).toBe(200);
-      expect(node.calls).toHaveLength(12);
+      expect(node.calls).toHaveLength(11);
       // A number without a token is the list's to refuse: nothing is read.
       response = await tokenRoute("32");
       expect(response.status).toBe(404);
       expect(await response.json()).toEqual({
         error: { code: "not_found", message: "No token has this number" },
       });
-      expect(node.calls).toHaveLength(12);
+      expect(node.calls).toHaveLength(11);
 
       // Five seconds on, after a buy of TT 12: the numbers are read again
       // (two requests), the list isn't; and TT 12's holders are read.
@@ -879,7 +878,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       );
       expect(bought.token.atMinimum).toBe(false);
       expect(bought.holders).toBe(0);
-      expect(methods(node.calls).slice(12)).toEqual([
+      expect(methods(node.calls).slice(11)).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getProgramAccounts",
@@ -918,7 +917,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // The live tokens' numbers, which are five seconds old (two
       // requests), then the sales' token states again and its owner's
       // token state. The settings aren't a minute old.
-      expect(methods(node.calls).slice(15).sort()).toEqual([
+      expect(methods(node.calls).slice(14).sort()).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getMultipleAccounts",
@@ -1112,15 +1111,14 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // been answered, though all of them were asked for before it.
       expect(asked[1]).toBe("another reading");
       // Beside the line, one read of every sale's token state. In it, one
-      // read of the settings and, since they send launches to DLMM Pro, one
-      // of Bench's DLMM Pro settings, one search for the sale's tickets and
-      // one read of what it found, and the owner's token state once: for a
-      // hundred requests.
+      // read of Bench's DLMM Pro settings, which hold the template, one
+      // search for the sale's tickets and one read of what it found, and the
+      // owner's token state once: for a hundred requests.
       expect(figuresReads).toBe(1);
-      expect(count("getAccountInfo")).toBe(2);
+      expect(count("getAccountInfo")).toBe(1);
       expect(count("getProgramAccounts")).toBe(1);
       expect(count("getMultipleAccounts")).toBe(2);
-      expect(asked).toHaveLength(6);
+      expect(asked).toHaveLength(5);
       // Asked of the server's RPC, and of nothing else.
       expect(new Set(node.calls.map((call) => call.url))).toEqual(
         new Set([SECRET_RPC_URL])
@@ -1212,7 +1210,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
           participantsRoute("41"),
         ]).flat()
       );
-      expect(asked).toHaveLength(6);
+      expect(asked).toHaveLength(5);
       expect(figuresReads).toBe(1);
       // A live token's participants, and a number without a token, are the
       // list's to refuse: nothing is read for them either.
@@ -1225,7 +1223,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
         },
       });
       expect((await participantsRoute("abc")).status).toBe(400);
-      expect(asked).toHaveLength(6);
+      expect(asked).toHaveLength(5);
       expect(figuresReads).toBe(1);
 
       // Five seconds on a deposit has landed: the sales' figures are read
@@ -1256,7 +1254,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       ).toMatchObject({ readAt: read, stale: true, total: 3 });
       // The sales' token states, and the owner's once more.
       expect(figuresReads).toBe(2);
-      expect(asked.slice(6)).toEqual(["getMultipleAccounts"]);
+      expect(asked.slice(5)).toEqual(["getMultipleAccounts"]);
       // Ten seconds after their last read, the participants too.
       at(LATER + 10_000);
       const joined = (await (
@@ -1276,7 +1274,7 @@ describe("GET /api/market/tokens and /api/market/tokens/<number>, on this server
       // request, for whoever tells which Bench token each of their wallets
       // owns: none.
       expect(figuresReads).toBe(3);
-      expect(asked.slice(7).sort()).toEqual([
+      expect(asked.slice(6).sort()).toEqual([
         "getMultipleAccounts",
         "getMultipleAccounts",
         "getProgramAccounts",
@@ -2684,12 +2682,10 @@ describe("a token's trusted sale, for its routes", () => {
       projected: { tokens: "405637990298" },
     });
     // The token's state, with every listed sale's in one request, beside
-    // the line; in it, the settings and Bench's DLMM Pro settings, which
-    // the settings send launches to, and the owner's token state for
-    // whoever tells whose wallet that is.
+    // the line; in it, Bench's DLMM Pro settings, which hold the template,
+    // and the owner's token state for whoever tells whose wallet that is.
     expect(s.chain.requests).toEqual([[written.state]]);
     expect(s.methods().sort()).toEqual([
-      "getAccountInfo",
       "getAccountInfo",
       "getMultipleAccounts",
     ]);
@@ -3013,15 +3009,14 @@ describe("a token's trusted sale, for its routes", () => {
       s.methods().filter((one) => one === method).length;
     // The sales' token states once, beside the line.
     expect(s.chain.requests).toEqual([[sale.state]]);
-    // The settings once, and Bench's DLMM Pro settings, which they send
-    // launches to, once.
-    expect(count("getAccountInfo")).toBe(2);
+    // Bench's DLMM Pro settings, which hold the template, once.
+    expect(count("getAccountInfo")).toBe(1);
     // The search for the sale's tickets once.
     expect(count("getProgramAccounts")).toBe(1);
     // The read of the tickets it found, the owner's token state, and the
     // depositors' token states: once each.
     expect(count("getMultipleAccounts")).toBe(3);
-    expect(s.node.calls).toHaveLength(6);
+    expect(s.node.calls).toHaveLength(5);
     // None of the four wallets owns a token the chain shows for it but the
     // owner's own: the database was asked once, about that one.
     expect(s.state.memberReads).toEqual([[sale.owner]]);

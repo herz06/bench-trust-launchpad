@@ -246,7 +246,7 @@ pub(super) fn verify_registered_approval(
     verify_webauthn(&message, challenge, &approval.client_data, origin)
 }
 
-/// The passkey step of a pull of `mint`, on either AMM
+/// The passkey step of a pull of `mint`
 /// (`docs/creator-withdrawal-model.md`, Pull without warning 1): a recovery
 /// that has matured is applied first, so a replaced key can't approve; then
 /// one of the owner's registered keys must have approved exactly this pull,

@@ -254,7 +254,8 @@ mod tests {
 
     use super::*;
     use crate::dlmm_pro;
-    use crate::fee_schedule::{is_fee_step, FEE_FLOOR_MARKET_CAP, FEE_MODE_MARKET_CAP_LINEAR};
+    use super::super::layout::BASE_FEE_MARKET_CAP_LINEAR;
+    use crate::fee_schedule::{is_fee_step, FEE_FLOOR_MARKET_CAP};
     use serde_json::Value;
 
     fn vectors() -> Value {
@@ -390,7 +391,7 @@ mod tests {
     #[test]
     fn the_planned_template_is_100_sol_at_spacing_32() {
         // `docs/dlmm-pro.md`, section 2, item 1.
-        let exact = 1_272_946_276_726_963_957; // DAMM v2's starting price for 100 SOL
+        let exact = 1_272_946_276_726_963_957; // the exact starting price for 100 SOL
         assert!(is_floor_tick(exact, 32, -53_472));
         assert!(is_floor_tick(exact, 64, -53_504));
         let floor = sqrt_price_at_tick(-53_472).unwrap();
@@ -521,7 +522,7 @@ mod tests {
         let cases = v["feeData"].as_array().unwrap();
         assert!(!cases.is_empty());
         for entry in cases {
-            assert_eq!(number(&entry["baseFeeMode"]), i64::from(FEE_MODE_MARKET_CAP_LINEAR));
+            assert_eq!(number(&entry["baseFeeMode"]), i64::from(BASE_FEE_MARKET_CAP_LINEAR));
             assert_eq!(big(&entry["cliffFeeNumerator"]), u128::from(FEE_CLIFF_NUMERATOR));
             assert_eq!(big(&entry["reductionFactor"]), u128::from(FEE_REDUCTION_FACTOR));
             assert_eq!(number(&entry["schedulerExpirationDuration"]), i64::from(FEE_SCHEDULER_EXPIRATION));
@@ -529,6 +530,49 @@ mod tests {
             let step = number(&entry["sqrtPriceStepBps"]) as u32;
             let hex: String = base_fee_data(step).iter().map(|byte| format!("{byte:02x}")).collect();
             assert_eq!(hex, entry["data"].as_str().unwrap(), "step {step}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    //! The liquidity a token amount makes, against its formula in exact
+    //! integers of any size (step 10, part 2; the settings and the
+    //! reference integer are in `crate::properties`).
+
+    use super::*;
+    use crate::properties::{settings, wide, Big};
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(settings(1_000))]
+
+        /// `floor(floor(tokens * floor * top / (top - floor)) / 2^64)`
+        /// wherever the product stays inside 256 bits and the first
+        /// quotient inside 128, and `None` only where one of them doesn't.
+        #[test]
+        fn the_liquidity_of_a_token_amount_is_the_formula_s(
+            tokens in prop_oneof![0u64..=TOTAL_SUPPLY, any::<u64>()],
+            // DLMM Pro's prices lie between about 2^32 and 2^96; wider ones too.
+            floor in prop_oneof![(1u128 << 32)..(1u128 << 96), 1u128..(1u128 << 70), 1u128..=u128::MAX / 2],
+            width in prop_oneof![1u128..(1u128 << 96), 1u128..1_000_000, 1u128..=u128::MAX / 2],
+        ) {
+            let top = floor + width;
+            let product = Big::from_u128(floor)
+                .mul(&Big::from_u128(top))
+                .mul(&Big::from_u128(u128::from(tokens)));
+            let (quotient, _) = product.div_u128(width);
+            let expected = (product.bits() <= 256)
+                .then(|| quotient.to_u128())
+                .flatten()
+                .map(|scaled| scaled >> 64);
+            prop_assert_eq!(token_only_liquidity(tokens, floor, top), expected);
+        }
+
+        #[test]
+        fn an_empty_or_upside_down_range_has_no_liquidity(tokens in any::<u64>(), a in wide(), b in wide()) {
+            let (high, low) = if a >= b { (a, b) } else { (b, a) };
+            prop_assert_eq!(token_only_liquidity(tokens, high, low), None);
         }
     }
 }

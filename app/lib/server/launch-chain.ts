@@ -256,13 +256,15 @@ export async function readLaunchRecord(
   return data ? getLaunchRecordDecoder().decode(data) : null;
 }
 
-/** The program's global settings, as far as the launch and the payout read them. */
+/**
+ * The program's global settings, as far as the close, the launch and the
+ * payout read them. The template, with the starting market cap, is in
+ * Bench's DLMM Pro settings (`readDlmmSettings`).
+ */
 export type LaunchSettings = {
   /** Bench's payer as the settings name it: the tickets' rent goes back to it. */
   benchPayer: Address;
   launchesOpen: boolean;
-  /** The template's M0 in lamports; 0 while the template isn't set. */
-  startingMarketCap: bigint;
 };
 
 /** The launch settings, read at "confirmed"; null if the global settings don't exist. */
@@ -270,27 +272,6 @@ export async function readLaunchSettings(
   reader: Pick<AccountReader, "getAccount">,
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): Promise<LaunchSettings | null> {
-  return (
-    (await readLaunchConfiguration(reader, programAddress))?.settings ?? null
-  );
-}
-
-/**
- * The launch settings with the switch the program still keeps for where
- * new launches go, from one read of the global settings: `launchAmm`, as
- * `set_launch_amm` last set it. A launch on DLMM Pro goes through only
- * where it is `AMM_DLMM_PRO`. Null if the global settings don't exist.
- */
-export type LaunchConfiguration = {
-  settings: LaunchSettings;
-  launchAmm: number;
-};
-
-/** The launch configuration, read at "confirmed"; null if the global settings don't exist. */
-export async function readLaunchConfiguration(
-  reader: Pick<AccountReader, "getAccount">,
-  programAddress: Address = BENCH_PROGRAM_ADDRESS
-): Promise<LaunchConfiguration | null> {
   const [address] = await findGlobalPda({ programAddress });
   const data = await readProgramAccount(
     reader,
@@ -302,20 +283,16 @@ export async function readLaunchConfiguration(
   if (!data) return null;
   const global = getGlobalDecoder().decode(data);
   return {
-    settings: {
-      benchPayer: global.benchPayer,
-      launchesOpen: global.launchesOpen,
-      startingMarketCap: global.startingMarketCap,
-    },
-    launchAmm: global.launchAmm,
+    benchPayer: global.benchPayer,
+    launchesOpen: global.launchesOpen,
   };
 }
 
 /**
- * Bench's DLMM Pro settings (`["dlmm_settings"]`: the DLMM Pro template),
- * read at "confirmed"; null until the admin has set one. Whether they are
- * complete and match today's starting market cap is
- * app/lib/dlmm/bench-settings.ts's to say.
+ * Bench's DLMM Pro settings (`["dlmm_settings"]`: the template, with the
+ * starting market cap), read at "confirmed"; null until the admin has set
+ * one. Whether they hold a template is app/lib/dlmm/bench-settings.ts's to
+ * say.
  */
 export async function readDlmmSettings(
   reader: Pick<AccountReader, "getAccount">,

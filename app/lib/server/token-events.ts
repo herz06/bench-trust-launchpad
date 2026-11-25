@@ -4,6 +4,7 @@ import {
   BENCH_PROGRAM_ADDRESS,
   DLMM_LAUNCH_DISCRIMINATOR,
 } from "../../generated/bench";
+import { launchStepAccount } from "../dlmm/launch-steps";
 import { readBenchActions } from "./program-actions";
 import type {
   BenchAction,
@@ -183,17 +184,17 @@ export const SLOT_READ_AS_BLOCK_ABOVE = 16;
 export const LAUNCH_CLOCK_SLACK_SECONDS = 2n;
 /**
  * The place of the launch record among the accounts of `dlmm_launch`, the
- * instruction that creates it (the generated client has the same order; the
- * tests hold the two together).
+ * instruction that creates it, in today's build (the generated client has
+ * the same order; the tests hold the two together). The previous build's
+ * launch named it one place further (app/lib/dlmm/launch-steps.ts).
  */
-export const DLMM_LAUNCH_RECORD_AT = 4;
+export const DLMM_LAUNCH_RECORD_AT = 3;
 
-/** Bench's instructions that create a launch record, with its place among their accounts. */
-const LAUNCHES = [
-  { discriminator: DLMM_LAUNCH_DISCRIMINATOR, recordAt: DLMM_LAUNCH_RECORD_AT },
-] as const;
-
-/** Whether a transaction is the one in which Bench's `dlmm_launch` created `launchRecord`. */
+/**
+ * Whether a transaction is the one in which Bench's `dlmm_launch` created
+ * `launchRecord`, sent by today's build or by the previous one: the history
+ * of a token launched before the upgrade holds the previous build's.
+ */
 export function createdLaunchRecord(
   transaction: Pick<WatchTransaction, "failed" | "instructions">,
   launchRecord: Address,
@@ -203,11 +204,11 @@ export function createdLaunchRecord(
   return transaction.instructions.some(
     (instruction) =>
       instruction.programAddress === programAddress &&
-      LAUNCHES.some(
-        ({ discriminator, recordAt }) =>
-          discriminator.every((byte, at) => instruction.data[at] === byte) &&
-          instruction.accounts[recordAt] === launchRecord
-      )
+      DLMM_LAUNCH_DISCRIMINATOR.every(
+        (byte, at) => instruction.data[at] === byte
+      ) &&
+      launchStepAccount(instruction.accounts, DLMM_LAUNCH_RECORD_AT) ===
+        launchRecord
   );
 }
 

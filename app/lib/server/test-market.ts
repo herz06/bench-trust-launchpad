@@ -6,15 +6,12 @@ import {
 } from "@solana/kit";
 import {
   BENCH_PROGRAM_ADDRESS,
-  findGlobalPda,
   findTokenStatePda,
-  getGlobalEncoder,
   getTicketEncoder,
   getTokenStateEncoder,
   SalePhase,
   TICKET_SEED,
 } from "../../generated/bench";
-import { launchTemplate } from "../launch-template";
 import { rentFor, type FakeChain } from "./test-token-chain";
 
 /**
@@ -24,8 +21,9 @@ import { rentFor, type FakeChain } from "./test-token-chain";
  *
  * And what a token's page reads while its trusted sale runs
  * (sale-book.test.ts, market-runtime.test.ts): the token's state where the
- * program keeps it, in whatever phase, the tickets of its depositors, and
- * the program's settings with a launch template.
+ * program keeps it, in whatever phase, and the tickets of its depositors.
+ * The program's settings with a launch template are test-dlmm-market.ts'
+ * (writeDlmmWorldSettings).
  */
 
 export const SOL = 1_000_000_000n;
@@ -86,8 +84,6 @@ export function writeTokenState(
 }
 
 // ---------------------------------------------------------------- a token's trusted sale
-
-const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 
 /** The wallet that test token `number`'s state names as its owner. */
 export const saleOwner = (number: number): Address => addressOf(5, number);
@@ -192,57 +188,6 @@ export async function writeTicket(
       lastApprovalExpiresAt: 1_800_000_400n,
       bump,
       reserved: new Uint8Array(32),
-    })
-  );
-  chain.set({
-    address,
-    owner: programAddress,
-    lamports: rentFor(data.length),
-    executable: false,
-    data,
-  });
-  return address;
-}
-
-/**
- * Writes the program's global settings onto `chain` with the launch
- * template of `startingMarketCap` lamports (default: 50 SOL, the template
- * until 2026-11-19; the docs' is 100 SOL since), as
- * `set_template` leaves them; 0 for settings without a template. Returns
- * the settings' address.
- */
-export async function writeSettings(
-  chain: FakeChain,
-  fields: { startingMarketCap?: bigint; programAddress?: Address } = {}
-): Promise<Address> {
-  const programAddress = fields.programAddress ?? BENCH_PROGRAM_ADDRESS;
-  const startingMarketCap = fields.startingMarketCap ?? M0;
-  const template =
-    startingMarketCap > 0n ? launchTemplate(startingMarketCap) : null;
-  const [address, bump] = await findGlobalPda({ programAddress });
-  const data = Uint8Array.from(
-    getGlobalEncoder().encode({
-      admin: addressOf(6, 1),
-      passkeyOriginLen: 0,
-      passkeyOrigin: new Uint8Array(64),
-      bump,
-      benchPayer: addressOf(6, 2),
-      approvalSigner: addressOf(6, 3),
-      launchesOpen: template !== null,
-      templateFrozen: false,
-      dammConfig: template ? addressOf(6, 4) : SYSTEM_PROGRAM,
-      startingMarketCap,
-      sqrtMinPrice: template?.sqrtMinPrice ?? 0n,
-      launchLiquidity: template?.launchLiquidity ?? 0n,
-      feeSqrtPriceStepBps: template?.feeSqrtPriceStepBps ?? 0,
-      treasury: template ? addressOf(6, 5) : SYSTEM_PROGRAM,
-      benchFeesBump: 0,
-      // No payer waits to confirm: unset reads as the zero address.
-      pendingBenchPayer: SYSTEM_PROGRAM,
-      // No admin waits to confirm either.
-      pendingAdmin: SYSTEM_PROGRAM,
-      launchAmm: 0,
-      reserved: new Uint8Array(16),
     })
   );
   chain.set({

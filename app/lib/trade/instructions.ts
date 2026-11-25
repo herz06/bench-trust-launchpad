@@ -187,9 +187,9 @@ function tipOf(
 
 /**
  * Refuses a trade's amount or minimum that isn't between 1 and the largest
- * u64, with a RangeError: before anything of the trade is built, on either
- * AMM. A minimum of 0 would let the program take the member's SOL or
- * tokens and give nothing back.
+ * u64, with a RangeError, before anything of the trade is built. A minimum
+ * of 0 would let the program take the member's SOL or tokens and give
+ * nothing back.
  */
 export function assertTradeAmounts(
   input: Pick<TradeInput, "amountIn" | "minimumOut">

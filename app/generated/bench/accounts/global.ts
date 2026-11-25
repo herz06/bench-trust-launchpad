@@ -23,12 +23,6 @@ import {
   getBytesEncoder,
   getStructDecoder,
   getStructEncoder,
-  getU128Decoder,
-  getU128Encoder,
-  getU32Decoder,
-  getU32Encoder,
-  getU64Decoder,
-  getU64Encoder,
   getU8Decoder,
   getU8Encoder,
   transformEncoder,
@@ -89,32 +83,22 @@ export type Global = {
    * sale only while it's on. A Global from before this field reads as off.
    */
   launchesOpen: boolean;
-  /** Once set (`freeze_template`), the template below can't change again. */
+  /**
+   * Once set (`freeze_template`), the template (`DlmmSettings`) can't
+   * change again.
+   */
   templateFrozen: boolean;
   /**
-   * Bench's dedicated DAMM v2 config, whose pool creator authority is this
-   * program's PDA `["damm_pool_creator"]`. All zero (unset) until the admin
-   * sets it with `set_damm_config`.
+   * Retired. These 76 bytes held the settings of Meteora DAMM v2, the AMM
+   * this program launched tokens on before DLMM Pro became its only one:
+   * DAMM v2's config, and a template of its own. The program never reads
+   * them, and it writes back what it read, so an account from that time
+   * keeps its bytes. All zero in an account created since. They are not
+   * room for new settings: `reserved` below is. 76 bytes are what those
+   * fields took (an address, a u64, two u128 and a u32), so every field
+   * after them is where it was.
    */
-  dammConfig: Address;
-  /** The template's starting market cap M0, in lamports. 0 while unset. */
-  startingMarketCap: bigint;
-  /**
-   * The starting price as DAMM v2 stores it: floor(sqrt(M0 / supply) * 2^64),
-   * in lamports per base unit. Checked against M0 when it's set.
-   */
-  sqrtMinPrice: bigint;
-  /**
-   * Liquidity of the token-only launch position holding the full supply
-   * between `sqrt_min_price` and DAMM v2's maximum price. Computed by the
-   * program when the template is set.
-   */
-  launchLiquidity: bigint;
-  /**
-   * The fee scheduler's `sqrt_price_step_bps`, derived from M0
-   * (`docs/fee-schedule.md`). Checked against M0 when it's set.
-   */
-  feeSqrtPriceStepBps: number;
+  retired: ReadonlyUint8Array;
   /**
    * Where `sweep_treasury` sends Bench's share of the fees; a multisig on
    * mainnet. All zero (unset) until the admin sets it with `set_treasury`;
@@ -137,11 +121,10 @@ export type Global = {
    */
   pendingAdmin: Address;
   /**
-   * The AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
-   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a Global from
-   * before reads as DAMM v2.
+   * Retired, as `retired` above: the byte that said which of two AMMs new
+   * launches went to. Never read.
    */
-  launchAmm: number;
+  retiredSwitch: number;
   /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
@@ -180,32 +163,22 @@ export type GlobalArgs = {
    * sale only while it's on. A Global from before this field reads as off.
    */
   launchesOpen: boolean;
-  /** Once set (`freeze_template`), the template below can't change again. */
+  /**
+   * Once set (`freeze_template`), the template (`DlmmSettings`) can't
+   * change again.
+   */
   templateFrozen: boolean;
   /**
-   * Bench's dedicated DAMM v2 config, whose pool creator authority is this
-   * program's PDA `["damm_pool_creator"]`. All zero (unset) until the admin
-   * sets it with `set_damm_config`.
+   * Retired. These 76 bytes held the settings of Meteora DAMM v2, the AMM
+   * this program launched tokens on before DLMM Pro became its only one:
+   * DAMM v2's config, and a template of its own. The program never reads
+   * them, and it writes back what it read, so an account from that time
+   * keeps its bytes. All zero in an account created since. They are not
+   * room for new settings: `reserved` below is. 76 bytes are what those
+   * fields took (an address, a u64, two u128 and a u32), so every field
+   * after them is where it was.
    */
-  dammConfig: Address | HasAddress;
-  /** The template's starting market cap M0, in lamports. 0 while unset. */
-  startingMarketCap: number | bigint;
-  /**
-   * The starting price as DAMM v2 stores it: floor(sqrt(M0 / supply) * 2^64),
-   * in lamports per base unit. Checked against M0 when it's set.
-   */
-  sqrtMinPrice: number | bigint;
-  /**
-   * Liquidity of the token-only launch position holding the full supply
-   * between `sqrt_min_price` and DAMM v2's maximum price. Computed by the
-   * program when the template is set.
-   */
-  launchLiquidity: number | bigint;
-  /**
-   * The fee scheduler's `sqrt_price_step_bps`, derived from M0
-   * (`docs/fee-schedule.md`). Checked against M0 when it's set.
-   */
-  feeSqrtPriceStepBps: number;
+  retired: ReadonlyUint8Array;
   /**
    * Where `sweep_treasury` sends Bench's share of the fees; a multisig on
    * mainnet. All zero (unset) until the admin sets it with `set_treasury`;
@@ -228,11 +201,10 @@ export type GlobalArgs = {
    */
   pendingAdmin: Address | HasAddress;
   /**
-   * The AMM new launches go to: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
-   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a Global from
-   * before reads as DAMM v2.
+   * Retired, as `retired` above: the byte that said which of two AMMs new
+   * launches went to. Never read.
    */
-  launchAmm: number;
+  retiredSwitch: number;
   /**
    * Room for later steps' settings, so they can be added without resizing
    * the account. All zero for now.
@@ -253,16 +225,12 @@ export function getGlobalEncoder(): FixedSizeEncoder<GlobalArgs> {
       ["approvalSigner", getAddressEncoder()],
       ["launchesOpen", getBooleanEncoder()],
       ["templateFrozen", getBooleanEncoder()],
-      ["dammConfig", getAddressEncoder()],
-      ["startingMarketCap", getU64Encoder()],
-      ["sqrtMinPrice", getU128Encoder()],
-      ["launchLiquidity", getU128Encoder()],
-      ["feeSqrtPriceStepBps", getU32Encoder()],
+      ["retired", fixEncoderSize(getBytesEncoder(), 76)],
       ["treasury", getAddressEncoder()],
       ["benchFeesBump", getU8Encoder()],
       ["pendingBenchPayer", getAddressEncoder()],
       ["pendingAdmin", getAddressEncoder()],
-      ["launchAmm", getU8Encoder()],
+      ["retiredSwitch", getU8Encoder()],
       ["reserved", fixEncoderSize(getBytesEncoder(), 16)],
     ]),
     (value) => ({ ...value, discriminator: GLOBAL_DISCRIMINATOR })
@@ -281,16 +249,12 @@ export function getGlobalDecoder(): FixedSizeDecoder<Global> {
     ["approvalSigner", getAddressDecoder()],
     ["launchesOpen", getBooleanDecoder()],
     ["templateFrozen", getBooleanDecoder()],
-    ["dammConfig", getAddressDecoder()],
-    ["startingMarketCap", getU64Decoder()],
-    ["sqrtMinPrice", getU128Decoder()],
-    ["launchLiquidity", getU128Decoder()],
-    ["feeSqrtPriceStepBps", getU32Decoder()],
+    ["retired", fixDecoderSize(getBytesDecoder(), 76)],
     ["treasury", getAddressDecoder()],
     ["benchFeesBump", getU8Decoder()],
     ["pendingBenchPayer", getAddressDecoder()],
     ["pendingAdmin", getAddressDecoder()],
-    ["launchAmm", getU8Decoder()],
+    ["retiredSwitch", getU8Decoder()],
     ["reserved", fixDecoderSize(getBytesDecoder(), 16)],
   ]);
 }

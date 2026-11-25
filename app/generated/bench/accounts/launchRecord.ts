@@ -63,9 +63,12 @@ export type LaunchRecord = {
   discriminator: ReadonlyUint8Array;
   /** The token's mint. */
   mint: Address;
-  /** The token's DAMM v2 pool, created through Bench's config. */
+  /**
+   * The token's pool on Meteora DLMM Pro: the launch pool of the token
+   * and wrapped SOL.
+   */
   pool: Address;
-  /** The program-owned position (its NFT belongs to the token state). */
+  /** The program's position (its NFT belongs to the token state). */
   position: Address;
   /** Unix time of the launch. */
   launchedAt: bigint;
@@ -79,12 +82,17 @@ export type LaunchRecord = {
   bump: number;
   /** Bump of the payout vault `["payout_vault", mint]`. */
   payoutVaultBump: number;
-  /** Bump of the position NFT mint `["position_nft_mint", mint]`. */
+  /**
+   * Bump of the mint of the position's NFT,
+   * `["dlmm_position_nft_mint", mint]`.
+   */
   positionNftMintBump: number;
   /**
-   * A pull's price drop didn't reach the pool's minimum price, so its
-   * restart is still owed: `reseed` does it, and until then `withdraw_all`
-   * is refused. A record from before this field existed reads as false.
+   * False in every record this program creates, and never read: a pull
+   * leaves no restart owed. The byte is from the time the program also
+   * launched on Meteora DAMM v2, where a pull could leave one, and a
+   * retired token's record may hold 1 here. It stays so that the fields
+   * after it keep their place.
    */
   restartPending: boolean;
   /** Pulls so far. */
@@ -92,9 +100,11 @@ export type LaunchRecord = {
   /** Unix time of the last pull; 0 before the first. */
   lastPullAt: bigint;
   /**
-   * The AMM the token's pool is on: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
-   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a record from
-   * before reads as DAMM v2.
+   * The AMM the token's pool is on: `AMM_DLMM_PRO` in every record this
+   * program creates. A token that launched on Meteora DAMM v2, while the
+   * program also launched there, holds 0 here. Such a token is retired
+   * (devnet has some; mainnet none): every instruction that touches a
+   * pool refuses its record (`WrongAmm`).
    */
   amm: number;
   /** Room for later steps. All zero for now. */
@@ -104,9 +114,12 @@ export type LaunchRecord = {
 export type LaunchRecordArgs = {
   /** The token's mint. */
   mint: Address | HasAddress;
-  /** The token's DAMM v2 pool, created through Bench's config. */
+  /**
+   * The token's pool on Meteora DLMM Pro: the launch pool of the token
+   * and wrapped SOL.
+   */
   pool: Address | HasAddress;
-  /** The program-owned position (its NFT belongs to the token state). */
+  /** The program's position (its NFT belongs to the token state). */
   position: Address | HasAddress;
   /** Unix time of the launch. */
   launchedAt: number | bigint;
@@ -120,12 +133,17 @@ export type LaunchRecordArgs = {
   bump: number;
   /** Bump of the payout vault `["payout_vault", mint]`. */
   payoutVaultBump: number;
-  /** Bump of the position NFT mint `["position_nft_mint", mint]`. */
+  /**
+   * Bump of the mint of the position's NFT,
+   * `["dlmm_position_nft_mint", mint]`.
+   */
   positionNftMintBump: number;
   /**
-   * A pull's price drop didn't reach the pool's minimum price, so its
-   * restart is still owed: `reseed` does it, and until then `withdraw_all`
-   * is refused. A record from before this field existed reads as false.
+   * False in every record this program creates, and never read: a pull
+   * leaves no restart owed. The byte is from the time the program also
+   * launched on Meteora DAMM v2, where a pull could leave one, and a
+   * retired token's record may hold 1 here. It stays so that the fields
+   * after it keep their place.
    */
   restartPending: boolean;
   /** Pulls so far. */
@@ -133,9 +151,11 @@ export type LaunchRecordArgs = {
   /** Unix time of the last pull; 0 before the first. */
   lastPullAt: number | bigint;
   /**
-   * The AMM the token's pool is on: `AMM_DAMM_V2` or `AMM_DLMM_PRO`
-   * (`docs/dlmm-pro.md`). Taken from the reserved room, so a record from
-   * before reads as DAMM v2.
+   * The AMM the token's pool is on: `AMM_DLMM_PRO` in every record this
+   * program creates. A token that launched on Meteora DAMM v2, while the
+   * program also launched there, holds 0 here. Such a token is retired
+   * (devnet has some; mainnet none): every instruction that touches a
+   * pool refuses its record (`WrongAmm`).
    */
   amm: number;
   /** Room for later steps. All zero for now. */

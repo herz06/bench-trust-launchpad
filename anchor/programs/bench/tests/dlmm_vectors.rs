@@ -68,7 +68,7 @@ fn seeded(what: &str) -> Keypair {
 /// to run.
 fn open_sale(seed: &str, number: u32) -> Launchpad {
     let mut env = Env::tokens();
-    load_damm(&mut env);
+    add_native_mint(&mut env);
     let approver = Keypair::new_from_array(sha256(b"bench-test-approval-key"));
     let admin = env.admin.insecure_clone();
     ok(env.send(&[set_approval_signer_ix(&admin.pubkey(), &approver.pubkey())], &[&admin]));
@@ -87,12 +87,7 @@ fn open_sale(seed: &str, number: u32) -> Launchpad {
 /// under the planned template: one deposit per amount.
 fn closed(seed: &str, number: u32, deposits: &[u64]) -> Launchpad {
     let mut pad = open_sale(seed, number);
-    pad.open_launches_at_100_sol();
-    load_dlmm_program(&mut pad.env);
-    let admin = pad.env.admin.insecure_clone();
-    let a = admin.pubkey();
-    ok(pad.env.send(&[planned_dlmm_template_ix(&a)], &[&admin]));
-    ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
+    pad.open_launches();
     for amount in deposits {
         pad.deposit(*amount);
     }

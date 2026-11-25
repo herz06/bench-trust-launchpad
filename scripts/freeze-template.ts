@@ -5,7 +5,7 @@
  * before the public mainnet launch).
  *
  * THIS CAN'T BE UNDONE, on any cluster, so the script refuses to run without
- * `--irreversible`. It needs the template (set-template.ts).
+ * `--irreversible`. It needs the template (set-dlmm-template.ts).
  *
  *   bun scripts/freeze-template.ts <rpc-url> <admin-keypair.json> --irreversible
  *
@@ -17,9 +17,11 @@ import { getFreezeTemplateInstructionAsync } from "../app/generated/bench";
 import {
   launchSettings,
   loadKeypair,
+  readDlmmSettings,
   readGlobal,
   readGlobalAsAdmin,
   sendAdminInstruction,
+  templateProblem,
 } from "./lib/admin-transaction";
 
 const [rpcUrl, keypairPath, flag] = process.argv.slice(2);
@@ -36,8 +38,8 @@ const admin = await loadKeypair(keypairPath);
 const before = await readGlobalAsAdmin(rpc, admin.address);
 if (before.data.templateFrozen)
   throw new Error("the template is already frozen");
-if (before.data.startingMarketCap === 0n)
-  throw new Error("the template isn't set: run scripts/set-template.ts first");
+const problem = templateProblem(await readDlmmSettings(rpc));
+if (problem) throw new Error(problem);
 
 const signature = await sendAdminInstruction(
   rpc,

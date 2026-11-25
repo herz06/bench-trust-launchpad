@@ -698,7 +698,7 @@ export async function relayPull(
   // bench_payer only lends: it ends where it began, or higher by exactly
   // what others had sent to the addresses it lent rent for.
   const { pullWsol } = await findPullAccounts(
-    { owner: wallet, mint: state.mint, pool: record.pool },
+    { owner: wallet, mint: state.mint },
     { programAddress }
   );
   let movement;

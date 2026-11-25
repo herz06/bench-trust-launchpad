@@ -5,10 +5,9 @@
  *
  * THIS CAN'T BE UNDONE. No instruction turns the switch off again, on any
  * cluster, so the script refuses to run without `--irreversible`. It needs
- * the DAMM v2 config (set-damm-config.ts), the template (set-template.ts) and
- * the treasury (set-treasury.ts): setting the treasury creates the account
- * Bench's half of the fees collects in, which must exist before a token can
- * go live.
+ * the template (set-dlmm-template.ts) and the treasury (set-treasury.ts):
+ * setting the treasury creates the account Bench's half of the fees
+ * collects in, which must exist before a token can go live.
  *
  *   bun scripts/open-launches.ts <rpc-url> <admin-keypair.json> --irreversible
  *
@@ -20,9 +19,11 @@ import { getOpenLaunchesInstructionAsync } from "../app/generated/bench";
 import {
   launchSettings,
   loadKeypair,
+  readDlmmSettings,
   readGlobal,
   readGlobalAsAdmin,
   sendAdminInstruction,
+  templateProblem,
   ZERO_ADDRESS,
 } from "./lib/admin-transaction";
 
@@ -39,12 +40,8 @@ const rpc = createSolanaRpc(rpcUrl);
 const admin = await loadKeypair(keypairPath);
 const before = await readGlobalAsAdmin(rpc, admin.address);
 if (before.data.launchesOpen) throw new Error("launches are already open");
-if (before.data.dammConfig === ZERO_ADDRESS)
-  throw new Error(
-    "the DAMM v2 config isn't set: run scripts/set-damm-config.ts first"
-  );
-if (before.data.startingMarketCap === 0n)
-  throw new Error("the template isn't set: run scripts/set-template.ts first");
+const problem = templateProblem(await readDlmmSettings(rpc));
+if (problem) throw new Error(problem);
 if (before.data.treasury === ZERO_ADDRESS)
   throw new Error("the treasury isn't set: run scripts/set-treasury.ts first");
 

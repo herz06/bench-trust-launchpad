@@ -3,9 +3,8 @@
 //! restart, Pull without warning).
 //!
 //! One instruction, and no transaction before it: the passkey's approval is
-//! the instruction directly before this one, in the same transaction. The
-//! passkey step and the payout are DAMM v2's pull's, the same functions. In
-//! between:
+//! the instruction directly before this one, in the same transaction
+//! (`pull_keys::approve_pull`). Between the passkey step and the payout:
 //! 1. the position's fees, claimed and split 50/50 with Bench;
 //! 2. everything out of the position: tokens into the token vault, SOL out;
 //! 3. a buy order at the floor, for the length of this instruction, paid
@@ -21,8 +20,8 @@
 //! 8. the payout (`sol::pay_out_pull`): the rent back to whoever lent it,
 //!    Bench's half of the fees to Bench, everything else to the owner.
 //!
-//! So no restart is ever owed: the launch record's `restart_pending` stays
-//! false, and there is no `reseed`.
+//! So a pull leaves nothing owed: it ends on the floor with the tokens back
+//! in the position, or it fails whole. No later instruction finishes one.
 //!
 //! What Bench holds DLMM Pro to, and what it leaves to it. After each call
 //! nothing has left the token vault or the wrapped-SOL account beyond what
@@ -64,8 +63,10 @@
 //! there is, unless holders already own all but a sliver of the supply
 //! (`docs/dlmm-pro.md`, section 2, item 6).
 //!
-//! The two payments that can't always be made are DAMM v2's pull's
-//! (`sol::pay_out_pull`).
+//! Two payments can't always be made, and neither stops a pull
+//! (`sol::pay_out_pull`): Bench's half when it wouldn't bring `bench_fees` to
+//! its rent minimum, and the owner's payout when their wallet would end
+//! below its own.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{self, CloseAccount, Mint, Token, TokenAccount};
@@ -330,8 +331,8 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
                 .checked_sub(after_sale.0)
                 .ok_or(BenchError::Overflow)?;
 
-            // 6. Exactly on the floor, or the whole pull fails: there is no
-            //    `reseed` to finish it later.
+            // 6. Exactly on the floor, or the whole pull fails: nothing
+            //    could finish it later.
             require!(
                 BenchPool::read(&pool_info)?.sqrt_price == floor_sqrt_price,
                 BenchError::DlmmNotOnFloor
@@ -410,7 +411,7 @@ pub fn handle_dlmm_withdraw_all<'c, 'info>(
     // The SOL vault keeps its own rent minimum; the wrapped-SOL account's rent
     // goes back to whoever lent it, Bench's half of the fees to `bench_fees`
     // (the odd lamport is the owner's), and the rest to the owner, if their
-    // wallet can take it (`sol::pay_out_pull`, shared with DAMM v2's pull).
+    // wallet can take it (`sol::pay_out_pull`).
     let PullPayout {
         bench_fees,
         paid,
@@ -556,28 +557,31 @@ pub struct DlmmWithdrawAll<'info> {
     /// CHECK: the tick array of the top (the record's).
     #[account(mut, address = dlmm_pool.tick_array_upper @ BenchError::WrongDlmmAccount)]
     pub tick_array_upper: UncheckedAccount<'info>,
-    /// CHECK: the pool's tick array bitmap extension, which may not exist:
-    /// passed on only if the pool says it has one, and checked then
+    /// The pool's tick array bitmap extension, which may not exist: passed
+    /// on only if the pool says it has one, and checked then
     /// (`layout::bitmap_extension_of`).
+    /// CHECK: held to the pool's own when it is passed on.
     #[account(mut)]
     pub bitmap_extension: UncheckedAccount<'info>,
-    /// CHECK: the mint of the temporary order's NFT, a program address: DLMM
-    /// Pro creates it inside the pull and closes it again, signed for by
-    /// seeds.
+    /// The mint of the temporary order's NFT, a program address: DLMM Pro
+    /// creates it inside the pull and closes it again, signed for by seeds.
+    /// CHECK: its address is held to its seeds.
     #[account(
         mut,
         seeds = [DLMM_ORDER_NFT_MINT_SEED, token_state.mint.as_ref()],
         bump = dlmm_pool.order_nft_mint_bump
     )]
     pub order_nft_mint: UncheckedAccount<'info>,
-    /// CHECK: the account that holds that NFT for the token state, which
-    /// DLMM Pro creates and closes inside the pull. The instruction takes
-    /// only the address DLMM Pro derives for it (`layout::order_addresses`).
+    /// The account that holds that NFT for the token state, which DLMM Pro
+    /// creates and closes inside the pull. The instruction takes only the
+    /// address DLMM Pro derives for it (`layout::order_addresses`).
+    /// CHECK: its address is held to that one by the instruction.
     #[account(mut)]
     pub order_nft_account: UncheckedAccount<'info>,
-    /// CHECK: the temporary order, which DLMM Pro creates and closes inside
-    /// the pull. The instruction takes only the address DLMM Pro derives
-    /// for it from the NFT's mint (`layout::order_addresses`).
+    /// The temporary order, which DLMM Pro creates and closes inside the
+    /// pull. The instruction takes only the address DLMM Pro derives for it
+    /// from the NFT's mint (`layout::order_addresses`).
+    /// CHECK: its address is held to that one by the instruction.
     #[account(mut)]
     pub limit_order: UncheckedAccount<'info>,
     /// CHECK: DLMM Pro's pool authority (address checked).

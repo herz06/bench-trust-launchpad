@@ -41,7 +41,7 @@ import {
   type ResolvedInstructionAccount,
   type ResolvedInstructionAccountMeta,
 } from "@solana/kit/program-client-core";
-import { findDlmmSettingsPda, findGlobalPda } from "../pdas";
+import { findDlmmSettingsPda } from "../pdas";
 import { BENCH_PROGRAM_ADDRESS } from "../programs";
 
 export const DLMM_CREATE_POOL_DISCRIMINATOR: ReadonlyUint8Array =
@@ -56,7 +56,6 @@ export function getDlmmCreatePoolDiscriminatorBytes(): ReadonlyUint8Array {
 export type DlmmCreatePoolInstruction<
   TProgram extends string = typeof BENCH_PROGRAM_ADDRESS,
   TAccountPayer extends string | AccountMeta<string> = string,
-  TAccountGlobal extends string | AccountMeta<string> = string,
   TAccountDlmmSettings extends string | AccountMeta<string> = string,
   TAccountTokenState extends string | AccountMeta<string> = string,
   TAccountDlmmPool extends string | AccountMeta<string> = string,
@@ -101,9 +100,6 @@ export type DlmmCreatePoolInstruction<
         ? WritableSignerAccount<TAccountPayer> &
             AccountSignerMeta<TAccountPayer>
         : TAccountPayer,
-      TAccountGlobal extends string
-        ? ReadonlyAccount<TAccountGlobal>
-        : TAccountGlobal,
       TAccountDlmmSettings extends string
         ? ReadonlyAccount<TAccountDlmmSettings>
         : TAccountDlmmSettings,
@@ -225,7 +221,6 @@ export function getDlmmCreatePoolInstructionDataCodec(): FixedSizeCodec<
 
 export type DlmmCreatePoolAsyncInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
-  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
   TAccountDlmmSettings extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput = InstructionAccountInput,
@@ -272,7 +267,7 @@ export type DlmmCreatePoolAsyncInput<
    * Pro's accounts. Anyone; Bench's payer in practice.
    */
   payer: TAccountPayer;
-  global?: TAccountGlobal;
+  /** The template the pool is created with. */
   dlmmSettings?: TAccountDlmmSettings;
   tokenState: TAccountTokenState;
   /** The token's DLMM Pro record: created here, so this step runs once. */
@@ -298,12 +293,16 @@ export type DlmmCreatePoolAsyncInput<
    * passes the presale through the same address.)
    */
   launchWsol: TAccountLaunchWsol;
-  /** Pro, signed for by seeds. */
+  /**
+   * The position NFT's mint, a program address: created by DLMM Pro,
+   * signed for by seeds.
+   */
   positionNftMint: TAccountPositionNftMint;
   positionNftAccount: TAccountPositionNftAccount;
   position: TAccountPosition;
   /**
-   * seed, then the larger mint, then the smaller: a Bench mint sorts before
+   * The pair's launch pool, at the address DLMM Pro gives it (its seed,
+   * then the larger mint, then the smaller: a Bench mint sorts before
    * wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
    * back by the instruction.
    */
@@ -327,7 +326,6 @@ export type DlmmCreatePoolAsyncInput<
 
 export async function getDlmmCreatePoolInstructionAsync<
   TAccountPayer extends InstructionSignerInput,
-  TAccountGlobal extends InstructionAccountInput,
   TAccountDlmmSettings extends InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput,
   TAccountDlmmPool extends InstructionAccountInput,
@@ -359,7 +357,6 @@ export async function getDlmmCreatePoolInstructionAsync<
 >(
   input: DlmmCreatePoolAsyncInput<
     TAccountPayer,
-    TAccountGlobal,
     TAccountDlmmSettings,
     TAccountTokenState,
     TAccountDlmmPool,
@@ -397,10 +394,6 @@ export async function getDlmmCreatePoolInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPayer,
       InstructionAccountInputAddress<TAccountPayer>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountGlobal,
-      InstructionAccountInputAddress<TAccountGlobal>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDlmmSettings,
@@ -525,7 +518,6 @@ export async function getDlmmCreatePoolInstructionAsync<
   // Original accounts.
   const originalAccounts = {
     payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
-    global: { value: input.global ?? null, isSigner: false, isWritable: false },
     dlmmSettings: {
       value: input.dlmmSettings ?? null,
       isSigner: false,
@@ -659,9 +651,6 @@ export async function getDlmmCreatePoolInstructionAsync<
   const args = { ...input };
 
   // Resolve default values.
-  if (!accounts.global.value) {
-    accounts.global.value = await findGlobalPda({ programAddress });
-  }
   if (!accounts.dlmmSettings.value) {
     accounts.dlmmSettings.value = await findDlmmSettingsPda({ programAddress });
   }
@@ -701,7 +690,6 @@ export async function getDlmmCreatePoolInstructionAsync<
   return Object.freeze({
     accounts: [
       getAccountMeta("payer", accounts.payer),
-      getAccountMeta("global", accounts.global),
       getAccountMeta("dlmmSettings", accounts.dlmmSettings),
       getAccountMeta("tokenState", accounts.tokenState),
       getAccountMeta("dlmmPool", accounts.dlmmPool),
@@ -739,10 +727,6 @@ export async function getDlmmCreatePoolInstructionAsync<
     ResolvedInstructionAccountMeta<
       TAccountPayer,
       InstructionAccountInputAddress<TAccountPayer>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountGlobal,
-      InstructionAccountInputAddress<TAccountGlobal>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDlmmSettings,
@@ -857,7 +841,6 @@ export async function getDlmmCreatePoolInstructionAsync<
 
 export type DlmmCreatePoolInput<
   TAccountPayer extends InstructionSignerInput = InstructionSignerInput,
-  TAccountGlobal extends InstructionAccountInput = InstructionAccountInput,
   TAccountDlmmSettings extends InstructionAccountInput =
     InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput = InstructionAccountInput,
@@ -904,7 +887,7 @@ export type DlmmCreatePoolInput<
    * Pro's accounts. Anyone; Bench's payer in practice.
    */
   payer: TAccountPayer;
-  global: TAccountGlobal;
+  /** The template the pool is created with. */
   dlmmSettings: TAccountDlmmSettings;
   tokenState: TAccountTokenState;
   /** The token's DLMM Pro record: created here, so this step runs once. */
@@ -930,12 +913,16 @@ export type DlmmCreatePoolInput<
    * passes the presale through the same address.)
    */
   launchWsol: TAccountLaunchWsol;
-  /** Pro, signed for by seeds. */
+  /**
+   * The position NFT's mint, a program address: created by DLMM Pro,
+   * signed for by seeds.
+   */
   positionNftMint: TAccountPositionNftMint;
   positionNftAccount: TAccountPositionNftAccount;
   position: TAccountPosition;
   /**
-   * seed, then the larger mint, then the smaller: a Bench mint sorts before
+   * The pair's launch pool, at the address DLMM Pro gives it (its seed,
+   * then the larger mint, then the smaller: a Bench mint sorts before
    * wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
    * back by the instruction.
    */
@@ -959,7 +946,6 @@ export type DlmmCreatePoolInput<
 
 export function getDlmmCreatePoolInstruction<
   TAccountPayer extends InstructionSignerInput,
-  TAccountGlobal extends InstructionAccountInput,
   TAccountDlmmSettings extends InstructionAccountInput,
   TAccountTokenState extends InstructionAccountInput,
   TAccountDlmmPool extends InstructionAccountInput,
@@ -991,7 +977,6 @@ export function getDlmmCreatePoolInstruction<
 >(
   input: DlmmCreatePoolInput<
     TAccountPayer,
-    TAccountGlobal,
     TAccountDlmmSettings,
     TAccountTokenState,
     TAccountDlmmPool,
@@ -1028,10 +1013,6 @@ export function getDlmmCreatePoolInstruction<
   ResolvedInstructionAccountMeta<
     TAccountPayer,
     InstructionAccountInputAddress<TAccountPayer>
-  >,
-  ResolvedInstructionAccountMeta<
-    TAccountGlobal,
-    InstructionAccountInputAddress<TAccountGlobal>
   >,
   ResolvedInstructionAccountMeta<
     TAccountDlmmSettings,
@@ -1155,7 +1136,6 @@ export function getDlmmCreatePoolInstruction<
   // Original accounts.
   const originalAccounts = {
     payer: { value: input.payer ?? null, isSigner: true, isWritable: true },
-    global: { value: input.global ?? null, isSigner: false, isWritable: false },
     dlmmSettings: {
       value: input.dlmmSettings ?? null,
       isSigner: false,
@@ -1325,7 +1305,6 @@ export function getDlmmCreatePoolInstruction<
   return Object.freeze({
     accounts: [
       getAccountMeta("payer", accounts.payer),
-      getAccountMeta("global", accounts.global),
       getAccountMeta("dlmmSettings", accounts.dlmmSettings),
       getAccountMeta("tokenState", accounts.tokenState),
       getAccountMeta("dlmmPool", accounts.dlmmPool),
@@ -1363,10 +1342,6 @@ export function getDlmmCreatePoolInstruction<
     ResolvedInstructionAccountMeta<
       TAccountPayer,
       InstructionAccountInputAddress<TAccountPayer>
-    >,
-    ResolvedInstructionAccountMeta<
-      TAccountGlobal,
-      InstructionAccountInputAddress<TAccountGlobal>
     >,
     ResolvedInstructionAccountMeta<
       TAccountDlmmSettings,
@@ -1490,56 +1465,60 @@ export type ParsedDlmmCreatePoolInstruction<
      * Pro's accounts. Anyone; Bench's payer in practice.
      */
     payer: TAccountMetas[0];
-    global: TAccountMetas[1];
-    dlmmSettings: TAccountMetas[2];
-    tokenState: TAccountMetas[3];
+    /** The template the pool is created with. */
+    dlmmSettings: TAccountMetas[1];
+    tokenState: TAccountMetas[2];
     /** The token's DLMM Pro record: created here, so this step runs once. */
-    dlmmPool: TAccountMetas[4];
-    mint: TAccountMetas[5];
-    wsolMint: TAccountMetas[6];
+    dlmmPool: TAccountMetas[3];
+    mint: TAccountMetas[4];
+    wsolMint: TAccountMetas[5];
     /** Pays DLMM Pro's rent; holds lamports only inside this instruction. */
-    launchPayer: TAccountMetas[7];
+    launchPayer: TAccountMetas[6];
     /**
      * The whole supply. One base unit of it leaves for the length of DLMM
      * Pro's call and comes back; the supply itself goes in with `dlmm_launch`.
      */
-    tokenVault: TAccountMetas[8];
+    tokenVault: TAccountMetas[7];
     /**
      * One base unit of the token in `launch_payer`'s name, which DLMM Pro
      * wants to see before it creates a launch pool; closed again before the
      * instruction ends.
      */
-    launchTokens: TAccountMetas[9];
+    launchTokens: TAccountMetas[8];
     /**
      * One lamport of wrapped SOL in `launch_payer`'s name, for the same
      * reason; closed again before the instruction ends. (`dlmm_launch`
      * passes the presale through the same address.)
      */
-    launchWsol: TAccountMetas[10];
-    /** Pro, signed for by seeds. */
-    positionNftMint: TAccountMetas[11];
-    positionNftAccount: TAccountMetas[12];
-    position: TAccountMetas[13];
+    launchWsol: TAccountMetas[9];
     /**
-     * seed, then the larger mint, then the smaller: a Bench mint sorts before
+     * The position NFT's mint, a program address: created by DLMM Pro,
+     * signed for by seeds.
+     */
+    positionNftMint: TAccountMetas[10];
+    positionNftAccount: TAccountMetas[11];
+    position: TAccountMetas[12];
+    /**
+     * The pair's launch pool, at the address DLMM Pro gives it (its seed,
+     * then the larger mint, then the smaller: a Bench mint sorts before
      * wrapped SOL, `create_token` sees to that). Created by DLMM Pro; read
      * back by the instruction.
      */
-    pool: TAccountMetas[14];
-    oracle: TAccountMetas[15];
-    reserveX: TAccountMetas[16];
-    reserveY: TAccountMetas[17];
-    tickArrayLower: TAccountMetas[18];
-    tickArrayUpper: TAccountMetas[19];
-    poolAuthority: TAccountMetas[20];
-    dlmmEventAuthority: TAccountMetas[21];
-    dlmmProgram: TAccountMetas[22];
-    tokenProgram: TAccountMetas[23];
-    token2022Program: TAccountMetas[24];
-    associatedTokenProgram: TAccountMetas[25];
-    systemProgram: TAccountMetas[26];
-    eventAuthority: TAccountMetas[27];
-    program: TAccountMetas[28];
+    pool: TAccountMetas[13];
+    oracle: TAccountMetas[14];
+    reserveX: TAccountMetas[15];
+    reserveY: TAccountMetas[16];
+    tickArrayLower: TAccountMetas[17];
+    tickArrayUpper: TAccountMetas[18];
+    poolAuthority: TAccountMetas[19];
+    dlmmEventAuthority: TAccountMetas[20];
+    dlmmProgram: TAccountMetas[21];
+    tokenProgram: TAccountMetas[22];
+    token2022Program: TAccountMetas[23];
+    associatedTokenProgram: TAccountMetas[24];
+    systemProgram: TAccountMetas[25];
+    eventAuthority: TAccountMetas[26];
+    program: TAccountMetas[27];
   };
   data: DlmmCreatePoolInstructionData;
 };
@@ -1552,12 +1531,12 @@ export function parseDlmmCreatePoolInstruction<
     InstructionWithAccounts<TAccountMetas> &
     InstructionWithData<ReadonlyUint8Array>
 ): ParsedDlmmCreatePoolInstruction<TProgram, TAccountMetas> {
-  if (instruction.accounts.length < 29) {
+  if (instruction.accounts.length < 28) {
     throw new SolanaError(
       SOLANA_ERROR__PROGRAM_CLIENTS__INSUFFICIENT_ACCOUNT_METAS,
       {
         actualAccountMetas: instruction.accounts.length,
-        expectedAccountMetas: 29,
+        expectedAccountMetas: 28,
       }
     );
   }
@@ -1571,7 +1550,6 @@ export function parseDlmmCreatePoolInstruction<
     programAddress: instruction.programAddress,
     accounts: {
       payer: getNextAccount(),
-      global: getNextAccount(),
       dlmmSettings: getNextAccount(),
       tokenState: getNextAccount(),
       dlmmPool: getNextAccount(),

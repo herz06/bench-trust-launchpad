@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 36 instructions a world is built where the
+//! For each of the program's 28 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -24,9 +24,9 @@
 //!   instruction in a payer's place, which holds nothing, makes the System
 //!   Program refuse to fund an account Bench creates before Bench's own check
 //!   of the payer runs;
-//! - an account only the AMM checks (DAMM v2, or DLMM Pro where it creates
-//!   the accounts itself: the pool's in a launch's first step, the temporary
-//!   order's in a pull) must be refused by someone;
+//! - an account only DLMM Pro checks (where it creates the accounts itself:
+//!   the pool's in a launch's first step, the temporary order's in a pull)
+//!   must be refused by someone;
 //! - only the accounts named as free may take something else.
 //!
 //! Every key and address a try makes up is derived from the try itself, so a
@@ -61,8 +61,7 @@ enum Rule {
     /// Bench's program itself: an Anchor constraint or Bench's own check
     /// (or the System Program, for an account Bench creates).
     Bench,
-    /// Anyone: Bench passes the account on to the AMM (DAMM v2, or DLMM Pro
-    /// in the `dlmm_` instructions), which checks it.
+    /// Anyone: Bench passes the account on to DLMM Pro, which checks it.
     Callee,
     /// Nobody needs to: anyone may stand here (whoever pays the fee of an
     /// instruction anyone may send, or what an instruction anyone may send
@@ -179,7 +178,6 @@ fn idl_accounts() -> HashMap<String, Vec<String>> {
 
 const PROGRAMS: &[(Pubkey, &str)] = &[
     (PROGRAM_ID, "Bench"),
-    (CP_AMM, "DAMM v2"),
     (DLMM_PRO, "DLMM Pro"),
     (TOKEN_PROGRAM_ID, "SPL Token"),
     (TOKEN_2022, "Token-2022"),
@@ -429,8 +427,7 @@ impl Case {
             let rule = self.rule(name);
             let rule_label = match rule {
                 Rule::Bench => "checked by Bench",
-                Rule::Callee if self.name.starts_with("dlmm_") => "checked by DLMM Pro",
-                Rule::Callee => "checked by DAMM v2",
+                Rule::Callee => "checked by DLMM Pro",
                 Rule::Free => "free",
             };
             lines.push(format!("{name} ({rule_label})"));
@@ -541,11 +538,6 @@ fn open_world() -> (Launchpad, OtherToken) {
     open_world_on(Launchpad::new())
 }
 
-/// The same in a world whose launches go to DAMM v2.
-fn damm_open_world() -> (Launchpad, OtherToken) {
-    open_world_on(Launchpad::damm_new())
-}
-
 fn open_world_on(mut pad: Launchpad) -> (Launchpad, OtherToken) {
     pad.deposit(MIN_DEPOSIT * 10);
     pad.register_pull_key();
@@ -565,17 +557,6 @@ fn live_world() -> (Launchpad, OtherToken, Vec<Keypair>, Vec<Keypair>) {
     (pad, other, wallets, other_wallets)
 }
 
-/// The same with both tokens on DAMM v2.
-fn damm_live_world() -> (Launchpad, OtherToken, Vec<Keypair>, Vec<Keypair>) {
-    let (mut pad, wallets) = Launchpad::damm_live(&[LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL]);
-    let (other, other_wallets) = pad.damm_other_live_token(32, &[LAMPORTS_PER_SOL]);
-    let trader = pad.trader();
-    pad.buy(&trader, 3 * LAMPORTS_PER_SOL);
-    let trader = pad.as_token(&other, |pad| pad.trader());
-    pad.as_token(&other, |pad| pad.buy(&trader, 3 * LAMPORTS_PER_SOL));
-    (pad, other, wallets, other_wallets)
-}
-
 fn keys(list: &[&Keypair]) -> Vec<Keypair> {
     list.iter().map(|k| k.insecure_clone()).collect()
 }
@@ -592,20 +573,6 @@ fn admin_case(name: &'static str, env: Env, ix: Instruction) -> Case {
         other: None,
         rules: vec![],
     }
-}
-
-/// The DAMM v2 accounts the launch passes on without checking them itself:
-/// DAMM v2 creates them. After the launch Bench checks these too
-/// (`Damm::check_accounts`, step 10, part 6), and the event authority
-/// everywhere.
-const DAMM_CHECKS: &[(&str, Rule)] = &[
-    ("position_nft_account", Rule::Callee),
-    ("damm_token_a_vault", Rule::Callee),
-    ("damm_token_b_vault", Rule::Callee),
-];
-
-fn with_damm(extra: &[(&'static str, Rule)]) -> Vec<(&'static str, Rule)> {
-    DAMM_CHECKS.iter().chain(extra.iter()).copied().collect()
 }
 
 // ------------------------------------------------------------------ the cases
@@ -677,27 +644,15 @@ fn cases() -> Vec<Case> {
         let ix = set_approval_signer_ix(&env.admin.pubkey(), &Pubkey::new_unique());
         cases.push(admin_case("set_approval_signer", env, ix));
     }
-    // The launch settings, on a deployment whose config, template and
-    // treasury are set but whose launches aren't open yet.
+    // The launch settings, on a deployment whose template and treasury are
+    // set but whose launches aren't open yet.
     let settings = || {
         let mut pad = Launchpad::before_launches(31);
         let admin = pad.env.admin.insecure_clone();
-        let a = admin.pubkey();
-        ok(pad.env.send(&[set_damm_config_ix(&a, &CONFIG)], &[&admin]));
-        ok(pad.env.send(&[set_template_ix(&a, M0, SQRT_MIN_PRICE, FEE_STEP_BPS)], &[&admin]));
+        ok(pad.env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
         pad.set_treasury();
         pad.env
     };
-    {
-        let env = settings();
-        let ix = set_damm_config_ix(&env.admin.pubkey(), &CONFIG);
-        cases.push(admin_case("set_damm_config", env, ix));
-    }
-    {
-        let env = settings();
-        let ix = set_template_ix(&env.admin.pubkey(), M0, SQRT_MIN_PRICE, FEE_STEP_BPS);
-        cases.push(admin_case("set_template", env, ix));
-    }
     {
         let env = settings();
         let ix = freeze_template_ix(&env.admin.pubkey());
@@ -847,28 +802,6 @@ fn cases() -> Vec<Case> {
         });
     }
     {
-        // Both sales closed, neither launched.
-        let (mut pad, other) = damm_open_world();
-        pad.close();
-        pad.as_token(&other, |pad| pad.close());
-        let payer = pad.env.payer.insecure_clone();
-        let ix = pad.launch_ix(&payer.pubkey(), RENT_BUDGET);
-        let theirs = pad.as_token(&other, |pad| pad.launch_ix(&payer.pubkey(), RENT_BUDGET));
-        cases.push(Case {
-            name: "launch",
-            label: None,
-            keys: vec![],
-            payer,
-            svm: pad.env.svm,
-            before: vec![],
-            ix,
-            other: Some(theirs),
-            // Anyone may launch a closed sale and pay for it. DAMM v2 creates
-            // and checks the pool's own accounts.
-            rules: with_damm(&[("payer", Rule::Free), ("pool", Rule::Callee), ("position", Rule::Callee)]),
-        });
-    }
-    {
         // Both tokens live, their depositors not paid yet.
         let (mut pad, other, wallets, other_wallets) = live_world();
         let (_, pairs) = pairs_for(&mut pad, &wallets[..1]);
@@ -988,114 +921,19 @@ fn cases() -> Vec<Case> {
         cases.push(key_change(name));
     }
 
-    // ---- live tokens
+    // ---- DLMM Pro: the template
     {
-        let (mut pad, other, _, _) = damm_live_world();
-        let (check, approval) = pad.pull_approval(&Opts::default());
-        let payer = pad.env.payer.insecure_clone();
-        let ix = pad.withdraw_all_ix(&payer.pubkey(), approval.clone());
-        let theirs = pad.as_token(&other, |pad| pad.withdraw_all_ix(&payer.pubkey(), approval));
-        cases.push(Case {
-            name: "withdraw_all",
-            label: None,
-            keys: keys(&[&pad.owner, &other.owner]),
-            payer,
-            svm: pad.env.svm,
-            before: vec![check],
-            ix,
-            other: Some(theirs),
-            // Whoever pays the fee only lends the wrapped-SOL account's rent.
-            rules: vec![("payer", Rule::Free)],
-        });
-    }
-    {
-        // Token A pulled into an outsider's liquidity, its restart owed, and
-        // holders sold the price to within the finishing sell's reach.
-        let (mut pad, holder, _, _) = Launchpad::damm_with_outside_liquidity();
-        ok(pad.try_pull());
-        let near = pad.tokens_to_minimum();
-        let held = pad.token_amount(&holder.tokens);
-        let vault = pad.token_amount(&token_vault_pda(&pad.mint));
-        // Sell until what is left to the minimum fits 0.1% of the vault.
-        let sell = near.saturating_sub(vault / 1000 / 2).min(held);
-        pad.sell(&holder, sell);
-        let (other, _) = pad.damm_other_live_token(32, &[LAMPORTS_PER_SOL]);
-        let payer = pad.env.payer.insecure_clone();
-        let ix = pad.reseed_ix(&payer.pubkey());
-        let theirs = pad.as_token(&other, |pad| pad.reseed_ix(&payer.pubkey()));
-        cases.push(Case {
-            name: "reseed",
-            label: None,
-            keys: vec![],
-            payer,
-            svm: pad.env.svm,
-            before: vec![],
-            ix,
-            other: Some(theirs),
-            rules: vec![("payer", Rule::Free)],
-        });
-    }
-    {
-        let (mut pad, other, _, _) = damm_live_world();
-        let payer = pad.env.payer.insecure_clone();
-        let ix = pad.claim_fees_ix(&payer.pubkey());
-        let theirs = pad.as_token(&other, |pad| pad.claim_fees_ix(&payer.pubkey()));
-        cases.push(Case {
-            name: "claim_fees",
-            label: None,
-            keys: keys(&[&pad.owner, &other.owner]),
-            payer,
-            svm: pad.env.svm,
-            before: vec![],
-            ix,
-            other: Some(theirs),
-            rules: vec![("payer", Rule::Free)],
-        });
-    }
-    {
-        let (mut pad, other, _, _) = damm_live_world();
-        let payer = pad.env.payer.insecure_clone();
-        let ix = pad.collect_fees_ix(&payer.pubkey());
-        let theirs = pad.as_token(&other, |pad| pad.collect_fees_ix(&payer.pubkey()));
-        cases.push(Case {
-            name: "collect_fees",
-            label: None,
-            keys: vec![],
-            payer,
-            svm: pad.env.svm,
-            before: vec![],
-            ix,
-            other: Some(theirs),
-            rules: vec![("payer", Rule::Free)],
-        });
-    }
-
-    // ---- DLMM Pro: its settings
-    // A deployment whose launches are open on DAMM v2 at M0 = 100 SOL, with
-    // DLMM Pro loaded.
-    let dlmm_settings = || {
+        // A deployment at go-live with DLMM Pro loaded: the first template
+        // creates its account.
         let mut pad = Launchpad::before_launches(31);
-        pad.open_launches_at_100_sol();
         load_dlmm_program(&mut pad.env);
-        pad.env
-    };
-    {
-        let env = dlmm_settings();
+        let env = pad.env;
         let ix = planned_dlmm_template_ix(&env.admin.pubkey());
         cases.push(admin_case("set_dlmm_template", env, ix));
     }
-    {
-        // The template is set: the switch can move.
-        let mut env = dlmm_settings();
-        let admin = env.admin.insecure_clone();
-        ok(env.send(&[planned_dlmm_template_ix(&admin.pubkey())], &[&admin]));
-        let ix = set_launch_amm_ix(&admin.pubkey(), bench::AMM_DLMM_PRO);
-        cases.push(admin_case("set_launch_amm", env, ix));
-    }
 
     // ---- DLMM Pro: the launch's two steps
-    // Token A (TT 31) and token B (TT 32), both closed, in a world whose new
-    // launches go to DLMM Pro.
+    // Token A (TT 31) and token B (TT 32), both closed.
     let dlmm_closed_world = || {
         let mut pad = Launchpad::new();
         pad.deposit(MIN_DEPOSIT * 10);

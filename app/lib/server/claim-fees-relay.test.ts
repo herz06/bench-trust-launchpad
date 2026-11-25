@@ -599,8 +599,8 @@ describe("prepare", () => {
       expect(error.status).toBe(409);
       expect(error.logs).toBeUndefined();
     }
-    expect(BENCH_ERROR__NOTHING_TO_CLAIM).toBe(6081);
-    expect(BENCH_ERROR__OWNER_BELOW_RENT).toBe(6082);
+    expect(BENCH_ERROR__NOTHING_TO_CLAIM).toBe(6071);
+    expect(BENCH_ERROR__OWNER_BELOW_RENT).toBe(6072);
   });
 
   test("the same numbers under another name are another program's: a failed simulation, with its logs", async () => {

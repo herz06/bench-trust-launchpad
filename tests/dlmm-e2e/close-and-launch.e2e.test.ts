@@ -38,8 +38,6 @@
  *   dlmm-outside-pool.ts).
  * - A close that lapsed between the steps, then the second step alone after
  *   the next close.
- * - The switch moved back to DAMM v2 between the steps: the token launches
- *   on DAMM v2, and the empty pool on DLMM Pro stays as it was.
  * - Payouts: floored shares, the tickets and the payout vault closed, the
  *   dust in Bench's vault, and nothing paid twice. Every transaction is
  *   version 1, and every owner has a pull key.
@@ -73,7 +71,6 @@ import {
   type Signature,
 } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
@@ -81,7 +78,6 @@ import {
   fetchMaybePullKeys,
   findGlobalPda,
   findPullKeysPda,
-  getSetTemplateInstructionAsync,
   getTokenStateDecoder,
   getTokenStateEncoder,
   REOPEN_WAIT,
@@ -111,11 +107,7 @@ import {
   TOKEN_PROGRAM_ADDRESS,
   WSOL_MINT_ADDRESS,
 } from "@/app/lib/launch-addresses";
-import {
-  launchTemplate,
-  presaleFee,
-  TOTAL_SUPPLY,
-} from "@/app/lib/launch-template";
+import { presaleFee, TOTAL_SUPPLY } from "@/app/lib/launch-template";
 import {
   sendBenchTransaction,
   type SendOutcome,
@@ -756,10 +748,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     const helpersAfter = rest.slice(kept.length);
 
     return failedNames([
-      ...dlmmSettingsChecks(
-        await readDlmmSettings(reader),
-        STARTING_MARKET_CAP
-      ),
+      ...dlmmSettingsChecks(await readDlmmSettings(reader)),
       // The first step from its own calls where it ran now, and from what
       // it left on the chain where it ran earlier.
       ...(createdNow
@@ -884,14 +873,8 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         .data;
       expect(settings.launchesOpen).toBe(true);
       expect(settings.treasury).not.toBe(SYSTEM_PROGRAM);
-      expect(settings.launchAmm).toBe(AMM_DLMM_PRO);
       expect(
-        failedNames(
-          dlmmSettingsChecks(
-            await readDlmmSettings(world.reader()),
-            STARTING_MARKET_CAP
-          )
-        )
+        failedNames(dlmmSettingsChecks(await readDlmmSettings(world.reader())))
       ).toEqual([]);
 
       if (!beforeTheSwitch) {
@@ -1004,42 +987,6 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       expect(
         await payOutToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "complete", paid: 2 });
-    },
-    TIMEOUT_MS
-  );
-
-  test(
-    "the switch: DLMM Pro only while its template is for today's starting market cap",
-    async () => {
-      await world.switchTo(AMM_DAMM_V2);
-      // Another starting market cap: the DLMM Pro template is stale.
-      const other = launchTemplate(2n * STARTING_MARKET_CAP);
-      await world.send(
-        world.admin,
-        await getSetTemplateInstructionAsync({
-          admin: world.admin,
-          startingMarketCap: other.startingMarketCap,
-          sqrtMinPrice: other.sqrtMinPrice,
-          feeSqrtPriceStepBps: other.feeSqrtPriceStepBps,
-        })
-      );
-      const refused = await world.switchTo(AMM_DLMM_PRO).then(
-        () => null,
-        (error: unknown) => String(error)
-      );
-      expect(refused).not.toBeNull();
-      // Today's again: the switch takes it.
-      const today = launchTemplate(STARTING_MARKET_CAP);
-      await world.send(
-        world.admin,
-        await getSetTemplateInstructionAsync({
-          admin: world.admin,
-          startingMarketCap: today.startingMarketCap,
-          sqrtMinPrice: today.sqrtMinPrice,
-          feeSqrtPriceStepBps: today.feeSqrtPriceStepBps,
-        })
-      );
-      await world.switchTo(AMM_DLMM_PRO);
     },
     TIMEOUT_MS
   );

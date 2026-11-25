@@ -88,7 +88,7 @@ import type { StoredTokenEvent } from "./token-events-types";
  *   salePhaseOf): "open", "closed" while the launch is on its way, and
  *   "lapsed" once a close is 7 days old without a launch, which is open
  *   again.
- * - `startingMarketCap` is the launch template's, from the program's
+ * - `startingMarketCap` is the launch template's, from Bench's DLMM Pro
  *   settings, and `projected` what the launch would open at with what is
  *   committed now: the opening market cap and the tokens the sale would buy
  *   (app/lib/market/sale.ts: projectedOpening). Both are on DLMM Pro's
@@ -391,8 +391,9 @@ export type MarketTokenDependencies = MarketHandlerDependencies &
      */
     holders(token: TokenMarket): Promise<number | null>;
     /**
-     * The launch template as the program's settings have it (sale-book.ts):
-     * its starting market cap, null while the settings have no template.
+     * The launch template as Bench's DLMM Pro settings have it
+     * (sale-book.ts): its starting market cap, null while they hold no
+     * template.
      * Null while the settings can't be read.
      */
     template(): Promise<SaleTemplate | null>;

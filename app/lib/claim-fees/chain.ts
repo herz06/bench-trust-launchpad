@@ -98,9 +98,8 @@ export type Claimable = FeePreview & {
  * pool, its two tick arrays, the position, the SOL vault, Bench's fee
  * account and the owner's wallet in one request (app/lib/dlmm/fee-read.ts).
  * `pool` is the one in the token's launch record, and `dlmm` its pool's
- * accounts as its DLMM Pro record names them. null without them (nothing
- * is read), and if the pool or the position isn't DLMM Pro's and the
- * token's.
+ * accounts as its DLMM Pro record names them. null if the pool or the
+ * position isn't DLMM Pro's and the token's.
  *
  * A pool DLMM Pro opened earns the owner no more fees: a claim of it makes
  * no call into the pool and pays only what waits in the token's SOL vault
@@ -115,12 +114,9 @@ export async function loadClaimable(
     owner: Address;
     mint: Address;
     pool: Address;
-    // Optional only because the end-to-end tests (tests/dlmm-e2e) pass what
-    // a page read, which may be nothing.
-    dlmm?: DlmmPoolAccounts | null;
+    dlmm: DlmmPoolAccounts;
   }
 ): Promise<Claimable | null> {
-  if (!token.dlmm) return null;
   return await loadDlmmClaimable(reader, programId, {
     owner: token.owner,
     mint: token.mint,

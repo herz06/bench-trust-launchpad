@@ -12,7 +12,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 const ROOT = join(import.meta.dir, "..", "..");
-/** A whole word that holds one of the four: `DAMM_V2_PROGRAM`, `reseedLamports`. */
+/** A whole word that holds one of the four: `dammPool`, `reseedLamports`. */
 const WORD = /[a-z0-9_]*(?:damm|cp_amm|cpamm|reseed)[a-z0-9_]*/gi;
 
 /** Folders never read, wherever they are: installed or built. */
@@ -53,63 +53,12 @@ const ALLOWED: readonly Allowed[] = [
     words: ["Reseed"],
   },
   {
-    why: "The global settings' old config field: the generated client encodes it until the program drops it. Nothing in the app reads it.",
-    files: [
-      "app/lib/server/launcher.test.ts",
-      "app/lib/server/launch-chain.test.ts",
-      "app/lib/server/test-dlmm-market.ts",
-      "app/lib/server/test-market.ts",
-      "app/lib/server/test-token-chain.ts",
-      "app/lib/trade/chain.test.ts",
-    ],
-    words: ["dammConfig"],
-  },
-  {
     why: "Checks that what a member reads names no AMM.",
     files: [
       "app/lib/amm/trade-errors.dlmm.test.ts",
       "app/lib/my-token/screen.test.ts",
     ],
     words: ["damm"],
-  },
-  {
-    why: "Not a mention: the type's name is World and Amm.",
-    files: ["app/lib/server/launcher.test.ts"],
-    words: ["WorldAmm"],
-  },
-  {
-    why: "The admin scripts for the old program's switch and settings, which go with the program's change.",
-    files: [
-      "scripts/set-launch-amm.ts",
-      "scripts/open-launches.ts",
-      "scripts/lib/admin-transaction.ts",
-    ],
-    words: ["AMM_DAMM_V2", "DAMM", "damm", "dammConfig"],
-  },
-  {
-    why: "The old template's math, which scripts/set-template.ts, the market's test chain and tests/dlmm-e2e use until the program's change.",
-    files: ["app/lib/launch-template.ts"],
-    words: ["DAMM", "DAMM_MAX_SQRT_PRICE"],
-  },
-  {
-    why: "DAMM v2's program and Bench's devnet config of it, which tests/dlmm-e2e loads while the old program's open_launches asks for the config.",
-    files: ["scripts/lib/surfnet.ts"],
-    words: [
-      "BENCH_DEVNET_DAMM_CONFIG",
-      "DAMM",
-      "DAMM_CONFIG_FIXTURE",
-      "DAMM_V2_FIXTURE",
-      "DAMM_V2_PROGRAM",
-      "cp_amm",
-      "damm_config_devnet",
-      "damm_pool_creator",
-      "writeDammFixtures",
-    ],
-  },
-  {
-    why: "CI's check of the programs the tests load (scripts/ci), which isn't the app's.",
-    files: ["scripts/ci/live-programs.ts"],
-    words: ["DAMM", "cp_amm"],
   },
 ];
 

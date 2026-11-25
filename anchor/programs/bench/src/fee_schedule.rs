@@ -1,12 +1,12 @@
-//! Bench's fee schedule (`docs/fee-schedule.md`), and the two numbers a
-//! template takes from its starting market cap M0, each with the check the
-//! admin's value is held to: the starting price and the fee scheduler's step.
+//! Bench's fee schedule (`docs/fee-schedule.md`), and the checks a template
+//! is held to: the starting price for a starting market cap M0, whether M0
+//! leaves the schedule room to fall, and the fee scheduler's step for a
+//! market cap.
 //!
-//! The schedule is the same on both AMMs. Each encodes these constants its
-//! own way (`instructions/launch.rs` for DAMM v2, `instructions/dlmm/math.rs`
-//! for DLMM Pro), and each template takes its step by the same rule: DAMM
-//! v2's from M0 itself, DLMM Pro's from M0 moved onto its price grid
-//! (`instructions/settings.rs`, `instructions/dlmm/settings.rs`).
+//! How a pool on Meteora DLMM Pro is told these constants is in
+//! `instructions/dlmm/math.rs` (`base_fee_data`). The template takes its
+//! step from M0 moved onto DLMM Pro's price grid, the floor's own market cap
+//! (`instructions/dlmm/settings.rs`).
 
 use anchor_lang::prelude::*;
 
@@ -19,10 +19,10 @@ pub const FEE_CLIFF_NUMERATOR: u64 = 15_000_000;
 pub const FEE_NUMBER_OF_PERIODS: u16 = 19;
 pub const FEE_REDUCTION_FACTOR: u64 = 600_000;
 pub const FEE_SCHEDULER_EXPIRATION: u32 = u32::MAX;
-pub const FEE_MODE_MARKET_CAP_LINEAR: u8 = 3;
 
 /// The market cap at which the fee reaches its floor (`docs/fee-schedule.md`):
-/// 98,240 SOL, in lamports. The fee step follows from it and M0. (The literal
+/// 98,240 SOL, in lamports. A template's fee step follows from it and the
+/// market cap its schedule starts at (`is_fee_step`). (The literal
 /// carries its type because the IDL build evaluates the expression on its own,
 /// where a bare number this large would be an `i32` out of range.)
 #[constant]
@@ -39,22 +39,24 @@ const FEE_STEP_LIMIT: u128 = FEE_FLOOR_MARKET_CAP as u128 * BPS * BPS;
 /// 256 bits.
 const SQRT_MIN_PRICE_BITS: u32 = 74;
 
-/// Whether `sqrt_min_price` is the starting price for a starting market cap
-/// of `m0` lamports, as DAMM v2 stores prices:
-/// `floor(sqrt(m0 * 2^128 / TOTAL_SUPPLY))`, lamports per base unit in Q64.64.
+/// Whether `starting_sqrt_price` is the starting price for a starting market
+/// cap of `m0` lamports: `floor(sqrt(m0 * 2^128 / TOTAL_SUPPLY))`, the
+/// square root of lamports per base unit in Q64.64, which is how DLMM Pro
+/// writes a price. The price at which the whole supply is worth `m0`; a
+/// pool starts on the usable tick nearest it (the floor).
 ///
-/// Checked without a square root or a division: with `s = sqrt_min_price`,
+/// Checked without a square root or a division: with `s = starting_sqrt_price`,
 /// `s^2 * supply <= m0 * 2^128 < (s + 1)^2 * supply`.
-pub(crate) fn is_starting_sqrt_price(m0: u64, sqrt_min_price: u128) -> bool {
-    if m0 == 0 || sqrt_min_price >> SQRT_MIN_PRICE_BITS != 0 {
+pub(crate) fn is_starting_sqrt_price(m0: u64, starting_sqrt_price: u128) -> bool {
+    if m0 == 0 || starting_sqrt_price >> SQRT_MIN_PRICE_BITS != 0 {
         return false;
     }
-    let Some(next) = sqrt_min_price.checked_add(1) else {
+    let Some(next) = starting_sqrt_price.checked_add(1) else {
         return false;
     };
     let target = U256::new(u128::from(m0), 0);
     let scaled = |s: u128| U256::mul_u128(s, s).checked_mul_u64(TOTAL_SUPPLY);
-    match (scaled(sqrt_min_price), scaled(next)) {
+    match (scaled(starting_sqrt_price), scaled(next)) {
         (Some(at), Some(above)) => at <= target && target < above,
         _ => false,
     }
@@ -71,8 +73,8 @@ pub(crate) fn is_starting_sqrt_price(m0: u64, sqrt_min_price: u128) -> bool {
 /// A step of 0 is refused: it would only fit an M0 within 0.4% of the floor's
 /// market cap, and a scheduler that never steps.
 ///
-/// Shared with the DLMM Pro template (`docs/dlmm-pro.md`), whose scheduler
-/// takes the same step, there from its own starting market cap.
+/// The template takes its step for the floor's own market cap, M0 moved onto
+/// DLMM Pro's price grid (`instructions/dlmm/settings.rs`).
 pub(crate) fn is_fee_step(m0: u64, step: u32) -> bool {
     if m0 == 0 || step == 0 {
         return false;
@@ -87,6 +89,16 @@ pub(crate) fn is_fee_step(m0: u64, step: u32) -> bool {
     let limit = U256::from_u128(FEE_STEP_LIMIT);
     let step = u64::from(step);
     scaled(step) <= limit && limit < scaled(step + 1)
+}
+
+/// Whether a starting market cap of `m0` lamports leaves the fee schedule
+/// room to fall: a step of 1 or more is its step (`is_fee_step`), which holds
+/// exactly while `(10,000 + 19)^2 * m0 <= 98,240 SOL * 10,000^2`, up to
+/// 97,867.749250274 SOL (`docs/creator-withdrawal-model.md`, Template: M0
+/// stays below the fee's floor).
+pub(crate) fn has_fee_step(m0: u64) -> bool {
+    let ratio = BPS + u128::from(FEE_NUMBER_OF_PERIODS);
+    m0 != 0 && U256::mul_u128(ratio * ratio, u128::from(m0)) <= U256::from_u128(FEE_STEP_LIMIT)
 }
 
 #[cfg(test)]
@@ -192,6 +204,18 @@ mod tests {
     }
 
     #[test]
+    fn a_starting_market_cap_has_a_step_up_to_where_the_step_would_be_zero() {
+        let last = 97_867_749_250_274;
+        assert!(has_fee_step(last));
+        assert!(!has_fee_step(last + 1));
+        assert!(!has_fee_step(0));
+        assert!(has_fee_step(1));
+        assert!(has_fee_step(100 * SOL));
+        assert!(!has_fee_step(FEE_FLOOR_MARKET_CAP));
+        assert!(!has_fee_step(u64::MAX));
+    }
+
+    #[test]
     fn the_limit_is_the_floor_s_market_cap_in_bps_squared() {
         assert_eq!(FEE_STEP_LIMIT, 9_824_000_000_000_000_000_000);
         assert_eq!(FEE_NUMBER_OF_PERIODS, 19);
@@ -275,6 +299,17 @@ mod properties {
                 }
                 Some(_) => {}
             }
+        }
+
+        #[test]
+        fn a_starting_market_cap_has_a_step_exactly_where_the_formula_gives_one(
+            m0 in prop_oneof![
+                1u64..=FEE_FLOOR_MARKET_CAP,
+                FEE_FLOOR_MARKET_CAP - 1_000_000_000_000..=FEE_FLOOR_MARKET_CAP + 1_000_000_000_000,
+                1u64..=u64::MAX,
+            ],
+        ) {
+            prop_assert_eq!(has_fee_step(m0), ts_fee_step(m0).is_some());
         }
     }
 }

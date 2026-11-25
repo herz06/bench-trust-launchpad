@@ -43,7 +43,7 @@ export function getDlmmTemplateSetEventDiscriminatorBytes(): ReadonlyUint8Array 
 }
 
 export type DlmmTemplateSetEvent = {
-  /** M0, in lamports, as in the global settings when it was set. */
+  /** M0, in lamports. */
   startingMarketCap: bigint;
   tickSpacing: number;
   floorTick: number;
@@ -56,7 +56,7 @@ export type DlmmTemplateSetEvent = {
 };
 
 export type DlmmTemplateSetEventArgs = {
-  /** M0, in lamports, as in the global settings when it was set. */
+  /** M0, in lamports. */
   startingMarketCap: number | bigint;
   tickSpacing: number;
   floorTick: number;

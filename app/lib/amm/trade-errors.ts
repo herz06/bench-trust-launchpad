@@ -6,10 +6,8 @@
  * No server-only code: it runs in a browser.
  */
 import { dlmmRefusalOf, tradeErrorMessageWith } from "../trade/errors";
-import type { AmmKind } from "./venue";
 
-/** What to tell the member about a trade that failed, on a token whose pool is on `amm`. */
-export function tradeErrorMessageOn(error: unknown, amm: AmmKind): string {
-  void amm;
+/** What to tell the member about a trade that failed. */
+export function tradeErrorMessageOn(error: unknown): string {
   return tradeErrorMessageWith(error, dlmmRefusalOf);
 }

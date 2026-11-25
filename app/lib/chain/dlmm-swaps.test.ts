@@ -44,6 +44,7 @@ import {
   dlmmSwapInstruction,
   dlmmSwapRan,
   EVENT_TAG,
+  previousBenchLaunchRan,
 } from "./test-dlmm-swaps";
 import type { WatchInstruction, WatchTransaction } from "./transactions";
 
@@ -208,8 +209,28 @@ describe("Bench's own swaps", () => {
         data,
       }).accounts.tokenState.address
     ).toBe(TOKEN_STATE);
-    expect(BENCH_DLMM_INSTRUCTIONS.dlmm_launch.signerAt).toBe(10);
+    expect(BENCH_DLMM_INSTRUCTIONS.dlmm_launch.signerAt).toBe(9);
     expect(BENCH_DLMM_INSTRUCTIONS.dlmm_withdraw_all.signerAt).toBe(4);
+  });
+
+  test("a launch the previous build sent, with the global settings at 1 and its launch payer one place further: its buy is Bench's own as well", () => {
+    const previous = previousBenchLaunchRan(LAUNCH_PAYER);
+    expect(previous.accounts).toHaveLength(29);
+    expect(previous.accounts[10]).toBe(LAUNCH_PAYER);
+    expect(
+      placedTradesOf(
+        landed([previous, ...buyBy(LAUNCH_PAYER), benchEventRan()]),
+        POOL
+      )
+    ).toEqual([]);
+    // The account at today's place of the launch payer is another account
+    // of that launch: a buy it signs is a trade.
+    expect(
+      placedTradesOf(
+        landed([previous, ...buyBy(previous.accounts[9]), benchEventRan()]),
+        POOL
+      )
+    ).toHaveLength(1);
   });
 
   test("a launch whose two steps went in one transaction: the pool's creation, its event, the launch, its buy and its event; no trade", () => {

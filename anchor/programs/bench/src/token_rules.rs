@@ -7,7 +7,7 @@ use anchor_lang::prelude::*;
 
 use crate::{ARWEAVE_ID_LEN, MAX_TOKEN_NUMBER, METADATA_URI_PREFIX};
 
-/// Wrapped SOL, token B of every Bench pool.
+/// Wrapped SOL, the other token of every Bench pool (token Y on DLMM Pro).
 pub const WSOL_MINT: Pubkey = pubkey!("So11111111111111111111111111111111111111112");
 
 /// Token numbers run from 1 to `MAX_TOKEN_NUMBER`, so the symbol `TT<n>`
@@ -42,8 +42,9 @@ pub fn is_wallet_key(key: &Pubkey) -> bool {
     validate_edwards(&PodEdwardsPoint(key.to_bytes()))
 }
 
-/// The mint's raw 32 bytes sort before wrapped SOL's, so the token is token A
-/// in its pool. Raw bytes, not base58 text: the two orders differ.
+/// The mint's raw 32 bytes sort before wrapped SOL's, so every pool has its
+/// two tokens in the same order (`docs/token-order-requirement.md`). Raw
+/// bytes, not base58 text: the two orders differ.
 pub fn sorts_before_wsol(mint: &Pubkey) -> bool {
     mint.to_bytes() < WSOL_MINT.to_bytes()
 }

@@ -193,7 +193,6 @@ import {
   dlmmRecordData,
   dlmmSettingsData,
   RECORDED,
-  RECORDED_M0,
   recordedDlmmSettings,
   recordedLaunch,
   recordedToken,
@@ -552,7 +551,7 @@ async function runPayout(
   const vault = readTokenAt(ledger, payoutVault);
   // Before the launch there is no record; after the last ticket, no vault.
   if (!state || !record || !vault) throw custom(3012, "AccountNotInitialized");
-  if (pairs.length % 2 !== 0) throw custom(6066, "OddPayoutAccounts");
+  if (pairs.length % 2 !== 0) throw custom(6062, "OddPayoutAccounts");
 
   let trace = 1;
   let units = 15_000n;
@@ -567,11 +566,11 @@ async function runPayout(
       continue;
     const ticket = readTicketAt(ledger, ticketAddress);
     if (!ticket || ticket.mint !== state.mint)
-      throw custom(6067, "WrongPayoutTicket");
+      throw custom(6063, "WrongPayoutTicket");
     if (ticket.amount === 0n) continue;
     const to = readTokenAt(ledger, destination);
     if (!to || to.mint !== state.mint || to.owner !== ticket.depositor)
-      throw custom(6068, "WrongPayoutDestination");
+      throw custom(6064, "WrongPayoutDestination");
     const tokens = (ticket.amount * record.tokensBought) / state.presaleTotal;
     // Zeroed first, so the same ticket named again is paid once.
     setData(
@@ -782,12 +781,12 @@ async function runSweepTreasury(
   if (!settings) throw custom(3012, "AccountNotInitialized");
   const global = getGlobalDecoder().decode(settings.data);
   if (global.treasury === SYSTEM_PROGRAM)
-    throw anchorError(6070, "TreasuryNotSet");
-  if (treasury !== global.treasury) throw anchorError(6071, "WrongTreasury");
+    throw anchorError(6066, "TreasuryNotSet");
+  if (treasury !== global.treasury) throw anchorError(6067, "WrongTreasury");
   const lamports = (ledger.get(benchFees)?.lamports ?? 0n) - rentFor(0);
-  if (lamports <= 0n) throw anchorError(6072, "NothingToSweep");
+  if (lamports <= 0n) throw anchorError(6068, "NothingToSweep");
   if ((ledger.get(treasury)?.lamports ?? 0n) + lamports < rentFor(0))
-    throw anchorError(6073, "TreasuryBelowRent");
+    throw anchorError(6069, "TreasuryBelowRent");
   debit(ledger, benchFees, lamports);
   credit(ledger, treasury, lamports);
   return { trace: 2, units: 7_978n };
@@ -859,17 +858,15 @@ function readDlmmRecordAt(ledger: Ledger, at: Address): DlmmPoolRecord | null {
 async function benchAccountsOf(token: RecordedToken) {
   const mint = address(token.mint);
   const a = await benchAddressesOf(mint);
-  const [[global], [dlmmSettings], [launchTokens], dlmmRecord] =
-    await Promise.all([
-      findGlobalPda(),
-      findDlmmSettingsPda(),
-      getProgramDerivedAddress({
-        programAddress: BENCH_PROGRAM_ADDRESS,
-        seeds: [LAUNCH_TOKENS_SEED, getAddressEncoder().encode(mint)],
-      }),
-      dlmmRecordAddress(mint),
-    ]);
-  return { ...a, global, dlmmSettings, launchTokens, dlmmRecord };
+  const [[dlmmSettings], [launchTokens], dlmmRecord] = await Promise.all([
+    findDlmmSettingsPda(),
+    getProgramDerivedAddress({
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      seeds: [LAUNCH_TOKENS_SEED, getAddressEncoder().encode(mint)],
+    }),
+    dlmmRecordAddress(mint),
+  ]);
+  return { ...a, dlmmSettings, launchTokens, dlmmRecord };
 }
 
 const namesExactly = (accounts: Address[], expected: Address[]) =>
@@ -910,17 +907,15 @@ async function runDlmmCreatePool(
   data: Uint8Array,
   env: Env
 ): Promise<Ran> {
-  const [payer, , , stateAddress] = accounts;
+  const [payer, , stateAddress] = accounts;
   const state = readState(ledger, stateAddress);
   if (!state) throw custom(3012, "AccountNotInitialized");
-  const global = await settingsOf(ledger);
   const settings = await dlmmSettingsOf(ledger);
   if (!settings) throw custom(3012, "AccountNotInitialized");
   const token = recordedTokenOfMint(state.mint);
   const a = await benchAccountsOf(token);
   const expected = [
     payer,
-    a.global,
     a.dlmmSettings,
     stateAddress,
     a.dlmmRecord,
@@ -954,15 +949,12 @@ async function runDlmmCreatePool(
   if (!namesExactly(accounts, expected)) throw custom(2006, "ConstraintSeeds");
   // The record is created here: a second first step finds it in use.
   if (readDlmmRecordAt(ledger, a.dlmmRecord)) throw custom(0, "already in use");
-  if (global.launchAmm !== AMM_DLMM_PRO) throw custom(6096, "WrongLaunchAmm");
   if (state.phase !== SalePhase.Closed) throw custom(6050, "SaleNotClosed");
   if (env.now >= state.closedAt + CLOSE_LAPSE)
     throw custom(6051, "CloseLapsed");
   if (settings.startingMarketCap === 0n || settings.floorSqrtPrice === 0n)
-    throw custom(6102, "DlmmSettingsNotSet");
-  if (settings.startingMarketCap !== global.startingMarketCap)
-    throw custom(6103, "DlmmTemplateStale");
-  if (state.presaleTotal === 0n) throw custom(6053, "EmptySale");
+    throw custom(6053, "LaunchSettingsNotSet");
+  if (state.presaleTotal === 0n) throw custom(6054, "EmptySale");
   // A pair has one launch pool. Where someone else's stands, DLMM Pro's
   // creation fails in the System Program, as the record's does above.
   if (inUse(ledger, address(token.pool))) throw custom(0, "already in use");
@@ -1024,17 +1016,15 @@ async function runDlmmLaunch(
   accounts: Address[],
   env: Env
 ): Promise<Ran> {
-  const [payer, , stateAddress, recordAddress] = accounts;
+  const [payer, stateAddress, recordAddress] = accounts;
   const state = readState(ledger, stateAddress);
   if (!state) throw custom(3012, "AccountNotInitialized");
   const dlmm = readDlmmRecordAt(ledger, recordAddress);
   if (!dlmm) throw custom(3012, "AccountNotInitialized");
-  const global = await settingsOf(ledger);
   const token = recordedTokenOfMint(state.mint);
   const a = await benchAccountsOf(token);
   const expected = [
     payer,
-    a.global,
     stateAddress,
     a.dlmmRecord,
     a.launchRecord,
@@ -1063,15 +1053,14 @@ async function runDlmmLaunch(
     BENCH_EVENT_AUTHORITY,
     BENCH_PROGRAM_ADDRESS,
   ];
-  if (!namesExactly(accounts, expected)) throw custom(6105, "WrongDlmmAccount");
+  if (!namesExactly(accounts, expected)) throw custom(6082, "WrongDlmmAccount");
   // The launch record is created here: a second launch finds it in use.
   if (readRecord(ledger, a.launchRecord)) throw custom(0, "already in use");
-  if (global.launchAmm !== AMM_DLMM_PRO) throw custom(6096, "WrongLaunchAmm");
   if (state.phase !== SalePhase.Closed) throw custom(6050, "SaleNotClosed");
   if (env.now >= state.closedAt + CLOSE_LAPSE)
     throw custom(6051, "CloseLapsed");
   const presale = state.presaleTotal;
-  if (presale === 0n) throw custom(6053, "EmptySale");
+  if (presale === 0n) throw custom(6054, "EmptySale");
   const launch = recordedLaunch(token.name);
   if (presale !== BigInt(launch.presaleLamports))
     throw new Error("the made-up chain has the recorded sale's accounts only");
@@ -1426,55 +1415,23 @@ type SaleOf<A extends BenchAddresses> = {
 /** A sale of a DLMM Pro world (`launchWorld`): Bench's own addresses of its launch. */
 type BenchSale = SaleOf<BenchAddresses>;
 
-/**
- * What sets a world's AMM apart: where its sales' addresses come from, and
- * what its global settings hold unless a test says otherwise.
- */
-type WorldAmm<A extends BenchAddresses> = {
-  addressesOf: (mint: Address) => Promise<A>;
-  startingMarketCap: bigint;
-  launchAmm: number;
-  /** The old template's fields the global settings hold for `m0`; null for zeros. */
-  template: (m0: bigint) => {
-    sqrtMinPrice: bigint;
-    launchLiquidity: bigint;
-    feeSqrtPriceStepBps: number;
-  } | null;
-};
-
-/**
- * DLMM Pro's, as the program reads the global settings for a DLMM Pro
- * launch: the starting market cap the recorded run launched at and the
- * switch on DLMM Pro. A DLMM Pro launch reads nothing else of them (its
- * template is in the DLMM Pro settings, `setDlmmSettings`), so the old
- * template's fields are zeros and no config is named.
- */
-const DLMM_PRO_WORLD: WorldAmm<BenchAddresses> = {
-  addressesOf: benchAddressesOf,
-  startingMarketCap: RECORDED_M0,
-  launchAmm: AMM_DLMM_PRO,
-  template: () => null,
-};
+/** Where a world's sales' addresses come from. */
+type AddressesOf<A extends BenchAddresses> = (mint: Address) => Promise<A>;
 
 async function worldOf<A extends BenchAddresses>(
-  amm: WorldAmm<A>,
+  addressesOf: AddressesOf<A>,
   options: { balance?: bigint; settings?: boolean } = {}
 ) {
   const chain = createFakeChain();
   const payer = await testPayer();
   await deployPrograms(chain, { benchPayer: payer.address });
   const [globalAddress, globalBump] = await findGlobalPda();
-  /** The global settings with the launch settings in place (or without). */
-  const setSettings = (
-    settings: {
-      benchPayer?: Address;
-      startingMarketCap?: bigint;
-      /** Where new launches go: the world's AMM unless set. */
-      launchAmm?: number;
-    } = {}
-  ) => {
-    const m0 = settings.startingMarketCap ?? amm.startingMarketCap;
-    const template = amm.template(m0);
+  /**
+   * The global settings with launches open (or without them). The
+   * template, with the starting market cap, is in Bench's DLMM Pro
+   * settings (`setDlmmSettings`).
+   */
+  const setSettings = (settings: { benchPayer?: Address } = {}) => {
     setData(
       chain.accounts,
       globalAddress,
@@ -1488,12 +1445,9 @@ async function worldOf<A extends BenchAddresses>(
           approvalSigner: SYSTEM_PROGRAM,
           launchesOpen: true,
           templateFrozen: false,
-          // The old config field, which nothing reads: unset.
-          dammConfig: SYSTEM_PROGRAM,
-          startingMarketCap: m0,
-          sqrtMinPrice: template?.sqrtMinPrice ?? 0n,
-          launchLiquidity: template?.launchLiquidity ?? 0n,
-          feeSqrtPriceStepBps: template?.feeSqrtPriceStepBps ?? 0,
+          // Where the previous builds kept settings nothing reads now:
+          // zero, as in an account created today.
+          retired: new Uint8Array(76),
           // No treasury yet: unset reads as the zero address.
           treasury: SYSTEM_PROGRAM,
           benchFeesBump: 0,
@@ -1501,7 +1455,7 @@ async function worldOf<A extends BenchAddresses>(
           pendingBenchPayer: SYSTEM_PROGRAM,
           // No admin waits to confirm either.
           pendingAdmin: SYSTEM_PROGRAM,
-          launchAmm: settings.launchAmm ?? amm.launchAmm,
+          retiredSwitch: 0,
           reserved: new Uint8Array(16),
         })
       )
@@ -1604,7 +1558,7 @@ async function worldOf<A extends BenchAddresses>(
         })
       )
     );
-    const a = await amm.addressesOf(mint);
+    const a = await addressesOf(mint);
     credit(chain.accounts, a.saleVault, presale);
     const depositors: Address[] = [];
     const tickets: Address[] = [];
@@ -1714,16 +1668,15 @@ type AnyWorld = WorldOf<BenchAddresses>;
 type RecordedSale = BenchSale & Recorded;
 
 /**
- * A world whose tokens launch on DLMM Pro: the global settings as a DLMM Pro
- * launch reads them (DLMM_PRO_WORLD) and the recorded run's DLMM Pro
- * settings. Its sales' addresses are Bench's own; a token launches only if it
- * is one of the recorded run's (`addRecordedSale`), whose DLMM Pro accounts
- * the made-up chain has.
+ * A world whose tokens launch on DLMM Pro: the global settings with launches
+ * open, and the recorded run's DLMM Pro settings. Its sales' addresses are
+ * Bench's own; a token launches only if it is one of the recorded run's
+ * (`addRecordedSale`), whose DLMM Pro accounts the made-up chain has.
  */
 async function launchWorld(
   options: { balance?: bigint; settings?: boolean } = {}
 ) {
-  const w = await worldOf(DLMM_PRO_WORLD, options);
+  const w = await worldOf(benchAddressesOf, options);
   await w.setDlmmSettings();
   return w;
 }
@@ -2676,7 +2629,6 @@ describe("payOutToken", () => {
     // A payout names Bench's own accounts only, and takes one thing from
     // the settings: the payer the tickets' rent goes back to.
     const { w, sale } = await launchedThree();
-    w.setSettings({ startingMarketCap: 0n });
     await w.setDlmmSettings(null);
     expect(await payOutToken(sale, w.deps)).toEqual({
       status: "complete",
@@ -3142,11 +3094,11 @@ function expectCountsOnly(lines: string[]) {
 
 const kindsOf = (sents: Sent[]) =>
   sents.map((sent) => sent.instructions[sent.instructions.length - 1].kind);
-/** The token state a launch's transaction names: the fourth account of `dlmm_create_pool`, the third of `dlmm_launch`. */
+/** The token state a launch's transaction names: the third account of `dlmm_create_pool`, the second of `dlmm_launch`. */
 const launchedStateOf = (sent: Sent) =>
   sent.instructions[0].kind === "dlmm-create-pool"
-    ? sent.instructions[0].accounts[3]
-    : sent.instructions[0].accounts[2];
+    ? sent.instructions[0].accounts[2]
+    : sent.instructions[0].accounts[1];
 const RUN = { mode: "run", maxLamports: SOL } as const;
 
 /** A ticket of `sale` that holds nothing, whose last approval runs out at `expiresAt`. */
@@ -3409,7 +3361,7 @@ describe("settleSales: run", () => {
     b.w.rpc.options.simulationError = (sent) =>
       sent.instructions[0].kind === "dlmm-create-pool" &&
       launchedStateOf(sent) === b.earlier.state
-        ? { InstructionError: [0, { Custom: 6052 }] }
+        ? { InstructionError: [0, { Custom: 6053 }] }
         : null;
     const j = job(b.w);
     const report = await j.run(RUN);
@@ -5188,7 +5140,7 @@ describe("the command line", () => {
     expect(parseSettleSalesArguments(["--run", "-h"])).toEqual({ help: true });
     expect(SETTLE_SALES_USAGE).toContain("npm run settle-sales -- --dry-run");
     // The fees: the collection and the sweep, each with the amount it starts from.
-    expect(SETTLE_SALES_USAGE).toContain("collect_fees");
+    expect(SETTLE_SALES_USAGE).toContain("(dlmm_collect_fees)");
     expect(SETTLE_SALES_USAGE).toContain(
       `${formatSol(COLLECT_MIN_LAMPORTS)} SOL`
     );
@@ -5619,9 +5571,9 @@ describe("launchToken on DLMM Pro", () => {
 
   test("any other refusal: nothing is sent, and the node was asked once more", async () => {
     for (const err of [
-      { InstructionError: [1, { Custom: 6059 }] },
+      { InstructionError: [1, { Custom: 6057 }] },
       { InstructionError: [1, "ComputationalBudgetExceeded"] },
-      { InstructionError: [0, { Custom: 6106 }] },
+      { InstructionError: [0, { Custom: 6084 }] },
       "InsufficientFundsForFee",
     ]) {
       const w = await launchWorld();
@@ -5648,7 +5600,7 @@ describe("launchToken on DLMM Pro", () => {
     const sale = await w.addRecordedSale("launch-1");
     let refusals = 1;
     w.rpc.options.simulationError = () =>
-      refusals-- > 0 ? { InstructionError: [1, { Custom: 6059 }] } : null;
+      refusals-- > 0 ? { InstructionError: [1, { Custom: 6057 }] } : null;
     expect(await launchToken(sale, w.deps)).toMatchObject({
       status: "failed",
       kind: "simulation-failed",
@@ -5750,7 +5702,7 @@ describe("launchToken on DLMM Pro", () => {
     fundFutureAddresses(w, sale, rentFor(0));
     w.rpc.options.simulationError = (sent) =>
       sent.instructions.length === 1
-        ? { InstructionError: [0, { Custom: 6107 }] }
+        ? { InstructionError: [0, { Custom: 6085 }] }
         : null;
     const outcome = await launchToken(sale, w.deps);
     expect(outcome).toMatchObject({
@@ -5770,7 +5722,7 @@ describe("launchToken on DLMM Pro", () => {
   test("the pool's creation alone refused, and a node that can't be asked why or a chain that can't be read: rpc-error or chain-error, and nothing is sent", async () => {
     const refusedAlone = (sent: Sent) =>
       sent.instructions.length === 1
-        ? { InstructionError: [0, { Custom: 6107 }] }
+        ? { InstructionError: [0, { Custom: 6085 }] }
         : null;
     const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-2");
@@ -5927,10 +5879,6 @@ describe("launchToken on DLMM Pro", () => {
           floorArrayIndex: -7,
           topArrayIndex: 54,
         });
-        w.setSettings({
-          startingMarketCap: 60n * SOL,
-          launchAmm: AMM_DLMM_PRO,
-        });
       }
       const before = w.balance();
       expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
@@ -6017,7 +5965,7 @@ describe("launchToken on DLMM Pro", () => {
     w.rpc.options.simulationError = (sent) =>
       sent.instructions.length === 1 &&
       sent.instructions[0].kind === "dlmm-launch"
-        ? { InstructionError: [0, { Custom: 6106 }] }
+        ? { InstructionError: [0, { Custom: 6084 }] }
         : null;
     const first = await launchToken(sale, w.deps);
     expect(first).toMatchObject({
@@ -6074,47 +6022,31 @@ describe("launchToken on DLMM Pro", () => {
     expect(v.clock.sleeps.filter((ms) => ms === 1_000)).toHaveLength(9);
   });
 
-  test("without DLMM Pro settings or a template, with a template for another starting market cap, or a switch this app doesn't know: settings-not-set, nothing sent", async () => {
+  test("without DLMM Pro settings or a template: settings-not-set, nothing sent", async () => {
     const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-0");
     const notSet = { status: "failed", kind: "settings-not-set" } as const;
     await w.setDlmmSettings(null);
     expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings({ startingMarketCap: 0n, floorSqrtPrice: 0n });
-    expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings({ startingMarketCap: 60n * SOL });
-    expect(await launchToken(sale, w.deps)).toEqual(notSet);
-    await w.setDlmmSettings();
-    // 0 is where the switch stands on a chain that never moved it.
-    for (const launchAmm of [0, 2]) {
-      w.setSettings({ startingMarketCap: RECORDED_M0, launchAmm });
+    for (const unset of [{ startingMarketCap: 0n }, { floorSqrtPrice: 0n }]) {
+      await w.setDlmmSettings(unset);
       expect(await launchToken(sale, w.deps)).toEqual(notSet);
     }
     expect(w.rpc.simulations).toHaveLength(0);
-    // With all of it in place, it launches.
-    w.setSettings({ startingMarketCap: RECORDED_M0, launchAmm: AMM_DLMM_PRO });
+    // With the template in place, it launches.
+    await w.setDlmmSettings();
     expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
   });
 
-  test("without the global settings, or with no starting market cap in them, nothing is sent", async () => {
+  test("a launch asks nothing of the global settings: without them it goes through on Bench's DLMM Pro settings alone", async () => {
     const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-0");
     const [global] = await findGlobalPda();
-    const settings = w.chain.accounts.get(global)!;
     w.chain.accounts.delete(global);
-    expect(await launchToken(sale, w.deps)).toEqual({
-      status: "failed",
-      kind: "settings-not-set",
-    });
-    // The DLMM Pro settings are for 100 SOL: no template for 0.
-    w.chain.set(settings);
-    w.setSettings({ startingMarketCap: 0n });
-    expect(await launchToken(sale, w.deps)).toEqual({
-      status: "failed",
-      kind: "settings-not-set",
-    });
-    expect(w.rpc.simulations).toHaveLength(0);
-    expect(w.rpc.sends).toHaveLength(0);
+    expect(await launchToken(sale, w.deps)).toEqual({ status: "launched" });
+    expect(stepsOf(w.rpc.landed)).toEqual([
+      ["dlmm-create-pool", "dlmm-launch"],
+    ]);
   });
 
   test("bench_payer must hold the budget a DLMM Pro launch lends and its cost, its first step run or not, or nothing is sent", async () => {
@@ -7134,7 +7066,7 @@ describe("simulateLaunch on DLMM Pro", () => {
     const w = await launchWorld();
     const sale = await w.addRecordedSale("launch-1");
     w.rpc.options.simulationError = () => ({
-      InstructionError: [1, { Custom: 6059 }],
+      InstructionError: [1, { Custom: 6057 }],
     });
     expect(await simulateLaunch(sale, w.deps)).toEqual({
       ok: false,

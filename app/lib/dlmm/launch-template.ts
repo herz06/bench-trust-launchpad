@@ -29,6 +29,7 @@ import {
   TOTAL_SUPPLY,
   isqrt,
   presaleFee,
+  startingSqrtPrice,
 } from "../launch-template";
 import { MAX_BASIS_POINT, MAX_TICK_SPACING } from "./program";
 import {
@@ -95,7 +96,7 @@ export function benchFeeStep(floorSqrtPrice: bigint): number | null {
  * The template for a starting market cap of `startingMarketCap` lamports
  * in a pool of `tickSpacing`:
  * - the exact price is `floor(sqrt(M0 * 2^128 / supply))`, the price at
- *   M0, and `exactTick` the tick it is in;
+ *   M0 (`startingSqrtPrice`), and `exactTick` the tick it is in;
  * - `floorTick` is the multiple of the tick spacing nearest to `exactTick`,
  *   the lower one where two are as near;
  * - `topTick` is the highest multiple of the tick spacing on the grid;
@@ -116,7 +117,7 @@ export function dlmmLaunchTemplate(
     throw new Error(
       `The tick spacing is a whole number from 1 to ${MAX_TICK_SPACING}`
     );
-  const exactSqrtPrice = isqrt((startingMarketCap << 128n) / TOTAL_SUPPLY);
+  const exactSqrtPrice = startingSqrtPrice(startingMarketCap);
   const exactTick = tickAtSqrtPrice(exactSqrtPrice);
   const below = Math.floor(exactTick / tickSpacing) * tickSpacing;
   const above = below + tickSpacing;

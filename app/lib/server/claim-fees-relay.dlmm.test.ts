@@ -221,7 +221,7 @@ describe("a claim of a token on DLMM Pro", () => {
       hold(s.chain, s.bench.saleVault, RENT + 5_000_000n);
       const wire = await s.claim();
       s.state.simulation = {
-        err: { InstructionError: [0, { Custom: 6106 }] },
+        err: { InstructionError: [0, { Custom: 6084 }] },
         logs: openedLogs(),
       };
       const atPrepare = await refused(s.prepare(), "simulation_failed");
@@ -229,7 +229,7 @@ describe("a claim of a token on DLMM Pro", () => {
       await refused(s.relay(wire), "simulation_failed");
       // As the bigint Kit's RPC hands over, and without logs.
       s.state.simulation = {
-        err: { InstructionError: [0, { Custom: 6106n }] },
+        err: { InstructionError: [0, { Custom: 6084n }] },
         logs: null,
       };
       await refused(s.prepare(), "simulation_failed");

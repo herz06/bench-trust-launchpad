@@ -235,18 +235,14 @@ describe("the treasury in Bench's settings", () => {
         approvalSigner: OTHER,
         launchesOpen: true,
         templateFrozen: false,
-        dammConfig: OTHER,
-        startingMarketCap: 50_000_000_000n,
-        sqrtMinPrice: 1n,
-        launchLiquidity: 1n,
-        feeSqrtPriceStepBps: 22_803,
+        retired: new Uint8Array(76),
         treasury,
         benchFeesBump: 254,
         // No payer waits to confirm: unset reads as the zero address.
         pendingBenchPayer: SYSTEM_PROGRAM,
         // No admin waits to confirm either.
         pendingAdmin: SYSTEM_PROGRAM,
-        launchAmm: 0,
+        retiredSwitch: 0,
         reserved: new Uint8Array(16),
       })
     );
@@ -505,9 +501,9 @@ describe("what a trade is worked out from", () => {
   });
 
   test("no state where the launch record names an AMM this app has no code for", async () => {
-    // The record's AMM byte decides which AMM the pool is read as
-    // (app/lib/amm/venue.ts). A real DLMM Pro pool under a record whose
-    // byte the program never writes isn't traded.
+    // The record's AMM byte must say DLMM Pro (app/lib/amm/venue.ts): a
+    // real DLMM Pro pool under a record whose byte the program never writes
+    // isn't traded.
     for (const amm of [2, 3, 255])
       expect(await load({ [RECORD]: launchRecord({ amm }) }).state).toBeNull();
     // Byte 1 is DLMM Pro's: the state names it.

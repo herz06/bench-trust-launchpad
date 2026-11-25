@@ -34,7 +34,6 @@ import {
 import { checkPreparedClose } from "../close-sale/client";
 import { encodeV1, parseV1, type V1 } from "../testing/v1-wire";
 import {
-  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   CLOSE_LAPSE,
   REOPEN_WAIT,
@@ -232,7 +231,7 @@ function closeOf(wire: string) {
   };
 }
 
-const PROGRAM_ERROR = { InstructionError: [0, { Custom: 6053 }] };
+const PROGRAM_ERROR = { InstructionError: [0, { Custom: 6054 }] };
 
 type FakeRpc = CloseSaleRpc &
   PullRpc & {
@@ -744,24 +743,10 @@ describe("prepare", () => {
   });
 
   test("while new launches go to DLMM Pro, Bench's payer must hold what a DLMM Pro launch asks for, and the close's fee", async () => {
-    const [address] = await findGlobalPda();
-    const setLaunchAmm = (launchAmm: number) => {
-      const account = chain.accounts.get(address)!;
-      chain.set({
-        ...account,
-        data: Uint8Array.from(
-          getGlobalEncoder().encode({
-            ...getGlobalDecoder().decode(account.data),
-            launchAmm,
-          })
-        ),
-      });
-    };
     const dlmmMinimum = DLMM_LAUNCH_MIN_PAYER_LAMPORTS + 10_000n;
     expect(MIN_BENCH_PAYER_LAMPORTS_TO_CLOSE).toBe(dlmmMinimum);
     expect(dlmmMinimum).toBe(85_010_000n);
 
-    setLaunchAmm(AMM_DLMM_PRO);
     setBalance(payer.address, dlmmMinimum - 1n);
     await refused(prepareCloseSale(ownerMember(), deps()), "payer_low");
     setBalance(payer.address, dlmmMinimum);

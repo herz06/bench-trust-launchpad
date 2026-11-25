@@ -1,7 +1,7 @@
 [package]
 name = "bench"
 version = "0.1.0"
-description = "Bench's on-chain program: global settings, the owners' pull keys (passkeys checked on-chain), token creation and the trusted sale"
+description = "Bench's on-chain program: the owners' pull keys (passkeys checked on-chain), token creation, the trusted sale, the launch on Meteora DLMM Pro, the pull and the fee claims"
 edition = "2021"
 
 [lib]
@@ -43,9 +43,9 @@ solana-sha256-hasher = "=3.1.0"
 # with the curve25519 validate-point syscall (159 CU). Solana 3 line, already
 # in the lock file through anchor-spl.
 solana-curve25519 = "=3.1.14"
-# The launch calls Meteora DAMM v2 by CPI. `declare_program!(cp_amm)` expands
-# DAMM v2's zero-copy accounts with #[zero_copy], which derives bytemuck::Pod
-# and needs the crate as a direct dependency.
+# `declare_program!(dlmm_pro)` expands DLMM Pro's zero-copy accounts with
+# #[zero_copy], which derives bytemuck::Pod and needs the crate as a direct
+# dependency.
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 
 [dev-dependencies]
@@ -61,8 +61,6 @@ proptest = { version = "=1.12.0", default-features = false, features = ["std"] }
 serde_json = "1"
 # Test only: calls Bench through CPI (tests/top_level.rs).
 cpi_probe = { path = "../cpi_probe", features = ["no-entrypoint"] }
-# Test only: stands in for DAMM v2 and takes too much (tests/damm_stand_in.rs).
-damm_stand_in = { path = "../damm_stand_in", features = ["no-entrypoint"] }
 # Test only: stands in for DLMM Pro and breaks one rule at a time (tests/dlmm_stand_in.rs).
 dlmm_stand_in = { path = "../dlmm_stand_in", features = ["no-entrypoint"] }
 

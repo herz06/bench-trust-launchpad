@@ -1,5 +1,5 @@
 //! Payments out of a token's SOL vault (`["sale_vault", mint]`), shared by
-//! every instruction that pays from it, whichever AMM the token's pool is on
+//! every instruction that pays from it
 //! (`docs/creator-withdrawal-model.md`, Pull and restart 4; Requirement 5).
 //!
 //! On a live token everything in that vault above its rent minimum is the

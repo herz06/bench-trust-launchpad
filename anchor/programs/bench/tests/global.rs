@@ -26,7 +26,7 @@ fn the_upgrade_authority_initializes_global() {
     assert!(!global.has_approval_signer());
     assert!(!global.has_pending_bench_payer());
     assert!(!global.has_pending_admin());
-    assert_eq!(global.launch_amm, 0);
+    assert_eq!((global.retired, global.retired_switch), ([0u8; 76], 0));
     assert_eq!(global.reserved, [0u8; 16]);
     assert_eq!(env.svm.get_account(&global_pda()).unwrap().data.len(), 362);
 }

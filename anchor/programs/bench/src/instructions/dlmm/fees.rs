@@ -2,8 +2,8 @@
 //! (`docs/dlmm-pro.md`, section 2, item 3; `docs/creator-withdrawal-model.md`,
 //! Requirement 5 and Fees).
 //!
-//! The same two instructions DAMM v2's tokens have, with the same split and
-//! the same rules for what waits in the token's SOL vault:
+//! Two instructions, with the pull's split and the same rules for what
+//! waits in the token's SOL vault:
 //! - `dlmm_claim_fees`, signed by the owner: Bench's half goes to
 //!   `bench_fees`, and the owner gets theirs together with everything else
 //!   of theirs that waits in the token's SOL vault. Once DLMM Pro has opened
@@ -16,9 +16,9 @@
 //!
 //! DLMM Pro pays a position's fees in two calls: `refresh_fees_and_rewards`
 //! counts them, `claim_fee` pays them, in SOL (`OnlyY`). The first writes the
-//! pool, so the pool can't be passed read-only as DAMM v2's is. Bench
-//! therefore checks itself that the pool's price and its liquidity are after
-//! the two calls what they were before (`DlmmPoolMoved`).
+//! pool, so the pool can't be passed read-only. Bench therefore checks
+//! itself that the pool's price and its liquidity are after the two calls
+//! what they were before (`DlmmPoolMoved`).
 //!
 //! The SOL moves the pull's way: DLMM Pro pays wrapped SOL into `pull_wsol`,
 //! which exists only inside the instruction (the fee payer lends its rent).

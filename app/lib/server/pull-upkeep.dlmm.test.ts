@@ -465,7 +465,9 @@ describe("collecting from a DLMM Pro token", () => {
     const w = await world();
     for (const logs of [
       null,
-      ["Program log: Custom program error: 0x17c3"],
+      [
+        `Program log: Custom program error: 0x${BENCH_ERROR__NOTHING_TO_COLLECT.toString(16)}`,
+      ],
       [
         `Program log: AnchorError occurred. Error Code: SomethingElse. Error Number: ${BENCH_ERROR__NOTHING_TO_COLLECT}.`,
       ],

@@ -1,8 +1,8 @@
 name: Live mainnet programs
 
-# Meteora can upgrade DAMM v2 and DLMM Pro on mainnet at any time, and every
-# launch, trade, claim and pull calls one of them (creator-withdrawal-model.md,
-# Launch reliability, item 9; dlmm-pro.md, section 2, item 6). Once a week,
+# Meteora can upgrade DLMM Pro on mainnet at any time, and every launch,
+# trade, claim and pull calls it (creator-withdrawal-model.md, Launch
+# reliability, item 9; dlmm-pro.md, section 2, item 6). Once a week,
 # scripts/ci/live-programs.ts compares the mainnet programs Bench's tests
 # depend on with the builds the tests run (a minute or two). Only when one of
 # them changed, or when started by hand with "tests", the end-to-end tests of
@@ -34,7 +34,7 @@ permissions:
 
 jobs:
   compare:
-    name: Mainnet's DAMM v2, DLMM Pro and Token-2022 are the builds the tests run
+    name: Mainnet's DLMM Pro and Token-2022 are the builds the tests run
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:

@@ -4,10 +4,6 @@
  * Used by `scripts/surfnet-load-program.ts`, `scripts/surfnet-load-dlmm.ts`
  * and the end-to-end tests. The cheatcodes exist only on a surfnet, never on
  * devnet or mainnet.
- *
- * Meteora DAMM v2 and Bench's config of it stay here for the end-to-end
- * tests alone: the program's `open_launches` asks for that config until its
- * next release takes it out.
  */
 import { readFileSync } from "node:fs";
 import {
@@ -26,22 +22,6 @@ import {
 } from "@solana/kit";
 import { sendAdminInstruction } from "./admin-transaction";
 
-/** Meteora DAMM v2 (the same address on mainnet and devnet). */
-export const DAMM_V2_PROGRAM = address(
-  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
-);
-/**
- * Bench's dedicated DAMM v2 config on devnet. Its pool creator authority is
- * the PDA `["damm_pool_creator"]` of Bench's devnet program ID, which is also
- * the ID a local surfnet runs the program at.
- */
-export const BENCH_DEVNET_DAMM_CONFIG = address(
-  "63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu"
-);
-/** The test fixtures (anchor/programs/bench/tests/fixtures/README.md). */
-export const DAMM_V2_FIXTURE = "anchor/programs/bench/tests/fixtures/cp_amm.so";
-export const DAMM_CONFIG_FIXTURE =
-  "anchor/programs/bench/tests/fixtures/damm_config_devnet.bin";
 /** Rent per byte of account data, plus 128 bytes of overhead per account. */
 const LAMPORTS_PER_BYTE = 5_080n;
 
@@ -118,38 +98,6 @@ async function accountExists(rpcUrl: string, account: Address) {
       ])) as { value: unknown }
     ).value !== null
   );
-}
-
-/**
- * What a launch needs besides Bench's program, on a surfnet that doesn't fork
- * a cluster: Meteora DAMM v2 (the fixture, mainnet's build) at its program ID,
- * and Bench's devnet config account at its devnet address. Wrapped SOL's mint,
- * the Token programs and the associated token account program are part of
- * every surfnet. Skips what is there already; returns what it loaded.
- */
-export async function writeDammFixtures(
-  rpcUrl: string,
-  upgradeAuthority: Address
-): Promise<{ program: boolean; config: boolean }> {
-  const exists = (account: Address) => accountExists(rpcUrl, account);
-  const loaded = { program: false, config: false };
-  if (!(await exists(DAMM_V2_PROGRAM))) {
-    await writeProgram(
-      rpcUrl,
-      DAMM_V2_PROGRAM,
-      readFileSync(DAMM_V2_FIXTURE),
-      upgradeAuthority
-    );
-    loaded.program = true;
-  }
-  if (!(await exists(BENCH_DEVNET_DAMM_CONFIG))) {
-    await writeAccount(rpcUrl, BENCH_DEVNET_DAMM_CONFIG, {
-      owner: DAMM_V2_PROGRAM,
-      data: readFileSync(DAMM_CONFIG_FIXTURE),
-    });
-    loaded.config = true;
-  }
-  return loaded;
 }
 
 /** Meteora DLMM Pro (the same address on mainnet and devnet). */

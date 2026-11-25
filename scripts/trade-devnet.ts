@@ -728,7 +728,7 @@ async function checks(
   //    program error of the token's AMM.
   {
     const state = await stateOf(trader, token, setting.treasury);
-    const slippage = slippageErrorOn(state.venue.amm);
+    const slippage = slippageErrorOn();
     const quote = quoteBuyOn(state.pool, DEFAULT_BUY_LAMPORTS);
     const signedBefore = trader.signed;
     const outcome = quote
@@ -753,7 +753,7 @@ async function checks(
           () => ({ said: "sent", told: "" }),
           (error: unknown) => ({
             said: reasonOf(error),
-            told: tradeErrorMessageOn(error, state.venue.amm),
+            told: tradeErrorMessageOn(error),
           })
         )
       : { said: "no quote", told: "" };

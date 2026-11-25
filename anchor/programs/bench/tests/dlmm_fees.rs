@@ -712,37 +712,21 @@ fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_has_no_fees_here() {
     fails_on_account(pad.try_dlmm_claim(), 0, ErrorCode::AccountNotInitialized, "launch_record");
     fails_on_account(pad.try_dlmm_collect(), 0, ErrorCode::AccountNotInitialized, "launch_record");
 
-    // A token on DAMM v2 has no DLMM Pro record.
-    let mut pad = Launchpad::before_launches(31);
-    pad.open_launches_at_100_sol();
-    pad.deposit(SOL);
-    pad.close();
-    let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
-    load_dlmm_program(&mut pad.env);
+    // A token that launched on DAMM v2 (one of devnet's retired tokens) has
+    // no DLMM Pro record: Anchor refuses before the program's own check.
+    let mut pad = live(&[SOL]);
+    pad.retire_to_damm_v2(false);
     fails_on_account(pad.try_dlmm_claim(), 0, ErrorCode::AccountNotInitialized, "dlmm_pool");
     fails_on_account(pad.try_dlmm_collect(), 0, ErrorCode::AccountNotInitialized, "dlmm_pool");
 
     // A token whose DLMM Pro pool was created, and which then launched on
-    // DAMM v2 because the admin had moved the switch back: it has a DLMM Pro
-    // record, but its fees are DAMM v2's.
-    let mut pad = Launchpad::new();
-    pad.deposit(SOL);
-    pad.close();
-    let payer = pad.env.payer.insecure_clone();
-    send_dlmm_create_pool(&mut pad, &payer);
-    pad.set_launch_amm(bench::AMM_DAMM_V2);
-    send_launch(&mut pad, &payer);
-    assert!(pad.dlmm_record().is_some());
+    // DAMM v2 because the previous build's switch had moved back: it has a
+    // DLMM Pro record, but its launch record names DAMM v2. Its fees aren't
+    // DLMM Pro's to claim here (`retired_tokens.rs` holds that nothing moves).
+    let mut pad = live(&[SOL]);
+    pad.retire_to_damm_v2(true);
     fails_bench(pad.try_dlmm_claim(), 0, BenchError::WrongAmm);
     fails_bench(pad.try_dlmm_collect(), 0, BenchError::WrongAmm);
-    pad.set_owner_balance(SOL);
-    ok(pad.try_claim());
-
-    // And DAMM v2's claims don't take a token on DLMM Pro.
-    let mut pad = live(&[SOL]);
-    assert!(pad.try_claim().is_err());
-    assert!(pad.try_collect().is_err());
     assert_eq!(pad.waiting(), 0);
 }
 

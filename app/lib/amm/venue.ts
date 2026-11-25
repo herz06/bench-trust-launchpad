@@ -30,9 +30,6 @@ export type DlmmVenue = { amm: "dlmm"; mint: Address; pool: Address };
 /** A live token's venue. */
 export type TokenVenue = DlmmVenue;
 
-/** The AMM Bench's tokens are on, as their venues name it. */
-export type AmmKind = TokenVenue["amm"];
-
 /**
  * A launch record that doesn't name DLMM Pro: a token from the time Bench
  * also launched on another AMM (devnet's test tokens of then). Such a token

@@ -16,6 +16,8 @@ import {
   getI32Encoder,
   getStructDecoder,
   getStructEncoder,
+  getU128Decoder,
+  getU128Encoder,
   getU16Decoder,
   getU16Encoder,
   getU32Decoder,
@@ -90,6 +92,8 @@ export type SetDlmmTemplateInstruction<
 
 export type SetDlmmTemplateInstructionData = {
   discriminator: ReadonlyUint8Array;
+  startingMarketCap: bigint;
+  startingSqrtPrice: bigint;
   tickSpacing: number;
   floorTick: number;
   feeSqrtPriceStepBps: number;
@@ -97,6 +101,8 @@ export type SetDlmmTemplateInstructionData = {
 };
 
 export type SetDlmmTemplateInstructionDataArgs = {
+  startingMarketCap: number | bigint;
+  startingSqrtPrice: number | bigint;
   tickSpacing: number;
   floorTick: number;
   feeSqrtPriceStepBps: number;
@@ -107,6 +113,8 @@ export function getSetDlmmTemplateInstructionDataEncoder(): FixedSizeEncoder<Set
   return transformEncoder(
     getStructEncoder([
       ["discriminator", fixEncoderSize(getBytesEncoder(), 8)],
+      ["startingMarketCap", getU64Encoder()],
+      ["startingSqrtPrice", getU128Encoder()],
       ["tickSpacing", getU16Encoder()],
       ["floorTick", getI32Encoder()],
       ["feeSqrtPriceStepBps", getU32Encoder()],
@@ -119,6 +127,8 @@ export function getSetDlmmTemplateInstructionDataEncoder(): FixedSizeEncoder<Set
 export function getSetDlmmTemplateInstructionDataDecoder(): FixedSizeDecoder<SetDlmmTemplateInstructionData> {
   return getStructDecoder([
     ["discriminator", fixDecoderSize(getBytesDecoder(), 8)],
+    ["startingMarketCap", getU64Decoder()],
+    ["startingSqrtPrice", getU128Decoder()],
     ["tickSpacing", getU16Decoder()],
     ["floorTick", getI32Decoder()],
     ["feeSqrtPriceStepBps", getU32Decoder()],
@@ -149,6 +159,8 @@ export type SetDlmmTemplateAsyncInput<
   global?: TAccountGlobal;
   dlmmSettings?: TAccountDlmmSettings;
   systemProgram?: TAccountSystemProgram;
+  startingMarketCap: SetDlmmTemplateInstructionDataArgs["startingMarketCap"];
+  startingSqrtPrice: SetDlmmTemplateInstructionDataArgs["startingSqrtPrice"];
   tickSpacing: SetDlmmTemplateInstructionDataArgs["tickSpacing"];
   floorTick: SetDlmmTemplateInstructionDataArgs["floorTick"];
   feeSqrtPriceStepBps: SetDlmmTemplateInstructionDataArgs["feeSqrtPriceStepBps"];
@@ -282,6 +294,8 @@ export type SetDlmmTemplateInput<
   global: TAccountGlobal;
   dlmmSettings: TAccountDlmmSettings;
   systemProgram?: TAccountSystemProgram;
+  startingMarketCap: SetDlmmTemplateInstructionDataArgs["startingMarketCap"];
+  startingSqrtPrice: SetDlmmTemplateInstructionDataArgs["startingSqrtPrice"];
   tickSpacing: SetDlmmTemplateInstructionDataArgs["tickSpacing"];
   floorTick: SetDlmmTemplateInstructionDataArgs["floorTick"];
   feeSqrtPriceStepBps: SetDlmmTemplateInstructionDataArgs["feeSqrtPriceStepBps"];

@@ -228,7 +228,7 @@ export type MarketSale = {
   depositors: number;
   /** Unix time, in seconds, of the owner's close; null while the sale is open. */
   closedAt: number | null;
-  /** The template's starting market cap; null while nothing can launch (the program's settings have no template, or Bench's DLMM Pro settings aren't ready for it), and nothing is projected. */
+  /** The template's starting market cap; null while nothing can launch (Bench's DLMM Pro settings hold no template), and nothing is projected. */
   startingMarketCap: MarketAmount | null;
   /** What the launch would give with what is committed now; null without a template. */
   projected: {

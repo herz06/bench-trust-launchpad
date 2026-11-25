@@ -1,8 +1,7 @@
 /**
- * Shared by the admin scripts for the launch settings (set-template.ts,
- * freeze-template.ts, open-launches.ts, set-dlmm-template.ts,
- * set-launch-amm.ts): load the admin's keypair, check
- * it is the global settings' admin, and send one instruction as a version 1
+ * Shared by the admin scripts for the launch settings (set-dlmm-template.ts,
+ * freeze-template.ts, open-launches.ts): load the admin's keypair, check it
+ * is the global settings' admin, and send one instruction as a version 1
  * transaction.
  */
 import { readFileSync } from "node:fs";
@@ -26,8 +25,6 @@ import {
   type Signature,
 } from "@solana/kit";
 import {
-  AMM_DAMM_V2,
-  AMM_DLMM_PRO,
   fetchMaybeDlmmSettings,
   fetchMaybeGlobal,
   findDlmmSettingsPda,
@@ -117,27 +114,18 @@ export async function sendAdminInstruction(
   throw new Error(`transaction ${signature} not confirmed`);
 }
 
-/** The launch settings, for the scripts' output (bigints as strings). */
+/**
+ * The launch settings in the global settings, for the scripts' output. The
+ * template is in Bench's DLMM Pro settings (`dlmmSettingsOutput`).
+ */
 export function launchSettings(global: Global) {
   return {
     launchesOpen: global.launchesOpen,
     templateFrozen: global.templateFrozen,
-    // Where new launches go (`set_launch_amm`).
-    launchAmm:
-      global.launchAmm === AMM_DAMM_V2
-        ? "DAMM v2"
-        : global.launchAmm === AMM_DLMM_PRO
-          ? "DLMM Pro"
-          : `unknown (${global.launchAmm})`,
-    dammConfig: global.dammConfig === ZERO_ADDRESS ? null : global.dammConfig,
-    startingMarketCapLamports: global.startingMarketCap.toString(),
-    sqrtMinPrice: global.sqrtMinPrice.toString(),
-    launchLiquidity: global.launchLiquidity.toString(),
-    feeSqrtPriceStepBps: global.feeSqrtPriceStepBps,
   };
 }
 
-/** Bench's DLMM Pro settings (`["dlmm_settings"]`) as they are now; null until the admin has set a DLMM Pro template. */
+/** Bench's DLMM Pro settings (`["dlmm_settings"]`) as they are now; null until the admin has set a template. */
 export async function readDlmmSettings(rpc: Rpc): Promise<DlmmSettings | null> {
   const [address] = await findDlmmSettingsPda();
   const settings = await fetchMaybeDlmmSettings(rpc, address);
@@ -145,35 +133,28 @@ export async function readDlmmSettings(rpc: Rpc): Promise<DlmmSettings | null> {
 }
 
 /**
- * Why new launches can't be switched to DLMM Pro on these settings, with
- * what to run first; null where they can. It is the program's own condition
- * (`set_launch_amm`: `LaunchAmmNotReady`): a DLMM Pro template, set for the
- * starting market cap the global settings hold today. Nothing else is asked:
- * a token's pool on DLMM Pro is its pair's launch pool, which needs no
- * config of Meteora's.
+ * Why the template's switches (`open_launches`, `freeze_template`) and a
+ * launch can't run on these settings, with what to run first; null where
+ * they can. It is the program's own condition (`LaunchSettingsNotSet`): a
+ * template in Bench's DLMM Pro settings. A token's pool on DLMM Pro is its
+ * pair's launch pool, which needs no config of Meteora's.
  */
-export function dlmmSwitchProblem(
-  settings: Pick<DlmmSettings, "startingMarketCap" | "floorSqrtPrice"> | null,
-  global: Pick<Global, "startingMarketCap">
+export function templateProblem(
+  settings: Pick<DlmmSettings, "startingMarketCap" | "floorSqrtPrice"> | null
 ): string | null {
-  const readiness = dlmmSettingsReadiness(settings, global.startingMarketCap);
+  const readiness = dlmmSettingsReadiness(settings);
   if (readiness === "ready") return null;
   return {
     "no-settings":
       "there are no DLMM Pro settings yet: run scripts/set-dlmm-template.ts first",
     "no-template":
-      "the DLMM Pro template isn't set: run scripts/set-dlmm-template.ts first",
-    stale:
-      "the DLMM Pro template was set for another starting market cap: run scripts/set-dlmm-template.ts again",
+      "the template isn't set: run scripts/set-dlmm-template.ts first",
   }[readiness];
 }
 
-/** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them today. */
-export function dlmmSettingsOutput(
-  settings: DlmmSettings | null,
-  global: Pick<Global, "startingMarketCap">
-) {
-  const readiness = dlmmSettingsReadiness(settings, global.startingMarketCap);
+/** The DLMM Pro settings, for the scripts' output (bigints as strings), with whether a launch could run on them. */
+export function dlmmSettingsOutput(settings: DlmmSettings | null) {
+  const readiness = dlmmSettingsReadiness(settings);
   if (!settings) return { readiness };
   return {
     readiness,

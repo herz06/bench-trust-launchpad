@@ -18,7 +18,7 @@
  *
  * The buy and the sale are DLMM Pro's `swap`, which the reader finds by the
  * event DLMM Pro writes for the token's pool (app/lib/chain/dlmm-swaps.ts);
- * the payout is Bench's own, the same on any AMM.
+ * the payout is Bench's own and touches no pool.
  *
  *   DLMM_E2E_RPC=http://127.0.0.1:8897 DLMM_E2E_PROGRAM_SO=anchor/target/deploy/bench.so \
  *     bun test --conditions=react-server tests/dlmm-e2e/portfolio-cost.e2e.test.ts

@@ -13,25 +13,9 @@ To check it against mainnet, dump it again and compare the hash.
 
 Devnet's copy is a different, upgradeable build (1,295,389-byte program data), so devnet results can differ slightly from these tests.
 
-## `cp_amm.so`
+## Gone with DAMM v2
 
-Meteora DAMM v2 (`cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG`), the program `launch` calls to create each token's pool, lock the anchor and buy with the presale. The LiteSVM tests (`launch.rs`) load it.
-
-- **Source:** mainnet, dumped 2026-11-09 at slot 467,460,745 with `solana program dump cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG cp_amm.so -um`.
-- **Version:** last deployed in slot 457,080,014. The program is upgradeable (authority `JADaUV8kvDpDbJr55wxXJHVaBS3VCj8thZZHjfeuCVLd`), so this copy can go stale.
-- **Size:** the dump is 2,174,352 bytes, the program-data account's whole capacity. This file is the dump cut at the end of the ELF (the section headers' end): 1,430,792 bytes. The 743,560 bytes after it are zero padding.
-- **SHA-256:** `ca7a32627e284798de74eab2c8c3fe5c904c02b282f93a3314d5ad5bc92e5a67` (this file); `967ff9fb161eec2e62f66d2c899100739fb747c445f697b8625c86b31b9a2022` (the dump).
-
-To check it against mainnet: `bun scripts/ci/live-programs.ts [rpc-url]` (the weekly "Live mainnet programs" workflow runs it), or dump it again and compare the dump's hash.
-
-Devnet runs a different build (last deployed in slot 503,166,267; dump 1,559,448 bytes, ELF 1,430,800 bytes). The launch tests passed against it too on 2026-11-09, with 4–8k more compute units.
-
-## `damm_config_devnet.bin`
-
-Bench's dedicated DAMM v2 config on devnet (`63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`): the account's 328 bytes. Its pool creator authority (bytes 40–72) is the PDA `["damm_pool_creator"]` of Bench's program ID, `5NAH9zuXNgyTFxGutqkHb9JmAhPpKsu5RVAcaAk8ejWR`. The launch tests place it at its devnet address, owned by DAMM v2.
-
-- **Source:** devnet, dumped 2026-11-09 at slot 520,510,429 with `solana account 63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu -ud --output-file damm_config_devnet.bin`.
-- **SHA-256:** `30951d0a1b414aa3824529f7cf662c5eb15fd9076d757569372e7ba95a814347`
+Release B took Meteora DAMM v2 out of the program, and four files went with it: `cp_amm.so` (DAMM v2's program), `damm_config_devnet.bin` (Bench's dedicated DAMM v2 config on devnet), and `quote.vectors.json` and `pull.vectors.json` (DAMM v2's recorded trades and pulls, last written and checked by `quote_vectors.rs` and `pull_vectors.rs`). Nothing read them any more. The last commit that has them is `05e3d96`: this file there says how the first three were taken and what they held, and `docs/docs-index.md` describes `pull.vectors.json` ("Real pulls, to the lamport").
 
 ## `dlmm_pro.so`
 
@@ -68,10 +52,22 @@ What the real DLMM Pro did for pools Bench's program created, written down for e
 
 Golden vectors for the browser's passkey encoders, checked by `vectors.rs`.
 
-## `quote.vectors.json`
+## Devnet's accounts (`devnet_*.bin`)
 
-Golden vectors for the browser's trade quote (`app/lib/trade/quote.ts`): 523 trades on Bench tokens' pools, made in LiteSVM against `cp_amm.so` above with `swap2` in its exact-in mode. Each holds the pool account as it stood just before the trade and what the program then did: what the trader received, the fee and the price afterwards, or the error it refused with.
+Seven accounts of Bench's program on devnet (`5QMR8gD2jqeSRKoNG8rCYPJaiDz9ZgaQEuUSuN55eJ1t`, the tests' program ID), dumped whole on 2026-11-24 while devnet ran the build before release B. Release B upgrades that program in place, so these are the bytes it inherits. `devnet_accounts.rs` places each at its devnet address (every stored bump is the canonical one there) and holds that each reads with this build's types, field for field, and works as the dump has it.
 
-- **Written and checked by** `quote_vectors.rs`, which fails if the committed file isn't what it would write. Regenerate with `BENCH_WRITE_VECTORS=1 cargo test --test quote_vectors`.
-- **Read by** `app/lib/trade/quote.test.ts`, which must reproduce every fill and every refusal, and `app/lib/market/numbers.test.ts`, which takes a few pool accounts at the bottom of a range from it.
-- The file names the hash of the `cp_amm.so` it was made against: when that fixture is replaced, regenerate.
+| File                                    | Account                                                                                                              | Address                                        | Bytes | SHA-256                                                            |
+| --------------------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ----- | ------------------------------------------------------------------ |
+| `devnet_global_old_switch_dlmm_pro.bin` | `Global`, after the previous build's switch moved new launches to DLMM Pro (byte 345 = 1)                            | `FZ3Vffa8Wo4JwkuXiU9YVifr7twirfJ9BoxCZ5GDzHWm` | 362   | `d47f776cd65e423ea1fdbe7632b4265634f3df4ad04e68f43f3aab05588c1bc5` |
+| `devnet_global_old_switch_damm_v2.bin`  | `Global`, the same account before that (byte 345 = 0); the only byte that differs                                    | `FZ3Vffa8Wo4JwkuXiU9YVifr7twirfJ9BoxCZ5GDzHWm` | 362   | `6f7b845742c51a55dab2fda6a3c5d768a1ab80491b7395970f83ab126b29751b` |
+| `devnet_dlmm_settings.bin`              | the template (`DlmmSettings`): 100 SOL at tick spacing 32, floor tick -53,472, order 0.001 SOL: the planned template | `GJPqL64Hs7k8o8yDKDkgpDUQbVfEQnkZ7tKLG3hSwGob` | 143   | `73c830851240d02a6e42e7752be77d55c050471351b3862f5a3b9f9a81f43b03` |
+| `devnet_tt16_token_state.bin`           | TT 16's `TokenState` (live)                                                                                          | `EeqZTccokaD9gLeYLzDraoHvqctffL6f12uvRHMHJpMG` | 152   | `c6e67d50e347bdc257032e060b6e289adbfb578f0ade75b34285a5eff68da047` |
+| `devnet_tt16_launch_record.bin`         | TT 16's `LaunchRecord`: launched on DAMM v2 (`amm` 0), pulled twice                                                  | `BiRLS9aHhNQodXGvzvcAdN84ar8dHMV8w9grKbovHueg` | 191   | `e5c2c50c6437468e028f46cfda4bbedb717a7e9467f520fea07a07ee75421d4b` |
+| `devnet_tt35_dlmm_pool.bin`             | TT 35's `DlmmPool`: launched on DLMM Pro by the previous build                                                       | `BHvhtG3xMTFzpmjNfQAMjw7VkWqe6xwcM4NUeFxARikL` | 413   | `16407c58e51b224d68c8a6a05447dbb9f4267f66830181699fa5d9173f6bfc0c` |
+| `devnet_tt35_launch_record.bin`         | TT 35's `LaunchRecord` (`amm` 1), pulled four times                                                                  | `2H2Rm4pawfeZEHkEGa9Lj819WXCwWzRfSjVvdhmmzKS9` | 191   | `25dd917b8ee4c9e43aa7ec880e34d72e1e623973a1587b8ccfe716b351bc1e66` |
+
+- `Global`: launches open, the template not frozen; the 76 bytes that are `retired` now hold DAMM v2's config (`63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu`) and its template for 100 SOL (M0, the starting price, the launch liquidity, M0's own fee step 15,970), and byte 345 is `retired_switch`. The tests hold that no admin instruction changes them.
+- TT 16 (mint `Q2NwkHV8ygL2WyPdSMFEQAEpsS9SWNW5LotbYhYE9Hb`) is one of devnet's retired tokens: it has no DLMM Pro record, and the pull, the claim and the collection refuse it.
+- TT 35 (mint `14458VC4ipnNrgFLH2q96ezoggQX23pUUPgBuC7RXiHS`): its DLMM Pro record names the accounts this build derives for its mint.
+- The test replaces devnet's admin in `Global` with its own key to send admin instructions, and gives TT 16's token state its own owner to sign the pull and the claim: it holds no key of devnet's. Every other byte is the dump's.
+- To read them again: `solana account <address> -ud --output-file <file>` for each address above.

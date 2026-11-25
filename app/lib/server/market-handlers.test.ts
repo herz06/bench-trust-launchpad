@@ -76,7 +76,7 @@ let asked: { snapshot: number; solUsd: number };
 let listed: Map<string, SaleToken>;
 /** Each of those sales' figures, by the same; a missing one can't be read. */
 let figures: Map<string, SaleFiguresRead>;
-/** The launch template as the program's settings have it; null while they can't be read. */
+/** The launch template as Bench's DLMM Pro settings have it; null while they can't be read. */
 let template: SaleTemplate | null;
 /** The sales whose owner is confirmed, by number as text. */
 let confirmedSales: Set<string>;

@@ -8,8 +8,6 @@
 
 import type { ReadonlyUint8Array } from "@solana/kit";
 
-export const AMM_DAMM_V2: number = 0;
-
 export const AMM_DLMM_PRO: number = 1;
 
 export const APPROVAL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
@@ -21,11 +19,6 @@ export const BENCH_FEES_SEED: ReadonlyUint8Array = new Uint8Array([
 ]);
 
 export const CLOSE_LAPSE: bigint = 604800n;
-
-export const DAMM_POOL_CREATOR_SEED: ReadonlyUint8Array = new Uint8Array([
-  100, 97, 109, 109, 95, 112, 111, 111, 108, 95, 99, 114, 101, 97, 116, 111,
-  114,
-]);
 
 export const DLMM_ORDER_NFT_MINT_SEED: ReadonlyUint8Array = new Uint8Array([
   100, 108, 109, 109, 95, 111, 114, 100, 101, 114, 95, 110, 102, 116, 95, 109,
@@ -99,11 +92,6 @@ export const PAYOUT_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
   112, 97, 121, 111, 117, 116, 95, 118, 97, 117, 108, 116,
 ]);
 
-export const POSITION_NFT_MINT_SEED: ReadonlyUint8Array = new Uint8Array([
-  112, 111, 115, 105, 116, 105, 111, 110, 95, 110, 102, 116, 95, 109, 105, 110,
-  116,
-]);
-
 export const PRESALE_DUST_LAMPORTS: bigint = 10n;
 
 export const PULL_DOMAIN: ReadonlyUint8Array = new Uint8Array([
@@ -125,10 +113,6 @@ export const PULL_WSOL_SEED: ReadonlyUint8Array = new Uint8Array([
 export const RECOVERY_DELAY: bigint = 604800n;
 
 export const REOPEN_WAIT: bigint = 86400n;
-
-export const RESEED_DIVISOR: bigint = 1000n;
-
-export const RESTART_MARGIN: bigint = 5n;
 
 export const SALE_VAULT_SEED: ReadonlyUint8Array = new Uint8Array([
   115, 97, 108, 101, 95, 118, 97, 117, 108, 116,

@@ -5,11 +5,11 @@
  * runs this first, and runs the end-to-end tests on a copy of mainnet only
  * when it says something changed.
  *
- * - **Meteora DAMM v2 and DLMM Pro** can be upgraded by Meteora at any time,
- *   and every launch, trade, claim and pull calls one of them. The program's
- *   data on mainnet must be the tests' fixture followed by nothing but zeros,
- *   as when the fixture was taken: the program's LiteSVM tests and CI's
- *   offline end-to-end tests run those fixtures as mainnet's builds.
+ * - **Meteora DLMM Pro** can be upgraded by Meteora at any time, and every
+ *   launch, trade, claim and pull calls it. The program's data on mainnet
+ *   must be the tests' fixture followed by nothing but zeros, as when the
+ *   fixture was taken: the program's LiteSVM tests and CI's offline
+ *   end-to-end tests run that fixture as mainnet's build.
  * - **Token-2022** can be upgraded by its authority: DLMM Pro holds its
  *   position and order NFTs in it. Its last deploy must be the one recorded
  *   here (the tests run whatever build the cluster has).
@@ -52,12 +52,6 @@ const FIXTURES = path.join(
 );
 
 const WATCHED: readonly Watched[] = [
-  {
-    name: "Meteora DAMM v2",
-    program: address("cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"),
-    fixture: "cp_amm.so",
-    next: "Dump it again into the fixture (anchor/programs/bench/tests/fixtures/README.md says how), run the program's tests and the end-to-end tests against it, and read what changed before a member's launch or pull depends on it.",
-  },
   {
     name: "Meteora DLMM Pro",
     program: address("dPro1D5wiqnGMH8vMDG23jh35btTHoWdyqXjqkqxe8n"),

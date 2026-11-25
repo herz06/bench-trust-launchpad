@@ -10,6 +10,9 @@ import {
   getBase58Decoder,
   getBase58Encoder,
   getProgramDerivedAddress,
+  getU128Encoder,
+  getU32Encoder,
+  getU64Encoder,
   type Address,
 } from "@solana/kit";
 import {
@@ -61,7 +64,7 @@ import {
 import { createMemoryTokenEventStore } from "./token-events-store";
 
 const SYSTEM_PROGRAM = address("11111111111111111111111111111111");
-/** An address for the global settings' old config field, which nothing reads. */
+/** The config devnet's global settings still name in their retired bytes, which nothing reads. */
 const CONFIG = address("63zAy5vdAJG84q2quHi5wajT1RbrmjCDdXM5hvmXQfpu");
 /** TT 10 on devnet, and stand-ins for its owner and Bench's payer. */
 const MINT = address("9wvkEK7qnaD9KccWaqdoQKQW89yQieHHEHXBaaFFKpy");
@@ -328,14 +331,13 @@ describe("reading one token's accounts", () => {
     });
   });
 
-  test("the launch settings: null without global settings, else the payer, whether launches are open, and the template's starting market cap", async () => {
+  test("the launch settings: null without global settings, else the payer and whether launches are open; the retired bytes count for nothing", async () => {
     const chain = createFakeChain();
     expect(await readLaunchSettings(chain.reader)).toBeNull();
     await deployPrograms(chain, { benchPayer: PAYER });
     expect(await readLaunchSettings(chain.reader)).toEqual({
       benchPayer: PAYER,
       launchesOpen: false,
-      startingMarketCap: 0n,
     });
 
     const [global, bump] = await findGlobalPda();
@@ -351,11 +353,17 @@ describe("reading one token's accounts", () => {
           approvalSigner: addressOf(2),
           launchesOpen: true,
           templateFrozen: false,
-          dammConfig: CONFIG,
-          startingMarketCap: 50_000_000_000n,
-          sqrtMinPrice: 900_108_944_359_803_676n,
-          launchLiquidity: 18_902_287_831_770_629_596_802_439_841_552n,
-          feeSqrtPriceStepBps: 22_803,
+          // The previous builds' config and template (50 SOL), in their
+          // order, where devnet's settings still keep theirs; their switch on 1.
+          retired: Uint8Array.from([
+            ...getAddressEncoder().encode(CONFIG),
+            ...getU64Encoder().encode(50_000_000_000n),
+            ...getU128Encoder().encode(900_108_944_359_803_676n),
+            ...getU128Encoder().encode(
+              18_902_287_831_770_629_596_802_439_841_552n
+            ),
+            ...getU32Encoder().encode(22_803),
+          ]),
           // No treasury yet: unset reads as the zero address.
           treasury: SYSTEM_PROGRAM,
           benchFeesBump: 0,
@@ -363,7 +371,7 @@ describe("reading one token's accounts", () => {
           pendingBenchPayer: SYSTEM_PROGRAM,
           // No admin waits to confirm either.
           pendingAdmin: SYSTEM_PROGRAM,
-          launchAmm: 0,
+          retiredSwitch: 1,
           reserved: new Uint8Array(16),
         })
       ),
@@ -371,7 +379,6 @@ describe("reading one token's accounts", () => {
     expect(await readLaunchSettings(chain.reader)).toEqual({
       benchPayer: PAYER,
       launchesOpen: true,
-      startingMarketCap: 50_000_000_000n,
     });
   });
 

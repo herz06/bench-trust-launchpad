@@ -5,6 +5,7 @@ import {
   DLMM_WITHDRAW_ALL_DISCRIMINATOR,
 } from "../../generated/bench";
 import { decodeDlmmSwapEvent } from "../dlmm/accounts";
+import { launchStepAccount } from "../dlmm/launch-steps";
 import {
   DLMM_PRO_PROGRAM_ADDRESS,
   EVENT_TAG,
@@ -68,17 +69,24 @@ import type { WatchInstruction, WatchTransaction } from "./transactions";
  */
 
 /**
- * Bench's instructions on DLMM Pro that swap, with the place of the
- * account each signs its swap with (the generated client's order;
- * dlmm-swaps.test.ts holds the two together): `dlmm_launch`'s
- * `launch_payer`, and `dlmm_withdraw_all`'s token state.
+ * Bench's instructions on DLMM Pro that swap, with the account each signs
+ * its swap with (the generated client's order; dlmm-swaps.test.ts holds the
+ * two together): `dlmm_launch`'s `launch_payer`, at 9 today and one place
+ * further in a launch of the previous build's (app/lib/dlmm/
+ * launch-steps.ts), and `dlmm_withdraw_all`'s token state.
  */
 const BENCH_SWAPS: readonly {
   discriminator: ReadonlyUint8Array;
-  payerAt: number;
+  payerOf: (accounts: readonly Address[]) => Address | null;
 }[] = [
-  { discriminator: DLMM_LAUNCH_DISCRIMINATOR, payerAt: 10 },
-  { discriminator: DLMM_WITHDRAW_ALL_DISCRIMINATOR, payerAt: 4 },
+  {
+    discriminator: DLMM_LAUNCH_DISCRIMINATOR,
+    payerOf: (accounts) => launchStepAccount(accounts, 9),
+  },
+  {
+    discriminator: DLMM_WITHDRAW_ALL_DISCRIMINATOR,
+    payerOf: (accounts) => accounts[4] ?? null,
+  },
 ];
 
 /** The place of the pool and of the trader among `swap`'s accounts (anchor/idls/dlmm_pro.json). */
@@ -90,7 +98,7 @@ function signsItsSwapWith(bench: WatchInstruction, user: Address): boolean {
   const kind = BENCH_SWAPS.find(({ discriminator }) =>
     hasDiscriminator(bench.data, discriminator)
   );
-  return kind !== undefined && bench.accounts[kind.payerAt] === user;
+  return kind !== undefined && kind.payerOf(bench.accounts) === user;
 }
 
 /**

@@ -10,7 +10,12 @@
  *   bun test --conditions=react-server scripts/lib/dlmm-devnet.test.ts
  */
 import { describe, expect, test } from "bun:test";
-import { address, getAddressEncoder, type Signature } from "@solana/kit";
+import {
+  address,
+  getAddressEncoder,
+  type Address,
+  type Signature,
+} from "@solana/kit";
 import recorded from "../../app/lib/server/test-fixtures/program-actions/dlmm-e2e.json";
 import {
   BENCH_PROGRAM_ADDRESS,
@@ -242,11 +247,26 @@ describe("a launch's two events", () => {
   const pool = address("11111111111111111111111111111113");
   const position = address("11111111111111111111111111111114");
   /** One of Bench's instructions with the mint where `dlmm_create_pool` and `dlmm_launch` have it (account 5). */
-  const benchInstruction = (discriminator: Uint8Array): WatchInstruction => ({
-    programAddress: BENCH_PROGRAM_ADDRESS,
-    accounts: [pool, pool, pool, pool, pool, MINT],
-    data: Uint8Array.from([...discriminator, 1, 2]),
-  });
+  /**
+   * A launch step of Bench's, as today's build sends it: 28 accounts, the
+   * mint the fifth; `previous` for the previous build's, 29 with the global
+   * settings at 1, the mint the sixth.
+   */
+  const benchInstruction = (
+    discriminator: Uint8Array,
+    previous = false
+  ): WatchInstruction => {
+    const accounts = Array.from(
+      { length: previous ? 29 : 28 },
+      (): Address => pool
+    );
+    accounts[previous ? 5 : 4] = MINT;
+    return {
+      programAddress: BENCH_PROGRAM_ADDRESS,
+      accounts,
+      data: Uint8Array.from([...discriminator, 1, 2]),
+    };
+  };
   const selfCall = (event: Uint8Array): WatchInstruction => ({
     programAddress: BENCH_PROGRAM_ADDRESS,
     accounts: [authority],
@@ -315,6 +335,38 @@ describe("a launch's two events", () => {
     expect(swapped?.map(({ event }) => event)).toEqual([null, null]);
   });
 
+  test("the previous build's steps, the global settings at 1 and the mint one place further: read the same; today's place of the mint in them is another token's", () => {
+    const steps = (previous: boolean) => [
+      benchInstruction(
+        Uint8Array.from(DLMM_CREATE_POOL_DISCRIMINATOR),
+        previous
+      ),
+      selfCall(Uint8Array.from(created)),
+      benchInstruction(Uint8Array.from(DLMM_LAUNCH_DISCRIMINATOR), previous),
+      selfCall(Uint8Array.from(launched)),
+    ];
+    const runs = dlmmRunsOf(steps(true), MINT);
+    expect(runs?.map(({ kind, at }) => [kind, at])).toEqual([
+      ["create-pool", 0],
+      ["launch", 2],
+    ]);
+    expect(dlmmEventOf(runs, "launch")).toMatchObject({
+      presaleTotal: 750_000_000n,
+    });
+    expect(dlmmRunsOf(steps(false), MINT)).toEqual(runs);
+    // The previous build's 29 accounts with the mint where today's build
+    // names it: the global settings moved it on, so it isn't the mint.
+    const misplaced = steps(true).map((instruction) =>
+      instruction.accounts.length === 29
+        ? {
+            ...instruction,
+            accounts: instruction.accounts.with(5, pool).with(4, MINT),
+          }
+        : instruction
+    );
+    expect(dlmmRunsOf(misplaced, MINT)).toEqual([]);
+  });
+
   test("two runs of one kind for the token: neither is the one", () => {
     const runs = dlmmRunsOf(
       [
@@ -341,19 +393,17 @@ describe("a launch's two events", () => {
 
 describe("the scripts' small helpers", () => {
   test("a trade's slippage on DLMM Pro: its program's own error, and the page's words for it", () => {
-    expect(slippageErrorOn("dlmm")).toEqual({
+    expect(slippageErrorOn()).toEqual({
       code: 6019,
       name: "DLMM Pro's ExceededSlippage",
     });
     // DLMM Pro's 6019 is the price that moved.
     const refused = new TradeSendError("refused", 6019, null);
-    expect(tradeErrorMessageOn(refused, "dlmm")).toBe(
+    expect(tradeErrorMessageOn(refused)).toBe(
       "The price moved more than your slippage allows before the trade could be made, so it wasn't made. Trying again, or allowing more slippage, may get it through. Nothing was signed, and nothing was paid."
     );
     // DLMM Pro's own 6002 is "Invalid admin": no refusal a member can put right.
-    expect(
-      tradeErrorMessageOn(new TradeSendError("refused", 6002, null), "dlmm")
-    ).toBe(
+    expect(tradeErrorMessageOn(new TradeSendError("refused", 6002, null))).toBe(
       "This trade would fail, so it wasn't sent. Nothing was signed, and nothing was paid."
     );
   });

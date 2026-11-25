@@ -111,6 +111,7 @@ import {
   dlmmPoolAccountsOf,
   findDlmmOrderAddresses,
   findDlmmTokenAccounts,
+  type DlmmPoolAccounts,
 } from "@/app/lib/dlmm/bench-addresses";
 import { buildDlmmCollectFeesInstruction } from "@/app/lib/dlmm/claim";
 import { benchPoolOf, type DlmmBenchPool } from "@/app/lib/dlmm/pool";
@@ -613,16 +614,17 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
     return snapshot.tokens[0].trustedWithLamports;
   }
 
-  /** The pool's accounts as the owner's page read them with the rest (its readiness carries them on DLMM Pro). */
-  async function pageDlmm(ownerId: string) {
+  /** The pool's accounts as the owner's page read them with the rest: every readiness of a live token carries them. */
+  async function pageDlmm(ownerId: string): Promise<DlmmPoolAccounts> {
     const loaded = await page(ownerId);
-    return loaded.status === "ready"
-      ? loaded.input.dlmm
-      : loaded.status === "no-pull-keys" ||
-          loaded.status === "pool-opened" ||
-          loaded.status === "pool-paused"
-        ? loaded.dlmm
-        : undefined;
+    if (loaded.status === "ready") return loaded.input.dlmm;
+    if (
+      loaded.status === "no-pull-keys" ||
+      loaded.status === "pool-opened" ||
+      loaded.status === "pool-paused"
+    )
+      return loaded.dlmm;
+    throw new Error(`the page read no pool's accounts: ${loaded.status}`);
   }
 
   /** What a claim would pay, as the owner's page reads it. */
@@ -677,21 +679,36 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
    * What a member's page asks for: its own read of their token, the pool's
    * accounts with it. A member without a launched token (`mint` null) has
    * neither; Bench refuses their claim before anything is checked, so their
-   * wallet stands in.
+   * wallet stands in for each.
    */
   async function askedClaim(
     memberId: string,
     mint: Address | null
   ): Promise<AskedClaim> {
     const wallet = world.walletOf(memberId);
-    if (!mint) return { wallet, mint: wallet, pool: wallet };
+    if (!mint)
+      return {
+        wallet,
+        mint: wallet,
+        pool: wallet,
+        dlmm: {
+          pool: wallet,
+          oracle: wallet,
+          reserveX: wallet,
+          reserveY: wallet,
+          position: wallet,
+          positionNftAccount: wallet,
+          tickArrayLower: wallet,
+          tickArrayUpper: wallet,
+          bitmapExtension: wallet,
+        },
+      };
     const { record } = await world.dlmmPool(mint);
-    const dlmm = await pageDlmm(memberId);
     return {
       wallet,
       mint,
       pool: record.pool,
-      ...(dlmm ? { dlmm } : {}),
+      dlmm: await pageDlmm(memberId),
     };
   }
 
@@ -1102,11 +1119,9 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         owner: world.walletOf(owner),
       });
       const order = await findDlmmOrderAddresses({ mint, tokenState });
-      const { record } = await world.dlmmPool(mint);
       const { pullWsol } = await findPullAccounts({
         owner: world.walletOf(owner),
         mint,
-        pool: record.pool,
       });
       const giver = await world.trader(5n);
       const gifts: [Address, bigint][] = [
@@ -1761,8 +1776,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       expect(refused.landed).toBe(DLMM_NOT_CONSUMING_FULL_AMOUNT_IN);
       expect(
         tradeErrorMessageOn(
-          new TradeSendError("failed", refused.landed, refused.signature),
-          "dlmm"
+          new TradeSendError("failed", refused.landed, refused.signature)
         )
       ).toBe(
         "The pool can't fill a trade of this size right now. Try a smaller amount. Only the network fee was paid."
@@ -1952,6 +1966,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
       // The owner's page: pulls have ended, and what waits is offered.
       const loaded = await page(owner);
       expect(loaded.status).toBe("pool-opened");
+      if (loaded.status !== "pool-opened") throw new Error(loaded.status);
       const shown = await loadClaimable(
         createFeeChainReader(RPC!),
         BENCH_PROGRAM_ADDRESS,
@@ -1959,7 +1974,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           owner: world.walletOf(owner),
           mint,
           pool: record.pool,
-          dlmm: loaded.status === "pool-opened" ? loaded.dlmm : null,
+          dlmm: loaded.dlmm,
         }
       );
       expect(shown).toMatchObject({

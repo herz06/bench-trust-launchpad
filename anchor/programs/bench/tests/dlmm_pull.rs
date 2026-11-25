@@ -19,10 +19,9 @@ use common::pulls::*;
 use common::*;
 use litesvm::types::TransactionMetadata;
 use solana_sdk::{
-    instruction::{Instruction, InstructionError},
+    instruction::Instruction,
     pubkey::Pubkey,
     signature::{Keypair, Signer},
-    transaction::TransactionError,
 };
 
 const SOL: u64 = LAMPORTS_PER_SOL;
@@ -982,15 +981,10 @@ fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_can_t_be_pulled_here() {
         "launch_record",
     );
 
-    // A token on DAMM v2 has no DLMM Pro record: nothing for the pull to
-    // take its accounts from.
-    let mut pad = Launchpad::before_launches(31);
-    pad.open_launches_at_100_sol();
-    pad.deposit(SOL);
-    pad.close();
-    let payer = pad.env.payer.insecure_clone();
-    send_launch(&mut pad, &payer);
-    load_dlmm_program(&mut pad.env);
+    // A token that launched on DAMM v2 (one of devnet's retired tokens) has
+    // no DLMM Pro record: nothing for the pull to take its accounts from.
+    let mut pad = live(&[SOL]);
+    pad.retire_to_damm_v2(false);
     fails_on_account(
         pad.try_dlmm_pull(),
         1,
@@ -999,32 +993,12 @@ fn a_token_that_isn_t_live_or_isn_t_on_dlmm_pro_can_t_be_pulled_here() {
     );
 
     // A token whose DLMM Pro pool was created, and which then launched on
-    // DAMM v2 because the admin had moved the switch back: it has a DLMM Pro
-    // record and an empty pool there, but it is a DAMM v2 token. Its owner's
-    // pull is DAMM v2's.
-    let mut pad = Launchpad::new();
-    pad.deposit(SOL);
-    pad.close();
-    let payer = pad.env.payer.insecure_clone();
-    send_dlmm_create_pool(&mut pad, &payer);
-    pad.set_launch_amm(bench::AMM_DAMM_V2);
-    send_launch(&mut pad, &payer);
-    assert!(pad.dlmm_record().is_some());
+    // DAMM v2 because the previous build's switch had moved back: it has a
+    // DLMM Pro record, but its launch record names DAMM v2, and it can't be
+    // pulled here (`retired_tokens.rs` holds that nothing moves).
+    let mut pad = live(&[SOL]);
+    pad.retire_to_damm_v2(true);
     fails_bench(pad.try_dlmm_pull(), 1, BenchError::WrongAmm);
-    assert_eq!(pad.record().unwrap().pulls, 0);
-    ok(pad.try_pull());
-    assert_eq!(pad.record().unwrap().pulls, 1);
-
-    // And DAMM v2's pull doesn't take a token on DLMM Pro: its pool isn't
-    // DAMM v2's.
-    let (mut pad, _) = traded(SOL, SOL);
-    let result = pad.try_pull();
-    let failed = result.expect_err("DAMM v2's pull took a DLMM Pro token");
-    assert!(
-        matches!(failed.err, TransactionError::InstructionError(1, InstructionError::Custom(_))),
-        "{:?}",
-        failed.err
-    );
     assert_eq!(pad.record().unwrap().pulls, 0);
 }
 
@@ -1181,12 +1155,8 @@ fn the_pull_fits_one_transaction() {
 /// for a pull's temporary order.
 fn live_with_order(order: u64, deposits: &[u64]) -> Launchpad {
     let mut pad = Launchpad::before_launches(31);
-    pad.open_launches_at_100_sol();
-    let admin = pad.env.admin.insecure_clone();
-    let a = admin.pubkey();
-    load_dlmm_program(&mut pad.env);
-    ok(pad.env.send(&[set_dlmm_template_ix(&a, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, order)], &[&admin]));
-    ok(pad.env.send(&[set_launch_amm_ix(&a, bench::AMM_DLMM_PRO)], &[&admin]));
+    let admin = pad.env.admin.pubkey();
+    pad.open_launches_with(dlmm_template_100_ix(&admin, TICK_SPACING, FLOOR_TICK, DLMM_FEE_STEP, order));
     for amount in deposits {
         pad.deposit(*amount);
     }

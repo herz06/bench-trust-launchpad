@@ -66,46 +66,36 @@ import {
   getAcceptBenchPayerInstructionAsync,
   getAddPullKeyInstructionAsync,
   getCancelPullKeyRecoveryInstructionAsync,
-  getClaimFeesInstructionAsync,
   getCloseSaleInstructionAsync,
   getCloseTicketInstructionAsync,
-  getCollectFeesInstructionAsync,
   getCreateTokenInstructionAsync,
   getDlmmClaimFeesInstructionAsync,
   getDlmmCollectFeesInstructionAsync,
   getDlmmCreatePoolInstructionAsync,
-  getDlmmLaunchInstructionAsync,
+  getDlmmLaunchInstruction,
   getDlmmWithdrawAllInstructionAsync,
   getFreezeTemplateInstructionAsync,
   getInitializeGlobalInstructionAsync,
-  getLaunchInstructionAsync,
   getOpenLaunchesInstructionAsync,
   getPayoutInstructionAsync,
   getPresaleDepositInstructionAsync,
   getPresaleWithdrawInstructionAsync,
   getRegisterPullKeyInstructionAsync,
   getRemovePullKeyInstructionAsync,
-  getReseedInstruction,
   getSetAdminInstructionAsync,
   getSetApprovalSignerInstructionAsync,
   getSetBenchPayerInstructionAsync,
-  getSetDammConfigInstructionAsync,
   getSetDlmmTemplateInstructionAsync,
-  getSetLaunchAmmInstructionAsync,
   getSetPasskeyOriginInstructionAsync,
-  getSetTemplateInstructionAsync,
   getSetTreasuryInstructionAsync,
   getStartPullKeyRecoveryInstructionAsync,
   getSweepTreasuryInstructionAsync,
-  getWithdrawAllInstructionAsync,
   parseAcceptAdminInstruction,
   parseAcceptBenchPayerInstruction,
   parseAddPullKeyInstruction,
   parseCancelPullKeyRecoveryInstruction,
-  parseClaimFeesInstruction,
   parseCloseSaleInstruction,
   parseCloseTicketInstruction,
-  parseCollectFeesInstruction,
   parseCreateTokenInstruction,
   parseDlmmClaimFeesInstruction,
   parseDlmmCollectFeesInstruction,
@@ -114,52 +104,41 @@ import {
   parseDlmmWithdrawAllInstruction,
   parseFreezeTemplateInstruction,
   parseInitializeGlobalInstruction,
-  parseLaunchInstruction,
   parseOpenLaunchesInstruction,
   parsePayoutInstruction,
   parsePresaleDepositInstruction,
   parsePresaleWithdrawInstruction,
   parseRegisterPullKeyInstruction,
   parseRemovePullKeyInstruction,
-  parseReseedInstruction,
   parseSetAdminInstruction,
   parseSetApprovalSignerInstruction,
   parseSetBenchPayerInstruction,
-  parseSetDammConfigInstruction,
   parseSetDlmmTemplateInstruction,
-  parseSetLaunchAmmInstruction,
   parseSetPasskeyOriginInstruction,
-  parseSetTemplateInstruction,
   parseSetTreasuryInstruction,
   parseStartPullKeyRecoveryInstruction,
   parseSweepTreasuryInstruction,
-  parseWithdrawAllInstruction,
   type AcceptAdminAsyncInput,
   type AcceptBenchPayerAsyncInput,
   type AddPullKeyAsyncInput,
   type CancelPullKeyRecoveryAsyncInput,
-  type ClaimFeesAsyncInput,
   type CloseSaleAsyncInput,
   type CloseTicketAsyncInput,
-  type CollectFeesAsyncInput,
   type CreateTokenAsyncInput,
   type DlmmClaimFeesAsyncInput,
   type DlmmCollectFeesAsyncInput,
   type DlmmCreatePoolAsyncInput,
-  type DlmmLaunchAsyncInput,
+  type DlmmLaunchInput,
   type DlmmWithdrawAllAsyncInput,
   type FreezeTemplateAsyncInput,
   type InitializeGlobalAsyncInput,
-  type LaunchAsyncInput,
   type OpenLaunchesAsyncInput,
   type ParsedAcceptAdminInstruction,
   type ParsedAcceptBenchPayerInstruction,
   type ParsedAddPullKeyInstruction,
   type ParsedCancelPullKeyRecoveryInstruction,
-  type ParsedClaimFeesInstruction,
   type ParsedCloseSaleInstruction,
   type ParsedCloseTicketInstruction,
-  type ParsedCollectFeesInstruction,
   type ParsedCreateTokenInstruction,
   type ParsedDlmmClaimFeesInstruction,
   type ParsedDlmmCollectFeesInstruction,
@@ -168,51 +147,39 @@ import {
   type ParsedDlmmWithdrawAllInstruction,
   type ParsedFreezeTemplateInstruction,
   type ParsedInitializeGlobalInstruction,
-  type ParsedLaunchInstruction,
   type ParsedOpenLaunchesInstruction,
   type ParsedPayoutInstruction,
   type ParsedPresaleDepositInstruction,
   type ParsedPresaleWithdrawInstruction,
   type ParsedRegisterPullKeyInstruction,
   type ParsedRemovePullKeyInstruction,
-  type ParsedReseedInstruction,
   type ParsedSetAdminInstruction,
   type ParsedSetApprovalSignerInstruction,
   type ParsedSetBenchPayerInstruction,
-  type ParsedSetDammConfigInstruction,
   type ParsedSetDlmmTemplateInstruction,
-  type ParsedSetLaunchAmmInstruction,
   type ParsedSetPasskeyOriginInstruction,
-  type ParsedSetTemplateInstruction,
   type ParsedSetTreasuryInstruction,
   type ParsedStartPullKeyRecoveryInstruction,
   type ParsedSweepTreasuryInstruction,
-  type ParsedWithdrawAllInstruction,
   type PayoutAsyncInput,
   type PresaleDepositAsyncInput,
   type PresaleWithdrawAsyncInput,
   type RegisterPullKeyAsyncInput,
   type RemovePullKeyAsyncInput,
-  type ReseedInput,
   type SetAdminAsyncInput,
   type SetApprovalSignerAsyncInput,
   type SetBenchPayerAsyncInput,
-  type SetDammConfigAsyncInput,
   type SetDlmmTemplateAsyncInput,
-  type SetLaunchAmmAsyncInput,
   type SetPasskeyOriginAsyncInput,
-  type SetTemplateAsyncInput,
   type SetTreasuryAsyncInput,
   type StartPullKeyRecoveryAsyncInput,
   type SweepTreasuryAsyncInput,
-  type WithdrawAllAsyncInput,
 } from "../instructions";
 import {
   findBenchFeesPda,
   findDlmmSettingsPda,
   findGlobalPda,
   findMetadataPda,
-  findPoolCreatorPda,
   findPullKeysPda,
   findSaleVaultPda,
   findTokenNumberPda,
@@ -338,13 +305,11 @@ export enum BenchEvent {
   ApprovalSignerSet,
   BenchPayerProposed,
   BenchPayerSet,
-  DammConfigSet,
   Deposited,
   DlmmPoolCreated,
   DlmmTemplateSet,
   FeesClaimed,
   FeesCollected,
-  LaunchAmmSet,
   Launched,
   LaunchesOpened,
   PaidOut,
@@ -357,11 +322,9 @@ export enum BenchEvent {
   PullKeyRegistered,
   PullKeyRemoved,
   Pulled,
-  Reseeded,
   SaleClosed,
   SaleReopened,
   TemplateFrozen,
-  TemplateSet,
   TicketClosed,
   TokenCreated,
   TreasurySet,
@@ -432,17 +395,6 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([197, 34, 62, 151, 75, 195, 45, 22])
-      ),
-      0
-    )
-  ) {
-    return BenchEvent.DammConfigSet;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([111, 141, 26, 45, 161, 35, 100, 57])
       ),
       0
@@ -493,17 +445,6 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.FeesCollected;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([187, 177, 13, 4, 81, 126, 188, 60])
-      ),
-      0
-    )
-  ) {
-    return BenchEvent.LaunchAmmSet;
   }
   if (
     containsBytes(
@@ -641,17 +582,6 @@ export function identifyBenchEvent(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([33, 71, 157, 193, 106, 175, 85, 220])
-      ),
-      0
-    )
-  ) {
-    return BenchEvent.Reseeded;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([159, 55, 174, 68, 129, 10, 121, 96])
       ),
       0
@@ -680,17 +610,6 @@ export function identifyBenchEvent(
     )
   ) {
     return BenchEvent.TemplateFrozen;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([157, 165, 244, 173, 23, 136, 133, 235])
-      ),
-      0
-    )
-  ) {
-    return BenchEvent.TemplateSet;
   }
   if (
     containsBytes(
@@ -757,10 +676,8 @@ export enum BenchInstruction {
   AcceptBenchPayer,
   AddPullKey,
   CancelPullKeyRecovery,
-  ClaimFees,
   CloseSale,
   CloseTicket,
-  CollectFees,
   CreateToken,
   DlmmClaimFees,
   DlmmCollectFees,
@@ -769,26 +686,20 @@ export enum BenchInstruction {
   DlmmWithdrawAll,
   FreezeTemplate,
   InitializeGlobal,
-  Launch,
   OpenLaunches,
   Payout,
   PresaleDeposit,
   PresaleWithdraw,
   RegisterPullKey,
   RemovePullKey,
-  Reseed,
   SetAdmin,
   SetApprovalSigner,
   SetBenchPayer,
-  SetDammConfig,
   SetDlmmTemplate,
-  SetLaunchAmm,
   SetPasskeyOrigin,
-  SetTemplate,
   SetTreasury,
   StartPullKeyRecovery,
   SweepTreasury,
-  WithdrawAll,
 }
 
 export function identifyBenchInstruction(
@@ -843,17 +754,6 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([82, 251, 233, 156, 12, 52, 184, 202])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.ClaimFees;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([124, 201, 1, 146, 231, 103, 193, 152])
       ),
       0
@@ -871,17 +771,6 @@ export function identifyBenchInstruction(
     )
   ) {
     return BenchInstruction.CloseTicket;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([164, 152, 207, 99, 30, 186, 19, 182])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.CollectFees;
   }
   if (
     containsBytes(
@@ -975,17 +864,6 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([153, 241, 93, 225, 22, 69, 74, 61])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.Launch;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([209, 233, 95, 148, 20, 171, 139, 209])
       ),
       0
@@ -1052,17 +930,6 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([227, 127, 80, 175, 203, 68, 178, 221])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.Reseed;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([251, 163, 0, 52, 91, 194, 187, 92])
       ),
       0
@@ -1096,17 +963,6 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([195, 46, 244, 197, 164, 224, 4, 175])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.SetDammConfig;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([123, 1, 159, 126, 148, 211, 21, 170])
       ),
       0
@@ -1118,34 +974,12 @@ export function identifyBenchInstruction(
     containsBytes(
       data,
       fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([196, 103, 215, 202, 249, 58, 228, 242])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.SetLaunchAmm;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
         new Uint8Array([58, 16, 200, 245, 156, 195, 224, 135])
       ),
       0
     )
   ) {
     return BenchInstruction.SetPasskeyOrigin;
-  }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([202, 47, 59, 7, 67, 160, 130, 7])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.SetTemplate;
   }
   if (
     containsBytes(
@@ -1180,17 +1014,6 @@ export function identifyBenchInstruction(
   ) {
     return BenchInstruction.SweepTreasury;
   }
-  if (
-    containsBytes(
-      data,
-      fixEncoderSize(getBytesEncoder(), 8).encode(
-        new Uint8Array([96, 246, 166, 130, 229, 50, 43, 70])
-      ),
-      0
-    )
-  ) {
-    return BenchInstruction.WithdrawAll;
-  }
   throw new SolanaError(
     SOLANA_ERROR__PROGRAM_CLIENTS__FAILED_TO_IDENTIFY_INSTRUCTION,
     { instructionData: data, programName: "bench" }
@@ -1213,17 +1036,11 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.CancelPullKeyRecovery;
     } & ParsedCancelPullKeyRecoveryInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.ClaimFees;
-    } & ParsedClaimFeesInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.CloseSale;
     } & ParsedCloseSaleInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.CloseTicket;
     } & ParsedCloseTicketInstruction<TProgram>)
-  | ({
-      instructionType: BenchInstruction.CollectFees;
-    } & ParsedCollectFeesInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.CreateToken;
     } & ParsedCreateTokenInstruction<TProgram>)
@@ -1249,9 +1066,6 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.InitializeGlobal;
     } & ParsedInitializeGlobalInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.Launch;
-    } & ParsedLaunchInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.OpenLaunches;
     } & ParsedOpenLaunchesInstruction<TProgram>)
   | ({
@@ -1270,9 +1084,6 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.RemovePullKey;
     } & ParsedRemovePullKeyInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.Reseed;
-    } & ParsedReseedInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.SetAdmin;
     } & ParsedSetAdminInstruction<TProgram>)
   | ({
@@ -1282,20 +1093,11 @@ export type ParsedBenchInstruction<
       instructionType: BenchInstruction.SetBenchPayer;
     } & ParsedSetBenchPayerInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.SetDammConfig;
-    } & ParsedSetDammConfigInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.SetDlmmTemplate;
     } & ParsedSetDlmmTemplateInstruction<TProgram>)
   | ({
-      instructionType: BenchInstruction.SetLaunchAmm;
-    } & ParsedSetLaunchAmmInstruction<TProgram>)
-  | ({
       instructionType: BenchInstruction.SetPasskeyOrigin;
     } & ParsedSetPasskeyOriginInstruction<TProgram>)
-  | ({
-      instructionType: BenchInstruction.SetTemplate;
-    } & ParsedSetTemplateInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.SetTreasury;
     } & ParsedSetTreasuryInstruction<TProgram>)
@@ -1304,10 +1106,7 @@ export type ParsedBenchInstruction<
     } & ParsedStartPullKeyRecoveryInstruction<TProgram>)
   | ({
       instructionType: BenchInstruction.SweepTreasury;
-    } & ParsedSweepTreasuryInstruction<TProgram>)
-  | ({
-      instructionType: BenchInstruction.WithdrawAll;
-    } & ParsedWithdrawAllInstruction<TProgram>);
+    } & ParsedSweepTreasuryInstruction<TProgram>);
 
 export function parseBenchInstruction<TProgram extends string>(
   instruction: Instruction<TProgram> & InstructionWithData<ReadonlyUint8Array>
@@ -1342,13 +1141,6 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseCancelPullKeyRecoveryInstruction(instruction),
       };
     }
-    case BenchInstruction.ClaimFees: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.ClaimFees,
-        ...parseClaimFeesInstruction(instruction),
-      };
-    }
     case BenchInstruction.CloseSale: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1361,13 +1153,6 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.CloseTicket,
         ...parseCloseTicketInstruction(instruction),
-      };
-    }
-    case BenchInstruction.CollectFees: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.CollectFees,
-        ...parseCollectFeesInstruction(instruction),
       };
     }
     case BenchInstruction.CreateToken: {
@@ -1426,13 +1211,6 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseInitializeGlobalInstruction(instruction),
       };
     }
-    case BenchInstruction.Launch: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.Launch,
-        ...parseLaunchInstruction(instruction),
-      };
-    }
     case BenchInstruction.OpenLaunches: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1475,13 +1253,6 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseRemovePullKeyInstruction(instruction),
       };
     }
-    case BenchInstruction.Reseed: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.Reseed,
-        ...parseReseedInstruction(instruction),
-      };
-    }
     case BenchInstruction.SetAdmin: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1503,13 +1274,6 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseSetBenchPayerInstruction(instruction),
       };
     }
-    case BenchInstruction.SetDammConfig: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.SetDammConfig,
-        ...parseSetDammConfigInstruction(instruction),
-      };
-    }
     case BenchInstruction.SetDlmmTemplate: {
       assertIsInstructionWithAccounts(instruction);
       return {
@@ -1517,25 +1281,11 @@ export function parseBenchInstruction<TProgram extends string>(
         ...parseSetDlmmTemplateInstruction(instruction),
       };
     }
-    case BenchInstruction.SetLaunchAmm: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.SetLaunchAmm,
-        ...parseSetLaunchAmmInstruction(instruction),
-      };
-    }
     case BenchInstruction.SetPasskeyOrigin: {
       assertIsInstructionWithAccounts(instruction);
       return {
         instructionType: BenchInstruction.SetPasskeyOrigin,
         ...parseSetPasskeyOriginInstruction(instruction),
-      };
-    }
-    case BenchInstruction.SetTemplate: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.SetTemplate,
-        ...parseSetTemplateInstruction(instruction),
       };
     }
     case BenchInstruction.SetTreasury: {
@@ -1557,13 +1307,6 @@ export function parseBenchInstruction<TProgram extends string>(
       return {
         instructionType: BenchInstruction.SweepTreasury,
         ...parseSweepTreasuryInstruction(instruction),
-      };
-    }
-    case BenchInstruction.WithdrawAll: {
-      assertIsInstructionWithAccounts(instruction);
-      return {
-        instructionType: BenchInstruction.WithdrawAll,
-        ...parseWithdrawAllInstruction(instruction),
       };
     }
     default:
@@ -1623,11 +1366,6 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCancelPullKeyRecoveryInstructionAsync> &
     SelfPlanAndSendFunctions;
-  claimFees: (
-    input: MakeOptional<ClaimFeesAsyncInput, "payer">,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getClaimFeesInstructionAsync> &
-    SelfPlanAndSendFunctions;
   closeSale: (
     input: CloseSaleAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1637,11 +1375,6 @@ export type BenchPluginInstructions = {
     input: CloseTicketAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getCloseTicketInstructionAsync> &
-    SelfPlanAndSendFunctions;
-  collectFees: (
-    input: MakeOptional<CollectFeesAsyncInput, "payer">,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getCollectFeesInstructionAsync> &
     SelfPlanAndSendFunctions;
   createToken: (
     input: CreateTokenAsyncInput,
@@ -1664,10 +1397,9 @@ export type BenchPluginInstructions = {
   ) => ReturnType<typeof getDlmmCreatePoolInstructionAsync> &
     SelfPlanAndSendFunctions;
   dlmmLaunch: (
-    input: MakeOptional<DlmmLaunchAsyncInput, "payer">,
+    input: MakeOptional<DlmmLaunchInput, "payer">,
     config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getDlmmLaunchInstructionAsync> &
-    SelfPlanAndSendFunctions;
+  ) => ReturnType<typeof getDlmmLaunchInstruction> & SelfPlanAndSendFunctions;
   dlmmWithdrawAll: (
     input: MakeOptional<DlmmWithdrawAllAsyncInput, "payer">,
     config?: { programAddress?: Address | HasAddress }
@@ -1683,10 +1415,6 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getInitializeGlobalInstructionAsync> &
     SelfPlanAndSendFunctions;
-  launch: (
-    input: MakeOptional<LaunchAsyncInput, "payer">,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getLaunchInstructionAsync> & SelfPlanAndSendFunctions;
   openLaunches: (
     input: OpenLaunchesAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1716,10 +1444,6 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getRemovePullKeyInstructionAsync> &
     SelfPlanAndSendFunctions;
-  reseed: (
-    input: MakeOptional<ReseedInput, "payer">,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getReseedInstruction> & SelfPlanAndSendFunctions;
   setAdmin: (
     input: SetAdminAsyncInput,
     config?: { programAddress?: Address | HasAddress }
@@ -1735,30 +1459,15 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getSetBenchPayerInstructionAsync> &
     SelfPlanAndSendFunctions;
-  setDammConfig: (
-    input: SetDammConfigAsyncInput,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getSetDammConfigInstructionAsync> &
-    SelfPlanAndSendFunctions;
   setDlmmTemplate: (
     input: SetDlmmTemplateAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getSetDlmmTemplateInstructionAsync> &
     SelfPlanAndSendFunctions;
-  setLaunchAmm: (
-    input: SetLaunchAmmAsyncInput,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getSetLaunchAmmInstructionAsync> &
-    SelfPlanAndSendFunctions;
   setPasskeyOrigin: (
     input: SetPasskeyOriginAsyncInput,
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getSetPasskeyOriginInstructionAsync> &
-    SelfPlanAndSendFunctions;
-  setTemplate: (
-    input: SetTemplateAsyncInput,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getSetTemplateInstructionAsync> &
     SelfPlanAndSendFunctions;
   setTreasury: (
     input: SetTreasuryAsyncInput,
@@ -1775,24 +1484,18 @@ export type BenchPluginInstructions = {
     config?: { programAddress?: Address | HasAddress }
   ) => ReturnType<typeof getSweepTreasuryInstructionAsync> &
     SelfPlanAndSendFunctions;
-  withdrawAll: (
-    input: MakeOptional<WithdrawAllAsyncInput, "payer">,
-    config?: { programAddress?: Address | HasAddress }
-  ) => ReturnType<typeof getWithdrawAllInstructionAsync> &
-    SelfPlanAndSendFunctions;
 };
 
 export type BenchPluginPdas = {
   global: typeof findGlobalPda;
   pullKeys: typeof findPullKeysPda;
   tokenState: typeof findTokenStatePda;
-  benchFees: typeof findBenchFeesPda;
   tokenNumber: typeof findTokenNumberPda;
   tokenVault: typeof findTokenVaultPda;
   saleVault: typeof findSaleVaultPda;
   metadata: typeof findMetadataPda;
+  benchFees: typeof findBenchFeesPda;
   dlmmSettings: typeof findDlmmSettingsPda;
-  poolCreator: typeof findPoolCreatorPda;
 };
 
 export type BenchPluginRequirements = ClientWithRpc<
@@ -1853,17 +1556,6 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
-          claimFees: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getClaimFeesInstructionAsync(
-                { ...input, payer: input.payer ?? client.payer },
-                {
-                  programAddress:
-                    instructionConfig?.programAddress ?? config.programAddress,
-                }
-              )
-            ),
           closeSale: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -1879,17 +1571,6 @@ export function benchProgram(
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
-            ),
-          collectFees: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getCollectFeesInstructionAsync(
-                { ...input, payer: input.payer ?? client.payer },
-                {
-                  programAddress:
-                    instructionConfig?.programAddress ?? config.programAddress,
-                }
-              )
             ),
           createToken: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -1935,7 +1616,7 @@ export function benchProgram(
           dlmmLaunch: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
-              getDlmmLaunchInstructionAsync(
+              getDlmmLaunchInstruction(
                 { ...input, payer: input.payer ?? client.payer },
                 {
                   programAddress:
@@ -1969,17 +1650,6 @@ export function benchProgram(
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
-            ),
-          launch: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getLaunchInstructionAsync(
-                { ...input, payer: input.payer ?? client.payer },
-                {
-                  programAddress:
-                    instructionConfig?.programAddress ?? config.programAddress,
-                }
-              )
             ),
           openLaunches: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
@@ -2032,17 +1702,6 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
-          reseed: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getReseedInstruction(
-                { ...input, payer: input.payer ?? client.payer },
-                {
-                  programAddress:
-                    instructionConfig?.programAddress ?? config.programAddress,
-                }
-              )
-            ),
           setAdmin: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -2067,14 +1726,6 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
-          setDammConfig: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getSetDammConfigInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              })
-            ),
           setDlmmTemplate: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
@@ -2083,26 +1734,10 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
-          setLaunchAmm: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getSetLaunchAmmInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              })
-            ),
           setPasskeyOrigin: (input, instructionConfig) =>
             addSelfPlanAndSendFunctions(
               client,
               getSetPasskeyOriginInstructionAsync(input, {
-                programAddress:
-                  instructionConfig?.programAddress ?? config.programAddress,
-              })
-            ),
-          setTemplate: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getSetTemplateInstructionAsync(input, {
                 programAddress:
                   instructionConfig?.programAddress ?? config.programAddress,
               })
@@ -2131,17 +1766,6 @@ export function benchProgram(
                   instructionConfig?.programAddress ?? config.programAddress,
               })
             ),
-          withdrawAll: (input, instructionConfig) =>
-            addSelfPlanAndSendFunctions(
-              client,
-              getWithdrawAllInstructionAsync(
-                { ...input, payer: input.payer ?? client.payer },
-                {
-                  programAddress:
-                    instructionConfig?.programAddress ?? config.programAddress,
-                }
-              )
-            ),
         },
         pdas: {
           global: (pdaConfig) =>
@@ -2156,11 +1780,6 @@ export function benchProgram(
             }),
           tokenState: (seeds, pdaConfig) =>
             findTokenStatePda(seeds, {
-              programAddress:
-                pdaConfig?.programAddress ?? config.programAddress,
-            }),
-          benchFees: (pdaConfig) =>
-            findBenchFeesPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
@@ -2184,13 +1803,13 @@ export function benchProgram(
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          dlmmSettings: (pdaConfig) =>
-            findDlmmSettingsPda({
+          benchFees: (pdaConfig) =>
+            findBenchFeesPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),
-          poolCreator: (pdaConfig) =>
-            findPoolCreatorPda({
+          dlmmSettings: (pdaConfig) =>
+            findDlmmSettingsPda({
               programAddress:
                 pdaConfig?.programAddress ?? config.programAddress,
             }),

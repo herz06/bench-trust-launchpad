@@ -15,8 +15,8 @@ use crate::state::Global;
 use crate::{BENCH_FEES_SEED, GLOBAL_SEED};
 
 /// Bench's half of `fees_claimed` lamports of a position's fees, as the pull,
-/// `claim_fees` and `collect_fees` all split them: half, rounded down, so the
-/// odd lamport is the owner's.
+/// the owner's claim and Bench's collection all split them: half, rounded
+/// down, so the odd lamport is the owner's.
 ///
 /// 0 if `bench_fees`, which holds `bench_fees_lamports`, couldn't take it:
 /// Solana refuses a payment that leaves an account below `rent_minimum`. That

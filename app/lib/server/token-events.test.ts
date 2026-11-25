@@ -89,7 +89,6 @@ function dlmmLaunchInstruction(
   const built = getDlmmLaunchInstruction(
     {
       payer: createNoopSigner(address(220)),
-      global: address(221),
       tokenState: address(222),
       dlmmPool: address(237),
       launchRecord: record,
@@ -119,6 +118,22 @@ function dlmmLaunchInstruction(
     data: new Uint8Array(built.data),
   };
 }
+/**
+ * The same launch as the previous build sent it, with the global settings
+ * at 1 (here a made-up address): what the history of a token launched
+ * before the upgrade holds (app/lib/dlmm/launch-steps.ts).
+ */
+function previousDlmmLaunchInstruction(
+  record: Address,
+  programAddress: Address = BENCH_PROGRAM_ADDRESS
+): WatchInstruction {
+  const today = dlmmLaunchInstruction(record, programAddress);
+  return {
+    ...today,
+    accounts: [today.accounts[0], address(221), ...today.accounts.slice(1)],
+  };
+}
+
 /** The DLMM Pro launch as it ran: the instruction, in Bench's own frame. */
 const dlmmLaunchOf = (record: Address = RECORD): Ran => ({
   instruction: dlmmLaunchInstruction(record),
@@ -645,6 +660,32 @@ describe("a list that isn't the whole of it", () => {
     expect(asBlocks.calls.transaction).toEqual([]);
     expect(asBlocks.calls.blocks).toEqual([10n, 20n]);
 
+    // A token launched before the upgrade has the previous build's launch
+    // in its history: the list goes back to it all the same.
+    store = createMemoryTokenEventStore();
+    const before = chain([
+      history[0],
+      {
+        ...history[1],
+        ran: [
+          {
+            ...dlmmLaunchOf(),
+            instruction: previousDlmmLaunchInstruction(RECORD),
+          },
+        ],
+      },
+      history[2],
+    ]);
+    expect(
+      await syncTokenEvents(dependencies(before.rpc, launched), TOKEN)
+    ).toMatchObject({
+      found: 2,
+      read: 2,
+      stored: 1,
+      incomplete: false,
+      waiting: false,
+    });
+
     // Another token's launch, or this launch by another program, isn't it,
     // whichever way its slot is read.
     for (const instruction of [
@@ -980,6 +1021,33 @@ describe("a list that isn't the whole of it", () => {
         other().instruction.accounts[DLMM_LAUNCH_RECORD_AT]
       )
     ).toBe(false);
+  });
+
+  test("the previous build's `dlmm_launch`, which named the global settings at 1, creates the record one place further: found as well, and a list of another length is no launch", async () => {
+    const today = dlmmLaunchInstruction(RECORD);
+    const previous = previousDlmmLaunchInstruction(RECORD);
+    expect([today.accounts.length, previous.accounts.length]).toEqual([28, 29]);
+    expect(previous.accounts[DLMM_LAUNCH_RECORD_AT + 1]).toBe(RECORD);
+    const created = (instruction: WatchInstruction, record: Address) =>
+      createdLaunchRecord(
+        { failed: false, instructions: [instruction] },
+        record
+      );
+    expect(created(today, RECORD)).toBe(true);
+    expect(created(previous, RECORD)).toBe(true);
+    // In the previous build's order, today's place of the record holds the
+    // token's DLMM Pro record: no launch record.
+    expect(created(previous, previous.accounts[DLMM_LAUNCH_RECORD_AT])).toBe(
+      false
+    );
+    expect(created(previous, OTHER_RECORD)).toBe(false);
+    // One account fewer than today's, or one more than the previous
+    // build's: neither build sent it.
+    for (const accounts of [
+      today.accounts.slice(0, 27),
+      [...previous.accounts, RECORD],
+    ])
+      expect(created({ ...today, accounts }, RECORD)).toBe(false);
   });
 
   test("an empty list is no list: the record's own launch is always on it", async () => {

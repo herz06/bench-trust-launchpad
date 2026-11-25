@@ -6,7 +6,6 @@ import {
   getTokenSize,
 } from "@solana-program/token";
 import {
-  AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
   SalePhase,
   type DlmmPool as DlmmPoolRecord,
@@ -50,7 +49,6 @@ import {
   effectivePhase,
   readDlmmPoolRecord,
   readDlmmSettings,
-  readLaunchConfiguration,
   readLaunchRecord,
   readLaunchSettings,
   readTokenState,
@@ -260,10 +258,9 @@ export async function verifyLaunch(
  * - `not-closed`: the trusted sale is open, so there's nothing to launch;
  * - `close-lapsed`: the close is 7 days old; the sale is open again and the
  *   owner has to close it again;
- * - `settings-not-set`: there are no global settings, or the switch the
- *   program still keeps doesn't send new launches to DLMM Pro, or the DLMM
- *   Pro settings have no template, or a template for another starting
- *   market cap (stale), unless the token's pool was created already;
+ * - `settings-not-set`: Bench's DLMM Pro settings hold no template (the
+ *   program refuses the first step: `LaunchSettingsNotSet`), unless the
+ *   token's pool was created already;
  * - `pool-taken`: on DLMM Pro, the token has no DLMM Pro record, and the one
  *   launch pool its pair has exists all the same: someone else created it
  *   (dlmm-launch-chain.ts: readDlmmFirstStep). The first step can't run, now
@@ -327,7 +324,7 @@ const launchFailed = (
  * from Bench's DLMM Pro settings, or the second alone where the token's
  * DLMM Pro record says the first has run, sent by anyone. Its pool keeps
  * the template it was created with, so that second step needs nothing of
- * today's settings, and a template gone stale doesn't stop it.
+ * today's settings, and a template set anew since doesn't stop it.
  */
 type DueLaunch =
   | { status: "due"; amm: "dlmm"; step: "both"; settings: DlmmSettings }
@@ -356,13 +353,6 @@ async function readDueLaunch(
   // The program refuses a lapsed close (CloseLapsed): the owner closes again.
   if (effectivePhase(state, nowSeconds(deps)) !== SalePhase.Closed)
     return launchFailed("close-lapsed");
-  const configuration = await readLaunchConfiguration(
-    deps.accounts,
-    programAddress
-  );
-  // The program refuses a DLMM Pro launch while its switch says otherwise.
-  if (!configuration || configuration.launchAmm !== AMM_DLMM_PRO)
-    return launchFailed("settings-not-set");
   const first = await readDlmmFirstStep(
     deps.accounts,
     token.mint,
@@ -373,16 +363,10 @@ async function readDueLaunch(
     return { status: "due", amm: "dlmm", step: "second", record: first.record };
   // Someone else's pool where this token's would go: no first step can run.
   if (first.status === "pool-taken") return launchFailed("pool-taken");
-  // The program refuses the first step on settings that aren't ready for
-  // today's starting market cap (DlmmSettingsNotSet, DlmmTemplateStale).
+  // The program refuses the first step without a template
+  // (LaunchSettingsNotSet).
   const settings = await readDlmmSettings(deps.accounts, programAddress);
-  if (
-    !settings ||
-    dlmmSettingsReadiness(
-      settings,
-      configuration.settings.startingMarketCap
-    ) !== "ready"
-  )
+  if (!settings || dlmmSettingsReadiness(settings) !== "ready")
     return launchFailed("settings-not-set");
   return { status: "due", amm: "dlmm", step: "both", settings };
 }

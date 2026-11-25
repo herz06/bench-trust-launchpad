@@ -119,22 +119,6 @@ pub struct TicketClosed {
     pub depositor: Pubkey,
 }
 
-/// The admin set Bench's DAMM v2 config.
-#[event]
-pub struct DammConfigSet {
-    pub damm_config: Pubkey,
-}
-
-/// The admin set the template.
-#[event]
-pub struct TemplateSet {
-    /// M0, in lamports.
-    pub starting_market_cap: u64,
-    pub sqrt_min_price: u128,
-    pub launch_liquidity: u128,
-    pub fee_sqrt_price_step_bps: u32,
-}
-
 /// The template can't change anymore.
 #[event]
 pub struct TemplateFrozen {}
@@ -190,8 +174,11 @@ pub struct Launched {
     pub presale_total: u64,
     /// Tokens it bought, for the depositors.
     pub tokens_bought: u64,
-    /// Liquidity of the launch position, and the slice of it locked for good.
+    /// Liquidity of the launch position.
     pub liquidity: u128,
+    /// Always 0: nothing of the position is locked. The field is from the
+    /// time the program also launched on Meteora DAMM v2, and stays so that
+    /// the event's bytes are what its readers know.
     pub anchor_liquidity: u128,
 }
 
@@ -208,10 +195,10 @@ pub struct TreasurySwept {
     pub lamports: u64,
 }
 
-/// The owner pulled. On DAMM v2 every lamport of the position went to them.
-/// On DLMM Pro too, less what the pull's own sale cost, unless the position
-/// held less SOL than twice the pull's order: that stays for the next pull
-/// (`docs/dlmm-pro.md`, section 2, item 4).
+/// The owner pulled. Every lamport of the position went to them, less what
+/// the pull's own sale cost, unless the position held less SOL than twice
+/// the pull's order: that stays for the next pull (`docs/dlmm-pro.md`,
+/// section 2, item 4).
 #[event]
 pub struct Pulled {
     pub mint: Pubkey,
@@ -227,26 +214,15 @@ pub struct Pulled {
     /// The position's fees this pull claimed, and Bench's half of them.
     pub fees_claimed: u64,
     pub bench_fees: u64,
-    /// Vault tokens the price drop sold. On DLMM Pro: into the pull's own
-    /// order, which gives back what it bought when the pull cancels it.
+    /// Vault tokens the pull sold into its own order at the floor, which
+    /// gives back what it bought when the pull cancels it.
     pub tokens_sold: u64,
-    /// Liquidity of the restart. On DAMM v2 0 while the restart is owed to
-    /// `reseed`. On DLMM Pro the pool's liquidity once the vault's tokens are
-    /// back in it, and 0 where the pull put nothing back.
+    /// The pool's liquidity once the vault's tokens are back in it, and 0
+    /// where the pull put nothing back.
     pub restart_liquidity: u128,
-    /// Whether the restart is owed to `reseed`. Never on DLMM Pro.
+    /// Always false: a pull leaves nothing owed. Kept for the event's bytes,
+    /// as `Launched.anchor_liquidity` is.
     pub restart_pending: bool,
-}
-
-/// A pull's restart was finished by `reseed`.
-#[event]
-pub struct Reseeded {
-    pub mint: Pubkey,
-    /// Vault tokens the finishing sell sold, and the lamports it brought,
-    /// which wait in the token's SOL vault for the owner's next claim or pull.
-    pub tokens_sold: u64,
-    pub lamports: u64,
-    pub restart_liquidity: u128,
 }
 
 /// The owner claimed their fees.
@@ -274,16 +250,10 @@ pub struct FeesCollected {
     pub kept: u64,
 }
 
-/// The admin set which AMM new launches go to (`AMM_DAMM_V2` or `AMM_DLMM_PRO`).
-#[event]
-pub struct LaunchAmmSet {
-    pub launch_amm: u8,
-}
-
-/// The admin set the DLMM Pro template.
+/// The admin set the template.
 #[event]
 pub struct DlmmTemplateSet {
-    /// M0, in lamports, as in the global settings when it was set.
+    /// M0, in lamports.
     pub starting_market_cap: u64,
     pub tick_spacing: u16,
     pub floor_tick: i32,
