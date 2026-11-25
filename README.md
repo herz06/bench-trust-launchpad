@@ -354,7 +354,7 @@ The Connections page (`/`, `app/components/site/connections-view.tsx`) is for ne
 
 - Without `RESEND_API_KEY` a dev build keeps its mails in memory: read a sign-up's code at `http://localhost:3002/api/dev/mail` (the newest mail first).
 - With the fake X login (`TURNKEY_FAKE=1`) every handle is an X account, under the id the fake login signs it in with: invite a handle, sign in as it at `/dev/fake-x`, and the invite is waiting.
-- Opening a token after an accept needs what token creation needs (below): `PERMANENT_STORAGE_FAKE=1`, or `METADATA_UPLOADER_KEYPAIR_PATH` for real Arweave. Without either the server logs `[connections] token not opened: not_configured`, and `npm run open-tokens` opens the token later.
+- Opening a token after an accept needs what token creation needs (below): `PERMANENT_STORAGE_FAKE=1`, or `METADATA_UPLOADER_KEYPAIR_PATH` for real Arweave. Without either the server logs `[connections] token not opened: not_configured`, and `npm run open-tokens` opens the token later. The same goes for the file a finished sign-up uploads ahead (`app/lib/server/token-files.ts`): without either the server logs `[onboarding] token file not prepared: not_configured`, and the opener uploads the file itself at the first connection.
 
 ## Token creation
 
@@ -386,6 +386,7 @@ Each member's token is created at their first connection, with no signature from
    ```bash
    npm run open-tokens -- --dry-run            # every check and one simulated creation; uploads and sends nothing
    npm run open-tokens -- --run --max-sol 0.5  # checks everyone first, then opens the tokens in token-number order
+   npm run open-tokens -- --prepare-files      # uploads the files of members without a token ahead; sends nothing on-chain
    ```
 
    Output is counts only; a failure names the member's internal id. Both scripts read `.env.local`, but variables already set in the environment win, so `SOLANA_RPC_URL=<url> npm run open-tokens -- --dry-run` points them elsewhere.
