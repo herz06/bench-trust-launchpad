@@ -5,18 +5,30 @@
  * (their browser's signing session, app/lib/turnkey), and Bench's relay
  * checks it again, adds bench_payer's signature and sends it.
  *
- *   depositIntoTrustedSale(mint, lamports) → { signature }
- *   withdrawFromTrustedSale(mint)          → { signature }
+ *   depositIntoTrustedSale(mint, lamports, { level, typed, … }) → { signature }
+ *   withdrawFromTrustedSale(mint)                               → { signature }
+ *
+ * **A deposit is an order** (step 15): its SOL and its trust level, the
+ * biggest the sale may grow while the member still buys (`NO_LIMIT` for
+ * none). Only the level's seal goes on the chain (seal.ts): before Bench is
+ * asked, this browser derives the member's secret for the sale (their
+ * wallet signs a transaction that can never land, `secretTransaction`) and
+ * makes the seal of the level with it. The level and the secret go to Bench,
+ * which keeps them to reveal the order at the close and signs an approval
+ * that names the seal. A deposit of 0 SOL seals the order anew: a level
+ * change, for a ticket that holds SOL.
  *
  * **Nothing is signed that isn't the action asked for.** Bench's server
  * builds the transaction, so before the wallet is asked, this browser reads
  * it and holds it to what the member asked for (`checkPrepared`): a version
  * 1 transaction whose fee Bench pays; exactly the program's approval check
  * and `presale_deposit` for this amount, or exactly `presale_withdraw`; the
- * member's own wallet as the depositor; and the sale's vault and the
- * member's ticket of this mint, which the program derives from the token
- * state's mint, so the deposit can go into no other sale. Anything else is
- * refused as `wrong_transaction`, and nothing is signed.
+ * member's own wallet as the depositor; the sale's vault and the member's
+ * ticket of this mint, which the program derives from the token state's
+ * mint, so the deposit can go into no other sale; and, for a deposit, an
+ * approval for this wallet and this token that carries exactly the seal this
+ * browser made, so Bench can't swap the level. Anything else is refused as
+ * `wrong_transaction`, and nothing is signed.
  *
  * Bench gets 20 seconds to prepare and 90 to relay (its relay waits up to
  * 45 seconds for the confirmation): a request that hangs ends.
@@ -34,6 +46,7 @@ import {
   type Address,
   type ReadonlyUint8Array,
 } from "@solana/kit";
+import type { AmountUnit } from "../trade/amounts";
 import {
   BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
@@ -43,12 +56,25 @@ import {
   PRESALE_DEPOSIT_DISCRIMINATOR,
   PRESALE_WITHDRAW_DISCRIMINATOR,
 } from "../../generated/bench";
+import { approvalMessageOf, readApprovalMessage } from "./approval";
+import {
+  isSealableLevel,
+  NO_LIMIT,
+  sealOf,
+  secretFromSigned,
+  secretTransaction,
+  toHex,
+} from "./seal";
 import { findTicketAddress } from "./ticket";
 
 /** `fetch`, as far as these calls use it. */
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
-/** Where an action stands: Bench prepares it, the member's wallet signs it, Bench's relay sends it and waits for its confirmation. */
+/**
+ * Where an action stands: Bench prepares it (for a deposit, after the
+ * wallet has signed the order's secret, which moves nothing), the member's
+ * wallet signs it, Bench's relay sends it and waits for its confirmation.
+ */
 export type TrustedSaleStage = "preparing" | "signing" | "confirming";
 
 /** How long Bench gets to prepare an action. */
@@ -58,11 +84,18 @@ export const RELAY_TIMEOUT_MS = 90_000;
 
 export type TrustedSaleClientDeps = {
   fetch?: FetchLike;
-  /** Default: the member's Turnkey session (signTurnkeySolanaTransaction). */
+  /**
+   * Signs as the member's wallet: the action, and for a deposit first the
+   * transaction its secret comes from. Default: the member's Turnkey session
+   * (signTurnkeySolanaTransaction).
+   */
   signTransaction?: (wire: string) => Promise<string>;
   /** Told as each stage begins: a page shows it, and knows how far a failed action got. */
   onStage?: (stage: TrustedSaleStage) => void;
-  /** The member's own wallet, where the page knows it: the transaction must be theirs. */
+  /**
+   * The member's own wallet: the transaction must be theirs. A deposit needs
+   * it (its seal names the wallet); a take-back checks it where it is given.
+   */
   wallet?: string;
   /** Default: PREPARE_TIMEOUT_MS and RELAY_TIMEOUT_MS. */
   timeouts?: { prepareMs?: number; relayMs?: number };
@@ -157,9 +190,20 @@ const SYSTEM_PROGRAM_ADDRESS = address("11111111111111111111111111111111");
 const startsWith = (data: ReadonlyUint8Array, prefix: ReadonlyUint8Array) =>
   data.length >= prefix.length && prefix.every((byte, i) => data[i] === byte);
 
+const sameBytes = (a: ReadonlyUint8Array, b: ReadonlyUint8Array) =>
+  a.length === b.length && a.every((byte, i) => byte === b[i]);
+
 /** What the member asked for, which the prepared transaction is held to. */
 export type AskedAction =
-  | { action: "deposit"; mint: string; lamports: bigint; wallet?: string }
+  | {
+      action: "deposit";
+      mint: string;
+      /** 0 for a level change: the order's SOL stays, sealed anew. */
+      lamports: bigint;
+      /** The seal of the order's level, as this browser made it: the approval must name exactly it. */
+      seal: ReadonlyUint8Array;
+      wallet?: string;
+    }
   | { action: "withdraw"; mint: string; wallet?: string };
 
 /**
@@ -290,29 +334,53 @@ export async function checkPrepared(
     want.some((account, index) => account !== null && named[index] !== account)
   )
     throw wrong("it names other accounts than this sale's and yours");
+
+  // The approval names this program, the member's wallet, this token and
+  // exactly the seal this browser made: the order's level is the member's.
+  // Its expiry and its key are the program's to check: a wrong one fails on
+  // the chain, and moves nothing.
+  if (asked.action === "deposit") {
+    const message = approvalMessageOf(instructions[0].data ?? new Uint8Array());
+    if (!message) throw wrong("its approval can't be read");
+    const terms = readApprovalMessage(message);
+    if (!terms || terms.programId !== programAddress)
+      throw wrong("its approval isn't one of this program's deposit approvals");
+    if (terms.wallet !== signer)
+      throw wrong("its approval is for another wallet");
+    if (terms.mint !== mint) throw wrong("its approval is for another token");
+    if (!sameBytes(terms.seal, asked.seal))
+      throw wrong("its approval seals another trust level than yours");
+  }
   return signer;
 }
 
-/** Signs with the member's Turnkey wallet, in this browser's signing session. */
-async function signWithTurnkeySession(wire: string): Promise<string> {
+/**
+ * Signs with the member's Turnkey wallet, in this browser's signing session:
+ * as `signer`, by default the transaction's one signer besides Bench's payer.
+ */
+async function signWithTurnkeySession(
+  wire: string,
+  signer: Address = memberSigner(wire)
+): Promise<string> {
   const { signWithTurnkey } = await import("../turnkey/client");
-  const signed = await signWithTurnkey(
-    memberSigner(wire),
-    getBase64Encoder().encode(wire)
-  );
+  const signed = await signWithTurnkey(signer, getBase64Encoder().encode(wire));
   return getBase64Decoder().decode(signed);
 }
 
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
+/** What `prepareSignRelay` asks Bench to prepare, and what Bench's answer is held to. */
+type Request = { body: Record<string, unknown>; asked: AskedAction };
+
 async function prepareSignRelay(
-  asked: AskedAction,
-  body: Record<string, string>,
-  deps: TrustedSaleClientDeps
+  deps: TrustedSaleClientDeps,
+  /** Worked out once "preparing" has begun. */
+  request: () => Promise<Request>
 ): Promise<{ signature: string }> {
   const fetchImpl = deps.fetch ?? defaultFetch;
   const sign = deps.signTransaction ?? signWithTurnkeySession;
   deps.onStage?.("preparing");
+  const { body, asked } = await request();
   const { transaction } = await post<{ transaction: string }>(
     fetchImpl,
     "/api/trusted-sale/prepare",
@@ -334,24 +402,128 @@ async function prepareSignRelay(
   return { signature };
 }
 
+/** What the member typed in the level field, kept with the level so their own view shows it as typed. */
+export type TypedLevel = { text: string; unit: AmountUnit };
+
+/** The longest text a level is typed as that Bench is sent. */
+export const TYPED_LEVEL_MAX_LENGTH = 32;
+
+/** A deposit's order, beside its SOL. */
+export type DepositOrder = {
+  /** The trust level, in lamports: `NO_LIMIT` for none, otherwise at least 0.001 SOL (seal.ts: isSealableLevel). */
+  level: bigint;
+  /** What was typed for it; null for No limit, or where nothing was typed. */
+  typed: TypedLevel | null;
+  /**
+   * The ticket's seal, where this deposit keeps the order's level as it
+   * is: the seal made here must come out the same (the same level and the
+   * same secret), or nothing is asked of Bench. So a level Bench showed
+   * that isn't the one sealed is never sealed in its place.
+   */
+  keeps?: ReadonlyUint8Array;
+};
+
+/** A request this browser refuses before anything is asked of Bench. */
+const badRequest = (why: string) =>
+  new TrustedSaleRequestError("bad_request", why, 0);
+
+/** The wallet didn't sign the order's secret, or signed something else. */
+const secretNotSigned = () =>
+  new TrustedSaleRequestError(
+    "not_signed",
+    "The wallet didn't sign the order's secret",
+    0
+  );
+
+/**
+ * The member's secret for `mint`'s sale: `wallet`'s signature of the
+ * transaction that can never land, hashed (seal.ts). The same every time,
+ * so a level kept keeps its seal.
+ */
+async function orderSecret(
+  mint: Address,
+  wallet: Address,
+  sign: (wire: string) => Promise<string>
+): Promise<Uint8Array> {
+  const unsigned = getBase64Decoder().decode(secretTransaction(mint, wallet));
+  let signed: ReadonlyUint8Array;
+  try {
+    signed = getBase64Encoder().encode(await sign(unsigned));
+  } catch {
+    throw secretNotSigned();
+  }
+  try {
+    return await secretFromSigned(mint, wallet, signed);
+  } catch {
+    throw secretNotSigned();
+  }
+}
+
+function isTypedLevel(typed: unknown): typed is TypedLevel {
+  if (typeof typed !== "object" || typed === null) return false;
+  const { text, unit } = typed as Record<string, unknown>;
+  return (
+    typeof text === "string" &&
+    text.length > 0 &&
+    text.length <= TYPED_LEVEL_MAX_LENGTH &&
+    (unit === "usd" || unit === "sol")
+  );
+}
+
 /**
  * Deposits `lamports` (at least 0.001 SOL) into `mint`'s trusted sale, from
- * the member's own wallet. Bench pays the fee and the ticket's rent.
+ * the member's own wallet (`wallet`, which the seal names), as an order of
+ * `level`. 0 lamports seals the order the ticket holds anew with `level`: a
+ * level change, for a ticket that holds SOL. Bench pays the fee and the
+ * ticket's rent.
  */
 export function depositIntoTrustedSale(
   mint: string,
   lamports: bigint,
-  deps: TrustedSaleClientDeps = {}
+  options: DepositOrder & TrustedSaleClientDeps
 ): Promise<{ signature: string }> {
-  if (typeof lamports !== "bigint" || lamports <= 0n)
+  const { level, typed, keeps, ...deps } = options;
+  if (typeof lamports !== "bigint" || lamports < 0n)
+    return Promise.reject(badRequest("Not an amount of lamports"));
+  if (typeof level !== "bigint" || !isSealableLevel(level))
+    return Promise.reject(badRequest("Not a trust level"));
+  if (typed !== null && !isTypedLevel(typed))
+    return Promise.reject(badRequest("Not a level as typed"));
+  let token: Address;
+  let wallet: Address;
+  try {
+    token = address(mint);
+    wallet = address(deps.wallet ?? "");
+  } catch {
     return Promise.reject(
-      new TrustedSaleRequestError("bad_request", "Not an amount of lamports", 0)
+      badRequest("The token and the wallet must be addresses")
     );
-  return prepareSignRelay(
-    { action: "deposit", mint, lamports },
-    { action: "deposit", mint, lamports: lamports.toString() },
-    deps
-  );
+  }
+  return prepareSignRelay(deps, async () => {
+    const secret = await orderSecret(
+      token,
+      wallet,
+      deps.signTransaction ?? ((wire) => signWithTurnkeySession(wire, wallet))
+    );
+    const seal = await sealOf(token, wallet, level, secret);
+    if (keeps !== undefined && !sameBytes(seal, keeps))
+      throw new TrustedSaleRequestError(
+        "level_unconfirmed",
+        "The level to keep isn't the one the order is sealed with",
+        0
+      );
+    return {
+      body: {
+        action: "deposit",
+        mint,
+        lamports: lamports.toString(),
+        level: level === NO_LIMIT ? "none" : level.toString(),
+        secret: toHex(secret),
+        typed,
+      },
+      asked: { action: "deposit", mint, lamports, seal },
+    };
+  });
 }
 
 /** Takes the member's whole deposit in `mint`'s trusted sale back. */
@@ -359,9 +531,8 @@ export function withdrawFromTrustedSale(
   mint: string,
   deps: TrustedSaleClientDeps = {}
 ): Promise<{ signature: string }> {
-  return prepareSignRelay(
-    { action: "withdraw", mint },
-    { action: "withdraw", mint },
-    deps
-  );
+  return prepareSignRelay(deps, async () => ({
+    body: { action: "withdraw", mint },
+    asked: { action: "withdraw", mint },
+  }));
 }

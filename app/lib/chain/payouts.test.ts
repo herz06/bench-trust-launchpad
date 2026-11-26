@@ -30,6 +30,7 @@ const TICKET: PaidTicket = {
   account: ACCOUNT,
   deposit: 2_000_000_000n,
   tokens: 9_000_000_000_000n,
+  filled: 1_500_000_000n,
 };
 const OTHER: PaidTicket = {
   wallet: addressOf(3, 9),
@@ -107,7 +108,7 @@ describe("a Token-program transfer", () => {
 });
 
 describe("Bench's `PaidOut` events", () => {
-  test("every one Bench's program emitted, in the order it logged them, a ticket that paid nothing too", () => {
+  test("every one Bench's program emitted, in the order it logged them, a ticket that paid nothing too: what the fill took and what came back", () => {
     const { logs } = payoutRan([TICKET, OTHER]);
     expect(paidOutEventsOf(logs)).toEqual({
       readable: true,
@@ -117,10 +118,53 @@ describe("Bench's `PaidOut` events", () => {
           depositor: WALLET,
           deposit: 2_000_000_000n,
           tokens: 9_000_000_000_000n,
+          filled: 1_500_000_000n,
+          refund: 500_000_000n,
         },
-        { mint: MINT, depositor: OTHER.wallet, deposit: 5n, tokens: 0n },
+        {
+          mint: MINT,
+          depositor: OTHER.wallet,
+          deposit: 5n,
+          tokens: 0n,
+          filled: 5n,
+          refund: 0n,
+        },
       ],
     });
+  });
+
+  test("an event from before the fill, 16 bytes shorter (devnet's history), is read too: without what the fill took and what came back", () => {
+    const { logs } = payoutRan([
+      { ...TICKET, beforeTheFill: true },
+      { ...OTHER, beforeTheFill: true },
+    ]);
+    expect(paidOutEventsOf(logs)).toEqual({
+      readable: true,
+      events: [
+        {
+          mint: MINT,
+          depositor: WALLET,
+          deposit: 2_000_000_000n,
+          tokens: 9_000_000_000_000n,
+          filled: null,
+          refund: null,
+        },
+        {
+          mint: MINT,
+          depositor: OTHER.wallet,
+          deposit: 5n,
+          tokens: 0n,
+          filled: null,
+          refund: null,
+        },
+      ],
+    });
+    // Each line by its own length.
+    expect(
+      paidOutEventsOf(
+        payoutRan([{ ...TICKET, beforeTheFill: true }, OTHER]).logs
+      ).events.map(({ filled }) => filled)
+    ).toEqual([null, 5n]);
   });
 
   test("a look-alike that another program printed doesn't count; Bench's other events are passed over", () => {
@@ -134,7 +178,7 @@ describe("Bench's `PaidOut` events", () => {
     expect(
       paidOutEventsOf([
         `Program ${other} invoke [1]`,
-        paidOutLine({ ...TICKET, deposit: 1n }),
+        paidOutLine({ ...TICKET, deposit: 1n, filled: 1n }),
         `Program ${other} success`,
         ...logs.slice(0, -2),
         completed,
@@ -159,6 +203,8 @@ describe("Bench's `PaidOut` events", () => {
           depositor: WALLET,
           deposit: 2_000_000_000n,
           tokens: 9_000_000_000_000n,
+          filled: 1_500_000_000n,
+          refund: 500_000_000n,
         },
       ],
     });
@@ -171,15 +217,18 @@ describe("Bench's `PaidOut` events", () => {
   test("an event of another length is another shape than this client knows: nothing after it, and not readable", () => {
     const { logs } = payoutRan([TICKET, OTHER]);
     const line = paidOutLine(TICKET);
-    const longer =
-      "Program data: " +
-      Buffer.concat([
-        Buffer.from(line.slice("Program data: ".length), "base64"),
-        Buffer.of(0),
-      ]).toString("base64");
+    const bytes = Buffer.from(line.slice("Program data: ".length), "base64");
     const at = logs.indexOf(line);
-    expect(
-      paidOutEventsOf([...logs.slice(0, at), longer, ...logs.slice(at + 1)])
-    ).toEqual({ readable: false, events: [] });
+    // One byte more than today's, 8 bytes short of it, and 16 short of the earlier one.
+    for (const other of [
+      Buffer.concat([bytes, Buffer.of(0)]),
+      bytes.subarray(0, bytes.length - 8),
+      bytes.subarray(0, bytes.length - 32),
+    ]) {
+      const changed = `Program data: ${other.toString("base64")}`;
+      expect(
+        paidOutEventsOf([...logs.slice(0, at), changed, ...logs.slice(at + 1)])
+      ).toEqual({ readable: false, events: [] });
+    }
   });
 });

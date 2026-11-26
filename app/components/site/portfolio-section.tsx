@@ -1,8 +1,10 @@
 "use client";
 
 import Link from "next/link";
+import type { Address } from "@solana/kit";
 import { usePeople } from "@/app/lib/hooks/use-people";
 import { usePortfolio } from "@/app/lib/hooks/use-portfolio";
+import { useSaleOutcomes } from "@/app/lib/hooks/use-sale-outcomes";
 import { useTokenCosts } from "@/app/lib/hooks/use-token-costs";
 import { ownerOf } from "@/app/lib/market/trade-rows";
 import { lamportsLabel } from "@/app/lib/money";
@@ -15,6 +17,10 @@ import {
   type Position,
   type PositionCost,
 } from "@/app/lib/portfolio/positions";
+import {
+  outcomeSentence,
+  type SaleOutcome,
+} from "@/app/lib/portfolio/sale-outcome";
 import { shortAddress } from "@/app/lib/short-address";
 import { formatTokens } from "@/app/lib/trade/amounts";
 import { Spark } from "./bench-ui";
@@ -43,10 +49,20 @@ function percent(pnl: bigint, invested: bigint): string | null {
  * history of its accounts. Where that history doesn't add up, or reaches
  * further back than is read, it isn't guessed: the position shows no profit
  * or loss, and neither do the totals.
+ *
+ * Beside a token that came by a trusted sale, the member's own outcome
+ * there (step 15): what bought how many tokens at what average price, and
+ * what came back (app/lib/hooks/use-sale-outcomes.ts). Its tokens cost what
+ * bought them, not the whole deposit.
  */
 export function PortfolioSection({ wallet }: { wallet: string }) {
   const { positions, solUsd, failed } = usePortfolio(wallet);
   const { costs, failed: costsFailed } = useTokenCosts(wallet, positions);
+  const { outcomes } = useSaleOutcomes(
+    wallet,
+    positions,
+    costs !== undefined || costsFailed
+  );
   const { people } = usePeople();
 
   if (!positions)
@@ -126,6 +142,11 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
               key={`${position.kind}:${position.kind === "token" ? position.token.mint : position.mint}`}
               position={position}
               cost={costOf(position, costs ?? null)}
+              outcome={
+                position.kind === "token"
+                  ? outcomes?.get(position.token.mint as Address)
+                  : undefined
+              }
               people={people}
               money={money}
               solUsd={solUsd}
@@ -155,12 +176,15 @@ export function PortfolioSection({ wallet }: { wallet: string }) {
 function PositionRow({
   position,
   cost,
+  outcome,
   people,
   money,
   solUsd,
 }: {
   position: Position;
   cost: PositionCost | undefined;
+  /** The member's own outcome in the token's trusted sale, where they had an order in it. */
+  outcome: SaleOutcome | undefined;
   people: People;
   money: (lamports: bigint) => string;
   solUsd: number | null;
@@ -234,6 +258,11 @@ function PositionRow({
             </>
           )}
         </small>
+        {outcome && (
+          <small style={{ display: "block" }}>
+            {outcomeSentence(outcome, money, solUsd)}
+          </small>
+        )}
       </div>
       {/* The token's 7-day line, from Birdeye; "—" on devnet. */}
       <span className="pspark">

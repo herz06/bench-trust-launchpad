@@ -4,7 +4,11 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useSWRConfig } from "swr";
 import { refreshHoldings } from "@/app/lib/hooks/use-portfolio";
-import { useOwnPosition, useSaleParticipants } from "@/app/lib/hooks/use-sale";
+import {
+  useOwnLevel,
+  useOwnPosition,
+  useSaleParticipants,
+} from "@/app/lib/hooks/use-sale";
 import type { KnownPerson } from "@/app/lib/identity/types";
 import { supplyShareLabel } from "@/app/lib/market/token-page";
 import type {
@@ -26,11 +30,18 @@ import {
   depositPlan,
   depositWords,
   figuresTooOld,
+  levelLabel,
+  levelPhrase,
+  levelPlan,
   mayTakeBack,
   notOpenedOf,
+  orderPlan,
+  orderSentence,
   saleViewerOf,
   shareLabel,
   type DepositBox as DepositBoxState,
+  type LevelForm,
+  type OrderAction,
 } from "@/app/lib/trusted-sale/decisions";
 import {
   runSaleAction,
@@ -38,6 +49,8 @@ import {
   saleMayBeRetried,
   type SaleAction,
 } from "@/app/lib/trusted-sale/errors";
+import type { OwnLevelState } from "@/app/lib/trusted-sale/own-level";
+import { NO_LIMIT } from "@/app/lib/trusted-sale/seal";
 import {
   AnonAvatar,
   Avatar,
@@ -77,26 +90,26 @@ function useNowSeconds(): number | null {
  */
 function DepositConfirmation({
   label,
-  amount,
+  sentence,
   onCancel,
   onConfirm,
 }: {
   label: string;
-  /** What this deposit moves, as the member reads it; null while none is asked for. */
-  amount: string | null;
+  /** What this deposit does, its SOL and its order's level, as the member reads it; null while none is asked for. */
+  sentence: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   return (
     <Modal
-      open={amount !== null}
+      open={sentence !== null}
       onClose={onCancel}
       title={`Deposit into ${label}'s trusted sale?`}
     >
       <div className="owner-warning" role="alert">
         <span>{DEPOSIT_DISCLOSURE}</span>
       </div>
-      <p>{amount === null ? "" : `You deposit ${amount}.`}</p>
+      <p>{sentence ?? ""}</p>
       <div className="modal-acts">
         <button type="button" className="btn rd" onClick={onCancel}>
           Cancel
@@ -172,9 +185,16 @@ function BoxNote({
  *   spec's wording stands before every deposit, and what its pop-up names
  *   is what is sent: the browser holds what Bench prepares to it before the
  *   wallet signs (app/lib/trusted-sale/client.ts).
+ * - A deposit is an order with a trust level (step 15): the biggest the
+ *   sale may grow while the member still buys. A new order starts at No
+ *   limit; a level is typed in the amount's own unit, and fixed in SOL at
+ *   the deposit. An order that holds SOL keeps its level when SOL is added
+ *   (the same level, the same seal), and shows it as its member typed it;
+ *   "Change level" gives it a new one, with SOL or alone (a deposit of 0
+ *   SOL). Nobody else's level is ever shown.
  * - A take-back returns the whole deposit: the program knows no part of one.
  *
- * Bench prepares and relays both, and pays their fees.
+ * Bench prepares and relays all three, and pays their fees.
  */
 function DepositBox({
   market,
@@ -182,6 +202,7 @@ function DepositBox({
   owner,
   label,
   own,
+  level: ownLevel,
   onMoved,
 }: {
   market: MarketSaleTokenPayload;
@@ -190,6 +211,8 @@ function DepositBox({
   owner: KnownPerson | null;
   label: string;
   own: Own;
+  /** Where the member's own trust level stands (app/lib/hooks/use-sale.ts). */
+  level: OwnLevelState;
   /** Something of the sale may have changed: read it again. */
   onMoved: () => void;
 }) {
@@ -208,8 +231,18 @@ function DepositBox({
   });
   const text = typed.unit === unit ? typed.text : "";
   const [all, setAll] = useState(false);
-  /** The deposit its pop-up asks about, in lamports. */
-  const [asking, setAsking] = useState<bigint | null>(null);
+  /**
+   * The level part: null while an order that holds SOL keeps its level
+   * (a new order's starts at No limit). A level typed counts only in the
+   * unit it was typed in, as the amount.
+   */
+  const [levelEdit, setLevelEdit] = useState<LevelForm | null>(null);
+  const levelForm: LevelForm | null =
+    levelEdit?.kind === "typed" && levelEdit.unit !== unit
+      ? { kind: "typed", text: "", unit }
+      : levelEdit;
+  /** The deposit its pop-up asks about. */
+  const [asking, setAsking] = useState<OrderAction | null>(null);
 
   // The dollars are worked out with a rate that isn't the chain's, so the
   // SOL that moves stands beside them, to three decimals (decided
@@ -222,15 +255,19 @@ function DepositBox({
   switch (box.kind) {
     case "launched":
       return (
-        <BoxNote text="The token has launched. The depositors' tokens are being paid out to their wallets, and this page turns into the token's own page within a minute." />
+        <BoxNote text="The token has launched. The depositors' tokens, and the SOL their orders didn't use, are being paid out to their wallets, and this page turns into the token's own page within a minute." />
       );
     case "closed":
       return (
         <BoxNote text="The owner has closed this sale, and the token is launching. Nothing can be deposited or withdrawn now.">
           {box.deposit !== null && box.deposit > 0n && (
             <p className="note" style={{ margin: 0 }}>
-              Your deposit of {moved(box.deposit)} buys tokens at the launch.
-              They arrive in your wallet shortly after it.
+              Your order of {moved(box.deposit)}
+              {ownLevel.kind === "known"
+                ? `, with ${levelPhrase(ownLevel.level)},`
+                : ""}{" "}
+              buys at the launch. Its tokens, and the SOL it doesn&apos;t use,
+              arrive in your wallet shortly after it.
             </p>
           )}
         </BoxNote>
@@ -311,16 +348,51 @@ function DepositBox({
   const deposit = position.deposit;
   const depositsPaused = box.kind === "stale";
 
-  const plan = depositPlan({
+  const words = depositWords(solUsd);
+  const amountPlan = depositPlan({
     phase: sale.phase,
     form: { text, unit, all },
     solUsd,
     walletLamports: position.walletLamports,
     walletMinimum,
-    words: depositWords(solUsd),
+    words,
   });
+  const hasOrder = deposit > 0n;
+  // The level part as it shows: a new order's starts at No limit; an
+  // order that holds SOL shows its own level until "Change level".
+  const shownLevelForm: LevelForm | null = hasOrder
+    ? levelForm
+    : (levelForm ?? { kind: "none" });
+  const plan = orderPlan({
+    amount: amountPlan,
+    deposit,
+    seal: position.seal,
+    own: ownLevel,
+    form: levelForm,
+    solUsd,
+    words,
+  });
+  // The level typed, as it is fixed now: for the SOL beside the dollars.
+  const typedLevel =
+    shownLevelForm?.kind === "typed"
+      ? levelPlan({ form: shownLevelForm, solUsd, words }).level
+      : null;
   const refusal = plan.refusal;
-  const shownRefusal = refusal && refusal.code !== "no_amount" ? refusal : null;
+  // What is still to be typed is said on the press; where the order's own
+  // level stands, the level part says.
+  const saidElsewhere = new Set([
+    "no_amount",
+    "no_level",
+    "level_reading",
+    "level_unreadable",
+    "level_missing",
+  ]);
+  const shownRefusal =
+    refusal && !saidElsewhere.has(refusal.code) ? refusal : null;
+  const blocked =
+    refusal !== null &&
+    refusal.code !== "no_amount" &&
+    refusal.code !== "no_level";
   // With Max the field shows the whole wallet, as it stands now.
   const fieldValue = all
     ? lamportsAsTyped(position.walletLamports, unit, solUsd)
@@ -330,33 +402,63 @@ function DepositBox({
   // by a cent, then the SOL.
   const typedDollars = unit === "usd" ? Number(fieldValue) : Number.NaN;
   const buttonAmount =
-    plan.lamports === null || plan.lamports <= 0n
+    amountPlan.lamports === null || amountPlan.lamports <= 0n
       ? null
       : Number.isFinite(typedDollars) && typedDollars > 0
         ? `$${typedDollars.toLocaleString("en-US", {
             minimumFractionDigits: 2,
             maximumFractionDigits: 2,
-          })} (${formatSol(plan.lamports)})`
-        : moved(plan.lamports);
+          })} (${formatSol(amountPlan.lamports)})`
+        : moved(amountPlan.lamports);
+  // The order's own level, while the level part isn't being edited.
+  const ownLevelText =
+    ownLevel.kind === "known"
+      ? `Your order has ${levelPhrase(ownLevel.level)}.`
+      : ownLevel.kind === "reading"
+        ? "Reading your trust level…"
+        : ownLevel.kind === "failed"
+          ? "Your trust level can't be read right now. Trying again."
+          : ownLevel.kind === "missing"
+            ? "Bench can't find your trust level. Set it again with Change level."
+            : "";
 
   function type(next: string) {
     setAll(false);
     setTyped({ text: next, unit });
   }
 
-  function act(action: SaleAction, lamports: bigint) {
-    const deposits = action === "deposit";
+  /** "Change level": the level part opens with the order's own level as it was typed, where it was typed in this unit. */
+  function changeLevel() {
+    if (ownLevel.kind === "known" && ownLevel.level.level === NO_LIMIT)
+      setLevelEdit({ kind: "none" });
+    else if (ownLevel.kind === "known" && ownLevel.level.typed?.unit === unit)
+      setLevelEdit({ kind: "typed", text: ownLevel.level.typed.text, unit });
+    else setLevelEdit({ kind: "typed", text: "", unit });
+  }
+
+  /** A deposit, a level change (a deposit of 0 SOL) or a take-back, in the pop-up. */
+  function act(action: OrderAction | "withdraw") {
+    const what = action === "withdraw" ? "withdraw" : action.kind;
+    const lamports =
+      action !== "withdraw" && action.kind === "deposit" ? action.lamports : 0n;
+    const order = action === "withdraw" ? null : action.order;
+    // A level change fails, and is told, as a deposit does.
+    const errorsAs: SaleAction = what === "withdraw" ? "withdraw" : "deposit";
     popup
       .run({
-        label: deposits
-          ? `Deposit into ${label}'s trusted sale`
-          : `Withdraw from ${label}'s trusted sale`,
+        label:
+          what === "withdraw"
+            ? `Withdraw from ${label}'s trusted sale`
+            : what === "level"
+              ? `Change your trust level in ${label}'s trusted sale`
+              : `Deposit into ${label}'s trusted sale`,
         run: (reached) =>
           runSaleAction(
-            action,
+            errorsAs,
             (onStage) =>
-              deposits
+              order
                 ? depositIntoTrustedSale(sale.mint, lamports, {
+                    ...order,
                     onStage,
                     wallet: me?.wallet ?? undefined,
                   })
@@ -366,18 +468,21 @@ function DepositBox({
                   }),
             reached
           ),
-        explain: (error) => saleErrorMessage(action, error),
-        mayRetry: (error) => saleMayBeRetried(action, error),
+        explain: (error) => saleErrorMessage(errorsAs, error),
+        mayRetry: (error) => saleMayBeRetried(errorsAs, error),
       })
       .then(
         () => {
           toast(
-            deposits
-              ? `Deposited into ${label}'s trusted sale.`
-              : "Your deposit is back in your wallet."
+            what === "withdraw"
+              ? "Your deposit is back in your wallet."
+              : what === "level"
+                ? "Your trust level is changed."
+                : `Deposited into ${label}'s trusted sale.`
           );
           setAll(false);
           setTyped({ text: "", unit });
+          setLevelEdit(null);
         },
         // The pop-up has said what went wrong.
         () => {}
@@ -388,19 +493,29 @@ function DepositBox({
 
   function submit() {
     if (depositsPaused) return;
-    if (plan.refusal?.code === "no_amount") {
+    if (refusal?.code === "no_amount") {
       toast(`Enter an amount in ${unit === "usd" ? "dollars" : "SOL"}`);
       return;
     }
-    if (plan.refusal || plan.lamports === null) return;
+    if (refusal?.code === "no_level") {
+      toast("Enter a trust level, or choose No limit");
+      return;
+    }
+    const action = plan.action;
+    if (!action) return;
+    // A level change moves no SOL, and its button names all it does.
+    if (action.kind === "level") {
+      act(action);
+      return;
+    }
     // The deposit as it stands on the screen at this press.
-    setAsking(plan.lamports);
+    setAsking(action);
   }
 
   function confirmDeposit() {
-    const lamports = asking;
+    const action = asking;
     setAsking(null);
-    if (lamports !== null) act("deposit", lamports);
+    if (action) act(action);
   }
 
   return (
@@ -457,8 +572,8 @@ function DepositBox({
               <span className="note num">
                 {unit === "sol"
                   ? "SOL"
-                  : plan.lamports !== null && plan.lamports > 0n
-                    ? `~${formatSol(plan.lamports)}`
+                  : amountPlan.lamports !== null && amountPlan.lamports > 0n
+                    ? `~${formatSol(amountPlan.lamports)}`
                     : ""}
               </span>
             </label>
@@ -484,16 +599,109 @@ function DepositBox({
                 </button>
               )}
             </div>
-            <div className="note num" aria-live="polite">
-              {plan.lamports !== null && !refusal
-                ? `You deposit ${moved(plan.lamports)}.`
-                : ""}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                }}
+              >
+                <span className="note">Trust level</span>
+                {hasOrder && (
+                  <button
+                    type="button"
+                    className="chip"
+                    onClick={levelForm ? () => setLevelEdit(null) : changeLevel}
+                  >
+                    {levelForm ? "Keep my level" : "Change level"}
+                  </button>
+                )}
+              </div>
+              {shownLevelForm === null ? (
+                <p
+                  className="note num"
+                  style={{ margin: 0 }}
+                  aria-live="polite"
+                >
+                  {ownLevelText}
+                </p>
+              ) : (
+                <>
+                  <div className="seg" role="group" aria-label="Trust level">
+                    <button
+                      type="button"
+                      aria-pressed={shownLevelForm.kind === "none"}
+                      onClick={() => setLevelEdit({ kind: "none" })}
+                    >
+                      No limit
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={shownLevelForm.kind === "typed"}
+                      onClick={() => {
+                        if (shownLevelForm.kind !== "typed")
+                          setLevelEdit({ kind: "typed", text: "", unit });
+                      }}
+                    >
+                      Set a level
+                    </button>
+                  </div>
+                  {shownLevelForm.kind === "typed" && (
+                    <label className="in">
+                      {unit === "usd" && <span className="note">$</span>}
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        aria-label={
+                          unit === "usd"
+                            ? "Trust level, in dollars"
+                            : "Trust level, in SOL"
+                        }
+                        placeholder="0"
+                        value={shownLevelForm.text}
+                        onChange={(event) => {
+                          // Figures only, as in the amount's field.
+                          if (/^[0-9.,]*$/.test(event.target.value))
+                            setLevelEdit({
+                              kind: "typed",
+                              text: event.target.value,
+                              unit,
+                            });
+                        }}
+                      />
+                      {/* In dollars, the SOL the level is fixed at; in SOL, the unit. */}
+                      <span className="note num">
+                        {unit === "sol"
+                          ? "SOL"
+                          : typedLevel !== null
+                            ? `~${formatSol(typedLevel)}`
+                            : ""}
+                      </span>
+                    </label>
+                  )}
+                  <p className="note" style={{ margin: 0 }}>
+                    {shownLevelForm.kind === "none"
+                      ? "Your order buys in full, whatever the sale's total."
+                      : "The biggest the trusted sale may grow while you still buy."}
+                  </p>
+                </>
+              )}
             </div>
+            <div className="note num" aria-live="polite">
+              {plan.action ? orderSentence(plan.action, moved) : ""}
+            </div>
+            {plan.note && (
+              <div className="note" role="status">
+                {plan.note}
+              </div>
+            )}
             {market.solUsd?.stale && (
               <div className="note" role="status">
                 The live dollar rate is unavailable. Dollar amounts use the last
                 known rate and may be off: the SOL beside them is what the
-                deposit moves.
+                deposit moves, and what a trust level is fixed at.
               </div>
             )}
             {shownRefusal && (
@@ -509,11 +717,12 @@ function DepositBox({
               type="button"
               className="btn primary"
               style={{ justifyContent: "center", height: 44 }}
-              disabled={popup.busy || shownRefusal !== null}
+              disabled={popup.busy || blocked}
               onClick={submit}
             >
-              Deposit
-              {buttonAmount ? ` | ${buttonAmount}` : ""}
+              {plan.action?.kind === "level"
+                ? `Change level | ${levelLabel(plan.action.order)}`
+                : `Deposit${buttonAmount ? ` | ${buttonAmount}` : ""}`}
             </button>
           </>
         )
@@ -531,7 +740,7 @@ function DepositBox({
             disabled={
               popup.busy || !mayTakeBack({ phase: sale.phase, deposit })
             }
-            onClick={() => act("withdraw", deposit)}
+            onClick={() => act("withdraw")}
           >
             {/* What is deposited, as the buy button names its amount (decided 2026-11-18). */}
             {deposit > 0n ? `Withdraw | ${moved(deposit)}` : "Withdraw"}
@@ -540,7 +749,7 @@ function DepositBox({
       )}
       <DepositConfirmation
         label={label}
-        amount={asking === null ? null : moved(asking)}
+        sentence={asking ? orderSentence(asking, moved) : null}
         onCancel={() => setAsking(null)}
         onConfirm={confirmDeposit}
       />
@@ -684,9 +893,14 @@ function Participants({
  * the spec demands: creator-withdrawal-model.md, Template, Transparency),
  * who has deposited, and the box to deposit and take back.
  *
+ * Since step 15 the two figures are the most they can be: each order buys
+ * until it is full or the sale reaches its trust level, which nobody but
+ * its member sees, so they assume every order fills. The participants list
+ * stays as it is: who is in, and with how much.
+ *
  * The sale's figures are the chain's, the same for everyone; where they are
  * older than they should be, the page says how old. A member's own deposit
- * is read by their own browser (app/lib/hooks/use-sale.ts).
+ * and level are read by their own browser (app/lib/hooks/use-sale.ts).
  */
 export function SalePage({
   market,
@@ -713,6 +927,7 @@ export function SalePage({
     { number: sale.number, mint: sale.mint },
     me?.wallet ?? null
   );
+  const ownLevel = useOwnLevel(sale.mint, own.position?.seal ?? null);
   const participants = useSaleParticipants(sale.number);
   const nowSeconds = useNowSeconds();
   const solUsd = market.solUsd?.usd ?? null;
@@ -794,13 +1009,13 @@ export function SalePage({
           <b className="num">{sale.depositors.toLocaleString("en-US")}</b>
         </div>
         <div>
-          <small>Projected opening market cap</small>
+          <small>Opening market cap, at most</small>
           <b className="num">
             {sale.projected ? money(sale.projected.marketCap) : "—"}
           </b>
         </div>
         <div>
-          <small>The sale would hold</small>
+          <small>The sale would hold at most</small>
           <b className="num">
             {sale.projected
               ? `${supplyShareLabel(sale.projected.tokens)} of supply`
@@ -827,6 +1042,7 @@ export function SalePage({
             owner={owner}
             label={label}
             own={own}
+            level={ownLevel.state}
             onMoved={readAgain}
           />
           {/* Under the deposit box (decided 2026-11-14), the participants first on the left. */}
@@ -848,10 +1064,10 @@ export function SalePage({
               </svg>
               <span>
                 {launched
-                  ? "The token has launched: everything committed bought tokens at the opening, and each depositor's share is being paid out to their wallet."
+                  ? "The token has launched: each order bought what the sale's fill gave it at the opening, and each depositor's tokens and the SOL their order didn't use are being paid out to their wallet."
                   : closed
                     ? `The owner closed this sale${sale.closedAt === null ? "" : ` ${agoLabel(sale.closedAt, market.readAt)}`}. The token is launching: nothing can be deposited or withdrawn now, and this page becomes the token's page once it is live. If the launch hasn't happened 7 days after the close, deposits can be withdrawn again.`
-                    : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches. The more is committed, the higher the opening price. A deposit can be withdrawn in full until the owner closes the sale.`}
+                    : `Only ${whose} connections can deposit. When the owner closes the sale, the token launches. Each order has a trust level that only its depositor is shown. It buys from the sale's start until it is full or the sale reaches that level, and what it doesn't buy comes back after the launch, so the opening figures above are the most they can be. A deposit can be withdrawn in full until the owner closes the sale.`}
               </span>
             </p>
           </div>

@@ -15,6 +15,8 @@ import {
   depositOf,
   findTicketAddress,
   loadOwnPosition,
+  orderOf,
+  sealKind,
   type TicketAccount,
 } from "./ticket";
 
@@ -24,10 +26,13 @@ const WALLET = "7T4JaAi5yCMTo3oZ7WT8q6MuMpdjG7qWmfzNkZKvVn7a" as Address;
 const OTHER = "Hs4TDL2KXkGNt1SBKigFVAUW4pKtzXY35w8yLU1KLN5B" as Address;
 const SYSTEM_PROGRAM = "11111111111111111111111111111111" as Address;
 
+/** The seal of an order's level, as a deposit's approval names it. */
+const SEAL = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+
 /** A ticket as the program writes it. */
 function ticket(
   amount: bigint,
-  of: { mint?: Address; depositor?: Address } = {}
+  of: { mint?: Address; depositor?: Address; seal?: Uint8Array } = {}
 ): TicketAccount {
   return {
     owner: BENCH_PROGRAM_ADDRESS,
@@ -38,7 +43,7 @@ function ticket(
         amount,
         lastApprovalExpiresAt: 1_762_900_000n,
         bump: 254,
-        reserved: new Uint8Array(32),
+        seal: of.seal ?? SEAL,
       })
     ),
   };
@@ -76,6 +81,34 @@ describe("what a ticket holds", () => {
 
   test("nothing without a ticket", () => {
     expect(depositOf(null, mine)).toBe(0n);
+    expect(orderOf(null, mine)).toBeNull();
+  });
+
+  test("the order: its lamports and the seal of its level", () => {
+    expect(orderOf(ticket(10_000_000n), mine)).toEqual({
+      amount: 10_000_000n,
+      seal: SEAL,
+    });
+    // A ticket from before levels existed: all zero, an order without a limit.
+    expect(
+      orderOf(ticket(10_000_000n, { seal: new Uint8Array(32) }), mine)
+    ).toEqual({ amount: 10_000_000n, seal: new Uint8Array(32) });
+    // An emptied ticket is no order, and neither is a refund waiting after
+    // the payout: its seal is all 0xFF, and its lamports the refund's.
+    expect(orderOf(ticket(0n), mine)).toBeNull();
+    const waiting = ticket(5_000_000n, { seal: new Uint8Array(32).fill(255) });
+    expect(orderOf(waiting, mine)).toBeNull();
+    expect(depositOf(waiting, mine)).toBe(0n);
+  });
+
+  test("what a seal says of the level: none without an order, no limit for an old ticket's, the level only Bench and the member can read otherwise", () => {
+    expect(sealKind(null)).toBe("none");
+    expect(sealKind(new Uint8Array(32).fill(255))).toBe("none");
+    expect(sealKind(new Uint8Array(32))).toBe("unsealed");
+    expect(sealKind(SEAL)).toBe("sealed");
+    const oneByte = new Uint8Array(32);
+    oneByte[31] = 1;
+    expect(sealKind(oneByte)).toBe("sealed");
   });
 
   test("nothing for an account that isn't the program's ticket of this depositor for this mint", () => {
@@ -150,6 +183,7 @@ describe("a member's own side of a sale", () => {
     expect(position).toEqual({
       walletLamports: 2_500_000_000n,
       deposit: 10_000_000n,
+      seal: SEAL,
       mintConfirmed: true,
     });
     const [record] = await findTokenNumberPda({ number: 12 });
@@ -186,7 +220,12 @@ describe("a member's own side of a sale", () => {
         { accounts: async () => [null, null, numberRecord()] },
         asking
       )
-    ).toEqual({ walletLamports: 0n, deposit: 0n, mintConfirmed: true });
+    ).toEqual({
+      walletLamports: 0n,
+      deposit: 0n,
+      seal: null,
+      mintConfirmed: true,
+    });
   });
 
   test("an answer that doesn't line up with the question is no answer", async () => {

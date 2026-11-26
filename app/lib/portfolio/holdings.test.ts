@@ -60,6 +60,7 @@ function ticket(fields: {
   mint: Address;
   depositor?: Address;
   amount: bigint;
+  seal?: Uint8Array;
 }): Uint8Array {
   return new Uint8Array(
     getTicketEncoder().encode({
@@ -68,7 +69,7 @@ function ticket(fields: {
       amount: fields.amount,
       lastApprovalExpiresAt: 0n,
       bump: 255,
-      reserved: new Uint8Array(32),
+      seal: fields.seal ?? new Uint8Array(32),
     })
   );
 }
@@ -174,6 +175,15 @@ describe("loadHoldings", () => {
         at(ticket({ mint: MINT_B, amount: 0n })),
         // A ticket can only be the wallet's own: one naming another is no deposit of this wallet's.
         at(ticket({ mint: MINT_C, amount: 5n, depositor: OTHER })),
+        // A refund that waits for the wallet after a payout is no deposit
+        // either; a sealed order is one.
+        at(
+          ticket({
+            mint: MINT_C,
+            amount: 1_000n,
+            seal: new Uint8Array(32).fill(0xff),
+          })
+        ),
       ],
       states: {
         [MINT_A]: [at(tokenState({ mint: MINT_A, number: 13 }))],

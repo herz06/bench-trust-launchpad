@@ -169,19 +169,27 @@ export type PaidTicket = {
   account: Address;
   deposit: bigint;
   tokens: bigint;
+  /** What the fill took of the deposit (step 15). Default: all of it. */
+  filled?: bigint;
+  /** What came back in SOL. Default: the rest of the deposit. */
+  refund?: bigint;
+  /** Logged as before the fill: without `filled` and `refund`, 16 bytes shorter (devnet's older events). */
+  beforeTheFill?: boolean;
 };
 
-/** `PaidOut` as Bench's program logs it. */
-export const paidOutLine = (paid: PaidTicket, mint: Address = MINT): string =>
-  DATA +
-  base64(
-    getPaidOutEventEncoder().encode({
-      mint,
-      depositor: paid.wallet,
-      deposit: paid.deposit,
-      tokens: paid.tokens,
-    })
-  );
+/** `PaidOut` as Bench's program logs it: today's, or as it did before the fill. */
+export const paidOutLine = (paid: PaidTicket, mint: Address = MINT): string => {
+  const filled = paid.filled ?? paid.deposit;
+  const event = getPaidOutEventEncoder().encode({
+    mint,
+    depositor: paid.wallet,
+    deposit: paid.deposit,
+    tokens: paid.tokens,
+    filled,
+    refund: paid.refund ?? paid.deposit - filled,
+  });
+  return DATA + base64(paid.beforeTheFill ? event.slice(0, -16) : event);
+};
 
 /**
  * A payout as Bench's program runs it: the instruction with its

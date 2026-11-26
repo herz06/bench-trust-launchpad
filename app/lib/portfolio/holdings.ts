@@ -350,6 +350,10 @@ export async function loadHoldings(
     }
     // A ticket names one depositor and one mint: the program's seeds hold it so.
     if (ticket.depositor !== wallet || ticket.amount === 0n) continue;
+    // A refund that waits in its ticket for the wallet (its seal all 0xFF,
+    // step 15) is no deposit any more: the portfolio's outcome line of the
+    // token shows it (sale-outcome.ts).
+    if (Uint8Array.from(ticket.seal).every((byte) => byte === 0xff)) continue;
     deposited.set(
       ticket.mint,
       (deposited.get(ticket.mint) ?? 0n) + ticket.amount

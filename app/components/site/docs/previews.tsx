@@ -1926,10 +1926,13 @@ export function ProfilePreview() {
                     />
                     <Stat label="Depositors" value={9} />
                     <Stat
-                      label="Projected opening market cap"
+                      label="Opening market cap, at most"
                       value={usd(OPENING_CAP)}
                     />
-                    <Stat label="The sale would hold" value="10.91% of supply" />
+                    <Stat
+                      label="The sale would hold at most"
+                      value="10.91% of supply"
+                    />
                   </>
                 )}
               </div>

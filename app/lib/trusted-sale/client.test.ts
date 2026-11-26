@@ -1,14 +1,18 @@
 import { describe, expect, test } from "bun:test";
 import {
   AccountRole,
+  address,
   appendTransactionMessageInstructions,
   compileTransaction,
   createNoopSigner,
   createTransactionMessage,
   getAddressDecoder,
+  getAddressEncoder,
   getBase64Decoder,
   getBase64EncodedWireTransaction,
   getBase64Encoder,
+  getTransactionDecoder,
+  getTransactionEncoder,
   getU32Encoder,
   getU64Encoder,
   pipe,
@@ -17,8 +21,11 @@ import {
   type Address,
   type Blockhash,
   type Instruction,
+  type SignatureBytes,
 } from "@solana/kit";
+import vectors from "../../../anchor/programs/bench/tests/fixtures/vectors.json";
 import {
+  BENCH_PROGRAM_ADDRESS,
   findGlobalPda,
   findSaleVaultPda,
   getPresaleDepositInstruction,
@@ -32,8 +39,18 @@ import {
   RELAY_TIMEOUT_MS,
   TrustedSaleRequestError,
   withdrawFromTrustedSale,
+  type DepositOrder,
   type FetchLike,
+  type TrustedSaleClientDeps,
 } from "./client";
+import {
+  fromHex,
+  NO_LIMIT,
+  sealOf,
+  secretFromSigned,
+  secretTransaction,
+  toHex,
+} from "./seal";
 import { encodeV1, parseV1 } from "../testing/v1-wire";
 import { findTicketAddress } from "./ticket";
 
@@ -49,6 +66,9 @@ const TOKEN_STATE = addressOf(46);
 const STRANGER = addressOf(66);
 const ED25519 = "Ed25519SigVerify111111111111111111111111111" as Address;
 const SYSTEM = "11111111111111111111111111111111" as Address;
+
+/** A seal as the browser might have made it, for the checks asked directly. */
+const SEAL = new Uint8Array(32).fill(5);
 
 /** A transaction paid by `feePayer` holding `instructions`, unsigned: as Bench's prepare answers it. */
 function wire(
@@ -72,11 +92,54 @@ function wire(
   return getBase64EncodedWireTransaction(compileTransaction(message));
 }
 
-/** The program's approval check, as the Ed25519 program carries it (its bytes are the program's to check). */
-const approvalCheck: Instruction = {
-  programAddress: ED25519,
-  data: new Uint8Array([1, 0, 0, 0]),
-};
+/** The 153 bytes of a deposit approval (app/lib/server/approval-signer.ts), for these terms. */
+function approvalMessage(terms: {
+  seal: Uint8Array;
+  wallet?: Address;
+  mint?: Address;
+  programId?: Address;
+  expiresAt?: bigint;
+  domain?: string;
+}): Uint8Array {
+  const encoder = getAddressEncoder();
+  const message = new Uint8Array(153);
+  message.set(new TextEncoder().encode(terms.domain ?? "bench-approval-v2"));
+  message.set(encoder.encode(terms.programId ?? BENCH_PROGRAM_ADDRESS), 17);
+  message.set(encoder.encode(terms.wallet ?? MEMBER), 49);
+  message.set(encoder.encode(terms.mint ?? MINT), 81);
+  new DataView(message.buffer).setBigInt64(
+    113,
+    terms.expiresAt ?? 1_800_000_600n,
+    true
+  );
+  message.set(terms.seal, 121);
+  return message;
+}
+
+/**
+ * Bench's approval check, as its server lays it out: one Ed25519 signature,
+ * its key, signature and message inside the instruction. The key and the
+ * signature are the program's to check, so any bytes do here.
+ */
+function approvalOf(message: Uint8Array): Instruction {
+  const data = new Uint8Array(112 + message.length);
+  const view = new DataView(data.buffer);
+  data[0] = 1;
+  view.setUint16(2, 48, true);
+  view.setUint16(4, 0xffff, true);
+  view.setUint16(6, 16, true);
+  view.setUint16(8, 0xffff, true);
+  view.setUint16(10, 112, true);
+  view.setUint16(12, message.length, true);
+  view.setUint16(14, 0xffff, true);
+  data.fill(7, 16, 112);
+  data.set(message, 112);
+  return { programAddress: ED25519, data };
+}
+
+/** The approval check of a deposit sealed with `seal`, for the member and MINT. */
+const approvalCheck = (seal: Uint8Array = SEAL) =>
+  approvalOf(approvalMessage({ seal }));
 
 /** The System Program's transfer of `lamports` from `source`, which signs. */
 function transferOf(
@@ -137,62 +200,178 @@ async function withdrawOf(mint: Address = MINT): Promise<Instruction> {
   });
 }
 
-const deposit = async (amount = 2_000_000n) =>
-  wire(PAYER, [approvalCheck, await depositOf(amount)]);
+const deposit = async (amount = 2_000_000n, seal: Uint8Array = SEAL) =>
+  wire(PAYER, [approvalCheck(seal), await depositOf(amount)]);
 const withdrawal = async () => wire(PAYER, [await withdrawOf()]);
 
-type Call = { path: string; init: RequestInit; body: unknown };
+/**
+ * The member's wallet as these tests sign with it: its signature of a
+ * message is the same every time, as an Ed25519 signature is (only where
+ * it stands matters to what is checked here). Refuses what it isn't a
+ * signer of.
+ */
+async function signAsMember(transaction: string): Promise<string> {
+  const decoded = getTransactionDecoder().decode(
+    getBase64Encoder().encode(transaction)
+  );
+  if (!(MEMBER in decoded.signatures)) throw new Error("not the member's");
+  const signature = new Uint8Array(
+    await crypto.subtle.digest("SHA-512", Uint8Array.from(decoded.messageBytes))
+  ) as SignatureBytes;
+  return getBase64Decoder().decode(
+    getTransactionEncoder().encode({
+      ...decoded,
+      signatures: { ...decoded.signatures, [MEMBER]: signature },
+    })
+  );
+}
+
+/** The transaction the member's secret for `mint` comes from, unsigned, as the client hands it to the wallet. */
+const secretWire = (mint: Address = MINT) =>
+  getBase64Decoder().decode(secretTransaction(mint, MEMBER));
+
+/** The member's secret for `mint`'s sale, with this wallet. */
+async function secretOf(mint: Address = MINT): Promise<Uint8Array> {
+  return secretFromSigned(
+    mint,
+    MEMBER,
+    getBase64Encoder().encode(await signAsMember(secretWire(mint)))
+  );
+}
+
+/** A wallet that signs as the member and keeps what it was handed. */
+function memberWallet() {
+  const signed: string[] = [];
+  return {
+    signed,
+    signTransaction: async (transaction: string) => {
+      signed.push(transaction);
+      return signAsMember(transaction);
+    },
+  };
+}
+
+type Call = {
+  path: string;
+  init: RequestInit;
+  body: Record<string, unknown>;
+};
+
+/** An answer of Bench's: fixed, or worked out from the request's body. */
+type Answer =
+  | { status: number; body: unknown }
+  | ((
+      body: Record<string, unknown>
+    ) => Promise<{ status: number; body: unknown }>);
 
 /** A fetch answering prepare and relay in turn, recording each call. */
-function fakeFetch(answers: Array<{ status: number; body: unknown }>) {
+function fakeFetch(answers: Answer[]) {
   const calls: Call[] = [];
   const fetch: FetchLike = async (path, init) => {
-    calls.push({ path, init, body: JSON.parse(String(init.body)) });
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    calls.push({ path, init, body });
     const answer = answers[calls.length - 1];
-    return new Response(JSON.stringify(answer.body), {
-      status: answer.status,
+    const { status, body: answered } =
+      typeof answer === "function" ? await answer(body) : answer;
+    return new Response(JSON.stringify(answered), {
+      status,
       headers: { "content-type": "application/json" },
     });
   };
   return { fetch, calls };
 }
 
-/** Bench's prepare answering `prepared`, its relay a signature. */
-const preparing = (prepared: string) =>
+/**
+ * What Bench's prepare builds for a deposit's body, as its server does: the
+ * deposit asked for, its approval naming the seal of the level and secret
+ * it was sent. `wrong` makes it a wrong Bench's.
+ */
+async function preparedFor(
+  body: Record<string, unknown>,
+  wrong: { amount?: bigint; level?: bigint; secret?: Uint8Array } = {}
+): Promise<string> {
+  const level = body.level === "none" ? NO_LIMIT : BigInt(String(body.level));
+  const seal = await sealOf(
+    MINT,
+    MEMBER,
+    wrong.level ?? level,
+    wrong.secret ?? fromHex(String(body.secret), 32)
+  );
+  return wire(PAYER, [
+    approvalCheck(seal),
+    await depositOf(wrong.amount ?? BigInt(String(body.lamports))),
+  ]);
+}
+
+/** Bench's prepare answering `prepared` (or what it builds from the body), its relay a signature. */
+const preparing = (
+  prepared: string | ((body: Record<string, unknown>) => Promise<string>)
+) =>
   fakeFetch([
-    { status: 200, body: { transaction: prepared } },
+    async (body) => ({
+      status: 200,
+      body: {
+        transaction:
+          typeof prepared === "string" ? prepared : await prepared(body),
+      },
+    }),
     { status: 200, body: { signature: "sig1" } },
   ]);
 
+/** An order without a limit, as the box sends one by default. */
+const noLimit: DepositOrder = { level: NO_LIMIT, typed: null };
+
+/** A deposit of `lamports` by the member, with `order` and `deps`. */
+const depositing = (
+  lamports: bigint,
+  deps: TrustedSaleClientDeps,
+  order: DepositOrder = noLimit
+) =>
+  depositIntoTrustedSale(MINT, lamports, { wallet: MEMBER, ...order, ...deps });
+
 describe("the trusted-sale client", () => {
-  test("a deposit: prepare, the check, sign, relay", async () => {
-    const prepared = await deposit();
-    const { fetch, calls } = preparing(prepared);
-    const signed: string[] = [];
-    const result = await depositIntoTrustedSale(MINT, 2_000_000n, {
-      fetch,
-      wallet: MEMBER,
-      signTransaction: async (transaction) => {
-        signed.push(transaction);
-        return `${transaction}+signed`;
-      },
-    });
+  test("a deposit: the order's secret, its seal, prepare, the check, sign, relay", async () => {
+    const { fetch, calls } = preparing((body) => preparedFor(body));
+    const wallet = memberWallet();
+    const result = await depositing(2_000_000n, { fetch, ...wallet });
     expect(result).toEqual({ signature: "sig1" });
-    expect(signed).toEqual([prepared]);
     expect(calls.map((call) => call.path)).toEqual([
       "/api/trusted-sale/prepare",
       "/api/trusted-sale/relay",
     ]);
     expect(calls[0].init.method).toBe("POST");
+    // The contract's body: no limit, the secret the wallet's signature gives.
     expect(calls[0].body).toEqual({
       action: "deposit",
       mint: MINT,
       lamports: "2000000",
+      level: "none",
+      secret: toHex(await secretOf()),
+      typed: null,
     });
-    expect(calls[1].body).toEqual({ transaction: `${prepared}+signed` });
+    // The wallet signed the secret's transaction, then the deposit Bench
+    // prepared, and nothing else.
+    const prepared = await preparedFor(calls[0].body);
+    expect(wallet.signed).toEqual([secretWire(), prepared]);
+    expect(calls[1].body).toEqual({
+      transaction: await signAsMember(prepared),
+    });
     // Each request has a time limit.
     for (const call of calls)
       expect(call.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  test("a level: sent in lamports, with what was typed for it", async () => {
+    const { fetch, calls } = preparing((body) => preparedFor(body));
+    await depositing(
+      2_000_000n,
+      { fetch, ...memberWallet() },
+      { level: 40_000_000_000n, typed: { text: "5000", unit: "usd" } }
+    );
+    expect(calls[0].body).toMatchObject({
+      level: "40000000000",
+      typed: { text: "5000", unit: "usd" },
+    });
   });
 
   test("a withdrawal: prepare, the check, sign, relay", async () => {
@@ -207,28 +386,24 @@ describe("the trusted-sale client", () => {
     expect(calls[1].body).toEqual({ transaction: "signed" });
   });
 
-  test("Bench's refusals arrive with their code, and nothing is signed after a refused prepare", async () => {
+  test("Bench's refusals arrive with their code; after a refused prepare the wallet has signed only the secret, which can never land", async () => {
     const { fetch, calls } = fakeFetch([
       {
         status: 403,
         body: { error: { code: "not_connected", message: "Only connections" } },
       },
     ]);
-    let signedAnything = false;
-    const error = await depositIntoTrustedSale(MINT, 2_000_000n, {
-      fetch,
-      signTransaction: async (transaction) => {
-        signedAnything = true;
-        return transaction;
-      },
-    }).catch((caught: unknown) => caught);
+    const wallet = memberWallet();
+    const error = await depositing(2_000_000n, { fetch, ...wallet }).catch(
+      (caught: unknown) => caught
+    );
     expect(error).toBeInstanceOf(TrustedSaleRequestError);
     expect(error).toMatchObject({
       code: "not_connected",
       status: 403,
       message: "Only connections",
     });
-    expect(signedAnything).toBe(false);
+    expect(wallet.signed).toEqual([secretWire()]);
     expect(calls).toHaveLength(1);
 
     const relay = fakeFetch([
@@ -256,38 +431,75 @@ describe("the trusted-sale client", () => {
     });
   });
 
-  test("refuses an amount that isn't positive lamports, before any request", async () => {
+  test("refuses what can't be a deposit before anything is asked or signed: a negative amount, a level Bench doesn't seal, a typed level that isn't one, no wallet", async () => {
     const { fetch, calls } = fakeFetch([]);
     const stages: string[] = [];
-    for (const lamports of [0n, -1n]) {
-      await expect(
-        depositIntoTrustedSale(MINT, lamports, {
-          fetch,
-          onStage: (stage) => stages.push(stage),
-        })
-      ).rejects.toMatchObject({ code: "bad_request" });
-    }
+    const wallet = memberWallet();
+    const deps = {
+      fetch,
+      ...wallet,
+      onStage: (stage: string) => stages.push(stage),
+    };
+    const refused: Array<Promise<unknown>> = [
+      depositing(-1n, deps),
+      depositing(1 as unknown as bigint, deps),
+      // Below 0.001 SOL, 0, past the largest u64, and not a bigint: no limit
+      // is NO_LIMIT itself.
+      depositing(2_000_000n, deps, { level: 999_999n, typed: null }),
+      depositing(2_000_000n, deps, { level: 0n, typed: null }),
+      depositing(2_000_000n, deps, { level: NO_LIMIT + 1n, typed: null }),
+      depositing(2_000_000n, deps, {
+        level: 1_000_000 as unknown as bigint,
+        typed: null,
+      }),
+      // What was typed: some text, in dollars or SOL.
+      depositing(2_000_000n, deps, {
+        level: 40_000_000_000n,
+        typed: { text: "", unit: "usd" },
+      }),
+      depositing(2_000_000n, deps, {
+        level: 40_000_000_000n,
+        typed: { text: "5".repeat(33), unit: "usd" },
+      }),
+      depositing(2_000_000n, deps, {
+        level: 40_000_000_000n,
+        typed: { text: "5000", unit: "eur" as "usd" },
+      }),
+      // The seal names the wallet: without it there is none to make.
+      depositIntoTrustedSale(MINT, 2_000_000n, { ...noLimit, ...deps }),
+      depositIntoTrustedSale("nope", 2_000_000n, {
+        ...noLimit,
+        ...deps,
+        wallet: MEMBER,
+      }),
+    ];
+    for (const attempt of refused)
+      await expect(attempt).rejects.toMatchObject({ code: "bad_request" });
     expect(calls).toHaveLength(0);
+    expect(wallet.signed).toEqual([]);
     // No stage began.
     expect(stages).toEqual([]);
   });
 
-  test("says each stage as it begins: before Bench prepares, before the wallet signs, before the relay is asked", async () => {
+  test("says each stage as it begins: the secret's signature while preparing, before Bench is asked; the deposit's before the relay is asked", async () => {
     const happened: string[] = [];
-    const { fetch } = preparing(await deposit());
-    await depositIntoTrustedSale(MINT, 2_000_000n, {
+    const { fetch } = preparing((body) => preparedFor(body));
+    await depositing(2_000_000n, {
       fetch: (path, init) => {
         happened.push(`asked ${path}`);
         return fetch(path, init);
       },
-      signTransaction: async () => {
-        happened.push("signed");
-        return "signed";
+      signTransaction: async (transaction) => {
+        happened.push(
+          transaction === secretWire() ? "signed the secret" : "signed"
+        );
+        return signAsMember(transaction);
       },
       onStage: (stage) => happened.push(stage),
     });
     expect(happened).toEqual([
       "preparing",
+      "signed the secret",
       "asked /api/trusted-sale/prepare",
       "signing",
       "signed",
@@ -367,17 +579,290 @@ describe("the trusted-sale client", () => {
   });
 });
 
+describe("the order's secret", () => {
+  test("is the wallet's: the same for every deposit into a sale, another for another token's", async () => {
+    const secrets: unknown[] = [];
+    for (const mint of [MINT, MINT, OTHER_MINT]) {
+      const { fetch, calls } = fakeFetch([
+        { status: 503, body: { error: { code: "unavailable" } } },
+      ]);
+      await depositIntoTrustedSale(mint, 2_000_000n, {
+        ...noLimit,
+        wallet: MEMBER,
+        fetch,
+        signTransaction: signAsMember,
+      }).catch(() => {});
+      secrets.push(calls[0].body.secret);
+    }
+    expect(secrets[0]).toBe(toHex(await secretOf(MINT)));
+    expect(secrets[1]).toBe(secrets[0]);
+    expect(secrets[2]).toBe(toHex(await secretOf(OTHER_MINT)));
+    expect(secrets[2]).not.toBe(secrets[0]);
+  });
+
+  test("without the wallet's signature of it, nothing is asked of Bench", async () => {
+    const fails = [
+      async () => {
+        throw new Error("no signing session");
+      },
+      // Something signed, but not the secret's transaction.
+      async () => signAsMember(await deposit()),
+      // The secret's transaction back, unsigned.
+      async (transaction: string) => transaction,
+    ];
+    for (const signTransaction of fails) {
+      const { fetch, calls } = fakeFetch([]);
+      const stages: string[] = [];
+      await expect(
+        depositing(2_000_000n, {
+          fetch,
+          signTransaction,
+          onStage: (stage) => stages.push(stage),
+        })
+      ).rejects.toMatchObject({ code: "not_signed", status: 0 });
+      expect(calls).toHaveLength(0);
+      expect(stages).toEqual(["preparing"]);
+    }
+  });
+});
+
+describe("the order's level is the member's", () => {
+  /** What the wallet signed besides the secret, and the error, for a deposit of 0.01 SOL with `order` prepared as `prepare` makes it. */
+  async function asked(
+    prepare: (body: Record<string, unknown>) => Promise<string>,
+    order: DepositOrder = noLimit,
+    lamports = 10_000_000n
+  ) {
+    const { fetch, calls } = preparing(prepare);
+    const wallet = memberWallet();
+    const error = await depositing(lamports, { fetch, ...wallet }, order).then(
+      () => undefined,
+      (caught: unknown) => caught
+    );
+    return {
+      error,
+      signed: wallet.signed.filter((one) => one !== secretWire()),
+      calls: calls.length,
+    };
+  }
+
+  test("Bench can't swap the level: an approval sealing another level, or with another secret, is refused before the wallet signs", async () => {
+    const order: DepositOrder = {
+      level: 40_000_000_000n,
+      typed: { text: "5000", unit: "usd" },
+    };
+    for (const wrong of [
+      { level: 40_000_000_001n },
+      { level: NO_LIMIT },
+      { secret: new Uint8Array(32).fill(1) },
+    ]) {
+      const { error, signed, calls } = await asked(
+        (body) => preparedFor(body, wrong),
+        order
+      );
+      expect(error).toMatchObject({
+        code: "wrong_transaction",
+        message:
+          "Bench prepared a transaction that isn't this deposit: its approval seals another trust level than yours",
+      });
+      expect(signed).toEqual([]);
+      // Only prepare was asked: nothing went to the relay.
+      expect(calls).toBe(1);
+    }
+    // And no limit can't become a level either.
+    const { error } = await asked((body) =>
+      preparedFor(body, { level: 1_000_000_000n })
+    );
+    expect(error).toMatchObject({ code: "wrong_transaction" });
+    // What Bench should prepare passes.
+    expect((await asked((body) => preparedFor(body), order)).error).toBe(
+      undefined
+    );
+  });
+
+  test("a deposit of 0 SOL is a level change: sent as 0, and held to 0", async () => {
+    const order: DepositOrder = {
+      level: 2_000_000_000n,
+      typed: { text: "2", unit: "sol" },
+    };
+    const { fetch, calls } = preparing((body) => preparedFor(body));
+    await depositing(0n, { fetch, ...memberWallet() }, order);
+    expect(calls[0].body).toMatchObject({
+      lamports: "0",
+      level: "2000000000",
+      typed: { text: "2", unit: "sol" },
+    });
+    // Bench preparing SOL with it instead: refused.
+    const { error, signed } = await asked(
+      (body) => preparedFor(body, { amount: 1_000_000n }),
+      order,
+      0n
+    );
+    expect(error).toMatchObject({
+      code: "wrong_transaction",
+      message:
+        "Bench prepared a transaction that isn't this deposit: it is for another amount",
+    });
+    expect(signed).toEqual([]);
+  });
+
+  test("a level kept keeps its seal; a level Bench showed that isn't the one sealed is never sealed in its place", async () => {
+    const kept = { level: 40_000_000_000n, typed: null };
+    const sealed = await sealOf(MINT, MEMBER, kept.level, await secretOf());
+    const { fetch, calls } = preparing((body) => preparedFor(body));
+    await depositing(
+      2_000_000n,
+      { fetch, ...memberWallet() },
+      { ...kept, keeps: sealed }
+    );
+    expect(calls).toHaveLength(2);
+    // The ticket holds the seal of another level than the one shown.
+    const shown = { level: 40_000_000_001n, typed: null, keeps: sealed };
+    const other = fakeFetch([]);
+    await expect(
+      depositing(2_000_000n, { fetch: other.fetch, ...memberWallet() }, shown)
+    ).rejects.toMatchObject({ code: "level_unconfirmed", status: 0 });
+    expect(other.calls).toHaveLength(0);
+  });
+
+  test("an approval of another kind than this program's for this wallet and this token: refused, each said", async () => {
+    const right = await depositOf(10_000_000n);
+    const v1 = Uint8Array.from(
+      approvalMessage({ seal: SEAL }).subarray(0, 121)
+    );
+    v1.set(new TextEncoder().encode("bench-approval-v1"));
+    const unreadable = approvalCheck();
+    const twoSignatures = Uint8Array.from(unreadable.data!);
+    twoSignatures[0] = 2;
+    const messageElsewhere = Uint8Array.from(unreadable.data!);
+    messageElsewhere[14] = 0;
+    const cases: Array<[string, Instruction]> = [
+      [
+        "its approval isn't one of this program's deposit approvals",
+        approvalOf(v1),
+      ],
+      [
+        "its approval isn't one of this program's deposit approvals",
+        approvalOf(approvalMessage({ seal: SEAL, programId: addressOf(77) })),
+      ],
+      [
+        "its approval isn't one of this program's deposit approvals",
+        approvalOf(
+          approvalMessage({ seal: SEAL, domain: "bench-approval-v3" })
+        ),
+      ],
+      [
+        "its approval is for another wallet",
+        approvalOf(approvalMessage({ seal: SEAL, wallet: OTHER })),
+      ],
+      [
+        "its approval is for another token",
+        approvalOf(approvalMessage({ seal: SEAL, mint: OTHER_MINT })),
+      ],
+      [
+        "its approval can't be read",
+        { programAddress: ED25519, data: new Uint8Array([1, 0, 0, 0]) },
+      ],
+      [
+        "its approval can't be read",
+        { programAddress: ED25519, data: twoSignatures },
+      ],
+      [
+        "its approval can't be read",
+        { programAddress: ED25519, data: messageElsewhere },
+      ],
+    ];
+    for (const [why, approval] of cases) {
+      await expect(
+        checkPrepared(wire(PAYER, [approval, right]), {
+          action: "deposit",
+          mint: MINT,
+          lamports: 10_000_000n,
+          seal: SEAL,
+          wallet: MEMBER,
+        })
+      ).rejects.toMatchObject({
+        code: "wrong_transaction",
+        message: `Bench prepared a transaction that isn't this deposit: ${why}`,
+      });
+    }
+  });
+
+  test("the approval is read where its offsets say, as the program reads it: the same message laid out otherwise passes", async () => {
+    const message = approvalMessage({ seal: SEAL });
+    // The message first, then the signature, then the key, then some bytes.
+    const data = new Uint8Array(16 + 153 + 64 + 32 + 5);
+    const view = new DataView(data.buffer);
+    data[0] = 1;
+    view.setUint16(10, 16, true);
+    view.setUint16(12, 153, true);
+    view.setUint16(14, 0xffff, true);
+    view.setUint16(2, 16 + 153, true);
+    view.setUint16(4, 0xffff, true);
+    view.setUint16(6, 16 + 153 + 64, true);
+    view.setUint16(8, 0xffff, true);
+    data.set(message, 16);
+    expect(
+      await checkPrepared(
+        wire(PAYER, [
+          { programAddress: ED25519, data },
+          await depositOf(10_000_000n),
+        ]),
+        {
+          action: "deposit",
+          mint: MINT,
+          lamports: 10_000_000n,
+          seal: SEAL,
+          wallet: MEMBER,
+        }
+      )
+    ).toBe(MEMBER);
+  });
+
+  test("the program's golden approval passes for its wallet, token and seal, and for no other seal", async () => {
+    const approval = vectors.depositApproval;
+    const wallet = address(approval.wallet);
+    const mint = address(approval.mint);
+    const prepared = wire(PAYER, [
+      {
+        programAddress: ED25519,
+        data: Uint8Array.from(
+          Buffer.from(approval.ed25519InstructionDataHex, "hex")
+        ),
+      },
+      await depositOf(10_000_000n, { mint, depositor: wallet }),
+    ]);
+    const seal = await sealOf(
+      mint,
+      wallet,
+      BigInt(approval.levelLamports),
+      fromHex(approval.orderSecretHex, 32)
+    );
+    const asked = {
+      action: "deposit",
+      mint,
+      lamports: 10_000_000n,
+      wallet,
+    } as const;
+    expect(await checkPrepared(prepared, { ...asked, seal })).toBe(wallet);
+    await expect(
+      checkPrepared(prepared, { ...asked, seal: SEAL })
+    ).rejects.toMatchObject({ code: "wrong_transaction" });
+  });
+});
+
 describe("nothing is signed that isn't the action asked for", () => {
-  /** What the wallet signed and Bench was asked for, for a deposit of 0.01 SOL into MINT's sale prepared as `prepared`. */
-  async function asked(prepared: string, wallet: string = MEMBER) {
+  /** What the wallet signed besides the secret and Bench was asked for, for a deposit of 0.01 SOL into MINT's sale prepared as `prepared`. */
+  async function asked(prepared: string, wallet: Address = MEMBER) {
     const { fetch, calls } = preparing(prepared);
     const signed: string[] = [];
     const error = await depositIntoTrustedSale(MINT, 10_000_000n, {
+      ...noLimit,
       fetch,
       wallet,
       signTransaction: async (transaction) => {
-        signed.push(transaction);
-        return transaction;
+        if (transaction !== secretWire()) signed.push(transaction);
+        return signAsMember(transaction);
       },
     }).catch((caught: unknown) => caught);
     return { error, signed, calls: calls.length };
@@ -386,7 +871,7 @@ describe("nothing is signed that isn't the action asked for", () => {
   test("the review's two: a deposit of 5 SOL into another token's sale, and a transfer of the member's SOL to a stranger", async () => {
     for (const prepared of [
       wire(PAYER, [
-        approvalCheck,
+        approvalCheck(),
         await depositOf(5_000_000_000n, { mint: OTHER_MINT }),
       ]),
       wire(PAYER, [transferOf(MEMBER, STRANGER, 9_000_000_000n)]),
@@ -406,19 +891,19 @@ describe("nothing is signed that isn't the action asked for", () => {
     const cases: Array<[string, string]> = [
       [
         "it is for another amount",
-        wire(PAYER, [approvalCheck, await depositOf(10_000_001n)]),
+        wire(PAYER, [approvalCheck(), await depositOf(10_000_001n)]),
       ],
       [
         "it names other accounts than this sale's and yours",
         wire(PAYER, [
-          approvalCheck,
+          approvalCheck(),
           await depositOf(10_000_000n, { mint: OTHER_MINT }),
         ]),
       ],
       [
         "it is for another program",
         wire(PAYER, [
-          approvalCheck,
+          approvalCheck(),
           { ...right, programAddress: otherProgram },
         ]),
       ],
@@ -438,7 +923,7 @@ describe("nothing is signed that isn't the action asked for", () => {
 
   test("another depositor than the page's member: refused", async () => {
     const theirs = wire(PAYER, [
-      approvalCheck,
+      approvalCheck(),
       await depositOf(10_000_000n, { depositor: OTHER }),
     ]);
     expect((await asked(theirs)).error).toMatchObject({
@@ -450,7 +935,7 @@ describe("nothing is signed that isn't the action asked for", () => {
     // must be theirs: a deposit for someone else's ticket is refused all the same.
     const ticketOfAnother = await depositOf(10_000_000n, { depositor: OTHER });
     const swapped = wire(PAYER, [
-      approvalCheck,
+      approvalCheck(),
       {
         ...ticketOfAnother,
         accounts: ticketOfAnother.accounts?.map((meta, index) =>
@@ -463,6 +948,7 @@ describe("nothing is signed that isn't the action asked for", () => {
         action: "deposit",
         mint: MINT,
         lamports: 10_000_000n,
+        seal: SEAL,
       })
     ).rejects.toMatchObject({ code: "wrong_transaction" });
   });
@@ -472,12 +958,12 @@ describe("nothing is signed that isn't the action asked for", () => {
     const transfer = transferOf(MEMBER, STRANGER, 1n);
     for (const instructions of [
       [right],
-      [approvalCheck, right, transfer],
+      [approvalCheck(), right, transfer],
       [transfer, right],
-      [{ ...approvalCheck, programAddress: addressOf(5) }, right],
+      [{ ...approvalCheck(), programAddress: addressOf(5) }, right],
       [
         {
-          ...approvalCheck,
+          ...approvalCheck(),
           accounts: [{ address: STRANGER, role: AccountRole.WRITABLE }],
         },
         right,
@@ -491,7 +977,7 @@ describe("nothing is signed that isn't the action asked for", () => {
 
   test("a transaction whose fee the member's wallet would pay, or of another version: refused", async () => {
     const paidByMember = wire(MEMBER, [
-      approvalCheck,
+      approvalCheck(),
       await depositOf(10_000_000n, { feePayer: MEMBER }),
     ]);
     // The member is then the fee payer, and no other signer is left.
@@ -500,7 +986,7 @@ describe("nothing is signed that isn't the action asked for", () => {
     });
     const legacy = wire(
       PAYER,
-      [approvalCheck, await depositOf(10_000_000n)],
+      [approvalCheck(), await depositOf(10_000_000n)],
       0
     );
     expect((await asked(legacy)).error).toMatchObject({
@@ -518,8 +1004,8 @@ describe("nothing is signed that isn't the action asked for", () => {
     };
     await expect(
       checkPrepared(
-        wire(PAYER, [approvalCheck, flipped(await depositOf(2_000_000n))]),
-        { action: "deposit", mint: MINT, lamports: 2_000_000n }
+        wire(PAYER, [approvalCheck(), flipped(await depositOf(2_000_000n))]),
+        { action: "deposit", mint: MINT, lamports: 2_000_000n, seal: SEAL }
       )
     ).rejects.toMatchObject({
       code: "wrong_transaction",
@@ -547,6 +1033,7 @@ describe("nothing is signed that isn't the action asked for", () => {
         action: "deposit",
         mint: MINT,
         lamports: 2_000_000n,
+        seal: SEAL,
       })
     ).rejects.toMatchObject({ code: "wrong_transaction" });
     // The take-back of another sale.
@@ -564,6 +1051,17 @@ describe("nothing is signed that isn't the action asked for", () => {
         action: "deposit",
         mint: MINT,
         lamports: 2_000_000n,
+        seal: SEAL,
+        wallet: MEMBER,
+      })
+    ).toBe(MEMBER);
+    // A level change: 0 lamports, as asked.
+    expect(
+      await checkPrepared(await deposit(0n), {
+        action: "deposit",
+        mint: MINT,
+        lamports: 0n,
+        seal: SEAL,
         wallet: MEMBER,
       })
     ).toBe(MEMBER);
@@ -579,7 +1077,13 @@ describe("nothing is signed that isn't the action asked for", () => {
     for (const [prepared, asked] of [
       [
         await deposit(),
-        { action: "deposit", mint: MINT, lamports: 2_000_000n, wallet: MEMBER },
+        {
+          action: "deposit",
+          mint: MINT,
+          lamports: 2_000_000n,
+          seal: SEAL,
+          wallet: MEMBER,
+        },
       ],
       [await withdrawal(), { action: "withdraw", mint: MINT }],
     ] as const) {
@@ -622,37 +1126,38 @@ describe("a request that hangs ends", () => {
       init.signal?.addEventListener("abort", () => reject(init.signal!.reason));
     });
 
-  test("a prepare that never comes back ends at its time limit, before anything is signed", async () => {
+  test("a prepare that never comes back ends at its time limit, before the deposit is signed", async () => {
     const stages: string[] = [];
-    let signed = false;
-    const error = await depositIntoTrustedSale(MINT, 2_000_000n, {
+    const wallet = memberWallet();
+    const error = await depositing(2_000_000n, {
       fetch: silent,
       timeouts: { prepareMs: 20 },
       onStage: (stage) => stages.push(stage),
-      signTransaction: async (transaction) => {
-        signed = true;
-        return transaction;
-      },
+      ...wallet,
     }).catch((caught: unknown) => caught);
     expect((error as Error).name).toBe("TimeoutError");
     expect(stages).toEqual(["preparing"]);
-    expect(signed).toBe(false);
+    // Only the secret, which can never land.
+    expect(wallet.signed).toEqual([secretWire()]);
   });
 
   test("a relay that never answers ends at its time limit, at the confirming stage", async () => {
-    const prepared = await deposit();
     const stages: string[] = [];
     let asked = 0;
-    const error = await depositIntoTrustedSale(MINT, 2_000_000n, {
-      fetch: (path, init) => {
+    const error = await depositing(2_000_000n, {
+      fetch: async (path, init) => {
         asked++;
         return path === "/api/trusted-sale/prepare"
-          ? Promise.resolve(Response.json({ transaction: prepared }))
+          ? Response.json({
+              transaction: await preparedFor(
+                JSON.parse(String(init.body)) as Record<string, unknown>
+              ),
+            })
           : silent(path, init);
       },
       timeouts: { relayMs: 20 },
       onStage: (stage) => stages.push(stage),
-      signTransaction: async (transaction) => transaction,
+      signTransaction: signAsMember,
     }).catch((caught: unknown) => caught);
     expect((error as Error).name).toBe("TimeoutError");
     expect(stages).toEqual(["preparing", "signing", "confirming"]);
