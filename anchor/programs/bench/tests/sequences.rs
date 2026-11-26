@@ -84,6 +84,7 @@ use solana_sdk::{
     signature::{Keypair, Signer},
     transaction::{Transaction, TransactionError},
 };
+use common::fill::NO_LIMIT;
 use std::collections::BTreeMap;
 
 const SOL: u64 = LAMPORTS_PER_SOL;
@@ -136,6 +137,8 @@ struct Side {
     destinations: BTreeMap<Pubkey, Pubkey>,
     /// Tokens paid out so far, as the destinations received them.
     paid: u64,
+    /// Lamports refunded so far with the payouts, as the wallets received them.
+    refunded: u64,
 }
 
 struct World {
@@ -261,6 +264,7 @@ impl Side {
             traders: Vec::new(),
             destinations: BTreeMap::new(),
             paid: 0,
+            refunded: 0,
         }
     }
 }
@@ -376,23 +380,67 @@ fn deposit(world: &mut World, t: usize) -> String {
         world.sides[t].depositors.push(wallet);
     }
     let d = if new { world.sides[t].depositors.len() - 1 } else { world.rng.index(world.sides[t].depositors.len()) };
-    let amount = world.rng.amount(MIN_DEPOSIT / 2, 300 * SOL);
     let wallet = world.sides[t].depositors[d].insecure_clone();
+    // The order's trust level (step 15): none, a level of its own, or another
+    // depositor's. An order that holds SOL may take a new level alone, with a
+    // deposit of 0.
+    let holds = world.on(t, |pad| pad.ticket(&wallet.pubkey())).is_some_and(|ticket| ticket.amount > 0);
+    let amount = if holds && world.rng.chance(15) { 0 } else { world.rng.amount(MIN_DEPOSIT / 2, 300 * SOL) };
+    let new_level_alone = amount == 0 && holds;
+    let level = random_level(world, t);
     // Allowed exactly while the sale is open (a lapsed close counts), from the
-    // minimum, with an approval that expires after the ticket's last one.
+    // minimum or as a new level alone, with an approval that expires after the
+    // ticket's last one.
     let phase = world.effective_phase(t);
     let fresh = world.on(t, |pad| pad.ticket(&wallet.pubkey())).is_none_or(|ticket| ticket.last_approval_expires_at < world.pad.env.now() + 600)
         && world.pad.env.balance(&wallet.pubkey()) >= amount + SOL / 100;
+    let had = world.on(t, |pad| pad.level_of(&wallet.pubkey()));
+    world.on(t, |pad| pad.set_level(&wallet.pubkey(), level));
     let result = world.sent(|w| w.on(t, |pad| pad.deposit_from(&wallet, amount)));
+    if result.is_err() {
+        // Refused, the order keeps the seal it had.
+        world.on(t, |pad| pad.set_level(&wallet.pubkey(), had));
+    }
     match (phase, &result) {
-        (Some(SalePhase::Open), Err(failed)) if amount >= MIN_DEPOSIT && fresh => {
+        (Some(SalePhase::Open), Err(failed)) if (amount >= MIN_DEPOSIT || new_level_alone) && fresh => {
             world.fail(format!("token {t}: an allowed deposit of {amount} was refused: {:?}", failed.err))
         }
         (Some(SalePhase::Closed | SalePhase::Live), Ok(_)) => world.fail(format!("token {t}: a deposit landed while the sale wasn't open")),
-        (_, Ok(_)) if amount < MIN_DEPOSIT => world.fail(format!("token {t}: a deposit of {amount}, below the minimum, landed")),
+        (_, Ok(_)) if amount < MIN_DEPOSIT && !new_level_alone => {
+            world.fail(format!("token {t}: a deposit of {amount}, below the minimum, landed"))
+        }
         _ => {}
     }
-    format!("token {t}: depositor {d} deposits {amount}: {}", outcome(&result))
+    format!("token {t}: depositor {d} deposits {amount} at {}: {}", level_name(level), outcome(&result))
+}
+
+/// A deposit's trust level: often none; else a level of its own about the
+/// size of the sale, now and then about the smallest Bench seals, or another
+/// depositor's of the same sale, a tie. Bench seals none below 0.001 SOL
+/// (`app/lib/trusted-sale/seal.ts`, refused before the approval is signed);
+/// what the program does with such a level is `fill.rs`'s to test: a sale it
+/// leaves at a lamport or two can't buy on DLMM Pro, and lapses.
+fn random_level(world: &mut World, t: usize) -> u64 {
+    let depositors: Vec<Pubkey> = world.sides[t].depositors.iter().map(|wallet| wallet.pubkey()).collect();
+    let others: Vec<u64> = depositors
+        .iter()
+        .map(|wallet| world.on(t, |pad| pad.level_of(wallet)))
+        .filter(|level| *level != NO_LIMIT)
+        .collect();
+    match world.rng.below(10) {
+        0..=3 => NO_LIMIT,
+        4 | 5 if !others.is_empty() => others[world.rng.index(others.len())],
+        6 => MIN_DEPOSIT + world.rng.below(1_000),
+        _ => world.rng.amount(MIN_DEPOSIT, 1_000 * SOL),
+    }
+}
+
+fn level_name(level: u64) -> String {
+    if level == NO_LIMIT {
+        "no limit".to_string()
+    } else {
+        format!("level {level}")
+    }
 }
 
 fn withdraw(world: &mut World, t: usize) -> String {
@@ -478,11 +526,17 @@ fn launch(world: &mut World, t: usize) -> String {
     let created = world.on(t, |pad| pad.dlmm_record().is_some());
     // Bench's backend opens the fill book and reveals every order right after
     // the close, and fills them once the pool exists: done here, before the
-    // step whose cost is checked, so it is that one transaction's alone.
-    world.on(t, |pad| {
+    // step whose cost is checked, so it is that one transaction's alone. The
+    // fill in one call, or resumed over calls of a few orders each, as a large
+    // sale's is.
+    let step = if world.rng.chance(50) { u32::MAX } else { 1 + world.rng.below(3) as u32 };
+    let split = world.on(t, |pad| {
         pad.prepare_fill();
         if created && pad.fill_book().is_some_and(|book| book.count == book.capacity) && !pad.is_filled() {
-            pad.fill_all();
+            fill_in_steps(pad, step);
+            step != u32::MAX
+        } else {
+            false
         }
     });
     let (what, due, result) = match world.rng.below(3) {
@@ -505,13 +559,32 @@ fn launch(world: &mut World, t: usize) -> String {
         Some(SalePhase::Open) if result.is_ok() => world.fail(format!("token {t}: {what} landed after the close had lapsed")),
         _ => {}
     }
-    format!("token {t}: {what}: {}", outcome(&result))
+    let after = if split { ", after a fill in steps" } else { "" };
+    format!("token {t}: {what}{after}: {}", outcome(&result))
+}
+
+/// The fill in calls of at most `step` orders each, until it is done.
+fn fill_in_steps(pad: &mut Launchpad, step: u32) {
+    let payer = pad.env.payer.insecure_clone();
+    for _ in 0..1_000 {
+        if pad.is_filled() {
+            return;
+        }
+        let ix = pad.fill_orders_ix(step);
+        ok(send_v1(pad, &payer, &[ix]));
+    }
+    panic!("the fill didn't end in 1,000 calls of {step} orders");
 }
 
 fn payout_batch(world: &mut World, t: usize) -> String {
-    let unpaid = unpaid(world, t);
+    let mut unpaid = unpaid(world, t);
     if unpaid.is_empty() {
         return buy(world, t);
+    }
+    // In any order: Bench's backend pays in its own, anyone may in theirs.
+    for i in (1..unpaid.len()).rev() {
+        let j = world.rng.index(i + 1);
+        unpaid.swap(i, j);
     }
     let count = 1 + world.rng.index(unpaid.len().min(5));
     let mint = world.sides[t].mint;
@@ -528,11 +601,13 @@ fn payout_batch(world: &mut World, t: usize) -> String {
         pairs.push(world.on(t, |pad| pair(pad, &wallet.pubkey(), &destination)));
     }
     // Each depositor gets exactly what the fill owes them: their weight's part
-    // of what the launch bought, rounded down (the model of `common/fill.rs`,
-    // written apart from the program).
+    // of what the launch bought, rounded down, and what their order didn't buy
+    // back in SOL (the model of `common/fill.rs`, written apart from the
+    // program). Bench's payer sends it, so the wallet gains the refund alone.
     let expected = world.on(t, |pad| pad.expected_payouts());
-    let owed: Vec<u64> = unpaid[..count].iter().map(|wallet| expected.get(&wallet.pubkey()).map_or(0, |owed| owed.0)).collect();
+    let owed: Vec<(u64, u64)> = unpaid[..count].iter().map(|wallet| expected.get(&wallet.pubkey()).copied().unwrap_or((0, 0))).collect();
     let before: Vec<u64> = pairs.iter().map(|(_, _, to)| world.pad.token_amount(to)).collect();
+    let sol_before: Vec<u64> = unpaid[..count].iter().map(|wallet| world.pad.env.balance(&wallet.pubkey())).collect();
     let payer = world.pad.env.payer.insecure_clone();
     let result = world.sent(|w| w.on(t, |pad| payout(pad, &payer, &pairs)));
     if let Err(failed) = &result {
@@ -540,13 +615,20 @@ fn payout_batch(world: &mut World, t: usize) -> String {
     }
     let after: Vec<u64> = pairs.iter().map(|(_, _, to)| world.pad.token_amount(to)).collect();
     for i in 0..pairs.len() {
+        let (tokens, refund) = owed[i];
         let got = after[i] - before[i];
-        if got != owed[i] {
-            world.fail(format!("token {t}: a depositor was paid {got} tokens, their share is {}", owed[i]));
+        if got != tokens {
+            world.fail(format!("token {t}: a depositor was paid {got} tokens, their share is {tokens}"));
         }
         world.sides[t].paid += got;
+        let back = i128::from(world.pad.env.balance(&unpaid[i].pubkey())) - i128::from(sol_before[i]);
+        if back != i128::from(refund) {
+            world.fail(format!("token {t}: a depositor got {back} lamports back, the fill owes them {refund}"));
+        }
+        world.sides[t].refunded += refund;
     }
-    format!("token {t}: payout of {count}: {}", outcome(&result))
+    let refunds = if owed.iter().any(|(_, refund)| *refund > 0) { ", with refunds" } else { "" };
+    format!("token {t}: payout of {count}{refunds}: {}", outcome(&result))
 }
 
 /// A trader of token `t`: a new one now and then.
@@ -984,6 +1066,27 @@ fn check(world: &mut World, launches_before: &[(Option<SalePhase>, bool)], bench
             if world.pad.exists(&payout_vault) && paid + in_vault != bought {
                 world.fail(format!("token {t}: paid {paid} and {in_vault} in the vault, of {bought} bought"));
             }
+            // The sale is all accounted for (step 15): what the launch bought
+            // with, the refunds paid, and those still owed, which the fill book
+            // holds beside its rent until the last payout closes it.
+            let filled = record.as_ref().unwrap().filled_total;
+            let book = world.on(t, |pad| pad.fill_book());
+            let owed = book.as_ref().map_or(0, |book| book.refunds);
+            let refunded = world.sides[t].refunded;
+            if u128::from(filled) + u128::from(refunded) + u128::from(owed) != u128::from(state.presale_total) {
+                world.fail(format!(
+                    "token {t}: the launch bought with {filled}, {refunded} was refunded and {owed} is owed, of a sale of {}",
+                    state.presale_total
+                ));
+            }
+            if book.is_some() {
+                let address = world.on(t, |pad| pad.fill_book_address());
+                let held = world.pad.env.balance(&address);
+                let rent = world.pad.env.rent_exempt(bench::FillBook::SPACE);
+                if held != rent + owed {
+                    world.fail(format!("token {t}: the fill book holds {held}, its rent {rent} and {owed} owed"));
+                }
+            }
         }
 
         // Its pool, from the launch's first step on: closed to everyone but
@@ -1085,13 +1188,15 @@ fn unpaid(world: &mut World, t: usize) -> Vec<Keypair> {
 }
 
 /// After a launch, everyone not yet paid can be: on a copy of the world, batches of
-/// five pay them all, and the payout vault closes.
+/// five pay them all, the payout vault closes, and so do the fill book and its
+/// orders, every refund paid.
 fn everyone_can_be_paid(world: &mut World, t: usize) {
     if world.phase(t) != SalePhase::Live {
         return;
     }
     let mint = world.sides[t].mint;
     let unpaid = unpaid(world, t);
+    let (book, orders) = world.on(t, |pad| (pad.fill_book_address(), pad.fill_orders_address()));
     let saved = world.pad.env.svm.clone();
     let payer = world.pad.env.payer.insecure_clone();
     for batch in unpaid.chunks(5) {
@@ -1108,9 +1213,13 @@ fn everyone_can_be_paid(world: &mut World, t: usize) {
         }
     }
     let closed = !world.pad.exists(&payout_vault_pda(&mint));
+    let book_closed = !world.pad.exists(&book) && !world.pad.exists(&orders);
     world.pad.env.svm = saved;
     if !closed {
         world.fail(format!("token {t}: everyone was paid, and the payout vault is still open"));
+    }
+    if !book_closed {
+        world.fail(format!("token {t}: everyone was paid, and the fill book is still open"));
     }
 }
 

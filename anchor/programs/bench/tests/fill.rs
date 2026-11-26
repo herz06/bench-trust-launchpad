@@ -19,6 +19,7 @@ use common::launchpad::*;
 use common::payouts::*;
 use common::*;
 use solana_sdk::{
+    instruction::Instruction,
     pubkey::Pubkey,
     signature::{Keypair, Signer},
 };
@@ -122,6 +123,106 @@ fn example_b_fills_ben_ana_and_cleo_as_the_docs_say() {
     for (i, wallet) in wallets.iter().enumerate() {
         assert_eq!(pad.token_amount(&accounts[i]), owed[&wallet.pubkey()].0);
     }
+}
+
+#[test]
+fn refunds_paid_in_batches_in_any_order_come_out_as_in_one() {
+    // Example A: the four small orders get 2 SOL back each, the big one none.
+    // Paid in batches of two, the last order first: each depositor gets the
+    // tokens and the refund the model owes them, and the book holds its rent
+    // and exactly what is still owed until the last payout closes it.
+    let mut orders = vec![(10 * SOL, 40 * SOL); 4];
+    orders.push((60 * SOL, 200 * SOL));
+    let (mut pad, wallets) = launched(&orders);
+    let owed = pad.expected_payouts();
+    let book_rent = pad.env.rent_exempt(bench::FillBook::SPACE);
+    let (accounts, threes) = pairs_for(&mut pad, &wallets);
+    let sender = stranger(&mut pad);
+    let before: Vec<u64> = wallets.iter().map(|wallet| pad.env.balance(&wallet.pubkey())).collect();
+    let mut outstanding = 8 * SOL;
+    let last_first: Vec<usize> = (0..wallets.len()).rev().collect();
+    for batch in last_first.chunks(2) {
+        let paid: Vec<Three> = batch.iter().map(|&i| threes[i]).collect();
+        ok(payout(&mut pad, &sender, &paid));
+        for &i in batch {
+            let (tokens, refund) = owed[&wallets[i].pubkey()];
+            assert_eq!(pad.token_amount(&accounts[i]), tokens, "tokens {i}");
+            assert_eq!(pad.env.balance(&wallets[i].pubkey()), before[i] + refund, "refund {i}");
+            outstanding -= refund;
+        }
+        if let Some(book) = pad.fill_book() {
+            assert_eq!(book.refunds, outstanding, "still owed");
+            assert_eq!(pad.env.balance(&pad.fill_book_address()), book_rent + outstanding);
+        }
+    }
+    // The last payout paid the last refund and closed the book and its orders.
+    assert_eq!(outstanding, 0);
+    assert!(!pad.exists(&pad.fill_book_address()) && !pad.exists(&pad.fill_orders_address()));
+    let record = pad.record().unwrap();
+    assert_eq!(record.unpaid_tickets, 0);
+    let paid: u64 = wallets.iter().map(|wallet| owed[&wallet.pubkey()].0).sum();
+    assert!(paid <= record.tokens_bought && record.tokens_bought - paid < wallets.len() as u64);
+}
+
+// ------------------------------------------------------------------ an account handed to Bench within a transaction
+
+/// The instructions that hand `fake`, a keypair with no lamports, to Bench's
+/// program, with `space` bytes of zeros. The runtime lets any account do that
+/// by its own key, and undoes it once the transaction ends (an account with no
+/// lamports doesn't outlive one): until then Bench's program owns it. Only
+/// Bench's program writes an account it owns, so it holds nothing of Bench's.
+fn handed_to_bench(fake: &Keypair, space: u64) -> Vec<Instruction> {
+    let mut ixs = Vec::new();
+    if space > 0 {
+        ixs.push(allocate_ix(&fake.pubkey(), space));
+    }
+    ixs.push(assign_ix(&fake.pubkey(), &PROGRAM_ID));
+    ixs
+}
+
+#[test]
+fn an_account_handed_to_bench_within_the_transaction_is_no_ticket_to_pay() {
+    // Bench trusts no account by its owner alone: a ticket must also have a
+    // ticket's size and discriminator, which such an account can't.
+    let (mut pad, wallets) = launched(&[(SOL, NO_LIMIT), (2 * SOL, 3 * SOL / 2)]);
+    let (accounts, threes) = pairs_for(&mut pad, &wallets);
+    let (_, wallet, destination) = threes[0];
+    for space in [0, bench::Ticket::SPACE as u64] {
+        let fake = Keypair::new();
+        let mut ixs = handed_to_bench(&fake, space);
+        ixs.push(payout_ix(&pad, &[(fake.pubkey(), wallet, destination)]));
+        let at = (ixs.len() - 1) as u8;
+        fails_bench(pad.env.send(&ixs, &[&fake]), at, BenchError::WrongPayoutTicket);
+    }
+    // Nothing moved: both depositors are still owed, and are paid.
+    let owed = pad.expected_payouts();
+    ok(payout(&mut pad, &wallets[1].insecure_clone(), &threes));
+    for (i, wallet) in wallets.iter().enumerate() {
+        assert_eq!(pad.token_amount(&accounts[i]), owed[&wallet.pubkey()].0);
+    }
+}
+
+#[test]
+fn an_account_handed_to_bench_within_the_transaction_is_no_ticket_to_reveal() {
+    let mut pad = Launchpad::new();
+    let wallet = pad.deposit_at(SOL, 3 * SOL);
+    pad.close();
+    pad.open_fill_book();
+    for space in [0, bench::Ticket::SPACE as u64] {
+        let fake = Keypair::new();
+        let mut ixs = handed_to_bench(&fake, space);
+        ixs.push(reveal_orders_ix(
+            &pad.owner.pubkey(),
+            &pad.mint,
+            pad.closed_at(),
+            &[(fake.pubkey(), 3 * SOL, secret_of(&wallet.pubkey()))],
+        ));
+        let at = (ixs.len() - 1) as u8;
+        fails_bench(pad.env.send(&ixs, &[&fake]), at, BenchError::WrongPayoutTicket);
+    }
+    // The real order is revealed as ever.
+    pad.reveal_all();
+    assert_eq!(pad.fill_book().unwrap().count, 1);
 }
 
 #[test]
