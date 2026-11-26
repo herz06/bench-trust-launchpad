@@ -12,6 +12,7 @@ import {
   getTransactionDecoder,
   getTransactionEncoder,
   signBytes,
+  type Address,
   type Transaction,
 } from "@solana/kit";
 import { db } from "../../app/lib/server/db";
@@ -21,6 +22,10 @@ import {
   fakeXUserId,
 } from "../../app/lib/server/fake-turnkey.dev";
 import type { DepositRequester } from "../../app/lib/server/trusted-sale-access";
+import {
+  secretFromSigned,
+  secretTransaction,
+} from "../../app/lib/trusted-sale/seal";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
 const GENERATED_PREFIX = fakeXUserId("");
@@ -111,4 +116,20 @@ export async function signAsMember(
     signatures: { ...transaction.signatures, [signer.address]: signature },
   };
   return getBase64Decoder().decode(getTransactionEncoder().encode(signed));
+}
+
+/**
+ * The secret `member`'s wallet makes its trust-level seals with in `mint`'s
+ * sale (app/lib/trusted-sale/seal.ts), as their browser derives it: their
+ * signature of the fixed transaction, hashed. The same every time, since
+ * Ed25519 signs deterministically.
+ */
+export async function memberSecret(
+  member: GeneratedMember,
+  mint: Address,
+  wallet: Address
+): Promise<Uint8Array> {
+  const wire = getBase64Decoder().decode(secretTransaction(mint, wallet));
+  const signed = await signAsMember(member, wire);
+  return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
 }

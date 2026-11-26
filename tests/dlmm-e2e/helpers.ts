@@ -147,6 +147,12 @@ import {
   type TrustedSaleDependencies,
 } from "@/app/lib/server/trusted-sale-relay";
 import { checkWalletWithTurnkey } from "@/app/lib/server/turnkey-wallet";
+import { createMemoryTrustLevels } from "@/app/lib/server/trust-levels";
+import {
+  NO_LIMIT,
+  secretFromSigned,
+  secretTransaction,
+} from "@/app/lib/trusted-sale/seal";
 import {
   writeAccount,
   writeDlmmFixtures,
@@ -498,9 +504,20 @@ export async function createDlmmWorld(name: string) {
     mint: mints.get(ownerId)!,
   });
 
+  /**
+   * The orders' trust levels Bench keeps (trust-levels.ts), in memory: the
+   * deposits store them, the launch reveals them, the last payout deletes
+   * them.
+   */
+  const levels = createMemoryTrustLevels();
+
   /** The launcher as the app wires it (launcher-runtime.ts), on this surfnet, its clock the surfnet's. */
   const launcher = async (): Promise<LauncherDependencies> => ({
-    ...(await createLauncherDependencies({ benchPayer: payer, rpcUrl })),
+    ...(await createLauncherDependencies({
+      benchPayer: payer,
+      rpcUrl,
+      trustLevels: levels,
+    })),
     sender: sender(),
     now: () => clock,
   });
@@ -546,6 +563,7 @@ export async function createDlmmWorld(name: string) {
   let saleDeps: TrustedSaleDependencies | undefined;
   const sale = (): TrustedSaleDependencies =>
     (saleDeps ??= {
+      trustLevels: levels,
       accounts: createAccountReader(rpcUrl),
       memberIdForWallet: async (wallet) =>
         [...members.values()].find((m) => m.wallet.walletAddress === wallet)
@@ -581,12 +599,38 @@ export async function createDlmmWorld(name: string) {
     return getBase64Decoder().decode(getTransactionEncoder().encode(signed));
   }
 
-  /** A deposit from the browser: prepare, sign as the member, relay. */
-  async function deposit(depositorId: string, ownerId: string, amount: bigint) {
+  /**
+   * The secret the member's wallet seals its levels with in `mint`'s sale,
+   * as their browser derives it (app/lib/trusted-sale/seal.ts).
+   */
+  async function secretOf(id: string, mint: Address): Promise<Uint8Array> {
+    const wallet = walletOf(id);
+    const signed = await signAsMember(
+      id,
+      getBase64Decoder().decode(secretTransaction(mint, wallet))
+    );
+    return secretFromSigned(mint, wallet, getBase64Encoder().encode(signed));
+  }
+
+  /** A deposit from the browser: prepare, sign as the member, relay. The order has no limit unless `level` names one. */
+  async function deposit(
+    depositorId: string,
+    ownerId: string,
+    amount: bigint,
+    level: bigint = NO_LIMIT
+  ) {
     clock = await chainNow();
+    const mint = mints.get(ownerId)!;
     const { transaction } = await prepareTrustedSaleTransaction(
       requester(depositorId),
-      { action: "deposit", mint: mints.get(ownerId)!, lamports: amount },
+      {
+        action: "deposit",
+        mint,
+        lamports: amount,
+        level,
+        secret: await secretOf(depositorId, mint),
+        typed: null,
+      },
       sale()
     );
     const result = await relayTrustedSaleTransaction(
@@ -682,9 +726,15 @@ export async function createDlmmWorld(name: string) {
 
   /**
    * An owner with an open token, a pull key, and `deposits` from as many
-   * connected depositors (each a new member with SOL); returns their ids.
+   * connected depositors (each a new member with SOL), each order with the
+   * trust level of the same place in `orderLevels` (no limit without one);
+   * returns their ids.
    */
-  async function ownerWithSale(label: string, deposits: readonly bigint[]) {
+  async function ownerWithSale(
+    label: string,
+    deposits: readonly bigint[],
+    orderLevels: readonly bigint[] = []
+  ) {
     const owner = await addMember(label);
     const depositors: string[] = [];
     for (const [index] of deposits.entries()) {
@@ -696,7 +746,7 @@ export async function createDlmmWorld(name: string) {
     await openOwnersToken(owner);
     const passkey = await registerPullKey(owner);
     for (const [index, amount] of deposits.entries())
-      await deposit(depositors[index], owner, amount);
+      await deposit(depositors[index], owner, amount, orderLevels[index]);
     owners.push(owner);
     return { owner, depositors, passkey };
   }
@@ -1005,6 +1055,7 @@ export async function createDlmmWorld(name: string) {
     sender,
     tokenRef,
     launcher,
+    levels,
     closeDeps,
     opening,
     sale,

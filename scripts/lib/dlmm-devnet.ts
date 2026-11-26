@@ -226,7 +226,11 @@ export function dlmmRunsOf(
     if (!kind) return;
     const { mintAt, launchStep } = INSTRUCTIONS[kind];
     const named = launchStep
-      ? launchStepAccount(instruction.accounts, mintAt)
+      ? launchStepAccount(
+          instruction.accounts,
+          mintAt,
+          kind === "create-pool" ? "create-pool" : "launch"
+        )
       : instruction.accounts[mintAt];
     if (named !== mint) return;
     const bytes = selfCallEventAt(instructions, at, programAddress);

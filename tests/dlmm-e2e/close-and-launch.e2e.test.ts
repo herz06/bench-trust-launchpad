@@ -78,6 +78,7 @@ import {
   fetchMaybePullKeys,
   findGlobalPda,
   findPullKeysPda,
+  getFillBookSize,
   getTokenStateDecoder,
   getTokenStateEncoder,
   REOPEN_WAIT,
@@ -148,6 +149,14 @@ import {
   verifyLaunch,
 } from "@/app/lib/server/launcher";
 import { createSettleDependencies } from "@/app/lib/server/launcher-runtime";
+import {
+  findFillBookAddress,
+  findFillOrdersAddress,
+  readFillBook,
+  readFillOrders,
+} from "@/app/lib/server/fill-chain";
+import { fillOrders, tokensOf } from "@/app/lib/trusted-sale/fill";
+import { NO_LIMIT } from "@/app/lib/trusted-sale/seal";
 import { createRpcPullSubmitter } from "@/app/lib/server/pull-submitter";
 import dlmmInterface from "../../anchor/idls/dlmm_pro.json";
 import {
@@ -159,6 +168,7 @@ import {
 import {
   callsOf,
   dlmmBetweenStepsChecks,
+  dlmmFillChecks,
   dlmmFirstStepChecks,
   dlmmLaunchChecks,
   dlmmLaunchCostChecks,
@@ -208,14 +218,18 @@ let LEAST = 0n;
 /**
  * The calls a launch makes where nothing was sent to its addresses
  * beforehand, each step's own instruction included, as the program's tests
- * pin them (anchor/programs/bench/tests/dlmm_launch.rs): together 60 of the
- * 64 a transaction may make. Pinned here too: four calls are all the room
- * one transaction has left, and a build of Meteora's that needs more must be
- * noticed by this suite, which also runs against the live program, not on a
- * member's launch.
+ * pin them (anchor/programs/bench/tests/dlmm_launch.rs): with the fill
+ * between the two steps (step 15) 61 of the 64 a transaction may make, 62
+ * where the fill left refunds, which the launch moves into the fill's book
+ * in one call more. Pinned here too: two or three calls are all the room
+ * one transaction has left, and a build of Meteora's that needs more must
+ * be noticed by this suite, which also runs against the live program, not
+ * on a member's launch.
  */
 const FIRST_STEP_CALLS = 42;
+const FILL_CALLS = 1;
 const SECOND_STEP_CALLS = 18;
+const REFUND_CALLS = 1;
 /**
  * The first step's calls where every address it creates was sent less than
  * its rent beforehand: DLMM Pro then creates each of its nine accounts in
@@ -400,6 +414,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         ...(await createSettleDependencies({
           benchPayer: world.payer,
           rpcUrl: RPC!,
+          trustLevels: world.levels,
           print: (line) => lines.push(line),
         })),
         sender: world.sender(),
@@ -665,8 +680,21 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
   async function beforeLaunch(ownerId: string) {
     const a = await launchAddresses(ownerId);
     const { kept, helpers } = costedAddresses(a);
+    // The close's fill book and its orders (step 15), opened by the launch.
+    const { closedAt } = await world.tokenState(ownerId);
+    const mint = world.mints.get(ownerId)!;
+    const fillAt = {
+      book: await findFillBookAddress(mint, closedAt),
+      orders: await findFillOrdersAddress(mint, closedAt),
+    };
     return {
       a,
+      closedAt,
+      fillAt,
+      fill: {
+        book: await world.balance(fillAt.book),
+        orders: await world.balance(fillAt.orders),
+      },
       payer: await world.balance(world.payer.address),
       kept: await Promise.all(kept.map(world.balance)),
       helpers: await Promise.all(helpers.map(world.balance)),
@@ -719,6 +747,19 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
     const state = await world.tokenState(ownerId);
     const record = await readDlmmPoolRecord(reader, mint);
     const launchRecord = await readLaunchRecord(reader, mint);
+    // What the launch bought with: the fill's total.
+    const buy =
+      launchRecord && launchRecord.filledTotal > 0n
+        ? launchRecord.filledTotal
+        : presale;
+    const book = await readFillBook(reader, mint, before.closedAt);
+    const bookOrders = book
+      ? await readFillOrders(reader, mint, before.closedAt, book.count)
+      : null;
+    const fillAfter = {
+      book: await world.balance(before.fillAt.book),
+      orders: await world.balance(before.fillAt.orders),
+    };
     const [
       pool,
       floorTickArray,
@@ -762,11 +803,23 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
             vaultTokens: before.vaultTokens,
             shownLeft: before.shownLeft,
           })),
+      ...dlmmFillChecks({
+        presale,
+        depositors: state.depositors,
+        filledTotal: launchRecord?.filledTotal ?? 0n,
+        floorSqrtPrice: record?.floorSqrtPrice ?? null,
+        book,
+        orders: bookOrders?.orders ?? null,
+        bookLamports: fillAfter.book,
+        bookRent: await reader.minimumBalance(getFillBookSize()),
+        unrevealedAllowed: false,
+      }),
       ...dlmmLaunchChecks({
         mint,
         tokenState: state.address,
         positionNftMint: a.positionNftMint,
         presale,
+        buy,
         state,
         launchRecord,
         record,
@@ -793,6 +846,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       ...dlmmLaunchEventChecks({
         mint,
         presale,
+        buy,
         createdNow,
         record,
         launchRecord,
@@ -821,18 +875,56 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           after: lamportsOf(reserveY),
           wrappedAfter: tokenAmountOf(reserveY?.data) ?? 0n,
         },
+        fill: {
+          book: { before: before.fill.book, after: fillAfter.book },
+          orders: { before: before.fill.orders, after: fillAfter.orders },
+          refunds: book?.refunds ?? 0n,
+        },
       }).checks,
     ]);
   }
 
-  /** The launch's read-back and its numbers against the template, for a launch on DLMM Pro. */
-  async function expectLaunchedOnDlmm(ownerId: string, presale: bigint) {
+  /**
+   * Each depositor's tokens of `bought` and refund, from the close's book as
+   * the launch left it (before any payout closes it): its share of the
+   * fill's weights, and what the fill didn't take of its order. The book
+   * is checked against the app's model of the fill as well.
+   */
+  async function outcomesOf(ownerId: string, bought: bigint) {
+    const mint = world.mints.get(ownerId)!;
+    const { closedAt } = await world.tokenState(ownerId);
+    const reader = world.reader();
+    const book = (await readFillBook(reader, mint, closedAt))!;
+    const orders = (await readFillOrders(reader, mint, closedAt, book.count))!
+      .orders;
+    const dlmm = (await readDlmmPoolRecord(reader, mint))!;
+    const model = fillOrders(
+      orders.map(({ amount, level }) => ({ amount, level })),
+      dlmm.floorSqrtPrice
+    );
+    expect(orders.map(({ fill }) => fill)).toEqual(model.fills);
+    expect(orders.map(({ weight }) => weight)).toEqual(model.weights);
+    expect(book.totalWeight).toBe(model.totalWeight);
+    return new Map(
+      orders.map((order) => [
+        order.ticket,
+        {
+          tokens: tokensOf(order.weight, bought, book.totalWeight),
+          refund: order.amount - order.fill,
+        },
+      ])
+    );
+  }
+
+  /** The launch's read-back and its numbers against the template, for a launch on DLMM Pro that bought with `buy`: the fill's total. */
+  async function expectLaunchedOnDlmm(ownerId: string, buy: bigint) {
     const ref = world.tokenRef(ownerId);
     expect(await verifyLaunch(world.reader(), ref)).toEqual({ ok: true });
     const record = (await readLaunchRecord(world.reader(), ref.mint))!;
     expect(record.amm).toBe(AMM_DLMM_PRO);
-    // Exactly what DLMM Pro's curve gives for the presale.
-    expect(record.tokensBought).toBe(dlmmPresaleTokens(TEMPLATE, presale));
+    expect(record.filledTotal).toBe(buy);
+    // Exactly what DLMM Pro's curve gives for the buy.
+    expect(record.tokensBought).toBe(dlmmPresaleTokens(TEMPLATE, buy));
     const dlmm = (await readDlmmPoolRecord(world.reader(), ref.mint))!;
     expect(record.pool).toBe(dlmm.pool);
     expect(dlmm.floorTick).toBe(TEMPLATE.floorTick);
@@ -1005,19 +1097,21 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       const { a } = atStart;
       expect(atStart.vaultTokens).toBe(TOTAL_SUPPLY);
 
-      // The dry run's simulation first: one transaction.
+      // The dry run's simulation first: the orders aren't revealed yet, so
+      // only the pool's creation can be simulated.
       const simulated = await simulateLaunch(
         world.tokenRef(owner),
         await world.launcher()
       );
-      expect(simulated.ok).toBe(true);
-      expect(simulated.transactions).toBeUndefined();
+      expect(simulated).toMatchObject({ ok: true, beforeTheFill: true });
 
       expect(
         await launchToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "launched" });
+      // The close's book opened, its two orders revealed, then both steps
+      // with the fill between them in one transaction.
       const launches = sentSince(before);
-      expect(launches).toHaveLength(1);
+      expect(launches).toHaveLength(3);
       const { record, dlmm } = await expectLaunchedOnDlmm(owner, presale);
       console.log(
         `[dlmm-e2e] one-transaction launch: Bench's payer spent ${payerBefore - (await world.balance(world.payer.address))} lamports`
@@ -1032,7 +1126,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
 
       // Run 4: the program's events, written as calls of the program to
       // itself, come back among the transaction's instructions.
-      const launch = await transactionOf(launches[0]);
+      const launch = await transactionOf(launches[2]);
       expect(launch?.version).toBe(1);
       const keys = (
         launch!.transaction.message as unknown as { accountKeys: Address[] }
@@ -1057,10 +1151,14 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       // `dlmm_create_pool` and `dlmm_launch` each write one.
       expect(selfCalls.length).toBe(2);
 
-      // The calls of the two steps: together 60 of the 64 a transaction may
-      // make.
-      const { own, watch } = await landedTransaction(launches[0]);
-      expect(own.map(callsOf)).toEqual([FIRST_STEP_CALLS, SECOND_STEP_CALLS]);
+      // The calls of the two steps and the fill between them: together 61
+      // of the 64 a transaction may make.
+      const { own, watch } = await landedTransaction(launches[2]);
+      expect(own.map(callsOf)).toEqual([
+        FIRST_STEP_CALLS,
+        FILL_CALLS,
+        SECOND_STEP_CALLS,
+      ]);
 
       // DLMM Pro's own account of the trusted sale's buy, the launch's one
       // swap: the pool's 1.5% fee on the whole sale, a fifth of it Meteora's
@@ -1082,17 +1180,26 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         []
       );
 
-      // The payouts: each depositor's floored share, in one batch.
+      // The payouts: each depositor's floored share of the fill's weights,
+      // in one batch. Both orders have no limit, so each fills whole; the
+      // smaller one stops sooner, having bought more of the cheaper start.
       const mint = world.mints.get(owner)!;
       const tickets = await listUnpaidTickets(RPC!, mint);
       expect(tickets).toHaveLength(2);
+      const outcomes = await outcomesOf(owner, record.tokensBought);
       const vaultBefore = (await world.tokenAccount(a.tokenVault))!.amount;
       expect(
         await payOutToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "complete", paid: 2 });
-      const shares = deposits.map(
-        (deposit) => (deposit * record.tokensBought) / presale
-      );
+      const shares = depositors.map((depositor) => {
+        const ticket = tickets.find(
+          ({ depositor: wallet }) => wallet === world.walletOf(depositor)
+        )!;
+        const outcome = outcomes.get(ticket.address)!;
+        expect(outcome.refund).toBe(0n);
+        return outcome.tokens;
+      });
+      expect((shares[1] * deposits[0]) / deposits[1] > shares[0]).toBe(true);
       const held = async (depositor: string) =>
         await world.tokenAccount(
           await world.associatedAccount(world.walletOf(depositor), mint)
@@ -1133,7 +1240,8 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
               benchPayer: world.payer.address,
               owner: world.walletOf(owner),
               mint,
-              pairs: [],
+              closedAt: (await world.tokenState(owner)).closedAt,
+              entries: [],
             }),
             {
               computeUnitLimit: PAYOUT_COMPUTE_UNIT_LIMIT,
@@ -1171,6 +1279,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           payer: world.payer.address,
           owner: world.walletOf(owner),
           mint,
+          closedAt: (await world.tokenState(owner)).closedAt,
           pool: await dlmmPoolAccountsOf(dlmm),
         }),
         {
@@ -1179,20 +1288,110 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
             DLMM_LAUNCH_LOADED_ACCOUNTS_DATA_SIZE_LIMIT,
         }
       );
-      // Each stops where it would create its own record again, before
-      // anything else runs: the first step at the token's DLMM Pro record,
-      // the second at its launch record.
+      // Each stops before anything else runs: the first step where it would
+      // create the token's DLMM Pro record again; the second at the close's
+      // fill book, which the last payout closed (since step 15; Anchor loads
+      // every account before it creates one, so it never gets as far as its
+      // launch record, which is in use).
       const stoppedAt = (outcome: SendOutcome, record: Address) =>
         outcome.status === "failed" &&
         outcome.kind === "simulation-failed" &&
         (outcome.logs ?? []).some(
           (line) => line.includes(record) && line.includes("already in use")
         );
+      const stoppedAtTheBook = (outcome: SendOutcome) =>
+        outcome.status === "failed" &&
+        outcome.kind === "simulation-failed" &&
+        (outcome.logs ?? []).some(
+          (line) =>
+            line.includes("fill_book") && line.includes("AccountNotInitialized")
+        );
       expect(stoppedAt(firstAgain, a.dlmmPoolRecord)).toBe(true);
-      expect(stoppedAt(secondAgain, a.launchRecord)).toBe(true);
+      expect(stoppedAtTheBook(secondAgain)).toBe(true);
       expect((await readLaunchRecord(world.reader(), mint))?.tokensBought).toBe(
         record.tokensBought
       );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "trust levels: an order whose level the sale reaches stops there; the launch buys with the fill's total and moves the rest into the fill's book, and the payout pays each order its tokens and its refund",
+    async () => {
+      // The two orders share the sale's first 0.25 SOL; there the small
+      // one's level is reached, and it stops with 0.125 SOL of its 0.25.
+      // The big one buys alone, up to its whole 0.5 SOL.
+      const level = SOL / 4n;
+      const deposits = [SOL / 2n, SOL / 4n];
+      const presale = deposits[0] + deposits[1];
+      const buy = SOL / 2n + SOL / 8n;
+      const { owner, depositors } = await world.ownerWithSale(
+        "levels",
+        deposits,
+        [NO_LIMIT, level]
+      );
+      const mint = world.mints.get(owner)!;
+      // Bench keeps both orders' levels from their deposits.
+      const rowsOf = () =>
+        [...world.levels.rows.values()].filter((row) => row.mint === mint);
+      expect(rowsOf()).toHaveLength(2);
+      await world.close(owner);
+      const atStart = await beforeLaunch(owner);
+      const before = new Set(world.seen);
+      expect(
+        await launchToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "launched" });
+      const launches = sentSince(before);
+      expect(launches).toHaveLength(3);
+      const { record } = await expectLaunchedOnDlmm(owner, buy);
+      // The refunds' move into the book is the launch's one call more:
+      // 62 of the 64.
+      const { own } = await landedTransaction(launches[2]);
+      expect(own.map(callsOf)).toEqual([
+        FIRST_STEP_CALLS,
+        FILL_CALLS,
+        SECOND_STEP_CALLS + REFUND_CALLS,
+      ]);
+      const book = (await readFillBook(
+        world.reader(),
+        mint,
+        atStart.closedAt
+      ))!;
+      expect(book.total).toBe(buy);
+      expect(book.refunds).toBe(presale - buy);
+      // The devnet script's read-back holds: the fill, the buy, the cost.
+      expect(await scriptsReadBack(owner, presale, atStart, launches)).toEqual(
+        []
+      );
+
+      // The payout: each order's tokens, and its refund into its wallet.
+      const tickets = await listUnpaidTickets(RPC!, mint);
+      const outcomes = await outcomesOf(owner, record.tokensBought);
+      const wallets = depositors.map(world.walletOf);
+      const walletsBefore = await Promise.all(wallets.map(world.balance));
+      expect(
+        await payOutToken(world.tokenRef(owner), await world.launcher())
+      ).toEqual({ status: "complete", paid: 2 });
+      for (const [index, wallet] of wallets.entries()) {
+        const ticket = tickets.find(({ depositor }) => depositor === wallet)!;
+        const outcome = outcomes.get(ticket.address)!;
+        expect(outcome.refund).toBe(index === 1 ? SOL / 8n : 0n);
+        expect(
+          (
+            await world.tokenAccount(
+              await world.associatedAccount(wallet, mint)
+            )
+          )?.amount
+        ).toBe(outcome.tokens);
+        expect((await world.balance(wallet)) - walletsBefore[index]).toBe(
+          outcome.refund
+        );
+        expect(await world.account(ticket.address)).toBeNull();
+      }
+      // The book and its orders are closed, and Bench forgot the levels.
+      expect(await world.account(atStart.fillAt.book)).toBeNull();
+      expect(await world.account(atStart.fillAt.orders)).toBeNull();
+      expect(rowsOf()).toEqual([]);
     },
     TIMEOUT_MS
   );
@@ -1211,21 +1410,22 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
         await world.send(someone, transfer(someone, address, LEAST));
       const atStart = await beforeLaunch(owner);
 
-      // The dry run sees it: two transactions.
+      // The dry run: before the reveals, only the pool's creation.
       const simulated = await simulateLaunch(
         world.tokenRef(owner),
         await world.launcher()
       );
-      expect(simulated).toMatchObject({ ok: true, transactions: 2 });
+      expect(simulated).toMatchObject({ ok: true, beforeTheFill: true });
 
       const before = new Set(world.seen);
       expect(
         await launchToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "launched" });
+      // The book's opening and the reveal, then the two steps apart.
       const launches = sentSince(before);
-      expect(launches).toHaveLength(2);
+      expect(launches).toHaveLength(4);
       const calls: number[] = [];
-      for (const signature of launches) {
+      for (const signature of launches.slice(2)) {
         expect((await transactionOf(signature))?.version).toBe(1);
         const sent = await landedTransaction(signature);
         calls.push(...sent.own.map(callsOf));
@@ -1233,14 +1433,18 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           `[dlmm-e2e] a step alone, every address funded below its rent: ${sent.own.map(callsOf).join(" and ")} calls, compute units ${sent.computeUnits}`
         );
       }
-      // The first step alone still fits a transaction, the second makes no
-      // more calls than without the lamports, and together they don't fit.
+      // The first step alone still fits a transaction, the second (the fill
+      // in front of it) makes no more calls than without the lamports, and
+      // together they don't fit.
       expect(calls).toEqual([
         FIRST_STEP_CALLS_FUNDED_BELOW_RENT,
+        FILL_CALLS,
         SECOND_STEP_CALLS,
       ]);
       expect(calls[0]).toBeLessThanOrEqual(MAX_TRANSACTION_CALLS);
-      expect(calls[0] + calls[1]).toBeGreaterThan(MAX_TRANSACTION_CALLS);
+      expect(calls[0] + calls[1] + calls[2]).toBeGreaterThan(
+        MAX_TRANSACTION_CALLS
+      );
       await expectLaunchedOnDlmm(owner, presale);
       // What lay at the accounts that exist only inside the launch went to
       // the fee payer, and what lay at the ones it creates spared it as
@@ -1310,6 +1514,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
           ...(await createSettleDependencies({
             benchPayer: world.payer,
             rpcUrl: RPC!,
+            trustLevels: world.levels,
             print: (line) => lines.push(line),
           })),
           sender: world.sender(),
@@ -1565,13 +1770,15 @@ describe.skipIf(!RPC)("a token on DLMM Pro: the close and the launch", () => {
       expect(
         await launchToken(world.tokenRef(owner), await world.launcher())
       ).toEqual({ status: "launched" });
+      // The new close's own book opened and revealed, then the second step
+      // alone with the fill in front of it.
       const launches = sentSince(again);
-      expect(launches).toHaveLength(1);
+      expect(launches).toHaveLength(3);
       await expectLaunchedOnDlmm(owner, presale);
-      const second = await landedTransaction(launches[0]);
-      expect(second.own.map(callsOf)).toEqual([SECOND_STEP_CALLS]);
+      const second = await landedTransaction(launches[2]);
+      expect(second.own.map(callsOf)).toEqual([FILL_CALLS, SECOND_STEP_CALLS]);
       console.log(
-        `[dlmm-e2e] the second step alone: ${callsOf(second.own[0])} calls, compute units ${second.computeUnits}`
+        `[dlmm-e2e] the second step alone: ${callsOf(second.own[1])} calls, compute units ${second.computeUnits}`
       );
       expect(await scriptsReadBack(owner, presale, atStart, launches)).toEqual(
         []

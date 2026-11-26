@@ -10,9 +10,13 @@
  *       the survey: the launch settings (with where new launches go and the
  *       DLMM Pro settings) and every generated member's token, trusted sale
  *       and connections. Sends nothing.
- *   npm run close-and-launch:devnet -- --deposit <from>:<owner>:<SOL>
+ *   npm run close-and-launch:devnet -- --deposit <from>:<owner>:<SOL>[:<level>]
  *       <from> deposits into <owner>'s trusted sale, through Bench's prepare
- *       and relay code (to shape a sale before closing it).
+ *       and relay code (to shape a sale before closing it). <level> is the
+ *       order's trust level in SOL (the biggest the sale may grow while the
+ *       order still buys), or `none`, the default: no limit. A deposit to an
+ *       order that holds SOL already seals it anew with this level; 0 SOL
+ *       changes only the level.
  *   npm run close-and-launch:devnet -- --withdraw <from>:<owner>
  *       <from> takes back all they deposited in <owner>'s trusted sale,
  *       through the same code; the sale's total must fall by exactly their
@@ -147,6 +151,7 @@ import {
   findGlobalPda,
   findPullKeysPda,
   findTokenStatePda,
+  getFillBookSize,
   SalePhase,
   type DlmmPool as DlmmPoolRecord,
   type DlmmSettings,
@@ -195,6 +200,13 @@ import {
 } from "../app/lib/server/close-sale-handlers";
 import { createCloseSaleDependencies } from "../app/lib/server/close-sale-runtime";
 import { DLMM_LAUNCH_COST_LAMPORTS } from "../app/lib/server/dlmm-launch-chain";
+import {
+  findFillBookAddress,
+  findFillOrdersAddress,
+  readFillBook,
+  readFillOrders,
+  REVEAL_DEADLINE_SECONDS,
+} from "../app/lib/server/fill-chain";
 import { serverEnv } from "../app/lib/server/env";
 import { fakeTurnkeyWalletSigner } from "../app/lib/server/fake-turnkey.dev";
 import {
@@ -232,6 +244,7 @@ import {
 } from "./lib/dlmm-devnet";
 import {
   dlmmBetweenStepsChecks,
+  dlmmFillChecks,
   dlmmFirstStepChecks,
   dlmmLaunchCallsLine,
   dlmmLaunchChecks,
@@ -245,6 +258,7 @@ import {
   ownInstructionsOf,
   vaultMovesOf,
   type DlmmLaunchPath,
+  type FillBookOrder,
   type TopInstruction,
 } from "./lib/dlmm-devnet-launch";
 import {
@@ -263,14 +277,16 @@ import {
   generatedConnections,
   generatedMembers,
   generatedMembersOnlyRefusal,
+  memberSecret,
   signAsMember,
   type GeneratedMember,
 } from "./lib/generated-members";
+import { isSealableLevel, NO_LIMIT } from "../app/lib/trusted-sale/seal";
 
 const TAG = "close-and-launch:devnet";
 const LAMPORTS_PER_SOL = 1_000_000_000n;
 const USAGE =
-  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>] [--withdraw <from>:<owner>] [--expect-refusal <owner>] [--expect-reopened <owner>] [--close <owner>] [--launch <owner>] [--outsider <from>:<owner>] …";
+  "usage: npm run close-and-launch:devnet -- [--deposit <from>:<owner>:<SOL>[:<level SOL | none>]] [--withdraw <from>:<owner>] [--expect-refusal <owner>] [--expect-reopened <owner>] [--close <owner>] [--launch <owner>] [--outsider <from>:<owner>] …";
 
 /**
  * For the simulated close of `--expect-refusal`: `close_sale` used 9,006
@@ -299,7 +315,14 @@ const formatSol = (lamports: bigint) => {
 // ---------------------------------------------------------------- arguments and guards
 
 type Step =
-  | { kind: "deposit"; from: string; owner: string; lamports: bigint }
+  | {
+      kind: "deposit";
+      from: string;
+      owner: string;
+      lamports: bigint;
+      /** The order's trust level in lamports; NO_LIMIT for none. */
+      level: bigint;
+    }
   | { kind: "withdraw"; from: string; owner: string }
   | { kind: "expect-refusal"; owner: string }
   | { kind: "expect-reopened"; owner: string }
@@ -319,16 +342,26 @@ function parseSteps(args: readonly string[]): Step[] {
     else if (flag === "--expect-reopened")
       steps.push({ kind: "expect-reopened", owner: value });
     else if (flag === "--deposit") {
-      const [from, owner, sol, ...rest] = value.split(":");
+      const [from, owner, sol, levelText, ...rest] = value.split(":");
       if (!from || !owner || !sol || rest.length > 0)
-        refuse(`--deposit takes <from>:<owner>:<SOL>; ${USAGE}`);
+        refuse(`--deposit takes <from>:<owner>:<SOL>[:<level>]; ${USAGE}`);
       let lamports: bigint;
       try {
         lamports = solToLamports(sol);
       } catch {
         refuse(`--deposit: ${sol} isn't an amount of SOL`);
       }
-      steps.push({ kind: "deposit", from, owner, lamports });
+      let level = NO_LIMIT;
+      if (levelText !== undefined && levelText !== "none") {
+        try {
+          level = solToLamports(levelText);
+        } catch {
+          refuse(`--deposit: ${levelText} isn't a trust level in SOL`);
+        }
+        if (!isSealableLevel(level))
+          refuse(`--deposit: a trust level is at least 0.001 SOL`);
+      }
+      steps.push({ kind: "deposit", from, owner, lamports, level });
     } else if (flag === "--withdraw") {
       const [from, owner, ...rest] = value.split(":");
       if (!from || !owner || rest.length > 0)
@@ -582,7 +615,11 @@ async function trustedSaleStep(
   const owner = memberNamed(step.owner);
   const label =
     step.kind === "deposit"
-      ? `${from.handle} → sale of ${owner.handle}: deposit ${formatSol(step.lamports)} SOL`
+      ? `${from.handle} → sale of ${owner.handle}: deposit ${formatSol(step.lamports)} SOL, ${
+          step.level === NO_LIMIT
+            ? "no limit"
+            : `trust level ${formatSol(step.level)} SOL`
+        }`
       : `${from.handle} → sale of ${owner.handle}: take back all deposited`;
   const token = await tokenOf(owner);
   const wallet = await memberWallet(from.id);
@@ -602,7 +639,16 @@ async function trustedSaleStep(
     const { transaction } = await prepareTrustedSaleTransaction(
       from,
       step.kind === "deposit"
-        ? { action: "deposit", mint, lamports: step.lamports }
+        ? {
+            action: "deposit",
+            mint,
+            lamports: step.lamports,
+            level: step.level,
+            // As the member's browser derives it: their wallet's signature
+            // of a fixed transaction, hashed.
+            secret: await memberSecret(from, mint, wallet),
+            typed: null,
+          }
         : { action: "withdraw", mint },
       deps
     );
@@ -969,7 +1015,13 @@ async function associatedAccount(owner: Address, mint: Address) {
   return address;
 }
 
-/** Every depositor's tokens, the closed tickets and the payout vault, after the payouts (Bench's own accounts of the token). */
+/**
+ * Every depositor's tokens and refund, the closed tickets, the payout vault
+ * and the fill's book, after the payouts (Bench's own accounts of the
+ * token). Each order's tokens are its share of the fill's weights
+ * (`floor(weight * bought / total weight)`; an order nobody revealed has
+ * none) and its refund what the fill didn't take, back in its wallet.
+ */
 async function readBackPayouts(input: {
   mint: Address;
   a: { launchRecord: Address; payoutVault: Address; tokenVault: Address };
@@ -978,31 +1030,60 @@ async function readBackPayouts(input: {
   unpaid: readonly UnpaidTicket[];
   paysEveryone: boolean;
   vaultAfterLaunch: bigint;
+  /** The close's orders as the launch left them; null for a launch from before the fill. */
+  fill: { orders: readonly FillBookOrder[]; totalWeight: bigint } | null;
+  walletsBefore: ReadonlyMap<Address, bigint>;
+  fillAt: { book: Address; orders: Address };
 }) {
   const { mint, a, presale, bought, unpaid, paysEveryone, vaultAfterLaunch } =
     input;
   let paid = 0n;
+  let refunded = 0n;
   let wrong = 0;
   for (const ticket of unpaid) {
-    const share = (ticket.amount * bought) / presale;
+    const order = input.fill?.orders.find(
+      (entry) => entry.ticket === ticket.address
+    );
+    const share = input.fill
+      ? order && input.fill.totalWeight > 0n
+        ? (order.weight * bought) / input.fill.totalWeight
+        : 0n
+      : (ticket.amount * bought) / presale;
+    const refund = input.fill ? ticket.amount - (order?.fill ?? 0n) : 0n;
     paid += share;
+    refunded += refund;
     const held = await tokenAccount(
       await associatedAccount(ticket.depositor, mint)
     );
     const closed = (await account(ticket.address)) === null;
-    if (held?.amount !== share || held.owner !== ticket.depositor || !closed)
-      wrong += 1;
+    const tokensRight =
+      share === 0n
+        ? (held?.amount ?? 0n) === 0n
+        : held?.amount === share && held.owner === ticket.depositor;
+    const before = input.walletsBefore.get(ticket.depositor);
+    const refundRight =
+      before !== undefined &&
+      (await balance(ticket.depositor)) - before === refund;
+    if (!tokensRight || !closed || !refundRight) wrong += 1;
   }
   check(
-    `each of the ${unpaid.length} depositor(s) holds their floored share and their ticket is closed`,
+    `each of the ${unpaid.length} depositor(s) holds their share of the fill's tokens, has what the fill didn't take back in SOL, and their ticket is closed`,
     wrong === 0,
-    wrong === 0 ? `${paid} base units paid` : `${wrong} wrong`
+    wrong === 0
+      ? `${paid} base units paid, ${formatSol(refunded)} SOL refunded`
+      : `${wrong} wrong`
   );
   const record = await fetchMaybeLaunchRecord(rpc, a.launchRecord, confirmed);
   const left = record.exists ? record.data.unpaidTickets : -1;
   check("no ticket is left unpaid", left === 0, `${left} left`);
   if (left !== 0) return;
   check("the payout vault is closed", (await account(a.payoutVault)) === null);
+  if (input.fill)
+    check(
+      "the fill's book and its orders are closed, their rent back to Bench's payer",
+      (await account(input.fillAt.book)) === null &&
+        (await account(input.fillAt.orders)) === null
+    );
   if (!paysEveryone) return;
   // Flooring leaves less than one base unit per depositor.
   const dust = bought - paid;
@@ -1204,6 +1285,14 @@ async function launchSaleOnDlmm(
   const costed = [payer.address, ...a.kept, a.reserveY, ...a.helpers];
   const before = await reader.getAccounts([...costed, a.tokenVault]);
   const vaultBefore = tokenAmountOf(before[costed.length]?.data);
+  // The close's fill book (step 15): its rent is the payer's, the refunds
+  // the launch moves into it aren't.
+  const closedAt = state.closedAt;
+  const fillAt = {
+    book: await findFillBookAddress(mint, closedAt),
+    orders: await findFillOrdersAddress(mint, closedAt),
+  };
+  const fillBefore = await reader.getAccounts([fillAt.book, fillAt.orders]);
   // The pool exists and the launch hasn't run: the chain shows what the
   // first step left. An address that only holds lamports someone sent there
   // is no token account.
@@ -1252,6 +1341,7 @@ async function launchSaleOnDlmm(
   const createdNow = path === "one-transaction" || path === "two-transactions";
   // The accounts it left, before anything else moves them: the cost first.
   const after = await reader.getAccounts(costed);
+  const fillAfter = await reader.getAccounts([fillAt.book, fillAt.orders]);
   // What the first step did with the supply, from its own calls: the state
   // between the steps is on the chain only where they went one by one.
   if (createdNow) {
@@ -1277,6 +1367,36 @@ async function launchSaleOnDlmm(
   );
   if (!launchRecord.exists) return check("the launch record exists", false);
   const bought = launchRecord.data.tokensBought;
+  // What the launch bought with: the fill's total; a launch from before
+  // the fill bought with the whole sale.
+  const buy =
+    launchRecord.data.filledTotal > 0n
+      ? launchRecord.data.filledTotal
+      : presale;
+
+  // The fill, while its book is there: the last payout closes it.
+  const book = await readFillBook(reader, mint, closedAt);
+  const bookOrders = book
+    ? await readFillOrders(reader, mint, closedAt, book.count)
+    : null;
+  if (book)
+    report(
+      dlmmFillChecks({
+        presale,
+        depositors: state.depositors,
+        filledTotal: launchRecord.data.filledTotal,
+        floorSqrtPrice: record?.floorSqrtPrice ?? null,
+        book,
+        orders: bookOrders?.orders ?? null,
+        bookLamports: fillAfter[0]?.lamports ?? 0n,
+        bookRent: await reader.minimumBalance(getFillBookSize()),
+        unrevealedAllowed: now() >= closedAt + REVEAL_DEADLINE_SECONDS,
+      })
+    );
+  else
+    say(
+      "  the fill's book is closed already: the token's payouts are done (its fill isn't read back)"
+    );
   const pool = record ? await dlmmPoolAccountsOf(record) : a;
   const [
     poolAccount,
@@ -1306,6 +1426,7 @@ async function launchSaleOnDlmm(
       tokenState: statePda,
       positionNftMint,
       presale,
+      buy,
       state: await readState(),
       launchRecord: launchRecord.data,
       record,
@@ -1335,6 +1456,7 @@ async function launchSaleOnDlmm(
       dlmmLaunchEventChecks({
         mint,
         presale,
+        buy,
         createdNow,
         record,
         launchRecord: launchRecord.data,
@@ -1375,6 +1497,17 @@ async function launchSaleOnDlmm(
         before: lamports(before, 2 + kept + i),
         after: lamports(after, 2 + kept + i),
       })),
+      fill: {
+        book: {
+          before: lamports(fillBefore, 0),
+          after: lamports(fillAfter, 0),
+        },
+        orders: {
+          before: lamports(fillBefore, 1),
+          after: lamports(fillAfter, 1),
+        },
+        refunds: book?.refunds ?? 0n,
+      },
     });
     report(cost.checks);
     say(
@@ -1395,6 +1528,10 @@ async function launchSaleOnDlmm(
   // Only a run that pays every depositor can tell the rounding dust apart.
   const paysEveryone =
     unpaid.length > 0 && unpaid.length === launchRecord.data.unpaidTickets;
+  // The depositors' wallets before: their refunds come back into them.
+  const walletsBefore = new Map<Address, bigint>();
+  for (const ticket of unpaid)
+    walletsBefore.set(ticket.depositor, await balance(ticket.depositor));
   if (launchRecord.data.unpaidTickets > 0) {
     mark = sentByLauncher.length;
     const payout = await payOutToken({ owner: wallet, mint }, launcher);
@@ -1414,6 +1551,12 @@ async function launchSaleOnDlmm(
     unpaid,
     paysEveryone,
     vaultAfterLaunch,
+    fill:
+      book && bookOrders
+        ? { orders: bookOrders.orders, totalWeight: book.totalWeight }
+        : null,
+    walletsBefore,
+    fillAt,
   });
 
   say(

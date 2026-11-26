@@ -561,6 +561,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
         ...(await createSettleDependencies({
           benchPayer: world.payer,
           rpcUrl: RPC!,
+          trustLevels: world.levels,
           print: (line) => lines.push(line),
         })),
         sender: world.sender(),
@@ -1835,6 +1836,7 @@ describe.skipIf(!RPC)("a token on DLMM Pro: fee claims and the pull", () => {
           ...(await createSettleDependencies({
             benchPayer: world.payer,
             rpcUrl: RPC!,
+            trustLevels: world.levels,
             print: (line) => lines.push(line),
           })),
           sender: world.sender(),

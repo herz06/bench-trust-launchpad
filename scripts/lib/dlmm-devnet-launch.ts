@@ -31,10 +31,19 @@
  *
  * Pure: no chain access beyond address math, no server-only code.
  */
-import { getAddressDecoder, getU64Decoder, type Address } from "@solana/kit";
+import {
+  getAddressDecoder,
+  getU64Decoder,
+  type Address,
+  type ReadonlyUint8Array,
+} from "@solana/kit";
 import {
   AMM_DLMM_PRO,
   BENCH_PROGRAM_ADDRESS,
+  FILL_ORDERS_DISCRIMINATOR,
+  FillPhase,
+  OPEN_FILL_BOOK_DISCRIMINATOR,
+  REVEAL_ORDERS_DISCRIMINATOR,
   SalePhase,
   type DlmmPool as DlmmPoolRecord,
   type DlmmPoolCreatedEvent,
@@ -107,6 +116,7 @@ import {
   WSOL_MINT_ADDRESS,
 } from "../../app/lib/launch-addresses";
 import { presaleFee, TOTAL_SUPPLY } from "../../app/lib/launch-template";
+import { fillOrders } from "../../app/lib/trusted-sale/fill";
 import {
   check,
   dlmmInstructionKindOf,
@@ -274,6 +284,12 @@ export type DlmmLaunchInput = {
   positionNftMint: Address;
   /** The trusted sale's frozen amount, as the close left it. */
   presale: bigint;
+  /**
+   * What the launch bought with: the fill's total (step 15), which the
+   * launch record keeps; the whole frozen amount for a launch from before
+   * the fill.
+   */
+  buy: bigint;
   state: Pick<
     TokenState,
     "mint" | "phase" | "presaleTotal" | "depositors"
@@ -409,7 +425,7 @@ function closedTo(
  * moves both.
  */
 export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
-  const { mint, record, derived, tokenState, presale } = input;
+  const { mint, record, derived, tokenState, presale, buy } = input;
   const template = templateOf(record);
   const pool = dlmmDecoded(input.pool, decodeDlmmPool);
   const position = dlmmDecoded(input.position, decodeDlmmPositionArray);
@@ -659,7 +675,7 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
         others.every((slot) => slotLiquidity(slot) === 0n)
     )
   );
-  const expectedBought = template ? dlmmPresaleTokens(template, presale) : null;
+  const expectedBought = template ? dlmmPresaleTokens(template, buy) : null;
   checks.push(
     check(
       "the trusted sale bought exactly what the curve gives",
@@ -667,7 +683,7 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
       `${bought ?? "?"} base units bought, ${expectedBought ?? "?"} expected`
     )
   );
-  const opening = template ? dlmmOpeningSqrtPrice(template, presale) : null;
+  const opening = template ? dlmmOpeningSqrtPrice(template, buy) : null;
   checks.push(
     check(
       "the opening price is the trusted sale's",
@@ -679,7 +695,7 @@ export function dlmmLaunchChecks(input: DlmmLaunchInput): Check[] {
   );
   // Worked out from the curve at the pool's price, never from the pool's
   // SOL account: SOL sent there beforehand sits there, counted by nobody.
-  const net = presale - presaleFee(presale);
+  const net = buy - presaleFee(buy);
   const held =
     pool && template
       ? rangeLamports(liquidity, pool.sqrtPrice, template)
@@ -780,8 +796,12 @@ export function dlmmSwapEventsOf(
  * tokens bought, the launch liquidity and no anchor (docs/dlmm-pro.md,
  * section 2, item 7).
  *
+ * Since the fill (step 15) the launch buys with the fill's total, `buy`, and
+ * its event says what it moved for the refunds: the rest of the frozen
+ * amount.
+ *
  * And DLMM Pro's own event of the trusted sale's buy, the one swap a launch
- * makes (`dlmmSwapEventsOf` over what landed): the whole frozen amount in,
+ * makes (`dlmmSwapEventsOf` over what landed): what the launch bought with in,
  * the tokens the launch record counts out, and the pool's fee on it split
  * as a launch pool without a partner splits one (app/lib/dlmm/fee.ts:
  * splitFee): a fifth Meteora's, the rest the position's, nothing for a
@@ -790,6 +810,7 @@ export function dlmmSwapEventsOf(
 export function dlmmLaunchEventChecks(input: {
   mint: Address;
   presale: bigint;
+  buy: bigint;
   createdNow: boolean;
   record: DlmmPoolRecord | null;
   launchRecord: Pick<LaunchRecord, "tokensBought"> | null;
@@ -818,26 +839,27 @@ export function dlmmLaunchEventChecks(input: {
     );
   checks.push(
     check(
-      "the launch wrote its event, from the program's call to itself: the frozen amount, the tokens bought, the launch liquidity, no anchor",
+      "the launch wrote its event, from the program's call to itself: what it bought with and moved for the refunds, the tokens bought, the launch liquidity, no anchor",
       launched !== null &&
         record !== null &&
         template !== null &&
         launched.mint === input.mint &&
         launched.pool === record.pool &&
         launched.position === record.position &&
-        launched.presaleTotal === input.presale &&
+        launched.presaleTotal === input.buy &&
+        launched.refunds === input.presale - input.buy &&
         launched.tokensBought === input.launchRecord?.tokensBought &&
         launched.liquidity === template.launchLiquidity &&
         launched.anchorLiquidity === 0n,
       launched
-        ? `${launched.tokensBought} base units bought for ${formatSol(launched.presaleTotal)} SOL`
+        ? `${launched.tokensBought} base units bought for ${formatSol(launched.presaleTotal)} SOL, ${formatSol(launched.refunds)} SOL for the refunds`
         : "no event"
     )
   );
-  const fee = presaleFee(input.presale);
+  const fee = presaleFee(input.buy);
   const shares = splitFee({
     fee,
-    moved: input.presale > fee,
+    moved: input.buy > fee,
     referral: false,
     partnerFeeBps: 0,
     hasPartner: false,
@@ -846,10 +868,10 @@ export function dlmmLaunchEventChecks(input: {
   const [swap] = input.swaps;
   checks.push(
     check(
-      "DLMM Pro's event of the trusted sale's buy: the whole frozen amount in, the tokens bought out, and of the pool's fee a fifth Meteora's, nothing a referral's or a partner's",
+      "DLMM Pro's event of the trusted sale's buy: what the launch bought with in, the tokens bought out, and of the pool's fee a fifth Meteora's, nothing a referral's or a partner's",
       input.swaps.length === 1 &&
         !swap.swapForY &&
-        swap.amountIn === input.presale &&
+        swap.amountIn === input.buy &&
         swap.amountLeft === 0n &&
         swap.amountOut === input.launchRecord?.tokensBought &&
         swap.feesOnInput &&
@@ -881,6 +903,22 @@ export type DlmmLaunchPath =
 /** The instructions of one transaction, as far as the path is told from them. */
 export type TopInstruction = { programAddress: Address; data: Uint8Array };
 
+const startsWithBytes = (data: Uint8Array, prefix: ReadonlyUint8Array) =>
+  data.length >= prefix.length && prefix.every((byte, at) => data[at] === byte);
+
+const FILL_DISCRIMINATORS = [
+  OPEN_FILL_BOOK_DISCRIMINATOR,
+  REVEAL_ORDERS_DISCRIMINATOR,
+  FILL_ORDERS_DISCRIMINATOR,
+];
+
+/** Whether an instruction of Bench's is one of the fill's: the book's opening, a reveal, the fill (step 15). */
+export function isFillInstruction(data: Uint8Array): boolean {
+  return FILL_DISCRIMINATORS.some((discriminator) =>
+    startsWithBytes(data, discriminator)
+  );
+}
+
 /**
  * The path, from the transactions of the launch that landed without an
  * error, in the order they were sent: their own instructions of Bench's
@@ -891,12 +929,20 @@ export function dlmmLaunchPathOf(
   landed: readonly (readonly TopInstruction[])[],
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): DlmmLaunchPath | null {
-  const kinds = landed.map((instructions) =>
-    instructions
-      .filter((instruction) => instruction.programAddress === programAddress)
-      .map((instruction) => dlmmInstructionKindOf(instruction.data))
-      .join(",")
-  );
+  const kinds = landed
+    .map((instructions) =>
+      instructions
+        .filter(
+          (instruction) =>
+            instruction.programAddress === programAddress &&
+            !isFillInstruction(instruction.data)
+        )
+        .map((instruction) => dlmmInstructionKindOf(instruction.data))
+        .join(",")
+    )
+    // A transaction of the fill's alone (the book's opening, the reveals, a
+    // fill too large for the launch's transaction) is no step of it.
+    .filter((kind) => kind !== "");
   const path = kinds.join(" / ");
   if (path === "create-pool,launch") return "one-transaction";
   if (path === "create-pool / launch") return "two-transactions";
@@ -990,11 +1036,13 @@ export function dlmmLaunchCallsLine(
   programAddress: Address = BENCH_PROGRAM_ADDRESS
 ): string {
   const parts = own.map((instruction) => {
-    const kind =
-      instruction.programAddress === programAddress
-        ? dlmmInstructionKindOf(instruction.data)
-        : null;
-    const name = (kind && STEP_NAMES[kind]) ?? "another instruction";
+    const ours = instruction.programAddress === programAddress;
+    const kind = ours ? dlmmInstructionKindOf(instruction.data) : null;
+    const name =
+      (kind && STEP_NAMES[kind]) ??
+      (ours && startsWithBytes(instruction.data, FILL_ORDERS_DISCRIMINATOR)
+        ? "the fill"
+        : "another instruction");
     return `${name} made ${callsOf(instruction)} call(s)`;
   });
   const total = own.reduce((sum, instruction) => sum + callsOf(instruction), 0);
@@ -1124,7 +1172,10 @@ export type Lamports = { before: bigint; after: bigint };
  *   sent to its address beforehand counts against its rent;
  * - less what lay at the helper accounts (`launch_payer`, and the two that
  *   hold what the first step shows DLMM Pro), which exist only inside the
- *   launch and give everything to the payer.
+ *   launch and give everything to the payer;
+ * - the close's fill book and orders (step 15), which the payer opened for
+ *   the launch: what they gained, less the refunds the launch moved into the
+ *   book from the token's SOL vault.
  * Lamports someone sent beforehand to any of these addresses spare the
  * payer exactly as much (docs/dlmm-pro.md, section 2, item 2).
  */
@@ -1134,6 +1185,7 @@ export function dlmmLaunchCostChecks(input: {
   kept: readonly Lamports[];
   helpers: readonly Lamports[];
   reserveY: Lamports & { wrappedAfter: bigint };
+  fill?: { book: Lamports; orders: Lamports; refunds: bigint };
 }): { checks: Check[]; spent: bigint; expected: bigint } {
   const gained = (accounts: readonly Lamports[]) =>
     accounts.reduce((sum, { before, after }) => sum + after - before, 0n);
@@ -1141,8 +1193,11 @@ export function dlmmLaunchCostChecks(input: {
   const reserve =
     reserveRent -
     (input.reserveY.before < reserveRent ? input.reserveY.before : reserveRent);
+  const fill = input.fill
+    ? gained([input.fill.book, input.fill.orders]) - input.fill.refunds
+    : 0n;
   const expected =
-    input.fees + gained(input.kept) + gained(input.helpers) + reserve;
+    input.fees + gained(input.kept) + gained(input.helpers) + reserve + fill;
   const spent = input.payer.before - input.payer.after;
   return {
     spent,
@@ -1155,4 +1210,92 @@ export function dlmmLaunchCostChecks(input: {
       ),
     ],
   };
+}
+
+// ---------------------------------------------------------------- the fill (step 15)
+
+/** One order of the close's book, as fill-chain.ts reads it. */
+export type FillBookOrder = {
+  ticket: Address;
+  amount: bigint;
+  level: bigint;
+  fill: bigint;
+  weight: bigint;
+};
+
+/**
+ * The close's fill book right after the launch, before any payout closes
+ * it (docs/creator-withdrawal-model.md, Closing the trusted sale):
+ * - launched, with every order of the sale in it, or fewer once the
+ *   reveal deadline had passed (`unrevealedAllowed`);
+ * - its total what the launch bought with (the launch record's
+ *   `filledTotal`), and the rest of the sale in it for the refunds: its
+ *   lamports its rent and those refunds;
+ * - the program's fill, order by order, the app's model of it
+ *   (app/lib/trusted-sale/fill.ts) from the same orders at the token's
+ *   floor price: each order's fill and its share of the tokens.
+ */
+export function dlmmFillChecks(input: {
+  presale: bigint;
+  depositors: number;
+  filledTotal: bigint;
+  floorSqrtPrice: bigint | null;
+  book: {
+    phase: FillPhase;
+    capacity: number;
+    count: number;
+    total: bigint;
+    totalWeight: bigint;
+    refunds: bigint;
+  } | null;
+  orders: readonly FillBookOrder[] | null;
+  bookLamports: bigint;
+  bookRent: bigint;
+  unrevealedAllowed: boolean;
+}): Check[] {
+  const { book, orders } = input;
+  const checks: Check[] = [];
+  checks.push(
+    check(
+      "the fill's book: launched, with every order of the sale (or what was revealed by the deadline), its total what the launch bought with, the rest of the sale in it for the refunds",
+      book !== null &&
+        book.phase === FillPhase.Launched &&
+        book.capacity === input.depositors &&
+        (book.count === book.capacity ||
+          (input.unrevealedAllowed && book.count > 0)) &&
+        book.total === input.filledTotal &&
+        book.total > 0n &&
+        book.refunds === input.presale - book.total &&
+        input.bookLamports === input.bookRent + book.refunds,
+      book
+        ? `${book.count} of ${book.capacity} orders, ${formatSol(book.total)} SOL bought with, ${formatSol(book.refunds)} SOL for the refunds`
+        : "no book"
+    )
+  );
+  const model =
+    orders && input.floorSqrtPrice !== null
+      ? fillOrders(
+          orders.map(({ amount, level }) => ({ amount, level })),
+          input.floorSqrtPrice
+        )
+      : null;
+  const wrong =
+    model && orders
+      ? orders.filter(
+          (order, i) =>
+            order.fill !== model.fills[i] || order.weight !== model.weights[i]
+        ).length
+      : -1;
+  checks.push(
+    check(
+      "the program's fill is the app's model of it, order by order: each order's fill and its share of the tokens",
+      model !== null &&
+        book !== null &&
+        wrong === 0 &&
+        model.total === book.total &&
+        model.totalWeight === book.totalWeight,
+      model ? `${wrong} order(s) differ` : "nothing to compare"
+    )
+  );
+  return checks;
 }

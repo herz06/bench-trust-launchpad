@@ -10,9 +10,10 @@
  *   npm run settle-sales -- --run --max-sol 0.5
  *
  * Runs under node, with the server's settings from the environment or
- * .env.local (SOLANA_RPC_URL and BENCH_PAYER_KEYPAIR_PATH; the settings ask
- * for DATABASE_URL too, but the job never connects to it: everything is read
- * from the chain). Prints counts only:
+ * .env.local (SOLANA_RPC_URL and BENCH_PAYER_KEYPAIR_PATH; DATABASE_URL and
+ * WALLET_ENCRYPTION_KEY for the orders' trust levels, which a launch reveals
+ * and a finished payout deletes: everything else is read from the chain).
+ * Prints counts only:
  * no wallet, mint, member or signature. Exit code 0 when everything checked
  * out (dry run) or nothing failed (run), 1 otherwise, 2 for a usage error.
  */
