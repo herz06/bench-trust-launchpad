@@ -9,10 +9,13 @@
 //! still be as that step left it: closed to everyone but the token state, at
 //! the floor, empty.
 //!
-//! How the SOL moves: the presale is wrapped in
-//! `launch_wsol`, which exists only inside the instruction; the buy takes
-//! exactly `presale_total`, never the sale vault's rent or lamports someone
-//! sent to it; everything is measured as a difference.
+//! How the SOL moves: the fill's total (`FillBook.total`, step 15) is wrapped
+//! in `launch_wsol`, which exists only inside the instruction; the buy takes
+//! exactly that, never the sale vault's rent or lamports someone sent to it;
+//! the rest of the trusted sale, the orders' refunds, moves into the fill
+//! book, where `payout` takes them from; everything is measured as a
+//! difference. The launch reads the fill book's header only, so it costs
+//! the same with 1 or 10,000 orders.
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
@@ -26,11 +29,11 @@ use super::layout::{
 use crate::dlmm_pro;
 use crate::error::BenchError;
 use crate::events::Launched;
-use crate::state::{DlmmPool, LaunchRecord, SalePhase, TokenState};
+use crate::state::{DlmmPool, FillBook, FillPhase, LaunchRecord, SalePhase, TokenState};
 use crate::{
-    AMM_DLMM_PRO, DLMM_POOL_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED, LAUNCH_WSOL_SEED,
-    PAYOUT_VAULT_SEED, PRESALE_DUST_LAMPORTS, SALE_VAULT_SEED, SUPPLY_DUST, TOKEN_STATE_SEED,
-    TOKEN_VAULT_SEED, WSOL_MINT,
+    AMM_DLMM_PRO, DLMM_POOL_SEED, FILL_BOOK_SEED, LAUNCH_PAYER_SEED, LAUNCH_SEED,
+    LAUNCH_WSOL_SEED, PAYOUT_VAULT_SEED, PRESALE_DUST_LAMPORTS, SALE_VAULT_SEED, SUPPLY_DUST,
+    TOKEN_STATE_SEED, TOKEN_VAULT_SEED, WSOL_MINT,
 };
 
 pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
@@ -40,11 +43,19 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
     let now = Clock::get()?.unix_timestamp;
     let a = &mut *ctx.accounts;
 
-    // The sale is closed with deposits in it, and its close hasn't lapsed.
+    // The sale is closed, its close hasn't lapsed, and its orders are filled
+    // (the fill book's seeds name this close): the launch buys with the
+    // fill's total, and the rest of the sale is refunded.
     require!(a.token_state.phase == SalePhase::Closed, BenchError::SaleNotClosed);
     require!(!a.token_state.close_lapsed(now), BenchError::CloseLapsed);
-    let presale_total = a.token_state.presale_total;
-    require!(presale_total > 0, BenchError::EmptySale);
+    require!(a.fill_book.phase == FillPhase::Filled, BenchError::NotFilled);
+    let buy = a.fill_book.total;
+    require!(buy > 0, BenchError::EmptySale);
+    let refunds = a
+        .token_state
+        .presale_total
+        .checked_sub(buy)
+        .ok_or(BenchError::Overflow)?;
 
     let mint = a.token_state.mint;
     let owner = a.token_state.owner;
@@ -118,8 +129,8 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         nft_account: &nft_account,
     };
 
-    // 1. Wrap the presale: exactly the deposits, never the vault's rent or
-    //    lamports someone sent to it.
+    // 1. Wrap the presale: exactly the fill's total, never the refunds, the
+    //    vault's rent or lamports someone sent to it.
     system_program::transfer(
         CpiContext::new_with_signer(
             system.key(),
@@ -129,7 +140,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
             },
             &[sale_seeds],
         ),
-        presale_total,
+        buy,
     )?;
     token::sync_native(CpiContext::new(
         token_program.key(),
@@ -167,12 +178,12 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         &payout_vault,
         &launch_payer,
         &[&lower, &upper],
-        presale_total,
+        buy,
         1,
         &[payer_seeds],
     )?;
     let after_buy = balances(&token_vault, &launch_wsol)?;
-    took_at_most(after_add, after_buy, 0, presale_total)?;
+    took_at_most(after_add, after_buy, 0, buy)?;
 
     // 4. The buy used the whole presale (dust aside) and bought tokens. Both
     //    are differences, so lamports sent beforehand don't count.
@@ -180,7 +191,7 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
         .1
         .checked_sub(after_buy.1)
         .ok_or(BenchError::Overflow)?;
-    let unused = presale_total
+    let unused = buy
         .checked_sub(used)
         .ok_or(BenchError::PresaleNotFullyUsed)?;
     require!(unused <= PRESALE_DUST_LAMPORTS, BenchError::PresaleNotFullyUsed);
@@ -212,6 +223,22 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
                 &[payer_seeds],
             ),
             unused,
+        )?;
+    }
+    // The refunds into the fill book, for the payouts: what's left in the
+    // sale vault after this is its rent, the buy's dust and anything sent to
+    // it directly, which go to the owner with their first claim or pull.
+    if refunds > 0 {
+        system_program::transfer(
+            CpiContext::new_with_signer(
+                system.key(),
+                system_program::Transfer {
+                    from: sale_vault.clone(),
+                    to: a.fill_book.to_account_info(),
+                },
+                &[sale_seeds],
+            ),
+            refunds,
         )?;
     }
     let rest = launch_payer.lamports();
@@ -248,16 +275,19 @@ pub fn handle_dlmm_launch(ctx: Context<DlmmLaunch>) -> Result<()> {
     record.amm = AMM_DLMM_PRO;
     record.reserved = [0u8; 50];
     a.token_state.phase = SalePhase::Live;
+    a.fill_book.refunds = refunds;
+    a.fill_book.phase = FillPhase::Launched;
 
     emit_cpi!(Launched {
         mint,
         pool: pool_key,
         position: position_key,
-        presale_total,
+        presale_total: buy,
         tokens_bought,
         liquidity,
         // Nothing of the position is locked.
         anchor_liquidity: 0,
+        refunds,
     });
     Ok(())
 }
@@ -382,4 +412,12 @@ pub struct DlmmLaunch<'info> {
     pub memo_program: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// This close's fill book: the total the launch buys with; it takes the
+    /// refunds. Last, so the accounts before it keep their places.
+    #[account(
+        mut,
+        seeds = [FILL_BOOK_SEED, token_state.mint.as_ref(), &token_state.closed_at.to_le_bytes()],
+        bump = fill_book.bump
+    )]
+    pub fill_book: Box<Account<'info, FillBook>>,
 }

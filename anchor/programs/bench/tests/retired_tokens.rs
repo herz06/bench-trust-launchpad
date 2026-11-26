@@ -112,14 +112,14 @@ fn what_doesn_t_touch_a_pool_still_works_for_a_retired_token() {
         pad.dlmm_buy(&trader, 3 * SOL);
         pad.dlmm_collect();
         pad.retire_to_damm_v2(dlmm_record);
-        let bought = pad.record().unwrap().tokens_bought;
-
-        // The payout: each depositor gets their share, as after any launch,
-        // and the record is written back as it was, `amm = 0` included.
+        // The payout: each depositor gets what the fill owes them, as after
+        // any launch, and the record is written back as it was, `amm = 0`
+        // included.
+        let owed = pad.expected_payouts();
         let (accounts, pairs) = pairs_for(&mut pad, &wallets);
         ok(payout(&mut pad, &payer, &pairs));
-        for (account, deposit) in accounts.iter().zip([SOL, 2 * SOL]) {
-            assert_eq!(pad.token_amount(account), share(deposit, bought, 3 * SOL));
+        for (account, wallet) in accounts.iter().zip(&wallets) {
+            assert_eq!(pad.token_amount(account), owed[&wallet.pubkey()].0);
         }
         let record = pad.record().unwrap();
         assert_eq!((record.unpaid_tickets, record.amm), (0, 0));

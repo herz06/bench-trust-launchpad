@@ -11,18 +11,19 @@ use solana_sdk::transaction::VersionedTransaction;
 /// The associated token account program.
 pub const ATA_PROGRAM: Pubkey = anchor_lang::prelude::pubkey!("ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL");
 
-/// A depositor's share: `floor(deposit * bought / total)`.
-pub fn share(deposit: u64, bought: u64, total: u64) -> u64 {
-    (u128::from(deposit) * u128::from(bought) / u128::from(total)) as u64
+/// What `payout` takes for one depositor: their ticket, their wallet and a
+/// token account.
+pub type Three = (Pubkey, Pubkey, Pubkey);
+
+/// The three `payout` takes for `depositor`: their ticket, their wallet and
+/// `destination`.
+pub fn pair(pad: &Launchpad, depositor: &Pubkey, destination: &Pubkey) -> Three {
+    (ticket_pda(&pad.mint, depositor), *depositor, *destination)
 }
 
-/// The pair `payout` takes for `depositor`: their ticket and a token account.
-pub fn pair(pad: &Launchpad, depositor: &Pubkey, destination: &Pubkey) -> (Pubkey, Pubkey) {
-    (ticket_pda(&pad.mint, depositor), *destination)
-}
-
-/// `payout` for `pairs` (ticket, destination), both writable.
-pub fn payout_ix(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Instruction {
+/// `payout` for `threes` (ticket, wallet, destination), all writable.
+pub fn payout_ix(pad: &Launchpad, threes: &[Three]) -> Instruction {
+    let closed_at = pad.state().closed_at;
     let mut accounts = bench::accounts::Payout {
         global: global_pda(),
         bench_payer: pad.env.payer.pubkey(),
@@ -31,10 +32,13 @@ pub fn payout_ix(pad: &Launchpad, pairs: &[(Pubkey, Pubkey)]) -> Instruction {
         payout_vault: payout_vault_pda(&pad.mint),
         token_vault: token_vault_pda(&pad.mint),
         token_program: TOKEN_PROGRAM_ID,
+        fill_book: super::fill::fill_book_pda(&pad.mint, closed_at),
+        fill_orders: super::fill::fill_orders_pda(&pad.mint, closed_at),
     }
     .to_account_metas(None);
-    for (ticket, destination) in pairs {
+    for (ticket, wallet, destination) in threes {
         accounts.push(AccountMeta::new(*ticket, false));
+        accounts.push(AccountMeta::new(*wallet, false));
         accounts.push(AccountMeta::new(*destination, false));
     }
     Instruction {
@@ -58,7 +62,7 @@ pub fn send_v1(pad: &mut Launchpad, payer: &Keypair, ixs: &[Instruction]) -> TxR
 }
 
 /// A payout of `pairs`, paid by `payer`.
-pub fn payout(pad: &mut Launchpad, payer: &Keypair, pairs: &[(Pubkey, Pubkey)]) -> TxResult {
+pub fn payout(pad: &mut Launchpad, payer: &Keypair, pairs: &[Three]) -> TxResult {
     let ix = payout_ix(pad, pairs);
     send_v1(pad, payer, &[ix])
 }
@@ -126,9 +130,9 @@ pub fn associated_account(pad: &mut Launchpad, owner: &Pubkey) -> Pubkey {
     associated_account_of(pad, &mint, owner)
 }
 
-/// Each wallet's associated token account, and the pairs `payout` takes for
+/// Each wallet's associated token account, and the threes `payout` takes for
 /// them.
-pub fn pairs_for(pad: &mut Launchpad, wallets: &[Keypair]) -> (Vec<Pubkey>, Vec<(Pubkey, Pubkey)>) {
+pub fn pairs_for(pad: &mut Launchpad, wallets: &[Keypair]) -> (Vec<Pubkey>, Vec<Three>) {
     let accounts: Vec<Pubkey> = wallets.iter().map(|wallet| associated_account(pad, &wallet.pubkey())).collect();
     let pairs = wallets
         .iter()

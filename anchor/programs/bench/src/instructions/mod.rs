@@ -10,6 +10,7 @@
 mod close_sale;
 mod create_token;
 mod dlmm;
+mod fill;
 mod global;
 mod payout;
 mod pull_keys;
@@ -21,6 +22,8 @@ mod trusted_sale;
 pub use close_sale::*;
 pub use create_token::*;
 pub use dlmm::*;
+pub(crate) use dlmm::market_cap_at;
+pub use fill::*;
 pub use global::*;
 pub use payout::*;
 pub use pull_keys::*;

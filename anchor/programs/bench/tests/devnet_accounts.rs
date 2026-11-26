@@ -334,7 +334,7 @@ fn devnet_s_tt16_is_refused_by_every_instruction_that_touches_a_pool() {
     // The collection: anyone sends it, for the token state as devnet has it.
     place(&mut env, token_state_pda(&TT16_OWNER), TT16_TOKEN_STATE);
     // The test's owner: see the pull and the claim below.
-    let mut pad = Launchpad { env, approver: Keypair::new(), owner: Keypair::new(), mint: TT16_MINT };
+    let mut pad = Launchpad { env, approver: Keypair::new(), owner: Keypair::new(), mint: TT16_MINT, orders: Default::default() };
     let collect = {
         let payer = pad.env.payer.insecure_clone();
         let mut ix = pad.dlmm_collect_fees_ix(&payer.pubkey());

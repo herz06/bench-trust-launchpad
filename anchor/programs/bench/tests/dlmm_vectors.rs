@@ -80,7 +80,7 @@ fn open_sale(seed: &str, number: u32) -> Launchpad {
         .unwrap();
     let ix = create_token_ix(&env.payer.pubkey(), &owner.pubkey(), &mint.pubkey(), number, &arweave_uri(number));
     ok(env.send(&[ix], &[&mint]));
-    Launchpad { env, approver, owner, mint: mint.pubkey() }
+    Launchpad { env, approver, owner, mint: mint.pubkey(), orders: Default::default() }
 }
 
 /// That token closed by its owner, in a world whose launches go to DLMM Pro
@@ -561,6 +561,9 @@ fn vectors() -> Value {
         let payer = payer_of(&mut pad).pubkey();
         let ix = pad.dlmm_create_pool_ix(&payer, DLMM_RENT_BUDGET);
         book.calls(&mut pad, name, "dlmm_create_pool", &[], &[ix], 0);
+        // The orders are revealed and filled between the two steps.
+        pad.prepare_fill();
+        pad.fill_all();
         let ix = pad.dlmm_launch_ix(&payer);
         book.calls(&mut pad, name, "dlmm_launch", &[], &[ix], 0);
         let trader = pad.trader();
@@ -602,6 +605,8 @@ fn vectors() -> Value {
             data: dlmm_pro::client::args::InitializeTickBitmapExtension {}.data(),
         };
         ok(send_v1(&mut pad, &funder, &[create]));
+        pad.prepare_fill();
+        pad.fill_all();
         let ix = pad.dlmm_launch_ix(&payer.pubkey());
         book.calls(&mut pad, name, "dlmm_launch", &[], &[ix], 0);
         let trader = pad.trader();

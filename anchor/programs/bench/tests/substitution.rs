@@ -1,6 +1,6 @@
 //! Every account of every instruction, tried with wrong ones (step 10, part 1).
 //!
-//! For each of the program's 28 instructions a world is built where the
+//! For each of the program's 33 instructions a world is built where the
 //! instruction lands. Then it is sent again with one thing wrong at a time,
 //! each try on a copy of that world:
 //! - each account swapped for: the same account of another token in the same
@@ -32,12 +32,14 @@
 //! Every key and address a try makes up is derived from the try itself, so a
 //! run gives the same outcomes every time.
 //!
-//! Not here: the payout's remaining accounts (its ticket and destination
-//! pairs), which `payout.rs` tries one by one, wrong ticket by wrong ticket.
+//! Not here: the payout's remaining accounts (its tickets, wallets and
+//! destinations), which `payout.rs` tries one by one, wrong ticket by wrong
+//! ticket; nor the tickets a reveal names, which `fill.rs` tries.
 
 mod common;
 
 use common::dlmm::*;
+use common::fill::*;
 use common::launchpad::*;
 use common::payouts::*;
 use common::pulls::*;
@@ -979,6 +981,18 @@ fn cases() -> Vec<Case> {
         let payer = pad.env.payer.insecure_clone();
         send_dlmm_create_pool(&mut pad, &payer);
         pad.as_token(&other, |pad| send_dlmm_create_pool(pad, &payer));
+        // Every order revealed and filled, as Bench's backend does between
+        // the two steps.
+        for token in [None, Some(&other)] {
+            let fill = |pad: &mut Launchpad| {
+                pad.prepare_fill();
+                pad.fill_all();
+            };
+            match token {
+                None => fill(&mut pad),
+                Some(other) => pad.as_token(other, fill),
+            }
+        }
         if with_extension {
             let funder = wallet(&mut pad.env);
             for token in [None, Some(&other)] {
@@ -1042,6 +1056,136 @@ fn cases() -> Vec<Case> {
             // Now the extension is DLMM Pro's account of this pool, and
             // Bench checks that itself before it passes it on.
             rules: vec![("payer", Rule::Free)],
+        });
+    }
+
+    // ---- the bottom-up fill (step 15)
+    {
+        // Both tokens closed: the first call opens each book.
+        let (mut pad, other) = dlmm_closed_world();
+        let payer = pad.env.payer.insecure_clone();
+        let ix = pad.open_fill_book_ix(&payer.pubkey());
+        let theirs = pad.as_token(&other, |pad| pad.open_fill_book_ix(&payer.pubkey()));
+        cases.push(Case {
+            name: "open_fill_book",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            // Anyone may open a book and pay its rent.
+            rules: vec![("payer", Rule::Free)],
+        });
+    }
+    {
+        // Both books open at their full size, nothing revealed yet: one
+        // order of each.
+        let (mut pad, other) = dlmm_closed_world();
+        pad.open_fill_book();
+        pad.as_token(&other, |pad| pad.open_fill_book());
+        let mine = pad.order_wallets();
+        let ix = pad.reveal_ix(&mine[..1]);
+        let theirs = pad.as_token(&other, |pad| {
+            let wallets = pad.order_wallets();
+            pad.reveal_ix(&wallets[..1])
+        });
+        cases.push(Case {
+            name: "reveal_orders",
+            label: None,
+            keys: vec![],
+            payer: pad.env.payer.insecure_clone(),
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            rules: vec![],
+        });
+    }
+    {
+        // Both pools created and every order revealed: the fill.
+        let (mut pad, other) = dlmm_closed_world();
+        let payer = pad.env.payer.insecure_clone();
+        send_dlmm_create_pool(&mut pad, &payer);
+        pad.prepare_fill();
+        pad.as_token(&other, |pad| {
+            send_dlmm_create_pool(pad, &payer);
+            pad.prepare_fill();
+        });
+        let ix = pad.fill_orders_ix(u32::MAX);
+        let theirs = pad.as_token(&other, |pad| pad.fill_orders_ix(u32::MAX));
+        cases.push(Case {
+            name: "fill_orders",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            rules: vec![],
+        });
+    }
+    {
+        // A refund waits in a ticket whose wallet was emptied at the payout;
+        // the wallet holds its minimum again.
+        let mut pad = Launchpad::new();
+        let emptied = pad.deposit_at(LAMPORTS_PER_SOL, 2 * LAMPORTS_PER_SOL - 1_000);
+        let full = pad.deposit_at(LAMPORTS_PER_SOL, NO_LIMIT);
+        pad.close();
+        let payer = pad.env.payer.insecure_clone();
+        send_dlmm_launch(&mut pad, &payer);
+        let everything = pad.env.balance(&emptied.pubkey());
+        let drain = Instruction {
+            program_id: SYSTEM_PROGRAM_ID,
+            accounts: vec![
+                solana_sdk::instruction::AccountMeta::new(emptied.pubkey(), true),
+                solana_sdk::instruction::AccountMeta::new(Keypair::new_from_array(sha256(b"substitution: the drain")).pubkey(), false),
+            ],
+            data: [2u32.to_le_bytes().as_slice(), &everything.to_le_bytes()].concat(),
+        };
+        ok(pad.env.send(&[drain], &[&emptied]));
+        let wallets = [emptied.insecure_clone(), full];
+        let (_, threes) = pairs_for(&mut pad, &wallets);
+        ok(payout(&mut pad, &payer, &threes));
+        assert!(pad.ticket(&emptied.pubkey()).is_some_and(|ticket| ticket.seal == REFUND_WAITING));
+        let minimum = pad.env.rent_exempt(0);
+        pad.env.send_lamports(&emptied.pubkey(), minimum);
+        let ix = claim_refund_ix(&payer.pubkey(), &pad.mint, &emptied.pubkey());
+        cases.push(Case {
+            name: "claim_refund",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: None,
+            rules: vec![],
+        });
+    }
+    {
+        // Both tokens' closes lapsed with their books open: stale.
+        let (mut pad, other) = dlmm_closed_world();
+        pad.prepare_fill();
+        pad.as_token(&other, |pad| pad.prepare_fill());
+        let payer = pad.env.payer.insecure_clone();
+        let ix = close_stale_fill_book_ix(&payer.pubkey(), &pad.owner.pubkey(), &pad.mint, pad.closed_at());
+        let theirs = pad.as_token(&other, |pad| {
+            close_stale_fill_book_ix(&payer.pubkey(), &pad.owner.pubkey(), &pad.mint, pad.closed_at())
+        });
+        pad.env.advance(7 * 86_400);
+        cases.push(Case {
+            name: "close_stale_fill_book",
+            label: None,
+            keys: vec![],
+            payer,
+            svm: pad.env.svm,
+            before: vec![],
+            ix,
+            other: Some(theirs),
+            rules: vec![],
         });
     }
 

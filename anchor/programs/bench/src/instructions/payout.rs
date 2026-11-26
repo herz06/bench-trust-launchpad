@@ -1,112 +1,187 @@
 //! The payout (`docs/creator-withdrawal-model.md`, Presale and launch 4 and
-//! Launch reliability 5): after the launch, each depositor gets their share of
-//! the tokens the presale swap bought, in permissionless batches.
+//! Launch reliability 5): after the launch, each depositor gets their tokens
+//! and, in SOL, the part of their order the fill didn't take, in
+//! permissionless batches.
 //!
-//! The launch never reads a ticket, so it costs the same with 1 or 10,000
-//! depositors; this instruction hands the tokens out afterwards, as many
-//! tickets per transaction as fit.
+//! The launch reads neither a ticket nor an order, so it costs the same with
+//! 1 or 10,000 depositors; this instruction hands the tokens and the refunds
+//! out afterwards, as many tickets per transaction as fit.
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
+use anchor_lang::AccountsClose;
 use anchor_spl::token::{self, CloseAccount, Token, TokenAccount, Transfer};
 
-use crate::events::{PaidOut, PayoutCompleted};
-use crate::state::{Global, LaunchRecord, Ticket, TokenState};
+use crate::events::{PaidOut, PayoutCompleted, RefundWaiting};
+use crate::fill::{is_orders_of, tokens_of, Orders};
+use crate::state::{FillBook, FillPhase, Global, LaunchRecord, Ticket, TokenState};
 use crate::{
-    BenchError, GLOBAL_SEED, LAUNCH_SEED, PAYOUT_VAULT_SEED, TOKEN_STATE_SEED, TOKEN_VAULT_SEED,
+    BenchError, FILL_BOOK_SEED, FILL_ORDERS_SEED, GLOBAL_SEED, LAUNCH_SEED, PAYOUT_VAULT_SEED,
+    REFUND_WAITING, TOKEN_STATE_SEED, TOKEN_VAULT_SEED,
 };
 
-/// Pays one batch. `ctx.remaining_accounts` are pairs `[ticket, destination]`,
-/// both writable; an odd count fails with `OddPayoutAccounts`.
+/// A ticket this batch pays.
+struct Paid<'info> {
+    ticket: &'info AccountInfo<'info>,
+    wallet: &'info AccountInfo<'info>,
+    destination: &'info AccountInfo<'info>,
+    depositor: Pubkey,
+    tokens: u64,
+    refund: u64,
+    /// The wallet can't take the refund yet: it stays in the ticket.
+    waits: bool,
+}
+
+/// Pays one batch. `ctx.remaining_accounts` come in threes `[ticket, wallet,
+/// destination]`, all writable; any other count fails with
+/// `OddPayoutAccounts`.
 ///
-/// Per pair:
+/// Per three:
 /// - a ticket that no longer exists (closed: the System Program owns it and
-///   it has no data), or holds 0, is skipped without an error, so a resent
-///   batch is harmless;
+///   it has no data), holds 0, or whose refund already waits in it is
+///   skipped without an error, so a resent batch is harmless;
 /// - otherwise the ticket must be this program's `Ticket` for this mint, else
-///   `WrongPayoutTicket`;
-/// - the destination must be the depositor's associated token account of this
-///   mint (classic SPL Token), initialized and owned by `ticket.depositor`,
-///   else `WrongPayoutDestination`;
-/// - `tokens = floor(ticket.amount * tokens_bought / presale_total)`, moved
-///   from the payout vault (the token state signs); emits `PaidOut`;
-/// - the ticket's amount is zeroed in its account data BEFORE the transfer, so
-///   a ticket named twice in one batch is paid once;
+///   `WrongPayoutTicket`, and the wallet its depositor's, else
+///   `WrongPayoutWallet`;
+/// - a revealed order (in the close's orders, found by its ticket's address)
+///   gets `floor(weight * tokens_bought / total weight)` tokens and
+///   `amount - fill` back in SOL; an order nobody revealed gets its whole
+///   amount back and no tokens;
+/// - tokens go only to the depositor's associated token account of this mint
+///   (classic SPL Token), initialized and owned by the depositor, else
+///   `WrongPayoutDestination`; it isn't checked when there are no tokens;
+/// - the ticket is written back BEFORE any transfer, so a ticket named twice
+///   in one batch is paid once;
 /// - `launch_record.unpaid_tickets` goes down by one.
 ///
-/// Order matters: every token transfer (a CPI) comes first; only then do the
-/// paid tickets close, their rent going to Bench's payer. Changing lamports
-/// directly before a CPI fails the runtime's balance check unless every
-/// changed account is part of that CPI.
+/// A refund the wallet can't take now (it would hold less than its rent
+/// minimum, as an emptied wallet would) waits in the ticket: its amount
+/// becomes the refund, its seal `REFUND_WAITING`, and `claim_refund` pays it
+/// later. The ticket counts as paid.
+///
+/// Order matters: every transfer by a call (CPI) comes first; only then do
+/// lamports move directly (the refunds out of the fill book, the paid
+/// tickets' rent to Bench's payer). Changing lamports directly before a CPI
+/// fails the runtime's balance check unless every changed account is part of
+/// that CPI.
 ///
 /// When `unpaid_tickets` reaches 0: what's left in the payout vault (the
 /// flooring dust) goes to the token vault, the payout vault closes (its rent
-/// to Bench's payer), and `PayoutCompleted` is emitted. These CPIs too come
-/// before any ticket closes.
+/// to Bench's payer), `PayoutCompleted` is emitted, and, after every other
+/// move, the fill book and its orders close, their rent to Bench's payer.
 pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
     let remaining = ctx.remaining_accounts;
-    require!(remaining.len().is_multiple_of(2), BenchError::OddPayoutAccounts);
+    require!(remaining.len().is_multiple_of(3), BenchError::OddPayoutAccounts);
     let a = ctx.accounts;
 
     let mint = a.token_state.mint;
     let owner = a.token_state.owner;
-    // The frozen trusted sale and what its swap bought: every share's divisor
-    // and multiplier.
-    let presale_total = a.token_state.presale_total;
+    require!(a.fill_book.phase == FillPhase::Launched, BenchError::NotFilled);
     let tokens_bought = a.launch_record.tokens_bought;
+    let total_weight = a.fill_book.total_weight;
+    let count = a.fill_book.count as usize;
+    let wallet_minimum = Rent::get()?.minimum_balance(0);
     let state_bump = [a.token_state.bump];
     let state_seeds: &[&[u8]] = &[TOKEN_STATE_SEED, owner.as_ref(), &state_bump];
 
     let mut unpaid = a.launch_record.unpaid_tickets;
-    let mut paid: Vec<&'info AccountInfo<'info>> = Vec::with_capacity(remaining.len() / 2);
+    let mut paid: Vec<Paid<'info>> = Vec::with_capacity(remaining.len() / 3);
 
-    // 1. The transfers. Nothing here changes lamports.
-    for pair in remaining.chunks_exact(2) {
-        let (ticket_info, destination) = (&pair[0], &pair[1]);
-        // Already paid (closed), or emptied by a withdrawal before the close:
-        // nothing to do.
-        let Some(ticket) = read_ticket(ticket_info, &mint)? else {
-            continue;
-        };
-        if ticket.amount == 0 {
-            continue;
-        }
+    // 1. What each ticket gets, and the tickets marked paid. Nothing here
+    //    moves tokens or lamports.
+    {
+        let orders_info = a.fill_orders.to_account_info();
+        let mut data = orders_info.try_borrow_mut_data()?;
         require!(
-            ticket_info.is_writable && destination.is_writable,
-            anchor_lang::error::ErrorCode::ConstraintMut
+            is_orders_of(&data, &mint, a.fill_book.closed_at, a.fill_book.capacity),
+            BenchError::WrongFillOrders
         );
-        check_destination(destination, &mint, &ticket.depositor)?;
-        let tokens = share(ticket.amount, tokens_bought, presale_total)?;
-
-        // Paid from here on: the ticket's amount is zeroed in the account
-        // itself first, so the same ticket named again reads as empty.
-        clear_amount(ticket_info, &ticket)?;
-        unpaid = unpaid.checked_sub(1).ok_or(BenchError::Overflow)?;
-        if tokens > 0 {
-            token::transfer(
-                CpiContext::new_with_signer(
-                    a.token_program.key(),
-                    Transfer {
-                        from: a.payout_vault.to_account_info(),
-                        to: destination.clone(),
-                        authority: a.token_state.to_account_info(),
-                    },
-                    &[state_seeds],
+        let orders = Orders::new(&mut data, a.fill_book.capacity);
+        for three in remaining.chunks_exact(3) {
+            let (ticket_info, wallet, destination) = (&three[0], &three[1], &three[2]);
+            // Already paid (closed), emptied by a withdrawal before the close,
+            // or its refund waits in it: nothing to do.
+            let Some(ticket) = Ticket::read(ticket_info, &mint)? else {
+                continue;
+            };
+            if ticket.amount == 0 || ticket.seal == REFUND_WAITING {
+                continue;
+            }
+            require!(
+                ticket_info.is_writable && wallet.is_writable && destination.is_writable,
+                anchor_lang::error::ErrorCode::ConstraintMut
+            );
+            require!(wallet.key == &ticket.depositor, BenchError::WrongPayoutWallet);
+            let (tokens, filled) = match orders.find(count, ticket_info.key) {
+                Some(i) => (
+                    tokens_of(orders.weight(i), tokens_bought, total_weight)?,
+                    orders.fill(i),
                 ),
+                None => (0, 0),
+            };
+            let refund = ticket
+                .amount
+                .checked_sub(filled)
+                .ok_or(BenchError::Overflow)?;
+            let waits = refund > 0 && wallet.lamports().saturating_add(refund) < wallet_minimum;
+
+            // Paid from here on: the ticket is written back first, so the
+            // same ticket named again reads as empty or as waiting.
+            let mut written = ticket.clone();
+            if waits {
+                written.amount = refund;
+                written.seal = REFUND_WAITING;
+            } else {
+                written.amount = 0;
+            }
+            write_ticket(ticket_info, &written)?;
+            unpaid = unpaid.checked_sub(1).ok_or(BenchError::Overflow)?;
+            emit!(PaidOut {
+                mint,
+                depositor: ticket.depositor,
+                deposit: ticket.amount,
                 tokens,
-            )?;
+                filled,
+                refund,
+            });
+            if waits {
+                emit!(RefundWaiting {
+                    mint,
+                    depositor: ticket.depositor,
+                    refund,
+                });
+            }
+            paid.push(Paid {
+                ticket: ticket_info,
+                wallet,
+                destination,
+                depositor: ticket.depositor,
+                tokens,
+                refund,
+                waits,
+            });
         }
-        emit!(PaidOut {
-            mint,
-            depositor: ticket.depositor,
-            deposit: ticket.amount,
-            tokens,
-        });
-        paid.push(ticket_info);
     }
     a.launch_record.unpaid_tickets = unpaid;
 
-    // 2. Everyone is paid: the flooring dust joins the unsold tokens, and the
+    // 2. The token transfers. Still nothing moves lamports.
+    for entry in paid.iter().filter(|entry| entry.tokens > 0) {
+        check_destination(entry.destination, &mint, &entry.depositor)?;
+        token::transfer(
+            CpiContext::new_with_signer(
+                a.token_program.key(),
+                Transfer {
+                    from: a.payout_vault.to_account_info(),
+                    to: entry.destination.clone(),
+                    authority: a.token_state.to_account_info(),
+                },
+                &[state_seeds],
+            ),
+            entry.tokens,
+        )?;
+    }
+
+    // 3. Everyone is paid: the flooring dust joins the unsold tokens, and the
     //    payout vault closes. Still CPIs only.
     if unpaid == 0 {
         a.payout_vault.reload()?;
@@ -137,35 +212,61 @@ pub fn handle_payout<'info>(ctx: Context<'info, Payout<'info>>) -> Result<()> {
         emit!(PayoutCompleted { mint, dust });
     }
 
-    // 3. Only now, after the last CPI, the paid tickets close: their lamports
-    //    move directly to Bench's payer, which paid their rent.
+    // 4. Only now, after the last CPI, lamports move directly: each refund
+    //    out of the fill book, to the wallet or into the ticket where it
+    //    waits; then the paid tickets close, their rent to Bench's payer,
+    //    which paid it.
+    let book_info = a.fill_book.to_account_info();
     let bench_payer = a.bench_payer.to_account_info();
-    for ticket_info in paid {
-        Account::<Ticket>::try_from(ticket_info)?.close(bench_payer.clone())?;
+    for entry in &paid {
+        if entry.refund > 0 {
+            let to = if entry.waits { entry.ticket } else { entry.wallet };
+            move_lamports(&book_info, to, entry.refund)?;
+            a.fill_book.refunds = a
+                .fill_book
+                .refunds
+                .checked_sub(entry.refund)
+                .ok_or(BenchError::Overflow)?;
+        }
+    }
+    for entry in paid.iter().filter(|entry| !entry.waits) {
+        Account::<Ticket>::try_from(entry.ticket)?.close(bench_payer.clone())?;
+    }
+
+    // 5. The last payout closes the fill book and its orders: every refund
+    //    has left the book by now (paid, or waiting in its ticket).
+    if unpaid == 0 {
+        require!(a.fill_book.refunds == 0, BenchError::Overflow);
+        close_orders(&a.fill_orders.to_account_info(), &bench_payer)?;
+        a.fill_book.close(bench_payer)?;
     }
     Ok(())
 }
 
-/// The ticket in `info` for `mint`'s trusted sale. `None` if the account is a
-/// closed one (the System Program owns it and it has no data): its ticket was
-/// paid before. Anything else that isn't this program's ticket for this mint
-/// is refused.
-fn read_ticket(info: &AccountInfo, mint: &Pubkey) -> Result<Option<Ticket>> {
-    if info.owner == &system_program::ID && info.data_is_empty() {
-        return Ok(None);
-    }
-    // Remaining accounts are unchecked: the owner, the size and the
-    // discriminator first, then the contents.
-    require!(info.owner == &crate::ID, BenchError::WrongPayoutTicket);
-    let data = info.try_borrow_data()?;
-    require!(
-        data.len() == Ticket::SPACE && data.starts_with(Ticket::DISCRIMINATOR),
-        BenchError::WrongPayoutTicket
-    );
-    let ticket = Ticket::try_deserialize(&mut &data[..])
-        .map_err(|_| error!(BenchError::WrongPayoutTicket))?;
-    require!(ticket.mint == *mint, BenchError::WrongPayoutTicket);
-    Ok(Some(ticket))
+/// Moves `lamports` from `from`, an account of this program, to `to`.
+pub(crate) fn move_lamports(from: &AccountInfo, to: &AccountInfo, lamports: u64) -> Result<()> {
+    let left = from
+        .lamports()
+        .checked_sub(lamports)
+        .ok_or(BenchError::Overflow)?;
+    let credited = to
+        .lamports()
+        .checked_add(lamports)
+        .ok_or(BenchError::Overflow)?;
+    **from.try_borrow_mut_lamports()? = left;
+    **to.try_borrow_mut_lamports()? = credited;
+    Ok(())
+}
+
+/// Closes a close's orders account (an account of this program without
+/// Anchor's layout): its lamports to `to`, its data gone, back to the
+/// System Program.
+pub(crate) fn close_orders(orders: &AccountInfo, to: &AccountInfo) -> Result<()> {
+    let lamports = orders.lamports();
+    move_lamports(orders, to, lamports)?;
+    orders.assign(&system_program::ID);
+    orders.resize(0)?;
+    Ok(())
 }
 
 /// The associated token program: its address for a wallet and a mint is the
@@ -196,29 +297,17 @@ fn check_destination(info: &AccountInfo, mint: &Pubkey, depositor: &Pubkey) -> R
     Ok(())
 }
 
-/// `floor(amount * tokens_bought / presale_total)`: rounded down, so the
-/// payouts never add up to more than the swap bought.
-fn share(amount: u64, tokens_bought: u64, presale_total: u64) -> Result<u64> {
-    let tokens = u128::from(amount)
-        .checked_mul(u128::from(tokens_bought))
-        .and_then(|product| product.checked_div(u128::from(presale_total)))
-        .ok_or(BenchError::Overflow)?;
-    u64::try_from(tokens).map_err(|_| error!(BenchError::Overflow))
-}
-
-/// Writes `ticket` back into its account with amount 0.
-fn clear_amount(info: &AccountInfo, ticket: &Ticket) -> Result<()> {
-    let mut cleared = ticket.clone();
-    cleared.amount = 0;
+/// Writes `ticket` back into its account.
+fn write_ticket(info: &AccountInfo, ticket: &Ticket) -> Result<()> {
     let mut data = info.try_borrow_mut_data()?;
     let mut writer: &mut [u8] = &mut data;
-    cleared.try_serialize(&mut writer)
+    ticket.try_serialize(&mut writer)
 }
 
 /// Permissionless: any fee payer may send it. The depositors' token accounts
 /// are created beforehand, by whoever sends it (Bench's backend adds an
-/// idempotent associated-token-account creation per depositor to the same
-/// transaction).
+/// idempotent associated-token-account creation for each depositor who gets
+/// tokens to the same transaction).
 #[derive(Accounts)]
 pub struct Payout<'info> {
     #[account(
@@ -227,15 +316,16 @@ pub struct Payout<'info> {
         constraint = global.has_bench_payer() @ BenchError::BenchPayerNotSet
     )]
     pub global: Box<Account<'info, Global>>,
-    /// Bench's payer, which paid the tickets' rent and gets it back. What kind
-    /// of account it is isn't checked, so the payer's own key can't block a
-    /// payout by handing its account to another program; and only a key that
-    /// confirmed (`accept_bench_payer`) can be the payer.
+    /// Bench's payer, which paid the tickets' and the fill book's rent and
+    /// gets it back. What kind of account it is isn't checked, so the payer's
+    /// own key can't block a payout by handing its account to another
+    /// program; and only a key that confirmed (`accept_bench_payer`) can be
+    /// the payer.
     /// CHECK: the address is the settings' (checked here); it only receives.
     #[account(mut, address = global.bench_payer @ BenchError::NotBenchPayer)]
     pub bench_payer: UncheckedAccount<'info>,
-    /// The token's state: the payout vault's authority. Its `presale_total`
-    /// is the frozen trusted sale, the divisor of every share.
+    /// The token's state: the payout vault's authority. Its `closed_at` is
+    /// the close the token launched from, which the fill book is for.
     #[account(
         seeds = [TOKEN_STATE_SEED, token_state.owner.as_ref()],
         bump = token_state.bump
@@ -263,60 +353,21 @@ pub struct Payout<'info> {
     )]
     pub token_vault: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shares_round_down_and_never_overflow() {
-        assert_eq!(share(1, 10, 3).unwrap(), 3);
-        assert_eq!(share(2, 10, 3).unwrap(), 6);
-        assert_eq!(share(3, 10, 3).unwrap(), 10);
-        assert_eq!(share(0, 10, 3).unwrap(), 0);
-        // Three thirds of 10 pay 9: the tenth is the dust.
-        assert_eq!(3 * share(1, 10, 3).unwrap(), 9);
-        // The largest values still fit: the product stays below 2^128.
-        assert_eq!(share(u64::MAX, u64::MAX, u64::MAX).unwrap(), u64::MAX);
-        assert_eq!(share(u64::MAX / 2, u64::MAX, u64::MAX).unwrap(), u64::MAX / 2);
-        // A sale without deposits can't be divided.
-        assert!(share(1, 10, 0).is_err());
-        // A share above what a u64 holds is refused, not cut.
-        assert!(share(u64::MAX, u64::MAX, 1).is_err());
-    }
-}
-
-#[cfg(test)]
-mod properties {
-    //! The payout's share under random sales (step 10, part 2; the settings and
-    //! the other properties are in `crate::properties`).
-
-    use super::*;
-    use crate::properties::settings;
-    use proptest::prelude::*;
-
-    proptest! {
-        #![proptest_config(settings(2_000))]
-
-        /// Paid out together, the shares never add up to more than the launch
-        /// bought, the dust left is less than one base unit per depositor, and
-        /// each share is its deposit's part rounded down.
-        #[test]
-        fn the_shares_never_exceed_what_the_launch_bought(
-            deposits in prop::collection::vec(prop_oneof![1_000_000u64..10_000_000_000_000, 1u64..=u64::MAX / 64], 1..60),
-            bought in prop_oneof![1u64..=crate::TOTAL_SUPPLY, any::<u64>()],
-        ) {
-            let total: u64 = deposits.iter().sum();
-            let shares: Vec<u64> = deposits.iter().map(|deposit| share(*deposit, bought, total).unwrap()).collect();
-            let paid: u128 = shares.iter().map(|tokens| u128::from(*tokens)).sum();
-            prop_assert!(paid <= u128::from(bought));
-            prop_assert!(u128::from(bought) - paid < deposits.len() as u128);
-            for (deposit, tokens) in deposits.iter().zip(&shares) {
-                let exact = u128::from(*deposit) * u128::from(bought);
-                prop_assert!(u128::from(*tokens) * u128::from(total) <= exact);
-                prop_assert!(exact < (u128::from(*tokens) + 1) * u128::from(total));
-            }
-        }
-    }
+    /// The launch's fill book: the total weight, and the refunds in its
+    /// lamports.
+    #[account(
+        mut,
+        seeds = [FILL_BOOK_SEED, token_state.mint.as_ref(), &token_state.closed_at.to_le_bytes()],
+        bump = fill_book.bump
+    )]
+    pub fill_book: Box<Account<'info, FillBook>>,
+    /// The launch's orders: each one's fill and weight.
+    /// CHECK: the seeds fix the address; its bytes are checked
+    /// (`fill::is_orders_of`).
+    #[account(
+        mut,
+        seeds = [FILL_ORDERS_SEED, token_state.mint.as_ref(), &token_state.closed_at.to_le_bytes()],
+        bump = fill_book.orders_bump
+    )]
+    pub fill_orders: UncheckedAccount<'info>,
 }

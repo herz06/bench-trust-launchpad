@@ -2,9 +2,12 @@
 //! `docs/connections-and-approvals.md`, Approval flow).
 //!
 //! Bench's backend lets one connection deposit into one token's trusted sale
-//! by signing, with the approval key (`Global.approval_signer`), the 121-byte
-//! message `"bench-approval-v1" ‖ program id ‖ wallet ‖ mint ‖ expires_at`
-//! (`expires_at` as an i64, little-endian). The signature reaches the program
+//! by signing, with the approval key (`Global.approval_signer`), the 153-byte
+//! message `"bench-approval-v2" ‖ program id ‖ wallet ‖ mint ‖ expires_at ‖
+//! seal` (`expires_at` as an i64, little-endian; the seal of the order's trust
+//! level, `fill::seal_of`, step 15). Bench signs a seal only once it holds the
+//! level and the secret it was made from, so it can always reveal the order
+//! at the close. The signature reaches the program
 //! as an Ed25519 precompile instruction placed directly before
 //! `presale_deposit`. The precompile verifies the signature; the program reads
 //! that instruction through the Instructions sysvar and checks that it
@@ -28,23 +31,26 @@ const PROGRAM_AT: usize = APPROVAL_DOMAIN.len();
 const WALLET_AT: usize = PROGRAM_AT + 32;
 const MINT_AT: usize = WALLET_AT + 32;
 const EXPIRY_AT: usize = MINT_AT + 32;
+const SEAL_AT: usize = EXPIRY_AT + 8;
 
-const _: () = assert!(EXPIRY_AT + 8 == APPROVAL_MESSAGE_LEN);
+const _: () = assert!(SEAL_AT + 32 == APPROVAL_MESSAGE_LEN);
 
 /// The message Bench's backend signs to let `wallet` deposit into `mint`'s
-/// trusted sale until `expires_at`.
+/// trusted sale until `expires_at`, with the order sealed as `seal`.
 pub fn approval_message(
     program_id: &Pubkey,
     wallet: &Pubkey,
     mint: &Pubkey,
     expires_at: i64,
+    seal: &[u8; 32],
 ) -> [u8; APPROVAL_MESSAGE_LEN] {
     let mut message = [0u8; APPROVAL_MESSAGE_LEN];
     message[..PROGRAM_AT].copy_from_slice(APPROVAL_DOMAIN);
     message[PROGRAM_AT..WALLET_AT].copy_from_slice(program_id.as_ref());
     message[WALLET_AT..MINT_AT].copy_from_slice(wallet.as_ref());
     message[MINT_AT..EXPIRY_AT].copy_from_slice(mint.as_ref());
-    message[EXPIRY_AT..].copy_from_slice(&expires_at.to_le_bytes());
+    message[EXPIRY_AT..SEAL_AT].copy_from_slice(&expires_at.to_le_bytes());
+    message[SEAL_AT..].copy_from_slice(seal);
     message
 }
 
@@ -79,8 +85,12 @@ pub fn load_approval_signature(
 }
 
 /// Checks that `message` is a Bench deposit approval for this program,
-/// `wallet` and `mint`, and returns its expiry.
-pub fn check_approval_message(message: &[u8], wallet: &Pubkey, mint: &Pubkey) -> Result<i64> {
+/// `wallet` and `mint`, and returns its expiry and the order's seal.
+pub fn check_approval_message(
+    message: &[u8],
+    wallet: &Pubkey,
+    mint: &Pubkey,
+) -> Result<(i64, [u8; 32])> {
     require!(
         message.len() == APPROVAL_MESSAGE_LEN
             && &message[..PROGRAM_AT] == APPROVAL_DOMAIN
@@ -96,8 +106,10 @@ pub fn check_approval_message(message: &[u8], wallet: &Pubkey, mint: &Pubkey) ->
         BenchError::ApprovalNotForThisToken
     );
     let mut expiry = [0u8; 8];
-    expiry.copy_from_slice(&message[EXPIRY_AT..]);
-    Ok(i64::from_le_bytes(expiry))
+    expiry.copy_from_slice(&message[EXPIRY_AT..SEAL_AT]);
+    let mut seal = [0u8; 32];
+    seal.copy_from_slice(&message[SEAL_AT..]);
+    Ok((i64::from_le_bytes(expiry), seal))
 }
 
 /// The approval is current and short-lived: valid now, and for at most
@@ -120,27 +132,31 @@ mod tests {
         let program = Pubkey::new_from_array([1; 32]);
         let wallet = Pubkey::new_from_array([2; 32]);
         let mint = Pubkey::new_from_array([3; 32]);
-        let m = approval_message(&program, &wallet, &mint, -2);
-        assert_eq!(m.len(), 121);
-        assert_eq!(&m[..17], b"bench-approval-v1");
+        let m = approval_message(&program, &wallet, &mint, -2, &[4; 32]);
+        assert_eq!(m.len(), 153);
+        assert_eq!(&m[..17], b"bench-approval-v2");
         assert_eq!(&m[17..49], &[1; 32]);
         assert_eq!(&m[49..81], &[2; 32]);
         assert_eq!(&m[81..113], &[3; 32]);
-        assert_eq!(&m[113..], &(-2i64).to_le_bytes());
+        assert_eq!(&m[113..121], &(-2i64).to_le_bytes());
+        assert_eq!(&m[121..], &[4; 32]);
     }
 
     #[test]
     fn message_checks() {
         let wallet = Pubkey::new_from_array([2; 32]);
         let mint = Pubkey::new_from_array([3; 32]);
-        let m = approval_message(&crate::ID, &wallet, &mint, 1_800_000_600);
-        assert_eq!(check_approval_message(&m, &wallet, &mint).unwrap(), 1_800_000_600);
-        assert!(check_approval_message(&m[..120], &wallet, &mint).is_err());
+        let m = approval_message(&crate::ID, &wallet, &mint, 1_800_000_600, &[5; 32]);
+        assert_eq!(
+            check_approval_message(&m, &wallet, &mint).unwrap(),
+            (1_800_000_600, [5; 32])
+        );
+        assert!(check_approval_message(&m[..152], &wallet, &mint).is_err());
         assert!(check_approval_message(&[m.as_slice(), &[0]].concat(), &wallet, &mint).is_err());
         let other = Pubkey::new_from_array([9; 32]);
         assert!(check_approval_message(&m, &other, &mint).is_err());
         assert!(check_approval_message(&m, &wallet, &other).is_err());
-        let foreign = approval_message(&other, &wallet, &mint, 1_800_000_600);
+        let foreign = approval_message(&other, &wallet, &mint, 1_800_000_600, &[5; 32]);
         assert!(check_approval_message(&foreign, &wallet, &mint).is_err());
         let mut domain = m;
         domain[0] ^= 1;
