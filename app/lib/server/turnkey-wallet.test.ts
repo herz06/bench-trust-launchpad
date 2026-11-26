@@ -472,6 +472,7 @@ describe("nothing in the member's Turnkey organization but what Bench puts there
       [{ ...user, mfaPolicies: [{}] }],
       [{ ...user, apiKeys: [{ expirationSeconds: null }] }],
       [{ ...user, apiKeys: [{}] }],
+      [{ ...user, walletAuthenticators: [{}] }],
     ]) {
       expect(() => assertOnlyBenchCredentials(users)).toThrow(
         TurnkeyDriftError
@@ -480,5 +481,49 @@ describe("nothing in the member's Turnkey organization but what Bench puts there
         WalletMismatchError
       );
     }
+  });
+
+  test("a login with an outside wallet is a way in, named as one", () => {
+    expect(() =>
+      assertOnlyBenchCredentials([
+        { ...user, walletAuthenticators: [{ walletAuthenticatorId: "w" }] },
+      ])
+    ).toThrow("a login with an outside wallet");
+  });
+
+  test("a list the check doesn't know is refused once it holds anything, by its name", () => {
+    expect(() =>
+      assertOnlyBenchCredentials([{ ...user, passkeyLogins: [{}] }])
+    ).toThrow("something Bench doesn't know: passkeyLogins");
+    // Empty, it is no way in.
+    assertOnlyBenchCredentials([{ ...user, passkeyLogins: [] }]);
+  });
+
+  test("the record as a real organization's getUsers returns it (2026-11-26) is fine", () => {
+    assertOnlyBenchCredentials([
+      {
+        userId: "u",
+        userName: "the member",
+        userTags: [],
+        authenticators: [],
+        oauthProviders: [
+          {
+            providerName: "X",
+            issuer: "http://oidc.turnkey.com/",
+            subject: "x:1",
+          },
+        ],
+        apiKeys: [
+          {
+            apiKeyName: "Login Session - 1795687193",
+            expirationSeconds: "2592000",
+          },
+        ],
+        mfaPolicies: [],
+        walletAuthenticators: [],
+        createdAt: { seconds: "1795687193", nanos: "0" },
+        updatedAt: { seconds: "1795687193", nanos: "0" },
+      },
+    ]);
   });
 });

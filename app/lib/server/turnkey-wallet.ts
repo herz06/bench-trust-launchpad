@@ -60,22 +60,46 @@ export class TurnkeyDriftError extends WalletMismatchError {
   }
 }
 
+/** Turnkey's user record: the fields the check reads by name, and the rest, which it looks through. */
 type UserRecord = {
   authenticators?: readonly unknown[];
   oauthProviders?: readonly unknown[];
-  apiKeys?: readonly { expirationSeconds?: string | null }[];
+  apiKeys?: readonly {
+    expirationSeconds?: string | null;
+    [field: string]: unknown;
+  }[];
   mfaPolicies?: readonly unknown[];
+  walletAuthenticators?: readonly unknown[];
+  [field: string]: unknown;
 };
+
+/**
+ * The lists in Turnkey's user record that the check below knows. Any other
+ * list must be empty: a kind of login Turnkey adds shows up as a new list,
+ * and could act for the wallet without Bench's passkey check, as
+ * `walletAuthenticators` (a login with an outside wallet) could before the
+ * check knew it (found on a real organization, 2026-11-26). Tags are labels,
+ * no way in.
+ */
+const KNOWN_USER_LISTS: ReadonlySet<string> = new Set([
+  "authenticators",
+  "oauthProviders",
+  "apiKeys",
+  "mfaPolicies",
+  "walletAuthenticators",
+  "userTags",
+]);
 
 /**
  * Nothing in the member's Turnkey organization but what Bench puts there
  * (docs/connections-and-approvals.md, Wallet authority): one user, one X
- * login, no passkey or other authenticator in Turnkey, no MFA policy, and
- * only API keys that expire, which are the signing sessions. Anything else
- * could act for the wallet without Bench's passkey check. Bench's sessions
- * are signing-only, so none can add such a thing; this catches what came
- * another way. [VERIFY] the field names against a real organization's
- * `getUsers` before go-live.
+ * login, no passkey or other authenticator in Turnkey, no login with an
+ * outside wallet, no MFA policy, only API keys that expire, which are the
+ * signing sessions, and no list the check doesn't know holding anything.
+ * Anything else could act for the wallet without Bench's passkey check.
+ * Bench's sessions are signing-only, so none can add such a thing; this
+ * catches what came another way. The field names are those of a real
+ * organization's `getUsers` (checked 2026-11-26 on a test organization).
  */
 export function assertOnlyBenchCredentials(
   users: readonly UserRecord[] | undefined
@@ -88,6 +112,19 @@ export function assertOnlyBenchCredentials(
     throw new TurnkeyDriftError(
       "The sub-organization's user has an authenticator"
     );
+  if ((user.walletAuthenticators ?? []).length > 0)
+    throw new TurnkeyDriftError(
+      "The sub-organization's user has a login with an outside wallet"
+    );
+  for (const [field, value] of Object.entries(user))
+    if (
+      Array.isArray(value) &&
+      value.length > 0 &&
+      !KNOWN_USER_LISTS.has(field)
+    )
+      throw new TurnkeyDriftError(
+        `The sub-organization's user holds something Bench doesn't know: ${field}`
+      );
   if ((user.oauthProviders ?? []).length !== 1)
     throw new TurnkeyDriftError(
       "The sub-organization's user has another login"
